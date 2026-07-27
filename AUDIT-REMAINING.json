@@ -1,0 +1,445 @@
+[
+ {
+  "severity": "P1",
+  "title": "Non-on-chain \"List a collectible\" flow fabricates a collection and fakes a successful listing",
+  "file": "src/components/diamonds/DiamondSellForm.tsx",
+  "line": 15,
+  "evidence": "L15 `const OWNED: Record<DiamondTier, number> = { gold: 1, blue: 2, green: 5 };` \u2014 hardcoded, never read from the viewer. L41-44 `onList = () => { if (!valid) return; setListed(true); }` \u2192 CTA flips to \"Listed \u2713\" (L140), no network call. Gated on `isDiamondsOnchain()` (DiamondListModal.tsx:63), NOT DEMO_MODE; onchain/README.md:42 says \"demo stays the default\".",
+  "scenario": "With DEMO_MODE=0 (.env:109) and DIAMONDS_ONCHAIN unset/unconfigured \u2014 the documented default \u2014 the /diamonds header \"List\" button (DiamondsView.tsx:261, on every tab) and the Vault win's \"+ List\" open this form. A user owning nothing sees \"Your collection: Gold \u00d71, Blue \u00d72, Green \u00d75\", sets a price, clicks \"List for sale\" and gets \"Listed \u2713\" plus \"You can cancel any time before it sells.\" Nothing was listed: no PDA, no DB row, no API call. The market grid beside it is correctly empty, so the two surfaces contradict each other.",
+  "source": "diamonds-suite"
+ },
+ {
+  "severity": "P1",
+  "title": "PnL drawer shows hardcoded profit as the signed-in user's own and fakes Save/Post",
+  "file": "src/components/launchpad/TerminalBottomBar.tsx",
+  "line": 875,
+  "scenario": "Any desktop user clicks \"PnL\" in the bottom bar (mounted unconditionally, LaunchpadPageLayout:1643). PnlDrawer builds a share card from the REAL viewer (name/avatar/wallet/badges, :1392) but prices it off ungated constants PNL_TOTAL {sol:34.1,pct:18.4} and PNL_POSITIONS, so every user sees \"+34.1 SOL / +18.4%\" as their own portfolio. \"Save\" only sets state and relabels to \"Saved\"; \"Post PnL -> Quote/Repost\" only relabel to \"Quoted\"/\"Posted\" with no /api/posts call. shareToDM (:219) stashes that fabricated card and opens a real conversation, so it can be sent to another person.",
+  "evidence": "TerminalBottomBar.tsx:875 const PNL_TOTAL = { sol: 34.1, pct: 18.4 }; :1405 cur = sel===null?PNL_TOTAL:PNL_POSITIONS[sel]; :1512 onClick={()=>setSaved(true)}; :1536/:1544 setPosted(\"quote\"/\"repost\") with no network call.",
+  "source": "launchpad",
+  "sources": [
+   "launchpad",
+   "mock-gating"
+  ]
+ },
+ {
+  "severity": "P1",
+  "title": "Decks drawer Diamond marketplace confirms a purchase that never happened",
+  "file": "src/components/liveroom/decks/DecksDrawer.tsx",
+  "line": 3275,
+  "scenario": "Any viewer in a real room opens the Decks drawer's \u25c6 tab, taps Buy on a collectible, sees a SOL price breakdown (\"You pay X SOL / Seller receives \u2026\") and presses \"Confirm purchase\". The screen returns \"Purchased! <tier> #<serial> is now in your collection\" with a check badge and the grid card flips to \"Owned\" \u2014 but the provider is mounted onchainLive={false}, so buy() only debits play money. No transaction, no NFT. Every sibling action in the same file was made honest (swap says \"no trade was made\", :3043); this one was missed.",
+  "evidence": "DecksDrawer.tsx:3071-3074 `<DiamondAccountProvider initialSolBalance={DIAMOND_MARKET.solBalance} onchainLive={false}>`; :127 `const DIAMOND_MARKET = demoDiamondMarket()` (module scope, ungated). DiamondAccountProvider.tsx:171 `walletConnected = onchainLive ? \u2026 : true` and :191 returns the demo balance, so canAfford is true and Confirm is enabled.",
+  "source": "liveroom"
+ },
+ {
+  "severity": "P1",
+  "title": "Group DM messages render with no sender identity \u2014 group chats are unreadable",
+  "file": "src/components/messages/ConversationThread.tsx",
+  "line": 542,
+  "evidence": "MessageBubbleRow renders only `{hasText && <TextBubble body={m.body} fromMe={fromMe}/>}` plus a timestamp \u2014 no sender avatar or name anywhere. The thread page (messages/[id]/page.tsx:64) mounts this same component for isGroup conversations; `others` is used only in the header's \"N members\" title.",
+  "scenario": "In a 3+ member group DM, every incoming message from every participant renders as an identical left-aligned gray bubble with no name or avatar. When Alice and Bob both reply, the viewer cannot tell who wrote which message \u2014 the group-chat feature shipped in the DM build is functionally unusable for following a multi-party conversation.",
+  "source": "misc-surfaces",
+  "verdict": "REFUTED",
+  "finalSeverity": "P1",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P1",
+  "title": "Prediction-market and token-modal chat manufacture comments every 9s on real markets",
+  "file": "src/components/prediction-markets/MarketChatNewsPanel.tsx",
+  "line": 212,
+  "scenario": "A user opens a real OPEN prediction market (PredictionPageRightRail.tsx:121/133, MarketViewV2.tsx:212) or any token detail modal in voice/trading view (ModalRightColumn.tsx:483 renders LiveChatBody, the DEFAULT chat style). The panel seeds comments under invented handles (\"nightshade\", \"voltage\") and a setInterval appends another every 9s, so a market with zero real discussion looks actively debated next to its Yes/No buy form. Neighbours in the same rail gate their fixtures, and LivePredictionCard.tsx:1554 gates the identical mock chat behind DEMO_MODE.",
+  "evidence": "MarketChatNewsPanel.tsx:212-231 seeds from CHAT_SEED_COMMENTS_BY_CATEGORY + CHAT_USERNAMES; :286 `const id = setInterval(() => {...}, 9_000)` appending sim- messages; grep DEMO_MODE MarketChatNewsPanel.tsx = 0 hits. Compare LivePredictionCard.tsx:1554 `if (DEMO_MODE) {` around the same pools.",
+  "source": "mock-gating"
+ },
+ {
+  "severity": "P2",
+  "title": "Founder dashboard labels the Super Chat split 39%/61% while the values are the real 75%/25%",
+  "file": "src/app/(app)/admin/page.tsx",
+  "line": 369,
+  "scenario": "The Revenue tiles sum SuperChat.creatorAmountCents / platformAmountCents (page.tsx:150-151), written from splitSuperChatCents() at 75/25. A $1,000 month renders \"Creator / Affiliate 39% \u2192 $750\" beside \"Platform 61% \u2192 $250\". 39/61 is the affiliate referral rate, not the Super Chat split, and the SuperChatAnalytics panel on the SAME admin page says \"75% share routed out\" / \"25% to treasury\". The operator gets two contradictory splits on one screen and a label understating creator payout by 36 points.",
+  "evidence": "admin/page.tsx:369 `label=\"Creator / Affiliate 39%\"`, :375 `label=\"Platform 61%\"`; src/lib/super-chats-shared.ts:43 `export const SUPER_CHAT_CREATOR_PCT = 75;` :44 `SUPER_CHAT_PLATFORM_PCT = 25`; admin/SuperChatAnalytics.tsx:145 \"75% share routed out\", :158 \"25% to treasury\".",
+  "source": "pages-shell"
+ },
+ {
+  "severity": "P2",
+  "title": "/clips shows a random Lorem Picsum stock photo as a real clip's poster in production",
+  "file": "src/app/(app)/clips/page.tsx",
+  "line": 58,
+  "scenario": "Clip Studio posts `thumbnailUrl: isHttp(thumb) ? thumb : undefined` where thumb = reaction source thumb ?? space.backgroundUrl, so a clip cut from a space with neither is stored with thumbnailUrl null. /clips then renders that real user's clip with an unrelated third-party stock photo as its cover. The fallback is NOT behind DEMO_MODE (unlike MOCK_CLIPS on line 87), so it fires with NEXT_PUBLIC_DEMO_MODE=0, and picsum.photos is marked DEV-ONLY in next.config.ts:21-24 \u2014 once removed the poster becomes a broken image.",
+  "evidence": "clips/page.tsx:58 `thumbnailUrl: c.thumbnailUrl ?? `https://picsum.photos/seed/clip-${c.id}/640/360`` \u2014 unconditional, outside the DEMO_MODE branch on line 87. Same fallback in ClipsReelModal.tsx:84. CreateClipStudio.tsx:1202,1257 is the null source; Clip.thumbnailUrl is nullable.",
+  "source": "pages-shell"
+ },
+ {
+  "severity": "P2",
+  "title": "Creator Dashboard KPI tiles present demo launches as the creator's real numbers",
+  "file": "src/app/(app)/dashboard/page.tsx",
+  "line": 129,
+  "scenario": "A real signed-in creator with no indexed TokenLaunch rows opens /dashboard. loadLaunches returns [], so the page falls through to getDashboardDemo() and DashboardView renders the sample WOJAK/other launches. The \"My launches\" section headers carry a Demo chip, but the KPI row above does not: \"Launches 2 / 1 live / 1 graduated\", \"Combined mcap $1.2M\" and \"24h volume\" are computed from the demo rows and shown unlabelled, so the creator's headline numbers describe tokens they never launched.",
+  "evidence": "dashboard/page.tsx:127-131 `const data = rows.length > 0 ? {...demo, launches: rows.map(mapLaunch), demo: false} : demo;`; DashboardView.tsx:100-125 KpiTile \"Launches\"/\"Combined mcap\"/\"24h volume\" derive from data.launches with no `preview` flag (only \"Creator earnings\" passes preview); lib/dashboard/demo.ts:15-30 WOJAK marketCapUsd 1_240_000.",
+  "source": "mock-gating"
+ },
+ {
+  "severity": "P2",
+  "title": "Bounty-heart diamond mint is capped per bounty, not per user, so green diamonds can be farmed at scale",
+  "file": "src/app/api/bagwork/bounties/[id]/heart/route.ts",
+  "line": 38,
+  "scenario": "Each heart mints 1 real greenDiamond to the hearter and 1 to the poster (l.67-88); greenDiamonds are the Vault currency (500 = one real cNFT scan) and the DIAMONDS auction currency. The 1-hour cooldown is keyed on (bountyId, userId) (l.38-42), bounding hearts per bounty, not per account, and the route never checks bounty status/escrowStatus so UNFUNDED drafts count. Two colluding accounts (one with a $18 Matrix sub) create bounties at the 15-per-10-min cap and cross-heart every id, reaching thousands of diamonds/hour each - several free real cNFT awards per hour.",
+  "evidence": "l.38-42 `prisma.bountyHeart.findFirst({ where: { bountyId: id, userId: user.id }, ... })` - cooldown scoped to one bounty. l.82/88 `data: { greenDiamonds: { increment: posterCredit.credited } }` and `{ increment: hearterCredit.credited }`. Only guard is l.33 `bounty.posterUserId === user.id` (self-heart). Create cap: bagwork/bounties/route.ts:142 max 15 per 10 min.",
+  "source": "api-security"
+ },
+ {
+  "severity": "P2",
+  "title": "Bounty redeem reports every DB failure as terminal 409 ALREADY_SETTLED",
+  "file": "src/app/api/bagwork/bounties/[id]/redeem/route.ts",
+  "line": 145,
+  "scenario": "Winner redeems an on-chain-funded bounty; verifyBountyProgramTx has already confirmed the release tx (money moved). The DB transaction then hits any transient error (connection drop, deadlock, timeout) and the catch-all returns 409 ALREADY_SETTLED \u2014 identical to the genuine already-redeemed response. Claim stays APPROVED, winnersPaid never increments, the bounty never COMPLETES, and the payout is missing from Top Earners. The client is told the state is terminal so it stops retrying, even though a retry would heal it. Only P2002 on payoutTxSig warrants 409.",
+  "evidence": "} catch (err) {\n  if (err.message === \"ALREADY_SETTLED\") return 409;\n  console.error(\"[bagwork/redeem] settle failed:\", ...);\n  return NextResponse.json({ error: \"ALREADY_SETTLED\" }, { status: 409 });  // any error \u2192 terminal 409",
+  "source": "api-correctness"
+ },
+ {
+  "severity": "P2",
+  "title": "GET /api/launchpad/whitelist/check is an unauthenticated wallet-address to @handle deanonymization oracle",
+  "file": "src/app/api/launchpad/whitelist/check/route.ts",
+  "line": 89,
+  "scenario": "The route is public (no auth, no rate limit, stated at l.16). For any mint whose launch has whitelistBondingCurve=true it resolves ?wallet= to a User via embeddedWalletAddress OR walletAddress and returns that user's handle in the body (l.89) whether or not the wallet is on the list. An attacker first creates their own gated launch (POST /api/launchpad/metadata, kind PUMP_MAX + whitelistBondingCurve), then iterates arbitrary Solana addresses against ?mint=<theirs>&wallet=<target>, bulk-mapping every Sigma user's trading wallet to their public handle.",
+  "evidence": "l.60-65 `prisma.user.findFirst({ where: { OR: [{embeddedWalletAddress: wallet}, {walletAddress: wallet}] }, select: { id: true, username: true } })`; l.74 `const buyerUsername = user.username.toLowerCase();`; l.83-90 `return NextResponse.json({ ...decideWhitelistGate({gated:true, buyerUsername, onList: !!entry}), username: buyerUsername })`. Header l.15-16: \"Public + read-only - no auth\".",
+  "source": "api-security"
+ },
+ {
+  "severity": "P2",
+  "title": "Accepting a co-host invite 500s and strands the invite when the invitee is already a host",
+  "file": "src/app/api/streams/[id]/cohost-invites/[inviteId]/route.ts",
+  "line": 71,
+  "scenario": "Host invites listener A (invite PENDING). Before A responds, A raises a hand and the host promotes them (AudioSpaceLayout.tsx:1706), creating a StreamHost row. A then taps Accept on the still-PENDING toast (CoHostInviteToast.tsx:48). `streamHost.create` violates @@unique([streamId, userId]) (schema.prisma:865) \u2192 P2002 \u2192 no try/catch \u2192 500. The $transaction rolls back so the invite stays PENDING forever and re-tapping 500s again. Same P2002 on a double-tap race. The invite-CREATE route checks alreadyHost (cohost-invites/route.ts:46-48); accept never re-checks.",
+  "evidence": "await prisma.$transaction([\n  prisma.streamHost.create({ data: { streamId: id, userId: me.id, slot } }),  // P2002 if already a host\n  prisma.coHostInvite.update({ where: { id: inviteId }, data: { status: \"ACCEPTED\" } }),\n]);",
+  "source": "api-correctness"
+ },
+ {
+  "severity": "P2",
+  "title": "Auctions hero \"24h volume\" sums current asks on all live auctions, including zero-bid ones",
+  "file": "src/components/auctions/AuctionsView.tsx",
+  "line": 132,
+  "evidence": "L132-134 `const volumeSol = rows.filter(a => a.currency === \"SOL\").reduce((s, a) => s + a.currentBid, 0);` rendered at L185 as `<StatBox label=\"24h volume\" \u2026 money />`. `rows` is the whole LIVE board (durations up to 14 days) and getAuctions.ts:56 sets `currentBid: toDisplay(r.currentBid ?? r.startPrice)` \u2014 a zero-bid auction contributes its START PRICE.",
+  "scenario": "Board holds three SOL auctions with no bids at all, each starting at \u25ce10, listed six days ago. The hero stat box reads \"24h volume \u25ce 30\" in money-green with a glow, when actual 24h traded volume is \u25ce 0 and nothing has sold. Anyone sizing up marketplace liquidity (bidder deciding to bid, seller deciding to list) reads a fabricated figure. It also never falls as auctions settle, since settled rows simply drop off the LIVE board.",
+  "source": "diamonds-suite"
+ },
+ {
+  "severity": "P2",
+  "title": "Bid modal names the wrong leader \u2014 live topBidder state is set but never rendered",
+  "file": "src/components/auctions/BidModal.tsx",
+  "line": 342,
+  "evidence": "L62 declares `topBidder` state and L151 `setTopBidder(e.bidder)` updates it from the channel, but the JSX reads the prop: L342-343 `{auction.topBidder && phase !== \"leading\" ? <span>@{auction.topBidder} leads</span> : \u2026}`. L55-58 comment: the leader is state precisely because the prop is \"a frozen click-time snapshot\".",
+  "scenario": "AuctionsView stores the clicked row in `bidding` (L65) \u2014 a frozen snapshot; patchRow updates `rows`, not `bidding`. Viewer opens the modal while @alice leads at \u25ce10; @bob bids \u25ce12. The channel updates currentBid state so the modal shows \"Current bid \u25ce 12\", but the caption underneath still reads \"@alice leads\". If there were zero bids at open, auction.topBidder is null so the leader line never appears at all, however many live bids land.",
+  "source": "diamonds-suite"
+ },
+ {
+  "severity": "P2",
+  "title": "Collection/auction card \u22ee \"Video Overlay\" confirms an action that never runs",
+  "file": "src/components/collections/CollectionShareMenu.tsx",
+  "line": 116,
+  "evidence": "L113-117 `function videoOverlay() { /* Preview stand-in \u2026 */ flash(\"Overlay queued for your Live Room\"); }` \u2014 no fetch, no state write, no room API. Wired as a first-class item at L142. The sibling `pin()` (L102-111) really copies to the clipboard and says so, so this one breaks the file's own honesty pattern.",
+  "scenario": "On the /diamonds Collections tab the Auctions rail renders REAL rows from GET /api/auctions (DiamondsMarketplaceLanding.tsx:436-447) and each AuctionCueCard mounts this menu (L137). A user opens \u22ee on a live auction, picks \"Video Overlay\", and gets a confirmation pill: \"Overlay queued for your Live Room.\" Nothing is queued; they go to their Live Room and find no overlay. This is the exact pattern the audit closed elsewhere (\"row menus no longer confirm actions that never ran\", AUDIT-HANDOFF \u00a74) \u2014 this call site was missed.",
+  "source": "diamonds-suite"
+ },
+ {
+  "severity": "P2",
+  "title": "Auctions rail on the Collections landing labels real, live-money auctions \"sample data\"",
+  "file": "src/components/collections/DiamondsMarketplaceLanding.tsx",
+  "line": 618,
+  "evidence": "L618 `<SectionHead title=\"Auctions\" hint=\"live bidding \u00b7 sample data\" \u2026 />`, but L434-447 fetches GET /api/auctions and `if (d.auctions.length > 0) setARows(d.auctions)` \u2014 real rows replace demo whenever the board is non-empty (OPEN-DECISIONS #7: \"Implemented. Fetches the real /api/auctions board; demo rows only when it's genuinely empty\"). The hint was never updated with that fix.",
+  "scenario": "A seller lists a real SOL auction; it goes LIVE and appears on the /diamonds Collections rail with a real stretched link to /diamonds/auctions/[id]. The section header above it reads \"Auctions \u2014 live bidding \u00b7 sample data\", so a user who trusts the label skips a real auction with real bids and a running clock. The header is equally wrong in the empty case, where the rail body correctly says \"No live auctions on the rail \u2014 see the Auctions tab for the real board.\"",
+  "source": "diamonds-suite"
+ },
+ {
+  "severity": "P2",
+  "title": "Dock Fast Buy consumes the click when the wallet is unconnected \u2014 the exact trap already fixed on DexScreener",
+  "file": "src/components/dock/modules/LiveTokensModule.tsx",
+  "line": 192,
+  "evidence": "`if (!sigma.ready) { await sigma.connect(); return; }` \u2014 comment cites DexScreener onBuy as precedent, but DexScreener.tsx:1640-1648 was fixed in the audit loop to re-check readiness and CONTINUE into quote+buy after connecting (\"returning here consumed the click... nothing bought\"), with an honest toast fallback. AUDIT-HANDOFF section 4 lists that fix; nothing dispositions this sibling.",
+  "scenario": "A user with a real launch in the dock's Live Tokens module (sigma configured, non-mock entry) clicks Fast Buy before connecting a wallet. The connect flow opens, the user connects \u2014 then nothing happens: no 'Buying...' toast, no purchase, no explanation. They must find and click Fast Buy again, inconsistent with the DEX screener's quick-buy row which now completes the buy (or explains why not) after the same connect step.",
+  "source": "markets",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "Following tab latches a false 'empty'/'caught up' state on fetch failure, no retry path",
+  "file": "src/components/feed/FeedTabs.tsx",
+  "line": 253,
+  "evidence": "loadFollowing swallows network errors (catch at line 241) and treats !res.ok as an empty page: next=[], nextCursor=null \u2192 setFollowingDone(true) + setFollowingLoaded(true). No followingFailed state exists, unlike For You (forYouFailed, 190-195) and Clips (clipsFailed, 275-278) which were explicitly fixed for this exact latch. The tab-change effect (158) only reloads when !followingLoaded.",
+  "scenario": "User opens the Following tab during a transient 5xx or offline blip: the tab permanently shows 'Your Following feed is empty. Follow accounts and their posts will land here.' (line 543) even though they follow many accounts \u2014 switching tabs away and back never refetches and there is no Retry button. A failure mid-pagination instead shows a premature 'You're caught up.', silently ending the feed.",
+  "source": "social-core",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "Board Fast Buy consumes the first click when the wallet isn't connected, with no feedback",
+  "file": "src/components/launchpad/LaunchpadPageLayout.tsx",
+  "line": 705,
+  "scenario": "On the Quick Trade board a user with a configured program but no connected wallet clicks a row's Fast Buy pill. handleFastBuy clears the mock guard, enters the async block, hits if (!sigma.ready) { await sigma.connect(); return; } and returns -- no quote, no buy, no toast (the first flashItemToast sits after this branch). They connect, the board looks unchanged, and must press Fast Buy again with no hint why. The identical defect was already closed on the DEX screener (DexScreener:1643-1649). The dock copy has the same gap (dock/modules/LiveTokensModule.tsx:191).",
+  "evidence": "LaunchpadPageLayout.tsx:705-708 if (!sigma.ready) { await sigma.connect(); return; } -- silent return; first flashItemToast is at :709.",
+  "source": "launchpad"
+ },
+ {
+  "severity": "P2",
+  "title": "Bottom-bar Wallets / News / Feeds drawers and market stats are ungated fixtures",
+  "file": "src/components/launchpad/TerminalBottomBar.tsx",
+  "line": 838,
+  "scenario": "The permanently mounted bar ships four fixture surfaces with no DEMO_MODE gate, while siblings in the same file were gated (WatchlistDrawer :732) or made honest (AlertsDrawer :2341). Wallets lists invented KOL wallets with invented PnL. News prints four fabricated headlines bylined to real outlets (The Block, Cointelegraph, Decrypt, DL News). Social Feeds ships X pre-marked connected as \"@you\"; Connect only flips local state. The right cluster hardcodes SOL $171.41 / Vol $619.2M / TPS 1,803 though useSolUsd gives a live price.",
+  "evidence": "TerminalBottomBar.tsx:838 const WALLETS=[{name:\"Cupsey\",pnl:412.5,kol:true},...]; :2405 const NEWS=[{src:\"The Block\"},{src:\"Cointelegraph\"},...]; :2359 {key:\"x\",connected:true,handle:\"@you\"}; :308 <BottomStat label=\"SOL\" value=\"$171.41\"/>.",
+  "source": "launchpad"
+ },
+ {
+  "severity": "P2",
+  "title": "Menu \"Post\" swallows failures and never confirms -- silent no-op when signed out",
+  "file": "src/components/launchpad/useTokenQuote.tsx",
+  "line": 59,
+  "scenario": "A user opens the vertical-dots menu on a board row (TerminalTokenRow:560), a DEX screener row (DexScreener:1968), a holders/trades/callouts row, or the TradeView V2 header (TradeViewV2:1600) and picks \"Post\". repost() fires POST /api/posts but never checks res.ok, so a 401 from an expired session or a 5xx resolves normally and the catch never runs; the menu just closes. There is no success toast either. The user gets zero feedback in every case and on failure no Q-card is ever created. LiveCardMenu.tsx:116 does this correctly with res.ok plus a flash message.",
+  "evidence": "useTokenQuote.tsx:59-73 async function repost(launch){ try { await fetch(\"/api/posts\",{...}); } catch { /* best-effort */ } } -- no res.ok check, no user-facing result.",
+  "source": "launchpad"
+ },
+ {
+  "severity": "P2",
+  "title": "In-room Max AI answers questions with canned market commentary",
+  "file": "src/components/liveroom/max/MaxChatModal.tsx",
+  "line": 52,
+  "scenario": "Any viewer taps the Max co-host tile in a real room and asks about the token. After a delay, Max replies with the next line of a 4-item rotation \u2014 e.g. \"quick read: momentum's up and buyers are stepping in\" or \"the chart's holding its trend\" \u2014 presented in the verified Max identity as analysis of that room's actual token. A viewer can act on invented market commentary; there is no 'not available yet' label and no LLM call.",
+  "evidence": "max/MaxChatModal.tsx:51-57 `const MAX_REPLIES = [...]` with the comment \"Canned replies (the real room routes to the Max LLM + speakText TTS)\"; :196-200 `const reply = MAX_REPLIES[replyIdx.current % MAX_REPLIES.length]` appended as a `kind: \"max\"` message. No fetch/API call anywhere in the file.",
+  "source": "liveroom"
+ },
+ {
+  "severity": "P2",
+  "title": "Conversation list shows \"No messages yet\" when the inbox fetch fails (no error state, no retry)",
+  "file": "src/components/messages/ConversationList.tsx",
+  "line": 63,
+  "evidence": "`load` ends with `.catch(() => setLoading(false))` and the non-OK path stores `d.conversations ?? []`; render then hits `if (convos.length === 0)` \u2192 the \"No messages yet / Start a conversation\u2026\" empty state. Same failure-\u2260-empty class the fix-loop closed for the thread (OPEN-DECISIONS #56) but never applied to the list.",
+  "scenario": "A user with existing DM threads opens /messages on a flaky connection (or /api/conversations returns 500). The fetch fails, convos stays [], and the sidebar tells them \"No messages yet\" with onboarding copy \u2014 their real conversations appear deleted, with no retry affordance short of a full reload. The realtime inbox re-load can never fire either, since viewerId only arrives from the same failed fetch.",
+  "source": "misc-surfaces",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "Media-only 'Save to drafts' is a dead-end: server 400s EMPTY_DRAFT, UI says 'Try again' forever",
+  "file": "src/components/post/CreatePostModal.tsx",
+  "line": 279,
+  "evidence": "saveDraft sends body: body.trim() || null with no media and no quote refs; POST /api/drafts (route.ts:44-46) 400s EMPTY_DRAFT when all three are null. Every non-401 failure maps to 'Couldn't save the draft. Try again.' (285-291). The footer button (629) and close-confirmation sheet (701) are both enabled for media-only composes because isDirty counts media (241).",
+  "scenario": "User attaches photos/videos, types no text, taps close \u2192 'Save your post?' \u2192 'Save to drafts': it errors 'Couldn't save the draft. Try again.' and retrying fails identically every time \u2014 the 400 is deterministic, not transient. Their only exits are Cancel or 'Delete post'; the media cannot be saved and is lost on close, behind an error message that misrepresents a permanent rejection as a retryable one.",
+  "source": "social-core",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "Feed never reflects post edits or \u22ee moderation changes \u2014 stale props mislabel toggles",
+  "file": "src/components/post/PostActionsMenu.tsx",
+  "line": 86,
+  "evidence": "patch()/handleDelete rely on router.refresh(), but /feed rows live in FeedTabs client state (FeedTabs.tsx:106 useState(seededForYou), rendered 548-566) which never reconciles with refreshed server props. PostCard reads body/pinnedAt/promotionalLabel from those stale objects; the promo toggle sends !props.promotionalLabel (line 233) off the stale prop.",
+  "scenario": "Author edits their fresh post from the For You feed (within the 10-min window): PATCH succeeds but the feed keeps showing the pre-edit body until a full reload \u2014 the edit looks broken. After 'Add promotional label' succeeds, reopening the \u22ee still says 'Add promotional label'; clicking again re-sends true, so the label can never be removed from the feed surface. Server-rendered surfaces (profile, post detail) refresh correctly \u2014 only the client-paginated feed is wrong.",
+  "source": "social-core",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "DEMO_MODE For You mock posts miss the fixture guard: hearts/bookmarks/reposts flash on then roll back",
+  "file": "src/components/post/PostCard.tsx",
+  "line": 321,
+  "evidence": "isFixturePost only matches '__fake_' ids, but DEMO_MODE seeds the feed with MOCK_FOR_YOU_POSTS whose ids are 'p_fy_1'\u2026 (lib/mock-content.ts:234; seeded FeedTabs.tsx:96-101). Engagement writes hit /api/posts/p_fy_1/like etc., fail (no Post row) and trigger the optimistic rollback (347-353, 296-299, 399-402). The guard's own comment (316-320) names this exact symptom as the bug it fixed.",
+  "scenario": "On any demo build, a signed-in user hearts, bookmarks, or reposts a seeded For You post: the control lights, the count bumps, then ~a round-trip later it silently reverts \u2014 the 'hearts don't work' report the __fake_ guard fixed for profile fixtures, reproduced on the main feed's demo seed. Same for Set Reminder on the mock stream post (st_ronan_1 \u2192 404 \u2192 rollback). Demo-mode surface only; production feeds serve real rows and are unaffected.",
+  "source": "social-core",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "Standalone /streams/[id] shows raw gate codes ('Error: SUBSCRIBER_ONLY') instead of the gate UI",
+  "file": "src/components/stream/StreamRoom.tsx",
+  "line": 194,
+  "evidence": "setError(d.error ?? \"Failed to get token\") then renders `Error: {error}` in red. loadStreamRoomData.ts does no gate checks, so gated rooms render the shell and the token POST 403s with a bare code. The graceful handling (Subscribe CTA, \"Request access to listen\") exists only in LiveKitAudioWrapper.tsx:39-51, the modal path.",
+  "scenario": "LiveCardMenu's \"Send via DM\" shares the literal /streams/[id] URL (LiveCardMenu.tsx:125-128). A recipient without access opens the link to a subscribers-only, request-access, or token-gated room and gets a red \"Error: SUBSCRIBER_ONLY\" / \"Error: ACCESS_REQUEST_REQUIRED\" / \"Error: TOKEN_GATE_FAILED\" string with no subscribe/request/hold-the-token affordance \u2014 a dead end on the room's canonical URL, and a lost conversion for the paid subscriber gate.",
+  "source": "streams-legacy",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "Legacy live-room Decks drawer always lists three invented prediction markets",
+  "file": "src/components/stream/decks/DecksDrawer.tsx",
+  "line": 184,
+  "scenario": "In a real /streams room a viewer opens Decks -> Markets and always sees \"Will SOL close above $250 this week?\" (62% Yes, $48.2K volume), \"Will $SIGMA 2x before this stream ends?\" and \"Will the host hit 1,000 listeners today?\" - DEMO_MARKETS is spread into the list unconditionally alongside real localMarkets/pinnedMarkets. A host can then pin one of these non-existent markets into the room for the whole audience. The DEX tab below in the same file IS gated at :308, so the markets list is a missed sibling.",
+  "evidence": "DecksDrawer.tsx:184 `for (const m of [...localMarkets, ...pinnedMarkets, ...DEMO_MARKETS])`; DEMO_MARKETS defined :76-80 with invented yesPct/volumeUsd; contrast :308 `const base = !DEMO_MODE ? [] : ...` for the DEX list.",
+  "source": "mock-gating",
+  "sources": [
+   "mock-gating",
+   "streams-legacy"
+  ]
+ },
+ {
+  "severity": "P2",
+  "title": "First login provisions reserved handles (@support, @admin, @sigma) - auth.ts skips the validator",
+  "file": "src/lib/auth.ts",
+  "line": 40,
+  "evidence": "The email local-part is lowercased, stripped to [a-z0-9_] and sliced to 20, then written straight into `prisma.user.create({ data: { username } })` (auth.ts:58). No validateHandleFull / describeHandleProblem call, unlike /api/me, /api/me/bootstrap and /api/users/check-handle, which reject these via reserved-handles.ts:73 (the set includes support, admin, sigma, official, team).",
+  "scenario": "Anyone controlling support@gmail.com (or admin@, sigma@, official@) authenticates via Supabase. getCurrentUser lazily creates their Prisma row with username \"support\" before the profile step runs. If they abandon /api/me/bootstrap - the only place the reserved list is enforced - the account keeps the reserved handle permanently: it resolves in @-mention fan-out (notifications.ts:165 matches usernames verbatim), in user lists, and at their profile URL. The same path also mints sub-3-character handles that describeHandleProblem:69 rejects.",
+  "source": "lib-data"
+ },
+ {
+  "severity": "P2",
+  "title": "sendBountyTx loses broadcast signature on confirm failure; fund retry re-signs, deposit orphaned",
+  "file": "src/lib/bagwork/escrow.ts",
+  "line": 397,
+  "evidence": "sendBountyTx broadcasts (line 393) then awaits confirmTransaction (397); a post-broadcast confirm rejection throws without exposing the signature. PostBountyModal.tsx:354 sets sentSig/localStorage only after return, so its catch marks the failure retryable and re-signs; BagWorkPageLayout.tsx:229 writes its redeem/cancel stash only after return. Other money modals hoist the sig pre-confirm.",
+  "scenario": "Poster funds a bounty; the deposit broadcasts, then confirmTransaction rejects on a websocket drop while the tx lands anyway. The signature is lost, /escrow/confirm never runs, depositTxSig stays null (row UNFUNDED). Retry funding re-signs and fails preflight with a raw already-in-use error; funds sit in the on-chain vault while the bounty never goes live, and Cancel deletes the row with no refund, orphaning the escrow until the 30-90d permissionless refund is cranked manually. Same cause leaves a paid redeem stuck APPROVED with a misleading approval error.",
+  "source": "commerce",
+  "verdict": "REFUTED",
+  "finalSeverity": "P2",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P2",
+  "title": "tradePresets reads localStorage at module load, mismatching the SSR'd Terminal toolbar",
+  "file": "src/lib/launchpad/tradePresets.ts",
+  "line": 79,
+  "evidence": "`read(); // hydrate cache on module load (client)` mutates module-level `current` before hydration, and useTradePresets seeds from it: `useState(current)` (line 127). The server sees DEFAULT (active \"P1\") since read() early-returns without a window. Both sibling stores were fixed for this: useLocalFavorites:96 and useDexBoosts:123 start EMPTY and load in an effect.",
+  "scenario": "A user selects preset P2 or P3 and reloads /launchpad. TerminalBoard:328 destructures `{ active: preset }` and renders it as a text node in the always-visible toolbar chip (TerminalBoard:374). Server HTML says \"P1\", the first client render says \"P2\" -> React 19 hydration mismatch; React discards the server HTML for that root and re-renders client-side, giving a visible flash of the Terminal board plus a console error on every load for anyone who touched their trade presets.",
+  "source": "lib-data"
+ },
+ {
+  "severity": "P2",
+  "title": "Rate-limiter sweep evicts 10-minute buckets using the caller's 60-second window",
+  "file": "src/lib/rateLimit.ts",
+  "line": 80,
+  "evidence": "`if (buckets.size > 64) { for (const [k,b] of buckets) if (now - b.newest >= windowMs) buckets.delete(k); }` uses THIS call's window. SOCIAL_LIMITS mixes 60_000 windows (like/repost/bookmark/follow/block/dm) with 600_000 ones (postCreate 20, postEdit 40, comment 40, convoCreate 20). The comment claims this is fine as \"all social windows are within an order of magnitude\"; the ratio is exactly 10x.",
+  "scenario": "With ~7 concurrent users the Map exceeds 64 keys. A spammer burns postCreate's 20-per-10-minutes cap in 30 seconds, then idles 61 s. The next `like:` call from any user (windowMs 60_000) sweeps and deletes the spammer's `post:create:<id>` bucket because its newest stamp is older than 60 s. The spammer immediately gets 20 more posts. Every 10-minute cap (posts, edits, comments, conversation creates) is effectively enforced as a 1-minute cap whenever the process is busy.",
+  "source": "lib-data"
+ },
+ {
+  "severity": "P3",
+  "title": "/video zeroes every engagement count and the viewer's liked state",
+  "file": "src/app/(app)/video/page.tsx",
+  "line": 34,
+  "scenario": "The page hand-builds PostCardData with no `counts` and no `viewer` (the Prisma query includes only `bookmarks` \u2014 no likes/reposts/_count). PostCard then falls back to zeros and liked:false, so a video post with 500 likes and 40 replies renders 0/0/0 with an unfilled heart even for a viewer who liked it. This is the exact defect the audit already fixed on /bookmarks by moving to shapePosts; /video kept the bespoke shape. P3 only because no href to /video exists anywhere in src \u2014 it is reachable only by typed URL.",
+  "evidence": "video/page.tsx:34-71 emits id/body/type/createdAt/bookmarked/author/audience/gated/gate/media only; PostCard.tsx:238 `const initialCounts = post.counts ?? { likes: 0, comments: 0, bookmarks: 0, reposts: 0 };` and :232 `const initial = post.viewer ?? { liked: false, \u2026 }`. Contrast bookmarks/page.tsx:36-40.",
+  "source": "pages-shell"
+ },
+ {
+  "severity": "P3",
+  "title": "Post-signup /welcome renders inside the full app shell it was designed to replace",
+  "file": "src/app/(app)/welcome/page.tsx",
+  "line": 63,
+  "scenario": "/welcome sits in the (app) group, so AppShell mounts LeftSidebar + MainColumn + dock around it (no path exception in AppShell). The page is authored as a standalone screen \u2014 min-h-screen centred main, 112px SigmaMark lockup \u2014 deliberately matched to /login and /signup, which live in (auth) with no layout at all. Signup's own comment says the three screens should read as one branded sequence, but the third is the only one wrapped in nav chrome, and its min-h-screen inside MainColumn's padded column adds page scroll. Every new user hits this right after signup.",
+  "evidence": "welcome/page.tsx:63 `<main className=\"min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900\">` under src/app/(app)/, wrapped by (app)/layout.tsx:141 `<AppShell \u2026>`; AppShell.tsx:214/259 render LeftSidebar + MainColumn unconditionally; signup/page.tsx:321 `router.replace(`/welcome?handle=\u2026&fresh=1`)`.",
+  "source": "pages-shell"
+ },
+ {
+  "severity": "P3",
+  "title": "Merch PATCH returns 500 instead of 404 for an unknown item id",
+  "file": "src/app/api/merch/[id]/route.ts",
+  "line": 34,
+  "scenario": "An admin edits a merch item while a second admin (or the same admin in another tab) deletes it. `merchItem.update({ where: { id } })` has no existence check and no try/catch \u2192 P2025 \u2192 unhandled 500; the admin sees an opaque server error instead of 'item no longer exists'. The sibling DELETE at line 51 already handles this with `.catch(() => {})`, and drafts/[id] + orgs/[slug]/members/[memberId] use the scoped updateMany + count-0 \u2192 404 pattern.",
+  "evidence": "const item = await prisma.merchItem.update({ where: { id }, data });  // no findUnique, no catch \u2192 P2025 500",
+  "source": "api-correctness"
+ },
+ {
+  "severity": "P3",
+  "title": "Pinning a post clears the previous pin before a write that can fail, losing pin state",
+  "file": "src/app/api/posts/[id]/route.ts",
+  "line": 141,
+  "scenario": "Author pins post B from the \u22ee menu. The handler first `updateMany`s away the pin on post A, then `update`s post B. If B was deleted in another tab between the findUnique guard at line 96 and this write, the update throws P2025 with no catch \u2192 500 \u2014 but the updateMany already committed. The profile now shows NO pinned post (A unpinned, B never pinned) and the UI reports only a generic failure. The two writes need to be one transaction, or the update should run first.",
+  "evidence": "await prisma.post.updateMany({ where: { authorId: user.id, pinnedAt: { not: null } }, data: { pinnedAt: null } });\nconst updated = await prisma.post.update({ where: { id }, data: { pinnedAt: new Date() } });  // unguarded P2025",
+  "source": "api-correctness"
+ },
+ {
+  "severity": "P3",
+  "title": "Super Chat creates a PENDING row before validating the USDC destination, then 500s",
+  "file": "src/app/api/streams/[id]/super-chats/route.ts",
+  "line": 246,
+  "scenario": "A viewer sends a USDC super chat where the host has no payout wallet and SOLANA_TREASURY_ADDRESS is unset. `superChat.create` already wrote a PENDING row at line 178; only then does line 246 find no destination and return NO_RECEIVER_WALLET_CONFIGURED with status 500. The viewer gets a hard error and an orphan PENDING SuperChat row is left behind on every attempt \u2014 those rows never reach the confirm route, so they accumulate and skew PENDING-based operator reporting. Destination resolution (lines 116-123) is pure reads and could run before the insert.",
+  "evidence": "const superChat = await prisma.superChat.create({ ..., status: \"PENDING\" });   // line 178\nif (!usdcDestination || ...) return NextResponse.json({ error: \"NO_RECEIVER_WALLET_CONFIGURED\" }, { status: 500 });  // line 246",
+  "source": "api-correctness"
+ },
+ {
+  "severity": "P3",
+  "title": "LiveSpacesGrid grid wrapper is dead code with an uncaught initial fetch that spins forever",
+  "file": "src/components/feed/LiveSpacesGrid.tsx",
+  "line": 79,
+  "evidence": "fetch('/api/streams/live').then(...) has no .catch, and setLoading(false) runs only on success; the 20s auto-refresh (88-97) updates spaces but never clears loading. No surface mounts <LiveSpacesGrid> \u2014 every consumer (FeedTabs, PostCard, LiveSpacesModule, DesktopLiveRoomModal, cue-card-review) imports only LiveSpaceCard or the type.",
+  "scenario": "Latent today (the grid is never mounted), but any future mount without initialSpaces hits it: one failed first request to /api/streams/live throws an unhandled rejection and pins the Live grid on an infinite spinner even after connectivity returns, because the refresh interval never resets `loading`. Either delete the unmounted wrapper or add the catch before it is remounted.",
+  "source": "social-core",
+  "verdict": "REFUTED",
+  "finalSeverity": "P3",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P3",
+  "title": "Dead LaunchActionPanel buys with no slippage guard (minTokensOut defaults to 0n)",
+  "file": "src/components/launchpad/LaunchActionPanel.tsx",
+  "line": 122,
+  "scenario": "LaunchActionPanel is unreferenced anywhere in src (grep finds only its own definition plus doc comments), yet it is a complete wired buy surface whose submit calls sigma.buy(mintPubkey, numeric) with no opts, and useSigma.ts:610 defaults minTokensOut to 0n -- accept any fill. Every live sibling routes through useTokenTrade with getActivePreset().slippagePct (SimpleSwapPanel:184, TradeViewV2:2404) or applies applySlippage explicitly (LaunchpadPageLayout:712). Leaving an unprotected buy panel in the tree invites a future caller to re-mount it and ship sandwich-able trades.",
+  "evidence": "LaunchActionPanel.tsx:122 const result = await sigma.buy(mintPubkey, numeric); (no BuyOpts) vs useSigma.ts:610 minTokensOut: opts.minTokensOut ?? 0n.",
+  "source": "launchpad"
+ },
+ {
+  "severity": "P3",
+  "title": "Memoized board rows subscribe to useLocalFavorites for a handler that is never wired up",
+  "file": "src/components/launchpad/TerminalTokenRow.tsx",
+  "line": 455,
+  "scenario": "TerminalTokenRow calls useLocalFavorites() and defines onWatchlist(), but the round-24 menu passes only onPost/onQuotePost/onSendDM/onPinLiveRoom/onVideoOverlay/onReactVideo (:1078-1101), so onWatchlist is dead and the hook has no live consumer. The hook subscribes to the sigma:dex-favorites:sync event and holds mints in state, so starring any token anywhere (DEX star column, carousel chip, top-bar watchlist) setStates in all ~29 mounted rows. Hook-driven re-renders bypass the memo boundary added in 4203e64, so the perf work that stopped keystroke re-renders is undone by any star toggle.",
+  "evidence": "TerminalTokenRow.tsx:455 const favorites = useLocalFavorites(); :582-585 const onWatchlist = () => { setMenuOpen(false); favorites.toggle(launch.mint); }; -- onWatchlist appears nowhere else in the file.",
+  "source": "launchpad"
+ },
+ {
+  "severity": "P3",
+  "title": "PredictionActivityStream is dead code, and MarketEngagementRow's channel comment leans on it",
+  "file": "src/components/prediction-markets/PredictionActivityStream.tsx",
+  "line": 1,
+  "evidence": "grep for 'ActivityStream' across src finds zero importers \u2014 the component (which subscribes to prediction-market:${slug}) is mounted nowhere. The bet route's broadcast (src/app/api/prediction-markets/bet/route.ts:328) therefore has no client listener, and MarketEngagementRow.tsx:225-227 justifies the shared-topic design with 'Same channel the activity stream + bet route use'.",
+  "scenario": "Maintainer harm: the file advertises a live-activity feature no surface renders, and the engagement row's comment cites it as a co-subscriber of the shared channel \u2014 misleading anyone reasoning about channel lifecycle (see the P1: the shared topic is exactly where teardown bites). The next developer either re-wires a stale component or trusts a comment describing subscribers that do not exist.",
+  "source": "markets",
+  "verdict": "REFUTED",
+  "finalSeverity": "P3",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P3",
+  "title": "DecksDrawer DEX empty state reads 'No tokens match \"\".' in production",
+  "file": "src/components/stream/decks/DecksDrawer.tsx",
+  "line": 359,
+  "evidence": "{list.length === 0 && <div>No tokens match \u201c{q}\u201d.</div>} \u2014 outside DEMO_MODE base is [] (lines 308-312), so with no pinned tokens and an empty query the message interpolates the empty string.",
+  "scenario": "A production (non-demo) viewer opens Decks \u2192 DEX in a room where the host has pinned nothing: before typing anything they see the grammatically broken 'No tokens match \u201c\u201d.' instead of an honest 'nothing pinned yet' empty state \u2014 the sweep's stated goal for this exact gate.",
+  "source": "streams-legacy",
+  "verdict": "REFUTED",
+  "finalSeverity": "P3",
+  "verifyReason": "verifier died",
+  "unverified_note": "verifier fleet died on spend limit"
+ },
+ {
+  "severity": "P3",
+  "title": "useLocalFavorites: the 501st star fires the diamond reward, then silently un-stars itself",
+  "file": "src/lib/launchpad/useLocalFavorites.ts",
+  "line": 54,
+  "evidence": "writeStorage persists `[...set].slice(0, MAX_FAVORITES)` and dispatches that sliced array as the sync payload (line 69), while toggle returns the un-sliced set to state and reports `added = true` (146/151). The listener's equality check (107) sees `prev.size (501) !== next.size (500)` and overwrites state with the sliced list.",
+  "scenario": "A power user with 500 starred mints clicks the star on a 501st token. CueCardStar:64 receives `added === true` and plays the diamond-reward burst; the star renders filled. On the next microtask the sync event delivers the 500-entry payload (the new mint was dropped by the slice, since Set iteration is insertion order and it is last), apply() replaces state, and the star un-fills. The user is shown a reward for a favorite that was never saved, with no message explaining the 500 cap.",
+  "source": "lib-data"
+ }
+]
