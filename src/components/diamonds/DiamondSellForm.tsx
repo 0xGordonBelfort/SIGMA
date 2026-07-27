@@ -7,12 +7,20 @@
 // collection is demo data and "List for sale" is product-gated (listings + settlement
 // TBD), so it just confirms locally.
 import { useMemo, useState } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { Gem } from "lucide-react";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 
 // Demo "your collection" — what the viewer has revealed in The Vault and can list.
-const OWNED: Record<DiamondTier, number> = { gold: 1, blue: 2, green: 5 };
+// INVENTED holdings. This drives which tiers the "List a collectible" flow
+// offers, so outside demo it claimed the viewer owns diamonds they may never
+// have revealed — and listing one then reported success without any listing
+// being created. Demo seam only; with nothing owned the form shows its
+// empty state instead.
+const OWNED: Record<DiamondTier, number> = DEMO_MODE
+  ? { gold: 1, blue: 2, green: 5 }
+  : { gold: 0, blue: 0, green: 0 };
 
 const INPUT_CLASS =
   "h-11 w-full rounded-xl border border-ink-600 bg-ink-900 px-3.5 text-sm font-semibold tabular-nums text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none";

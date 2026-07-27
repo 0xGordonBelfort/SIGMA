@@ -872,12 +872,19 @@ function WalletsDrawer() {
 /* ── PnL ─────────────────────────────────────────────────────────── */
 
 // Per-token + total PnL. Selecting a chip re-prices the share card.
-const PNL_TOTAL = { sol: 34.1, pct: 18.4 };
-const PNL_POSITIONS = [
-  { emoji: "🐿️", ticker: "PNUT", sol: 22.4, pct: 41.2 },
-  { emoji: "💪", ticker: "GIGA", sol: 11.8, pct: 28.0 },
-  { emoji: "😺", ticker: "POPCAT", sol: -4.1, pct: -9.3 },
-];
+// INVENTED figures. These render as the signed-in user's own realised PnL
+// and feed a share card that can be posted / DM'd under their identity, so a
+// user could broadcast a +34.1 SOL result they never made. Demo seam only —
+// outside demo the drawer shows its empty state until a real positions feed
+// is wired.
+const PNL_TOTAL = DEMO_MODE ? { sol: 34.1, pct: 18.4 } : { sol: 0, pct: 0 };
+const PNL_POSITIONS = !DEMO_MODE
+  ? []
+  : [
+      { emoji: "🐿️", ticker: "PNUT", sol: 22.4, pct: 41.2 },
+      { emoji: "💪", ticker: "GIGA", sol: 11.8, pct: 28.0 },
+      { emoji: "😺", ticker: "POPCAT", sol: -4.1, pct: -9.3 },
+    ];
 
 function shortAddr(a: string): string {
   return a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a;
