@@ -181,7 +181,15 @@ export function DecksDrawer({
   const markets = useMemo(() => {
     const seen = new Set<string>();
     const out: DeckMarket[] = [];
-    for (const m of [...localMarkets, ...pinnedMarkets, ...DEMO_MARKETS]) {
+    // DEMO_MARKETS are three invented markets with invented volumes,
+    // presented in a real room as if there were live trading on them — and a
+    // host could Pin one, broadcasting the fiction to everyone. The DEX list
+    // in this file was gated in ed0fc38; this list was missed.
+    for (const m of [
+      ...localMarkets,
+      ...pinnedMarkets,
+      ...(DEMO_MODE ? DEMO_MARKETS : []),
+    ]) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
       out.push(m);
@@ -356,7 +364,11 @@ function DexBrowse({
           );
         })}
         {list.length === 0 && (
-          <div className="px-2 py-10 text-center text-[12px] text-ink-500">No tokens match “{q}”.</div>
+          <div className="px-2 py-10 text-center text-[12px] text-ink-500">
+            {q.trim()
+              ? `No tokens match “${q}”.`
+              : "Nothing pinned yet — the host's pinned tokens show up here."}
+          </div>
         )}
       </div>
     </div>
