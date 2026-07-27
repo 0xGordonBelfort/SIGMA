@@ -48,11 +48,7 @@ export async function POST(
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
 
-  // Capture the OUTGOING (current) account's refresh token so we can
-  // build a reverse link before swapping cookies.
   const sb = await createServerSupabase();
-  const { data: outgoing } = await sb.auth.getSession();
-  const outgoingRefreshToken = outgoing.session?.refresh_token ?? null;
 
   // Trade the stored refresh token for a fresh session on the linked
   // account. Supabase's setSession with a refresh_token + expired
@@ -90,33 +86,23 @@ export async function POST(
     },
   });
 
-  // Create / refresh the reverse link (B → A) so the user can hop
-  // back without re-entering credentials. We only do this when we
-  // captured a refresh token from the outgoing session.
-  if (outgoingRefreshToken && row.linked.id) {
-    try {
-      await m.upsert({
-        where: {
-          ownerId_linkedUserId: {
-            ownerId: row.linked.id,
-            linkedUserId: me.id,
-          },
-        },
-        update: {
-          refreshToken: outgoingRefreshToken,
-          lastUsedAt: new Date(),
-        },
-        create: {
-          ownerId: row.linked.id,
-          linkedUserId: me.id,
-          refreshToken: outgoingRefreshToken,
-        },
-      });
-    } catch {
-      // Best-effort — reverse link missing isn't fatal.
-    }
-  }
-
+  // NO REVERSE LINK IS CREATED HERE — deliberately.
+  //
+  // This used to capture the OUTGOING account's refresh token and store it on
+  // a LinkedAccount row owned by the account being switched INTO, so the user
+  // could hop back without re-entering credentials. That silently handed
+  // account B a session-capable credential for account A:
+  //   • whoever controls B could list it (GET is scoped to ownerId=B) and
+  //     POST .../switch to obtain a full authenticated session as A;
+  //   • A never consented — A only ever proved they hold B's password, not
+  //     the reverse;
+  //   • A could not remove it — DELETE 403s unless you are the row's owner.
+  // The concrete failure: an operator signs into a member's account to debug
+  // and permanently grants that member one-click access to the admin account.
+  //
+  // Linking is an explicit, password-proving action, so hopping back is a
+  // link the user can create themselves. Convenience does not justify issuing
+  // a credential for an account whose owner never opted in.
   // The SSR client already wrote the new cookies during setSession.
   // Touch the cookie store to make sure Next flushes them on this
   // response.
