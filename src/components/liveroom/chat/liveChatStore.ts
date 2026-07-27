@@ -67,12 +67,33 @@ const AUTO_LINES: { username: string; body: string }[] = [
 ];
 
 const CAP = 60;
+const EMPTY: LiveChatMsg[] = [];
 
-let messages: LiveChatMsg[] = SEED;
+// SEED is a fabricated conversation between invented accounts (ivy / kai /
+// devon). It used to be the initial state of EVERY room, so a real room
+// opened with a chat log nobody wrote — and, because this store is
+// module-scoped, that log then persisted across rooms. Demo seam only.
+let messages: LiveChatMsg[] = DEMO_MODE ? SEED : [];
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let autoIdx = 0;
+let currentRoomId: string | null = null;
 let seq = 0;
+
+/**
+ * Scope the log to a room. This store is module-scoped, so without this the
+ * messages from the last room were still on screen after switching rooms
+ * (LiveRoomController remounts the room via key={roomId}, but a module-level
+ * array survives that). Call from an effect, never during render.
+ */
+export function resetLiveChatForRoom(roomId: string): void {
+  if (currentRoomId === roomId) return;
+  currentRoomId = roomId;
+  messages = DEMO_MODE ? SEED : EMPTY;
+  autoIdx = 0;
+  seq = 0;
+  emit();
+}
 
 function emit() {
   for (const l of listeners) l();
@@ -130,6 +151,8 @@ export function useLiveChat(): LiveChatMsg[] {
   return useSyncExternalStore(
     subscribe,
     () => messages,
-    () => SEED
+    // Server snapshot must match the client's initial state or hydration
+    // mismatches; both are empty outside DEMO_MODE.
+    () => (DEMO_MODE ? SEED : EMPTY)
   );
 }

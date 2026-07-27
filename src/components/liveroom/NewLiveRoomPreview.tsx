@@ -17,6 +17,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { resetLiveChatForRoom } from "./chat/liveChatStore";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -504,10 +505,19 @@ export function NewLiveRoomPreview({
   // pointed at the latest closure). Stops NEW fires while parked (minimized) —
   // but in-flight follow-ups are deliberately left to run so a Super Chat that
   // was on screen at minimize-time still clears (not frozen on restore).
+  // Scope the shared chat log to THIS room — the store is module-scoped, so
+  // without this the previous room's messages stayed on screen after a switch.
+  useEffect(() => {
+    if (roomId) resetLiveChatForRoom(roomId);
+  }, [roomId]);
+
   const fireIncomingRef = useRef(fireIncomingSuperChat);
   fireIncomingRef.current = fireIncomingSuperChat;
   useEffect(() => {
     if (paused) return;
+    // Invented Super Chats from invented senders, fired into every real room
+    // (and read aloud by the Max co-host). Demo seam only.
+    if (!DEMO_MODE) return;
     const first = window.setTimeout(() => fireIncomingRef.current(), 3500);
     const iv = window.setInterval(() => fireIncomingRef.current(), 13000);
     return () => {
@@ -585,18 +595,23 @@ export function NewLiveRoomPreview({
   // explosion + the diamond that flutters onto the diamond counter.
   const [diamondAwardKey, setDiamondAwardKey] = useState(0);
   // Pending incoming requests from listeners.
-  const [speakRequests, setSpeakRequests] =
-    useState<SpeakRequest[]>(SEED_REQUESTS);
+  // SEED_REQUESTS / the seeded stage below are demo furniture: invented
+  // people (some gold-verified) shown as if they were really in the room.
+  const [speakRequests, setSpeakRequests] = useState<SpeakRequest[]>(
+    DEMO_MODE ? SEED_REQUESTS : []
+  );
   // Everyone on stage (NOT the host), each with INDEPENDENT flags. Devon = a
   // co-host, Ivy = a muted speaker.
-  const [stage, setStage] = useState<StageParticipant[]>([
-    // Both seeded video-ON so the Video content mode shows a populated 3-tile
-    // grid (host + Devon + Ivy) out of the box — that's where the X-style name
-    // bubbles + speaking fade live. Toggle either off in the Current Stage
-    // controls to see the 1-up / 2-up layouts.
-    { host: COHOST, cohost: true, video: true, muted: false },
-    { host: SPEAKER_IVY, cohost: false, video: true, muted: false },
-  ]);
+  const [stage, setStage] = useState<StageParticipant[]>(
+    DEMO_MODE
+      ? [
+          // Seeded video-ON so the Video content mode shows a populated
+          // 3-tile grid (host + Devon + Ivy) out of the box.
+          { host: COHOST, cohost: true, video: true, muted: false },
+          { host: SPEAKER_IVY, cohost: false, video: true, muted: false },
+        ]
+      : []
+  );
   // Which participant is the room host (hand-off flips this). A joined
   // embedded room seeds the REAL host from the opener's meta — the viewer is
   // the host only in their own room (key={roomId} remounts per room, so the
@@ -762,9 +777,14 @@ export function NewLiveRoomPreview({
     !stageIds.has(viewer.userId)
       ? [{ ...viewer, isCreator: false }]
       : []),
-    ...LISTENERS.filter(
-      (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
-    ),
+    // LISTENERS are three invented accounts (Kai / Lea / Mo). Padding a real
+    // room's audience with people who aren't there overstates the room and
+    // makes the listener count a lie — demo seam only.
+    ...(DEMO_MODE
+      ? LISTENERS.filter(
+          (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
+        )
+      : []),
   ];
   const hosts: MobileHost[] = [
     currentHost,
@@ -944,6 +964,11 @@ export function NewLiveRoomPreview({
   // explosion. Mock: no real payment/award — the production money + grant path
   // is a separate follow-up.
   const handleSuperChatSend = (send: SuperChatSend) => {
+    // No payment is taken and no diamonds are actually granted here (the money
+    // + grant path is a separate follow-up), so outside DEMO_MODE this must
+    // not tick the viewer's real diamond counter or fire an award animation —
+    // that reads as a completed purchase that never happened.
+    if (!DEMO_MODE) return;
     setDiamondTotal((d) => d + send.diamonds);
     setSuperChatAward((prev) => ({
       key: (prev?.key ?? 0) + 1,
