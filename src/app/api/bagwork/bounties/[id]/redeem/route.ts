@@ -140,8 +140,20 @@ export async function POST(
     if (err instanceof Error && err.message === "ALREADY_SETTLED") {
       return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
     }
-    // Unique violation on payoutTxSig → this signature already settled a share.
+    // Only a UNIQUE violation on payoutTxSig means this signature really did
+    // already settle a share (P2002). Everything else — a dropped connection,
+    // a timeout, any transient failure — used to be reported as the same
+    // terminal 409, telling the client the payout was permanently settled
+    // when it may not have run at all, so the claimant stopped retrying and
+    // the escrow sat unreleased. Surface those as 500 so the retry path works.
     console.error("[bagwork/redeem] settle failed:", err instanceof Error ? err.message : err);
-    return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === "P2002") {
+      return NextResponse.json({ error: "ALREADY_SETTLED" }, { status: 409 });
+    }
+    return NextResponse.json({ error: "SETTLE_FAILED" }, { status: 500 });
   }
 }

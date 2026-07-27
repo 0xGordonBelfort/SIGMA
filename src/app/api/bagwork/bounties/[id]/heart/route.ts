@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { resolveEarnCredits } from "@/lib/diamonds/credit";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +35,18 @@ export async function POST(
     // No self-farming: hearting your own bounty would mint yourself diamonds.
     return NextResponse.json({ error: "OWN_BOUNTY" }, { status: 403 });
   }
+
+  // The per-bounty cooldown below bounds hearts on ONE bounty, but each
+  // heart mints REAL greenDiamonds (the Vault + auction currency) to both
+  // parties — so hearting many different bounties was unbounded. Two
+  // colluding accounts could create bounties at the 15-per-10-min cap and
+  // cross-heart every id, minting thousands of diamonds an hour. This is the
+  // missing PER-USER ceiling on diamond-minting hearts.
+  const mintGate = rateLimit(`bagwork:heart:${user.id}`, {
+    max: 60,
+    windowMs: 60 * 60 * 1000,
+  });
+  if (!mintGate.ok) return rateLimited(mintGate.retryAfterMs);
 
   const last = await prisma.bountyHeart.findFirst({
     where: { bountyId: id, userId: user.id },

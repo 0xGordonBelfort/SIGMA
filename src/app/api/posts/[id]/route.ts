@@ -137,15 +137,20 @@ export async function PATCH(
       return NextResponse.json({ post: updated });
     }
     case "pin": {
-      // Only one pinned post per profile — clear any existing pin first.
-      await prisma.post.updateMany({
-        where: { authorId: user.id, pinnedAt: { not: null } },
-        data: { pinnedAt: null },
-      });
-      const updated = await prisma.post.update({
-        where: { id },
-        data: { pinnedAt: new Date() },
-      });
+      // Only one pinned post per profile. These two writes must be ATOMIC:
+      // done separately, a failure on the second (deleted post, dropped
+      // connection) left the profile with the old pin already cleared and no
+      // new one set — the user silently lost their pin and had to re-pin.
+      const [, updated] = await prisma.$transaction([
+        prisma.post.updateMany({
+          where: { authorId: user.id, pinnedAt: { not: null } },
+          data: { pinnedAt: null },
+        }),
+        prisma.post.update({
+          where: { id },
+          data: { pinnedAt: new Date() },
+        }),
+      ]);
       return NextResponse.json({ post: updated });
     }
     case "unpin": {
