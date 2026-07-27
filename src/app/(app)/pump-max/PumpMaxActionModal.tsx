@@ -23,6 +23,8 @@ import { Loader2, X } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { PUMP_MAX, type PumpMaxFeedEntry } from "@/lib/pump-max";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
 
 interface Props {
   launch: PumpMaxFeedEntry;
@@ -186,9 +188,19 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
       const mintPubkey = new PublicKey(launch.mint!);
       if (claimable) {
         await sigma.claimPresale(mintPubkey);
+      } else if (isLive) {
+        // LIVE (bonding-curve) buy — this needs a slippage guard. It used to
+        // fall through to the presale branch below, so sigma.buy defaulted
+        // minTokensOut to 0n: the trade would accept ANY number of tokens
+        // out, leaving the buyer sandwichable for their entire input. The
+        // justification in the old comment ("presale contributions ignore
+        // min-out on-chain") is true for presales only — this modal also
+        // serves live launches (isLive, line 39).
+        const quote = await sigma.quoteBuy(mintPubkey, numericAmount);
+        const minTokensOut = applySlippage(quote, getActivePreset().slippagePct);
+        await sigma.buy(mintPubkey, numericAmount, { minTokensOut });
       } else {
-        // Presale contributions ignore min-out on-chain — sigma.buy
-        // defaults minTokensOut to 0, matching LaunchActionPanel.
+        // Presale contribution — fixed price, min-out is ignored on-chain.
         await sigma.buy(mintPubkey, numericAmount);
       }
       setSubmitting(false);
