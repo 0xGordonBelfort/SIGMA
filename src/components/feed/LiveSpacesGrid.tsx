@@ -6,11 +6,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { Avatar } from "@/components/ui/Avatar";
-import { LiveBadge } from "@/components/ui/LiveBadge";
 import { Heart, Headphones, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MOCK_LIVE_SPACES, truncateLiveTitle } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { CuePill } from "@/components/cuecards/CreatorTokenCueCard";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import {
@@ -22,6 +22,15 @@ import {
   flashItemToast,
   standardItemActions,
 } from "@/components/launchpad/standardItemActions";
+// App-standard heart cooldown (sigma:heart:<id> localStorage stamp, 1h
+// window) — the same convention useCardEngagement / CueCardAvatar use, so
+// a live-space heart behaves like every other cue heart: survives reload,
+// can't be re-fired within the hour, and syncs across simultaneous mounts
+// (grid + dock + timeline embed) via a window event keyed on the space id.
+import { onCooldown, stamp } from "@/components/launchpad/CueCardAvatar";
+
+const heartKey = (id: string) => `sigma:heart:${id}`;
+const HEART_EVENT = "sigma:space-heart";
 
 export interface LiveSpaceCardData {
   id: string;
@@ -137,6 +146,21 @@ export function LiveSpaceCard({
   const diamondRef = useRef<HTMLSpanElement>(null);
   const [hearted, setHearted] = useState(false);
   const [heartBump, setHeartBump] = useState(0);
+  // Hydrate the persisted cooldown (client-only — SSR renders unhearted)
+  // and follow hearts fired from OTHER mounts of the same space.
+  useEffect(() => {
+    if (onCooldown(heartKey(space.id))) {
+      setHearted(true);
+      setHeartBump(1);
+    }
+    const onPeerHeart = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== space.id) return;
+      setHearted(true);
+      setHeartBump(1);
+    };
+    window.addEventListener(HEART_EVENT, onPeerHeart);
+    return () => window.removeEventListener(HEART_EVENT, onPeerHeart);
+  }, [space.id]);
   const hearts = seedHearts(space.id) + heartBump;
   const diamonds = seedDiamonds(space.id) + heartBump;
   const join = () =>
@@ -177,11 +201,11 @@ export function LiveSpaceCard({
           join();
         }
       }}
-      className="group block w-full cursor-pointer overflow-hidden rounded-2xl border border-ink-600 bg-ink-800 text-left transition hover:border-white/50"
+      className="group block w-full cursor-pointer text-left"
     >
       {/* ── ART — clean, no overlaid info. ── */}
       <div
-        className="relative aspect-[16/9] w-full"
+        className="relative aspect-[16/9] w-full overflow-hidden rounded-2xl border border-ink-600 transition group-hover:border-white"
         style={
           space.backgroundUrl
             ? {
@@ -195,12 +219,16 @@ export function LiveSpaceCard({
         {!space.backgroundUrl && (
           <div className="absolute inset-0 bg-gradient-to-br from-ink-700 to-ink-900" />
         )}
+        {/* Status pill — the canonical CuePill, top-right of the art like
+            every other cue card (green pulse dot). Replaces the bespoke
+            LiveBadge that used to sit in the info row. */}
+        <CuePill label="LIVE" />
       </div>
 
-      {/* ── INFO BLOCK — badges row, title, host row. ── */}
-      <div className="p-3">
+      {/* ── INFO BLOCK — plain surface below the art (V15: the art is
+          the only bordered element; no card box). ── */}
+      <div className="pt-3">
         <div className="flex items-center gap-2">
-          <LiveBadge />
           <span className="text-[10px] uppercase text-ink-300 font-semibold tracking-wide">
             {space.mode === "AUDIO" ? "Audio space" : "Video room"}
           </span>
@@ -229,7 +257,14 @@ export function LiveSpaceCard({
               {host.displayName ?? host.username}
             </div>
             <div className="text-[10px] text-ink-400 truncate leading-tight">
-              @{host.username}
+              {/* r22 handle cap — the same 10-char rule the token, presale
+                  and market cue cards apply via CreatorRow's
+                  truncateHandle, so a long handle can't push the row's
+                  layout around on the narrowest mounts. */}
+              @
+              {host.username.length > 10
+                ? `${host.username.slice(0, 10)}…`
+                : host.username}
             </div>
           </div>
           {space.hosts.length > 1 && (
@@ -265,9 +300,13 @@ export function LiveSpaceCard({
             aria-label={hearted ? "Hearted" : "Heart this space"}
             title={`${hearts.toLocaleString()} hearts`}
             onClick={() => {
-              if (hearted) return;
+              if (hearted || onCooldown(heartKey(space.id))) return;
               setHearted(true);
               setHeartBump((b) => b + 1);
+              stamp(heartKey(space.id));
+              window.dispatchEvent(
+                new CustomEvent(HEART_EVENT, { detail: space.id })
+              );
               const rect = heartRef.current?.getBoundingClientRect() ?? null;
               if (rect) {
                 rewards?.rewardFromHeart({
