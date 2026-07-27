@@ -29,7 +29,7 @@
 //     wallet + followers), 𝕏 (social/contract links), T10 pill (holder
 //     breakdown). Smaller stats expose a title tooltip.
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -374,7 +374,13 @@ function BondingCurveFrame({ pct }: { pct: number }) {
   );
 }
 
-export function TerminalTokenRow({
+// Memo boundary (perf, 2026-07-26): the board re-renders on every search
+// keystroke / quick-buy edit at the column level; without this, all ~29
+// mounted rows re-render per keypress. Props are stable by construction —
+// BoardColumn pins its callbacks (see TerminalBoard) and `entry` identity
+// only changes when the feed refreshes — so memo turns typing into a
+// filter-only re-render. Named function inside memo keeps devtools names.
+export const TerminalTokenRow = memo(function TerminalTokenRow({
   entry,
   onOpen,
   onFastBuy,
@@ -1391,7 +1397,7 @@ export function TerminalTokenRow({
     {dmModal}
     </>
   );
-}
+});
 
 /* ── Reusable bits ───────────────────────────────────────────── */
 

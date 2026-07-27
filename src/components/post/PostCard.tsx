@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   Bookmark,
   BookmarkCheck,
@@ -190,7 +190,11 @@ export interface PostCardData {
   onQuotePost?: never; // not on data; handled via prop on PostCard
 }
 
-export function PostCard({
+// Memo boundary (perf, 2026-07-26): feed pagination re-renders the whole
+// column 2-3x per appended page; post objects keep their identity across
+// appends and FeedTabs pins onDeleted, so memo limits those renders to
+// the NEW page's cards. Callers passing inline props simply opt out.
+export const PostCard = memo(function PostCard({
   post,
   onQuoteRequested,
   embedded,
@@ -780,7 +784,7 @@ export function PostCard({
       )}
     </article>
   );
-}
+});
 
 /* ── GatedContentWall ──────────────────────────────────────────────
  * The locked-content stand-in for redacted subscriber-only posts —

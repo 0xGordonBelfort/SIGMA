@@ -32,6 +32,12 @@ export function CueAgeStamp({
     <span
       data-testid="cue-age"
       data-fresh={fresh ? "true" : "false"}
+      // Relative-to-now content can never hydrate byte-identical: the
+      // client render happens seconds after SSR (and preview fixtures mint
+      // createdAt relative to now), so React logged a mismatch on every
+      // board load. Suppression is the sanctioned fix for timestamps —
+      // the client value is the correct one.
+      suppressHydrationWarning
       title={new Date(createdAt).toLocaleString()}
       className={
         "shrink-0 font-bold tabular-nums " +

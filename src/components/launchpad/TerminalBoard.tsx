@@ -15,7 +15,7 @@
 // The trending cue rail is owned by the parent (pinned above the board),
 // not rendered here.
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import {
   Coins,
@@ -166,6 +166,24 @@ function BoardColumn({
     proOnly: false,
   });
 
+  // Pinned row callbacks — TerminalTokenRow is memoized, so its props
+  // must be referentially stable across search keystrokes. The refs track
+  // the parent's latest handlers without widening the identity deps;
+  // handleFastBuy re-pins only when quickBuy changes (the rows re-render
+  // then anyway — the pill shows the amount).
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
+  const onFastBuyRef = useRef(onFastBuy);
+  onFastBuyRef.current = onFastBuy;
+  const handleOpen = useCallback(
+    (entry: TerminalEntry) => onOpenRef.current(entry),
+    []
+  );
+  const handleFastBuy = useCallback(
+    (entry: TerminalEntry) => onFastBuyRef.current(entry, quickBuy),
+    [quickBuy]
+  );
+
   const q = `${globalQ} ${colQ.trim().toLowerCase()}`.trim();
   const terms = q.split(/\s+/).filter(Boolean);
   const searched = terms.length
@@ -273,8 +291,8 @@ function BoardColumn({
               key={entry.launch.mint}
               entry={entry}
               quickBuySol={quickBuy}
-              onOpen={onOpen}
-              onFastBuy={(e) => onFastBuy(e, quickBuy)}
+              onOpen={handleOpen}
+              onFastBuy={handleFastBuy}
             />
           ))
         )}
