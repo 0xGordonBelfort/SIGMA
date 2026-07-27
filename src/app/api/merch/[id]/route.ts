@@ -31,6 +31,17 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+  // A non-existent id raised P2025 out of update() and surfaced as an
+  // unhandled 500. Answer 404 — the client can distinguish "gone" from
+  // "server broke" and stop retrying.
+  const existing = await prisma.merchItem.findUnique({
+    where: { id },
+    select: { id: true },
+  });
+  if (!existing) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   const item = await prisma.merchItem.update({
     where: { id },
     data,

@@ -4,7 +4,7 @@
 // allowlist.
 //
 //   GET ?mint=<base58>&wallet=<base58>
-//     → { allowed, gated, reason, username }
+//     → { allowed, gated, reason }   (NO username — see below)
 //
 // Resolution: wallet → User (embeddedWalletAddress or legacy
 // walletAddress) → username → membership in LaunchWhitelistEntry for the
@@ -16,12 +16,24 @@
 // no auth, no rate-limit beyond the platform default.
 
 import { NextResponse } from "next/server";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { prisma } from "@/lib/prisma";
 import { decideWhitelistGate } from "@/lib/launchpad/whitelist";
 
 const BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export async function GET(req: Request) {
+  // Public + unauthenticated by design (the gate must answer for a wallet
+  // that has not signed in yet), so bound enumeration: without this, the
+  // route could be swept across address space to probe whitelist membership.
+  const ip =
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = rateLimit(`whitelist:check:${ip}`, {
+    max: 60,
+    windowMs: 60_000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   const { searchParams } = new URL(req.url);
   const mint = searchParams.get("mint");
   const wallet = searchParams.get("wallet");
@@ -65,10 +77,11 @@ export async function GET(req: Request) {
   });
 
   if (!user) {
-    return NextResponse.json({
-      ...decideWhitelistGate({ gated: true, buyerUsername: null, onList: false }),
-      username: null,
-    });
+    // `username` is deliberately NOT echoed — see the note on the success
+    // response below.
+    return NextResponse.json(
+      decideWhitelistGate({ gated: true, buyerUsername: null, onList: false })
+    );
   }
 
   const buyerUsername = user.username.toLowerCase();
@@ -80,12 +93,13 @@ export async function GET(req: Request) {
     select: { id: true },
   });
 
-  return NextResponse.json({
-    ...decideWhitelistGate({
-      gated: true,
-      buyerUsername,
-      onList: !!entry,
-    }),
-    username: buyerUsername,
-  });
+  // The @handle is NOT returned. This route is public and unauthenticated,
+  // so echoing it turned any wallet address into a Sigma identity lookup:
+  // an attacker creates one whitelist-gated launch, then iterates arbitrary
+  // Solana addresses against it to bulk-map every user's trading wallet to
+  // their public handle. Every caller (SimpleSwapPanel, ModalRightColumn,
+  // MobileLiveLayout) reads only `allowed` / `reason`, so nothing needs it.
+  return NextResponse.json(
+    decideWhitelistGate({ gated: true, buyerUsername, onList: !!entry })
+  );
 }
