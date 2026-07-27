@@ -39,6 +39,9 @@ interface Bucket {
   stamps: number[];
   /** Newest timestamp — used for cheap whole-bucket eviction. */
   newest: number;
+  /** The window this bucket was created with. The sweep must evict using
+   *  the bucket's OWN window, not the caller's — see the sweep below. */
+  windowMs: number;
 }
 
 const buckets = new Map<string, Bucket>();
@@ -77,7 +80,12 @@ export function rateLimit(
   // because all social windows are within an order of magnitude.
   if (buckets.size > 64) {
     for (const [k, b] of buckets) {
-      if (now - b.newest >= windowMs) buckets.delete(k);
+      // Evict on the BUCKET's window, not this call's. Sweeping with the
+      // caller's windowMs meant a 60s-window route could delete a 10-minute
+      // bucket whose newest event was only 2 minutes old — silently handing
+      // that key a fresh quota and defeating the longer limit (the bounty
+      // create cap, the launch-metadata cap, the vanity-mint cap).
+      if (now - b.newest >= b.windowMs) buckets.delete(k);
     }
   }
 
@@ -106,7 +114,7 @@ export function rateLimit(
   }
 
   fresh.push(now);
-  buckets.set(key, { stamps: fresh, newest: now });
+  buckets.set(key, { stamps: fresh, newest: now, windowMs });
   return { ok: true };
 }
 

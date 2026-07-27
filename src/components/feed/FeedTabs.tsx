@@ -114,6 +114,11 @@ export function FeedTabs({
 
   // Following state — ISO feed-timestamp cursor from the server.
   const [followingPosts, setFollowingPosts] = useState<PostCardData[]>([]);
+  // A failed /following fetch used to fall through to the SAME path as an
+  // empty response: nextCursor stayed null, followingDone latched true, and
+  // the tab showed "you're all caught up" forever with no retry. Tracked so
+  // the error is surfaced instead.
+  const [followingFailed, setFollowingFailed] = useState(false);
   const [followingCursor, setFollowingCursor] = useState<string | null>(null);
   const [followingDone, setFollowingDone] = useState(false);
   const [followingLoaded, setFollowingLoaded] = useState(false);
@@ -237,9 +242,16 @@ export function FeedTabs({
           const data = await res.json();
           next = data.posts ?? [];
           nextCursor = (data.nextCursor as string | null) ?? null;
+          setFollowingFailed(false);
+        } else {
+          // Surface it and leave the cursor alone so Retry re-requests the
+          // SAME page rather than silently ending pagination.
+          setFollowingFailed(true);
+          return;
         }
       } catch {
-        /* network / 5xx — fall through to the empty state */
+        setFollowingFailed(true);
+        return;
       }
       setFollowingPosts((prev) => {
         if (replace) return next;
@@ -570,6 +582,13 @@ export function FeedTabs({
             <FeedLoadError
               label="Couldn't load more posts."
               onRetry={() => loadForYou()}
+            />
+          )}
+
+          {tab === "following" && followingFailed && !followingLoading && (
+            <FeedLoadError
+              label="Couldn't load your Following feed."
+              onRetry={() => loadFollowing(followingCursor, followingPosts.length === 0)}
             />
           )}
 
