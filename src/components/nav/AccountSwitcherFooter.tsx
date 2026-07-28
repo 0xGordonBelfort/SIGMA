@@ -69,6 +69,7 @@ import {
   connectPhantomWallet,
   connectMetaMaskWallet,
 } from "@/lib/wallet/connectWallet";
+import { clearUserLocalState } from "@/lib/clearUserLocalState";
 
 /**
  * Max linked-extras a single Sigma session can hold simultaneously.
@@ -291,6 +292,10 @@ export function AccountSwitcherFooter({
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error ?? `Switch failed (${res.status})`);
       }
+      // A switch changes the acting user exactly as much as a sign-out
+      // does, so the same wipe applies — this is the path that leaked most
+      // often, since switching accounts is a first-class feature here.
+      clearUserLocalState();
       onSwitched?.();
     } catch (e) {
       alert((e as Error).message);
@@ -306,6 +311,11 @@ export function AccountSwitcherFooter({
       // server component re-renders against the cleared cookie.
       await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
     } finally {
+      // Wipe per-user browser storage. No sigma:* key is user-scoped, so
+      // without this the next account signing in on this browser inherits
+      // the previous user's hearts, watchlist, wallet, trade presets and —
+      // worst — their armed one-click quickbuy amount.
+      clearUserLocalState();
       window.location.href = "/";
     }
   }
