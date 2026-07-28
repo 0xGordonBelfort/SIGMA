@@ -191,6 +191,12 @@ model User {
   // models for the full lifecycle (PENDING → LIVE → GRADUATED).
   launchesCreated      TokenLaunch[]          @relation("LaunchesCreated")
   claimedGrindedMints  GrindedMint[]          @relation("ClaimedGrindedMints")
+
+  // ── Tester programme back-relations ──
+  testerWhitelistEntry TesterWhitelist[] @relation("TesterWhitelistUser")
+  testerWhitelistAdded TesterWhitelist[] @relation("TesterWhitelistAddedBy")
+  testerFundingsSent   TesterFunding[]   @relation("TesterFundingSentBy")
+  testerReports        TesterReport[]    @relation("TesterReportReporter")
   // Launches whose Whitelist-Only Bonding Curve this user is allowed to
   // buy on. Resolved from the creator's @handle list at creation time.
   whitelistedLaunches  LaunchWhitelistEntry[] @relation("WhitelistedLaunches")
@@ -2917,4 +2923,99 @@ model BountyHeart {
   @@unique([bountyId, userId, hourBucket])
   @@index([bountyId, userId, createdAt])
   @@index([userId, createdAt])
+}
+
+/// ── Tester programme ──────────────────────────────────────────────────
+/// Supports a closed beta of up to ~30 testers exercising the on-chain
+/// flows (launch, bonding curve, DEX, pools, live rooms, escrow, prediction
+/// markets, pre-sales). Founder-only administration; see src/lib/admin.ts.
+
+model TesterWhitelist {
+  id String @id @default(cuid())
+
+  /// Solana address approved to receive test SOL and run gated flows.
+  walletAddress String  @unique
+  /// Optional link to a Sigma account, when the tester has one.
+  userId        String?
+  user          User?   @relation("TesterWhitelistUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  /// Free-form label so the founder can tell entries apart (name, handle…).
+  label String?
+  note  String?
+
+  /// Soft disable — revoking access keeps the funding history intact.
+  active Boolean @default(true)
+
+  addedById String
+  addedBy   User   @relation("TesterWhitelistAddedBy", fields: [addedById], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  fundings TesterFunding[]
+
+  @@index([active])
+  @@index([userId])
+}
+
+/// One record per test-SOL disbursement. Written ONLY after a signature is
+/// confirmed, so this doubles as the audit trail for the dev wallet.
+model TesterFunding {
+  id String @id @default(cuid())
+
+  whitelistId String
+  whitelist   TesterWhitelist @relation(fields: [whitelistId], references: [id], onDelete: Cascade)
+
+  /// Denominated in lamports to avoid float drift on an on-chain amount.
+  lamports BigInt
+  /// Confirmed transaction signature. Unique so a retry cannot double-record
+  /// the same send.
+  signature String @unique
+
+  sentById String
+  sentBy   User   @relation("TesterFundingSentBy", fields: [sentById], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([whitelistId])
+}
+
+enum TesterReportKind {
+  BUG
+  BLOCKER
+  FEEDBACK
+}
+
+enum TesterReportStatus {
+  OPEN
+  TRIAGED
+  RESOLVED
+  WONT_FIX
+}
+
+/// A tester-submitted issue: short description + optional screenshots.
+model TesterReport {
+  id String @id @default(cuid())
+
+  reporterId String
+  reporter   User   @relation("TesterReportReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+
+  kind        TesterReportKind   @default(BUG)
+  status      TesterReportStatus @default(OPEN)
+  /// Which flow the tester was in — free text so it never blocks a report.
+  area        String?
+  description String
+
+  /// Uploaded screenshot URLs (S3), in display order.
+  screenshotUrls String[]
+
+  /// Context captured automatically so the founder can reproduce.
+  pageUrl   String?
+  userAgent String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, createdAt])
+  @@index([reporterId])
 }
