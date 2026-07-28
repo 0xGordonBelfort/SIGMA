@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { isAdminUser } from "@/lib/admin";
 
 function slugify(name: string) {
   return name
@@ -71,6 +72,17 @@ export async function POST(req: Request) {
     slug = `${slugify(data.name)}-${suffix}`;
   }
 
+  // Founders create orgs at ZERO COST. Every org used to be born
+  // PENDING_PAYMENT, but badges.ts and bagwork/entitlement.ts both require
+  // status ACTIVE — so a founder-created org granted no gold check, no Δ for
+  // its members, and no entitlement until a payment that founders are
+  // explicitly exempt from (the FOUNDER bypass in entitlement.ts). That made
+  // the platform org impossible to stand up.
+  //
+  // isAdminUser() is the same predicate the entitlement resolver uses
+  // (isAdmin flag OR FOUNDER_EMAIL), so this cannot drift from it.
+  const founderOwned = isAdminUser(user);
+
   const org = await prisma.organization.create({
     data: {
       name: data.name,
@@ -79,7 +91,7 @@ export async function POST(req: Request) {
       websiteUrl: data.websiteUrl || null,
       badgeUrl: data.badgeUrl || null,
       ownerId: user.id,
-      status: "PENDING_PAYMENT",
+      status: founderOwned ? "ACTIVE" : "PENDING_PAYMENT",
     },
   });
 
