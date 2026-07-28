@@ -61,6 +61,13 @@ export async function updateSession(request: NextRequest) {
   // already created a session, so redirecting authed users away from
   // /signup would permanently skip it on any mid-flow reload.
   const isAuthRoute = request.nextUrl.pathname.startsWith("/login");
+  // ?switch=1 means "I want to sign in as somebody else". Without this the
+  // bounce below made account switching IMPOSSIBLE: an already-signed-in
+  // user visiting /login was redirected to /feed before the form rendered,
+  // so they stayed on the old account and it looked like the new sign-in
+  // had landed on the wrong profile. The login page signs the stale session
+  // out when it sees this flag.
+  const wantsSwitch = request.nextUrl.searchParams.get("switch") === "1";
 
   if (isProtected && !user) {
     const url = request.nextUrl.clone();
@@ -69,7 +76,7 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  if (isAuthRoute && user) {
+  if (isAuthRoute && user && !wantsSwitch) {
     const url = request.nextUrl.clone();
     url.pathname = "/feed";
     return NextResponse.redirect(url);

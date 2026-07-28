@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { clearUserLocalState } from "@/lib/clearUserLocalState";
 import { Input } from "@/components/ui/Input";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { Button } from "@/components/ui/Button";
@@ -26,6 +27,32 @@ function LoginInner() {
   // exchange). Surface it instead of dropping the user on a pristine form
   // while they wait for a sign-in that already failed.
   const callbackError = params.get("error");
+
+  // ?switch=1 — arriving here to sign in as a DIFFERENT account. Any stale
+  // session must go first: otherwise the old cookie survives, the middleware
+  // sends the next request straight back to /feed, and the user appears to
+  // have "signed in" as the previous account. Also clears the per-user
+  // sigma:* browser state so the incoming account can't inherit the
+  // previous one's hearts, watchlist, wallet or quick-buy amount.
+  const wantsSwitch = params.get("switch") === "1";
+  const [switchReady, setSwitchReady] = useState(!wantsSwitch);
+  useEffect(() => {
+    if (!wantsSwitch) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        /* best effort — still clear local state and show the form */
+      }
+      clearUserLocalState();
+      if (!cancelled) setSwitchReady(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantsSwitch]);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -67,6 +94,16 @@ function LoginInner() {
     setMagicLoading(false);
     if (error) setError(error.message);
     else setNotice("Check your email for the magic link.");
+  }
+
+  // Hold the form until the stale session is actually cleared, so a submit
+  // can't race the sign-out and re-authenticate the OLD account.
+  if (!switchReady) {
+    return (
+      <main className="min-h-screen flex items-center justify-center px-6 bg-ink-900">
+        <p className="text-sm text-ink-400">Signing out of the current account…</p>
+      </main>
+    );
   }
 
   return (
