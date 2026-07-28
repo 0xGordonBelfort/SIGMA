@@ -93,13 +93,20 @@ export async function getBadgesForUsers(
       // real slug/name/badgeUrl), so when one exists the founder entry keeps
       // its custom image but yields the check to it. With no org, the
       // founder badge is the only source and keeps the check.
-      const orgWillProvideCheck = activeOrgOwnerIds.has(u.id);
+      // When the founder owns an ACTIVE org, that org is the authoritative
+      // source of BOTH the gold check and the platform image — so the
+      // synthetic "_founder" entry is skipped entirely rather than merely
+      // losing its check. Emitting it anyway added a THIRD glyph (the
+      // founder's custom image, itself a Δ), which is how the row rendered
+      // "Δ · gold · Δ". With no org the founder entry is the only badge
+      // source and is kept, check included.
+      if (activeOrgOwnerIds.has(u.id)) continue;
       arr.push({
         kind: "FOUNDER",
         orgSlug: "_founder",
         orgName: "Founder",
         badgeUrl: u.founderBadgeUrl ?? null,
-        goldCheck: !orgWillProvideCheck,
+        goldCheck: true,
       });
       map.set(u.id, arr);
     }

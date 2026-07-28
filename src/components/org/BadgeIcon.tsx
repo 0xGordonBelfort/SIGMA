@@ -32,8 +32,16 @@ export function DeltaGlyph({ size, title }: { size: number; title: string }) {
       role="img"
     >
       <title>{title}</title>
-      {/* Equilateral-ish Δ sized to match VerifiedCheck's optical weight. */}
-      <path d="M12 3.5 21 20.5 H3 Z" />
+      {/* Height-matched to VerifiedCheck. Both glyphs share a 24x24 viewBox
+          and the same width/height, but the DRAWN extents differed: the
+          scalloped shield spans ~1.5-22.5 (21 units) while this triangle
+          spanned y 3.5-20.5 — 17 units, or 19.5 once the 2.5 stroke is
+          added (±1.25 per edge). That 1.5-unit shortfall is why the Δ and
+          the check didn't sit in unison on the same row.
+          Now y 2.75-21.25 => stroked 1.5-22.5, exactly the shield's extent.
+          X is scaled by the same factor about the centre so the triangle
+          keeps its proportions. */}
+      <path d="M12 2.75 21.75 21.25 H2.25 Z" />
     </svg>
   );
 }
@@ -167,7 +175,29 @@ export function BadgeRow({
   size?: number;
   max?: number;
 }) {
-  const shown = badges.slice(0, max);
+  // Canonical order + dedupe, applied HERE because BadgeRow is the single
+  // render path for badges app-wide (per the badge contract), so fixing it
+  // once fixes every surface.
+  //
+  // Was: raw array order from getBadgesForUsers — FOUNDER, ORG, DELTA. For a
+  // founder who owns the org and holds a seat that painted
+  // "Δ · gold · Δ": the founder's custom image (a Δ), then the gold check,
+  // then the team Δ. Two deltas, and a delta BEFORE the gold check.
+  //
+  // Rule: the gold check always leads, then exactly one Δ, then anything
+  // else. At most one of each.
+  const ordered = (() => {
+    const gold = badges.filter((b) => b.goldCheck);
+    const deltas = badges.filter((b) => !b.goldCheck && b.kind === "DELTA");
+    const rest = badges.filter((b) => !b.goldCheck && b.kind !== "DELTA");
+    return [
+      ...(gold.length ? [gold[0]] : []),
+      ...(deltas.length ? [deltas[0]] : []),
+      ...rest,
+    ];
+  })();
+
+  const shown = ordered.slice(0, max);
   if (shown.length === 0) return null;
   return (
     <span className="inline-flex items-center gap-0.5 align-middle ml-1">
