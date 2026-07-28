@@ -723,7 +723,10 @@ function FooterWalletPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      // z-[310]: same modal tier, one step ABOVE the sign-in modal, because
+      // this one can be opened from that flow and must stack on top of it.
+      // (Was z-[100] — also below the tier, same blocking bug.)
+      className="fixed inset-0 z-[310] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="w-full max-w-sm rounded-3xl border border-ink-700 bg-ink-800 overflow-hidden">
@@ -838,6 +841,14 @@ function AddAccountModal({
   onClose: () => void;
   onAdded: () => void;
 }) {
+  // Portaled to <body> — see the return below. This modal renders inline
+  // inside the left-nav <aside>, and `position: fixed` escapes OVERFLOW
+  // clipping but NOT a parent STACKING CONTEXT: confined to the aside's
+  // layer, the profile banner and nav chrome painted over it no matter how
+  // high its z-index went, swallowing clicks and keystrokes. The portfolio
+  // panel above already solves this the same way.
+  const [portalReady, setPortalReady] = useState(false);
+  useEffect(() => setPortalReady(true), []);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -880,9 +891,18 @@ function AddAccountModal({
     }
   }
 
-  return (
+  if (!portalReady) return null;
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
+      // z-[300] = the app's MODAL TIER (32 components sit there). This was
+      // z-[60], far below it, so the profile banner, nav chrome and even the
+      // switcher's own siblings — the wallet modal (z-[100]) and the
+      // portfolio panel (zIndex 120) — painted OVER the sign-in window,
+      // swallowing clicks and keystrokes. Kept BELOW the house toast strip
+      // (z-[600]) and popovers (z-[1000]) so confirmations still surface
+      // above it.
+      className="fixed inset-0 z-[300] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <form
@@ -939,6 +959,7 @@ function AddAccountModal({
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body
   );
 }
