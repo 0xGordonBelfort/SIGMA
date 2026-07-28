@@ -78,6 +78,12 @@ const getLayoutLinkedAccounts = unstable_cache(
               username: true,
               displayName: true,
               avatarUrl: true,
+              // The switcher shows each linked account's wallet, so it has
+              // to be SELECTED — this query returned only identity fields,
+              // which is why the nav rendered no address at all. Prefer the
+              // Privy embedded wallet; fall back to a connected external one.
+              embeddedWalletAddress: true,
+              walletAddress: true,
             },
           },
         },

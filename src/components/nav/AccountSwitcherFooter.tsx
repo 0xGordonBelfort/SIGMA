@@ -87,7 +87,18 @@ export interface LinkedAccountRow {
     username: string;
     displayName: string | null;
     avatarUrl: string | null;
+    /** Privy embedded wallet. Preferred over walletAddress for display. */
+    embeddedWalletAddress?: string | null;
+    /** Externally connected wallet — fallback when there's no embedded one. */
+    walletAddress?: string | null;
   };
+}
+
+/** first4…last4, the same shape used elsewhere in the app for Solana
+ *  addresses (they're base58, not 0x-prefixed hex). */
+function truncateAddress(a: string | null | undefined): string | null {
+  if (!a) return null;
+  return a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a;
 }
 
 export interface AccountSwitcherFooterProps {
@@ -446,8 +457,30 @@ export function AccountSwitcherFooter({
                 key={a.id}
                 type="button"
                 onClick={() => switchTo(a.id)}
-                title={`Switch to @${a.user.username}`}
-                aria-label={`Switch to @${a.user.username}`}
+                // The address rides the tooltip + accessible name rather than
+                // rendering inline: this is a deliberately compact overlapping
+                // avatar cluster (-ml-2.5), and inline text would break the
+                // frozen footer layout. Prefer the Privy embedded wallet, fall
+                // back to a connected external one, and say so plainly when an
+                // account has neither instead of showing an empty gap.
+                title={
+                  truncateAddress(
+                    a.user.embeddedWalletAddress ?? a.user.walletAddress
+                  )
+                    ? `Switch to @${a.user.username} · ${truncateAddress(
+                        a.user.embeddedWalletAddress ?? a.user.walletAddress
+                      )}`
+                    : `Switch to @${a.user.username} · no wallet yet`
+                }
+                aria-label={
+                  truncateAddress(
+                    a.user.embeddedWalletAddress ?? a.user.walletAddress
+                  )
+                    ? `Switch to @${a.user.username}, wallet ${truncateAddress(
+                        a.user.embeddedWalletAddress ?? a.user.walletAddress
+                      )}`
+                    : `Switch to @${a.user.username}, no wallet yet`
+                }
                 className={
                   "shrink-0 h-9 w-9 rounded-full overflow-hidden ring-2 ring-black hover:ring-white transition relative " +
                   (i === 0 ? "" : "-ml-2.5")
