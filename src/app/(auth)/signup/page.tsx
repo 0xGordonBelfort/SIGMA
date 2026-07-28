@@ -55,6 +55,7 @@ import { Input } from "@/components/ui/Input";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { Button } from "@/components/ui/Button";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { LandingShell } from "@/components/landing/LandingShell";
 import { Avatar } from "@/components/ui/Avatar";
 import {
   Camera,
@@ -337,7 +338,12 @@ function SignupInner() {
   /* ── Render ────────────────────────────────────────────────────── */
 
   return (
-    <main className="min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900">
+    // The signup sequence now sits on the BRANDED landing shell (dark base,
+    // grid, green radial, animated creator bubbles) instead of the flat gray
+    // bg-ink-900 page it used to wear — so arriving from the landing's green
+    // "Create account" button is visually continuous rather than a jarring
+    // drop onto an unbranded form.
+    <LandingShell stageMaxWidth="440px">
       <div className="w-full max-w-sm">
         {/* Big Sigma mark above the heading. The tight `mb-2` (and the
             `mt-0` on the heading inside AccountStep) makes the mark
@@ -381,7 +387,7 @@ function SignupInner() {
           />
         )}
       </div>
-    </main>
+    </LandingShell>
   );
 }
 
