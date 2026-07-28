@@ -393,6 +393,109 @@ function SignupInner() {
 
 /* ─── Step 1 ─────────────────────────────────────────────────────── */
 
+/** Google / Apple sign-up. Calls the REAL Supabase OAuth entry point and
+ *  routes back through /auth/callback, the same handler the magic-link flow
+ *  uses (so the post-signup redirect logic is shared, not forked).
+ *
+ *  If a provider isn't enabled in the Supabase project, signInWithOAuth
+ *  returns an error — surfaced verbatim rather than swallowed, because a
+ *  button that silently does nothing is what these used to be. */
+// Which providers are ENABLED in the Supabase project. Comma-separated,
+// e.g. NEXT_PUBLIC_AUTH_PROVIDERS="google,apple".
+//
+// This gate exists because signInWithOAuth does a FULL-PAGE redirect to
+// Supabase's /authorize endpoint. If the provider isn't enabled there,
+// Supabase renders raw JSON —
+//   {"code":400,...,"msg":"Unsupported provider: provider is not enabled"}
+// — and the client-side error handler below never gets to run, because the
+// browser has already left the page. So a button for a provider that isn't
+// configured is strictly worse than no button. Unset ⇒ nothing renders,
+// which is why these were pulled from the landing originally.
+const ENABLED_PROVIDERS = new Set(
+  (process.env.NEXT_PUBLIC_AUTH_PROVIDERS ?? "")
+    .split(",")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+function OAuthDivider() {
+  if (!ENABLED_PROVIDERS.size) return null;
+  return (
+    <div className="my-4 flex items-center gap-3" aria-hidden="true">
+      <span className="h-px flex-1 bg-ink-700" />
+      <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
+        or
+      </span>
+      <span className="h-px flex-1 bg-ink-700" />
+    </div>
+  );
+}
+
+function OAuthButtons() {
+  const supabase = createClient();
+  const [busy, setBusy] = useState<"google" | "apple" | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+
+  async function start(provider: "google" | "apple") {
+    setOauthError(null);
+    setBusy(provider);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider,
+      options: { redirectTo: `${window.location.origin}/auth/callback` },
+    });
+    if (error) {
+      setOauthError(error.message);
+      setBusy(null);
+    }
+    // On success the browser navigates to the provider — nothing to do.
+  }
+
+  const showGoogle = ENABLED_PROVIDERS.has("google");
+  const showApple = ENABLED_PROVIDERS.has("apple");
+  if (!showGoogle && !showApple) return null;
+
+  return (
+    <div className="space-y-2.5">
+      {showGoogle && (
+      <button
+        type="button"
+        onClick={() => start("google")}
+        disabled={busy !== null}
+        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[12px] border border-ink-600 bg-white text-[14px] font-bold text-[#1f1f1f] transition hover:-translate-y-px hover:bg-white/90 disabled:opacity-60"
+      >
+        <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.6 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.8 6.1C12.3 13.2 17.7 9.5 24 9.5z" />
+          <path fill="#4285F4" d="M46.1 24.6c0-1.6-.1-3.1-.4-4.6H24v9.1h12.4c-.5 2.9-2.2 5.3-4.7 7l7.6 5.9c4.4-4.1 6.8-10.750 6.8-17.4z" />
+          <path fill="#FBBC05" d="M10.4 28.7c-.5-1.5-.8-3-.8-4.7s.3-3.2.8-4.7l-7.8-6.1C1 16.3 0 20 0 24s1 7.7 2.6 10.8l7.8-6.1z" />
+          <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.8 2.3-8.3 2.3-6.3 0-11.7-3.7-13.6-9.8l-7.8 6.1C6.5 42.6 14.6 48 24 48z" />
+        </svg>
+        {busy === "google" ? "Opening Google…" : "Sign up with Google"}
+      </button>
+      )}
+
+      {showApple && (
+      <button
+        type="button"
+        onClick={() => start("apple")}
+        disabled={busy !== null}
+        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[12px] border border-ink-600 bg-black text-[14px] font-bold text-white transition hover:-translate-y-px hover:bg-black/80 disabled:opacity-60"
+      >
+        <svg width="16" height="18" viewBox="0 0 14 17" fill="currentColor" aria-hidden="true">
+          <path d="M11.6 9c0-1.7 1.4-2.6 1.5-2.6-.8-1.2-2-1.4-2.5-1.4-1.1-.1-2.1.6-2.6.6-.5 0-1.4-.6-2.3-.6-1.2 0-2.3.7-2.9 1.8-1.2 2.1-.3 5.3.9 7 .6.8 1.3 1.8 2.2 1.8.9 0 1.2-.6 2.3-.6 1 0 1.3.6 2.3.5 1 0 1.6-.8 2.2-1.7.7-1 1-1.9 1-2 0 0-1.9-.7-1.9-2.8zM9.8 3.4c.5-.6.8-1.4.7-2.3-.7 0-1.6.5-2.1 1.1-.5.5-.9 1.4-.7 2.2.8.1 1.6-.4 2.1-1z" />
+        </svg>
+        {busy === "apple" ? "Opening Apple…" : "Sign up with Apple"}
+      </button>
+      )}
+
+      {oauthError && (
+        <p className="text-[12px] leading-snug text-red-400">
+          {oauthError}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function AccountStep({
   showMobileUpsell,
   email,
@@ -449,6 +552,17 @@ function AccountStep({
           </p>
         )}
       </div>
+
+      {/* ── Social sign-up ──────────────────────────────────────────
+          These were removed at one point because they were DECORATIVE —
+          a provider logo that just opened the password form. They are
+          wired to real supabase.auth.signInWithOAuth now, so they either
+          complete a genuine OAuth round-trip or surface the provider
+          error. They do not pretend. */}
+      {/* Both render nothing when no provider is enabled, so the email form
+          stands alone rather than sitting under an orphaned "or" rule. */}
+      <OAuthButtons />
+      <OAuthDivider />
 
       <form onSubmit={onSubmit} className="space-y-3">
         <Input
