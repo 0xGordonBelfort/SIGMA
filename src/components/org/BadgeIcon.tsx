@@ -2,6 +2,7 @@
 // Renders a single badge with org name as tooltip.
 import Image from "next/image";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 
 export type BadgeKind = "ORG" | "FOUNDER" | "DELTA" | "GREEN_MATRIX";
@@ -16,6 +17,11 @@ export type BadgeKind = "ORG" | "FOUNDER" | "DELTA" | "GREEN_MATRIX";
  *  members get in feeds. This is the single canonical Δ — never fork a
  *  local copy (a diverged green preview vs the shipped amber badge is
  *  exactly the bug that rule exists to prevent). */
+/** Slugs treated as the first-party platform org. Their badge renders the
+ *  Sigma mark instead of a generated letter tile. `_founder` is the
+ *  synthetic founder entry emitted when no ACTIVE org exists. */
+const PLATFORM_ORG_SLUGS = new Set(["sigma", "_founder"]);
+
 export function DeltaGlyph({ size, title }: { size: number; title: string }) {
   return (
     <svg
@@ -38,10 +44,14 @@ export function DeltaGlyph({ size, title }: { size: number; title: string }) {
           spanned y 3.5-20.5 — 17 units, or 19.5 once the 2.5 stroke is
           added (±1.25 per edge). That 1.5-unit shortfall is why the Δ and
           the check didn't sit in unison on the same row.
-          Now y 2.75-21.25 => stroked 1.5-22.5, exactly the shield's extent.
-          X is scaled by the same factor about the centre so the triangle
-          keeps its proportions. */}
-      <path d="M12 2.75 21.75 21.25 H2.25 Z" />
+          Height-matched to the shield (stroked 1.5-22.5), then scaled to
+          0.9 about the centre (12,12) — the exact-match version read ~10%
+          too tall next to the check, because the triangle's flat base and
+          apex fill their bounding box far more completely than the shield's
+          rounded scallops do. Same factor on both axes, so proportions are
+          unchanged:
+            y 2.75->3.68, 21.25->20.33   x 2.25->3.23, 21.75->20.78 */}
+      <path d="M12 3.68 20.78 20.33 H3.23 Z" />
     </svg>
   );
 }
@@ -109,6 +119,23 @@ export function BadgeIcon({
     // verified mark on its own.
     if (badge.goldCheck) {
       return <VerifiedCheck size={size} title={badge.orgName} />;
+    }
+    // The PLATFORM org renders the real Sigma mark — the Σ in its
+    // rounded-square frame, the same component the landing bubbles and the
+    // signup/login lockups use. Rendering the component (rather than
+    // pointing badgeUrl at an exported PNG) keeps every surface on one
+    // source, so the badge, the org header and the bubbles cannot drift.
+    // Scoped to the platform slug ON PURPOSE: applying it to every
+    // logo-less org would make third-party orgs look like Sigma.
+    if (PLATFORM_ORG_SLUGS.has(badge.orgSlug)) {
+      return (
+        <span
+          title={badge.orgName}
+          className="inline-flex items-center align-middle shrink-0"
+        >
+          <SigmaMark size={size} title={badge.orgName} />
+        </span>
+      );
     }
     // ORG affiliate badge with no image (e.g. mock-content data, or
     // an org that hasn't uploaded a logo yet) — render a polished
