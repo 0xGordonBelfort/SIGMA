@@ -16,6 +16,10 @@ import "server-only";
 //   • DELTA    — ACTIVE OrganizationMember of an ACTIVE org ($9/seat/mo)
 //   • FOUNDER  — isAdmin / FOUNDER_EMAIL (product decision 2026-07-08: founders
 //                bypass the paywall; this is the one non-precedented branch)
+//   • WHITELIST — an OrgWhitelistEntry for this user. The founder grants
+//                affiliate access by @handle WITHOUT payment; the row is the
+//                grant. Mirrored in badges.ts so the Δ mark and the
+//                entitlement can never disagree.
 
 import { prisma } from "@/lib/prisma";
 import { isAdminUser } from "@/lib/admin";
@@ -26,7 +30,7 @@ export async function canPostBounty(
 ): Promise<BagWorkEligibility> {
   if (!userId) return { ok: false, reason: "UNAUTHENTICATED" };
 
-  const [user, matrixSub, ownedOrg, membership] = await Promise.all([
+  const [user, matrixSub, ownedOrg, membership, whitelisted] = await Promise.all([
     prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, isAdmin: true, email: true },
@@ -51,6 +55,10 @@ export async function canPostBounty(
       },
       select: { id: true },
     }),
+    prisma.orgWhitelistEntry.findUnique({
+      where: { userId },
+      select: { id: true },
+    }),
   ]);
 
   // Founder/admin bypass first (product decision), then the paid tiers in
@@ -59,6 +67,9 @@ export async function canPostBounty(
   if (matrixSub) return { ok: true, via: "MATRIX" };
   if (ownedOrg) return { ok: true, via: "GOLD_ORG" };
   if (membership) return { ok: true, via: "DELTA" };
+  // Founder-granted, unpaid. Last so a real paid tier is reported when the
+  // user has both — the badge UI keys off `via` for what to render.
+  if (whitelisted) return { ok: true, via: "WHITELIST" };
 
   return { ok: false, reason: "NOT_SUBSCRIBED" };
 }

@@ -154,7 +154,13 @@ export interface TopEarnerVM {
   demo?: boolean;
 }
 
-export type BountyEntitlementVia = "MATRIX" | "GOLD_ORG" | "DELTA" | "FOUNDER";
+export type BountyEntitlementVia =
+  | "MATRIX"
+  | "GOLD_ORG"
+  | "DELTA"
+  | "FOUNDER"
+  /** Founder-granted affiliate access via OrgWhitelistEntry — no payment. */
+  | "WHITELIST";
 
 export interface BagWorkEligibility {
   ok: boolean;
