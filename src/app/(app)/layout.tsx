@@ -27,6 +27,69 @@ const getLayoutBadges = unstable_cache(
   { revalidate: 30 }
 );
 
+// The remaining shell queries were UNCACHED, so every navigation re-ran a
+// six-way fan-out just to paint chrome that barely changes: a founder lookup
+// + follow check, two follow counts, and the linked-accounts list. Stacked on
+// the auth round-trips, that was the critical path for every page.
+//
+// unstable_cache keys on the ARGUMENTS, so passing userId scopes each entry
+// per user — no cross-account bleed. 30s matches the points/badges helpers
+// above; follower counts and the account switcher tolerate that staleness.
+const getLayoutFollowCounts = unstable_cache(
+  async (userId: string) => {
+    const [followers, following] = await Promise.all([
+      prisma.follow.count({ where: { followingId: userId } }),
+      prisma.follow.count({ where: { followerId: userId } }),
+    ]);
+    return { followers, following };
+  },
+  ["app-layout-follow-counts"],
+  { revalidate: 30 }
+);
+
+const getLayoutFounderPrompt = unstable_cache(
+  async (userId: string) => {
+    const founder = await getFounderUser();
+    if (!founder || founder.id === userId) return false;
+    const existing = await prisma.follow.findUnique({
+      where: {
+        followerId_followingId: { followerId: userId, followingId: founder.id },
+      },
+      select: { id: true },
+    });
+    return !existing;
+  },
+  ["app-layout-founder-prompt"],
+  { revalidate: 30 }
+);
+
+const getLayoutLinkedAccounts = unstable_cache(
+  async (userId: string) => {
+    try {
+      const m = (prisma as any).linkedAccount;
+      if (!m?.findMany) return [];
+      return await m.findMany({
+        where: { ownerId: userId },
+        orderBy: { lastUsedAt: "desc" },
+        include: {
+          linked: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              avatarUrl: true,
+            },
+          },
+        },
+      });
+    } catch {
+      return [];
+    }
+  },
+  ["app-layout-linked-accounts"],
+  { revalidate: 30 }
+);
+
 export default async function AppLayout({
   children,
 }: {
@@ -88,60 +151,17 @@ export default async function AppLayout({
     // run yet — the drawer simply renders no avatars in that case.
     linkedAccounts,
   ] = await Promise.all([
-    (async () => {
-      const founder = await getFounderUser();
-      if (!founder || founder.id === user.id) return false;
-      const existing = await prisma.follow.findUnique({
-        where: {
-          followerId_followingId: {
-            followerId: user.id,
-            followingId: founder.id,
-          },
-        },
-        select: { id: true },
-      });
-      return !existing;
-    })(),
-    prisma.follow.count({ where: { followingId: user.id } }),
-    prisma.follow.count({ where: { followerId: user.id } }),
+    // All six are now cached per user (30s) — see the helpers at the top of
+    // this file. This block used to run six uncached queries on EVERY
+    // navigation just to paint shell chrome.
+    getLayoutFounderPrompt(user.id),
+    getLayoutFollowCounts(user.id).then((c) => c.followers),
+    getLayoutFollowCounts(user.id).then((c) => c.following),
     getLayoutPoints(user.id),
     getLayoutBadges(user.id),
-    (async (): Promise<
-      {
-        id: string;
-        user: {
-          id: string;
-          username: string;
-          displayName: string | null;
-          avatarUrl: string | null;
-        };
-      }[]
-    > => {
-      try {
-        const m = (prisma as any).linkedAccount;
-        if (!m?.findMany) return [];
-        const rows = await m.findMany({
-          where: { ownerId: user.id },
-          orderBy: { lastUsedAt: "desc" },
-          include: {
-            linked: {
-              select: {
-                id: true,
-                username: true,
-                displayName: true,
-                avatarUrl: true,
-              },
-            },
-          },
-        });
-        return rows.map((r: any) => ({
-          id: r.id,
-          user: r.linked,
-        }));
-      } catch {
-        return []; // falls back to empty list
-      }
-    })(),
+    getLayoutLinkedAccounts(user.id).then((rows: any[]) =>
+      rows.map((r) => ({ id: r.id, user: r.linked }))
+    ),
   ]);
 
   return (
