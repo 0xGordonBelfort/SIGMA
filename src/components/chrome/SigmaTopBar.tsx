@@ -746,7 +746,7 @@ export function SigmaTopBar({
                 />
                 <SettingsToggleRow
                   label="MEV protection"
-                  desc="Not active yet — no private relay is wired, so this preference is stored but nothing routes through one."
+                  desc="Route buys through the Jito block engine as a bundle instead of the public mempool. Costs a 0.001 SOL tip per trade (Jito requires one). Needs NEXT_PUBLIC_JITO_RELAY_URL — without it this stays off and trades go out normally."
                   checked={quickBuy.mevProtection}
                   onChange={(v) => writeQuickBuy({ ...quickBuy, mevProtection: v })}
                 />
