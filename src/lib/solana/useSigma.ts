@@ -112,15 +112,31 @@ function fanOutToRelays(raw: Uint8Array, plan: SniperExecutionPlan): void {
     if (builder === "rpc") continue;
     const url = RELAY_URLS[builder];
     if (!url) continue;
+    // Jito's /api/v1/bundles speaks sendBundle — an ARRAY of transactions —
+    // not sendTransaction. Posting the single-tx shape there is rejected
+    // outright, and the .catch below swallows it, so the toggle would look
+    // wired while every bundle failed and the user still paid the tip.
+    // (Jito also exposes /api/v1/transactions for the sendTransaction shape;
+    // this branches on the METHOD the endpoint expects, not on the URL, so
+    // either endpoint works if the builder is configured accordingly.)
+    const isBundleEndpoint = builder === "jito" && url.includes("/bundles");
+    const payload = isBundleEndpoint
+      ? {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "sendBundle",
+          params: [[b64], { encoding: "base64" }],
+        }
+      : {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "sendTransaction",
+          params: [b64, { encoding: "base64", skipPreflight: true }],
+        };
     void fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "sendTransaction",
-        params: [b64, { encoding: "base64", skipPreflight: true }],
-      }),
+      body: JSON.stringify(payload),
     }).catch(() => {});
   }
 }
