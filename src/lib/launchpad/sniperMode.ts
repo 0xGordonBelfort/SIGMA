@@ -19,6 +19,7 @@ import {
   getComputeUnitPriceMicroLamports,
 } from "@/lib/priorityFee";
 import { getActivePreset, type TradePreset } from "./tradePresets";
+import { readQuickBuy } from "@/lib/quickbuy";
 
 /** A block builder / relay we can submit through. */
 export type TxBuilder = "rpc" | "jito" | "bloxroute";
@@ -80,6 +81,36 @@ export function resolveSniperPlan(
   preset: TradePreset = getActivePreset()
 ): SniperExecutionPlan {
   if (!preset.sniper) {
+    // MEV protection (⚡ dropdown) — a SEPARATE intent from sniping.
+    //
+    // Sniping is about SPEED: multiply the fee, skip preflight, fan out to
+    // every builder. MEV protection is about not being front-run: send the
+    // trade to the Jito block engine as a bundle rather than broadcasting it
+    // into the public mempool, at the user's NORMAL priority fee.
+    //
+    // The tip is not optional — Jito will not accept a bundle without one —
+    // so this path costs the base tip (0.001 SOL) per trade. The toggle's
+    // description says so; a "free" MEV toggle would be a lie.
+    //
+    // "rpc" stays in the builder list as a FALLBACK: if the relay is
+    // unconfigured or rejects the bundle, the trade must still land rather
+    // than silently failing because a protection preference was on.
+    // Only take this path when a Jito relay is ACTUALLY configured. Without
+    // NEXT_PUBLIC_JITO_RELAY_URL, fanOutToRelays skips the jito builder — so
+    // enabling the toggle would attach the tip and still broadcast over the
+    // public RPC, charging 0.001 SOL for no protection at all. Unconfigured
+    // ⇒ fall through to the standard plan (no tip, no false promise).
+    const jitoConfigured = Boolean(process.env.NEXT_PUBLIC_JITO_RELAY_URL);
+    if (jitoConfigured && readQuickBuy().mevProtection) {
+      return {
+        sniper: false,
+        computeUnitPriceMicroLamports: getComputeUnitPriceMicroLamports(),
+        tipLamports: SNIPER_BASE_TIP_LAMPORTS,
+        skipPreflight: false,
+        maxRetries: 1,
+        builders: ["jito", "rpc"],
+      };
+    }
     return {
       sniper: false,
       computeUnitPriceMicroLamports: getComputeUnitPriceMicroLamports(),

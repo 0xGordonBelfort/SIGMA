@@ -133,7 +133,12 @@ async function submitRawTransaction(
   raw: Uint8Array,
   plan: SniperExecutionPlan
 ): Promise<string> {
-  if (plan.sniper) fanOutToRelays(raw, plan);
+  // Gate on the PLAN'S BUILDERS, not on plan.sniper. MEV protection produces
+  // a non-sniper plan whose builders are ["jito", "rpc"]; gating on `sniper`
+  // meant that tx attached the Jito tip and then went out over the PUBLIC RPC
+  // only — the user paying 0.001 SOL for exactly zero protection. Any plan
+  // naming a non-rpc builder now fans out.
+  if (plan.builders.some((b) => b !== "rpc")) fanOutToRelays(raw, plan);
   let lastErr: unknown;
   for (let attempt = 0; attempt <= plan.maxRetries; attempt++) {
     try {
