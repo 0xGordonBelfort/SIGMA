@@ -78,17 +78,28 @@ export async function getBadgesForUsers(
   // Founder badge — gold check + custom image. Strictly identified by
   // FOUNDER_EMAIL. isAdmin is intentionally NOT a path here so promoted
   // moderators don't accidentally surface a founder checkmark to viewers.
+  // Owners of an ACTIVE org, precomputed so the founder branch below can see
+  // whether a REAL org will already contribute a gold check.
+  const activeOrgOwnerIds = new Set(ownedOrgs.map((o) => o.ownerId));
+
   for (const u of users) {
     const isFounder =
       !!u.email && u.email.toLowerCase() === FOUNDER_EMAIL;
     if (isFounder) {
       const arr = map.get(u.id) ?? [];
+      // The founder who ALSO owns an active org used to get TWO gold checks
+      // — one synthetic "_founder" badge and one from the org — so the
+      // checkmark rendered twice. The org is the better source (it carries a
+      // real slug/name/badgeUrl), so when one exists the founder entry keeps
+      // its custom image but yields the check to it. With no org, the
+      // founder badge is the only source and keeps the check.
+      const orgWillProvideCheck = activeOrgOwnerIds.has(u.id);
       arr.push({
         kind: "FOUNDER",
         orgSlug: "_founder",
         orgName: "Founder",
         badgeUrl: u.founderBadgeUrl ?? null,
-        goldCheck: true,
+        goldCheck: !orgWillProvideCheck,
       });
       map.set(u.id, arr);
     }
