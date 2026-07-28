@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { LeftSidebar } from "./LeftSidebar";
+import type { LinkedAccountRow } from "./AccountSwitcherFooter";
 import { BottomMobileNav } from "./BottomMobileNav";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
@@ -105,15 +106,10 @@ export function AppShell({
   viewerBadges?: UserBadge[];
   /** Linked accounts for the mobile drawer's account-switcher footer.
    *  Each entry is one row from LinkedAccount + minimal user fields. */
-  linkedAccounts?: {
-    id: string;
-    user: {
-      id: string;
-      username: string;
-      displayName: string | null;
-      avatarUrl: string | null;
-    };
-  }[];
+  // Reuses LinkedAccountRow rather than re-declaring the shape: this inline
+  // copy omitted the wallet fields, so the addresses the layout now selects
+  // would have been typed away in transit even though they arrive at runtime.
+  linkedAccounts?: LinkedAccountRow[];
   /** Privy-provisioned embedded Solana wallet address. Threaded
    *  through to both the LeftSidebar (desktop) and MobileNavDrawer
    *  (mobile) footers, where it shows in the green-Σ wallet row.
