@@ -318,9 +318,15 @@ function SignupInner() {
       // for free. Sigma Membership is now an OPTIONAL cosmetic badge the
       // user can buy later from Settings → Subscribe (the checkout rails
       // in SubscribeContent stay, they're just no longer a signup step).
-      router.replace(
-        `/welcome?handle=${encodeURIComponent(username)}&fresh=1`
-      );
+      // Straight into the app, X-style. This used to hand off to
+      // /welcome (handle confirmation + Sigma Wallet intro + a "Browse
+      // Sigma" CTA) — an extra screen between "I signed up" and "I'm in",
+      // whose main content was a wallet explainer the user never asked
+      // for. The embedded wallet is provisioned automatically either way;
+      // it does not need its own step. Hard nav, not router.replace, so
+      // the (app) shell renders against the NEW session cookie rather
+      // than an RSC payload cached for the signed-out state.
+      window.location.href = "/feed";
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -671,20 +677,11 @@ function ProfileStep({
           </div>
         </div>
 
-        {/* Sigma Wallet reassurance — small, subtle, at the bottom.
-            The user doesn't have to do anything; we just confirm the
-            wallet is taken care of so the embedded wallet doesn't
-            feel like a surprise the first time they hit a paywall. */}
-        <div className="rounded-xl border border-ink-700 bg-ink-900/40 px-3.5 py-2.5 flex items-start gap-2.5">
-          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-ink-600 bg-ink-800">
-            <SigmaMark size={10} />
-          </span>
-          <p className="text-[11.5px] text-ink-300 leading-relaxed">
-            {hasWallet
-              ? "Your Sigma Wallet has been created automatically."
-              : "Your Sigma Wallet setup is pending — it will be created for you automatically."}
-          </p>
-        </div>
+        {/* The Sigma Wallet notice that used to sit here is gone. It
+            announced a wallet the user never asked to create and, in its
+            "setup is pending" state, read as a warning mid-signup. The
+            embedded wallet is still provisioned automatically — it just
+            isn't narrated during account creation. */}
 
         <Button
           type="submit"
