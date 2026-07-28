@@ -746,7 +746,7 @@ export function SigmaTopBar({
                 />
                 <SettingsToggleRow
                   label="MEV protection"
-                  desc="Route through a private relay to deter front-running."
+                  desc="Not active yet — no private relay is wired, so this preference is stored but nothing routes through one."
                   checked={quickBuy.mevProtection}
                   onChange={(v) => writeQuickBuy({ ...quickBuy, mevProtection: v })}
                 />
@@ -765,14 +765,14 @@ export function SigmaTopBar({
                 <SettingsSectionHeader label="Behavior" />
                 <SettingsToggleRow
                   label="Auto-approve trades"
-                  desc="Skip the wallet confirmation so quick buy / sell fire instantly. Each trade still shows a toast you can cancel before it's sent."
+                  desc="Not active yet — the trade path still asks your wallet to confirm every buy and sell."
                   checked={quickBuy.autoApprove}
                   onChange={(v) => writeQuickBuy({ ...quickBuy, autoApprove: v })}
                 />
                 {/* Sniper Gas (round-14; crosshair only while ON — r15). */}
                 <SettingsToggleRow
                   label="Sniper Gas"
-                  desc="Accept the highest gas for sniping — your buys jump the queue."
+                  desc="Not active yet — priority fee comes from ⚡ Trade Settings; this toggle does not raise it."
                   checked={quickBuy.sniperGas}
                   onChange={(v) => writeQuickBuy({ ...quickBuy, sniperGas: v })}
                   icon={
