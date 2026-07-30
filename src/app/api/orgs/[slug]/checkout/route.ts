@@ -11,14 +11,16 @@
 import { NextResponse } from "next/server";
 import { addOneMonth } from "@/lib/utils";
 import { z } from "zod";
-import { stripe } from "@/lib/stripe";
+import { stripe, createDiscountCoupon, resolvePriceId } from "@/lib/stripe";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { bumpDiscountRedemption, isUserOrgWhitelisted } from "@/lib/org-billing";
 import {
-  resolveOrgDiscountCode,
-  bumpDiscountRedemption,
-  isUserOrgWhitelisted,
-} from "@/lib/org-billing";
+  resolveDiscountCode,
+  computeDiscountCents,
+  recordDiscountRedemption,
+  type DiscountKindKey,
+} from "@/lib/discounts";
 import { resolveReferrer } from "@/lib/referral";
 
 const Schema = z.object({
@@ -88,9 +90,12 @@ export async function POST(
     return NextResponse.json({ activated: true, free: true });
   }
 
-  const basePrice = process.env.STRIPE_PRICE_ID_ORG_BASE;
-  const seatPrice = process.env.STRIPE_PRICE_ID_ORG_SEAT;
-  if (!basePrice || !seatPrice || basePrice.includes("xxx") || seatPrice.includes("xxx")) {
+  // Monthly is the only cadence sold today. resolvePriceId centralises the
+  // env lookup + placeholder rejection this route used to inline, and hard
+  // -fails "year" until annual price ids exist (see @/lib/stripe).
+  const base = resolvePriceId("ORG_BASE", "month");
+  const seat = resolvePriceId("ORG_SEAT", "month");
+  if (!base.ok || !seat.ok) {
     return NextResponse.json(
       {
         error:
@@ -99,36 +104,53 @@ export async function POST(
       { status: 500 }
     );
   }
+  const basePrice = base.priceId;
+  const seatPrice = seat.priceId;
 
   // Initial seat count = max(1, current ACTIVE members) — the _count
   // above is status-filtered, so removed members never bill a seat.
   const seats = Math.max(1, org._count.members);
 
   // 2) Optional discount code → mint a one-shot Stripe coupon at the
-  //    resolved percent off and pass it to the Checkout session. The
-  //    redemption counter on our side increments here; we trust the
+  //    resolved percent OR flat amount off (createDiscountCoupon owns the
+  //    kind→Stripe-field translation) and pass it to the Checkout session.
+  //    The redemption counter on our side increments here; we trust the
   //    customer to complete the session (a Stripe webhook should
   //    decrement on session.expired if you want strictness).
   let discountSession: { id: string } | null = null;
-  let appliedDiscount: { code: string; percentOff: number } | null = null;
+  let appliedDiscount: {
+    id: string;
+    code: string;
+    kind: DiscountKindKey;
+    percentOff: number;
+    amountOffCents: number | null;
+  } | null = null;
   if (parsed.discountCode) {
-    const resolved = await resolveOrgDiscountCode(parsed.discountCode);
+    // userId is passed so a per-user cap (maxPerUser) is enforced here, not
+    // just on the preview endpoint.
+    const resolved = await resolveDiscountCode(parsed.discountCode, {
+      userId: user.id,
+    });
     if (!resolved) {
       return NextResponse.json({ error: "CODE_REQUIRED" }, { status: 400 });
     }
     if (!resolved.ok) {
       return NextResponse.json({ error: resolved.error }, { status: 400 });
     }
-    const coupon = await stripe.coupons.create({
-      percent_off: resolved.percentOff,
-      duration: "forever",
+    const couponId = await createDiscountCoupon({
+      kind: resolved.kind,
+      percentOff: resolved.percentOff,
+      amountOffCents: resolved.amountOffCents,
       name: `Sigma org code: ${resolved.code}`,
       metadata: { sigmaCodeId: resolved.id, sigmaCode: resolved.code },
     });
-    discountSession = { id: coupon.id };
+    discountSession = { id: couponId };
     appliedDiscount = {
+      id: resolved.id,
       code: resolved.code,
+      kind: resolved.kind,
       percentOff: resolved.percentOff,
+      amountOffCents: resolved.amountOffCents,
     };
     bumpDiscountRedemption(resolved.id).catch(() => {});
   }
@@ -152,7 +174,18 @@ export async function POST(
       ...(appliedDiscount
         ? {
             sigmaDiscountCode: appliedDiscount.code,
+            // Kept under its original key so nothing reading the old
+            // metadata shape breaks. For a FIXED code this is "0" and the
+            // real value is sigmaDiscountAmountOffCents.
             sigmaDiscountPercent: String(appliedDiscount.percentOff),
+            sigmaDiscountKind: appliedDiscount.kind,
+            ...(appliedDiscount.amountOffCents !== null
+              ? {
+                  sigmaDiscountAmountOffCents: String(
+                    appliedDiscount.amountOffCents
+                  ),
+                }
+              : {}),
           }
         : {}),
     },
@@ -172,6 +205,25 @@ export async function POST(
     success_url: `${process.env.NEXT_PUBLIC_APP_URL}/orgs/${slug}/dashboard?sub=success`,
     cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/orgs/${slug}/dashboard?sub=cancel`,
   });
+
+  // Ledger the redemption using the cents STRIPE itself discounted on the
+  // session, so the row can never drift from the invoice — no local price
+  // math to keep in sync with the price ids. Written here rather than on
+  // payment success so it means the same thing as the redemptionCount bump
+  // above (both are consumed-at-quote, both over-count abandoned
+  // checkouts). .catch keeps a ledger hiccup from 500-ing a response whose
+  // Checkout session already exists and is payable.
+  if (appliedDiscount) {
+    await recordDiscountRedemption({
+      codeId: appliedDiscount.id,
+      userId: user.id,
+      orgSlug: slug,
+      amountOffCents:
+        session.total_details?.amount_discount ??
+        computeDiscountCents(appliedDiscount, session.amount_subtotal ?? 0),
+      channel: "stripe",
+    }).catch(() => {});
+  }
 
   return NextResponse.json({ checkoutUrl: session.url });
 }

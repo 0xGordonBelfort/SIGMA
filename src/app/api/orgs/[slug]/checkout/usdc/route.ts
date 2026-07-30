@@ -9,12 +9,14 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { verifyUsdcPayment } from "@/lib/solana";
 import { affiliateCutCents } from "@/lib/stripe";
+import { bumpDiscountRedemption, isUserOrgWhitelisted } from "@/lib/org-billing";
 import {
-  resolveOrgDiscountCode,
-  bumpDiscountRedemption,
-  isUserOrgWhitelisted,
-  applyPercentOffCents,
-} from "@/lib/org-billing";
+  resolveDiscountCode,
+  computeDiscountCents,
+  recordDiscountRedemption,
+  isDiscountSchemaMissing,
+  type DiscountKindKey,
+} from "@/lib/discounts";
 import { resolveReferrer } from "@/lib/referral";
 import {
   getOrganizationReferrer,
@@ -90,9 +92,19 @@ export async function POST(
   } catch {
     /* empty body is fine */
   }
-  let appliedDiscount: { code: string; percentOff: number } | null = null;
+  let appliedDiscount: {
+    id: string;
+    code: string;
+    kind: DiscountKindKey;
+    percentOff: number;
+    amountOffCents: number | null;
+  } | null = null;
   if (parsedBody.discountCode) {
-    const resolved = await resolveOrgDiscountCode(parsedBody.discountCode);
+    // userId is passed so a per-user cap (maxPerUser) is enforced on the
+    // rail that actually consumes the redemption, not just on the preview.
+    const resolved = await resolveDiscountCode(parsedBody.discountCode, {
+      userId: user.id,
+    });
     if (!resolved) {
       return NextResponse.json({ error: "CODE_REQUIRED" }, { status: 400 });
     }
@@ -100,8 +112,11 @@ export async function POST(
       return NextResponse.json({ error: resolved.error }, { status: 400 });
     }
     appliedDiscount = {
+      id: resolved.id,
       code: resolved.code,
+      kind: resolved.kind,
       percentOff: resolved.percentOff,
+      amountOffCents: resolved.amountOffCents,
     };
     bumpDiscountRedemption(resolved.id).catch(() => {});
   }
@@ -109,10 +124,31 @@ export async function POST(
   const seats = Math.max(0, org._count.members);
   const grossUsd = BASE_USD + seats * SEAT_USD;
   const grossCents = grossUsd * 100;
-  const finalCents = appliedDiscount
-    ? applyPercentOffCents(grossCents, appliedDiscount.percentOff)
-    : grossCents;
+  // computeDiscountCents is the single home of percent-vs-fixed math and
+  // clamps to [0, subtotal], so a flat amount larger than the bill floors
+  // the quote at zero instead of inverting it. The confirm PATCH below runs
+  // the SAME function over the same gross — if these two ever diverge, a
+  // real payment fails verification with a 402.
+  const discountCents = appliedDiscount
+    ? computeDiscountCents(appliedDiscount, grossCents)
+    : 0;
+  const finalCents = grossCents - discountCents;
   const amountUsd = finalCents / 100;
+
+  if (appliedDiscount) {
+    // Ledger at quote time, alongside the redemptionCount bump above: this
+    // is the only point on the USDC rail that knows both the code's row id
+    // and the cents it took off (the confirm PATCH looks the code up
+    // leniently and by design cannot re-establish that identity). Defensive
+    // by contract, plus .catch so a ledger failure can never block a quote.
+    await recordDiscountRedemption({
+      codeId: appliedDiscount.id,
+      userId: user.id,
+      orgSlug: slug,
+      amountOffCents: discountCents,
+      channel: "usdc",
+    }).catch(() => {});
+  }
 
   return NextResponse.json({
     orgId: org.id,
@@ -122,8 +158,64 @@ export async function POST(
     // USDC has 6 decimals.
     amountAtomic: finalCents * 10_000,
     seats,
-    discount: appliedDiscount,
+    // Shaped explicitly rather than echoing appliedDiscount — the internal
+    // code row id stays server-side. discountCents lets the UI show the
+    // exact saving for a FIXED code, where percentOff is 0.
+    discount: appliedDiscount
+      ? {
+          code: appliedDiscount.code,
+          kind: appliedDiscount.kind,
+          percentOff: appliedDiscount.percentOff,
+          amountOffCents: appliedDiscount.amountOffCents,
+          discountCents,
+        }
+      : null,
   });
+}
+
+/**
+ * Re-read a code's discount CONFIG for the confirm PATCH. Lenient by design —
+ * see the call site for why there are no active/expiry/cap checks.
+ *
+ * The `kind` / `amountOffCents` columns arrive with a migration that is still
+ * pending, so the full select throws P2022 (column does not exist) against
+ * today's database. Falling back to "no discount" there would raise the
+ * verification bar to GROSS and 402 a payment that already moved on-chain
+ * (verifyUsdcPayment passes on delta >= expected, so an over-estimate is the
+ * failing direction). The fallback is therefore a second, percent-only read —
+ * byte-for-byte the pre-migration behaviour — not an abandonment.
+ */
+async function lookupQuotedDiscount(code: string): Promise<
+  | { kind: DiscountKindKey; percentOff: number; amountOffCents: number | null }
+  | null
+> {
+  const where = { code: { equals: code, mode: "insensitive" as const } };
+  try {
+    const row = await prisma.orgDiscountCode.findFirst({
+      where,
+      select: { kind: true, percentOff: true, amountOffCents: true },
+    });
+    return row
+      ? {
+          kind: row.kind,
+          percentOff: row.percentOff,
+          amountOffCents: row.amountOffCents,
+        }
+      : null;
+  } catch (err) {
+    // Only a not-yet-migrated schema degrades. A genuine DB failure still
+    // throws (a 500 the client can safely re-PATCH with the same txHash),
+    // exactly as this lookup behaved before it was defensive at all —
+    // guessing a discount off a broken connection is how you 402 real money.
+    if (!isDiscountSchemaMissing(err)) throw err;
+    const legacy = await prisma.orgDiscountCode.findFirst({
+      where,
+      select: { percentOff: true },
+    });
+    return legacy
+      ? { kind: "PERCENT", percentOff: legacy.percentOff, amountOffCents: null }
+      : null;
+  }
 }
 
 const ConfirmSchema = z.object({
@@ -190,12 +282,12 @@ export async function PATCH(
   // it can never lower the verification bar below a real quoted price.
   let expectedCents = amountUsdCents;
   if (discountCode && discountCode.trim()) {
-    const codeRow = await prisma.orgDiscountCode.findFirst({
-      where: { code: { equals: discountCode.trim(), mode: "insensitive" } },
-      select: { percentOff: true },
-    });
-    if (codeRow) {
-      expectedCents = applyPercentOffCents(amountUsdCents, codeRow.percentOff);
+    const quoted = await lookupQuotedDiscount(discountCode.trim());
+    if (quoted) {
+      // Same function, same gross as the init quote — the only way percent
+      // and fixed codes both verify at the cent the client actually sent.
+      expectedCents =
+        amountUsdCents - computeDiscountCents(quoted, amountUsdCents);
     }
   }
 
