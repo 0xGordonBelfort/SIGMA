@@ -20,6 +20,7 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
+import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -227,14 +228,6 @@ export function CommunitiesView({
     return [...filtered].sort(cmp[sort]);
   }, [communities, gate, norm, sort]);
 
-  const trending = useMemo(
-    () =>
-      communities
-        .filter((c) => c.rank != null)
-        .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)),
-    [communities]
-  );
-
   // ── Right rail: Top Communities — ranked by REAL market cap. ────────
   const topCommunities = useMemo(
     () =>
@@ -274,48 +267,24 @@ export function CommunitiesView({
                wiring. CommunitiesTopBar itself still exists for the
                ?token= trading view. ──────────────────────────────────── */}
 
-        {/* ── Trending marquee — continuous auto-rotation, pauses on
-               hover/focus so the reveal + clicks stay usable. ──────────── */}
-        {trending.length > 0 && (
-          <>
-            <div className="mb-3.5 mt-6 flex items-center justify-between gap-3">
-              <span className="flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ink-300">
-                <span className="text-green-400">▲</span> TRENDING NOW
-                <span className={styles.caret} aria-hidden />
-              </span>
-            </div>
-            <div className={cn("relative overflow-hidden", styles.marqueeHost)}>
-              <div className="pointer-events-none absolute inset-y-0 left-0 z-[5] w-10 bg-gradient-to-r from-ink-900 to-transparent" />
-              <div className="pointer-events-none absolute inset-y-0 right-0 z-[5] w-10 bg-gradient-to-l from-ink-900 to-transparent" />
-              <div className={styles.marqueeTrack} data-testid="trending-marquee">
-                {/* Two identical copies (each with its own trailing gap) —
-                    the keyframe translates one full copy-width for a
-                    seamless infinite loop. The second copy is a purely
-                    visual ghost: hidden from AT, out of the tab order,
-                    still clickable mid-loop. */}
-                {[false, true].map((ghost) => (
-                  <div
-                    key={ghost ? "ghost" : "main"}
-                    className="flex gap-3.5 pb-4 pl-3.5 pt-1.5"
-                    aria-hidden={ghost || undefined}
-                  >
-                    {trending.map((c) => (
-                      <TrendingTile
-                        key={c.mint}
-                        c={c}
-                        hearts={heartsOf(c)}
-                        diamonds={diamondsOf(c)}
-                        hearted={isHearted(c.mint)}
-                        onHeart={onHeart}
-                        ghost={ghost}
-                      />
-                    ))}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </>
-        )}
+        {/* ── Trending rail — item 7: the platform-standard two-sided
+               Trending ⇄ Dex Boost carousel, mounted verbatim rather than
+               re-implemented. PageRailAlternator owns its own header (the
+               title tile travels with each rail so the crossfade swaps the
+               title in the same move), which is why the local "TRENDING NOW"
+               heading is gone with it. Same instance the Profile header and
+               the For You middle column mount, so all three stay in lockstep
+               by construction.
+
+               NOTE: this rail ranks TOKENS, where the retired marquee ranked
+               COMMUNITIES. Every token maps 1:1 to its community via mint
+               (terminalLinks.community), but the content is genuinely
+               different — and with no live board feed it renders the
+               alternator's honest empty strip until real board data exists
+               (or NEXT_PUBLIC_DEMO_MODE=1 for design iteration). ────────── */}
+        <div className="mt-6">
+          <PageRailAlternator />
+        </div>
 
         {/* ── All communities: head + controls ───────────────────────── */}
         <div className="mb-3.5 mt-5 flex items-center gap-2.5">
