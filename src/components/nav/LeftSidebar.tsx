@@ -511,7 +511,7 @@ export function LeftSidebar({
  * Exported so MobileNavDrawer's Bag Work row renders the SAME glyph
  * instead of forking a copy. */
 export function MoneyBagIcon({
-  size = 20,
+  size = 22,
   strokeWidth = 2,
 }: {
   size?: number;
@@ -522,6 +522,12 @@ export function MoneyBagIcon({
       width={size}
       height={size}
       viewBox="0 0 24 24"
+      // FILLED variant (2026-07-28, founder request): the outline read small
+      // and thin beside the lucide glyphs above it. The sack body and neck
+      // are now filled with currentColor, and the $ is knocked OUT of that
+      // fill via a mask rather than stroked on top — so the counter reads as
+      // a crisp inner border at every size instead of a hairline that
+      // disappears at 20px. Default size 20 -> 22 for presence in the rail.
       fill="none"
       stroke="currentColor"
       strokeWidth={strokeWidth}
@@ -530,13 +536,27 @@ export function MoneyBagIcon({
       aria-hidden
       focusable="false"
     >
-      {/* tied neck */}
-      <path d="M8 3h8l-1.9 3h-4.2L8 3Z" />
-      {/* sack body */}
-      <path d="M9.9 6h4.2c3 2.4 4.9 5.1 4.9 8a6.6 6.6 0 0 1-6.4 6.5h-1.2A6.6 6.6 0 0 1 5 14c0-2.9 1.9-5.6 4.9-8Z" />
-      {/* $ */}
-      <path d="M12 9.5v7.5" />
-      <path d="M13.9 11.3c-.4-.6-1.1-1-1.9-1-1.2 0-2.1.7-2.1 1.5 0 2.1 4.2 1.1 4.2 3.2 0 .8-1 1.5-2.1 1.5-.8 0-1.5-.4-1.9-1" />
+      <defs>
+        <mask id="mbag-dollar">
+          {/* White keeps the fill; black cuts the $ back out of it. */}
+          <rect x="0" y="0" width="24" height="24" fill="white" />
+          <g
+            fill="none"
+            stroke="black"
+            strokeWidth={2.1}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M12 9.4v7.6" />
+            <path d="M13.9 11.3c-.4-.6-1.1-1-1.9-1-1.2 0-2.1.7-2.1 1.5 0 2.1 4.2 1.1 4.2 3.2 0 .8-1 1.5-2.1 1.5-.8 0-1.5-.4-1.9-1" />
+          </g>
+        </mask>
+      </defs>
+      {/* Solid sack + tied neck, with the $ masked out of the fill. */}
+      <g fill="currentColor" stroke="none" mask="url(#mbag-dollar)">
+        <path d="M8 3h8l-1.9 3h-4.2L8 3Z" />
+        <path d="M9.9 6h4.2c3 2.4 4.9 5.1 4.9 8a6.6 6.6 0 0 1-6.4 6.5h-1.2A6.6 6.6 0 0 1 5 14c0-2.9 1.9-5.6 4.9-8Z" />
+      </g>
     </svg>
   );
 }

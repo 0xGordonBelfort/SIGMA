@@ -70,3 +70,66 @@ reference screenshots; never ship a simplified re-implementation").
    item 1's whitelist hand-out, and any badge-row verification.
 4. **Delta/gold badge geometry is settled** at `4a33583` (Δ at 0.912 of the
    shield). Don't re-tune it while changing the Δ's colour/variant for item 1.
+
+
+---
+
+# E — DESIGN ITEMS: TEED UP (do not start without a reference)
+
+Component inventory done 2026-07-28 so the next session can begin the moment
+the founder supplies references. Nothing here has been redesigned.
+
+## Item 4 — Badges & Subscriptions modal
+
+**Surface:** `src/components/org/BadgesModal.tsx` — **1,173 lines**. Not a
+small modal: it owns the Matrix / Gold-org / Δ tier cards, the USDC balance
+check (`MATRIX_USD`, wallet balance guard at :329) and the checkout hand-off
+(:443). Opened from the bottom-left nav icon.
+
+**Needed from founder:** a mockup or "match surface X". Critically — which
+parts are *presentation* vs *flow*? A redesign that also moves the checkout
+hand-off risks the live billing rails (Stripe + USDC). Safer instruction:
+"restyle the tier cards, leave the purchase flow untouched."
+
+## Item 13 — Live Spaces dropdown + dock fine-tuning
+
+**Surfaces:** `src/components/launchpad/LiveSpacesDrawer.tsx` (the dropdown)
+and `src/components/dock/modules/LiveSpacesModule.tsx` (its dock counterpart).
+`src/components/communities/CommunitiesTopBar.tsx` also renders a Live Spaces
+cluster — three call sites to keep in lockstep.
+
+**Needed:** confirm the design-mode route should follow the existing dev-route
+pattern (`/liveroom-v2-preview`, `notFound()` outside development) — if yes
+this needs no design input to scaffold, only for the bubble redesign itself.
+Plus: what do approve / iterate / add actually persist to?
+
+## Item 14 — Max AI window
+
+**Surfaces:** `src/components/max/MaxAIModal.tsx` (the window),
+`MaxCoPilotDrawer.tsx`, `MaxAvatar.tsx`, `MaxCoHostTile.tsx`.
+
+**Needed:** a mockup. ⚠️ `project_sigma_max_vision` records an existing
+direction — a matrix-green particle FACE replacing the orb, plus
+speech-to-speech. Confirm whether item 14 supersedes that or implements it,
+because they may conflict. Also note `MaxChatModal` replies were made
+DEMO_MODE-only (they were fabricated market commentary) — a redesign must not
+quietly re-enable them.
+
+## Item 15 — Partial trade modal → dock
+
+**Surfaces:** there is no `PartialTrade` component; the real trade surfaces
+are `SimpleSwapPanel.tsx` (the REAL executing swap — `trade.buy`/`trade.sell`,
+returns a signature), `FullSwapModal.tsx`, `LaunchDexDrawer.tsx` and
+`ModalRightColumn.tsx`. Cue cards in Creators / Prediction Markets / Pre-sales
+route through `LaunchDetailModal`.
+
+**Needed:** a mockup for the swap + chart area. ⚠️ Two hard constraints:
+`project_sigma_docking_station` records the in-dock trade-ticket grammar as
+LOCKED, and `SimpleSwapPanel` is the live money path — restyling must not
+fork it (the Terminal's `SwapPanel` was a fake fork and is now gated off).
+
+## Item 11 — wallet dropdown banner + avatar (borderline)
+
+**Surface:** `src/components/chrome/SigmaTopBar.tsx` wallet dropdown.
+**Needed:** one word of confirmation — "style after the existing account hover
+bubbles" is enough of a reference for me to build it without a mockup.
