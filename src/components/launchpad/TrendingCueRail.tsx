@@ -302,6 +302,7 @@ export function TrendingCueRail({
   presaleEntries = [],
   active = true,
   onLoopComplete,
+  columns: columnsOverride,
 }: {
   onOpen: (entry: TerminalEntry) => void;
   /** Which signal the top rail surfaces. Driven by the dropdown next to
@@ -319,8 +320,18 @@ export function TrendingCueRail({
    *  `animationiteration` of the infinite keyframe loop). The alternating
    *  rail slot uses it to hand the line over to the Dex Boost rail. */
   onLoopComplete?: () => void;
+  /** Optional host-supplied board columns. Non-Terminal mounts (Profile, For
+   *  You, Communities) pass DEMO_MODE fixtures through here so the carousel
+   *  can be design-iterated WITHOUT flipping the Terminal's own data source —
+   *  NEXT_PUBLIC_TERMINAL_DATA_SOURCE stays an independent, safe-by-default
+   *  opt-in (see lib/terminal/source.ts). Absent → the live/mock board feed
+   *  exactly as before. */
+  columns?: TerminalColumns;
 }) {
-  const { columns } = useTerminalColumns("trending");
+  // The board feed still runs (one shared hook per mount); an override simply
+  // wins for this rail, so the Terminal's behaviour is untouched.
+  const { columns: feedColumns } = useTerminalColumns("trending");
+  const columns = columnsOverride ?? feedColumns;
   const meta = CATEGORY_BY_ID[category] ?? CATEGORY_BY_ID.trending;
   // Memoized so re-renders from engagement taps don't re-rank (the
   // trending score ages against Date.now() — recomputing per render

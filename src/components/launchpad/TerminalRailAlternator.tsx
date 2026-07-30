@@ -30,6 +30,7 @@ import { cn } from "@/lib/utils";
 import { TrendingCueRail, type TrendingCategory } from "./TrendingCueRail";
 import { DexBoostRail } from "./DexBoostRail";
 import { type TerminalEntry } from "./terminalData";
+import { type TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 import { useRegisterRailMount } from "@/lib/launchpad/useTrendingCategory";
 
 type ActiveRail = "trending" | "boost";
@@ -44,16 +45,23 @@ export function TerminalRailAlternator({
   onOpen,
   category,
   presaleEntries,
+  columns,
 }: {
   onOpen: (entry: TerminalEntry) => void;
   category: TrendingCategory;
   presaleEntries: TerminalEntry[];
+  /** Forwarded verbatim to the Trending rail — see its `columns` doc. Only
+   *  the non-Terminal page mounts (PageRailAlternator) supply it. */
+  columns?: TerminalColumns;
 }) {
   // Round 32 (item 7): count this carousel in the app-wide store so the
   // shell bar's default trending dropdown knows whether the current page
   // has a rail to re-theme (no rail → the pick navigates to the Terminal).
   useRegisterRailMount();
   const [active, setActive] = useState<ActiveRail>("trending");
+  /** Both rails ranked empty → render one honest strip in the rail's grid
+   *  area so the slot keeps its place instead of collapsing to nothing. */
+  const [bothEmpty, setBothEmpty] = useState(false);
   const trendingWrapRef = useRef<HTMLDivElement>(null);
   const boostWrapRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -94,6 +102,14 @@ export function TerminalRailAlternator({
     } else if (active === "boost" && !hasRail(boostWrapRef) && hasRail(trendingWrapRef)) {
       setActive("trending");
     }
+    // Honest empty state: when BOTH rails rank empty the grid used to
+    // collapse to 0px, so the whole carousel silently vanished (that is why
+    // /rail-preview rendered only its heading). Track it here — in the same
+    // post-render pass that already measures the wrappers — rather than
+    // inside the rails, because `hasRail` counts child elements: a
+    // placeholder rendered INSIDE a rail would read as "this rail has
+    // content" and the slot would park on an empty side forever.
+    setBothEmpty(!hasRail(trendingWrapRef) && !hasRail(boostWrapRef));
   });
 
   return (
@@ -129,6 +145,7 @@ export function TerminalRailAlternator({
           onOpen={onOpen}
           category={category}
           presaleEntries={presaleEntries}
+          columns={columns}
           active={active === "trending"}
           onLoopComplete={() => {
             if (hasRail(boostWrapRef)) setActive("boost");
@@ -152,6 +169,16 @@ export function TerminalRailAlternator({
           }}
         />
       </div>
+      {bothEmpty && (
+        // Shares [grid-area:rail] with the two (0-height) wrappers, so the
+        // slot keeps the carousel's place in the layout and disappears the
+        // instant either side ranks a token. Honest copy only — no fixtures.
+        <div className="[grid-area:rail] flex items-center justify-center py-6">
+          <p className="text-[12px] text-ink-500">
+            Nothing trending yet — tokens appear here as launches gain volume.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
