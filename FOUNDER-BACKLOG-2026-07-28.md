@@ -133,3 +133,28 @@ fork it (the Terminal's `SwapPanel` was a fake fork and is now gated off).
 **Surface:** `src/components/chrome/SigmaTopBar.tsx` wallet dropdown.
 **Needed:** one word of confirmation — "style after the existing account hover
 bubbles" is enough of a reference for me to build it without a mockup.
+
+
+---
+
+# FOUNDER CLARIFICATIONS — 2026-07-28
+
+Recorded verbatim so the next session doesn't re-ask.
+
+- **Item 4** — redesign ONLY the first tier-cards section that pops on click.
+  Mimic the **Grok subscription modal** three-tier layout. Leave the full
+  billing and checkout flow UNTOUCHED. (Layout spec transcribed from the
+  founder's screenshot in `NEXT-SESSION-PROMPT.md`.)
+- **Items 15, 14, 13** — heavy iteration; save for LAST, one per session.
+- **Item 15** — keep the extended `FullSwapModal` AS-IS. Redesign only the
+  **semi-extended partial view**.
+- **Item 14** — complete redesign of the window and experience. **Discard the
+  green particle face entirely** — this SUPERSEDES `project_sigma_max_vision`.
+- **Item 13** — redesign the bubbles and fine-tune the docking station.
+- **Item 11** — CONFIRMED: match the account hover bubbles style. Add banner +
+  profile avatar at the top, plus following/followers counts and other metrics.
+  No mockup needed.
+- **Item 12** — navigate if the orb is absent; populate the docking station if
+  present.
+
+Item 2 is DONE (`0718037`). Everything else remains.
