@@ -22,11 +22,13 @@ import { useRouter } from "next/navigation";
 import { TerminalRailAlternator } from "./TerminalRailAlternator";
 import type { TrendingCategory } from "./TrendingCueRail";
 import { activePresales } from "./fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
+import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 import {
   terminalEntryFromLaunch,
   type TerminalEntry,
 } from "./terminalData";
-import { isLiveTerminal } from "@/lib/terminal/source";
+import { getMockTerminalColumns, isLiveTerminal } from "@/lib/terminal/source";
 import { useTrendingCategory } from "@/lib/launchpad/useTrendingCategory";
 
 export function PageRailAlternator({
@@ -43,11 +45,29 @@ export function PageRailAlternator({
   const [globalCategory] = useTrendingCategory();
   const effectiveCategory = category ?? globalCategory;
 
+  // Fixtures reach these page rails under EITHER explicit dev opt-in — the
+  // Terminal's own source seam (NEXT_PUBLIC_TERMINAL_DATA_SOURCE=mock) or the
+  // app-wide demo flag (NEXT_PUBLIC_DEMO_MODE=1). Both default to OFF, so a
+  // real deployment renders the alternator's honest empty strip instead.
+  // The two flags stay independent on purpose: lib/terminal/source.ts keeps
+  // mock as a separate safe-by-default opt-in precisely so the primary DEX
+  // surface can never silently revert to fabricated fixtures.
+  const showFixtures = DEMO_MODE || !isLiveTerminal;
+
   const presaleEntries = useMemo<TerminalEntry[]>(
     () =>
-      isLiveTerminal
-        ? []
-        : activePresales().map((l) => terminalEntryFromLaunch(l, "new")),
+      showFixtures
+        ? activePresales().map((l) => terminalEntryFromLaunch(l, "new"))
+        : [],
+    [showFixtures]
+  );
+
+  // The trending side ranks from board COLUMNS, not from presaleEntries, so
+  // demo mode has to supply those too — on a fresh beta the live feed is
+  // legitimately empty. Passed as an override so the Terminal's own resolver
+  // is untouched (see TrendingCueRail's `columns` prop).
+  const columns = useMemo<TerminalColumns | undefined>(
+    () => (DEMO_MODE ? getMockTerminalColumns("trending") : undefined),
     []
   );
 
@@ -65,6 +85,7 @@ export function PageRailAlternator({
       onOpen={onOpen}
       category={effectiveCategory}
       presaleEntries={presaleEntries}
+      columns={columns}
     />
   );
 }
