@@ -84,6 +84,12 @@ export function OrgDashboard({
   const [appliedCode, setAppliedCode] = useState<{
     code: string;
     percentOff: number;
+    // A FIXED code carries percentOff 0, so rendering "{percentOff}% off" and
+    // running the percent maths would show "0% off" at the full price while
+    // the server correctly charged the discounted amount. Carry the kind and
+    // the cents so this screen states the same number the customer is billed.
+    kind: "PERCENT" | "FIXED";
+    amountOffCents: number | null;
   } | null>(null);
   const [whitelisted, setWhitelisted] = useState(false);
   const [validatingCode, setValidatingCode] = useState(false);
@@ -257,14 +263,37 @@ export function OrgDashboard({
   // Whitelist trumps everything; otherwise apply the % off if a code is
   // applied. Rounded to cents-precision so the displayed total matches
   // what the API will charge.
-  function applyDiscount(usd: number, percentOff: number): number {
-    const cents = Math.round(usd * 100 * (100 - percentOff) / 100);
-    return cents / 100;
+  // Mirrors computeDiscountCents in @/lib/discounts — PERCENT takes a share of
+  // the subtotal, FIXED takes a flat amount, and either way the discount is
+  // clamped to the subtotal so a $150-off code on a $99 bill shows $0, never a
+  // negative total. Kept as its own integer-cents function rather than
+  // importing the lib because that module is Prisma-backed and this is a
+  // client component; the arithmetic is deliberately identical.
+  function discountedTotal(
+    usd: number,
+    applied: { kind: "PERCENT" | "FIXED"; percentOff: number; amountOffCents: number | null }
+  ): number {
+    const subtotalCents = Math.round(usd * 100);
+    const offCents =
+      applied.kind === "FIXED"
+        ? Math.min(applied.amountOffCents ?? 0, subtotalCents)
+        : Math.round((subtotalCents * applied.percentOff) / 100);
+    return Math.max(0, subtotalCents - offCents) / 100;
+  }
+  /** "40% off" / "$25.00 off" — the same wording for both discount kinds. */
+  function discountLabel(applied: {
+    kind: "PERCENT" | "FIXED";
+    percentOff: number;
+    amountOffCents: number | null;
+  }): string {
+    return applied.kind === "FIXED"
+      ? `$${((applied.amountOffCents ?? 0) / 100).toFixed(2)} off`
+      : `${applied.percentOff}% off`;
   }
   const monthlyTotal = whitelisted
     ? 0
     : appliedCode
-      ? applyDiscount(monthlyGross, appliedCode.percentOff)
+      ? discountedTotal(monthlyGross, appliedCode)
       : monthlyGross;
 
   async function applyCode() {
@@ -293,6 +322,11 @@ export function OrgDashboard({
       setAppliedCode({
         code: data.code,
         percentOff: data.percentOff,
+        // validate-code returns these alongside percentOff; default to PERCENT
+        // so an older server response still resolves to the previous behaviour.
+        kind: data.kind === "FIXED" ? "FIXED" : "PERCENT",
+        amountOffCents:
+          typeof data.amountOffCents === "number" ? data.amountOffCents : null,
       });
     } catch (e) {
       setCheckoutError((e as Error).message);
@@ -652,7 +686,7 @@ export function OrgDashboard({
                     <>
                       {" · "}
                       <span className="text-green-300 font-bold">
-                        {appliedCode.percentOff}% off (
+                        {discountLabel(appliedCode)} (
                         <code className="font-mono">
                           {appliedCode.code}
                         </code>
@@ -703,7 +737,7 @@ export function OrgDashboard({
                     {appliedCode.code}
                   </span>
                   <span className="text-ink-300">
-                    applied · {appliedCode.percentOff}% off
+                    applied · {discountLabel(appliedCode)}
                   </span>
                   <button
                     type="button"
