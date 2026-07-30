@@ -16,8 +16,17 @@ interface SearchUser {
   badges?: UserBadge[];
 }
 
-export function UserSearch({ autoFocus = true }: { autoFocus?: boolean }) {
-  const [q, setQ] = useState("");
+export function UserSearch({
+  autoFocus = true,
+  initialQuery = "",
+}: {
+  autoFocus?: boolean;
+  initialQuery?: string;
+}) {
+  // Seeded from ?q= by the /search page so a query typed into the footer or
+  // top bar survives the navigation. The debounce effect below picks it up on
+  // mount like any other keystroke — no separate fetch path for the URL case.
+  const [q, setQ] = useState(initialQuery);
   const [results, setResults] = useState<SearchUser[]>([]);
   const [loading, setLoading] = useState(false);
   const [startingDm, setStartingDm] = useState<string | null>(null);
