@@ -153,6 +153,10 @@ model User {
   orgWhitelistEntry       OrgWhitelistEntry?        @relation("OrgWhitelisted")
   orgWhitelistAdded       OrgWhitelistEntry[]       @relation("OrgWhitelistAdder")
   orgDiscountCodesCreated OrgDiscountCode[]
+  discountRedemptions     DiscountRedemption[]      @relation("DiscountRedeemer")
+  // Founder-assigned Δ badges — no org, no payment. See PlatformDeltaBadge.
+  platformDeltaGrants     PlatformDeltaGrant[]      @relation("PlatformDeltaHolder")
+  platformDeltaGranted    PlatformDeltaGrant[]      @relation("PlatformDeltaGranter")
 
   // Per-type notification preferences. Defaults are friendly but quiet —
   // mentions / replies / reposts / live-from-follows on; raw likes off so
@@ -1193,15 +1197,92 @@ model OrgWhitelistEntry {
   @@index([userId])
 }
 
+// ──────────────────────────────────────────────────────────
+// PLATFORM Δ BADGES — founder-assigned, no organization, no payment
+//
+// Deliberately INDEPENDENT of Organization / OrganizationMember. The
+// founder hands these out directly to @handles at zero cost, so routing
+// them through the org tables would mean either inventing a fake org or
+// reusing OrgWhitelistEntry — and an OrgWhitelistEntry row already means
+// "this user skips Stripe/USDC on org checkout" (src/lib/org-billing.ts
+// isUserOrgWhitelisted), so reusing it would silently give every badged
+// handle a free $99 organization. It also carries userId @unique, so it
+// physically cannot hold two grants for one user.
+//
+// Two slots exist — the platform Sigma Δ and one second company —
+// enforced by `slot @unique`, which caps the table at one row per slot
+// without a magic count check anywhere in application code.
+// ──────────────────────────────────────────────────────────
+enum PlatformDeltaSlot {
+  PLATFORM_SIGMA
+  SECOND_COMPANY
+}
+
+model PlatformDeltaBadge {
+  id   String            @id @default(cuid())
+  slot PlatformDeltaSlot @unique
+  /// Display name — the badge's tooltip / accessible name.
+  label String
+  /// Custom badge graphic. NULL means render the built-in green Σ mark
+  /// (components/ui/SigmaBadge) instead of an image tile — that is what
+  /// makes the PLATFORM_SIGMA slot the green rounded-square Δ.
+  badgeUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  grants PlatformDeltaGrant[]
+}
+
+model PlatformDeltaGrant {
+  id      String @id @default(cuid())
+  badgeId String
+  userId  String
+  /// @handle denormalized for the admin list, mirroring OrgWhitelistEntry.
+  username String
+  /// Founder who granted it, for audit. SetNull rather than Cascade so
+  /// deleting an admin account never silently revokes live badges.
+  grantedById String?
+  createdAt   DateTime @default(now())
+
+  badge     PlatformDeltaBadge @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+  user      User               @relation("PlatformDeltaHolder", fields: [userId], references: [id], onDelete: Cascade)
+  grantedBy User?              @relation("PlatformDeltaGranter", fields: [grantedById], references: [id], onDelete: SetNull)
+
+  // One grant per (badge, user) — re-adding a handle is an idempotent upsert.
+  @@unique([badgeId, userId])
+  @@index([userId])
+}
+
+/// PERCENT uses percentOff (1..100); FIXED uses amountOffCents. Kept as an
+/// explicit discriminator rather than "whichever field is non-null" so a
+/// mis-saved row can never silently change a customer's price.
+enum DiscountKind {
+  PERCENT
+  FIXED
+}
+
 model OrgDiscountCode {
   id              String    @id @default(cuid())
   // Stored as written but compared case-insensitively at lookup time.
   code            String    @unique
   // 1..100. Caps to 100 (free) so a discount can fully zero out a bill.
-  percentOff      Int
+  // Default 0 added so a FIXED code can omit it WITHOUT making the column
+  // nullable — every existing row already has a value, so this is a
+  // SET DEFAULT only, never a rewrite.
+  percentOff      Int       @default(0)
+  kind            DiscountKind @default(PERCENT)
+  /// Flat amount off in CENTS (USD), used when kind = FIXED. Cents, not
+  /// dollars, to match Stripe's amount_off and avoid float money.
+  amountOffCents  Int?
+  /// Founder-only internal label. Distinct from `note`: the label names the
+  /// campaign in list/filter UI, the note is free-form context.
+  label           String?
   active          Boolean   @default(true)
-  // Optional usage cap. null = unlimited.
+  // Optional usage cap. null = unlimited. 1 = a one-time code.
   maxRedemptions  Int?
+  /// Optional per-user cap. null = no per-user limit.
+  maxPerUser      Int?
   redemptionCount Int       @default(0)
   // Optional expiry. null = never expires.
   expiresAt       DateTime?
@@ -1210,10 +1291,39 @@ model OrgDiscountCode {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  createdBy User @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdBy   User                 @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  redemptions DiscountRedemption[]
 
   @@index([code])
   @@index([active])
+  @@index([kind])
+}
+
+/// One row per successful redemption — the analytics ledger behind the
+/// founder dashboard's per-code stats. Separate from redemptionCount (a
+/// fast counter on the code) because the counter is bumped optimistically
+/// at checkout INIT and cannot answer "who, when, how much, which rail".
+model DiscountRedemption {
+  id     String @id @default(cuid())
+  codeId String
+  /// Nullable so a deleted user never erases the revenue record.
+  userId String?
+  /// The org this code was spent on, denormalized for reporting.
+  orgSlug String?
+  /// Realized discount in cents at redemption time — stored rather than
+  /// recomputed, because the code's percentOff/amountOffCents may change
+  /// after the fact.
+  amountOffCents Int
+  /// Which payment rail consumed it: "stripe" | "usdc".
+  channel   String
+  createdAt DateTime @default(now())
+
+  code OrgDiscountCode @relation(fields: [codeId], references: [id], onDelete: Cascade)
+  user User?           @relation("DiscountRedeemer", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([codeId])
+  @@index([userId])
+  @@index([createdAt])
 }
 
 // ──────────────────────────────────────────────────────────

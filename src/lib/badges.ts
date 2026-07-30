@@ -20,6 +20,12 @@
 //   GREEN_MATRIX → hollow matrix-green checkmark ($18/mo personal Matrix
 //                  subscription). Granted while the user has a Subscription
 //                  of kind GREEN_MATRIX in ACTIVE or GRACE_PERIOD status.
+//   PLATFORM_DELTA → Δ-family mark for one of the fixed platform slots
+//                  (Sigma itself, or the second company). Founder-GRANTED,
+//                  never billed — there is no subscription behind it. A user
+//                  can hold one per slot, so this source is the reason the Δ
+//                  family renders more than one mark (see MAX_DELTAS in
+//                  BadgeIcon).
 //
 // All other users render no badges. (The old rule that individual
 // subscriptions never unlock checkmarks is repealed — the Matrix tier is
@@ -27,6 +33,27 @@
 import { prisma } from "@/lib/prisma";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import { FOUNDER_EMAIL } from "@/lib/admin";
+import {
+  getPlatformDeltasForUsers,
+  type PlatformDeltaSlotKey,
+} from "@/lib/platformDelta";
+
+/** One platform-Δ mark as returned by getPlatformDeltasForUsers. Spelled out
+ *  here only so the defensive `.catch` below can hand back a same-shaped empty
+ *  Map instead of widening the tuple element to `Map<unknown, unknown>`. */
+type PlatformDeltaMark = {
+  slot: PlatformDeltaSlotKey;
+  label: string;
+  badgeUrl: string | null;
+};
+
+/** Stable per-slot sentinel slug. UserBadge has no id, and BadgeIcon keys on
+ *  `kind:orgSlug` — so the two slots MUST derive distinct slugs or React sees
+ *  a duplicate key and BadgeRow's dedupe drops the second grant. Underscore
+ *  prefix matches the other synthetic slugs (`_founder`, `_matrix`). */
+function platformDeltaSlug(slot: PlatformDeltaSlotKey): string {
+  return `_delta_${slot.toLowerCase()}`;
+}
 
 export async function getBadgesForUsers(
   userIds: string[]
@@ -34,44 +61,53 @@ export async function getBadgesForUsers(
   if (userIds.length === 0) return new Map();
 
   // One batched query per badge source — org memberships, owned orgs,
-  // live Matrix subscriptions, and the user rows themselves (so we can
-  // see who's the founder). Never per-user loops.
-  const [memberships, ownedOrgs, matrixSubs, users] = await Promise.all([
-    prisma.organizationMember.findMany({
-      where: {
-        userId: { in: userIds },
-        status: "ACTIVE",
-        organization: { status: "ACTIVE" },
-      },
-      select: {
-        userId: true,
-        organization: {
-          select: { slug: true, name: true, badgeUrl: true, ownerId: true },
+  // live Matrix subscriptions, the user rows themselves (so we can
+  // see who's the founder), and the granted platform Δs. Never per-user loops.
+  const [memberships, ownedOrgs, matrixSubs, users, platformDeltas] =
+    await Promise.all([
+      prisma.organizationMember.findMany({
+        where: {
+          userId: { in: userIds },
+          status: "ACTIVE",
+          organization: { status: "ACTIVE" },
         },
-      },
-    }),
-    prisma.organization.findMany({
-      where: { ownerId: { in: userIds }, status: "ACTIVE" },
-      select: { slug: true, name: true, badgeUrl: true, ownerId: true },
-    }),
-    prisma.subscription.findMany({
-      where: {
-        userId: { in: userIds },
-        kind: "GREEN_MATRIX",
-        status: { in: ["ACTIVE", "GRACE_PERIOD"] },
-      },
-      select: { userId: true },
-    }),
-    prisma.user.findMany({
-      where: { id: { in: userIds } },
-      select: {
-        id: true,
-        email: true,
-        isAdmin: true,
-        founderBadgeUrl: true,
-      },
-    }),
-  ]);
+        select: {
+          userId: true,
+          organization: {
+            select: { slug: true, name: true, badgeUrl: true, ownerId: true },
+          },
+        },
+      }),
+      prisma.organization.findMany({
+        where: { ownerId: { in: userIds }, status: "ACTIVE" },
+        select: { slug: true, name: true, badgeUrl: true, ownerId: true },
+      }),
+      prisma.subscription.findMany({
+        where: {
+          userId: { in: userIds },
+          kind: "GREEN_MATRIX",
+          status: { in: ["ACTIVE", "GRACE_PERIOD"] },
+        },
+        select: { userId: true },
+      }),
+      prisma.user.findMany({
+        where: { id: { in: userIds } },
+        select: {
+          id: true,
+          email: true,
+          isAdmin: true,
+          founderBadgeUrl: true,
+        },
+      }),
+      // Granted platform Δs. Its own module because the grant tables ship
+      // behind a migration that is not applied yet — a missing table must
+      // degrade to "nobody holds a platform Δ", never blank out every other
+      // badge on the page. getBadgesForUsers is on the feed hot path
+      // (src/lib/posts.ts), so this stays inside the same fan-out.
+      getPlatformDeltasForUsers(userIds).catch(
+        () => new Map<string, PlatformDeltaMark[]>()
+      ),
+    ]);
 
   const map = new Map<string, UserBadge[]>();
 
@@ -141,6 +177,33 @@ export async function getBadgesForUsers(
       badgeUrl: m.organization.badgeUrl,
     });
     map.set(m.userId, arr);
+  }
+
+  // Platform Δ badges — founder-granted, one per fixed slot, no billing
+  // behind them. Emitted as their own kind rather than folded into DELTA so
+  // BadgeIcon can paint the platform mark (green Σ / the slot's uploaded art)
+  // instead of the amber paid-seat triangle. Array position here is not the
+  // render order — BadgeRow re-sorts the Δ family and puts platform grants
+  // first — but keeping them adjacent to the org Δs keeps the family readable.
+  for (const [userId, marks] of platformDeltas) {
+    if (marks.length === 0) continue; // don't seed empty arrays into the map
+    const arr = map.get(userId) ?? [];
+    for (const m of marks) {
+      const orgSlug = platformDeltaSlug(m.slot);
+      // One mark per slot: a repeated slot would collide on BadgeIcon's
+      // `kind:orgSlug` React key.
+      const already = arr.some(
+        (b) => b.kind === "PLATFORM_DELTA" && b.orgSlug === orgSlug
+      );
+      if (already) continue;
+      arr.push({
+        kind: "PLATFORM_DELTA",
+        orgSlug,
+        orgName: m.label,
+        badgeUrl: m.badgeUrl,
+      });
+    }
+    map.set(userId, arr);
   }
 
   // Matrix subscriber badges — the $18/mo personal tier's hollow

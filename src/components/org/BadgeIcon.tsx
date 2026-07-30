@@ -3,9 +3,18 @@
 import Image from "next/image";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 
-export type BadgeKind = "ORG" | "FOUNDER" | "DELTA" | "GREEN_MATRIX";
+export type BadgeKind =
+  | "ORG"
+  | "FOUNDER"
+  | "DELTA"
+  | "GREEN_MATRIX"
+  /** Founder-granted Δ for a fixed platform slot (Sigma itself / the second
+   *  company). Δ FAMILY for ordering + capping purposes, but its own kind so
+   *  it can render the platform mark instead of the amber paid-seat triangle. */
+  | "PLATFORM_DELTA";
 
 /** Δ team-seat glyph — a clean triangle outline in amber, marking a paid
  *  $9/seat member of an organization. Inline SVG (lucide-style 24×24 grid,
@@ -114,6 +123,39 @@ export function BadgeIcon({
       </span>
     );
   }
+  // Platform Δ (founder-granted slot) — deliberately NOT the amber DeltaGlyph:
+  // that triangle means "paid $9 team seat", and reusing it would make a
+  // granted platform mark indistinguishable from a billed one. With no art
+  // uploaded for the slot it renders the GREEN Σ marker (never the gold
+  // variant — gold is the boosted-DEX meaning, and gold-check semantics are
+  // owner-only); once the slot has art it renders that art in exactly the same
+  // tile the Δ branch above uses, so the two sit on one size grid.
+  if (badge.kind === "PLATFORM_DELTA") {
+    if (!badge.badgeUrl) {
+      // SigmaBadge already ships its own single ring + shrink-0 + inline-flex
+      // alignment — never wrap it in another bordered box (see its docstring).
+      return <SigmaBadge size={size} title={badge.orgName} />;
+    }
+    return (
+      <span
+        title={badge.orgName}
+        className="inline-flex items-center justify-center align-middle bg-ink-800 overflow-hidden ring-1 ring-white/10 shrink-0"
+        style={{
+          width: size,
+          height: size,
+          borderRadius: Math.max(2, size * 0.2),
+        }}
+      >
+        <Image
+          src={badge.badgeUrl}
+          alt={badge.orgName}
+          width={size}
+          height={size}
+          className="object-cover w-full h-full"
+        />
+      </span>
+    );
+  }
   if (!badge.badgeUrl) {
     // Founder / paid-org gold check (no image needed) — render the
     // verified mark on its own.
@@ -193,6 +235,35 @@ export function BadgeIcon({
   );
 }
 
+/** How many Δ-FAMILY badges (granted platform Δs + paid org-seat Δs, pooled)
+ *  may render side by side. Two today; raising this constant is the only edit
+ *  needed to allow more. It is a CAP, not a width guarantee — every call site's
+ *  own `max` is applied after it (see `shown` below), so a tight row can never
+ *  overflow because this number went up. */
+const MAX_DELTAS = 2;
+
+/** The Δ family shares one bucket and one cap in BadgeRow. */
+function isDeltaFamily(badge: UserBadge): boolean {
+  return badge.kind === "DELTA" || badge.kind === "PLATFORM_DELTA";
+}
+
+/** The identity BadgeIcon is keyed on. Shared by BadgeRow's dedupe and its
+ *  render key so the two cannot drift — a badge that survives the dedupe is
+ *  guaranteed to hold a unique React key. UserBadge has no id field. */
+function badgeKey(badge: UserBadge): string {
+  return `${badge.kind ?? "ORG"}:${badge.orgSlug}`;
+}
+
+function dedupeBadges(badges: UserBadge[]): UserBadge[] {
+  const seen = new Set<string>();
+  return badges.filter((b) => {
+    const key = badgeKey(b);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function BadgeRow({
   badges,
   size = 14,
@@ -211,25 +282,39 @@ export function BadgeRow({
   // "Δ · gold · Δ": the founder's custom image (a Δ), then the gold check,
   // then the team Δ. Two deltas, and a delta BEFORE the gold check.
   //
-  // Rule: the gold check always leads, then exactly one Δ, then anything
-  // else. At most one of each.
+  // Rule: the gold check always leads, then up to MAX_DELTAS Δ-family marks,
+  // then anything else. Still at most ONE gold check — a founder who also owns
+  // an org can carry two goldCheck sources and only the first may render.
+  // The Δ bucket is no longer one-only (platform grants stack with a paid
+  // seat), but it stays a single ORDERED bucket so a Δ can never jump ahead of
+  // the gold check the way it did in that regression.
   const ordered = (() => {
     const gold = badges.filter((b) => b.goldCheck);
-    const deltas = badges.filter((b) => !b.goldCheck && b.kind === "DELTA");
-    const rest = badges.filter((b) => !b.goldCheck && b.kind !== "DELTA");
-    return [
+    const family = badges.filter((b) => !b.goldCheck && isDeltaFamily(b));
+    // Granted platform Δs lead the family: when the cap (or a call site's
+    // `max`) clips the row, the platform mark is the one worth keeping over a
+    // third-party team seat. Dedupe BEFORE the cap so two same-slug entries
+    // can't burn both slots and starve a legitimate second Δ.
+    const deltas = dedupeBadges([
+      ...family.filter((b) => b.kind === "PLATFORM_DELTA"),
+      ...family.filter((b) => b.kind === "DELTA"),
+    ]).slice(0, MAX_DELTAS);
+    const rest = badges.filter((b) => !b.goldCheck && !isDeltaFamily(b));
+    return dedupeBadges([
       ...(gold.length ? [gold[0]] : []),
-      ...(deltas.length ? [deltas[0]] : []),
+      ...deltas,
       ...rest,
-    ];
+    ]);
   })();
 
+  // Per-call-site `max` is the final word — it still wins over MAX_DELTAS, so
+  // the narrow surfaces that pass max={1} / max={2} keep their exact width.
   const shown = ordered.slice(0, max);
   if (shown.length === 0) return null;
   return (
     <span className="inline-flex items-center gap-0.5 align-middle ml-1">
       {shown.map((b) => (
-        <BadgeIcon key={`${b.kind ?? "ORG"}:${b.orgSlug}`} badge={b} size={size} />
+        <BadgeIcon key={badgeKey(b)} badge={b} size={size} />
       ))}
     </span>
   );
