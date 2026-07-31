@@ -53,6 +53,7 @@ import {
 import { cn } from "@/lib/utils";
 import { PortfolioPanel } from "@/components/launchpad/PortfolioPanel";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -389,6 +390,12 @@ export function AccountSwitcherFooter({
   // while the trigger beside it showed "—". Reading the same hook here
   // puts both surfaces on one precedence chain instead of two.
   const sigmaWallet = useSigmaWallet();
+  // Identity for the wallet panel's header card. Held HERE, not in the
+  // panel: the panel is unmounted on close and its trigger opens on
+  // HOVER, so fetching down there would refire /api/me on every
+  // incidental mouse pass. This component stays mounted for the life of
+  // the rail, so the read happens once on first open and is then kept.
+  const walletMe = useWalletMe(portfolioOpen);
   const displayedAddress: string | null =
     connectedWallet?.address ?? embeddedWalletAddress ?? sigmaWallet.address ?? null;
   // Chain logo renders only for EXTERNAL connections so users can
@@ -727,8 +734,14 @@ export function AccountSwitcherFooter({
                     <PortfolioPanel
                       address={displayedAddress}
                       referralUrl={referralUrl}
-                      className="pt-[21px]"
+                      // The 21px top pad exists to raise this bottom-anchored
+                      // panel's top edge over an element peeking through above
+                      // it. With the identity header present the banner already
+                      // covers that gap, and keeping the pad would leave a 5px
+                      // charcoal seam above a full-bleed (-mt-4) banner.
+                      className={walletMe ? undefined : "pt-[21px]"}
                       showDashboard
+                      me={walletMe}
                       accountMenu={accountMenu}
                     />
                   </div>,

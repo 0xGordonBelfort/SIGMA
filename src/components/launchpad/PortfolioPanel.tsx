@@ -50,6 +50,10 @@ import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
+import {
+  WalletIdentityHeader,
+  type WalletMe,
+} from "@/components/wallet/WalletIdentityHeader";
 import { PanelDashboardTab } from "@/components/wallet/PanelDashboardTab";
 import { PanelReferralsTab } from "@/components/wallet/PanelReferralsTab";
 
@@ -80,6 +84,7 @@ export function PortfolioPanel({
   address,
   referralUrl,
   showDashboard = false,
+  me = null,
   accountMenu,
 }: {
   /** Positioning + any extra classes for the floating panel. The caller
@@ -97,6 +102,12 @@ export function PortfolioPanel({
    *  the Sigma Terminal top-right portfolio popover omits it so the
    *  Dashboard shortcut stays scoped to the nav wallet menu. */
   showDashboard?: boolean;
+  /** Viewer identity for the header card. Resolved by the CALLER and
+   *  passed down rather than fetched here: this panel unmounts on close
+   *  and its footer trigger opens on HOVER, so fetching inside would
+   *  refire /api/me — a Supabase auth round-trip plus three queries —
+   *  on every incidental mouse pass. Null renders no header. */
+  me?: WalletMe | null;
   /** Optional account-action controls (Add another account, Connect /
    *  change wallet, Sign out) rendered in a divided section at the very
    *  bottom of the panel. Only the left-nav footer wallet dropdown
@@ -184,10 +195,34 @@ export function PortfolioPanel({
       role="dialog"
       aria-label="Portfolio"
       className={cn(
-        "z-[120] w-[320px] rounded-2xl border border-ink-700 bg-ink-800 p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
+        // overflow-hidden is REQUIRED once the identity header is present:
+        // its banner is full-bleed (-mx-4 -mt-4) and would otherwise square
+        // off the panel's rounded-2xl top corners.
+        "z-[120] w-[320px] overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
         className
       )}
     >
+      {/* Identity first — whose wallet this is, before what is in it. Same
+          card the top-bar dropdown heads with, now shared rather than
+          duplicated.
+
+          Rendered OUTSIDE walletViewRef on purpose: that ref's offsetHeight
+          is snapshotted into `tabMinHeight` and applied to the Dashboard /
+          Referrals tab wrappers, so a ~150px header inside it would inflate
+          every tab's min-height. An identity card should also persist across
+          tab views rather than vanish when you switch. */}
+      {me && (
+        <WalletIdentityHeader
+          me={me}
+          // The panel sits on ink-800, not the top bar's #151815, so the
+          // avatar ring and the banner scrim have to blend into THIS surface.
+          surface="#242429"
+          bannerBg="#1c1c20"
+          handleClassName="text-blue-400"
+          mutedClassName="text-ink-400"
+        />
+      )}
+
       {/* ── WALLET VIEW ─────────────────────────────────────────────
           The classic panel content, untouched. Hidden (not unmounted)
           while a tab view shows so its local state — hide-balance,
