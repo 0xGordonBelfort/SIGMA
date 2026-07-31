@@ -29,7 +29,7 @@ import { MaxDockView } from "@/components/dock/MaxDockView";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { isDockPath } from "@/components/dock/constants";
 import { ClipsReelModal } from "@/components/clips/ClipsReelModal";
-import { CalloutLeaderboardModal } from "@/components/callouts/CalloutLeaderboardModal";
+import { useCalloutLeaderboardLauncher } from "@/components/callouts/CalloutLeaderboardModal";
 import {
   Home,
   User,
@@ -198,7 +198,10 @@ export function LeftSidebar({
   // vertical swipeable modal). The /clips route stays alive for deep
   // links; the sidebar row just no longer points at it.
   const [clipsOpen, setClipsOpen] = useState(false);
-  const [calloutBoardOpen, setCalloutBoardOpen] = useState(false);
+  // Callout board: same orb rule as Max AI and Go Live — dock where a dock
+  // column exists, modal where it does not. The launcher owns the gate, both
+  // guards and the fallback node.
+  const calloutBoard = useCalloutLeaderboardLauncher();
 
   // Nav order intentionally curated for scalability — identity
   // surfaces (For You / Notifications / Profile) at the top, then the
@@ -474,10 +477,9 @@ export function LeftSidebar({
       {/* Clips reel modal — same portal treatment (see the Clips nav
           row above). */}
       <ClipsReelModal open={clipsOpen} onClose={() => setClipsOpen(false)} />
-      <CalloutLeaderboardModal
-        open={calloutBoardOpen}
-        onClose={() => setCalloutBoardOpen(false)}
-      />
+      {/* Fallback presentation only — the docked branch renders through
+          setDockOverride, not here. */}
+      {calloutBoard.modal}
 
       {/* ── FIXED FOOTER ─────────────────────────────────────────
           Identical chrome to MobileNavDrawer. `<AccountSwitcherFooter>`
@@ -585,19 +587,19 @@ export function LeftSidebar({
               reads as "calls" rather than as another notification bell. */}
           <button
             type="button"
-            onClick={() => setCalloutBoardOpen(true)}
+            onClick={calloutBoard.open}
             aria-label="Open the Callout leaderboard"
             title="Callouts — returns & multiples"
             aria-haspopup="dialog"
-            aria-expanded={calloutBoardOpen}
+            aria-expanded={calloutBoard.active}
             className={cn(
               "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
-              calloutBoardOpen
+              calloutBoard.active
                 ? "border-green-300 bg-green-400/20 text-green-300"
                 : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
             )}
           >
-            <Megaphone size={18} strokeWidth={calloutBoardOpen ? 2.5 : 2} />
+            <Megaphone size={18} strokeWidth={calloutBoard.active ? 2.5 : 2} />
           </button>
           <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
         </div>

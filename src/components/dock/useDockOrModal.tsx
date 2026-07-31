@@ -1,0 +1,326 @@
+"use client";
+
+// useDockOrModal — the ORB-TO-DOCK rule, extracted.
+//
+// The founder's rule, first written down for Go Live (item 12) and then
+// repeated verbatim for Max AI (item 14): NAVIGATE/OVERLAY when the orb is
+// absent, POPULATE THE DOCKING STATION when the orb is present. Both call
+// sites had grown their own copy of the same six-step dance, and the copies
+// had already drifted (TopBarContext cleared ANY override on navigation;
+// LeftSidebar correctly cleared only its own). This hook is that dance,
+// once, so a third and fourth surface can adopt it in three lines.
+//
+// ── THE SIX THINGS THIS OWNS, AND WHY EACH ONE EXISTS ───────────────────
+//
+// 1. THE GATE. `dockAvailable = wideDesktop && (isDockPath || pageDock)` is
+//    the EXACT expression AppShell's DockColumn uses to decide whether to
+//    mount the column at all (AppShell.tsx: `hidden min-[1440px]:block` +
+//    `routeDock || pageDock`). Any looser test and the button sets an
+//    override into a column that does not exist — a dead click. The orb IS
+//    that column's toggle, so "the orb is present" and "the dock column can
+//    exist" are the same condition.
+//
+// 2. EXTEND BEFORE OVERRIDE. `setDockExtended(true)` must run BEFORE
+//    `setDockOverride(node)`. The user's retract choice is remembered for
+//    the session (DockUxContext), so on a page where they retracted the
+//    dock, setting an override alone paints the panel behind a collapsed
+//    aside — which reads as the button doing nothing. Item 12's lesson.
+//
+// 3. NODE IDENTITY. `dockOverride` is ONE shell-level slot shared by every
+//    takeover (Go Live, Max, in-dock trade tickets, the docked live room).
+//    We keep a ref to the exact node WE handed it, and every clear is
+//    guarded by `ourNode === theCurrentOverride`. Without that guard a
+//    surface's cleanup silently evicts whatever another surface docked
+//    afterwards — the bug this hook fixes in TopBarContext.
+//
+// 4. PATHNAME CLEANUP. The override outlives navigation (it is shell state,
+//    not page state), so a panel opened on /feed would still be sitting in
+//    the column on /profile, over content it has nothing to do with. On
+//    pathname change we drop OUR takeover (identity-guarded, per 3).
+//
+// 5. UNMOUNT CLEANUP. Same argument as 4 for the owner disappearing: a
+//    takeover whose owner is gone can still be closed by its own ✕ (the
+//    close callback only touches context setters), but nothing else would
+//    ever clear it. Identity-guarded, so it can't evict a successor.
+//
+// 6. THE MODAL FALLBACK. Below 1440px, or off a dock route, there is no
+//    column to populate — so the same click opens the surface's modal. The
+//    one thing it must never do is nothing. `modalOpen` lives here so call
+//    sites don't hand-roll a second piece of state next to the first.
+//
+// ── WHAT THIS DELIBERATELY DOES NOT DO ──────────────────────────────────
+// It does not register anything in DOCK_MODULES / DOCK_MODULE_IDS. A
+// takeover is not a module the user stacks and reorders, and those two
+// lists have a hard compile-time lockstep dependency.
+//
+// Also exported here: the two SHELLS every dock-or-modal surface wears, so
+// the dock chrome (GoLiveDockView / MaxDockView's header strip) and the
+// desktop-modal recipe (DesktopLiveRoomModal's containment frame, as copied
+// into CalloutLeaderboardModal) each exist once. Pair them with ONE content
+// component per surface and the two presentations cannot drift.
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { usePathname } from "next/navigation";
+import { X } from "lucide-react";
+import { useDockUx, useWideDesktop } from "./DockUxContext";
+import { isDockPath } from "./constants";
+import { PortalRootProvider } from "@/components/nav/PortalRootContext";
+
+export interface DockOrModalSurface {
+  /** True when a Docking Station column can exist here (the orb is
+   *  present): ≥1440px AND a dock route (or a page that registered
+   *  pageDock). The same expression AppShell gates the column on. */
+  dockAvailable: boolean;
+  /** True while the dock is showing OUR takeover (not another surface's). */
+  isDocked: boolean;
+  /** True while the fallback modal is open. */
+  modalOpen: boolean;
+  /** The one call site helper: dock it if a dock exists, else open the
+   *  modal. `renderDock` receives the stable `close` so the panel's own ✕
+   *  can dismiss itself. */
+  open: (renderDock: (close: () => void) => ReactNode) => void;
+  /** Escape hatches for surfaces that need the branches separately. */
+  openInDock: (node: ReactNode) => void;
+  openModal: () => void;
+  /** Closes whichever presentation is open. Stable identity — safe to
+   *  capture inside the docked node. */
+  close: () => void;
+}
+
+export function useDockOrModal(): DockOrModalSurface {
+  const pathname = usePathname();
+  const wideDesktop = useWideDesktop();
+  const { pageDock, dockOverride, setDockOverride, setDockExtended } =
+    useDockUx();
+
+  // (1) The gate — AppShell's own condition, not a looser lookalike.
+  const dockAvailable = wideDesktop && (isDockPath(pathname ?? "") || pageDock);
+
+  // (3) The exact node we handed to the shared slot.
+  const ownNodeRef = useRef<ReactNode>(null);
+  // Latest committed override, readable from callbacks that were created
+  // BEFORE it was set (the close handler captured inside the docked node is
+  // the important one — a `dockOverride` closure would still read `null`
+  // there and skip the clear).
+  const liveOverrideRef = useRef<ReactNode>(dockOverride);
+  useEffect(() => {
+    liveOverrideRef.current = dockOverride;
+  }, [dockOverride]);
+
+  const isDocked = dockOverride !== null && dockOverride === ownNodeRef.current;
+
+  const [modalOpen, setModalOpen] = useState(false);
+
+  /** (3) Identity-guarded release: only ever clears OUR takeover. */
+  const releaseDock = useCallback(() => {
+    const own = ownNodeRef.current;
+    ownNodeRef.current = null;
+    if (own !== null && liveOverrideRef.current === own) setDockOverride(null);
+  }, [setDockOverride]);
+
+  const close = useCallback(() => {
+    setModalOpen(false);
+    releaseDock();
+  }, [releaseDock]);
+
+  const openInDock = useCallback(
+    (node: ReactNode) => {
+      // (2) Extend FIRST — an override behind a retracted aside reads as a
+      // dead button.
+      setDockExtended(true);
+      // Already ours: the re-extend above IS the action. Re-setting would
+      // throw away the live panel's internal state (scroll, form fields).
+      if (
+        ownNodeRef.current !== null &&
+        liveOverrideRef.current === ownNodeRef.current
+      ) {
+        return;
+      }
+      ownNodeRef.current = node;
+      liveOverrideRef.current = node;
+      setDockOverride(node);
+    },
+    [setDockExtended, setDockOverride]
+  );
+
+  const openModal = useCallback(() => setModalOpen(true), []);
+
+  const open = useCallback(
+    (renderDock: (close: () => void) => ReactNode) => {
+      if (!dockAvailable) {
+        openModal();
+        return;
+      }
+      openInDock(renderDock(close));
+    },
+    [dockAvailable, openInDock, openModal, close]
+  );
+
+  // (4) Route change → drop our takeover before it strands over an
+  // unrelated page. Depending on the override itself would clear it the
+  // instant it was set, so this watches the pathname only.
+  useEffect(() => {
+    releaseDock();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
+
+  // (5) Owner unmounts → same argument.
+  useEffect(() => releaseDock, [releaseDock]);
+
+  return {
+    dockAvailable,
+    isDocked,
+    modalOpen,
+    open,
+    openInDock,
+    openModal,
+    close,
+  };
+}
+
+/* ─── The dock shell ──────────────────────────────────────────────────── */
+
+/** The chrome every dock takeover wears: a header strip with the label on
+ *  the left and the exit ✕ on the right, then the content. Lifted verbatim
+ *  from GoLiveDockView / MaxDockView so a fourth takeover cannot invent a
+ *  fifth hat. The content scrolls inside the 520px column. */
+export function DockTakeoverFrame({
+  label,
+  onClose,
+  children,
+}: {
+  label: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
+      <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
+        <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
+          {label}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={`Close ${label}`}
+          title="Close"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+        >
+          <X size={12} />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+    </div>
+  );
+}
+
+/* ─── The modal shell ─────────────────────────────────────────────────── */
+
+/** The desktop-modal recipe, extracted from CalloutLeaderboardModal (which
+ *  copied it from DesktopLiveRoomModal — this repo has no shared modal
+ *  primitive, which is exactly how the copies started). Markup and classes
+ *  are byte-identical to that modal's, so adopting this changes nothing
+ *  visually.
+ *
+ *  The frame is a hard wall for `position: fixed` descendants —
+ *  translateZ(0) (new containing block) + contain (formal containment) +
+ *  isolation (new stacking context) — and PortalRootProvider hands that
+ *  frame to any portaled child so it can't escape to document.body. */
+export function TakeoverModalShell({
+  icon,
+  title,
+  subtitle,
+  ariaLabel,
+  onClose,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  subtitle?: string;
+  ariaLabel: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const frameRef = useRef<HTMLDivElement | null>(null);
+
+  // Escape closes, matching every other desktop modal in the app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[120] flex items-center justify-center px-4 py-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label={ariaLabel}
+    >
+      {/* Backdrop — 70% black, click-to-close. */}
+      <button
+        type="button"
+        aria-label={`Close ${ariaLabel}`}
+        onClick={onClose}
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm cursor-default"
+      />
+
+      <div
+        ref={frameRef}
+        className="relative flex w-full max-w-[560px] flex-col overflow-hidden rounded-3xl border border-ink-700 bg-ink-950"
+        style={{
+          // Inline as a safety net in case Tailwind's arbitrary-value
+          // classes didn't compile for this file (stale JIT state).
+          maxWidth: 560,
+          maxHeight: "min(720px, 90vh)",
+          transform: "translateZ(0)",
+          contain: "layout style paint",
+          isolation: "isolate",
+          boxShadow:
+            "0 24px 60px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(74, 222, 128, 0.15)",
+        }}
+      >
+        <PortalRootProvider rootRef={frameRef}>
+          {/* Header */}
+          <div className="flex items-start gap-3 border-b border-white/10 px-5 py-4">
+            <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
+              {icon}
+            </span>
+            <div className="min-w-0 flex-1">
+              <h2 className="font-mono text-[12px] font-semibold uppercase tracking-[0.18em] text-ink-200">
+                {title}
+              </h2>
+              {subtitle && (
+                <p className="mt-1 text-[11px] leading-snug text-ink-500">
+                  {subtitle}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label={`Close ${ariaLabel}`}
+              onClick={onClose}
+              className="-mr-1 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 text-ink-300 transition hover:bg-black/70 hover:text-white"
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          {/* Body — the ONE content component, same as the dock frame hosts. */}
+          {children}
+        </PortalRootProvider>
+      </div>
+    </div>
+  );
+}
