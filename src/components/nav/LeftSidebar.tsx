@@ -26,6 +26,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { MaxAIModal } from "@/components/max/MaxAIModal";
 import { ClipsReelModal } from "@/components/clips/ClipsReelModal";
+import { CalloutLeaderboardModal } from "@/components/callouts/CalloutLeaderboardModal";
 import {
   Home,
   User,
@@ -144,6 +145,7 @@ export function LeftSidebar({
   // vertical swipeable modal). The /clips route stays alive for deep
   // links; the sidebar row just no longer points at it.
   const [clipsOpen, setClipsOpen] = useState(false);
+  const [calloutBoardOpen, setCalloutBoardOpen] = useState(false);
 
   // Nav order intentionally curated for scalability — identity
   // surfaces (For You / Notifications / Profile) at the top, then the
@@ -417,6 +419,10 @@ export function LeftSidebar({
       {/* Clips reel modal — same portal treatment (see the Clips nav
           row above). */}
       <ClipsReelModal open={clipsOpen} onClose={() => setClipsOpen(false)} />
+      <CalloutLeaderboardModal
+        open={calloutBoardOpen}
+        onClose={() => setCalloutBoardOpen(false)}
+      />
 
       {/* ── FIXED FOOTER ─────────────────────────────────────────
           Identical chrome to MobileNavDrawer. `<AccountSwitcherFooter>`
@@ -464,7 +470,16 @@ export function LeftSidebar({
             the Settings / Bookmarks / Creator Studio / Dashboard dropdown).
             Both share the exact 36×36 green-tile treatment so they read as a
             matched pair beneath the points bubble. */}
-        <div className="mt-2 flex items-center justify-end gap-2">
+        {/* Item 5: the flat row of three became a 2×2 grid, still right-
+            aligned. `w-fit ml-auto` keeps the cluster hugging the right edge
+            exactly as `justify-end` did, and `grid-cols-2` wraps the fourth
+            tile onto a second line instead of stretching the footer wider.
+            Two 36px tiles + an 8px gap = 80px, which is precisely the w-20
+            the PTS pill above was built to match — the comment in
+            AccountSwitcherFooter describing that alignment has been wrong
+            since Clips made it a third tile (3×36+2×8 = 124px), and this
+            restores it. */}
+        <div className="mt-2 ml-auto grid w-fit grid-cols-2 gap-2">
           {/* Clips — round 27 (user-authorized relocation from the main nav
               list): the exact 36×36 green-tile treatment of its two cluster
               neighbours, same behavior as the old row (opens the TikTok-style
@@ -490,6 +505,25 @@ export function LeftSidebar({
             />
           </button>
           <OrganizationsIconButton pathname={pathname} />
+          {/* Callout leaderboard — returns and multiples. Megaphone matches
+              the 📣 glyph the callout composer already uses, so the icon
+              reads as "calls" rather than as another notification bell. */}
+          <button
+            type="button"
+            onClick={() => setCalloutBoardOpen(true)}
+            aria-label="Open the Callout leaderboard"
+            title="Callouts — returns & multiples"
+            aria-haspopup="dialog"
+            aria-expanded={calloutBoardOpen}
+            className={cn(
+              "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+              calloutBoardOpen
+                ? "border-green-300 bg-green-400/20 text-green-300"
+                : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+            )}
+          >
+            <Megaphone size={18} strokeWidth={calloutBoardOpen ? 2.5 : 2} />
+          </button>
           <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
         </div>
       </div>
