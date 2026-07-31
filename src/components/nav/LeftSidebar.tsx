@@ -23,8 +23,11 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { MaxAIModal } from "@/components/max/MaxAIModal";
+import { MaxDockView } from "@/components/dock/MaxDockView";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { isDockPath } from "@/components/dock/constants";
 import { ClipsReelModal } from "@/components/clips/ClipsReelModal";
 import { CalloutLeaderboardModal } from "@/components/callouts/CalloutLeaderboardModal";
 import {
@@ -134,11 +137,61 @@ export function LeftSidebar({
   // glyph is painted via an inline SVG fill (CSS class overrides can't reach
   // it), so swap its color here.
   const { liquidityMode } = useTerminalMode();
-  // Max AI modal — opened from the dedicated "Max AI" nav row
-  // below Clips. Behaves like a route in the user's mental model
-  // (item in the sidebar, active glow when open) but renders as
-  // an overlay rather than navigating.
+  // ── Max AI — item 14: populate the dock, or fall back to the modal ──
+  //
+  // Founder direction: "Clicking Max AI in the left navigation should
+  // populate the docking station for review and iteration." That is
+  // CONDITIONAL, exactly like item 12's Go Live rule: the dock column
+  // only exists at >=1440px on a dock route (or a page that registered
+  // pageDock) — the same gate AppShell uses to mount the column at all.
+  // Anywhere else there is nothing to populate, so the click still opens
+  // the overlay it always did. The one thing it must never do is
+  // nothing.
   const [maxOpen, setMaxOpen] = useState(false);
+  const wideDesktop = useWideDesktop();
+  const { pageDock, dockOverride, setDockOverride, setDockExtended } =
+    useDockUx();
+  const dockAvailable = wideDesktop && (isDockPath(pathname ?? "") || pageDock);
+  // The exact node we handed to the dock, so the nav row's active
+  // state (and the pathname cleanup below) only ever reacts to OUR
+  // takeover — another surface's override (Go Live, a trade ticket,
+  // a live room) must not light up the Max row.
+  const maxDockNodeRef = useRef<ReactNode>(null);
+  const maxDocked = dockOverride !== null && dockOverride === maxDockNodeRef.current;
+
+  function openMax() {
+    if (!dockAvailable) {
+      setMaxOpen(true);
+      return;
+    }
+    // Extend the column FIRST — setting an override behind a retracted
+    // aside reads as the button doing nothing (item 12's lesson).
+    setDockExtended(true);
+    if (maxDocked) return; // already ours; the re-extend above is the action
+    const node = (
+      <MaxDockView
+        onClose={() => {
+          maxDockNodeRef.current = null;
+          setDockOverride(null);
+        }}
+      />
+    );
+    maxDockNodeRef.current = node;
+    setDockOverride(node);
+  }
+
+  // A route change while Max is docked would strand the panel over an
+  // unrelated page — the override is shell-level and outlives the
+  // navigation the module stack does not. Scoped to our own node so we
+  // never clear someone else's takeover.
+  useEffect(() => {
+    if (!maxDockNodeRef.current) return;
+    maxDockNodeRef.current = null;
+    setDockOverride(null);
+    // Only on pathname change — depending on the override would clear
+    // it the instant it was set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
   // Clips modal — the TikTok-style vertical reel. Like Max AI, the
   // "Clips" nav row opens an overlay rather than navigating (per
   // explicit product direction 2026-07-16: nav click → full-bleed
@@ -364,13 +417,15 @@ export function LeftSidebar({
                 {item.href === "/streams" && (
                   <button
                     type="button"
-                    onClick={() => setMaxOpen(true)}
+                    onClick={openMax}
                     aria-label="Open Max AI Support"
                     className={cn(
                       // Identical premium idiom to the nav rows above —
                       // rounded-rectangle hover bubble + upward lift.
                       "flex items-center gap-4 px-4 py-2.5 rounded-xl text-base transition-all duration-150 ease-out w-full text-left will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97]",
-                      maxOpen
+                      // Active in BOTH surfaces — the row reads as
+                      // "current" whether Max is in the dock or the modal.
+                      maxOpen || maxDocked
                         ? "font-extrabold text-white hover:bg-white/[0.08] hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
                         : "text-ink-200 hover:bg-white/[0.10] hover:text-white hover:shadow-[0_10px_24px_-10px_rgba(0,0,0,0.7)]"
                     )}
