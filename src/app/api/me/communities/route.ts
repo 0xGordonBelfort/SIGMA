@@ -22,10 +22,14 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
-/** Profile chips cap at two — the row is built for exactly two side by side. */
-export const MAX_PINNED_COMMUNITIES = 2;
+/** Profile chips cap at two — the row is built for exactly two side by side.
+ *  NOT exported: an App Router route module may only export route handlers and
+ *  the known config keys, and Next's generated route type turns any other
+ *  value export into a build error. Clients read the cap off the GET response
+ *  (`max`) rather than importing it. */
+const MAX_PINNED_COMMUNITIES = 2;
 
-export interface MeCommunityOption {
+interface MeCommunityOption {
   mint: string;
   name: string;
   ticker: string | null;
