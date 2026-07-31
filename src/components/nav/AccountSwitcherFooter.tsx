@@ -162,6 +162,11 @@ export function AccountSwitcherFooter({
   // reads 0,0 — sending later diamonds to the top-left corner instead of
   // the counter. The button never remounts, so it stays a valid target.
   const pointsPillRef = useRef<HTMLButtonElement>(null);
+  // The desktop rail's counter is the wide bar under Create, not the pill —
+  // the pill now renders on MOBILE ONLY (see Row 2). Both are registered
+  // below; the bus already tracks every registered counter and flies to
+  // whichever is actually visible, so exactly one is ever a live target.
+  const pointsBarRef = useRef<HTMLAnchorElement>(null);
   // In Liquidity mode the shell runs blue, so the inline green glows + the
   // wallet Σ glyph (not class-based, so the CSS theme can't reach them) flip
   // to blue here.
@@ -172,9 +177,13 @@ export function AccountSwitcherFooter({
     // Register THIS footer's pill. The bus tracks every registered counter
     // (desktop + mobile footers can both be mounted) and flies to whichever
     // is visible, so the hidden one for the current breakpoint is ignored.
-    const el = pointsPillRef.current;
-    if (!rewards || !el) return;
-    return rewards.registerCounter(el);
+    if (!rewards) return;
+    const unsubs = [pointsPillRef.current, pointsBarRef.current]
+      .filter(
+        (el): el is HTMLButtonElement | HTMLAnchorElement => el !== null
+      )
+      .map((el) => rewards.registerCounter(el));
+    return () => unsubs.forEach((u) => u?.());
   }, [rewards]);
   const livePoints = points + (rewards?.bonus ?? 0);
   const [searchQuery, setSearchQuery] = useState("");
@@ -451,8 +460,13 @@ export function AccountSwitcherFooter({
             viewer's board position; the rank half is omitted entirely
             when the ranked scan is unavailable rather than showing a
             placeholder position. Opens the Diamond Leaderboard. */}
+        {/* px-2 matches CreateMenu's own wrapper, so the counter lands on
+            the SAME left/right edges as the Create button above it rather
+            than running 8px wider on each side. */}
         {!showSearch && (
+          <div className="px-2">
           <Link
+            ref={pointsBarRef}
             href="/leaderboard"
             title={
               diamondRank
@@ -464,7 +478,10 @@ export function AccountSwitcherFooter({
                 ? `${livePoints.toLocaleString()} diamond points, ranked ${diamondRank} of ${diamondTotal} — open Diamond Leaderboard`
                 : `${livePoints.toLocaleString()} diamond points — open Diamond Leaderboard`
             }
-            className="flex h-10 w-full items-center gap-2 rounded-full border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
+            // rounded-xl, not rounded-full: it reads as a bar sharing the
+            // Create button's rectangle rather than a stray pill, and it is
+            // the same radius Create uses.
+            className="flex h-10 w-full items-center gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
           >
             <DiamondGlyph size={15} className="shrink-0 text-green-300" />
             <span
@@ -488,6 +505,7 @@ export function AccountSwitcherFooter({
               </>
             )}
           </Link>
+          </div>
         )}
 
         {/* ── Row 1 (mobile): Search — see the showSearch prop doc ── */}
@@ -703,7 +721,14 @@ export function AccountSwitcherFooter({
                 )}
             </div>
 
-            {/* PTS pill — routes to the Diamond Leaderboard page. */}
+            {/* PTS pill — MOBILE ONLY. On the desktop rail the wide counter
+                bar under Create carries this number, and rendering both put
+                the same figure twice in one column ~40px apart, which is what
+                made the footer jitter against the scrolling nav. The mobile
+                drawer has no such bar (its Row 1 is the search field), so the
+                pill stays there as the only counter — deleting it outright
+                would have taken mobile's diamond total away entirely. */}
+            {showSearch && (
             <button
               ref={pointsPillRef}
               type="button"
@@ -732,6 +757,7 @@ export function AccountSwitcherFooter({
                 {formatPoints(livePoints)}
               </span>
             </button>
+            )}
           </div>
         </div>
       </div>
