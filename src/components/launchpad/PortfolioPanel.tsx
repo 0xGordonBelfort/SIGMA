@@ -343,13 +343,6 @@ export function PortfolioPanel({
             <LayoutDashboard size={18} strokeWidth={2.25} />
             <span>Dashboard</span>
           </Link>
-          <button
-            type="button"
-            onClick={() => openTab("dashboard")}
-            className="mt-1.5 w-full text-center text-[11px] font-semibold text-ink-400 hover:text-green-300 transition-colors"
-          >
-            Quick view in panel
-          </button>
         </>
       )}
 
@@ -368,13 +361,6 @@ export function PortfolioPanel({
         <Gift size={18} strokeWidth={2.75} />
         <span>Referrals</span>
       </Link>
-      <button
-        type="button"
-        onClick={() => openTab("referrals")}
-        className="mt-1.5 w-full text-center text-[11px] font-semibold text-ink-400 hover:text-green-300 transition-colors"
-      >
-        Quick view in panel
-      </button>
 
       {/* Account actions — only rendered when the caller supplies them
           (the left-nav footer wallet dropdown). Divided off from the
