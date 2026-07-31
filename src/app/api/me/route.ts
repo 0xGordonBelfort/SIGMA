@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
@@ -15,6 +16,25 @@ import { validateHandleFull } from "@/lib/handle-validation";
  *  Works identically against the pre-migration Int column. */
 function jsonSafeUser<T extends { greenDiamonds?: unknown }>(u: T) {
   return { ...u, greenDiamonds: Number(u.greenDiamonds ?? 0) };
+}
+
+/** True only for a unique-constraint violation that names the `username`
+ *  column. Prisma reports the offending column(s) in `meta.target` — an
+ *  array of field names on most connectors, a raw constraint name
+ *  ("User_username_key") on some, so we match on substring across both
+ *  shapes. Deliberately narrow: the wallet columns are unique too, and
+ *  answering a wallet collision with "that handle is already taken" would
+ *  be a lie the profile editor renders straight into the handle field. */
+function isUsernameConflict(err: unknown): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (err.code !== "P2002") return false;
+  const target = (err.meta as { target?: unknown } | undefined)?.target;
+  const names = Array.isArray(target)
+    ? target.map((t) => String(t))
+    : typeof target === "string"
+      ? [target]
+      : [];
+  return names.some((n) => n.toLowerCase().includes("username"));
 }
 
 export async function GET() {
@@ -172,9 +192,27 @@ export async function PATCH(req: Request) {
       data[k] = v;
     }
   }
-  const updated = await prisma.user.update({
-    where: { id: user.id },
-    data,
-  });
-  return NextResponse.json({ user: jsonSafeUser(updated) });
+  // The findUnique pre-check above is NOT atomic with this write: two
+  // accounts can both see the handle free in the same tick and only one
+  // UPDATE can win. The loser used to hit an unhandled P2002 and get a
+  // generic 500 — and because EditProfileModal maps only 409 → TAKEN, the
+  // field kept a stale green "available" over a handle the user did not
+  // get. Answer the race with the SAME 409 body the pre-check returns.
+  // Every other error (including a P2002 on a unique wallet column) still
+  // bubbles: swallowing those into 409 would misreport the failure.
+  try {
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data,
+    });
+    return NextResponse.json({ user: jsonSafeUser(updated) });
+  } catch (err) {
+    if (data.username !== undefined && isUsernameConflict(err)) {
+      return NextResponse.json(
+        { error: "That handle is already taken." },
+        { status: 409 }
+      );
+    }
+    throw err;
+  }
 }

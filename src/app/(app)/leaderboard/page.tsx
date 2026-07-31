@@ -15,8 +15,10 @@
 //   • header — a strip, not a boxed banner: icon tiles + mono uppercase
 //     title at tracking-[0.18em] + one muted line, closed by a
 //     border-b border-white/10 hairline. Three green icon tiles
-//     (parachute / camera / clock) say what this board is about; the
-//     copy deliberately does not re-explain them.
+//     (diamond / camera / parachute) say what this board is about; the
+//     copy deliberately does not re-explain them. The clock tile that
+//     used to close the row is gone — the countdown owns its own
+//     section below, so the tile was saying it twice.
 //   • sections — separated by the same white/10 hairline and labelled
 //     with the modal's footer-strip micro-type, so the rhythm is
 //     header → rule → content, top to bottom.
@@ -41,7 +43,7 @@
 //     7 PM ET — same math the parlor used).
 
 import Link from "next/link";
-import { Camera, Clock } from "lucide-react";
+import { Camera } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
 import { formatPoints } from "@/lib/points";
 // The ranked scan lives in the shared lib now (Max AI's router
@@ -55,6 +57,7 @@ import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { CountdownClock } from "./CountdownClock";
 import { RowShareMenu } from "./RowShareMenu";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 
 export const dynamic = "force-dynamic";
@@ -103,15 +106,31 @@ export default async function LeaderboardPage() {
             white/10 rule. Three tiles instead of one, in the SAME
             green treatment as the callout tile
             (border-green-400/30 / bg-green-500/10 / text-green-400):
-            parachute, camera, clock — left to right, the three things
-            this board is about. They are the hint; the copy stays out
-            of their way. */}
+            diamond, camera, parachute — left to right, the three things
+            this board is about (the points you earn, the hosting that
+            earns them, the airdrop they pay out in). They are the hint;
+            the copy stays out of their way.
+
+            The glyphs inherit the tile's text-green-400 through
+            currentColor, so the tile owns the colour and no icon
+            hard-codes one. DiamondGlyph runs with glow={false} — its
+            drop-shadow halo is for the prominent surfaces (sidebar
+            footer, profile header); next to a flat lucide Camera at
+            15px it would just look like a different family. */}
         <div className="flex items-start gap-3 border-b border-white/10 px-5 py-4">
           <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
             {[
-              { key: "points", node: <ParachuteGlyph size={15} />, label: "Points" },
+              {
+                key: "points",
+                node: <DiamondGlyph size={15} glow={false} />,
+                label: "Diamond points",
+              },
               { key: "hosting", node: <Camera size={15} />, label: "Hosting" },
-              { key: "halving", node: <Clock size={15} />, label: "Halving countdown" },
+              {
+                key: "airdrop",
+                node: <ParachuteGlyph size={15} />,
+                label: "Halving airdrop",
+              },
             ].map((i) => (
               <span
                 key={i.key}

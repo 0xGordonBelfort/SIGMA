@@ -402,6 +402,23 @@ export function AccountSwitcherFooter({
   // the plain left click, so cmd/middle-click still opens the real page and
   // the status bar still shows a real URL.
   const diamondBoard = useDiamondLeaderboardLauncher();
+  // ── Rank-bar label ────────────────────────────────────────────────
+  // The desktop rail's bar under Create reads "@handle Rank: #X". Both
+  // halves are OPTIONAL and are omitted rather than faked:
+  //   • no handle (viewerUsername null / empty / whitespace) → the whole
+  //     "@" chunk is dropped. Never a bare "@" and never the literal
+  //     "undefined" that `@${viewerUsername}` would print.
+  //   • no rank (diamondRank null — the ranked scan can be unavailable)
+  //     → the rank chunk is dropped. Never "#—" or "#0"; that is the same
+  //     intent the previous points+rank version had and it is preserved.
+  // If BOTH are missing the bar would render as an empty green rectangle,
+  // so it falls back to naming its own destination. That is a labelled
+  // control, not a fabricated stat.
+  const viewerHandle = viewerUsername?.trim()
+    ? `@${viewerUsername.trim()}`
+    : null;
+  const rankChunk =
+    diamondRank != null ? `Rank: #${diamondRank.toLocaleString()}` : null;
   const displayedAddress: string | null =
     connectedWallet?.address ?? embeddedWalletAddress ?? sigmaWallet.address ?? null;
   // Chain logo renders only for EXTERNAL connections so users can
@@ -480,14 +497,23 @@ export function AccountSwitcherFooter({
   return (
     <>
       <div className="space-y-2">
-        {/* ── Row 1 (desktop): Diamond counter ─────────────────────
+        {/* ── Row 1 (desktop): Identity + rank bar ─────────────────
             Replaces the search field on the desktop rail. Same 40px
             height and pill radius the input had, so the footer's vertical
-            rhythm is unchanged. Shows the live total (server points +
-            diamonds earned this session via the rewards bus) and the
-            viewer's board position; the rank half is omitted entirely
-            when the ranked scan is unavailable rather than showing a
-            placeholder position. Opens the Diamond Leaderboard. */}
+            rhythm is unchanged. Reads "@handle Rank: #X"; the rank half is
+            omitted entirely when the ranked scan is unavailable rather
+            than showing a placeholder position, and the handle half is
+            omitted when the viewer has no username. Opens the Diamond
+            Leaderboard.
+
+            ⚠️ REGRESSION TO KNOW ABOUT: this bar used to be the ONLY
+            place the desktop rail showed the live diamond total (the PTS
+            pill in Row 3 is `showSearch &&` — mobile drawer only). The
+            handle+rank format has no room for the number, so the desktop
+            rail no longer displays it anywhere; it survives only in this
+            element's title + aria-label. The DiamondRewards fly-to target
+            is unchanged (pointsBarRef, below), so landing diamonds still
+            animate here — they just no longer tick a visible counter. */}
         {/* px-2 matches CreateMenu's own wrapper, so the counter lands on
             the SAME left/right edges as the Create button above it rather
             than running 8px wider on each side. */}
@@ -497,41 +523,46 @@ export function AccountSwitcherFooter({
             ref={pointsBarRef}
             href="/leaderboard"
             onClick={diamondBoard.onTriggerClick}
+            // The total is no longer on the face of the bar, so it rides
+            // the tooltip + accessible name instead of disappearing.
             title={
-              diamondRank
-                ? `${livePoints.toLocaleString()} diamond points — rank ${diamondRank} of ${diamondTotal}`
-                : `${livePoints.toLocaleString()} diamond points`
+              diamondRank != null
+                ? `${viewerHandle ?? "Your account"} · rank ${diamondRank.toLocaleString()} of ${diamondTotal.toLocaleString()} · ${livePoints.toLocaleString()} diamond points`
+                : `${viewerHandle ?? "Your account"} · ${livePoints.toLocaleString()} diamond points`
             }
             aria-label={
-              diamondRank
-                ? `${livePoints.toLocaleString()} diamond points, ranked ${diamondRank} of ${diamondTotal} — open Diamond Leaderboard`
-                : `${livePoints.toLocaleString()} diamond points — open Diamond Leaderboard`
+              diamondRank != null
+                ? `${viewerHandle ?? "Your account"}, rank ${diamondRank.toLocaleString()} of ${diamondTotal.toLocaleString()}, ${livePoints.toLocaleString()} diamond points — open Diamond Leaderboard`
+                : `${viewerHandle ?? "Your account"}, ${livePoints.toLocaleString()} diamond points — open Diamond Leaderboard`
             }
             // rounded-xl, not rounded-full: it reads as a bar sharing the
             // Create button's rectangle rather than a stray pill, and it is
             // the same radius Create uses.
             className="flex h-10 w-full items-center gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
           >
+            {/* The glyph is kept: it is the visual anchor the DiamondRewards
+                diamonds fly INTO, and it is decoration rather than text, so
+                the face of the bar still reads exactly "@handle Rank: #X". */}
             <DiamondGlyph size={15} className="shrink-0 text-green-300" />
-            <span
-              className="text-[13px] font-extrabold tabular-nums"
-              style={{ textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)` }}
-            >
-              {formatPoints(livePoints)}
-            </span>
-            {diamondRank !== null && (
-              <>
-                <span aria-hidden className="text-green-400/30">
-                  |
-                </span>
-                <span className="truncate text-[11px] font-semibold tabular-nums text-green-400/70">
-                  #{diamondRank.toLocaleString()}
-                  <span className="text-green-400/40">
-                    {" "}
-                    / {diamondTotal.toLocaleString()}
-                  </span>
-                </span>
-              </>
+            {viewerHandle && (
+              <span
+                className="min-w-0 truncate text-[13px] font-extrabold"
+                style={{ textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)` }}
+              >
+                {viewerHandle}
+              </span>
+            )}
+            {rankChunk && (
+              <span className="shrink-0 text-[12px] font-semibold tabular-nums text-green-400/70">
+                {rankChunk}
+              </span>
+            )}
+            {/* Neither half resolved — label the destination rather than
+                leave a green rectangle with nothing in it. */}
+            {!viewerHandle && !rankChunk && (
+              <span className="truncate text-[13px] font-extrabold">
+                Leaderboard
+              </span>
             )}
           </Link>
           </div>
@@ -741,11 +772,32 @@ export function AccountSwitcherFooter({
                     <PortfolioPanel
                       address={displayedAddress}
                       referralUrl={referralUrl}
-                      // The 21px top pad exists to raise this bottom-anchored
-                      // panel's top edge over an element peeking through above
-                      // it. With the identity header present the banner already
-                      // covers that gap, and keeping the pad would leave a 5px
-                      // charcoal seam above a full-bleed (-mt-4) banner.
+                      // No-header case (21px): +5px over PortfolioPanel's own
+                      // p-4, so this bottom-anchored panel's top edge rises
+                      // over an element that peeks through above it.
+                      //
+                      // HEADER CASE: NO CLASS — the panel's own p-4 stands, and
+                      // WalletIdentityHeader's `-mx-4 -mt-4` cancels it exactly
+                      // so the banner is full-bleed into the panel's rounded
+                      // top corners (which is why PortfolioPanel carries
+                      // `overflow-hidden`).
+                      //
+                      // A 20px top pad was tried here to "drop the banner 20px
+                      // so it stops clipping user banners". BOTH halves of that
+                      // measured false and it was reverted:
+                      //   • CLIP: unchanged. Toggling 16↔36px on the live node
+                      //     left objectFit cover / objectPosition 50% 50% /
+                      //     croppedTop 16.00 / croppedBottom 16.00 identical.
+                      //     The crop is frame-vs-image ratio, fixed in
+                      //     WalletIdentityHeader with `object-top`.
+                      //   • POSITION: unchanged. This panel is position:fixed
+                      //     and BOTTOM-anchored (`bottom:` above), so padding
+                      //     grows it UPWARD: panelHeight 738.25→758.25,
+                      //     panelTop 159.75→139.75, bannerScreenY 160.75→160.75
+                      //     — delta 0.00. All it bought was a 20px band of bare
+                      //     panel behind the rounded corners, breaking the
+                      //     full-bleed the top bar's copy of this same header
+                      //     still has, and costing 20px of viewport fit.
                       className={walletMe ? undefined : "pt-[21px]"}
                       showDashboard
                       me={walletMe}

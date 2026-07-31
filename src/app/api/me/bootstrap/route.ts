@@ -79,26 +79,99 @@ const REFERRER_ATTACH_WINDOW_MS = 30 * 60 * 1000;
 // a private helper; it moved VERBATIM to src/lib/referral.ts so the badge
 // checkouts' purchase-time referral entry resolves exactly like signup.
 
-/** Mirror of the placeholder-username derivation getCurrentUser() uses
- *  when it lazily provisions a brand-new User row (src/lib/auth.ts —
- *  keep in sync). `User.username` is NOT nullable: a fresh row already
- *  carries an auto-generated username (email prefix, or the first 8
- *  chars of the Supabase id for no-email signups), and bootstrap is
- *  the call that upgrades it to the user's chosen @handle. While the
- *  username still matches this derivation the account has never
- *  bootstrapped, so a simple "is username set?" null check can't work
- *  as the replay gate — we compare against these candidates instead. */
-function placeholderUsernames(user: {
+/** The ROOTS getCurrentUser() builds an auto-provisioned handle from when
+ *  it lazily creates a brand-new User row (src/lib/auth.ts): the email
+ *  local-part, the first 8 chars of the Supabase id (no-email signups
+ *  store `${supabaseId}@anon.sigma` as the email but derive from the raw
+ *  id), and the `user_<id8>` fallback used when the local-part strips down
+ *  to nothing ("总裁@qq.com"). These are INPUTS, not output shapes — see
+ *  looksAutoProvisioned for why that distinction matters. */
+function derivedRoots(user: {
   email: string;
   supabaseId: string | null;
-}): Set<string> {
+}): string[] {
   const derive = (raw: string) =>
     raw.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20);
-  const candidates = new Set<string>([derive(user.email.split("@")[0] ?? "")]);
-  // No-email signups store `${supabaseId}@anon.sigma` as the email but
-  // derive the username from the raw id's first 8 chars — cover both.
-  if (user.supabaseId) candidates.add(derive(user.supabaseId.slice(0, 8)));
-  return candidates;
+  const roots = new Set<string>();
+  const local = derive(user.email.split("@")[0] ?? "");
+  if (local) roots.add(local);
+  if (user.supabaseId) {
+    const idRoot = derive(user.supabaseId.slice(0, 8));
+    if (idRoot) {
+      roots.add(idRoot);
+      roots.add(`user_${idRoot}`.slice(0, 20));
+    }
+  }
+  return [...roots];
+}
+
+/** A short machine-generated tail: auth.ts's `_${id.slice(0,6)}` reserved
+ *  suffix and its `_${random}` collision-retry suffix, plus a bare numeric
+ *  tail so an ordinary change of suffix style there doesn't re-break this. */
+const MACHINE_TAIL = /^_[a-z0-9]{1,12}$|^[0-9]{1,6}$/;
+
+/** Does this row still carry the handle the system minted for it, rather
+ *  than one the user typed?
+ *
+ *  This used to EXACT-match the two PLAIN derivations. auth.ts, however,
+ *  also writes SUFFIXED forms — `${rawBase}_${id.slice(0,6)}` when the base
+ *  is a reserved handle, and `${base.slice(0,15)}_${random}` when another
+ *  account already holds it (max@gmail vs max@yahoo, which auth.ts's own
+ *  comment calls ordinary). Every account whose auto-handle got suffixed
+ *  therefore failed the exact match, looked "already bootstrapped" on its
+ *  VERY FIRST bootstrap call, got 409 ALREADY_BOOTSTRAPPED, and — because
+ *  the signup client reconciles that code as success — was silently stuck
+ *  with a machine handle it never chose.
+ *
+ *  So test the SHAPE instead of mirroring the expressions: a handle counts
+ *  as auto-provisioned when it IS a derived root, or a prefix of one (auth
+ *  truncates before suffixing) plus a short machine tail. That keeps
+ *  working if the suffix format drifts again.
+ *
+ *  Erring toward "auto-provisioned" is the safe direction: it only ever
+ *  widens `firstTime`, which is guarded by three other fingerprints below,
+ *  and the payout-relevant part (affiliate attach) is separately gated on
+ *  immutable account age. The cost of a false positive is that a
+ *  wallet-less, referrer-less account can rename through this route as
+ *  well as through PATCH /api/me — where the identical handle validation
+ *  runs. The cost of a false negative is a user permanently stuck with a
+ *  handle they never picked. */
+function looksAutoProvisioned(user: {
+  username: string;
+  email: string;
+  supabaseId: string | null;
+}): boolean {
+  const u = (user.username ?? "").trim().toLowerCase();
+  if (!u) return true;
+  for (const root of derivedRoots(user)) {
+    if (u === root) return true;
+    // Walk back from the full root to a meaningful prefix, because auth.ts
+    // truncates the base (to 15) before appending its suffix.
+    const shortest = Math.min(root.length, 8);
+    for (let cut = root.length; cut >= shortest; cut--) {
+      const stem = root.slice(0, cut);
+      if (u.startsWith(stem) && MACHINE_TAIL.test(u.slice(stem.length)))
+        return true;
+    }
+  }
+  return false;
+}
+
+/** True only for a unique-constraint violation that names the `username`
+ *  column. Prisma puts the offending column(s) in `meta.target` — a field
+ *  array on most connectors, a raw constraint name ("User_username_key")
+ *  on some. Narrow on purpose: the wallet columns are unique too and each
+ *  has its own 409 message. */
+function isUsernameConflict(err: unknown): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (err.code !== "P2002") return false;
+  const target = (err.meta as { target?: unknown } | undefined)?.target;
+  const names = Array.isArray(target)
+    ? target.map((t) => String(t))
+    : typeof target === "string"
+      ? [target]
+      : [];
+  return names.some((n) => n.toLowerCase().includes("username"));
 }
 
 export async function POST(req: Request) {
@@ -114,19 +187,35 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
+  // Only accounts still inside the attach window may gain a referrer. See
+  // REFERRER_ATTACH_WINDOW_MS — this defeats the self-resettable-fingerprint
+  // attack where an old account fakes a first-time state to backfill an
+  // Affiliate row. Older accounts skip referrer attachment entirely.
+  const withinAttachWindow =
+    Date.now() - user.createdAt.getTime() <= REFERRER_ATTACH_WINDOW_MS;
+
   // Replay gate. An account that already bootstrapped must not be able
   // to change its username through this route — deliberate handle
   // changes go through PATCH /api/me with its own validation. "Already
-  // bootstrapped" = the username has left its auto-derived placeholder,
-  // OR a prior bootstrap left another fingerprint: a linked Solana
-  // wallet, or a stored referrer (this route is the only writer of
-  // referredByCode). The fingerprints cover the corner where a user
-  // picked their placeholder as their real handle. A retry carrying the
-  // SAME username falls through and succeeds idempotently — the signup
-  // client re-submits the identical payload after a network blip, and
-  // that retry must not 409.
+  // bootstrapped" = the username has left its auto-provisioned shape, OR
+  // a prior bootstrap left another fingerprint: a linked wallet, or a
+  // stored referrer (this route is the only writer of referredByCode).
+  // The fingerprints cover the corner where a user picked their
+  // placeholder as their real handle. A retry carrying the SAME username
+  // falls through and succeeds idempotently — the signup client
+  // re-submits the identical payload after a network blip, and that
+  // retry must not 409.
+  //
+  // The account-age term is the second half of the fix for suffixed auto
+  // handles: a row created minutes ago that has linked no wallet and
+  // stored no referrer is manifestly still mid-signup, whatever its
+  // username looks like, and bootstrap is the call that finishes it.
+  // createdAt is immutable through the app (see the note above), so
+  // unlike the username heuristic this term is NOT self-resettable — it
+  // widens `firstTime` only for genuinely fresh rows and cannot be used
+  // by an old account to fake one.
   const firstTime =
-    placeholderUsernames(user).has(user.username) &&
+    (looksAutoProvisioned(user) || withinAttachWindow) &&
     !user.embeddedWalletAddress &&
     !user.walletAddress &&
     !user.referredByCode;
@@ -196,13 +285,6 @@ export async function POST(req: Request) {
       { status: 409 }
     );
 
-  // Only accounts still inside the attach window may gain a referrer. See
-  // REFERRER_ATTACH_WINDOW_MS — this defeats the self-resettable-fingerprint
-  // attack where an old account fakes a first-time state to backfill an
-  // Affiliate row. Older accounts skip referrer attachment entirely.
-  const withinAttachWindow =
-    Date.now() - user.createdAt.getTime() <= REFERRER_ATTACH_WINDOW_MS;
-
   // Resolve referrer (optional) — FIRST-TIME ONLY, and only for young
   // accounts. Re-running this on a retry could re-point affiliate
   // attribution to whatever code a replayed request happens to carry.
@@ -245,15 +327,31 @@ export async function POST(req: Request) {
     updateData.referredByCode = data.referrer?.trim() || null;
   }
 
+  // The dupUsername pre-check above is NOT atomic with this write: two
+  // signups can both see the handle free in the same tick and only one
+  // UPDATE can win. Without this, the loser hit an unhandled P2002 and got
+  // a generic 500 instead of the 409 this route already defines for exactly
+  // that case — so the signup client showed "Failed to set up account"
+  // rather than "Username already taken". `null` is the race-lost sentinel;
+  // every other error (including a P2002 on a unique WALLET column, which
+  // has its own message) still bubbles rather than being mislabelled.
   const updated =
     Object.keys(updateData).length > 0
-      ? await prisma.user.update({
-          where: { id: user.id },
-          data: updateData,
-        })
+      ? await prisma.user
+          .update({
+            where: { id: user.id },
+            data: updateData,
+          })
+          .catch((err: unknown) => {
+            if (updateData.username !== undefined && isUsernameConflict(err))
+              return null;
+            throw err;
+          })
       : // Pure no-op retry — everything is already persisted, so skip
         // the empty UPDATE and answer with the row we already loaded.
         user;
+  if (updated === null)
+    return NextResponse.json({ error: "Username already taken" }, { status: 409 });
 
   // Register the affiliate relationship (referrer is non-null only on
   // first-time calls, so a replay can never rewrite attribution here).

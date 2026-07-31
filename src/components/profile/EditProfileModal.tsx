@@ -15,12 +15,35 @@
 //     sentinel (coerced to null server-side). displayName has no null
 //     coercion on the API, so a blank name is rejected client-side
 //     instead of saving as "".
+//
+// Handle (@username) rename:
+//   - There is NO client-side validator here on purpose. Every verdict
+//     — format, reserved list, admin blacklist, uniqueness — comes from
+//     GET /api/users/check-handle (debounced) and, authoritatively, from
+//     PATCH /api/me. A client copy of those rules would drift from the
+//     server and eventually let a blocked handle through the UI.
+//   - check-handle is ADVISORY. It answers a moment before Save, so the
+//     server can still reject (someone claims the handle in between); a
+//     server rejection is mirrored back into the field verbatim.
+//   - A successful rename hard-navigates. The current URL is
+//     /profile/<old handle>, which 404s the instant the rename lands, so
+//     a soft router.refresh() would re-render a dead route — and a full
+//     load is also the only thing that refreshes every cached copy of the
+//     old handle in the shell (top bar, left nav, wallet panel).
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import { Avatar } from "@/components/ui/Avatar";
-import { Camera, Loader2, Trash2, X } from "lucide-react";
+import {
+  AlertCircle,
+  Camera,
+  Check,
+  Loader2,
+  Lock,
+  Trash2,
+  X,
+} from "lucide-react";
 
 export interface EditableProfile {
   displayName: string | null;
@@ -31,6 +54,18 @@ export interface EditableProfile {
 }
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // mirrors the upload routes' cap
+
+/** Live availability verdict for the handle field. Every "not OK" state
+ *  carries the SERVER's own message — we never author validation copy
+ *  here. `code` is the check-handle category, used only to pick an icon. */
+type HandleState =
+  | { kind: "unchanged" } // their current handle — fine, not an error
+  | { kind: "checking" }
+  | { kind: "available" }
+  | { kind: "unavailable"; code: string; reason: string }
+  | { kind: "unknown" }; // check-handle unreachable — Save asks the server
+
+const HANDLE_DEBOUNCE_MS = 400;
 
 export function EditProfileModal({
   username,
@@ -44,6 +79,14 @@ export function EditProfileModal({
   onSaved: (next: EditableProfile) => void;
 }) {
   const [mounted, setMounted] = useState(false);
+  // Handles are stored lowercase server-side (auth.ts provisioning, the
+  // signup form and PATCH /api/me all lowercase), so the baseline is too —
+  // otherwise a purely cosmetic case difference would read as a change.
+  const initialHandle = username.trim().toLowerCase();
+  const [handle, setHandle] = useState(initialHandle);
+  const [handleState, setHandleState] = useState<HandleState>({
+    kind: "unchanged",
+  });
   const [displayName, setDisplayName] = useState(initial.displayName ?? "");
   const [bio, setBio] = useState(initial.bio ?? "");
   const [website, setWebsite] = useState(initial.websiteUrl ?? "");
@@ -71,13 +114,72 @@ export function EditProfileModal({
     };
   }, [onClose]);
 
+  const handleChanged = handle !== initialHandle;
+
+  // Debounced availability probe. The cleanup aborts the in-flight request
+  // on every keystroke, which is also what keeps a slow early response from
+  // landing on top of a fast later one (the classic autocomplete race).
+  useEffect(() => {
+    if (!handleChanged) {
+      setHandleState({ kind: "unchanged" });
+      return;
+    }
+    setHandleState({ kind: "checking" });
+    const ctrl = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/users/check-handle?q=${encodeURIComponent(handle)}`,
+          { signal: ctrl.signal }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (ctrl.signal.aborted) return;
+        if (data?.available) {
+          // reason:"current" is the route telling us this is the signed-in
+          // user's OWN handle — that is a fine state, never an error.
+          setHandleState(
+            data.reason === "current"
+              ? { kind: "unchanged" }
+              : { kind: "available" }
+          );
+          return;
+        }
+        setHandleState({
+          kind: "unavailable",
+          code: typeof data?.code === "string" ? data.code : "",
+          reason:
+            typeof data?.reason === "string" && data.reason
+              ? data.reason
+              : "That handle isn’t available.",
+        });
+      } catch {
+        if (ctrl.signal.aborted) return;
+        setHandleState({ kind: "unknown" });
+      }
+    }, HANDLE_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [handle, handleChanged]);
+
   const normalizedSite = (() => {
     const s = website.trim();
     if (!s) return "";
     return /^https?:\/\//i.test(s) ? s : `https://${s}`;
   })();
 
+  // Save waits for the advisory check to settle, and stays shut while the
+  // server-supplied verdict is negative. An unreachable check ("unknown")
+  // does NOT block — PATCH re-validates anyway, and a Save that can never
+  // be pressed would be a dead control.
+  const handleBlocksSave =
+    handleChanged &&
+    (handleState.kind === "checking" || handleState.kind === "unavailable");
+
   const hasChanges =
+    handleChanged ||
     displayName.trim() !== (initial.displayName ?? "") ||
     bio.trim() !== (initial.bio ?? "") ||
     normalizedSite !== (initial.websiteUrl ?? "") ||
@@ -122,7 +224,7 @@ export function EditProfileModal({
   }
 
   async function handleSave() {
-    if (saving || uploading) return;
+    if (saving || uploading || handleBlocksSave) return;
     setError(null);
     const name = displayName.trim();
     // Only reject a blank name when the user actually CLEARED an existing
@@ -135,6 +237,7 @@ export function EditProfileModal({
     }
 
     const payload: Record<string, string> = {};
+    if (handleChanged) payload.username = handle;
     if (name !== (initial.displayName ?? "")) payload.displayName = name;
     if (bio.trim() !== (initial.bio ?? "")) payload.bio = bio.trim();
     if (normalizedSite !== (initial.websiteUrl ?? ""))
@@ -157,13 +260,37 @@ export function EditProfileModal({
       if (!res.ok) {
         // Handle-validation style errors arrive as human-readable strings;
         // codes (INVALID_BODY / UNAUTHORIZED) get a friendly fallback.
-        const msg =
-          typeof data.error === "string" && /[a-z] /i.test(data.error)
-            ? data.error
-            : "Couldn’t save changes — try again.";
+        const human =
+          typeof data.error === "string" && /[a-z] /i.test(data.error);
+        const msg = human ? data.error : "Couldn’t save changes — try again.";
+        // Every human-readable 400/409 PATCH /api/me can return is a handle
+        // verdict — validateHandleFull's message (400) or "already taken"
+        // (409). Everything else it rejects is an opaque code. So when we
+        // sent a username, mirror that verdict into the field verbatim: it
+        // shows where the problem is and re-disables Save, instead of
+        // leaving a stale green "available" over a rejected handle.
+        if (handleChanged && human && (res.status === 400 || res.status === 409)) {
+          setHandleState({
+            kind: "unavailable",
+            code: res.status === 409 ? "TAKEN" : "",
+            reason: data.error,
+          });
+        }
         throw new Error(msg);
       }
       const u = data.user ?? {};
+      if (handleChanged) {
+        // Renamed — leave `saving` true (Save stays busy/disabled) and do a
+        // full load of the new profile URL. See the header note: the current
+        // /profile/<old handle> URL is dead the moment this lands.
+        const savedHandle =
+          typeof u.username === "string" && u.username ? u.username : handle;
+        const path = window.location.pathname;
+        window.location.assign(
+          /^\/profile\//i.test(path) ? `/profile/${savedHandle}` : path
+        );
+        return;
+      }
       onSaved({
         displayName: u.displayName ?? name,
         bio: u.bio ?? bio.trim(),
@@ -211,7 +338,9 @@ export function EditProfileModal({
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving || uploading !== null || !hasChanges}
+            disabled={
+              saving || uploading !== null || !hasChanges || handleBlocksSave
+            }
             className="inline-flex h-8 items-center gap-2 rounded-full bg-green-500 px-4 text-sm font-bold text-green-950 transition hover:bg-green-400 active:scale-[0.98] disabled:opacity-60"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
@@ -296,6 +425,134 @@ export function EditProfileModal({
           )}
 
           <div className="space-y-4 px-4 py-4">
+            {/* Handle — free rename, gated only by live server availability. */}
+            <div>
+              <label htmlFor="edit-handle" className="block">
+                <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+                  Handle
+                  <span className="tabular-nums normal-case tracking-normal text-ink-500">
+                    {handle.length}/20
+                  </span>
+                </span>
+              </label>
+              <div
+                className={`flex items-center rounded-xl border bg-ink-800 transition focus-within:border-white ${
+                  handleState.kind === "unavailable"
+                    ? "border-red-500/60"
+                    : handleState.kind === "available"
+                      ? "border-green-500/60"
+                      : "border-ink-700"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="pl-3 pr-0.5 text-sm font-semibold text-ink-400"
+                >
+                  @
+                </span>
+                <input
+                  id="edit-handle"
+                  type="text"
+                  value={handle}
+                  // Normalization only — the same trim/lowercase PATCH /api/me
+                  // and check-handle both apply, plus a stripped "@" since the
+                  // prefix is rendered. No validation happens here.
+                  onChange={(e) =>
+                    setHandle(
+                      e.target.value.trim().replace(/^@+/, "").toLowerCase()
+                    )
+                  }
+                  maxLength={20}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={handleState.kind === "unavailable"}
+                  aria-describedby="edit-handle-status"
+                  placeholder="yourhandle"
+                  className="min-w-0 flex-1 bg-transparent py-2 pr-3 text-sm text-white placeholder:text-ink-400 focus:outline-none"
+                />
+                {handleState.kind === "checking" && (
+                  <Loader2
+                    size={14}
+                    aria-hidden="true"
+                    className="mr-3 shrink-0 animate-spin text-ink-400"
+                  />
+                )}
+              </div>
+              {/* One status line, driven entirely by the server's verdict. */}
+              <p
+                id="edit-handle-status"
+                aria-live="polite"
+                className="mt-1.5 flex items-start gap-1.5 text-[12px] leading-snug"
+              >
+                {handleState.kind === "unchanged" && (
+                  <span className="text-ink-400">
+                    This is your current handle.
+                  </span>
+                )}
+                {handleState.kind === "checking" && (
+                  <span className="text-ink-400">Checking availability…</span>
+                )}
+                {handleState.kind === "available" && (
+                  <>
+                    <Check
+                      size={14}
+                      aria-hidden="true"
+                      className="mt-px shrink-0 text-green-400"
+                    />
+                    <span className="text-green-400">
+                      @{handle} is available.
+                    </span>
+                  </>
+                )}
+                {handleState.kind === "unavailable" && (
+                  <>
+                    {handleState.code === "RESERVED" ||
+                    handleState.code === "BLACKLISTED" ? (
+                      <Lock
+                        size={14}
+                        aria-hidden="true"
+                        className="mt-px shrink-0 text-red-400"
+                      />
+                    ) : handleState.code === "TAKEN" ? (
+                      <X
+                        size={14}
+                        aria-hidden="true"
+                        className="mt-px shrink-0 text-red-400"
+                      />
+                    ) : (
+                      <AlertCircle
+                        size={14}
+                        aria-hidden="true"
+                        className="mt-px shrink-0 text-red-400"
+                      />
+                    )}
+                    {/* Server copy, verbatim — never re-worded client-side. */}
+                    <span className="text-red-400">{handleState.reason}</span>
+                  </>
+                )}
+                {handleState.kind === "unknown" && (
+                  <>
+                    <AlertCircle
+                      size={14}
+                      aria-hidden="true"
+                      className="mt-px shrink-0 text-amber-400"
+                    />
+                    <span className="text-amber-400">
+                      Couldn’t check availability — Save will confirm with the
+                      server.
+                    </span>
+                  </>
+                )}
+              </p>
+              {handleState.kind === "available" && (
+                <p className="mt-1 text-[11px] leading-snug text-ink-500">
+                  Your profile moves to /profile/{handle}. Existing links and
+                  @mentions of @{initialHandle} won’t follow you.
+                </p>
+              )}
+            </div>
+
             <label className="block">
               <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
                 Display name

@@ -14,10 +14,18 @@
 // the OLD text-3xl header, which meant every load flashed a design the
 // page no longer had.
 //
+// THE HEADER TILES ARE THE PART THAT DRIFTS. They are diamond / camera /
+// parachute here because they are diamond / camera / parachute in
+// page.tsx — same glyphs, same order, same 15px, same tile class. Change
+// one, change both, or every load flashes a header the page no longer has.
+//
 // Pure presentational JSX, no async work — ships in the initial chunk.
-import { Camera, Clock } from "lucide-react";
-// Shared glyph — lucide 0.451.0 ships no parachute, and this file, the
-// page and the dock panel must all draw the same one.
+import { Camera } from "lucide-react";
+// House glyphs. DiamondGlyph runs glow={false} to match the page (its
+// halo is for the sidebar/profile surfaces, not a 15px tile); lucide
+// 0.451.0 ships no parachute at all, so this file, the page and the dock
+// panel all draw the shared ParachuteGlyph.
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 
 export default function LeaderboardLoading() {
@@ -29,15 +37,25 @@ export default function LeaderboardLoading() {
         <div className="flex items-start gap-3 border-b border-white/10 px-5 py-4">
           <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
             {[
-              <ParachuteGlyph key="p" size={15} />,
-              <Camera key="c" size={15} />,
-              <Clock key="k" size={15} />,
-            ].map((node, i) => (
+              {
+                key: "points",
+                node: <DiamondGlyph size={15} glow={false} />,
+                label: "Diamond points",
+              },
+              { key: "hosting", node: <Camera size={15} />, label: "Hosting" },
+              {
+                key: "airdrop",
+                node: <ParachuteGlyph size={15} />,
+                label: "Halving airdrop",
+              },
+            ].map((i) => (
               <span
-                key={i}
+                key={i.key}
+                title={i.label}
+                aria-label={i.label}
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400"
               >
-                {node}
+                {i.node}
               </span>
             ))}
           </div>
