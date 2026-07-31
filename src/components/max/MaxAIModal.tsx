@@ -6,15 +6,20 @@
 //
 // WHAT WAS HERE BEFORE (and why it's gone):
 //
-//   • The green particle "face". A 220px <MaxOrb /> — a canvas with a
-//     glowing particle orbiting a sphere and painting a chaotic
-//     wireframe trail — sat absolutely positioned at 38% of the modal
-//     height, and the whole layout was arranged AROUND it. Founder
-//     direction: discard it entirely, not behind a flag. It's gone
-//     from this file, from <MaxAvatar />, from <MaxCoHostTile /> and
-//     from <MaxCoPilotDrawer />. (MaxOrb.tsx itself still exists and
-//     is still imported by surfaces outside this change's ownership —
-//     see the note in MaxAvatar.tsx.)
+//   • The green particle "face" AS A LAYOUT. A 220px <MaxOrb /> sat
+//     absolutely positioned at 38% of the modal height and the whole
+//     layout was arranged AROUND it. That arrangement is gone, and so
+//     is the orb from <MaxAvatar />, <MaxCoHostTile /> and
+//     <MaxCoPilotDrawer />.
+//
+//     FOUNDER REVISION (post-approval): the empty state's hero is the
+//     designed <MaxOrb /> again — the SAME orb <MaxShellOrb /> floats
+//     in the shell (AppShell), the one that toggles the Docking
+//     Station. What was rejected was the face-as-centrepiece, not the
+//     orb itself, and reusing the shell's mark keeps Max reading as
+//     one identity whether he is an orb in the corner or a window in
+//     the dock. It renders at the hero's existing 60px slot, so
+//     nothing around it moved.
 //
 //   • The 5.5-second "awakening" cinematic. A three-state machine
 //     ('idle' → 'powering' → 'done') gated EVERY open: the orb ramped
@@ -88,6 +93,7 @@ import {
   X,
 } from "lucide-react";
 import { MaxAvatar } from "./MaxAvatar";
+import { MaxOrb } from "./MaxOrb";
 import { MAX_HEADER_SUBTITLE } from "./personality";
 import { cancelSpeech, isVoiceAvailable, speakText } from "./maxVoice";
 
@@ -517,7 +523,12 @@ function HeaderButton({
 function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
   return (
     <div className="flex min-h-full flex-col justify-center py-6">
-      <MaxAvatar size={60} glow breathing className="mx-auto" />
+      {/* The shell orb, at the hero's existing 60px slot. Same component
+          <MaxShellOrb /> floats top-right in AppShell, so the mark that
+          toggles the dock and the mark that greets you inside it are
+          literally the same thing. `breathing` matches the shell's
+          steady state; `glow` is the hero treatment the 60px slot had. */}
+      <MaxOrb size={60} glow breathing className="mx-auto" />
 
       <h2 className="mt-4 text-center text-[19px] font-extrabold leading-tight tracking-tight text-white">
         Ask me how Sigma works.
