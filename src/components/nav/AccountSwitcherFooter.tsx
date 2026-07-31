@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PortfolioPanel } from "@/components/launchpad/PortfolioPanel";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -374,8 +375,22 @@ export function AccountSwitcherFooter({
   //      copy disabled — never a fake placeholder address. (The real
   //      embedded wallet is now threaded from the layout, so signed-in
   //      users with a provisioned Privy wallet always hit case 1 or 2.)
+  // Third tier: the LIVE Privy wallet. The first two tiers are both
+  // persisted values — an external connection in localStorage, then the
+  // User.embeddedWalletAddress column — and that column has exactly one
+  // writer: POST /api/me/bootstrap at signup, fed by a timed poll for
+  // Privy's address. If Privy hadn't minted the wallet before that poll
+  // expired the column was never written, and NOTHING back-fills it, so
+  // the row stays null forever and this pill rendered a bare em dash for
+  // a user who does have a wallet.
+  //
+  // PortfolioPanel already guarded against exactly this (`address ??
+  // wallet.address`), which is why the open panel could show the address
+  // while the trigger beside it showed "—". Reading the same hook here
+  // puts both surfaces on one precedence chain instead of two.
+  const sigmaWallet = useSigmaWallet();
   const displayedAddress: string | null =
-    connectedWallet?.address ?? embeddedWalletAddress ?? null;
+    connectedWallet?.address ?? embeddedWalletAddress ?? sigmaWallet.address ?? null;
   // Chain logo renders only for EXTERNAL connections so users can
   // see Phantom / MetaMask explicitly. Embedded / placeholder both
   // show just the address (no chain badge).
