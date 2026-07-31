@@ -64,7 +64,12 @@ function defaultScheduleLocal(): { date: string; time: string } {
   return { date: `${yyyy}-${mm}-${dd}`, time: "09:00" };
 }
 
-export default function NewStreamPage() {
+// Named export so the Docking Station can mount THIS composer rather than a
+// second copy of it. Item 12 makes Go Live populate the dock where a dock
+// column exists, and a fork of a 1,449-line live-creation flow would drift
+// from the real one the moment either side changed — POST /api/streams,
+// scheduling, privacy, wallet choice and the overlay/ads fields all live here.
+export function NewStreamPage() {
   const router = useRouter();
   // Always-visible main fields
   const [title, setTitle] = useState("");
@@ -1447,3 +1452,5 @@ function CoPilotSection({
     </div>
   );
 }
+
+export default NewStreamPage;

@@ -34,13 +34,16 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import {
   SigmaTopBar,
   type TopBarWatchlist,
   type TopBarWatchlistToken,
 } from "./SigmaTopBar";
 import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { isDockPath } from "@/components/dock/constants";
+import { GoLiveDockView } from "@/components/dock/GoLiveDockView";
 import {
   buildGlobalDemoSpaces,
   buildLiveSpaces,
@@ -161,6 +164,41 @@ export function ShellTopBar({
   const slots = ctx?.slots ?? null;
   const router = useRouter();
   const baseWatchlist = useBaseWatchlist();
+  // ── Item 12: Go Live is conditional on the orb ─────────────────────
+  // "Navigate if the orb is absent; populate the docking station if the orb
+  // is present." The orb (MaxShellOrb, AppShell:374) is what extends and
+  // retracts the dock column, and it is only meaningful where that column can
+  // exist — a dock route (or a page that registered pageDock) AND >=1440px,
+  // which is the same gate AppShell:543 uses to mount the column at all.
+  // Below that width, or off a dock route, there is nothing to populate, so
+  // the old navigation is still the only correct answer.
+  const pathname = usePathname();
+  const wideDesktop = useWideDesktop();
+  const { pageDock, dockOverride, setDockOverride, setDockExtended } =
+    useDockUx();
+  const dockAvailable =
+    wideDesktop && (isDockPath(pathname ?? "") || pageDock);
+  const goLive = () => {
+    if (!dockAvailable) {
+      router.push("/streams/new");
+      return;
+    }
+    // Extend the column first — a retracted dock would set the override
+    // behind a collapsed aside and read as the button doing nothing.
+    setDockExtended(true);
+    setDockOverride(
+      <GoLiveDockView onClose={() => setDockOverride(null)} />
+    );
+  };
+  // A route change while the composer is open would strand it over an
+  // unrelated page, since the override is shell-level and outlives the
+  // navigation that the module stack does not.
+  useEffect(() => {
+    if (dockOverride) setDockOverride(null);
+    // Only on pathname change — depending on dockOverride would clear it
+    // the instant it was set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
   // Round 32 (item 7): the trending dropdown + gold Σ boost are SHELL
   // DEFAULTS now — the For You/Terminal header configuration is the
   // app-wide standard, so pages that register nothing still get both.
@@ -284,7 +322,7 @@ export function ShellTopBar({
           slots?.onLiveSpaces ?? (() => setBaseSpacesOpen((v) => !v))
         }
         liveSpacesButtonRef={slots?.liveSpacesButtonRef ?? baseSpacesBtnRef}
-        onGoLive={slots?.onGoLive ?? (() => router.push("/streams/new"))}
+        onGoLive={slots?.onGoLive ?? goLive}
       />
       {/* Base global Live Spaces dropdown — only when the page didn't
           register its own handler (the Terminal/TradeViewV2 mount their
@@ -313,8 +351,11 @@ export function ShellTopBar({
             });
           }}
           onCreate={() => {
+            // Same rule as the Go Live button — starting a space from the
+            // drawer populates the dock where one exists rather than
+            // navigating away from it.
             setBaseSpacesOpen(false);
-            router.push("/streams/new");
+            goLive();
           }}
         />
       )}
