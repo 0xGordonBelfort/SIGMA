@@ -16,6 +16,9 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { Avatar } from "@/components/ui/Avatar";
+import { formatCount } from "@/lib/streams/format";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
@@ -303,6 +306,96 @@ function WatchlistDropdown({ watchlist }: { watchlist: TopBarWatchlist }) {
    header palette, per the review screenshot: $ balance pill → YOUR BALANCE
    panel (USD, SOL available, ◆ Green Diamonds, address chip w/ copy) +
    Deposit / Withdraw / History tiles (preview stubs). ── */
+/** The slice of GET /api/me the wallet panel renders. */
+interface WalletMe {
+  username: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  greenDiamonds: number;
+  followersCount: number | null;
+  followingCount: number | null;
+}
+
+interface MeResponse {
+  user?: {
+    username?: string | null;
+    displayName?: string | null;
+    avatarUrl?: string | null;
+    bannerUrl?: string | null;
+    greenDiamonds?: number;
+  };
+  followersCount?: number;
+  followingCount?: number;
+}
+
+/** Identity card at the head of the wallet panel — the account hover bubble's
+ *  grammar (Tv2ProfileHoverCard / ProfileCardHeader), reproduced rather than
+ *  imported because that component lives inside the 3k-line TradeViewV2 module
+ *  and takes a Tv2Profile built from token-page state. Same measurements:
+ *  74px banner under a bottom-up scrim, a 64px SQUARE-ROUNDED avatar pulled
+ *  9 units up over it with a 2px page-coloured ring, then name / @handle /
+ *  Following · Followers. Full-bleed via -mx-4 -mt-4 because the panel itself
+ *  carries p-4. */
+function WalletIdentityHeader({ me }: { me: WalletMe }) {
+  const handle = me.username;
+  const name = me.displayName || handle || "Your account";
+  return (
+    <div className="-mx-4 -mt-4 mb-3">
+      <div className="relative h-[74px] w-full overflow-hidden bg-[#1e221e]">
+        {me.bannerUrl && (
+          // eslint-disable-next-line @next/next/no-img-element -- banners are
+          // user-uploaded to arbitrary S3 hosts; next/image would need every
+          // one whitelisted in next.config remotePatterns.
+          <img
+            src={me.bannerUrl}
+            alt=""
+            className="h-full w-full object-cover"
+          />
+        )}
+        <div className="absolute inset-0 bg-gradient-to-t from-[#151815] via-[#151815]/25 to-transparent" />
+      </div>
+      <div className="relative px-4">
+        {/* z-10: the banner above is position:relative and would otherwise
+            paint over a static sibling, hiding the avatar. */}
+        <span className="relative z-10 -mt-9 block h-16 w-16 overflow-hidden rounded-xl ring-2 ring-[#151815]">
+          <Avatar
+            src={me.avatarUrl}
+            alt={name}
+            size={64}
+            className="!rounded-xl h-16 w-16"
+          />
+        </span>
+        <div className="mt-2 truncate text-[15px] font-bold text-white">
+          {name}
+        </div>
+        {handle && (
+          <Link
+            href={`/profile/${handle}`}
+            className="text-[13px] font-semibold text-[#4d9fff] transition hover:underline"
+          >
+            @{handle}
+          </Link>
+        )}
+        <div className="mt-2 flex items-center gap-4 text-[12.5px]">
+          <span>
+            <span className="font-bold tabular-nums text-white">
+              {me.followingCount != null ? formatCount(me.followingCount) : "—"}
+            </span>{" "}
+            <span className="text-[#8b938b]">Following</span>
+          </span>
+          <span>
+            <span className="font-bold tabular-nums text-white">
+              {me.followersCount != null ? formatCount(me.followersCount) : "—"}
+            </span>{" "}
+            <span className="text-[#8b938b]">Followers</span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function WalletDropdown() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -313,23 +406,35 @@ function WalletDropdown() {
   // the hook reports ready:false and the pill shows an em dash.
   const wallet = useSigmaWallet();
   const { price: solUsd } = useSolUsd();
-  // Green Diamonds — lazy /api/me read on first open (401 → hidden).
-  const [greenDiamonds, setGreenDiamonds] = useState<number | null>(null);
+  // Identity + Green Diamonds — ONE lazy /api/me read on first open
+  // (401 → both stay null and neither renders). The same request now also
+  // carries the viewer's banner / avatar / handle and follow counts, so the
+  // identity card at the top of this panel costs no extra round trip.
+  const [me, setMe] = useState<WalletMe | null>(null);
+  const greenDiamonds = me?.greenDiamonds ?? null;
   useEffect(() => {
-    if (!open || greenDiamonds !== null) return;
+    if (!open || me !== null) return;
     let cancelled = false;
     fetch("/api/me")
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { user?: { greenDiamonds?: number } } | null) => {
+      .then((data: MeResponse | null) => {
         if (!cancelled && data?.user) {
-          setGreenDiamonds(data.user.greenDiamonds ?? 0);
+          setMe({
+            username: data.user.username ?? null,
+            displayName: data.user.displayName ?? null,
+            avatarUrl: data.user.avatarUrl ?? null,
+            bannerUrl: data.user.bannerUrl ?? null,
+            greenDiamonds: data.user.greenDiamonds ?? 0,
+            followersCount: data.followersCount ?? null,
+            followingCount: data.followingCount ?? null,
+          });
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [open, greenDiamonds]);
+  }, [open, me]);
   const usdTotal =
     wallet.solBalance != null && solUsd != null
       ? wallet.solBalance * solUsd + (wallet.usdcBalance ?? 0)
@@ -391,6 +496,9 @@ function WalletDropdown() {
         <>
           <button type="button" aria-hidden tabIndex={-1} onClick={() => setOpen(false)} className="fixed inset-0 z-40 cursor-default" />
           <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[320px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-4 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+            {/* Identity first — whose wallet this is, before what is in it.
+                Absent (signed out / 401) the panel renders exactly as before. */}
+            {me && <WalletIdentityHeader me={me} />}
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">Your balance</span>
               <Eye size={13} className="text-[#8b938b]" />
