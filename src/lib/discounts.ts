@@ -4,12 +4,16 @@
 // percent-shaped façade its three checkout callers already compile against.
 //
 // PROVISIONING: the fixed-amount columns (kind, amountOffCents, label,
-// maxPerUser) and the whole DiscountRedemption ledger are still waiting on a
-// migration. Postgres answers any query touching them with P2022 (column
-// missing) / P2021 (table missing), so every read below either selects columns
-// explicitly and retries with the pre-migration column set, or degrades to an
-// empty result. A pending migration must never 500 a checkout or the admin
-// page — the worst it may do is hide fields that cannot exist yet.
+// maxPerUser) and the DiscountRedemption ledger were MIGRATED on 2026-07-31,
+// so `provisioned` and `analyticsProvisioned` both answer true and the
+// fixed-amount / label / per-user / analytics controls light up.
+//
+// The two-tier read below STAYS. It is not dead scaffolding: it is what keeps
+// a schema change from ever 500-ing a checkout. Postgres answers a query
+// touching an absent column with P2022 (or P2021 for an absent table), so
+// every read still selects columns explicitly and retries with the reduced
+// set, degrading to an empty result instead of throwing. The worst any future
+// pending migration may do here is hide fields that cannot exist yet.
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
@@ -73,8 +77,12 @@ export function isDiscountSchemaMissing(err: unknown): boolean {
   return code === "P2021" || code === "P2022" || code === "P1014";
 }
 
-// Columns that exist in the DB TODAY. Anything outside this set needs a
-// fallback path until the migration lands.
+// The PRE-UPGRADE column set — everything OrgDiscountCode had before the
+// 2026-07-31 migration. All of these are live; so are the four in
+// PENDING_COLUMNS below. This set is retained as the retry target: a read
+// that trips P2022 falls back to these, which is what stops a future schema
+// change from 500-ing checkout. Not dead code, and not a claim that the
+// newer columns are missing.
 const LEGACY_COLUMNS = {
   id: true,
   code: true,
@@ -87,7 +95,9 @@ const LEGACY_COLUMNS = {
   createdAt: true,
 } satisfies Prisma.OrgDiscountCodeSelect;
 
-// Columns the pending migration adds.
+// The columns the 2026-07-31 migration added. Live now — kept as a separate
+// set so a P2022 can still tell "the upgraded columns" from the base ones and
+// retry with LEGACY_COLUMNS alone.
 const PENDING_COLUMNS = {
   kind: true,
   amountOffCents: true,
