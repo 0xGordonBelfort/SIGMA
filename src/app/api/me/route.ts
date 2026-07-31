@@ -20,7 +20,21 @@ function jsonSafeUser<T extends { greenDiamonds?: unknown }>(u: T) {
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
-  return NextResponse.json({ user: jsonSafeUser(user) });
+  // Follow counts ride along so the shell's wallet dropdown can show the
+  // viewer's own identity card (banner + avatar + following/followers) from
+  // the ONE lazy read it already makes when the panel opens, instead of
+  // threading four more props from the (app) layout through AppShell and
+  // TopBarContext. Both sides of Follow are indexed, and this route is only
+  // hit on demand — never on first paint.
+  const [followersCount, followingCount] = await Promise.all([
+    prisma.follow.count({ where: { followingId: user.id } }),
+    prisma.follow.count({ where: { followerId: user.id } }),
+  ]);
+  return NextResponse.json({
+    user: jsonSafeUser(user),
+    followersCount,
+    followingCount,
+  });
 }
 
 const PatchSchema = z.object({
