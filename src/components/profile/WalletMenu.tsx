@@ -133,7 +133,7 @@ export function WalletMenu({
         aria-label="Show wallets"
         aria-expanded={open}
         aria-haspopup="menu"
-        className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-white/10 bg-white/[0.06] text-white hover:bg-white/10 transition"
+        className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-white/10 bg-white/[0.06] text-white hover:bg-white/10 transition active:border-green-300 active:bg-green-400/20 active:text-green-300"
       >
         <Wallet size={13} />
       </button>

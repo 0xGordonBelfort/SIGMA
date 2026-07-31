@@ -390,7 +390,7 @@ export function ProfileHeader({
                   aria-label="Direct message"
                   // Round 32 (item 2): ghost tile — translucent gray, not
                   // a bare border reading as solid black.
-                  className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center hover:bg-white/10 transition disabled:opacity-60"
+                  className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center hover:bg-white/10 transition disabled:opacity-60 active:border-green-300 active:bg-green-400/20 active:text-green-300"
                 >
                   {startingDm ? (
                     <Loader2 size={12} className="animate-spin" />
@@ -415,7 +415,7 @@ export function ProfileHeader({
                 aria-label="Direct messages"
                 // Round 32 (item 2): ghost tile — matches the visitor DM
                 // button's translucent treatment.
-                className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center hover:bg-white/10 transition"
+                className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center hover:bg-white/10 transition active:border-green-300 active:bg-green-400/20 active:text-green-300"
               >
                 <MessageCircle size={12} />
               </Link>
@@ -451,7 +451,15 @@ export function ProfileHeader({
                 title="Feature communities"
                 aria-haspopup="dialog"
                 aria-expanded={pinCommunitiesOpen}
-                className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center transition hover:bg-white/10 active:scale-95"
+                className={cn(
+                  "h-7 w-7 rounded-lg border inline-flex items-center justify-center transition active:scale-95",
+                  pinCommunitiesOpen
+                    // Held green for as long as the picker is open, so the
+                    // control that opened it stays visibly the active one.
+                    ? "border-green-300 bg-green-400/20 text-green-300"
+                    : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
+                      "active:border-green-300 active:bg-green-400/20 active:text-green-300"
+                )}
               >
                 <Plus size={13} />
               </button>
@@ -689,8 +697,13 @@ function InlineBellMenu({
           !following
             ? "border-white/10 bg-white/[0.03] text-ink-500 cursor-not-allowed opacity-60"
             : isOn
-              ? "border-white bg-white text-black"
-              : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10"
+              // Was solid white, the loudest chrome on the profile. Solid
+              // GREEN now — the same on-brand fill the Create button uses,
+              // so "notifications are on" reads as an active Sigma state
+              // rather than a foreign white chip.
+              ? "border-green-400 bg-green-400 text-black"
+              : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
+                "active:border-green-300 active:bg-green-400/20 active:text-green-300"
         )}
       >
         {isOn ? <Bell size={12} /> : <BellOff size={12} />}
