@@ -662,34 +662,99 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
           </button>
         </div>
 
-        {/* ── Tier cards — side by side, stacking on narrow ───────── */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 px-6 py-5">
+        {/* ── Billing period ───────────────────────────────────────
+            Monthly is the ONLY purchasable cadence: there is no yearly
+            price anywhere, and src/lib/stripe.ts hard-rejects any price
+            whose recurring interval isn't 1 month (a "working" yearly
+            toggle would 503 at checkout). So the yearly half renders
+            visibly, honestly dead — disabled + aria-disabled, with a
+            "Soon" chip and a standing explainer — never a control that
+            silently does nothing. */}
+        <div className="px-6 pt-5 flex flex-col items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Billing period"
+            className="inline-flex items-center gap-1 p-1 rounded-full border border-white/10 bg-ink-900/70"
+          >
+            <span
+              aria-current="true"
+              className="h-7 px-3 inline-flex items-center rounded-full bg-white/10 text-white text-[11px] font-bold tracking-tight"
+            >
+              Monthly
+            </span>
+            <button
+              type="button"
+              disabled
+              aria-disabled="true"
+              title="Yearly billing isn't available yet"
+              className="h-7 pl-3 pr-1.5 inline-flex items-center gap-1.5 rounded-full bg-transparent text-ink-500 text-[11px] font-bold tracking-tight opacity-60 cursor-not-allowed"
+            >
+              Save with yearly billing
+              <span className="px-1.5 py-0.5 rounded-full border border-ink-600 text-[9px] uppercase tracking-wide leading-none text-ink-500">
+                Soon
+              </span>
+            </button>
+          </div>
+          <p className="text-[10px] text-ink-500 text-center">
+            Yearly coming soon — every tier bills monthly for now.
+          </p>
+        </div>
+
+        {/* ── Tier cards — side by side, stacking on narrow ─────────
+            One grammar per card: name + the REAL badge glyph, the price
+            large with its muted USD cadence, the value line, the fine
+            print, the CTA, then the entitlement list. Gold is the
+            emphasised tier (solid white CTA); Matrix and Team Delta take
+            the muted grey house ghost. No offer/discount chip — there is
+            no promotional price data for these tiers. */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 px-6 pt-4 pb-5">
           {/* 1 · Matrix — personal $18/mo */}
-          <TierCard
-            name="Matrix"
-            price="$18"
-            per="/mo"
-            active={matrixStatus === "active"}
-            preview={
-              // The REAL hollow matrix-green seal — exactly the mark
-              // that renders next to the subscriber's name in feeds.
+          <div
+            className={cn(
+              "relative flex flex-col rounded-2xl border bg-ink-900/60 p-4",
+              matrixStatus === "active"
+                ? "border-green-400/60 shadow-[0_0_20px_-6px_rgba(74,222,128,0.45)]"
+                : "border-white/10"
+            )}
+          >
+            {/* Name row — the REAL hollow matrix-green seal, exactly the
+                mark that renders next to the subscriber's name in feeds. */}
+            <div className="flex items-center gap-2">
               <span
-                className="text-green-400"
+                className="text-green-400 leading-none"
                 style={{
                   filter: "drop-shadow(0 0 6px rgba(74, 222, 128, 0.55))",
                 }}
               >
-                <HollowCheckSeal size={30} strokeWidth={2} />
+                <HollowCheckSeal size={18} strokeWidth={2} />
               </span>
-            }
-            blurb="Personal verified badge — the hollow matrix-green seal next to your name, everywhere on Sigma."
-            cta={
-              matrixStatus === "active" ? (
+              <span className="text-[13px] font-semibold text-white tracking-tight">
+                Matrix
+              </span>
+            </div>
+
+            {/* Price — large, with the cadence muted on the same baseline. */}
+            <div className="mt-3 flex items-baseline gap-1.5">
+              <span className="text-[32px] leading-none font-extrabold text-white tracking-tight tabular-nums">
+                $18
+              </span>
+              <span className="text-[10px] font-semibold text-ink-500">
+                USD/month
+              </span>
+            </div>
+
+            <p className="mt-2.5 text-[12px] leading-snug text-ink-200 sm:min-h-[56px]">
+              Personal verified badge — the hollow matrix-green seal next to
+              your name, everywhere on Sigma.
+            </p>
+
+            <div className="mt-3">
+              {matrixStatus === "active" ? (
                 // Active ✓ — the viewer already holds this tier. In the
                 // GRACE window the badge is still live (perk rule) but
                 // the USDC rail stays open as a renew catch-up.
                 <div className="space-y-2">
-                  <span className="w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold">
+                  <span className="w-full h-10 inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-400/60 bg-green-400/10 text-green-300 text-[13px] font-extrabold">
                     <Check size={14} strokeWidth={3} />
                     {graceRenewable ? "Active — grace" : "Active"}
                   </span>
@@ -762,7 +827,10 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
                       matrixStatus === "loading" || usdcStatus === "sending"
                     }
                     className={cn(
-                      BTN_PRIMARY,
+                      BTN_SECONDARY,
+                      // Muted grey CTA — the non-emphasised tier idiom,
+                      // one step brighter than the USDC ghost below it.
+                      "bg-white/[0.12] hover:bg-white/[0.18] border-ink-600 text-[13px] font-extrabold",
                       matrixStatus === "loading"
                         ? "opacity-70 cursor-wait"
                         : usdcStatus === "sending"
@@ -818,8 +886,10 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
                       </>
                     )}
                   </button>
-                  {/* Exact payment-line copy (fix 4); actionable state
-                      hints (signer / insufficient USDC) stay below it. */}
+                  {/* Exact payment-line copy (fix 4) — kept ATTACHED to
+                      the USDC rail it describes (the other cards carry
+                      it in the fine-print slot above their CTA); the
+                      actionable state hints stay below it. */}
                   <p className="text-[10px] leading-snug text-ink-500">
                     {PAY_LINE}
                   </p>
@@ -829,47 +899,118 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
                     </p>
                   )}
                 </div>
-              )
-            }
-            error={matrixError ?? usdcError}
-          />
+              )}
+            </div>
 
-          {/* 2 · Team Delta — $9 per member per month (org seat item) */}
-          <TierCard
-            name="Team Delta"
-            price="$9"
-            per="/member/mo"
-            multiplier
-            preview={
-              // The REAL Δ glyph from BadgeIcon — exactly the amber
-              // mark ACTIVE org members render next to their names in
-              // feeds (glyph carries its own text-amber-300; the glow
-              // here matches the other cards' preview treatment).
+            {(matrixError ?? usdcError) && (
+              <p
+                className="mt-2 text-[11px] leading-snug text-red-400"
+                role="alert"
+              >
+                {matrixError ?? usdcError}
+              </p>
+            )}
+
+            {/* Entitlements — no 2× row: the $18 personal tier is
+                badge-only (locked product decision, subscriptionPerks.ts). */}
+            <ul className="mt-4 pt-3.5 border-t border-white/10 space-y-2.5">
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Personal — no organization needed
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    Bought for your own account.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Card or Solana USDC
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    Stripe checkout, or pay from your Sigma Wallet.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Renews monthly
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    A missed payment keeps the badge through its grace day.
+                  </span>
+                </span>
+              </li>
+            </ul>
+          </div>
+
+          {/* 2 · Team Delta — $9 per member per month (org seat item).
+              Fix 2 — Delta seats are only purchasable THROUGH a paid Gold
+              org, so the card grays out until the viewer owns an ACTIVE
+              one; with one, the CTA goes straight to the org dashboard's
+              team section. */}
+          <div
+            className={cn(
+              "relative flex flex-col rounded-2xl border border-white/10 bg-ink-900/60 p-4",
+              goldOrg?.status !== "ACTIVE" && "opacity-55"
+            )}
+          >
+            <div className="flex items-center gap-2">
+              {/* The REAL Δ glyph from BadgeIcon — the amber mark ACTIVE
+                  org members render next to their names in feeds. */}
               <span
+                className="leading-none"
                 style={{
                   filter: "drop-shadow(0 0 6px rgba(252, 211, 77, 0.45))",
                 }}
               >
-                <DeltaGlyph size={30} title="Team Delta badge" />
+                <DeltaGlyph size={18} title="Team Delta badge" />
               </span>
-            }
-            blurb="Delta badges for every team member of your organization."
-            // Fix 2 — Delta seats are only purchasable THROUGH a paid
-            // Gold org, so the card grays out until the viewer owns an
-            // ACTIVE one; with one, the CTA goes straight to the org
-            // dashboard's team section.
-            disabled={goldOrg?.status !== "ACTIVE"}
-            note={
-              goldOrg?.status === "ACTIVE"
+              <span className="text-[13px] font-semibold text-white tracking-tight">
+                Team Delta
+              </span>
+            </div>
+
+            <div className="mt-3 flex items-baseline gap-1.5">
+              <span className="text-[32px] leading-none font-extrabold text-white tracking-tight tabular-nums">
+                $9
+              </span>
+              <span className="text-[10px] font-semibold text-ink-500">
+                USD/member/mo
+              </span>
+            </div>
+
+            <p className="mt-2.5 text-[12px] leading-snug text-ink-200 sm:min-h-[56px]">
+              Delta badges for every team member of your organization.
+            </p>
+
+            <p className="mt-2 text-[10px] leading-snug text-ink-500">
+              {goldOrg?.status === "ACTIVE"
                 ? PAY_LINE
-                : "Requires an active Gold organization — add team members from your org dashboard."
-            }
-            cta={
-              goldOrg?.status === "ACTIVE" ? (
+                : "Requires an active Gold organization — add team members from your org dashboard."}
+            </p>
+
+            <div className="mt-3">
+              {goldOrg?.status === "ACTIVE" ? (
                 <Link
                   href={`/orgs/${goldOrg.slug}/dashboard`}
                   onClick={onClose}
-                  className={BTN_PRIMARY}
+                  className={cn(
+                    BTN_SECONDARY,
+                    "bg-white/[0.12] hover:bg-white/[0.18] border-ink-600 text-[13px] font-extrabold"
+                  )}
                 >
                   Manage your team
                 </Link>
@@ -880,54 +1021,187 @@ export function BadgesModal({ open, onClose, demo }: BadgesModalProps) {
                 >
                   Requires Gold
                 </div>
-              )
-            }
-          />
+              )}
+            </div>
 
-          {/* 3 · Gold — $99/mo organization base subscription */}
-          <TierCard
-            name="Gold"
-            price="$99"
-            per="/mo"
-            tag="For organizations"
-            multiplier
-            preview={
-              // The REAL gold check — same component feeds render for
-              // owners + orgs on an ACTIVE $99 subscription.
-              <VerifiedCheck size={30} title="Gold checkmark" />
-            }
-            blurb="Organization gold checkmark — the top-tier mark, for your org and its owner."
-            note={PAY_LINE}
-            cta={
-              <div className="space-y-2">
-                {/* Fix 1 — referral entry on Gold too. The value can't
-                    ride the Link's navigation, so it's handed off via
-                    sessionStorage and consumed (then cleared) by the
-                    org dashboard's activation-card prefill. */}
-                <ReferralField
-                  prefill={prefillReferrer}
-                  onValue={setGoldReferral}
-                />
-                <Link
-                  href="/orgs/new"
-                  onClick={() => {
-                    const v = goldReferral.trim();
-                    if (v) {
-                      try {
-                        sessionStorage.setItem("sigma:org-referral", v);
-                      } catch {
-                        /* storage blocked — the dashboard field stays editable */
-                      }
+            <ul className="mt-4 pt-3.5 border-t border-white/10 space-y-2.5">
+              {/* Org-tier perk — Gold + Team Delta only (Matrix stays
+                  badge-only per subscriptionPerks.ts). */}
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-green-400/50 inline-flex items-center justify-center text-green-300">
+                  <DiamondGlyph size={9} glow={false} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-green-300">
+                    2× Diamond rewards
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    Every active seat earns double Diamond Points.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Δ badge on every active member
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    Applied to each ACTIVE seat in your org.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Billed per seat
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    $9 per member on your organization&apos;s monthly invoice.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Managed from your org dashboard
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    Add or remove team members there.
+                  </span>
+                </span>
+              </li>
+            </ul>
+          </div>
+
+          {/* 3 · Gold — $99/mo organization base subscription. The
+              emphasised tier: brighter surface, amber ring (it carries
+              the FOR ORGANIZATIONS ribbon) and the solid white CTA. */}
+          <div className="relative flex flex-col rounded-2xl border border-amber-400/35 bg-ink-800 p-4 shadow-[0_0_28px_-10px_rgba(251,191,36,0.35)]">
+            <span className="absolute top-2.5 right-2.5 text-[9px] uppercase font-bold tracking-wide px-1.5 py-0.5 rounded-full border border-amber-400/60 text-amber-300 leading-none">
+              For organizations
+            </span>
+
+            <div className="flex items-center gap-2">
+              {/* The REAL gold check — same component feeds render for
+                  owners + orgs on an ACTIVE $99 subscription. */}
+              <span className="leading-none">
+                <VerifiedCheck size={18} title="Gold checkmark" />
+              </span>
+              <span className="text-[13px] font-semibold text-white tracking-tight">
+                Gold
+              </span>
+            </div>
+
+            <div className="mt-3 flex items-baseline gap-1.5">
+              <span className="text-[32px] leading-none font-extrabold text-white tracking-tight tabular-nums">
+                $99
+              </span>
+              <span className="text-[10px] font-semibold text-ink-500">
+                USD/month
+              </span>
+            </div>
+
+            <p className="mt-2.5 text-[12px] leading-snug text-ink-200 sm:min-h-[56px]">
+              Organization gold checkmark — the top-tier mark, for your org and
+              its owner.
+            </p>
+
+            <p className="mt-2 text-[10px] leading-snug text-ink-500">
+              {PAY_LINE}
+            </p>
+
+            <div className="mt-3 space-y-2">
+              {/* Fix 1 — referral entry on Gold too. The value can't
+                  ride the Link's navigation, so it's handed off via
+                  sessionStorage and consumed (then cleared) by the
+                  org dashboard's activation-card prefill. */}
+              <ReferralField
+                prefill={prefillReferrer}
+                onValue={setGoldReferral}
+              />
+              <Link
+                href="/orgs/new"
+                onClick={() => {
+                  const v = goldReferral.trim();
+                  if (v) {
+                    try {
+                      sessionStorage.setItem("sigma:org-referral", v);
+                    } catch {
+                      /* storage blocked — the dashboard field stays editable */
                     }
-                    onClose();
-                  }}
-                  className={BTN_PRIMARY}
-                >
-                  Create your org
-                </Link>
-              </div>
-            }
-          />
+                  }
+                  onClose();
+                }}
+                className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-white/90 text-ink-900 text-[13px] font-extrabold tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-14px_rgba(255,255,255,0.55)]"
+              >
+                Create your org
+              </Link>
+            </div>
+
+            <ul className="mt-4 pt-3.5 border-t border-white/10 space-y-2.5">
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-green-400/50 inline-flex items-center justify-center text-green-300">
+                  <DiamondGlyph size={9} glow={false} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-green-300">
+                    2× Diamond rewards
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    The org and its owner earn double Diamond Points.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Gold check on org and owner
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    The same mark renders on both profiles.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Unlocks Team Delta seats
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    $9 per member, added from your dashboard.
+                  </span>
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <span className="mt-px h-4 w-4 shrink-0 rounded-full border border-ink-600 inline-flex items-center justify-center text-ink-300">
+                  <Check size={9} strokeWidth={3} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11px] font-semibold leading-snug text-white">
+                    Card or Solana USDC
+                  </span>
+                  <span className="block mt-0.5 text-[10px] leading-snug text-ink-500">
+                    Checkout runs in the org flow.
+                  </span>
+                </span>
+              </li>
+            </ul>
+          </div>
         </div>
 
         {/* ── Footer — secondary path to org management ───────────── */}
