@@ -5,6 +5,7 @@ import { getCurrentUser, isFrozenSession } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
 import { computePointsForUser } from "@/lib/points";
+import { getRankedLeaderboard } from "@/lib/points-leaderboard";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
@@ -45,6 +46,27 @@ const getLayoutFollowCounts = unstable_cache(
   },
   ["app-layout-follow-counts"],
   { revalidate: 30 }
+);
+
+// Diamond rank for the left-nav counter. getRankedLeaderboard is ALREADY a
+// 60s unstable_cache over the all-users points scan (the same one /leaderboard
+// pays), and it is keyed globally rather than per user — so every authed page
+// view in a 60s window shares one scan, not one scan each. We derive the
+// viewer's position from that shared list instead of adding a second query.
+const getLayoutDiamondRank = unstable_cache(
+  async (userId: string) => {
+    try {
+      const ranked = await getRankedLeaderboard();
+      const idx = ranked.findIndex((u) => u.id === userId);
+      return { rank: idx >= 0 ? idx + 1 : null, total: ranked.length };
+    } catch {
+      // The rank is decoration on a nav counter — a failed scan must never
+      // take down the shell. The counter simply renders without a rank.
+      return { rank: null, total: 0 };
+    }
+  },
+  ["app-layout-diamond-rank"],
+  { revalidate: 60 }
 );
 
 const getLayoutFounderPrompt = unstable_cache(
@@ -156,6 +178,7 @@ export default async function AppLayout({
     // Defensive against a missing model when prisma generate hasn't
     // run yet — the drawer simply renders no avatars in that case.
     linkedAccounts,
+    diamondRank,
   ] = await Promise.all([
     // All six are now cached per user (30s) — see the helpers at the top of
     // this file. This block used to run six uncached queries on EVERY
@@ -168,6 +191,7 @@ export default async function AppLayout({
     getLayoutLinkedAccounts(user.id).then((rows: any[]) =>
       rows.map((r) => ({ id: r.id, user: r.linked }))
     ),
+    getLayoutDiamondRank(user.id),
   ]);
 
   return (
@@ -181,6 +205,8 @@ export default async function AppLayout({
       followersCount={followersCount}
       followingCount={followingCount}
       points={points}
+      diamondRank={diamondRank.rank}
+      diamondTotal={diamondRank.total}
       viewerBadges={viewerBadges}
       linkedAccounts={linkedAccounts}
       embeddedWalletAddress={

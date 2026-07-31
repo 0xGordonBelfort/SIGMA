@@ -77,6 +77,10 @@ interface LeftSidebarProps {
   /** Engagement points balance — rendered as a green diamond pill in
    *  the bottom-right of the footer (inside AccountSwitcherFooter). */
   points?: number;
+  /** Viewer's diamond-board position + board size, threaded to the footer
+   *  counter that replaced the desktop search row. */
+  diamondRank?: number | null;
+  diamondTotal?: number;
   /** Badges the viewer has earned — only rendered when non-empty.
    *  Founders get a gold-check entry; active org members get one
    *  entry per active org membership. */
@@ -115,6 +119,8 @@ export function LeftSidebar({
   followersCount = 0,
   followingCount = 0,
   points = 0,
+  diamondRank = null,
+  diamondTotal = 0,
   badges = [],
   linkedAccounts = [],
   embeddedWalletAddress = null,
@@ -433,6 +439,14 @@ export function LeftSidebar({
         <AccountSwitcherFooter
           linkedAccounts={linkedAccounts}
           points={points}
+          diamondRank={diamondRank}
+          diamondTotal={diamondTotal}
+          // Desktop only: the shell top bar already carries a live search
+          // input with ⌘K, so the footer's own search row was the second
+          // identical field on the same screen. The MOBILE drawer keeps it —
+          // ShellTopBar is `hidden lg:block`, so there the footer row is the
+          // only search entry point in the whole app.
+          showSearch={false}
           viewerUsername={username}
           viewerDisplayName={displayName}
           viewerAvatarUrl={avatarUrl}

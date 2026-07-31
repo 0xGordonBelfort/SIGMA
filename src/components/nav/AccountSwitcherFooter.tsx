@@ -123,6 +123,17 @@ export interface AccountSwitcherFooterProps {
   /** Fired after a successful linked-account switch. Typical caller:
    *  reload the page so server components pick up the new session. */
   onSwitched?: () => void;
+  /** Render the Row-1 search field. Defaults TRUE so the mobile drawer is
+   *  untouched: ShellTopBar is `hidden lg:block`, and MobileTopBar /
+   *  BottomMobileNav carry no search, so on mobile this row is the ONLY
+   *  search entry point in the app. The desktop LeftSidebar passes false —
+   *  there the shell top bar's ⌘K input makes it a duplicate — and gets the
+   *  diamond counter in its place. */
+  showSearch?: boolean;
+  /** Viewer's rank on the global diamond board and the board's size. Null
+   *  rank renders the count alone rather than a fabricated position. */
+  diamondRank?: number | null;
+  diamondTotal?: number;
 }
 
 export function AccountSwitcherFooter({
@@ -134,6 +145,9 @@ export function AccountSwitcherFooter({
   embeddedWalletAddress,
   referralUrl,
   onSwitched,
+  showSearch = true,
+  diamondRank = null,
+  diamondTotal = 0,
 }: AccountSwitcherFooterProps) {
   const router = useRouter();
   // Diamond rewards bus — heart taps on Quick-Trade Q cards fly a diamond
@@ -429,7 +443,55 @@ export function AccountSwitcherFooter({
   return (
     <>
       <div className="space-y-2">
-        {/* ── Row 1: Search ──────────────────────────────────────── */}
+        {/* ── Row 1 (desktop): Diamond counter ─────────────────────
+            Replaces the search field on the desktop rail. Same 40px
+            height and pill radius the input had, so the footer's vertical
+            rhythm is unchanged. Shows the live total (server points +
+            diamonds earned this session via the rewards bus) and the
+            viewer's board position; the rank half is omitted entirely
+            when the ranked scan is unavailable rather than showing a
+            placeholder position. Opens the Diamond Leaderboard. */}
+        {!showSearch && (
+          <Link
+            href="/leaderboard"
+            title={
+              diamondRank
+                ? `${livePoints.toLocaleString()} diamond points — rank ${diamondRank} of ${diamondTotal}`
+                : `${livePoints.toLocaleString()} diamond points`
+            }
+            aria-label={
+              diamondRank
+                ? `${livePoints.toLocaleString()} diamond points, ranked ${diamondRank} of ${diamondTotal} — open Diamond Leaderboard`
+                : `${livePoints.toLocaleString()} diamond points — open Diamond Leaderboard`
+            }
+            className="flex h-10 w-full items-center gap-2 rounded-full border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
+          >
+            <DiamondGlyph size={15} className="shrink-0 text-green-300" />
+            <span
+              className="text-[13px] font-extrabold tabular-nums"
+              style={{ textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)` }}
+            >
+              {formatPoints(livePoints)}
+            </span>
+            {diamondRank !== null && (
+              <>
+                <span aria-hidden className="text-green-400/30">
+                  |
+                </span>
+                <span className="truncate text-[11px] font-semibold tabular-nums text-green-400/70">
+                  #{diamondRank.toLocaleString()}
+                  <span className="text-green-400/40">
+                    {" "}
+                    / {diamondTotal.toLocaleString()}
+                  </span>
+                </span>
+              </>
+            )}
+          </Link>
+        )}
+
+        {/* ── Row 1 (mobile): Search — see the showSearch prop doc ── */}
+        {showSearch && (
         <form onSubmit={handleSearchSubmit} role="search">
           <label className="relative block">
             <span className="sr-only">Search Sigma</span>
@@ -448,6 +510,7 @@ export function AccountSwitcherFooter({
             />
           </label>
         </form>
+        )}
 
         {/* ── Linked accounts (when any) — own row above wallet ─── */}
         {linkedAccounts.length > 0 && (
