@@ -497,13 +497,12 @@ export function LeftSidebar({
             Opens a dropdown of the four creation flows (opens UPWARD
             since it sits at the bottom of the sidebar).
 
-            mt-[58px] restores the breathing room the duplicate PTS pill
-            used to occupy. 58px is ONE NAV EYE-LINE, measured off the rail
-            itself — the nav rows are 56px tall on a 58px pitch — so Create
-            sits exactly one row below the last nav item instead of crowding
-            it. Written as the measured pitch rather than a rounded Tailwind
-            step so it stays locked to the row rhythm above it. */}
-        <div className="mt-[58px]">
+            mt-[116px] = TWO nav eye-lines. 58px is one line, measured off
+            the rail itself (rows are 56px tall on a 58px pitch); the first
+            pass gave one line back and the founder asked for another, so
+            this stays locked to that same rhythm rather than drifting to a
+            rounded Tailwind step. */}
+        <div className="mt-[116px]">
           <CreateMenu />
         </div>
         <AccountSwitcherFooter
@@ -543,7 +542,19 @@ export function LeftSidebar({
             AccountSwitcherFooter describing that alignment has been wrong
             since Clips made it a third tile (3×36+2×8 = 124px), and this
             restores it. */}
-        <div className="mt-2 ml-auto grid w-fit grid-cols-2 gap-2">
+        {/* -mt-8 pulls the grid's FIRST row up onto the wallet row's
+            eye-line, so it reads:
+
+              [Σ] [7xK9…3f2P]        [Clips][Orgs]
+                                     [Callout][Settings]
+
+            That right-hand slot (x196-276 in the wallet row) is exactly
+            where the duplicate PTS pill used to sit — removing it left a
+            hole, and the icons now occupy it instead of starting a third
+            stacked band below. -32px lands the grid's top on the Σ tile's
+            top; the wallet row's own content stops at x~90, so nothing
+            collides. */}
+        <div className="-mt-8 ml-auto grid w-fit grid-cols-2 gap-2">
           {/* Clips — round 27 (user-authorized relocation from the main nav
               list): the exact 36×36 green-tile treatment of its two cluster
               neighbours, same behavior as the old row (opens the TikTok-style
