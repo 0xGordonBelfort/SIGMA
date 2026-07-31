@@ -43,7 +43,7 @@ export function CountdownClock({
    *    all — green is the points color).
    *  • "neutral" — original white-on-black look. Opt-out for
    *    surfaces that want the plain version. */
-  variant?: "bitcoin" | "neutral";
+  variant?: "bitcoin" | "neutral" | "outline";
   /** Cell size. "md" is the original full-width treatment; "sm"
    *  shrinks the cells (smaller digits, less padding, tighter gap)
    *  so the countdown can sit inside a compact card next to other
@@ -129,17 +129,27 @@ function Cell({
   value: number;
   label: string;
   pad?: number;
-  variant?: "bitcoin" | "neutral";
+  variant?: "bitcoin" | "neutral" | "outline";
   size?: "md" | "sm";
 }) {
   const isBitcoin = variant === "bitcoin";
+  // "outline" = the green cell border WITHOUT the bitcoin halo. It exists
+  // because the dock/modal panel wants each cell rimmed green while the
+  // digits stay white — previously done by reaching into this component's
+  // DOM from a caller (`[&>div>div]:!border-…`), which would have broken
+  // silently the moment this markup gained a wrapper. Outline must fall on
+  // the NON-bitcoin side of every other branch below (no box-shadow, no
+  // green digits, no text-shadow), so it is only ever consulted here.
+  const isOutline = variant === "outline";
   const isSm = size === "sm";
   return (
     <div
       className={
         (isBitcoin
           ? "rounded-xl border border-green-500/70 bg-ink-800 text-center"
-          : "rounded-xl border border-ink-400 bg-ink-800 text-center") +
+          : isOutline
+            ? "rounded-xl border border-green-500/60 bg-ink-800 text-center"
+            : "rounded-xl border border-ink-400 bg-ink-800 text-center") +
         (isSm ? " px-1.5 py-2" : " p-3 rounded-2xl")
       }
       style={

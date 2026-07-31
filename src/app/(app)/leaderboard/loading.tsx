@@ -16,30 +16,9 @@
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
 import { Camera, Clock } from "lucide-react";
-
-/** Same local glyph the page uses — lucide 0.451.0 ships no parachute. */
-function ParachuteGlyph({ size = 15 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-      focusable="false"
-    >
-      <path d="M2 12a10 10 0 0 1 20 0" />
-      <path d="M12 2v10" />
-      <path d="M7.6 2.8 5.4 12" />
-      <path d="M16.4 2.8 18.6 12" />
-      <path d="M2 12 12 22 22 12" />
-    </svg>
-  );
-}
+// Shared glyph — lucide 0.451.0 ships no parachute, and this file, the
+// page and the dock panel must all draw the same one.
+import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 
 export default function LeaderboardLoading() {
   return (
@@ -73,9 +52,17 @@ export default function LeaderboardLoading() {
         </div>
 
         <div className="animate-pulse">
-          {/* Countdown zone — the green frame the clock sits in. */}
+          {/* Countdown zone — four green-rimmed cells, matching the page's
+              variant="outline" clock (it is no longer one outer frame). */}
           <div className="px-5 py-5">
-            <div className="mx-auto h-[92px] w-full max-w-lg rounded-2xl border border-green-500/40" />
+            <div className="mx-auto grid w-full max-w-lg grid-cols-4 gap-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-[92px] rounded-2xl border border-green-500/60"
+                />
+              ))}
+            </div>
           </div>
 
           {/* Section rule + ranked rows. */}

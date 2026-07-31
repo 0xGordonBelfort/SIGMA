@@ -499,12 +499,20 @@ export function LeftSidebar({
             Opens a dropdown of the four creation flows (opens UPWARD
             since it sits at the bottom of the sidebar).
 
-            mt-[116px] = TWO nav eye-lines. 58px is one line, measured off
-            the rail itself (rows are 56px tall on a 58px pitch); the first
-            pass gave one line back and the founder asked for another, so
-            this stays locked to that same rhythm rather than drifting to a
-            rounded Tailwind step. */}
-        <div className="mt-[116px]">
+            NO top margin. Two earlier passes pushed Create down by one then
+            two nav eye-lines (58px, then 116px) to "restore" spacing the
+            removed PTS pill had occupied. That was the wrong fix: this
+            footer is bottom-anchored inside a flex column, so growing it
+            just steals height from the scrollable nav above and opens a
+            large empty band instead of a compact rail. The rail reads
+            correctly with Create sitting straight under the nav list.
+
+            mb-[5px] is the one deliberate gap here: CreateMenu's own
+            wrapper already ends in py-1 (4px), so this brings the space
+            between the Create button and the diamond ranking bar directly
+            below it to 9px — enough to read as two separate controls
+            instead of a stacked pair, without reopening a band. */}
+        <div className="mb-[5px]">
           <CreateMenu />
         </div>
         <AccountSwitcherFooter
