@@ -22,11 +22,13 @@ import {
   BellOff,
   Check,
   Heart,
+  Plus,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatPoints } from "@/lib/points";
 import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { PinCommunitiesModal } from "@/components/profile/PinCommunitiesModal";
 import {
   EditProfileModal,
   type EditableProfile,
@@ -101,6 +103,7 @@ export function ProfileHeader({
     avatarUrl: user.avatarUrl,
   });
   const [editOpen, setEditOpen] = useState(false);
+  const [pinCommunitiesOpen, setPinCommunitiesOpen] = useState(false);
   const [startingDm, setStartingDm] = useState(false);
   // DM-start failure (blocked either direction, signed out, network) —
   // surfaced inline with the NewMessageModal.openDM / UserSearch.startDm
@@ -435,6 +438,24 @@ export function ProfileHeader({
                 dogecoinAddress={user.dogecoinAddress}
               />
             )}
+            {/* ＋ — feature up to two communities as bubbles under the bio.
+                Owner only: a visitor has nothing to configure here. Sits with
+                the hearts/diamonds counters per the item's wording, which also
+                puts it on the same eye-line as the profile's other owner
+                affordances rather than floating beside the chips it edits. */}
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => setPinCommunitiesOpen(true)}
+                aria-label="Feature communities on your profile"
+                title="Feature communities"
+                aria-haspopup="dialog"
+                aria-expanded={pinCommunitiesOpen}
+                className="h-7 w-7 rounded-lg border border-white/10 bg-white/[0.06] text-white inline-flex items-center justify-center transition hover:bg-white/10 active:scale-95"
+              >
+                <Plus size={13} />
+              </button>
+            )}
             {/* Hearts — total reactions this account's posts have received.
                 Sits immediately left of the PTS diamond so the two lifetime
                 engagement totals read as one pair, matching the app-wide
@@ -564,6 +585,13 @@ export function ProfileHeader({
           />
         </div>
       </div>
+
+      {isOwner && (
+        <PinCommunitiesModal
+          open={pinCommunitiesOpen}
+          onClose={() => setPinCommunitiesOpen(false)}
+        />
+      )}
 
       {isOwner && editOpen && (
         <EditProfileModal
