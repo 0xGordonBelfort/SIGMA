@@ -10,11 +10,12 @@
 // visual weight as a human speaker. The premium identity treatment
 // is layered on top:
 //
-//   • PFP — the glowing particle ORB (the canvas-driven `<MaxOrb />`
-//     that powers the MaxAIModal). The avatar carries NO floating
-//     corner badges — the orb fills the cell cleanly. Same visual
-//     used in chat, the future live-chat handle row, and everywhere
-//     else Max appears.
+//   • PFP — Max's identity mark (`<MaxAvatar />`, the square-rounded
+//     green Σ tile). Item 14 retired the canvas particle orb that
+//     used to fill this cell; the mark is the same visual Max now
+//     wears in chat, the nav, and everywhere else he appears. The
+//     avatar carries NO floating corner badges — the gold check and
+//     the Σ chip live inline on the handle row below.
 //   • Handle row — `<MaxIdentityName />` ("Max AI" with "AI" in
 //     Sigma-green), followed inline on the SAME LINE by the gold
 //     `<VerifiedCheck />` and a small Σ "Delta" badge chip. This
@@ -31,7 +32,7 @@
 // of the grid.
 
 import { useRouter } from "next/navigation";
-import { MaxOrb } from "@/components/max/MaxOrb";
+import { MaxAvatar } from "@/components/max/MaxAvatar";
 import { MaxIdentityName } from "@/components/max/MaxIdentityName";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
@@ -74,12 +75,10 @@ export function MaxCoHostTile({
     <div className="flex flex-col items-center gap-2.5 select-none relative">
       {/* PFP — same square envelope as the other speaker tiles
           (rounded-xl over black so Max sits in the grid at the
-          same outer footprint), with the glowing `<MaxOrb />`
-          centered inside. The orb's halo bleeds into the black
-          ground for the "premium Sigma cohost" feel without
-          needing any extra ring on the wrapper. `overflow-hidden`
-          keeps the orb's wide haze contained inside the cell so
-          it can't spill into neighboring tiles on tight grids. */}
+          same outer footprint), with Max's Σ mark centered inside.
+          `overflow-hidden` keeps the mark's halo contained inside
+          the cell so it can't spill into neighboring tiles on
+          tight grids. */}
       <div
         role="button"
         tabIndex={0}
@@ -122,36 +121,25 @@ export function MaxCoHostTile({
             : undefined
         }
       >
-        {/* The orb itself — same canvas visual used in the chat
-            modal. `breathing` keeps a subtle living-presence pulse
-            even when Max isn't talking; `glow` boosts the outer
-            halo so the tile reads as the premium "Sigma Co-Host"
-            slot. Sized at a fixed 72px (matching the previous Σ
-            glyph's nominal size) — small enough to fit a tight
-            ~80px cell on a 360px phone, with the bg-black around
-            it filling any remaining cell area.
+        {/* Max's mark — the same `<MaxAvatar />` every other Max
+            surface wears. `breathing` keeps a subtle living-presence
+            pulse even when Max isn't talking; `glow` boosts the halo
+            so the tile reads as the premium "Sigma Co-Host" slot.
+            Sized at a fixed 72px — small enough to fit a tight ~80px
+            cell on a 360px phone, with the bg-black around it filling
+            any remaining cell area.
 
-            NO corner-floating badges on the avatar — the gold
-            check and Σ "Delta" marker live INLINE on the handle
-            row below, mirroring how a human `SpacesTile` puts
-            BadgeRow next to the @handle text. Keeps the orb
-            visually clean (the user-reported issue was both
-            badges crowding the top-right of the PFP).
+            The brightness/saturate filter that used to wrap this is
+            gone with the orb: it existed to rescue the particle
+            canvas's washed-out trail pixels. A vector Σ needs no
+            colour correction, and running one would just crush the
+            green.
 
-            Brightness + saturate filter mirrors the chat row's
-            Max-only treatment so the two surfaces (cohost tile,
-            chat PFP) read at the same vividness. Inline style
-            instead of a Tailwind utility so the build can't
-            silently drop the rule. */}
-        <span
-          className="inline-flex items-center justify-center"
-          style={{
-            filter:
-              "brightness(1.55) saturate(1.55) contrast(1.1)",
-          }}
-        >
-          <MaxOrb size={72} glow breathing />
-        </span>
+            NO corner-floating badges on the avatar — the gold check
+            and Σ "Delta" marker live INLINE on the handle row below,
+            mirroring how a human `SpacesTile` puts BadgeRow next to
+            the @handle text. */}
+        <MaxAvatar size={72} glow breathing />
       </div>
 
       {/* Handle + role label — wrapped in a single button mirroring
