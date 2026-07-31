@@ -1,32 +1,115 @@
 "use client";
 
 // LiveSpacesModule — dock module: currently-live audio/video spaces.
-// Reuses the EXACT LiveSpaceCard from the feed's Live tab (cover +
-// LIVE badge + host + listener count) in a two-up grid sized for the
-// dock's 520px column (~250px per card). Cards link to /streams/[id]
-// — the dock does NOT mount live rooms; that lands with the Live
-// overhaul.
 //
-// Data + refresh + demo fallback mirror LiveSpacesGrid exactly:
-// /api/streams/live on mount, best-effort re-fetch every 20s, and the
-// MOCK_LIVE_SPACES fixture grid only when the list is empty under
-// DEMO_MODE (the route also prepends its own demo spaces server-side).
+// ── Round 38 (item 13) ───────────────────────────────────────────────
+// Was a two-up grid of LiveSpaceCards (16:9 art block + info block +
+// ♥/◆/⋮ metric row). At the dock's 520px that is ~250px per card and
+// only TWO rooms per screenful — the module read like a shrunken /streams
+// grid rather than a dock list.
+//
+// Now it is a dense single-column list of the SHARED LiveSpaceBubble
+// (defined next to the top-bar drawer, in
+// components/launchpad/LiveSpacesDrawer.tsx) at `density="dock"` — the
+// exact same bubble the Live Spaces dropdown renders, one notch larger.
+// Six rooms fit where two cards did, each one a full-width click target
+// with an explicit JOIN affordance, and the two surfaces can no longer
+// drift apart. The art-forward LiveSpaceCard still owns /streams and the
+// timeline embeds; the dock is a LIST.
+//
+// Data + refresh + demo fallback are unchanged from before, and still
+// mirror LiveSpacesGrid exactly: /api/streams/live on mount, best-effort
+// re-fetch every 20s, and the MOCK_LIVE_SPACES fixture only when the list
+// is empty under DEMO_MODE. On the real beta (DEMO_MODE off) an empty
+// board renders the honest empty state — never invented rooms.
 
 import { useCallback, useEffect, useState } from "react";
-import { Loader2, RotateCw } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight, RotateCw } from "lucide-react";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import {
-  LiveSpaceCard,
-  type LiveSpaceCardData,
-} from "@/components/feed/LiveSpacesGrid";
+  LiveSpaceBubble,
+  type LiveSpaceBubbleData,
+} from "@/components/launchpad/LiveSpacesDrawer";
+import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { MOCK_LIVE_SPACES } from "@/lib/mock-content";
 
 const REFRESH_MS = 20_000;
-const MAX_CARDS = 6;
+const MAX_ROWS = 6;
+
+/** Adapt the live-spaces endpoint's card payload into the shared bubble
+ *  shape. The endpoint carries no host badges, so `badges` is left unset
+ *  and BadgeRow renders nothing — the row stays honest. */
+export function liveSpaceCardToBubble(
+  space: LiveSpaceCardData
+): LiveSpaceBubbleData {
+  const host = space.creator;
+  return {
+    id: space.id,
+    title: space.title,
+    hostHandle: host.username,
+    hostName: host.displayName ?? null,
+    hostUserId: host.id,
+    avatarUrl: host.avatarUrl,
+    listeners: space.listenerEstimate,
+    media: space.mode === "VIDEO" ? "video" : "audio",
+  };
+}
+
+/** The presentational list — bubbles at dock density plus the "all live
+ *  spaces" footer. Kept prop-driven (no fetching) so the dev design view
+ *  at /preview?view=spaces can mount the REAL list with fixture rows. */
+export function LiveSpacesBubbleList({
+  spaces,
+  onJoin,
+  showFooter = true,
+}: {
+  spaces: LiveSpaceBubbleData[];
+  onJoin: (data: LiveSpaceBubbleData) => void;
+  showFooter?: boolean;
+}) {
+  if (spaces.length === 0) {
+    return (
+      <div className="px-3 py-7 text-center">
+        <p className="text-[12px] font-bold text-white">Nothing live right now</p>
+        <p className="mt-1 text-[11px] text-ink-400">
+          Live audio + video rooms show up here the moment someone starts one.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="p-2.5">
+      <div className="space-y-1.5">
+        {spaces.map((s) => (
+          <LiveSpaceBubble
+            key={s.id}
+            data={s}
+            density="dock"
+            onJoin={onJoin}
+          />
+        ))}
+      </div>
+      {showFooter && (
+        <div className="mt-2 flex justify-end px-0.5">
+          <Link
+            href="/streams"
+            className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-ink-400 transition hover:text-green-300"
+          >
+            All live spaces
+            <ArrowUpRight size={11} />
+          </Link>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function LiveSpacesModule() {
   const [spaces, setSpaces] = useState<LiveSpaceCardData[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const { openRoom } = useLiveRoom();
 
   const load = useCallback(async () => {
     try {
@@ -51,6 +134,26 @@ export function LiveSpacesModule() {
     return () => clearInterval(t);
   }, [load]);
 
+  // The canonical join: the dock module opens the room INSIDE the dock
+  // column (same call TopBarContext's drawer onJoin makes with
+  // surface: "dock").
+  const join = useCallback(
+    (b: LiveSpaceBubbleData) => {
+      openRoom(b.id, {
+        surface: "dock",
+        meta: {
+          title: b.title ?? undefined,
+          hostName: b.hostName ?? b.hostHandle,
+          hostUsername: b.hostHandle,
+          hostUserId: b.hostUserId,
+          hostAvatarUrl: b.avatarUrl ?? null,
+          listenerCount: b.listeners,
+        },
+      });
+    },
+    [openRoom]
+  );
+
   if (spaces === null && failed) {
     return (
       <div className="px-3 py-6 text-center">
@@ -69,10 +172,24 @@ export function LiveSpacesModule() {
     );
   }
 
+  // Skeleton shaped like the bubbles that replace it (avatar tile + two
+  // text lines), so the module doesn't jump on first paint.
   if (spaces === null) {
     return (
-      <div className="flex justify-center py-10">
-        <Loader2 size={18} className="animate-spin text-ink-400" />
+      <div className="space-y-1.5 p-2.5 animate-pulse" aria-hidden>
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div
+            key={i}
+            className="flex items-center gap-3 rounded-xl border border-white/10 bg-ink-950/70 px-3 py-2.5"
+          >
+            <div className="h-11 w-11 shrink-0 rounded-[8px] bg-ink-800" />
+            <div className="flex-1 space-y-2">
+              <div className="h-2.5 w-3/5 rounded-full bg-ink-800" />
+              <div className="h-2 w-1/3 rounded-full bg-ink-800" />
+            </div>
+            <div className="h-6 w-12 shrink-0 rounded-md bg-ink-800" />
+          </div>
+        ))}
       </div>
     );
   }
@@ -81,25 +198,13 @@ export function LiveSpacesModule() {
   // LiveSpacesGrid so the two surfaces always agree.
   const display = (
     spaces.length > 0 ? spaces : DEMO_MODE ? MOCK_LIVE_SPACES : []
-  ).slice(0, MAX_CARDS);
-
-  if (display.length === 0) {
-    return (
-      <p className="px-3 py-6 text-center text-[11px] text-ink-400">
-        Nothing live right now.
-      </p>
-    );
-  }
+  ).slice(0, MAX_ROWS);
 
   return (
-    // Round 32 (item 10): sized to the redesigned LiveSpaceCard (art on
-    // top, info block below) — the same two-up grid the live page uses,
-    // with the module's standard p-3 inset so the pair splits the dock's
-    // inner width cleanly (no card ever wider than its half-column).
-    <div className="grid grid-cols-2 gap-3 p-3">
-      {display.map((s) => (
-        <LiveSpaceCard key={s.id} space={s} context="dock" />
-      ))}
-    </div>
+    <LiveSpacesBubbleList
+      spaces={display.map(liveSpaceCardToBubble)}
+      onJoin={join}
+      showFooter={display.length > 0}
+    />
   );
 }
