@@ -33,6 +33,8 @@ import { useTrendingCategory } from "@/lib/launchpad/useTrendingCategory";
 
 export function PageRailAlternator({
   category,
+  columns: columnsOverride,
+  presaleEntries: presaleEntriesOverride,
 }: {
   /** Optional host-page override of the trending selection. Round 32
    *  (item 7): when ABSENT the carousel reads the app-wide trending-
@@ -40,6 +42,15 @@ export function PageRailAlternator({
    *  every PageRailAlternator mount (profile, For You) re-themes from
    *  the standard header without any per-page threading. */
   category?: TrendingCategory;
+  /** Optional host-supplied board columns. When present they REPLACE the
+   *  DEMO_MODE-derived value below; when absent the internal resolver is
+   *  untouched, so every production call site (Profile, For You,
+   *  Communities) keeps its exact current behaviour. Used by the dev-only
+   *  /preview route to render a populated rail without flipping the
+   *  app-wide NEXT_PUBLIC_DEMO_MODE flag. */
+  columns?: TerminalColumns;
+  /** Same escape hatch for the pre-sale side of the alternator. */
+  presaleEntries?: TerminalEntry[];
 } = {}) {
   const router = useRouter();
   const [globalCategory] = useTrendingCategory();
@@ -54,22 +65,24 @@ export function PageRailAlternator({
   // surface can never silently revert to fabricated fixtures.
   const showFixtures = DEMO_MODE || !isLiveTerminal;
 
-  const presaleEntries = useMemo<TerminalEntry[]>(
+  const internalPresaleEntries = useMemo<TerminalEntry[]>(
     () =>
       showFixtures
         ? activePresales().map((l) => terminalEntryFromLaunch(l, "new"))
         : [],
     [showFixtures]
   );
+  const presaleEntries = presaleEntriesOverride ?? internalPresaleEntries;
 
   // The trending side ranks from board COLUMNS, not from presaleEntries, so
   // demo mode has to supply those too — on a fresh beta the live feed is
   // legitimately empty. Passed as an override so the Terminal's own resolver
   // is untouched (see TrendingCueRail's `columns` prop).
-  const columns = useMemo<TerminalColumns | undefined>(
+  const internalColumns = useMemo<TerminalColumns | undefined>(
     () => (DEMO_MODE ? getMockTerminalColumns("trending") : undefined),
     []
   );
+  const columns = columnsOverride ?? internalColumns;
 
   const onOpen = useCallback(
     (entry: TerminalEntry) => {

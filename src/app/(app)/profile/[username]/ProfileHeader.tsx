@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/Button";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { Avatar } from "@/components/ui/Avatar";
 import { WalletMenu } from "@/components/profile/WalletMenu";
-import { PrimaryWalletCard } from "@/components/wallet/PrimaryWalletCard";
 import { CreatorSubscribeButton } from "@/components/creator-subs/CreatorSubscribeButton";
 import {
   ProfileCommunities,
@@ -22,6 +21,7 @@ import {
   Bell,
   BellOff,
   Check,
+  Heart,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatPoints } from "@/lib/points";
@@ -49,10 +49,6 @@ interface UserSummary {
   websiteUrl: string | null;
   avatarUrl: string | null;
   bannerUrl: string | null;
-  /** Privy-managed embedded wallet — the user's primary "Sigma Wallet".
-   *  Surfaced as a prominent card on the profile, separate from any
-   *  manually-added secondary wallets below. */
-  embeddedWalletAddress?: string | null;
   /** Legacy external Solana wallet — a manually-added display wallet
    *  for users who joined before the Privy migration. Rolled into the
    *  WalletMenu dropdown as a secondary entry. */
@@ -65,7 +61,13 @@ interface UserSummary {
   createdAt: string;
   referralCount: number;
   streamCount: number;
+  /** Lifetime non-reply posts. Rendered as muted text on the join-date line
+   *  rather than as a metric tile. */
   postCount: number;
+  /** ACTIVE creator subscriptions to this account — the Subscribers tile. */
+  subscriberCount: number;
+  /** Lifetime reactions received across every post this account has authored. */
+  heartsCount: number;
   badges?: UserBadge[];
   followersCount: number;
   followingCount: number;
@@ -330,22 +332,12 @@ export function ProfileHeader({
             identity card. */}
         <ProfileCommunities communities={user.communities} />
 
-        {/* Sigma Wallet — the primary, prominently-placed wallet on
-            every profile. Sits right after the bio and *above* the
-            metric row + the secondary "Other Wallets" dropdown so
-            it reads as the user's canonical on-chain identity.
-            Owner sees their own balances + actions; visitors see a
-            read-only address chip. Hidden entirely when the user
-            has no embedded wallet (legacy accounts pre-Privy). */}
-        {user.embeddedWalletAddress && (
-          <div className="mt-4">
-            <PrimaryWalletCard
-              variant="profile"
-              addressOverride={user.embeddedWalletAddress}
-              readOnly={!isOwner}
-            />
-          </div>
-        )}
+        {/* The "Sigma Wallet / PRIMARY WALLET" card that used to sit here —
+            address chip plus clipboard-copy button — has been removed. The
+            wallet dropdown on the meta row below already owns every address
+            the user has saved, each one tap from copying, so the card was a
+            second copy affordance for the same data taking a full panel of
+            vertical space above the metrics. */}
 
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-ink-400">
           {/* LEFT — Joined date and (optional) website. The wallet address
@@ -353,6 +345,14 @@ export function ProfileHeader({
               next to it per the spec. */}
           <span className="inline-flex items-center gap-1">
             <CalendarDays size={14} /> Joined {joined}
+          </span>
+          {/* Cumulative posts — moved off the metric tile (its slot is now
+              Subscribers) and onto this line as muted text. It reads as a
+              biographical fact next to the join date rather than a call to
+              action, which is what a lifetime total is. */}
+          <span className="text-ink-500 tabular-nums">
+            {user.postCount.toLocaleString()}{" "}
+            {user.postCount === 1 ? "post" : "posts"} fired off
           </span>
           {profile.websiteUrl && websiteDisplay && (
             <a
@@ -435,6 +435,25 @@ export function ProfileHeader({
                 dogecoinAddress={user.dogecoinAddress}
               />
             )}
+            {/* Hearts — total reactions this account's posts have received.
+                Sits immediately left of the PTS diamond so the two lifetime
+                engagement totals read as one pair, matching the app-wide
+                ◆ diamonds / ♥ hearts grammar. Static text, not a control:
+                there is nothing to open for a lifetime total. */}
+            <span
+              title={`${user.heartsCount.toLocaleString()} hearts received`}
+              aria-label={`${user.heartsCount.toLocaleString()} hearts received`}
+              className="inline-flex items-center gap-1.5"
+            >
+              <Heart
+                size={15}
+                className="text-rose-400 fill-rose-400/80"
+                aria-hidden
+              />
+              <span className="font-extrabold tabular-nums text-rose-300">
+                {formatCount(user.heartsCount)}
+              </span>
+            </span>
             <Link
               href="/leaderboard"
               title={`${points.toLocaleString()} PTS`}
@@ -524,10 +543,14 @@ export function ProfileHeader({
             value={followersCount}
             label="Followers"
           />
+          {/* Subscribers replaces the old Posts tile. The lifetime post total
+              moved up to the join-date line as muted text — a tile is a
+              destination, and "how many people pay for this creator" earns
+              that slot far more than a number that never changes what you do. */}
           <StatTile
-            href={`/profile/${user.username}#posts`}
-            value={user.postCount}
-            label="Posts"
+            href={`/profile/${user.username}/subscribers`}
+            value={user.subscriberCount}
+            label="Subscribers"
           />
           <StatTile
             href={`/profile/${user.username}/streams`}

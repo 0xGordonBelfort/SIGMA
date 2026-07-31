@@ -104,7 +104,7 @@ export function TerminalRailAlternator({
     }
     // Honest empty state: when BOTH rails rank empty the grid used to
     // collapse to 0px, so the whole carousel silently vanished (that is why
-    // /rail-preview rendered only its heading). Track it here — in the same
+    // /preview?view=rail rendered only its heading). Track it here — in the same
     // post-render pass that already measures the wrappers — rather than
     // inside the rails, because `hasRail` counts child elements: a
     // placeholder rendered INSIDE a rail would read as "this rail has

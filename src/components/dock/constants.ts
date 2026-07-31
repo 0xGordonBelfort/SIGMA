@@ -15,12 +15,11 @@ export const DOCK_PAGE_PREFIXES = [
   "/profile",
   "/notifications",
   "/clips",
-  // Dev-only layout replicas of /feed and /profile — the routes 404 in
-  // production, so these entries are inert there. /userprofile-preview
-  // joined in round 33 so the profile replica carries the dock column
-  // (and its orb toggle) exactly like the real /profile it mirrors.
-  "/foryou-preview",
-  "/userprofile-preview",
+  // Dev-only layout replicas of /feed and /profile, now consolidated onto
+  // the single /preview route (?view=foryou | profile). It 404s in
+  // production, so this entry is inert there. The replicas need the dock
+  // column (and its orb toggle) exactly like the real pages they mirror.
+  "/preview",
 ] as const;
 
 export function isDockPath(pathname: string): boolean {
@@ -38,9 +37,10 @@ export function isDockPath(pathname: string): boolean {
 export const FIXED_PANE_PREFIXES = [
   "/feed",
   "/profile",
-  // Dev-only replicas of the two pages above (404 in production).
-  "/foryou-preview",
-  "/userprofile-preview",
+  // Dev-only replicas of the two pages above, consolidated onto /preview
+  // (404 in production). MUST stay in lockstep with DOCK_PAGE_PREFIXES
+  // above — this list is a subset of it.
+  "/preview",
 ] as const;
 
 export function isFixedPanePath(pathname: string): boolean {

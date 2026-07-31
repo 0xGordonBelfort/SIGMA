@@ -131,8 +131,17 @@ export function ProfileCommunities({
           >
             <CommunityBubbleAvatar c={c} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12.5px] font-extrabold leading-tight text-white">
-                {c.ticker ? `$${c.ticker}` : c.name}
+              {/* Ticker left, member count right on the same line. The count
+                  was previously only in the `title` tooltip, which meant the
+                  size of a community was invisible until you hovered it. */}
+              <span className="flex min-w-0 items-baseline gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-[12.5px] font-extrabold leading-tight text-white">
+                  {c.ticker ? `$${c.ticker}` : c.name}
+                </span>
+                <span className="shrink-0 inline-flex items-center gap-0.5 text-[10.5px] font-semibold tabular-nums leading-tight text-ink-400">
+                  <Users size={9} aria-hidden />
+                  {compactCount(c.memberCount)}
+                </span>
               </span>
               {/* Creator row — blue @handle + canonical badges (Δ team
                   seats render the shared DeltaGlyph via BadgeIcon). */}

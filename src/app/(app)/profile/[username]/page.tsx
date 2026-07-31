@@ -163,6 +163,8 @@ export default async function ProfilePage({
     mutualCount,
     points,
     postCount,
+    subscriberCount,
+    heartsCount,
   ] = await Promise.all([
     prisma.follow.count({ where: { followingId: user.id } }),
     prisma.follow.count({ where: { followerId: user.id } }),
@@ -264,6 +266,15 @@ export default async function ProfilePage({
     prisma.post.count({
       where: { authorId: user.id, parentPostId: null },
     }),
+    // Subscribers tile — ACTIVE creator subscriptions only, so a lapsed
+    // subscriber stops being counted. Rides the @@index([creatorId, status]).
+    prisma.creatorSubscription.count({
+      where: { creatorId: user.id, status: "ACTIVE" },
+    }),
+    // Hearts counter — every reaction this account's posts have received.
+    // Like rows are one-per-(user, post) and any emoji counts as one heart,
+    // which matches how the points engine already treats them.
+    prisma.like.count({ where: { post: { authorId: user.id } } }),
   ]);
 
   // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
@@ -328,13 +339,12 @@ export default async function ProfilePage({
           bitcoinAddress: user.bitcoinAddress,
           ethereumAddress: user.ethereumAddress,
           dogecoinAddress: (user as any).dogecoinAddress ?? null,
-          // Sigma Wallet card — ProfileHeader always supported this prop
-          // but the page never passed it, so the card never rendered.
-          embeddedWalletAddress: user.embeddedWalletAddress ?? null,
           createdAt: user.createdAt.toISOString(),
           referralCount: user._count.referrals,
           streamCount: user._count.ownedStreams,
           postCount,
+          subscriberCount,
+          heartsCount,
           badges: ownerBadges,
           followersCount,
           followingCount,
