@@ -166,7 +166,7 @@ export function ProfileCommunities({
             title={`Show other communities (${n} total)`}
             aria-label={`Show other communities (${n} total)`}
             data-testid="profile-community-swap"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white active:scale-95"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white active:scale-95 active:border-green-300 active:bg-green-400/20 active:text-green-300"
           >
             <ArrowLeftRight size={14} />
           </button>
