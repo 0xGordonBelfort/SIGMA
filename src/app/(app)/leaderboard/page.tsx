@@ -7,8 +7,11 @@
 // decorated bands:
 //
 //   • frame  — rounded-3xl, border-ink-700, bg-ink-950 (the recessed
-//     well), one soft black drop shadow. No green border, no glow, no
-//     gradient, no corner brackets.
+//     well), one soft black drop shadow. No glow, no gradient, no
+//     corner brackets. The panel frame itself stays charcoal; the ONE
+//     green border on the page is the box around the countdown clock
+//     (see SECTION 1) — a plain border-green-500/40 frame, not the old
+//     glowing hero.
 //   • header — a strip, not a boxed banner: icon tiles + mono uppercase
 //     title at tracking-[0.18em] + one muted line, closed by a
 //     border-b border-white/10 hairline. Three green icon tiles
@@ -19,12 +22,15 @@
 //     header → rule → content, top to bottom.
 //   • rows    — the modal's row vocabulary, which was copied FROM this
 //     page originally: medal tones for 1–3, viewer green ring + "You"
-//     chip, Avatar 34 square-rounded. Unchanged.
+//     chip, Avatar 34 square-rounded. Each row now also carries a ⋯
+//     share menu (RowShareMenu), placed as a SIBLING of the row's
+//     <Link> rather than inside it — no <button> in an <a>.
 //
-// Green is now spent only where it means something: the header icons,
-// the points values, and the viewer's own row. Every large surface is
-// charcoal (ink-950 well / ink-800 surface / ink-700 structural border /
-// white-10 hairline).
+// Green is spent only where it means something: the header icons, the
+// countdown's border, the points values, and the viewer's own row.
+// Every large surface is charcoal (ink-950 well / ink-800 surface /
+// ink-700 structural border / white-10 hairline). Zero pure-black
+// fills remain on this page.
 //
 // Data sources are unchanged — the same resilient computePoints scan
 // behind unstable_cache — nothing here is demo filler:
@@ -48,6 +54,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { CountdownClock } from "./CountdownClock";
+import { RowShareMenu } from "./RowShareMenu";
 
 export const dynamic = "force-dynamic";
 
@@ -127,11 +134,22 @@ export default async function LeaderboardPage() {
 
         {/* ── SECTION 1 — the halving countdown ─────────────────
             Kept in full (it is the page's anchor: every point on the
-            board is racing this clock), but restyled charcoal. The
-            clock runs in its "neutral" variant — white digits in
-            ink-800 cells with hairline borders — instead of the green
-            glow, so the panel stays quiet and the ink-800 cells read
-            as surfaces sitting in the ink-950 well. */}
+            board is racing this clock).
+
+            THE GREEN BORDER IS ON THE FRAME, NOT THE DIGITS. One
+            green-bordered box wraps the clock — border-green-500/40
+            over the charcoal panel, in the app's ordinary border
+            idiom. Deliberately nothing else: no box-shadow glow, no
+            radial wash, no corner brackets, no gradient.
+
+            The clock itself stays variant="neutral" ON PURPOSE. Its
+            other value, "bitcoin", is not a border — it repaints all
+            FOUR cells green (border-green-500/70 + an outer AND inset
+            box-shadow glow per cell + green glowing digits + green
+            labels). That is four glowing digit cells, which is a
+            different thing from a green border around the clock, and
+            it would drag back exactly the glow this pass removed. So:
+            green frame, white digits in ink-800 cells inside it. */}
         <SectionStrip
           icon={<BitcoinGlyph size={12} className="text-ink-400" />}
           title="Bitcoin Halving 2028"
@@ -141,7 +159,7 @@ export default async function LeaderboardPage() {
           className="px-5 py-5"
           aria-label="Bitcoin halving airdrop countdown"
         >
-          <div className="mx-auto w-full max-w-lg">
+          <div className="mx-auto w-full max-w-lg rounded-2xl border border-green-500/40 px-4 py-4">
             <CountdownClock variant="neutral" />
           </div>
           <p className="mx-auto mt-4 max-w-sm text-center text-[11px] leading-snug text-ink-500">
@@ -153,9 +171,10 @@ export default async function LeaderboardPage() {
         <SectionStrip title="Top 25" meta="Updates every minute" />
         <div className="px-4 py-4">
           {top.length === 0 ? (
-            /* Empty state in the reference's shape — centered text in
-               the body, not another bordered box. Copy unchanged. */
-            <div className="px-6 py-10 text-center">
+            /* Empty state on the SAME ink-800 card as the populated
+               rows, so the section keeps its shape either way and both
+               states speak one colour language. Copy unchanged. */
+            <div className="rounded-2xl border border-ink-700 bg-ink-800 px-6 py-10 text-center">
               <p className="text-sm text-ink-500">
                 No engagement yet — be the first on the board.
               </p>
@@ -197,17 +216,30 @@ function RankedRows({
   viewerId: string | null;
 }) {
   return (
-    <div className="rounded-2xl border border-ink-700 bg-black/40 overflow-hidden">
-      <ul className="divide-y divide-ink-800">
+    /* SURFACE, not a hole. The card is ink-800 (#242429 — the two-tone
+       system's SURFACE tone) sitting inside the panel's ink-950
+       (#18181B) well, so the rows read as something laid ON the panel.
+       the old translucent-black fill did this by darkening the well;
+       on the ink scale the job is done by stepping UP. Dividers move to
+       ink-700 (#34343C, the structural border-on-surface step) —
+       ink-800 dividers on an ink-800 card would be invisible. */
+    <div className="overflow-hidden rounded-2xl border border-ink-700 bg-ink-800">
+      <ul className="divide-y divide-ink-700">
         {rows.map((u, i) => {
           const medal = i < 3 ? MEDAL_TONES[i] : null;
           const isViewer = viewerId !== null && u.id === viewerId;
           return (
-            <li key={u.id}>
+            /* NO NESTED INTERACTIVES. The ⋯ menu is a SIBLING of the
+               <Link>, not a descendant: a <button> inside an <a> is
+               invalid HTML and a known hydration trap in this repo. The
+               <li> is the positioning context, the link fills it, and
+               the menu is absolutely placed over the link's reserved
+               right gutter (pr-12) so nothing overlaps the points. */
+            <li key={u.id} className="relative">
               <Link
                 href={`/profile/${u.username}`}
                 className={cn(
-                  "flex items-center gap-3 px-3.5 py-2.5 transition-colors",
+                  "flex items-center gap-3 py-2.5 pl-3.5 pr-12 transition-colors",
                   // Viewer's own row — green tint + inset ring so the
                   // highlight survives the list's shared dividers.
                   isViewer
@@ -249,6 +281,19 @@ function RankedRows({
                   {formatPoints(u.points)}
                 </span>
               </Link>
+              {/* Sibling of the Link — the row's ⋯ share menu. Points
+                  are exact here (not the abbreviated pill value) so the
+                  share text carries the real number. */}
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
+                <RowShareMenu
+                  row={{
+                    rank: i + 1,
+                    username: u.username,
+                    avatarUrl: u.avatarUrl,
+                    points: u.points,
+                  }}
+                />
+              </div>
             </li>
           );
         })}
