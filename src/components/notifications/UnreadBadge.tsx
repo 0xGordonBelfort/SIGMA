@@ -51,10 +51,11 @@ export function useUnreadNotifications(): number {
  * `showUnread` flag — BottomMobileNav.tsx (~163) and MobileNavDrawer.tsx
  * (~487) — and both feed it `useUnreadNotifications()` above. The DM /
  * messages badge does NOT come through here: it is the inline span in
- * LeftSidebar.tsx (~421), which deliberately stays `bg-white text-black`
- * because only the notification badge was authorised to go green. If a
- * messages surface ever wants this component, give it a tone prop THEN —
- * do not repaint this one white to serve both.
+ * LeftSidebar.tsx (~421). That span now carries the IDENTICAL treatment
+ * (it was white until the founder asked for the two to match), so if a
+ * messages surface ever wants this component it can use it as-is — but
+ * check both places when either changes, because the agreement is by
+ * duplication, not by a shared constant.
  *
  * Colours match that LeftSidebar notification arm exactly: green-400 fill,
  * BLACK text (green-on-green at 10px is unreadable; black on green-400

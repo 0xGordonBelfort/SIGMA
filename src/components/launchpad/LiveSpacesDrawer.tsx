@@ -39,14 +39,14 @@
 //
 // It reads at a glance: WHO is hosting (Avatar — the app-standard
 // square-rounded tile, never a circle), the room TITLE, HOW MANY are in
-// it (formatCount), and that it is LIVE + joinable (LiveBadge).
+// it (formatCount), and that it is LIVE + joinable (LivePill).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Mic, Plus, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
-import { LiveBadge } from "@/components/ui/LiveBadge";
+import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { formatCount } from "@/lib/streams/format";
 import type { LiveSpaces, LiveSpaceRoom } from "./liveSpaces";
@@ -258,13 +258,21 @@ export function LiveSpaceBubble({
         aria-label={`Live now — join ${title}, hosted by @${data.hostHandle}`}
         title={`Join @${data.hostHandle}'s live space`}
         className={cn(
-          "relative z-10 shrink-0 rounded-full transition",
+          // rounded-md, not rounded-full: it has to trace LivePill's own
+          // corners or the focus ring floats off the control.
+          "relative z-10 shrink-0 rounded-md transition",
           "hover:scale-[1.06] active:scale-95",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950"
         )}
         data-testid="live-space-join"
       >
-        <LiveBadge size={dock ? "md" : "sm"} />
+        {/* LivePill, NOT LiveBadge. LivePill is the app's LIVE indicator —
+            black semi-translucent + backdrop-blur, pulsing green dot,
+            "Live" — and its own header calls it the single source of truth
+            so the hero, cards and thumbnail strip all match (7 call sites).
+            LiveBadge is the older hollow green-bordered glowing variant;
+            using it here made this dropdown the odd one out. */}
+        <LivePill size={dock ? "md" : "sm"} />
       </button>
     </div>
   );
