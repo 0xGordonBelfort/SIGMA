@@ -27,7 +27,6 @@ import { CommunitiesView } from "@/components/communities/CommunitiesView";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
-import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import {
   LiveSpacesDrawer,
   type LiveSpaceBubbleData,
@@ -40,7 +39,6 @@ import { ProfilePreviewClient } from "./ProfilePreviewClient";
 import { ForYouPreviewClient } from "./ForYouPreviewClient";
 
 const VIEWS = [
-  { key: "rail", label: "Rail" },
   { key: "communities", label: "Communities" },
   { key: "profile", label: "Profile" },
   { key: "foryou", label: "For You" },
@@ -49,7 +47,7 @@ const VIEWS = [
 
 export type PreviewView = (typeof VIEWS)[number]["key"];
 
-const DEFAULT_VIEW: PreviewView = "rail";
+const DEFAULT_VIEW: PreviewView = "communities";
 
 function parseView(raw: string | null): PreviewView {
   return VIEWS.some((v) => v.key === raw) ? (raw as PreviewView) : DEFAULT_VIEW;
@@ -81,15 +79,14 @@ function PreviewSwitcher({
       // the Σ / Live Spaces / Go Live cluster — the one band of this layout
       // that carries no controls in any of the views.
       //
-      // Round 38: the fifth tab (Spaces) would have widened this control by
-      // ~86px, and since it is centred on that nudge point HALF of that
-      // growth pushes LEFT — straight over the search input it was seated to
-      // clear. Two corrections keep the seat honest at 1440: the button
-      // metrics are tighter (px-2.5 / 11px, was px-3 / 12px), and the nudge
-      // grew 2.5rem → 3.75rem. Measured at 1440: the control spans 590–970,
-      // i.e. it starts where the four-tab version did (589) and still stops
-      // short of the Σ boosts button (973).
-      className="fixed top-2 left-[calc(50%+3.75rem)] z-[400] inline-flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-ink-700 bg-ink-900/95 p-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] backdrop-blur-sm"
+      // FOUR tabs, and the original metrics with them. A fifth tab (Rail)
+      // had forced two compensations — tighter buttons (px-2.5 / 11px) and a
+      // bigger nudge (3.75rem) — purely to stop the widened, centre-anchored
+      // control from creeping left over the search input. With the fifth tab
+      // gone both compensations are unnecessary, so the seat returns to
+      // 2.5rem / px-3 / 12px: the control starts at 589 at a 1440 viewport,
+      // clear of the search field and short of the Σ boosts button (973).
+      className="fixed top-2 left-[calc(50%+2.5rem)] z-[400] inline-flex -translate-x-1/2 items-center gap-1 rounded-lg border border-ink-700 bg-ink-900/95 p-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] backdrop-blur-sm"
     >
       {VIEWS.map((v) => {
         const active = v.key === view;
@@ -101,7 +98,7 @@ function PreviewSwitcher({
             aria-selected={active}
             onClick={() => onSelect(v.key)}
             className={cn(
-              "h-8 rounded-lg px-2.5 text-[11px] font-bold uppercase tracking-wide transition-colors",
+              "h-8 rounded-lg px-3 text-[12px] font-bold uppercase tracking-wide transition-colors",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400",
               active
                 ? "bg-ink-800 text-green-400 shadow-[0_1px_0_rgba(255,255,255,0.04)]"
@@ -112,23 +109,6 @@ function PreviewSwitcher({
           </button>
         );
       })}
-    </div>
-  );
-}
-
-/** Rail view — the standalone PageRailAlternator mount, as on Profile /
- *  For You, with a tall spacer so the offscreen-pause IntersectionObserver
- *  can be exercised by scrolling the rail out of view. */
-function RailPreview() {
-  return (
-    <div className="min-h-screen bg-ink-900 px-8 pt-16">
-      <div className="mx-auto max-w-[1100px]">
-        <div className="mb-3 text-xs font-bold uppercase tracking-wider text-ink-500">
-          PageRailAlternator — standalone mount (as on Profile / For You)
-        </div>
-        <PageRailAlternator columns={PREVIEW_COLUMNS} />
-        <div aria-hidden className="h-[1800px]" />
-      </div>
     </div>
   );
 }
@@ -626,10 +606,8 @@ export function PreviewShell({
         <ForYouPreviewClient key="foryou" />
       ) : view === "spaces" ? (
         <SpacesPreview key="spaces" />
-      ) : view === "communities" ? (
-        <CommunitiesPreview key="communities" communities={communities} />
       ) : (
-        <RailPreview key="rail" />
+        <CommunitiesPreview key="communities" communities={communities} />
       )}
     </>
   );

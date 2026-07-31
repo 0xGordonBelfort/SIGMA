@@ -47,6 +47,11 @@
 //    column to populate — so the same click opens the surface's modal. The
 //    one thing it must never do is nothing. `modalOpen` lives here so call
 //    sites don't hand-roll a second piece of state next to the first.
+//    TakeoverModalShell portals to <body>: every caller mounts it from
+//    inside the left rail's `hidden lg:flex` aside, where a display:none
+//    ancestor would swallow it whole. Today's triggers are all unreachable
+//    below 1024px anyway, so this is insurance, not a fix — see the note on
+//    the shell itself.
 //
 // ── WHAT THIS DELIBERATELY DOES NOT DO ──────────────────────────────────
 // It does not register anything in DOCK_MODULES / DOCK_MODULE_IDS. A
@@ -66,6 +71,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import { X } from "lucide-react";
 import { useDockUx, useWideDesktop } from "./DockUxContext";
@@ -157,6 +163,11 @@ export function useDockOrModal(): DockOrModalSurface {
         openModal();
         return;
       }
+      // Clear any modal left over from a narrower viewport before docking.
+      // Without this, opening the fallback modal below the dock threshold,
+      // widening the window, then triggering again showed BOTH the floating
+      // modal and the dock takeover at once — two copies of one surface.
+      setModalOpen(false);
       openInDock(renderDock(close));
     },
     [dockAvailable, openInDock, openModal, close]
@@ -189,7 +200,23 @@ export function useDockOrModal(): DockOrModalSurface {
 /** The chrome every dock takeover wears: a header strip with the label on
  *  the left and the exit ✕ on the right, then the content. Lifted verbatim
  *  from GoLiveDockView / MaxDockView so a fourth takeover cannot invent a
- *  fifth hat. The content scrolls inside the 520px column. */
+ *  fifth hat. The content scrolls inside the 520px column.
+ *
+ *  IT FILLS THE COLUMN. This was `h-full`, which silently resolved to auto:
+ *  AppShell renders the override into a plain auto-height
+ *  `<div data-testid="dock-semi-view">`, and a percentage height against an
+ *  indefinite parent collapses to content. Every takeover therefore floated
+ *  in the top of the 520×910 shell — the Diamond board left 372px of 842
+ *  empty (44%). The height is stated here, once, rather than in each panel:
+ *
+ *      min(910px, 100vh − 92px)    AppShell's dock-shell (border-box)
+ *    −  2px                        its 1px border, top + bottom
+ *    − 24px                        its p-3
+ *    ─────────────────────────────
+ *    = min(884px, 100vh − 118px)   this frame
+ *
+ *  Keep this in step with dock-shell's own class if that ever changes; the
+ *  failure mode is a few px of slack or dock scroll, never broken layout. */
 export function DockTakeoverFrame({
   label,
   onClose,
@@ -200,7 +227,7 @@ export function DockTakeoverFrame({
   children: ReactNode;
 }) {
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
+    <div className="flex h-[min(884px,calc(100vh-118px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
       <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
         <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
           {label}
@@ -261,7 +288,29 @@ export function TakeoverModalShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  return (
+  // PORTALLED TO <body>, not rendered in place. Every caller mounts this
+  // from inside the left rail — LeftSidebar's own
+  // `<aside class="hidden lg:flex …">`, or AccountSwitcherFooter, which
+  // renders inside that same aside. Below 1024px Tailwind's `hidden` puts
+  // `display:none` on that ancestor, and `position:fixed` does NOT escape a
+  // display:none parent, so the modal would sit in the DOM painting nothing.
+  //
+  // NOT a live bug today, and the comment should not pretend otherwise:
+  // below 1024px none of these triggers is reachable either (the rail is
+  // gone, and the drawer's AccountSwitcherFooter renders its search row
+  // instead of the diamond bar), so the fallback's real range is 1024–1440.
+  // The portal is here so that stays true by construction — the moment any
+  // trigger appears in the mobile drawer, or a caller mounts this shell from
+  // another conditionally-hidden container, the fallback keeps working
+  // instead of failing silently.
+  //
+  // Guarded on `mounted` so the server render and the first client render
+  // agree (document does not exist during SSR).
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  if (!mounted) return null;
+
+  return createPortal(
     <div
       className="fixed inset-0 z-[120] flex items-center justify-center px-4 py-6"
       role="dialog"
@@ -321,6 +370,7 @@ export function TakeoverModalShell({
           {children}
         </PortalRootProvider>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

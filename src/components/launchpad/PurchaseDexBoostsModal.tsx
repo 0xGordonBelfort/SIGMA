@@ -13,6 +13,27 @@
 // shows the cushion over the rank below + the price of the next rank up.
 // The success state celebrates the NEW live rank ("now #7").
 //
+// ── TWO SHAPES, ONE BODY (round 36) ──────────────────────────────────────
+// The 640px modal is a WIDE box; the Docking Station column is a TALL NARROW
+// one (520 × 910). Those want opposite arrangements, so `panel` below carries
+// the same elements, the same values and the same handlers in both, and only
+// its CONTAINER CLASSES switch on `inline`:
+//
+//   modal  : header → blurb → grid-cols-[212px_1fr]  (board | controls)
+//   inline : header strip → blurb strip → board (flex-1, scrolls) →
+//            rank readout → purchase controls pinned to the bottom
+//
+// COLOUR, in the dock: DockTakeoverFrame is the ink-950 WELL (the Diamond
+// Leaderboard dock panel's grammar), so every card inside it steps UP to the
+// ink-800 SURFACE tone. ink-900 and ink-950 are the SAME fill in both
+// palettes — #18181B in tailwind.config, #0e100e under TwoToneTheme — so an
+// ink-900 card sitting on the dock frame has no edge at all, which is most
+// of why the docked panel read as flat and half-empty. Structure is ink-700
+// borders + white/10 hairlines; AMBER is spent only on the boost brand (the
+// gold Σ, the Top-10 board, the rank CTAs, the Purchase button) and never on
+// the panel frame. The modal keeps its amber-rimmed 640px shell exactly as
+// it was — no class in the modal branch changed.
+//
 // Opened from the gold Σ in the top nav. Boosts are keyed by ticker via the
 // shared useDexBoosts store. The "purchase" is presentational — wiring a
 // real payment rail (SOL charge / escrow) is a separate backend step.
@@ -50,6 +71,7 @@ export function PurchaseDexBoostsModal({
    *  purchase flow in the dock without forking 300 lines of it. */
   variant?: "modal" | "inline";
 }) {
+  const inline = variant === "inline";
   const boosts = useDexBoosts();
   const { price: liveSolUsd } = useSolUsd();
   // The boostable token universe — same set the DEX table shows.
@@ -126,29 +148,57 @@ export function PurchaseDexBoostsModal({
   const doneRank = done ? boosts.rankOf(done.ticker) : null;
   const doneScore = done ? boosts.scoreOf(done.ticker) : 0;
 
+  // The inner-card fill. In the modal the shell is ink-800, so its wells step
+  // DOWN to ink-900. In the dock the frame is the ink-950 well, so the same
+  // cards must step UP to ink-800 — ink-900 === ink-950 === #18181B here, so
+  // an ink-900 card in the dock has no edge at all.
+  const cardBg = inline ? "bg-ink-800" : "bg-ink-900";
+
   // ONE body, TWO presentations. `panel` is the entire purchase surface;
   // only its wrapper differs, so the docked and modal versions cannot drift.
   const panel = (
     <>
         {/* Header */}
-        <div className="mb-1.5 flex items-center justify-between">
+        <div
+          className={cn(
+            "flex items-center justify-between",
+            inline ? "shrink-0 gap-2 px-4 pt-3.5" : "mb-1.5"
+          )}
+        >
           <div className="flex items-center gap-2">
             {/* Gold Sigma-E (single ring — no wrapping bordered tile). */}
             <SigmaBadge gold size={28} title="Dex Boost" />
-            <h2 className="text-[18px] font-extrabold tracking-tight text-white">
+            <h2
+              className={cn(
+                "font-extrabold tracking-tight text-white",
+                inline ? "text-[15px]" : "text-[18px]"
+              )}
+            >
               Purchase Dex Boosts
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-white/[0.06] hover:text-white"
-          >
-            <X size={18} />
-          </button>
+          {/* DockTakeoverFrame already puts a ✕ in the strip directly above
+              this row, so the inline branch would render two close buttons
+              ~30px apart. Escape still closes either presentation. */}
+          {!inline && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-white/[0.06] hover:text-white"
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
-        <p className="mb-4 text-[13px] leading-snug text-ink-400">
+        <p
+          className={cn(
+            "leading-snug text-ink-400",
+            inline
+              ? "shrink-0 border-b border-white/10 px-4 pb-3 pt-1.5 text-[12px]"
+              : "mb-4 text-[13px]"
+          )}
+        >
           Boost Score = boosts bought — nothing else. The{" "}
           <span className="font-semibold text-amber-300">Top 10</span> ride the
           permanent carousel and every buy on them earns{" "}
@@ -156,23 +206,63 @@ export function PurchaseDexBoostsModal({
           as long as they hold rank.
         </p>
 
-        <div className="grid grid-cols-[212px_1fr] gap-5">
-          {/* ── LEFT — live Top 10 + the bidding-war readout ── */}
-          <div>
+        <div
+          className={cn(
+            inline
+              ? "flex min-h-0 flex-1 flex-col"
+              : "grid grid-cols-[212px_1fr] gap-5"
+          )}
+        >
+          {/* ── LEFT (modal) / MIDDLE BAND (dock) — live Top 10 + the
+               bidding-war readout. In the dock this is the flexible zone:
+               it absorbs whatever height the column has left over, so the
+               purchase controls land on the bottom edge. ── */}
+          <div className={cn(inline && "flex min-h-0 flex-1 flex-col px-3 pt-3")}>
             <div
               data-testid="boost-leaderboard"
-              className="rounded-xl border border-ink-700 bg-ink-900 p-1.5"
+              className={cn(
+                "rounded-xl border border-ink-700 p-1.5",
+                cardBg,
+                inline && "flex min-h-0 flex-1 flex-col"
+              )}
             >
-              <div className="mb-1 flex items-center justify-between px-1 pt-0.5">
-                <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] text-amber-300">
+              <div
+                className={cn(
+                  "mb-1 flex items-center justify-between px-1 pt-0.5",
+                  inline && "shrink-0"
+                )}
+              >
+                <span
+                  className={cn(
+                    "font-mono font-bold uppercase tracking-[0.14em] text-amber-300",
+                    inline ? "text-[10px]" : "text-[9.5px]"
+                  )}
+                >
                   Top 10 · Live
                 </span>
-                <span className="font-mono text-[8.5px] font-bold uppercase tracking-wider text-ink-500">
+                <span
+                  className={cn(
+                    "font-mono font-bold uppercase tracking-wider text-ink-500",
+                    inline ? "text-[9px]" : "text-[8.5px]"
+                  )}
+                >
                   2× Diamonds
                 </span>
               </div>
+              {/* List viewport. A plain unstyled wrapper in the modal (so
+                  nothing there changes); in the dock it is the scroll box
+                  that lets the well stretch without pushing the controls
+                  off the bottom. */}
+              <div className={cn(inline && "min-h-0 flex-1 overflow-y-auto")}>
               {board.length === 0 ? (
-                <div className="px-1.5 py-5 text-center text-[12px] text-ink-400">
+                <div
+                  className={cn(
+                    "text-center text-[12px] text-ink-400",
+                    inline
+                      ? "flex h-full items-center justify-center px-4 py-8"
+                      : "px-1.5 py-5"
+                  )}
+                >
                   No boosts purchased yet — be the first on the board.
                 </div>
               ) : (
@@ -184,37 +274,64 @@ export function PurchaseDexBoostsModal({
                       key={e.ticker}
                       data-rank={i + 1}
                       className={cn(
-                        "flex items-center gap-1.5 rounded-md px-1 py-[3px]",
+                        "flex items-center rounded-md",
+                        inline
+                          ? "gap-2 px-1.5 py-[7px]"
+                          : "gap-1.5 px-1 py-[3px]",
                         selected
                           ? "bg-amber-400/15 shadow-[inset_0_0_0_1px_rgba(250,204,21,0.35)]"
                           : "hover:bg-white/[0.03]"
                       )}
                     >
-                      <span className="w-4 shrink-0 text-right font-mono text-[10px] font-black tabular-nums text-ink-500">
+                      <span
+                        className={cn(
+                          "shrink-0 text-right font-mono font-black tabular-nums text-ink-500",
+                          inline ? "w-5 text-[11px]" : "w-4 text-[10px]"
+                        )}
+                      >
                         {i + 1}
                       </span>
-                      <span aria-hidden className="shrink-0 text-[12px] leading-none">
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "shrink-0 leading-none",
+                          inline ? "text-[14px]" : "text-[12px]"
+                        )}
+                      >
                         {t?.emoji ?? "🪙"}
                       </span>
                       <span
                         className={cn(
-                          "min-w-0 flex-1 truncate text-[11px] font-extrabold",
+                          "min-w-0 flex-1 truncate font-extrabold",
+                          inline ? "text-[12.5px]" : "text-[11px]",
                           selected ? "text-amber-200" : "text-white"
                         )}
                       >
                         ${e.ticker}
                       </span>
-                      <span className="shrink-0 font-mono text-[10px] font-extrabold tabular-nums text-amber-300">
+                      <span
+                        className={cn(
+                          "shrink-0 font-mono font-extrabold tabular-nums text-amber-300",
+                          inline ? "text-[11.5px]" : "text-[10px]"
+                        )}
+                      >
                         Σ {e.score.toLocaleString()}
                       </span>
                     </div>
                   );
                 })
               )}
+              </div>
             </div>
 
             {/* Bidding-war readout for the SELECTED token. */}
-            <div className="mt-2 rounded-xl border border-ink-700 bg-ink-900 px-2.5 py-2">
+            <div
+              className={cn(
+                "mt-2 rounded-xl border border-ink-700 px-2.5 py-2",
+                cardBg,
+                inline && "shrink-0"
+              )}
+            >
               <div
                 className="flex items-center justify-between text-[11.5px]"
                 data-testid="boost-position"
@@ -281,16 +398,38 @@ export function PurchaseDexBoostsModal({
             </div>
           </div>
 
-          {/* ── RIGHT — purchase controls ── */}
-          <div>
-            <div className="mb-1.5 text-[12px] font-bold text-amber-300">Token</div>
+          {/* ── RIGHT (modal) / BOTTOM BAND (dock) — purchase controls ──
+               In the dock this never flexes: it keeps its natural height and
+               sits on the bottom edge, with the board above absorbing the
+               slack. Its own hairline + faint lift separate it from the
+               board, in the Diamond dock panel's section grammar. ── */}
+          <div
+            className={cn(
+              inline &&
+                "mt-3 shrink-0 border-t border-white/10 bg-white/[0.02] px-4 pb-4 pt-3"
+            )}
+          >
+            <div
+              className={cn(
+                "mb-1.5 font-bold",
+                inline
+                  ? "font-mono text-[9px] uppercase tracking-[0.14em] text-ink-300"
+                  : "text-[12px] text-amber-300"
+              )}
+            >
+              Token
+            </div>
             <select
               value={ticker}
               onChange={(e) => {
                 setTicker(e.target.value);
                 reset();
               }}
-              className="mb-4 h-11 w-full appearance-none rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-[14px] font-bold text-white focus:border-amber-400/55 focus:outline-none"
+              className={cn(
+                "h-11 w-full appearance-none rounded-xl border border-ink-700 px-3.5 text-[14px] font-bold text-white focus:border-amber-400/55 focus:outline-none",
+                cardBg,
+                inline ? "mb-3" : "mb-4"
+              )}
             >
               {tokens.length === 0 && (
                 <option value="">No boostable tokens yet</option>
@@ -309,7 +448,14 @@ export function PurchaseDexBoostsModal({
             )}
 
             {/* Quantity */}
-            <div className="mb-1.5 text-[12px] font-bold text-amber-300">
+            <div
+              className={cn(
+                "mb-1.5 font-bold",
+                inline
+                  ? "font-mono text-[9px] uppercase tracking-[0.14em] text-ink-300"
+                  : "text-[12px] text-amber-300"
+              )}
+            >
               Boosts to buy
             </div>
             <div className="mb-3 grid grid-cols-4 gap-2">
@@ -325,14 +471,20 @@ export function PurchaseDexBoostsModal({
                     "h-9 rounded-lg text-[13px] font-bold transition-colors",
                     qty === p
                       ? "bg-amber-400/20 text-amber-200 shadow-[inset_0_0_0_1px_rgba(250,204,21,0.4)]"
-                      : "bg-ink-900 text-ink-400 hover:text-white"
+                      : cn(cardBg, "text-ink-400 hover:text-white")
                   )}
                 >
                   {p}
                 </button>
               ))}
             </div>
-            <div className="mb-4 flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-900 px-3.5 py-3 focus-within:border-amber-400/55">
+            <div
+              className={cn(
+                "flex items-center gap-2 rounded-xl border border-ink-700 px-3.5 py-3 focus-within:border-amber-400/55",
+                cardBg,
+                inline ? "mb-3" : "mb-4"
+              )}
+            >
               <input
                 type="number"
                 inputMode="numeric"
@@ -353,7 +505,12 @@ export function PurchaseDexBoostsModal({
             </div>
 
             {/* Cost */}
-            <div className="mb-4 flex items-center justify-between text-[13px]">
+            <div
+              className={cn(
+                "flex items-center justify-between text-[13px]",
+                inline ? "mb-3" : "mb-4"
+              )}
+            >
               <span className="font-semibold text-ink-400">Cost</span>
               <span className="font-extrabold tabular-nums text-white">
                 {costSol.toFixed(2)} SOL{" "}
@@ -416,10 +573,21 @@ export function PurchaseDexBoostsModal({
     </>
   );
 
-  if (variant === "inline") {
+  if (inline) {
     // No portal, no backdrop, no width cap — the dock column IS the frame,
     // and DockTakeoverFrame already supplies its own header + close.
-    return <div className="h-full overflow-y-auto p-4">{panel}</div>;
+    //
+    // h-full works here because DockTakeoverFrame now states a definite
+    // height and gives its content area `flex-1` — so this column has a
+    // real box to distribute: the board flexes into the slack and the
+    // purchase controls land on the bottom edge, with nothing spilling
+    // past it. (This was an explicit min(841px, 100vh − 161px) derived by
+    // hand from AppShell's dock-shell formula, back when the frame above
+    // resolved to auto and every panel had to re-derive the column height
+    // for itself. The arithmetic lives in DockTakeoverFrame now, once.)
+    // Short viewports shrink and the board scrolls inside itself rather
+    // than pushing the Purchase button below the fold.
+    return <div className="flex h-full flex-col">{panel}</div>;
   }
 
   return createPortal(

@@ -8,10 +8,10 @@
 //
 //   • frame  — rounded-3xl, border-ink-700, bg-ink-950 (the recessed
 //     well), one soft black drop shadow. No glow, no gradient, no
-//     corner brackets. The panel frame itself stays charcoal; the ONE
-//     green border on the page is the box around the countdown clock
-//     (see SECTION 1) — a plain border-green-500/40 frame, not the old
-//     glowing hero.
+//     corner brackets. The panel frame itself stays charcoal; the only
+//     green borders on the page are the four countdown CELLS (see
+//     SECTION 1) — one rounded-square rim each, not the old glowing
+//     hero and no longer a single box around the whole clock.
 //   • header — a strip, not a boxed banner: icon tiles + mono uppercase
 //     title at tracking-[0.18em] + one muted line, closed by a
 //     border-b border-white/10 hairline. Three green icon tiles
@@ -27,7 +27,7 @@
 //     <Link> rather than inside it — no <button> in an <a>.
 //
 // Green is spent only where it means something: the header icons, the
-// countdown's border, the points values, and the viewer's own row.
+// countdown cell rims, the points values, and the viewer's own row.
 // Every large surface is charcoal (ink-950 well / ink-800 surface /
 // ink-700 structural border / white-10 hairline). Zero pure-black
 // fills remain on this page.
@@ -55,6 +55,7 @@ import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { CountdownClock } from "./CountdownClock";
 import { RowShareMenu } from "./RowShareMenu";
+import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 
 export const dynamic = "force-dynamic";
 
@@ -136,20 +137,22 @@ export default async function LeaderboardPage() {
             Kept in full (it is the page's anchor: every point on the
             board is racing this clock).
 
-            THE GREEN BORDER IS ON THE FRAME, NOT THE DIGITS. One
-            green-bordered box wraps the clock — border-green-500/40
-            over the charcoal panel, in the app's ordinary border
-            idiom. Deliberately nothing else: no box-shadow glow, no
-            radial wash, no corner brackets, no gradient.
+            THE GREEN BORDER IS PER TILE, NOT ONE FRAME. Each of the
+            four countdown cells carries its own rounded-square green
+            border (variant="outline"), which is what was asked for —
+            an earlier pass read it as a single box around the whole
+            clock and that box is now gone. Deliberately nothing else:
+            no box-shadow glow, no radial wash, no corner brackets, no
+            gradient.
 
-            The clock itself stays variant="neutral" ON PURPOSE. Its
-            other value, "bitcoin", is not a border — it repaints all
-            FOUR cells green (border-green-500/70 + an outer AND inset
-            box-shadow glow per cell + green glowing digits + green
-            labels). That is four glowing digit cells, which is a
-            different thing from a green border around the clock, and
-            it would drag back exactly the glow this pass removed. So:
-            green frame, white digits in ink-800 cells inside it. */}
+            "outline" and not "bitcoin": that other value is not just a
+            border — it adds an outer AND inset box-shadow halo per
+            cell plus green glowing digits and labels, i.e. exactly the
+            glow this pass removed. "outline" is border-colour only, so
+            the digits stay white in their ink-800 cells.
+
+            The dock/modal panel renders the identical treatment, so the
+            two surfaces cannot drift on the element under review. */}
         <SectionStrip
           icon={<BitcoinGlyph size={12} className="text-ink-400" />}
           title="Bitcoin Halving 2028"
@@ -159,8 +162,8 @@ export default async function LeaderboardPage() {
           className="px-5 py-5"
           aria-label="Bitcoin halving airdrop countdown"
         >
-          <div className="mx-auto w-full max-w-lg rounded-2xl border border-green-500/40 px-4 py-4">
-            <CountdownClock variant="neutral" />
+          <div className="mx-auto w-full max-w-lg">
+            <CountdownClock variant="outline" />
           </div>
           <p className="mx-auto mt-4 max-w-sm text-center text-[11px] leading-snug text-ink-500">
             Earn now, redeem at the halving.
@@ -333,42 +336,11 @@ function SectionStrip({
   );
 }
 
-/* ── ParachuteGlyph ──────────────────────────────────────────────
- * lucide-react 0.451.0 ships NO parachute icon (verified against
- * dist/lucide-react.d.ts — importing `Parachute` is a type error and an
- * undefined component at runtime), so this is a local inline SVG in
- * lucide's conventions: 24×24 viewBox, currentColor stroke, round caps
- * and joins. Same precedent as BitcoinGlyph below — page-local glyphs
- * live here rather than in components/ui until a second caller needs
- * them.
- *
- * Note the repo's "parachute" naming is otherwise vestigial: several
- * comments still describe the points pill as a parachute, but every one
- * of those surfaces renders DiamondGlyph. This is the first actual
- * parachute in the codebase. */
-function ParachuteGlyph({ size = 15 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-      focusable="false"
-    >
-      {/* Canopy dome, two ribs, then the shrouds converging on the load. */}
-      <path d="M2 12a10 10 0 0 1 20 0" />
-      <path d="M12 2v10" />
-      <path d="M7.6 2.8 5.4 12" />
-      <path d="M16.4 2.8 18.6 12" />
-      <path d="M2 12 12 22 22 12" />
-    </svg>
-  );
-}
+/* ParachuteGlyph moved to @/components/ui/ParachuteGlyph (imported at the
+ * top of this file). It was page-local while this page was its only
+ * caller; the third caller — loading.tsx and the dock/modal panel — is
+ * what earned it a place on the shared glyph shelf. BitcoinGlyph below
+ * stays local under that same rule: this page is still its only caller. */
 
 /** Bitcoin ₿ glyph — inline SVG, no extra deps. Rendered in an ink tone
  *  inside the countdown's label strip: the halving tie-in is structural

@@ -14,23 +14,52 @@
 // The /leaderboard PAGE is untouched and stays the route: it is the
 // deep-linkable URL, the cmd-click destination from the counter bar, and
 // the server-rendered fallback. This panel is its client twin, and it is
-// deliberately laid out in the SAME grammar (charcoal well, header strip →
-// hairline → section strips → rows, medal tones for 1–3, viewer green ring
-// + "You" chip, Avatar 34 square-rounded).
+// deliberately laid out in the SAME grammar as the page's redesign:
+//
+//   • header strip — the page's three green icon tiles (parachute /
+//     camera / clock, left to right) in the page's exact tile treatment,
+//     plus the page's one muted line. The TITLE is deliberately absent:
+//     both shells already name the surface (the dock frame's label bar,
+//     the modal shell's <h2>), and printing "Diamond Leaderboard" twice
+//     in a 520px column reads as a bug, not as parity.
+//   • countdown  — the same CountdownClock, with a green border on EACH
+//     of the four cells (see THE COUNTDOWN BORDER below).
+//   • rows       — charcoal on the ink scale: ink-800 card inside the
+//     shells' ink-950 well, ink-700 dividers, medal tones for 1–3,
+//     viewer green ring + "You" chip, Avatar 34 square-rounded, and the
+//     page's ⋯ RowShareMenu on every row.
+//
+// NO NESTED INTERACTIVES: the row is a <Link>, and its ⋯ menu is a
+// SIBLING of that link (the <li> is the positioning context, the menu is
+// absolutely placed in the link's reserved right gutter). A <button>
+// inside an <a> is invalid HTML and a known hydration trap in this repo.
 //
 // HONEST DATA ONLY: GET /api/points/leaderboard?limit=25 — the same
 // computePointsForUsers scan the page renders (the route sorts every user
 // by real engagement points and returns the viewer's true rank). No
 // fixtures, no DEMO_MODE cohort: an empty database shows the empty state.
+// Every ⋯ action is real too — RowShareMenu's Post goes to POST
+// /api/posts (prisma.post.create), Quote Post to the shared quote
+// composer, Send via DM to the real DM share sheet, Copy to the
+// clipboard.
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { Camera, Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 import { formatPoints } from "@/lib/points";
 import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
 import { CountdownClock } from "@/app/(app)/leaderboard/CountdownClock";
+// The page's row menu, imported rather than re-implemented. Reaching into
+// the route folder for a leaf component is the established pattern in this
+// very file (CountdownClock above comes from the same place), and it is
+// the right call here: RowShareMenu is a "use client" leaf with no server
+// imports, so the twin surfaces share ONE definition of what a row can do
+// instead of two lists that drift.
+import { RowShareMenu } from "@/app/(app)/leaderboard/RowShareMenu";
 
 /** Mirrors the shape of GET /api/points/leaderboard. Redeclared rather
  *  than imported (the house pattern — see CalloutLeaderRow vs the callouts
@@ -60,6 +89,18 @@ const MEDAL_TONES = [
 ] as const;
 
 const LIMIT = 25;
+
+/** The page's header tiles, in the page's order and its exact tile class.
+ *  They are the hint about what the board rewards; the copy next to them
+ *  deliberately does not re-explain them. */
+const HEADER_TILES = [
+  { key: "points", node: <ParachuteGlyph size={15} />, label: "Points" },
+  { key: "hosting", node: <Camera size={15} />, label: "Hosting" },
+  { key: "halving", node: <Clock size={15} />, label: "Halving countdown" },
+] as const;
+
+const TILE_CLASS =
+  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400";
 
 export function DiamondLeaderboardPanel() {
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
@@ -123,15 +164,38 @@ export function DiamondLeaderboardPanel() {
     // strip stays pinned (the callout board's shape). In the dock frame
     // they simply stack inside the frame's own scroll region.
     <>
+      {/* ── HEADER STRIP ─────────────────────────────────────────────
+          The page's header, minus the title its shells already print:
+          three green tiles + one muted line, closed by the same
+          white/10 hairline every section rule below uses. */}
+      <div className="flex shrink-0 items-center gap-3 border-b border-white/10 px-4 py-3">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {HEADER_TILES.map((t) => (
+            <span
+              key={t.key}
+              title={t.label}
+              aria-label={t.label}
+              className={TILE_CLASS}
+            >
+              {t.node}
+            </span>
+          ))}
+        </div>
+        <p className="min-w-0 flex-1 text-[11px] leading-snug text-ink-500">
+          Build, post, host, refer — every point counts.
+        </p>
+      </div>
+
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {/* ── SECTION 1 — the halving countdown ────────────────────────
-            The board's anchor (every point on it is racing this clock),
-            in the page's quiet "neutral" variant so the panel stays
-            charcoal. Same component the page renders — not a copy. */}
+        {/* Each countdown CELL is rimmed green, with no halo and white
+            digits — CountdownClock's "outline" variant. (An earlier pass
+            did this from here with `[&>div>div]:!border-green-500/60`,
+            which would have silently reverted to the neutral ink border
+            the moment that component gained a wrapper element.) */}
         <SectionStrip title="Bitcoin Halving 2028" meta="Apr 13, 2028 · 7 PM ET" />
         <div className="px-4 py-4" aria-label="Bitcoin halving airdrop countdown">
           <div className="mx-auto w-full max-w-lg">
-            <CountdownClock variant="neutral" />
+            <CountdownClock variant="outline" />
           </div>
           <p className="mx-auto mt-3 max-w-sm text-center text-[11px] leading-snug text-ink-500">
             Earn now, redeem at the halving.
@@ -155,7 +219,15 @@ export function DiamondLeaderboardPanel() {
               </p>
             </div>
           ) : (
-            <ol className="overflow-hidden rounded-2xl border border-ink-700 bg-black/40 divide-y divide-ink-800">
+            /* SURFACE, not a hole — the page's rule. The card is ink-800
+               (#242429, the two-tone system's SURFACE tone) sitting inside
+               the shell's ink-950 (#18181B) well, so the rows read as
+               something laid ON the panel; the previous translucent fill
+               did that by darkening the well instead, which is why it
+               went dead flat against the charcoal shells. Dividers step to
+               ink-700 (#34343C) — ink-800 dividers on an ink-800 card
+               would be invisible. */
+            <ol className="overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 divide-y divide-ink-700">
               {rows.map((r, i) => (
                 <LeaderRow
                   key={r.id}
@@ -212,7 +284,11 @@ export function DiamondLeaderboardPanel() {
 /** Fallback shell for every surface WITHOUT a Docking Station column
  *  (< 1440px, or a non-dock route): the same panel in the app's desktop
  *  modal recipe. Renders nothing while closed, so the panel's fetch only
- *  fires when it is actually shown. */
+ *  fires when it is actually shown.
+ *
+ *  No `subtitle` here on purpose — the panel's own header strip carries
+ *  that line (next to the three tiles), and the shell would otherwise
+ *  print it twice, one row above itself. */
 export function DiamondLeaderboardModal({
   open,
   onClose,
@@ -225,7 +301,6 @@ export function DiamondLeaderboardModal({
     <TakeoverModalShell
       icon={<DiamondGlyph size={15} glow={false} />}
       title="Diamond Leaderboard"
-      subtitle="Build, post, host, refer — every point counts."
       ariaLabel="Diamond leaderboard"
       onClose={onClose}
     >
@@ -254,8 +329,10 @@ function SectionStrip({ title, meta }: { title: string; meta?: string }) {
   );
 }
 
-// The whole row is ONE <Link>. Nothing interactive goes inside it — a
-// <button> nested in an <a> is a known hydration trap in this repo.
+// The whole row is ONE <Link>, and the ⋯ menu is its SIBLING — never a
+// descendant. A <button> nested in an <a> is invalid HTML and a known
+// hydration trap in this repo, so the <li> is the positioning context,
+// the link reserves a right gutter (pr-11) and the menu sits in it.
 function LeaderRow({
   row,
   rank,
@@ -267,11 +344,11 @@ function LeaderRow({
 }) {
   const medal = rank <= 3 ? MEDAL_TONES[rank - 1] : null;
   return (
-    <li>
+    <li className="relative">
       <Link
         href={`/profile/${row.username}`}
         className={cn(
-          "flex items-center gap-3 px-3.5 py-2.5 transition-colors",
+          "flex items-center gap-3 py-2.5 pl-3.5 pr-11 transition-colors",
           isViewer
             ? "bg-green-500/[0.07] ring-1 ring-inset ring-green-400/40 hover:bg-green-500/[0.1]"
             : "hover:bg-green-500/[0.04]"
@@ -309,6 +386,20 @@ function LeaderRow({
           {formatPoints(row.points)}
         </span>
       </Link>
+      {/* Sibling of the Link — the page's ⋯ share menu, same actions
+          (Post / Quote Post / Send via DM / Copy summary), all real.
+          Points are passed EXACT (not the abbreviated pill value) so the
+          share text carries the true number. */}
+      <div className="absolute right-1 top-1/2 -translate-y-1/2">
+        <RowShareMenu
+          row={{
+            rank,
+            username: row.username,
+            avatarUrl: row.avatarUrl,
+            points: row.points,
+          }}
+        />
+      </div>
     </li>
   );
 }
