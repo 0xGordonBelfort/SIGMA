@@ -614,7 +614,7 @@ export function LeftSidebar({
  * Exported so MobileNavDrawer's Bag Work row renders the SAME glyph
  * instead of forking a copy. */
 export function MoneyBagIcon({
-  size = 22,
+  size = 25,
   strokeWidth = 2,
 }: {
   size?: number;
@@ -624,42 +624,42 @@ export function MoneyBagIcon({
     <svg
       width={size}
       height={size}
-      viewBox="0 0 24 24"
-      // FILLED variant (2026-07-28, founder request): the outline read small
-      // and thin beside the lucide glyphs above it. The sack body and neck
-      // are now filled with currentColor, and the $ is knocked OUT of that
-      // fill via a mask rather than stroked on top — so the counter reads as
-      // a crisp inner border at every size instead of a hairline that
-      // disappears at 20px. Default size 20 -> 22 for presence in the rail.
+      // TIGHTENED VIEWBOX, not a bigger `size`. The nav rows render every
+      // icon at an explicit size={20}, so raising this component's default
+      // does nothing — the call site wins. The sack occupies only x 5→19,
+      // y 3→20.5 of the 24-unit box, so cropping to a 19-unit square centred
+      // on it scales the glyph ~1.26x inside the SAME 20px footprint. It
+      // fills more of NavIconTile's 36px square without the frozen nav row
+      // changing at all.
+      viewBox="2.5 2.5 19 19"
+      // HOLLOW variant (2026-07-31, founder request), replacing the filled
+      // sack that carried a $ knocked out of the fill. Two changes, both
+      // deliberate:
+      //   • Outline only. A solid sack was the single filled glyph in a rail
+      //     of lucide outlines, so it read as a different icon family. This
+      //     is back to stroke-on-transparent in lucide's conventions.
+      //   • No $. The sack silhouette already says "money"; the symbol only
+      //     survived as a mask cut-out, and at this size it was a knot of
+      //     negative space rather than a legible character.
+      // Size 22 -> 25 so the outline fills more of NavIconTile's 36px square
+      // and holds its weight against the filled-looking lucide glyphs, while
+      // still clearing the tile's border.
       fill="none"
       stroke="currentColor"
-      strokeWidth={strokeWidth}
+      // Compensated for the 19/24 viewBox crop above: without this the crop
+      // would scale the stroke up too and the sack would read BOLDER than
+      // the lucide glyphs it sits beside. Larger silhouette, same line
+      // weight as its neighbours.
+      strokeWidth={(strokeWidth * 19) / 24}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden
       focusable="false"
     >
-      <defs>
-        <mask id="mbag-dollar">
-          {/* White keeps the fill; black cuts the $ back out of it. */}
-          <rect x="0" y="0" width="24" height="24" fill="white" />
-          <g
-            fill="none"
-            stroke="black"
-            strokeWidth={2.1}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M12 9.4v7.6" />
-            <path d="M13.9 11.3c-.4-.6-1.1-1-1.9-1-1.2 0-2.1.7-2.1 1.5 0 2.1 4.2 1.1 4.2 3.2 0 .8-1 1.5-2.1 1.5-.8 0-1.5-.4-1.9-1" />
-          </g>
-        </mask>
-      </defs>
-      {/* Solid sack + tied neck, with the $ masked out of the fill. */}
-      <g fill="currentColor" stroke="none" mask="url(#mbag-dollar)">
-        <path d="M8 3h8l-1.9 3h-4.2L8 3Z" />
-        <path d="M9.9 6h4.2c3 2.4 4.9 5.1 4.9 8a6.6 6.6 0 0 1-6.4 6.5h-1.2A6.6 6.6 0 0 1 5 14c0-2.9 1.9-5.6 4.9-8Z" />
-      </g>
+      {/* Tied neck, then the sack body — same silhouette as the filled
+          version so the row's shape is unchanged, just drawn not filled. */}
+      <path d="M8 3h8l-1.9 3h-4.2L8 3Z" />
+      <path d="M9.9 6h4.2c3 2.4 4.9 5.1 4.9 8a6.6 6.6 0 0 1-6.4 6.5h-1.2A6.6 6.6 0 0 1 5 14c0-2.9 1.9-5.6 4.9-8Z" />
     </svg>
   );
 }
