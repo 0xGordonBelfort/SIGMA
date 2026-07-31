@@ -397,32 +397,27 @@ export function LeftSidebar({
                     // / h-[18px] / px-1 / rounded-full / text-[10px]) is
                     // shared and unchanged; only fill, text colour and the
                     // halo differ.
-                    const isNotifications = Boolean(item.showUnread);
+                    // ONE badge treatment for BOTH arms. Notifications went
+                    // green first and DMs deliberately stayed white while only
+                    // the notification badge was authorised; the founder has
+                    // since asked for them to match, so the branch is gone
+                    // rather than left as two arms that happen to agree.
+                    //
+                    // green-400 fill with BLACK text: measured 12.05:1 in the
+                    // live DOM (WCAG AAA) — a green-on-green count would be
+                    // unreadable at 10px. The halo is the shared
+                    // `.sigma-live-pulse-green` from globals.css, the same one
+                    // the Live Spaces host avatars wear.
+                    //
+                    // NOTE: that class ANIMATES box-shadow, and a running
+                    // animation outranks the `shadow` utility beside it — so
+                    // the drop shadow is suppressed while the halo loops and
+                    // returns as-is under prefers-reduced-motion: reduce
+                    // (where the class sets `animation: none`). Both states
+                    // are intentional; do not "fix" one by dropping the other.
                     return badgeCount > 0 ? (
                       <span
-                        className={cn(
-                          "ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow",
-                          isNotifications
-                            ? // Notifications: green-400 fill with BLACK text
-                              // (measured 12.05:1 in the live DOM, passes
-                              // WCAG AAA — a green-on-green count would be
-                              // unreadable at 10px), wearing the
-                              // shared `.sigma-live-pulse-green` halo from
-                              // globals.css so it matches the Live Spaces
-                              // treatment. NOTE: that class ANIMATES
-                              // box-shadow, and a running animation outranks
-                              // the `shadow` utility above — so the drop
-                              // shadow is suppressed while the halo loops and
-                              // returns as-is under
-                              // prefers-reduced-motion: reduce (where the
-                              // class sets `animation: none`). Both states are
-                              // intentional; do not "fix" one by dropping the
-                              // other.
-                              "bg-green-400 text-black sigma-live-pulse-green"
-                            : // DMs: unchanged white bubble. The founder
-                              // authorised the notification badge only.
-                              "bg-white text-black"
-                        )}
+                        className="ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow bg-green-400 text-black sigma-live-pulse-green"
                         aria-label={`${badgeCount} unread`}
                       >
                         {badgeCount > 99 ? "99+" : badgeCount}
