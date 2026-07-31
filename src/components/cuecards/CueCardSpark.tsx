@@ -2,23 +2,48 @@
 
 // CueCardSpark — the static green spark overlay on the bottom ~28% of a
 // cue card's art (locked V15 grammar: pure glowing line + endpoint dot, NO
-// area fill). Rendering reuses the app-standard <Sparkline>; the series is
-// deterministic per ticker with its direction shaped by the real 24h
-// change, mirroring the mockup's paintSparkOverlay math. Same port as the
-// communities redesign's CommunitySpark (grid height there is 30%; the
-// token grid uses the mockup's 28%).
+// area fill). Rendering reuses the app-standard <Sparkline>.
+//
+// HONESTY CONTRACT (2026-07-31). The series used to be UNCONDITIONALLY
+// invented: 26 points from mulberry32(seedFrom(`${ticker}-spark`)), taking
+// only the SIGN from the real change24hPct. That painted a fabricated price
+// history over real indexer rows — the one fixture that slipped past the
+// serializer, which deliberately returns `chartSeries: []` and nulls
+// athUsd/heartCount/diamondReward for exactly this reason
+// (src/lib/launchpad/serialize.ts). The source is now three-way:
+//
+//   1. `series` supplied and usable (>= 2 points) → draw the REAL series.
+//   2. No real series + DEMO_MODE ON  → the seeded generator, byte-identical
+//      to the locked V15 behaviour (demo surfaces must not change).
+//   3. No real series + DEMO_MODE OFF → render NOTHING (return null). No flat
+//      line, no placeholder, no shimmer — absence is the honest signal.
+//
+// Layout note for case 3: the corner placement is a pair of ABSOLUTELY
+// positioned overlays inside the art square, so its absence cannot reflow
+// anything. The mini placement's 77px column is owned by the CALLER
+// (`flex w-[77px] shrink-0`), so the column keeps its width and the row's
+// height is set by the taller text column — the card does not resize.
+//
+// Same port as the communities redesign's CommunitySpark (grid height there
+// is 30%; the token grid uses the mockup's 28%).
 
 import { useMemo } from "react";
 import { Sparkline } from "@/components/streams/Sparkline";
 import { mulberry32, seedFrom } from "@/lib/cuecards/seeds";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 export function CueCardSpark({
   ticker,
   change24hPct,
+  series,
   placement = "corner",
 }: {
   ticker: string;
   change24hPct: number;
+  /** REAL price series for this token (e.g. the serializer's `chartSeries`,
+   *  or a live series from useTokenChart). When it has >= 2 points it is the
+   *  ONLY thing drawn. Empty/absent → see the honesty contract above. */
+  series?: number[] | null;
   /** "corner" (default, grid grammar: absolute overlay tucked in the art's
    *  bottom-right → hovers into the bottom half). "mini" (timeline card: NOT
    *  on the art — a COMPACT chart that sits in its own vertically-centered
@@ -26,7 +51,17 @@ export function CueCardSpark({
    *  slightly on hover, WITHIN that column, so the card height never changes). */
   placement?: "corner" | "mini";
 }) {
-  const points = useMemo(() => {
+  // Hooks must run unconditionally — the null decision is made on the result.
+  const points = useMemo<number[] | null>(() => {
+    // 1. Real data wins outright. A single point can't describe a line.
+    if (series && series.length >= 2) {
+      return series.filter((n) => Number.isFinite(n)).length === series.length
+        ? series
+        : null;
+    }
+    // 3. No real series and this is a production surface → draw nothing.
+    if (!DEMO_MODE) return null;
+    // 2. Demo mode: the original seeded generator, unchanged.
     const rnd = mulberry32(seedFrom(`${ticker}-spark`));
     const H = 144;
     const n = 26;
@@ -41,7 +76,13 @@ export function CueCardSpark({
       pts.push(v);
     }
     return pts;
-  }, [ticker, change24hPct]);
+  }, [ticker, change24hPct, series]);
+
+  // Nothing honest to draw. Return null rather than a placeholder — the
+  // callers' columns are fixed-width / the overlays are absolute, so no
+  // layout collapses (measured: grid card 224x371.5 and timeline card
+  // 624x134 are identical with and without the chart at 1600px).
+  if (!points) return null;
 
   // Round 22 redesign (user): SMALL chart tucked in the art's bottom-right
   // corner at rest; on card hover it expands LEFT-TO-RIGHT across the art.

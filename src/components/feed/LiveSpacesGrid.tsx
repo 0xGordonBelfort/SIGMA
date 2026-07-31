@@ -3,10 +3,21 @@
 // Renders the Live tab's grid of currently-active spaces.
 // Each card shows: background image, host avatar, listener count, title.
 // Cards link to /streams/[id].
+//
+// ── Round 39: the app-wide Live Spaces pattern ───────────────────────
+// This card is the art-forward sibling of the LiveSpaceBubble (top-bar
+// drawer + Docking Station module) and now speaks the same language:
+//   • NO audio-vs-video split — no "Audio space"/"Video room" label, no
+//     Headphones-vs-Video icon. A room is a LIVE SPACE and the people in
+//     it are LISTENERS. One word, everywhere.
+//   • The host avatar carries the green LIVE ring + the shared
+//     `.sigma-live-pulse-green` halo from globals.css, so the ring reads
+//     as live rather than as decoration.
+// Everything else (art block, metric row, join behaviour) is unchanged.
 import { useEffect, useRef, useState } from "react";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { Avatar } from "@/components/ui/Avatar";
-import { Heart, Headphones, Loader2 } from "lucide-react";
+import { Heart, Loader2, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MOCK_LIVE_SPACES, truncateLiveTitle } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -35,6 +46,11 @@ const HEART_EVENT = "sigma:space-heart";
 export interface LiveSpaceCardData {
   id: string;
   title: string;
+  /** Persisted broadcast medium (Stream.mode). Round 39: this no longer
+   *  drives ANY Live Spaces presentation — no icon branch, no
+   *  "Audio space"/"Video room" label, no watching/listening split. It is
+   *  still real backend state that the live ROOM and the clip composer
+   *  read, so it stays on the payload. */
   mode: "AUDIO" | "VIDEO";
   backgroundUrl: string | null;
   startedAt: string | null;
@@ -208,7 +224,7 @@ export function LiveSpaceCard({
     >
       {/* ── ART — clean, no overlaid info. ── */}
       <div
-        className="relative aspect-[16/9] w-full overflow-hidden rounded-2xl border border-ink-600 transition group-hover:border-white"
+        className="relative aspect-[16/9] w-full overflow-hidden rounded-2xl border border-ink-700 bg-ink-950 transition group-hover:border-white"
         style={
           space.backgroundUrl
             ? {
@@ -232,12 +248,18 @@ export function LiveSpaceCard({
           the only bordered element; no card box). ── */}
       <div className="pt-3">
         <div className="flex items-center gap-2">
+          {/* One word, no media fork — this is a Live Space whether the
+              host is on a mic or a camera. */}
           <span className="text-[10px] uppercase text-ink-300 font-semibold tracking-wide">
-            {space.mode === "AUDIO" ? "Audio space" : "Video room"}
+            Live space
           </span>
-          <span className="ml-auto inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[11px] tabular-nums text-white">
-            <Headphones size={11} />
+          <span
+            className="ml-auto inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[11px] tabular-nums text-white"
+            title={`${space.listenerEstimate.toLocaleString()} listeners`}
+          >
+            <Users size={11} />
             {space.listenerEstimate}
+            <span className="sr-only"> listeners</span>
           </span>
         </div>
 
@@ -249,12 +271,19 @@ export function LiveSpaceCard({
         </h3>
 
         <div className="mt-2 flex items-center gap-2">
-          <Avatar
-            src={host.avatarUrl}
-            alt={host.username}
-            size={26}
-            className="ring-1 ring-white/10"
-          />
+          {/* Live host — green ring + the SHARED green pulse primitive
+              (.sigma-live-pulse-green, globals.css), the same signal the
+              LiveSpaceBubble avatars carry. Halo on the WRAPPER, ring on the
+              Avatar: `ring-*` and the pulse are both box-shadow, so on one
+              element the keyframes would win and erase the ring. */}
+          <span className="inline-flex shrink-0 rounded-lg sigma-live-pulse-green">
+            <Avatar
+              src={host.avatarUrl}
+              alt={host.username}
+              size={26}
+              className="ring-2 ring-green-400/80"
+            />
+          </span>
           <div className="min-w-0">
             <div className="text-[12px] font-bold text-white truncate leading-tight">
               {host.displayName ?? host.username}

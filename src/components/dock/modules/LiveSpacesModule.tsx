@@ -1,6 +1,14 @@
 "use client";
 
-// LiveSpacesModule — dock module: currently-live audio/video spaces.
+// LiveSpacesModule — dock module: the Live Spaces that are on right now.
+//
+// ── Round 39 ─────────────────────────────────────────────────────────
+// Inherits the refined bubble wholesale (it renders the SAME
+// LiveSpaceBubble): no audio-vs-video split, "listeners" as the one word,
+// green LIVE ring + shared `.sigma-live-pulse-green` halo on every host
+// avatar, and the LIVE bubble in place of the old JOIN pill (it is the
+// join control, not a badge). Nothing here forks that — this file only
+// adapts the payload and owns the module's own copy.
 //
 // ── Round 38 (item 13) ───────────────────────────────────────────────
 // Was a two-up grid of LiveSpaceCards (16:9 art block + info block +
@@ -13,7 +21,7 @@
 // components/launchpad/LiveSpacesDrawer.tsx) at `density="dock"` — the
 // exact same bubble the Live Spaces dropdown renders, one notch larger.
 // Six rooms fit where two cards did, each one a full-width click target
-// with an explicit JOIN affordance, and the two surfaces can no longer
+// with an explicit join affordance, and the two surfaces can no longer
 // drift apart. The art-forward LiveSpaceCard still owns /streams and the
 // timeline embeds; the dock is a LIST.
 //
@@ -53,7 +61,6 @@ export function liveSpaceCardToBubble(
     hostUserId: host.id,
     avatarUrl: host.avatarUrl,
     listeners: space.listenerEstimate,
-    media: space.mode === "VIDEO" ? "video" : "audio",
   };
 }
 
@@ -74,7 +81,7 @@ export function LiveSpacesBubbleList({
       <div className="px-3 py-7 text-center">
         <p className="text-[12px] font-bold text-white">Nothing live right now</p>
         <p className="mt-1 text-[11px] text-ink-400">
-          Live audio + video rooms show up here the moment someone starts one.
+          Live Spaces show up here the moment someone starts one.
         </p>
       </div>
     );
@@ -180,14 +187,16 @@ export function LiveSpacesModule() {
         {Array.from({ length: 3 }).map((_, i) => (
           <div
             key={i}
-            className="flex items-center gap-3 rounded-xl border border-white/10 bg-ink-950/70 px-3 py-2.5"
+            className="flex items-center gap-3 rounded-xl border border-white/10 bg-ink-950 px-3 py-2.5"
           >
             <div className="h-11 w-11 shrink-0 rounded-[8px] bg-ink-800" />
             <div className="flex-1 space-y-2">
               <div className="h-2.5 w-3/5 rounded-full bg-ink-800" />
               <div className="h-2 w-1/3 rounded-full bg-ink-800" />
             </div>
-            <div className="h-6 w-12 shrink-0 rounded-md bg-ink-800" />
+            {/* Shaped like the LIVE bubble that replaces it — a pill, not
+                the old square JOIN chip. */}
+            <div className="h-6 w-[62px] shrink-0 rounded-full bg-ink-800" />
           </div>
         ))}
       </div>

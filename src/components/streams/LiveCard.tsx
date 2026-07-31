@@ -27,6 +27,7 @@ import { LiveCardMenu } from "./LiveCardMenu";
 import { useInView } from "./useInView";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { cssUrl, formatCompactUsd, formatCount } from "@/lib/streams/format";
+import { cn } from "@/lib/utils";
 import type { LiveStreamCardVM } from "@/lib/streams/liveTypes";
 
 export const LiveCard = memo(function LiveCard({
@@ -68,6 +69,13 @@ export const LiveCard = memo(function LiveCard({
   // Only used to flavor the click target's aria-label; the actual default view
   // (Trading View vs Video/Voice) is decided upstream by initialModeFor.
   const isToken = stream.isTokenLive && !!token?.mint;
+
+  // Live host treatment gate. The VM's `isLive` is undefined/true for a real
+  // broadcast and explicitly false only when a RECORDED item is surfaced through
+  // a live card (the same predicate LiveHero uses for its LIVE vs REPLAY badge).
+  // A green pulse on a finished stream would be a lie, so it's gated here and
+  // the card falls back to the original neutral ink ring.
+  const isLiveNow = stream.isLive !== false;
 
   return (
     <div
@@ -129,12 +137,26 @@ export const LiveCard = memo(function LiveCard({
 
         {/* ── Footer: graphic + title + @handle (+ badges) + ⋯ menu ── */}
         <div className="mt-2.5 flex items-center gap-2.5 px-0.5 min-w-0">
-          <Avatar
-            src={avatarSrc}
-            alt={avatarAlt}
-            size={40}
-            className="shrink-0 ring-1 ring-ink-700"
-          />
+          {/* Live host — green ring + the SHARED green pulse primitive
+              (.sigma-live-pulse-green, globals.css), the same signal the Live
+              Spaces drawer/grid avatars carry. Halo on the WRAPPER, ring on the
+              Avatar: `ring-*` and the pulse are both box-shadow, so on one
+              element the keyframes would win and erase the ring. */}
+          <span
+            className={cn(
+              "inline-flex shrink-0 rounded-lg",
+              isLiveNow && "sigma-live-pulse-green"
+            )}
+          >
+            <Avatar
+              src={avatarSrc}
+              alt={avatarAlt}
+              size={40}
+              className={
+                isLiveNow ? "ring-1 ring-green-400/80" : "ring-1 ring-ink-700"
+              }
+            />
+          </span>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13.5px] font-bold leading-tight text-white">
               {stream.title}

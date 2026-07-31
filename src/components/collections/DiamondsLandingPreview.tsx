@@ -145,7 +145,10 @@ function SigmaTopBar({ value, onChange }: { value: string; onChange: (v: string)
         <div className="relative">
           <button
             type="button"
-            aria-label="Live Spaces — 69 listening"
+            // "listeners" — same word as the real drawer and the real
+            // SigmaTopBar button; this preview shell must not reintroduce
+            // the older wording.
+            aria-label="Live Spaces — 69 listeners"
             className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
           >
             <Mic size={18} className="shrink-0 text-white" />

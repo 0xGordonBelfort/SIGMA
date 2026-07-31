@@ -1321,6 +1321,46 @@ body {
   }
 }
 
+/* ── SHARED GREEN PULSE ────────────────────────────────────────────────
+   The app-wide "this is live / this wants you" ring: a green halo that
+   expands out of the element's OWN border-radius on a 1.8s loop.
+   Box-shadow only — no layout, no paint thrash, no transform, so it can
+   sit on an avatar, a status dot, a nav notification badge or a count
+   chip without disturbing anything around it.
+
+   Deliberately STANDALONE: it names no surface, assumes no size and has
+   no Live-Spaces (or any other) parent selector, so a second consumer can
+   just add the class. Give the element a border-radius (or a ring) and
+   the halo follows it.
+
+   Consumers today:
+     • LiveSpaceBubble host avatars (drawer + Docking Station module)
+     • LiveSpaceCard host avatar (feed grid + timeline embeds)
+   Intended next: the left-nav notification badge.
+
+   NOTE: this is the GREEN sibling of `.sigma-live-pulse` above, which is
+   ROSE and belongs to the "Creator is Live" pill. They are separate on
+   purpose — do not merge or recolour either one. */
+@keyframes sigma-live-pulse-green {
+  0% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 9px rgba(74, 222, 128, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(74, 222, 128, 0);
+  }
+}
+.sigma-live-pulse-green {
+  animation: sigma-live-pulse-green 1.8s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sigma-live-pulse-green {
+    animation: none;
+  }
+}
+
 @keyframes sigma-diamond-float {
   0%,
   100% {

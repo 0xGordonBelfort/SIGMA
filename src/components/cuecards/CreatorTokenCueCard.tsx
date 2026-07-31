@@ -603,9 +603,26 @@ export function CreatorTokenCueCard({
                 (another 15% wider); mr-[74px] nudges it ~22px farther LEFT
                 (toward the left stats). It expands sideways on hover inside this
                 fixed-height column, so the MC / creator rows never move and the
-                card height stays fixed. */}
+                card height stays fixed.
+
+                HONEST DEGRADATION (2026-07-31). CueCardSpark renders NOTHING
+                when there is no honest series to draw (no real `series` and
+                DEMO_MODE off — see its honesty contract). This column must not
+                keep holding a 77px + `chartMarginRight` void for a chart that
+                isn't there: measured on the real For You feed at 1600px it left
+                a 175px dead band, 28% of the card.
+                The decision is NOT re-derived here — a second copy of "is there
+                anything to draw" would drift from CueCardSpark's. Instead the
+                RENDERED RESULT is the signal: when the spark returns null this
+                wrapper has no child nodes, so CSS `:empty` matches and
+                `empty:hidden` takes the whole column — width, gap slot and
+                marginRight — out of the flex row, letting the text column
+                (flex-1) and the LCD/glyph column close up on the row's own
+                gap-3. The instant a real series is wired (or DEMO_MODE is on)
+                the wrapper has a child, `:empty` stops matching, and the
+                geometry is byte-identical to before this change. */}
             <div
-              className="flex w-[77px] shrink-0 items-center"
+              className="flex w-[77px] shrink-0 items-center empty:hidden"
               style={{ marginRight: chartMarginRight }}
             >
               <CueCardSpark

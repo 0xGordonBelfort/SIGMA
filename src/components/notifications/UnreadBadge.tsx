@@ -44,12 +44,31 @@ export function useUnreadNotifications(): number {
   return count;
 }
 
-/** Tiny pill rendered absolutely on top of a parent element. */
+/**
+ * Tiny pill rendered absolutely on top of a parent element.
+ *
+ * NOTIFICATIONS ONLY. Every call site gates this on the nav item's
+ * `showUnread` flag — BottomMobileNav.tsx (~163) and MobileNavDrawer.tsx
+ * (~487) — and both feed it `useUnreadNotifications()` above. The DM /
+ * messages badge does NOT come through here: it is the inline span in
+ * LeftSidebar.tsx (~421), which deliberately stays `bg-white text-black`
+ * because only the notification badge was authorised to go green. If a
+ * messages surface ever wants this component, give it a tone prop THEN —
+ * do not repaint this one white to serve both.
+ *
+ * Colours match that LeftSidebar notification arm exactly: green-400 fill,
+ * BLACK text (green-on-green at 10px is unreadable; black on green-400
+ * measures ~12:1) and the shared `.sigma-live-pulse-green` halo from
+ * globals.css. As in the sidebar, that class ANIMATES box-shadow, so the
+ * running halo supersedes the `shadow` utility below and the static drop
+ * shadow returns under `prefers-reduced-motion: reduce` (where the class
+ * sets `animation: none`). Both states are intentional.
+ */
 export function UnreadBadge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
     <span
-      className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-white text-black text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow"
+      className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-green-400 text-black sigma-live-pulse-green text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums shadow"
       aria-label={`${count} unread`}
     >
       {count > 99 ? "99+" : count}
