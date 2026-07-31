@@ -11,8 +11,51 @@ import "server-only";
 import { cache } from "react";
 import { Prisma } from "@prisma/client";
 import { createClient } from "@/lib/supabase/server";
-import { isReservedHandle } from "@/lib/reserved-handles";
+import { describeHandleProblem } from "@/lib/reserved-handles";
+import { validateHandleFull } from "@/lib/handle-validation";
 import { prisma } from "@/lib/prisma";
+
+// Mirrors HANDLE_REGEX (/^[a-z0-9_]{3,20}$/) in @/lib/reserved-handles.
+// Auto-provisioning used to allow 30, minting handles that no other path
+// could even validate — check-handle answers a 21-char query with
+// "Handle must be 20 characters or fewer."
+const HANDLE_MAX = 20;
+
+function randomToken() {
+  return Math.random().toString(36).slice(2, 6);
+}
+
+/** Neutral by construction: format-valid, in no brand/official namespace. */
+function lastResortHandle() {
+  return `u_${Date.now().toString(36)}${randomToken()}`.slice(0, HANDLE_MAX);
+}
+
+/**
+ * The handle gate for auto-provisioning — the SAME gate the signup form and
+ * /api/users/check-handle run: static format + static reserved list + the
+ * DB-backed BlacklistedHandle table.
+ *
+ * Provisioning previously called `isReservedHandle` alone, which is a pure
+ * in-memory Set/regex and NEVER reads BlacklistedHandle. So the founder could
+ * blacklist "nike" in the dashboard and a scammer signing up as nike@… was
+ * still handed @nike on first request — brand squats are exactly what that
+ * table exists to stop.
+ *
+ * getCurrentUser() runs on essentially every authenticated request, so this
+ * MUST NOT throw. If the blacklist lookup fails (P2021 missing table, a
+ * connection blip) we degrade to the static-only check — losing the admin
+ * blacklist for one provisioning attempt is a far smaller failure than a 500
+ * on every authenticated request. Note `validateHandleFull` runs the static
+ * check FIRST and returns before touching the DB, so re-running
+ * `describeHandleProblem` in the catch is both correct and free.
+ */
+async function handleProblem(candidate: string): Promise<string | null> {
+  try {
+    return await validateHandleFull(candidate);
+  } catch {
+    return describeHandleProblem(candidate);
+  }
+}
 
 // cache(): the (app) layout AND most pages call this during the same
 // server render pass — without request-level memoization each call repeats
@@ -36,21 +79,32 @@ export const getCurrentUser = cache(async () => {
   });
   let created = false;
   if (!user) {
+    // A NEUTRAL, id-derived handle — the landing spot for any base the gate
+    // rejects. Suffixing a rejected base does NOT launder it: `admin_a1b2c3`
+    // still matches the /^admin[_-]?/ pattern (check-handle answers RESERVED
+    // for it), and `nike_a1b2c3` is still a Nike squat. So we leave that
+    // namespace entirely rather than trying to salvage it.
+    const neutralBase = `user_${
+      authUser.id.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 10) ||
+      randomToken()
+    }`;
     // Base handle from the email local-part. Can be EMPTY after stripping
-    // (e.g. "总裁@qq.com") — fall back to an id-derived handle.
+    // (e.g. "总裁@qq.com") — fall back to the id-derived handle.
     const rawBase =
       (authUser.email?.split("@")[0] ?? authUser.id.slice(0, 8))
         .toLowerCase()
         .replace(/[^a-z0-9_]/g, "")
-        .slice(0, 20) || `user_${authUser.id.slice(0, 8)}`;
-    // Auto-provisioning skipped the reserved-handle check that every OTHER
-    // handle path enforces, so signing up as support@… / admin@… / sigma@…
-    // silently claimed @support, @admin or @sigma — handles that read as
-    // official and that the app reserves precisely to prevent impersonation.
-    // Suffix them into an ordinary handle instead.
-    const base = isReservedHandle(rawBase)
-      ? `${rawBase}_${authUser.id.slice(0, 6)}`.slice(0, 30)
-      : rawBase;
+        .slice(0, HANDLE_MAX) || neutralBase;
+    // Run the FULL gate (format + reserved list + admin blacklist), the same
+    // one every other handle path enforces. Decided once, up front, so that
+    // the collision retries below stay inside whichever namespace we chose.
+    let base = rawBase;
+    if (await handleProblem(base)) {
+      base = neutralBase;
+      // Re-validated, not assumed: an admin could in principle have
+      // blacklisted this exact string.
+      if (await handleProblem(base)) base = lastResortHandle();
+    }
     // P2002 here has TWO distinct causes and they need opposite handling:
     //   • concurrent first-login race on THIS account (supabaseId unique) →
     //     adopt the row the winning request provisioned;
@@ -59,10 +113,16 @@ export const getCurrentUser = cache(async () => {
     //     the race, found no row for this supabaseId, and rethrew — bricking
     //     the login with a permanent 500 on every request.
     for (let attempt = 0; attempt < 4 && !user; attempt++) {
-      const username =
-        attempt === 0
-          ? base
-          : `${base.slice(0, 15)}_${Math.random().toString(36).slice(2, 6)}`;
+      // 15 + "_" + 4 = 20 = HANDLE_MAX, so a retry can never overflow either.
+      let username =
+        attempt === 0 ? base : `${base.slice(0, 15)}_${randomToken()}`;
+      // Re-validate every RETRY: `base` passing does not make `base_x9k2`
+      // acceptable — it is a different string and could be blacklisted on its
+      // own. (attempt 0 is `base`, already gated above.)
+      if (attempt > 0 && (await handleProblem(username))) {
+        username = `${neutralBase.slice(0, 15)}_${randomToken()}`;
+        if (await handleProblem(username)) username = lastResortHandle();
+      }
       try {
         user = await prisma.user.create({
           data: {

@@ -16,9 +16,9 @@
 // the server-rendered fallback. This panel is its client twin, and it is
 // deliberately laid out in the SAME grammar as the page's redesign:
 //
-//   • header strip — the page's three green icon tiles (parachute /
-//     camera / clock, left to right) in the page's exact tile treatment,
-//     plus the page's one muted line. The TITLE is deliberately absent:
+//   • header strip — the page's three green icon tiles (diamond /
+//     camera / parachute, left to right) in the page's exact tile
+//     treatment, plus the page's one muted line. The TITLE is absent:
 //     both shells already name the surface (the dock frame's label bar,
 //     the modal shell's <h2>), and printing "Diamond Leaderboard" twice
 //     in a 520px column reads as a bug, not as parity.
@@ -45,7 +45,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Camera, Clock } from "lucide-react";
+import { Camera } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -90,13 +90,31 @@ const MEDAL_TONES = [
 
 const LIMIT = 25;
 
-/** The page's header tiles, in the page's order and its exact tile class.
- *  They are the hint about what the board rewards; the copy next to them
- *  deliberately does not re-explain them. */
+/** The page's header tiles, in the page's order and its exact tile class:
+ *  the points you earn, the hosting that earns them, the airdrop they pay
+ *  out in. They are the hint about what the board rewards; the copy next
+ *  to them deliberately does not re-explain them.
+ *
+ *  Every glyph inherits the tile's text-green-400 via currentColor — the
+ *  tile owns the colour, no icon hard-codes one. DiamondGlyph is
+ *  glow={false} for the same reason it is on the page: its halo belongs
+ *  to the big surfaces, and beside a flat lucide Camera at 15px it would
+ *  read as a different icon family.
+ *
+ *  The page's loading.tsx skeleton renders this same trio inline — all
+ *  three surfaces move together or the header flashes on every load. */
 const HEADER_TILES = [
-  { key: "points", node: <ParachuteGlyph size={15} />, label: "Points" },
+  {
+    key: "points",
+    node: <DiamondGlyph size={15} glow={false} />,
+    label: "Diamond points",
+  },
   { key: "hosting", node: <Camera size={15} />, label: "Hosting" },
-  { key: "halving", node: <Clock size={15} />, label: "Halving countdown" },
+  {
+    key: "airdrop",
+    node: <ParachuteGlyph size={15} />,
+    label: "Halving airdrop",
+  },
 ] as const;
 
 const TILE_CLASS =

@@ -116,7 +116,32 @@ export function WalletIdentityHeader({
           // eslint-disable-next-line @next/next/no-img-element -- banners are
           // user-uploaded to arbitrary S3 hosts; next/image would need every
           // one whitelisted in next.config remotePatterns.
-          <img src={me.bannerUrl} alt="" className="h-full w-full object-cover" />
+          //
+          // object-top IS THE CROP FIX — do not drop it back to the default.
+          //
+          // This 318×74 frame is ~4.3:1. Profile banners are authored against
+          // /profile's `aspect-[3/1]` frame, so `object-cover` always has
+          // vertical overflow here and something gets cut. With the default
+          // `object-position: 50% 50%` the overflow is split evenly: measured
+          // with a 1200×400 banner, cover scale 0.265 → the image renders
+          // 106px tall in a 74px frame → 16px cropped off the TOP and 16px off
+          // the bottom (≈60 image px each way, 15% of the artwork's height).
+          //
+          // Banners are top-weighted — logos, wordmarks and faces sit in the
+          // upper band — so the even split ate the part people actually
+          // composed. Pinning to the top gives the whole 32px of overflow to
+          // the bottom, where banners carry background. The horizontal axis
+          // stays centred (object-top computes to `50% 0%`), which is what an
+          // ultra-wide banner needs when the crop lands on the other axis.
+          //
+          // NOTE: panel padding CANNOT fix this. The crop is a property of the
+          // frame/image ratio, not of where the frame sits — see
+          // AccountSwitcherFooter's portfolio dropdown.
+          <img
+            src={me.bannerUrl}
+            alt=""
+            className="h-full w-full object-cover object-top"
+          />
         )}
         <div
           className="absolute inset-0"

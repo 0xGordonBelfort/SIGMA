@@ -151,6 +151,18 @@ function SignupInner() {
           `/api/users/check-handle?h=${encodeURIComponent(candidate)}`,
           { cache: "no-store" }
         );
+        // A non-OK response is NOT a verdict on the handle. This route is
+        // rate-limited (429), and without this check a 429 body — which has
+        // no `available` field — fell through to the UNAVAILABLE branch:
+        // the field would claim a perfectly free handle was taken AND the
+        // Continue button would disable, with nothing the user could do.
+        // Treat it exactly like the network-blip path below: UNKNOWN, let
+        // them proceed, and let bootstrap re-validate server-side.
+        if (!res.ok) {
+          if (seq !== handleSeqRef.current) return;
+          setHandleStatus({ state: "UNKNOWN" });
+          return;
+        }
         const data = await res.json();
         if (seq !== handleSeqRef.current) return;
         if (data.available) {

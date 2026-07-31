@@ -11,11 +11,13 @@
 // consolidated read layer yet (demo, flagged), and the Big Red controls are
 // captured-intent only — the program isn't wired to the app. No funds move here.
 import { getCurrentUser } from "@/lib/auth";
+import { isAdminUser } from "@/lib/admin";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { prisma } from "@/lib/prisma";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, LaunchPhase } from "@/lib/dashboard/types";
 import { DashboardView } from "@/components/dashboard/DashboardView";
+import { FounderBlacklistSection } from "./FounderBlacklistSection";
 
 export const dynamic = "force-dynamic";
 
@@ -137,5 +139,19 @@ export default async function DashboardPage() {
         ? demo
         : { ...demo, launches: [], demo: false };
 
-  return <DashboardView data={data} />;
+  // Founder-only handle-reservation tools, appended below the creator hub.
+  // Same gate the Founder Dashboard uses (`isAdminUser` — DB isAdmin flag OR
+  // FOUNDER_EMAIL, which has no hardcoded fallback by design, so on a
+  // deployment that never set it nobody is founder and this simply never
+  // renders). Evaluated on the SERVER: a non-founder is never sent the
+  // markup at all. The real boundary is still `requireAdmin()` inside
+  // /api/admin/blacklist — hiding a section client-side would not be a gate.
+  const founder = isAdminUser(user);
+
+  return (
+    <>
+      <DashboardView data={data} />
+      {founder ? <FounderBlacklistSection /> : null}
+    </>
+  );
 }
