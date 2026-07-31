@@ -34,15 +34,17 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useRouter, usePathname } from "next/navigation";
+import { useRouter } from "next/navigation";
 import {
   SigmaTopBar,
   type TopBarWatchlist,
   type TopBarWatchlistToken,
 } from "./SigmaTopBar";
 import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
-import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
-import { isDockPath } from "@/components/dock/constants";
+import {
+  DockTakeoverFrame,
+  useDockOrModal,
+} from "@/components/dock/useDockOrModal";
 import { GoLiveDockView } from "@/components/dock/GoLiveDockView";
 import {
   buildGlobalDemoSpaces,
@@ -169,36 +171,24 @@ export function ShellTopBar({
   // is present." The orb (MaxShellOrb, AppShell:374) is what extends and
   // retracts the dock column, and it is only meaningful where that column can
   // exist — a dock route (or a page that registered pageDock) AND >=1440px,
-  // which is the same gate AppShell:543 uses to mount the column at all.
-  // Below that width, or off a dock route, there is nothing to populate, so
-  // the old navigation is still the only correct answer.
-  const pathname = usePathname();
-  const wideDesktop = useWideDesktop();
-  const { pageDock, dockOverride, setDockOverride, setDockExtended } =
-    useDockUx();
-  const dockAvailable =
-    wideDesktop && (isDockPath(pathname ?? "") || pageDock);
+  // which is the same gate AppShell uses to mount the column at all. Below
+  // that width, or off a dock route, there is nothing to populate, so the old
+  // navigation is still the only correct answer.
+  //
+  // The gate, the extend-before-override ordering and the route-change
+  // cleanup now live in useDockOrModal (they were duplicated here and in
+  // LeftSidebar, and had already drifted: this copy cleared ANY dock
+  // override on navigation, which quietly evicted whatever another surface
+  // — a trade ticket, Max — had docked. The hook clears only its own node,
+  // tracked by identity).
+  const goLiveSurface = useDockOrModal();
   const goLive = () => {
-    if (!dockAvailable) {
+    if (!goLiveSurface.dockAvailable) {
       router.push("/streams/new");
       return;
     }
-    // Extend the column first — a retracted dock would set the override
-    // behind a collapsed aside and read as the button doing nothing.
-    setDockExtended(true);
-    setDockOverride(
-      <GoLiveDockView onClose={() => setDockOverride(null)} />
-    );
+    goLiveSurface.open((close) => <GoLiveDockView onClose={close} />);
   };
-  // A route change while the composer is open would strand it over an
-  // unrelated page, since the override is shell-level and outlives the
-  // navigation that the module stack does not.
-  useEffect(() => {
-    if (dockOverride) setDockOverride(null);
-    // Only on pathname change — depending on dockOverride would clear it
-    // the instant it was set.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname]);
   // Round 32 (item 7): the trending dropdown + gold Σ boost are SHELL
   // DEFAULTS now — the For You/Terminal header configuration is the
   // app-wide standard, so pages that register nothing still get both.
@@ -211,7 +201,15 @@ export function ShellTopBar({
   // The default gold Σ opens the same PurchaseDexBoostsModal the Terminal
   // uses, mounted here (lazily) for pages that don't host their own.
   const [baseCategory, setBaseCategory] = useTrendingCategory();
-  const [baseBoostsOpen, setBaseBoostsOpen] = useState(false);
+  // ── Gold Σ boosts: same orb rule as Go Live ─────────────────────────
+  // Dock when the orb is present, modal when it is not. This needed one
+  // upstream change first: PurchaseDexBoostsModal portals its overlay
+  // UNCONDITIONALLY to document.body and does not consume PortalRootContext,
+  // so mounting it inside a takeover sent the overlay to <body> and left the
+  // dock column empty behind it. It now takes variant="inline", which drops
+  // the portal and the backdrop and renders the SAME panel body — one
+  // component, two presentations, no fork of a paid purchase flow.
+  const boostSurface = useDockOrModal();
   // Base Live Spaces DROPDOWN — pages that register nothing used to fall
   // back to router.push("/streams") while the badge advertised the kit's
   // mock "69". Now every page gets the Terminal's LiveSpacesDrawer in
@@ -316,7 +314,15 @@ export function ShellTopBar({
         }
         watchlist={slots?.watchlist ?? baseWatchlist}
         trendingSlot={slots?.trendingSlot ?? baseTrendingSlot}
-        onBoost={slots?.onBoost ?? (() => setBaseBoostsOpen(true))}
+        onBoost={
+          slots?.onBoost ??
+          (() =>
+            boostSurface.open((close) => (
+              <DockTakeoverFrame label="Dex Boosts" onClose={close}>
+                <PurchaseDexBoostsModal open onClose={close} variant="inline" />
+              </DockTakeoverFrame>
+            )))
+        }
         liveSpacesCount={slots?.liveSpacesCount ?? baseLiveCount}
         onLiveSpaces={
           slots?.onLiveSpaces ?? (() => setBaseSpacesOpen((v) => !v))
@@ -361,10 +367,12 @@ export function ShellTopBar({
       )}
       {/* Default gold-Σ boost modal — mounted only while open, and only
           when the page didn't register its own onBoost handler. */}
-      {!slots?.onBoost && baseBoostsOpen && (
+      {/* Fallback presentation ONLY — the docked branch renders through
+          setDockOverride, not here. */}
+      {!slots?.onBoost && boostSurface.modalOpen && (
         <PurchaseDexBoostsModal
-          open={baseBoostsOpen}
-          onClose={() => setBaseBoostsOpen(false)}
+          open
+          onClose={boostSurface.close}
         />
       )}
     </div>

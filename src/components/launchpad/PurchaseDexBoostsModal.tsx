@@ -34,9 +34,21 @@ const QTY_PRESETS = [10, 50, 100, 500];
 export function PurchaseDexBoostsModal({
   open,
   onClose,
+  variant = "modal",
 }: {
   open: boolean;
   onClose: () => void;
+  /** "modal" (default) portals a full-screen overlay to <body> — the
+   *  behaviour every existing call site relies on, unchanged.
+   *
+   *  "inline" renders the SAME panel with no portal, no fixed backdrop and
+   *  no width cap, so it can fill a Docking Station takeover. This exists
+   *  because the overlay portals UNCONDITIONALLY to document.body and does
+   *  not consume PortalRootContext: mounting the modal inside the dock
+   *  would send the overlay to <body>, covering the page while the dock
+   *  column sat empty. A `variant` was the only way to reuse this paid
+   *  purchase flow in the dock without forking 300 lines of it. */
+  variant?: "modal" | "inline";
 }) {
   const boosts = useDexBoosts();
   const { price: liveSolUsd } = useSolUsd();
@@ -114,19 +126,10 @@ export function PurchaseDexBoostsModal({
   const doneRank = done ? boosts.rankOf(done.ticker) : null;
   const doneScore = done ? boosts.scoreOf(done.ticker) : 0;
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        // Round 22 rebalance: 640px shell + a slimmer 212px board column
-        // so the purchase column breathes.
-        className="w-[640px] max-w-[94vw] rounded-2xl border border-amber-400/30 bg-ink-800 p-5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85),0_0_44px_-14px_rgba(250,204,21,0.4)]"
-      >
+  // ONE body, TWO presentations. `panel` is the entire purchase surface;
+  // only its wrapper differs, so the docked and modal versions cannot drift.
+  const panel = (
+    <>
         {/* Header */}
         <div className="mb-1.5 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -410,6 +413,29 @@ export function PurchaseDexBoostsModal({
             )}
           </div>
         </div>
+    </>
+  );
+
+  if (variant === "inline") {
+    // No portal, no backdrop, no width cap — the dock column IS the frame,
+    // and DockTakeoverFrame already supplies its own header + close.
+    return <div className="h-full overflow-y-auto p-4">{panel}</div>;
+  }
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        // Round 22 rebalance: 640px shell + a slimmer 212px board column
+        // so the purchase column breathes.
+        className="w-[640px] max-w-[94vw] rounded-2xl border border-amber-400/30 bg-ink-800 p-5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85),0_0_44px_-14px_rgba(250,204,21,0.4)]"
+      >
+        {panel}
       </div>
     </div>,
     document.body

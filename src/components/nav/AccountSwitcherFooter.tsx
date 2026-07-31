@@ -54,6 +54,7 @@ import { cn } from "@/lib/utils";
 import { PortfolioPanel } from "@/components/launchpad/PortfolioPanel";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
+import { useDiamondLeaderboardLauncher } from "@/components/dock/DiamondLeaderboardDockView";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -396,6 +397,11 @@ export function AccountSwitcherFooter({
   // incidental mouse pass. This component stays mounted for the life of
   // the rail, so the read happens once on first open and is then kept.
   const walletMe = useWalletMe(portfolioOpen);
+  // Diamond board: dock where the orb exists, modal where it does not. The
+  // counter STAYS an <a href="/leaderboard"> — onTriggerClick intercepts only
+  // the plain left click, so cmd/middle-click still opens the real page and
+  // the status bar still shows a real URL.
+  const diamondBoard = useDiamondLeaderboardLauncher();
   const displayedAddress: string | null =
     connectedWallet?.address ?? embeddedWalletAddress ?? sigmaWallet.address ?? null;
   // Chain logo renders only for EXTERNAL connections so users can
@@ -490,6 +496,7 @@ export function AccountSwitcherFooter({
           <Link
             ref={pointsBarRef}
             href="/leaderboard"
+            onClick={diamondBoard.onTriggerClick}
             title={
               diamondRank
                 ? `${livePoints.toLocaleString()} diamond points — rank ${diamondRank} of ${diamondTotal}`
@@ -789,6 +796,10 @@ export function AccountSwitcherFooter({
           </div>
         </div>
       </div>
+
+      {/* Fallback presentation only — the docked branch renders through
+          setDockOverride, not here. */}
+      {diamondBoard.modal}
 
       {addOpen && (
         <AddAccountModal
