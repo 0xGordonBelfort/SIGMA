@@ -79,6 +79,8 @@ export function AppShell({
   followersCount,
   followingCount,
   points,
+  diamondRank,
+  diamondTotal,
   viewerBadges,
   linkedAccounts,
   embeddedWalletAddress,
@@ -98,6 +100,11 @@ export function AppShell({
   /** Engagement points balance — rendered next to the followers count
    *  in the mobile drawer header (with the parachute icon). */
   points?: number;
+  /** Viewer's position on the global diamond-points board, and the size of
+   *  that board. Both null/0 when the ranked scan is unavailable — the nav
+   *  counter then renders its total without a rank. */
+  diamondRank?: number | null;
+  diamondTotal?: number;
   /** Badges the viewer has earned — gold checkmark (founder / org owner),
    *  Δ org seats, Matrix seal. Rendered inline next to the display name
    *  in the mobile drawer header. Empty when the user has none. Typed via
@@ -215,6 +222,8 @@ export function AppShell({
                     followersCount={followersCount}
                     followingCount={followingCount}
                     points={points}
+                    diamondRank={diamondRank ?? null}
+                    diamondTotal={diamondTotal ?? 0}
                     badges={viewerBadges}
                     linkedAccounts={linkedAccounts ?? []}
                     embeddedWalletAddress={embeddedWalletAddress ?? null}
