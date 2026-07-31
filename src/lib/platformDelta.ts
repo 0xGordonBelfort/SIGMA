@@ -13,11 +13,18 @@
 // entitlement.ts) — reusing it would hand every Δ grantee a free org
 // subscription.
 //
-// ⚠ THE TABLES ARE NOT MIGRATED YET. The schema ships ahead of the DDL
-// because the founder applies database changes by hand, so every query in
-// this module fails with P2021 until then. Nothing here may throw into a
-// render path: reads degrade to "not provisioned", writes raise a typed
-// NOT_PROVISIONED the admin routes turn into a 503.
+// The tables ARE migrated — PlatformDeltaBadge and PlatformDeltaGrant were
+// applied by the founder on 2026-07-31, so getPlatformDeltaState() now
+// answers provisioned:true.
+//
+// The defensive layer below STAYS regardless. It is not scaffolding for an
+// unmigrated table; badges render beside every username, so a P2021/P2022/
+// P1014 from a future schema change must degrade to "not provisioned"
+// rather than throw into a render path. Reads fall back, writes raise a
+// typed NOT_PROVISIONED the admin routes turn into a 503, and the 60s
+// breaker below expires rather than latching — which is exactly why the
+// app picked the tables up within a minute of the migration, with no
+// redeploy.
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 

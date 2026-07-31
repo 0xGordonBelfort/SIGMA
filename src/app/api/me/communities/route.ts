@@ -5,18 +5,26 @@
 // (CommunityMembership, indexed on userId), shaped exactly like the
 // ProfileCommunity chips already rendered by ProfileCommunities.
 //
-// PUT deliberately DOES NOT PERSIST. There is nowhere to put the selection:
-// the schema has Community and CommunityMembership but NO pinned/featured
-// relation, and the profile page's `promotedCommunities` is still a
-// DEMO_MODE fixture array (src/app/(app)/profile/[username]/page.tsx). Adding
-// that column is a migration, and the database is frozen pending founder
-// approval. So PUT validates the request fully — shape, the two-item cap, and
-// that the viewer is genuinely a member of every mint they picked — and then
-// answers 503 NOT_PROVISIONED instead of pretending it saved. The picker
-// surfaces that verbatim; nothing in the UI reports a pin that did not happen.
+// PUT still DOES NOT PERSIST — and that is now a deliberate pause, not a
+// blocker. ProfilePinnedCommunity WAS migrated on 2026-07-31, so the table
+// this route was waiting on exists. Persistence was simply not part of that
+// approval, so nothing here was switched on unilaterally.
 //
-// When the migration lands, the only change here is swapping the 503 for the
-// write. Everything above it is the real contract.
+// PUT validates the request fully — shape, the two-item cap, dedupe, and that
+// the viewer genuinely belongs to every mint picked — then answers 503
+// NOT_PROVISIONED rather than pretending it saved. The picker surfaces that
+// verbatim; nothing in the UI reports a pin that did not happen.
+//
+// TO FINISH ITEM 9 (both halves, or neither — a half is worse than none):
+//   1. WRITE — replace the 503 below with a transaction: deleteMany the
+//      viewer's rows, then createMany the picked communityIds with position
+//      0..n-1. Resolve mint -> Community.id via the membership query already
+//      above. Replace-whole-selection is why position is not unique.
+//   2. READ — this GET still returns `pinned: [], provisioned: false`, and
+//      src/app/(app)/profile/[username]/page.tsx:90 still sources
+//      `promotedCommunities` from a DEMO_MODE fixture. Flipping only the
+//      write would persist a selection neither the picker nor the profile
+//      can ever read back.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
