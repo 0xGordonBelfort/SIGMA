@@ -255,7 +255,7 @@ export function TokenTradingView({
   };
 
   // LIVE → open the existing live experience (LaunchDetailModal, which enters
-  // its live video/voice view automatically for a streaming token).
+  // its live stream view automatically for a streaming token).
   const [liveOpen, setLiveOpen] = useState(false);
 
   /* Derived display values. Several have no first-class field yet — they
@@ -611,8 +611,14 @@ function TopBar({
                 ref={liveSpacesBtnRef}
                 type="button"
                 onClick={() => setSpacesOpen((v) => !v)}
-                aria-label={`Live Spaces — ${totalListeners} listening for $${launch.ticker}`}
-                title={`${totalListeners} listening in live spaces for $${launch.ticker}`}
+                // "listeners", matching the drawer this opens (round 39's one
+                // word for everyone in a room) — not the older wording.
+                aria-label={`Live Spaces — ${totalListeners} ${
+                  totalListeners === 1 ? "listener" : "listeners"
+                } for $${launch.ticker}`}
+                title={`${totalListeners} ${
+                  totalListeners === 1 ? "listener" : "listeners"
+                } in live spaces for $${launch.ticker}`}
                 className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-2xl bg-ink-800 px-6 py-2 text-[15px] font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 active:scale-[0.98]"
               >
                 <Mic size={18} className="shrink-0 text-white" />

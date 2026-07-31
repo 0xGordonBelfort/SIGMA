@@ -11,7 +11,15 @@
 // pulsing PostCard-silhouette rows (h-10 avatar + text lines + action row,
 // one with a media block) match the real column's geometry.
 //
+// ⚠️ THIS FILE MUST TRACK FeedTabs' TabButton. It is now the profile-page
+// TILE treatment (rounded-xl · border-ink-700/70 · bg-ink-950 · glyph +
+// label, active = green border + ink-800 fill + green glyph + green
+// underline pill) and the third tab is CREATORS (a Coins glyph), not
+// Clips. A ghost that still drew the old underline strip made every /feed
+// load flash the previous design before the client swapped in.
+//
 // Pure presentational JSX, no client JS — ships in the initial chunk.
+import { Coins, Sparkles, UserCheck } from "lucide-react";
 
 /** One post placeholder — mirrors PostCard's outer geometry (border-b
  *  divider, px-4 py-3, h-10 avatar + flex-1 text column) so the column
@@ -45,20 +53,56 @@ function PostSkeleton({ media = false }: { media?: boolean }) {
   );
 }
 
-/** Static (non-interactive) stand-in for FeedTabs' TabButton — same h-14
- *  cell + underline-pill treatment so the strip is pixel-identical. */
-function TabGhost({ active, label }: { active?: boolean; label: string }) {
+/** Static (non-interactive) stand-in for FeedTabs' TabButton — the same
+ *  profile-tile geometry (rounded-xl border + glyph + label, active =
+ *  green border / ink-800 fill / green glyph / green underline pill inside
+ *  the tile) so the strip is pixel-identical across the swap. Keep the
+ *  class strings in sync with FeedTabs' TabButton; hover/focus/active-press
+ *  states are omitted on purpose — this ghost is never interactive. */
+function TabGhost({
+  active,
+  label,
+  icon,
+  dense = false,
+}: {
+  active?: boolean;
+  label: string;
+  icon: React.ReactNode;
+  dense?: boolean;
+}) {
   return (
     <div
-      className={
+      className={[
+        "relative inline-flex items-center justify-center gap-1.5 rounded-xl border text-center",
+        dense ? "h-full px-1" : "h-11 px-2",
         active
-          ? "relative flex h-14 items-center justify-center text-sm font-bold text-white"
-          : "flex h-14 items-center justify-center text-sm font-bold text-ink-400"
-      }
+          ? "-translate-y-px border-green-400/70 bg-ink-800 shadow-[0_0_14px_-3px_rgba(74,222,128,0.55)]"
+          : "border-ink-700/70 bg-ink-950",
+      ].join(" ")}
     >
-      {label}
+      <span
+        aria-hidden
+        className={active ? "shrink-0 text-green-400" : "shrink-0 text-ink-500"}
+      >
+        {icon}
+      </span>
+      <span
+        className={[
+          "truncate",
+          dense ? "text-[11px]" : "text-[13px]",
+          active ? "font-extrabold text-white" : "font-bold text-ink-400",
+        ].join(" ")}
+      >
+        {label}
+      </span>
       {active && (
-        <span className="absolute bottom-0 left-1/2 h-1 w-14 -translate-x-1/2 rounded-full bg-white" />
+        <span
+          aria-hidden
+          className={[
+            "absolute left-1/2 h-[3px] w-8 -translate-x-1/2 rounded-full bg-green-400",
+            dense ? "bottom-[3px]" : "bottom-1",
+          ].join(" ")}
+        />
       )}
     </div>
   );
@@ -73,18 +117,18 @@ export default function FeedLoading() {
         <div className="ml-2 inline-flex h-10 w-10 shrink-0 items-center justify-center self-center rounded-2xl">
           <div className="h-[26px] w-[26px] rounded-md bg-ink-800" />
         </div>
-        <div className="flex-1 grid grid-cols-3">
-          <TabGhost active label="For you" />
-          <TabGhost label="Following" />
-          <TabGhost label="Clips" />
+        <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
+          <TabGhost active dense label="For you" icon={<Sparkles size={13} />} />
+          <TabGhost dense label="Following" icon={<UserCheck size={13} />} />
+          <TabGhost dense label="Creators" icon={<Coins size={13} />} />
         </div>
       </div>
 
-      {/* ── Desktop tab strip — same minimal underline treatment. ── */}
-      <div className="hidden lg:grid grid-cols-3 border-b border-ink-600 -mx-4">
-        <TabGhost active label="For you" />
-        <TabGhost label="Following" />
-        <TabGhost label="Clips" />
+      {/* ── Desktop tab strip — same profile-tile treatment. ── */}
+      <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4">
+        <TabGhost active label="For you" icon={<Sparkles size={14} />} />
+        <TabGhost label="Following" icon={<UserCheck size={14} />} />
+        <TabGhost label="Creators" icon={<Coins size={14} />} />
       </div>
 
       {/* ── Post column — edge-to-edge like the real list (-mx-4). ── */}

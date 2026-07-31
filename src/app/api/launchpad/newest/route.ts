@@ -1,0 +1,144 @@
+// /api/launchpad/newest — NEWEST-FIRST creator-token feed.
+//
+// GET ?limit=1..50 (default 30)
+// → 200 { launches: NewestLaunch[] }                     (normal)
+// → 200 { launches: [], error: "DB_UNAVAILABLE" }        (degraded)
+//
+// Why a new route rather than a param on /api/launchpad/live: that one is
+// ordered volume-desc for /dex and every caller depends on that ordering.
+// This one is the CONVEYOR feed — strictly `createdAt desc`, covered by
+// @@index([status, kind, createdAt]) — for the For You page's creator-token
+// tab, where the newest mint has to land at the top.
+//
+// Payload = `serializeForCard` (the SAME LaunchCardData / FakeSigmaLaunch
+// shape /api/launchpad/live returns, so the client feeds it straight into
+// launchToTokenCueVM with no new adapter) PLUS four REAL columns that
+// serializer drops and the client adapter would otherwise hash-seed:
+//
+//   • creatorUsername/AvatarUrl — the resolved Sigma account (createdBy),
+//     so the card links a real profile instead of printing a wallet behind
+//     a "demo creator" toast. null when the wallet maps to no user.
+//   • creatorLive — a REAL live Stream for that creator (drives the LIVE
+//     pill). The client adapter has no live signal and always says false.
+//   • bondPct — the REAL bonding-curve fill from raisedLamports. null when
+//     the indexer has no curve data: the caller then HIDES the LCD rather
+//     than render seededBondingPct's invented 22–97%.
+//   • features — the REAL launch-contract flags. buildEntry() hashes these
+//     from the mint when they aren't on the wire, which is fabricated data.
+//
+// Never 500s: this repo hits P2021/P2022/P1014 on drifted tables, and a
+// dead table must not take the feed tab down — it degrades to an empty
+// list with an `error` code the client renders as "couldn't load" (which
+// is NOT the same surface as the honest "no launches yet" empty state).
+//
+// Public read, no auth — same as /api/launchpad/live and
+// /api/terminal/board; every field here is already public launch data.
+
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { serializeForCard } from "@/lib/launchpad/serialize";
+
+export const dynamic = "force-dynamic";
+
+const DEFAULT_LIMIT = 30;
+const MAX_LIMIT = 50;
+const LAMPORTS_PER_SOL = 1_000_000_000;
+// MIRRORS programs/sigma-launchpad/src/constants.rs GRADUATION_SOL_THRESHOLD
+// (85 SOL) — the same figure /api/terminal/board uses. Not the stale 116.
+const FAIR_GRADUATION_SOL = 85;
+
+/** REAL bonding-curve fill, or null when the indexer has no curve data for
+ *  this row (caller hides the LCD instead of seeding a number). */
+function realBondPct(row: {
+  status: string;
+  kind: string;
+  raisedLamports: bigint;
+}): number | null {
+  if (row.status === "GRADUATED") return 100;
+  if (row.kind !== "FAIR_LAUNCH") return null;
+  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
+  if (!Number.isFinite(raisedSol) || raisedSol <= 0) return null;
+  return Math.round(
+    Math.max(0, Math.min(100, (raisedSol / FAIR_GRADUATION_SOL) * 100))
+  );
+}
+
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  // Read the param BEFORE coercing: `get` returns null when absent and ""
+  // when bare (`?limit=`), and Number() turns BOTH into 0 — which is finite,
+  // so coercing first skipped DEFAULT_LIMIT entirely and clamped a plain GET
+  // to take: 1. Absent/empty/non-numeric must all fall through to the
+  // documented default; only an explicit ?limit=0 clamps up to 1.
+  const param = searchParams.get("limit");
+  const raw = param === null || param.trim() === "" ? NaN : Number(param);
+  const limit = Number.isFinite(raw)
+    ? Math.min(MAX_LIMIT, Math.max(1, Math.trunc(raw)))
+    : DEFAULT_LIMIT;
+
+  let rows;
+  try {
+    rows = await prisma.tokenLaunch.findMany({
+      // TRADING tokens only — fair launches (LIVE|GRADUATED) plus graduated
+      // presales (a graduated PUMP_MAX trades like any token). Same filter
+      // getCreatorsGrid() uses; active pre-sales are a different cue card
+      // and render on their own surface.
+      where: {
+        OR: [
+          { kind: "FAIR_LAUNCH", status: { in: ["LIVE", "GRADUATED"] } },
+          { kind: "PUMP_MAX", status: "GRADUATED" },
+        ],
+      },
+      orderBy: [{ createdAt: "desc" }],
+      take: limit,
+      include: { createdBy: { select: { username: true, avatarUrl: true } } },
+    });
+  } catch (e) {
+    // Drifted/absent table, dead pool, bad column — degrade, don't 500.
+    console.error(
+      "[launchpad/newest] query failed:",
+      e instanceof Error ? e.message : e
+    );
+    return NextResponse.json({ launches: [], error: "DB_UNAVAILABLE" });
+  }
+
+  // Live-creator lookup is best effort: a broken Stream table costs the
+  // LIVE pill, never the feed.
+  let liveCreatorIds = new Set<string>();
+  try {
+    const creatorIds = rows
+      .map((r) => r.createdById)
+      .filter((v): v is string => Boolean(v));
+    if (creatorIds.length > 0) {
+      const live = await prisma.stream.findMany({
+        where: { status: "LIVE", creatorId: { in: creatorIds } },
+        select: { creatorId: true },
+      });
+      liveCreatorIds = new Set(live.map((s) => s.creatorId));
+    }
+  } catch (e) {
+    console.error(
+      "[launchpad/newest] live-creator lookup failed:",
+      e instanceof Error ? e.message : e
+    );
+  }
+
+  return NextResponse.json({
+    launches: rows.map((row) => ({
+      ...serializeForCard(row),
+      creatorUsername: row.createdBy?.username ?? null,
+      creatorAvatarUrl: row.createdBy?.avatarUrl ?? null,
+      creatorLive: row.createdById
+        ? liveCreatorIds.has(row.createdById)
+        : false,
+      bondPct: realBondPct(row),
+      features: {
+        cashback: row.cashback,
+        bigRed: row.bigRedButton,
+        goldenHour: row.goldenHour,
+        tokenizedAgent: row.tokenizedAgent,
+        pairUsdc: row.pairUsdc,
+      },
+    })),
+  });
+}

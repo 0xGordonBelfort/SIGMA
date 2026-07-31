@@ -3,6 +3,11 @@
 // (if any) plus the community rooms talking about the same token, each
 // with a live listener count.
 //
+// Round 39: no audio-vs-video split anywhere in this file. A room is a
+// LIVE SPACE and the people in it are LISTENERS — one word app-wide. The
+// `media` / `liveMode` fields survive as deprecated optionals only for
+// callers outside these files (see their doc comments).
+//
 // Two sources, in priority order:
 //   1. REAL — when the live-rooms endpoint returns actual LIVE rooms (real
 //      hosts + per-room LiveKit listener counts), we render those directly.
@@ -21,6 +26,12 @@ export interface SpacesAnchor {
   creator: string;
   imageUrl?: string | null;
   activeStreamId?: string | null;
+  /**
+   * @deprecated Round 39 removed the audio-vs-video split from every Live
+   * Spaces surface, so nothing here reads it any more. Kept on the shape
+   * because callers outside these files still pass it (and the classic
+   * trading modal reads `liveMode` off its own launch objects).
+   */
   liveMode?: "audio" | "video" | null;
   mockHost?: {
     displayName?: string | null;
@@ -37,11 +48,18 @@ export interface LiveSpaceRoom {
   displayName?: string | null;
   /** Host avatar; null → the drawer derives one from the handle. */
   avatarUrl?: string | null;
-  /** Live listeners (audio) / viewers (video) currently in this room. */
+  /** Everyone currently in this room. ONE word app-wide — "listeners" —
+   *  whether the host is on a mic or a camera. */
   listeners: number;
-  /** Broadcast medium — drives the bubble icon + "Live Audio/Video" label. */
-  media: "audio" | "video";
-  /** True for the token creator's own room (green), false for community (blue). */
+  /**
+   * @deprecated Round 39 removed the audio-vs-video split: the bubble no
+   * longer branches on an icon or a "Live audio"/"Live video" label, so
+   * nothing reads this. Left on the type (optional) because
+   * /preview's fixtures and other callers outside these files still write
+   * it — deleting it would be a compile break for them, not a design win.
+   */
+  media?: "audio" | "video";
+  /** True for the token creator's own room (green accent + "Creator" tag). */
   isCreator: boolean;
   /** Round 36 (global drawer): the room's title line + the token it's
    *  about. Set on the global all-spaces list; scoped per-token rooms
@@ -116,7 +134,6 @@ function buildFromRealRooms(live: LiveRoomsInfo): LiveSpaces {
     displayName: r.host.displayName,
     avatarUrl: r.host.avatarUrl,
     listeners: r.listeners,
-    media: r.media,
     isCreator,
   });
 
@@ -149,7 +166,6 @@ function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
     displayName: launch.mockHost?.displayName ?? null,
     avatarUrl: launch.imageUrl ?? launch.mockHost?.avatarUrl ?? null,
     listeners: 5 + (h % 26), // 5..30 — creator room usually busiest
-    media: launch.liveMode ?? "audio",
     isCreator: true,
   };
 
@@ -162,7 +178,6 @@ function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
         handle: HOST_NAMES[seed % HOST_NAMES.length],
         avatarUrl: null,
         listeners: 2 + (seed % 17), // 2..18
-        media: seed % 3 === 0 ? "video" : "audio",
         isCreator: false,
       };
     }

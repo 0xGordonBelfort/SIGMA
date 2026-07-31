@@ -151,8 +151,14 @@ function CommunitiesLiveSpaces({ anchor }: { anchor: CommunityCardVM }) {
             ref={liveSpacesBtnRef}
             type="button"
             onClick={() => setSpacesOpen((v) => !v)}
-            aria-label={`Live Spaces — ${totalListeners} listening for $${anchor.ticker}`}
-            title={`${totalListeners} listening in live spaces for $${anchor.ticker}`}
+            // "listeners", matching the drawer this opens (round 39's one
+            // word for everyone in a room) — not the older wording.
+            aria-label={`Live Spaces — ${totalListeners} ${
+              totalListeners === 1 ? "listener" : "listeners"
+            } for $${anchor.ticker}`}
+            title={`${totalListeners} ${
+              totalListeners === 1 ? "listener" : "listeners"
+            } in live spaces for $${anchor.ticker}`}
             className="relative inline-flex h-full items-center gap-2 whitespace-nowrap rounded-lg border border-ink-700 bg-ink-800 px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
           >
             <Mic size={17} className="shrink-0 text-white" />

@@ -11,25 +11,42 @@
 // fixed-positioned at the button's rect, sliding down on open. No backdrop
 // blur — a light outside-click catch closes it, like a menu.
 //
-// ── Round 38 (item 13): the bubble redesign ──────────────────────────
-// One grammar for both surfaces, in the app palette (ink-950 wells,
-// white/10 hairlines, green-400 accent — the blue "community" tint is
-// gone; a room is either the creator's, which carries the green accent,
-// or neutral):
+// ── Round 39: the bubble refinement (the app-wide pattern) ───────────
+// One grammar for every surface, in the charcoal ink palette (ink-950
+// wells on the ink-800 surface, ink-700 structural borders, white/10
+// hairlines, green-400 accent):
 //
-//   [ square-rounded host avatar ][ title            ] [ ● Live ] [ JOIN ]
-//   [   + audio/video corner tag ][ @handle · badges ] [ 🎧 1.2K]
+//   [ ◉ host avatar ][ title            ] [ 👥 1.2K ] [ ● LIVE ]
+//   [  green ring   ][ @handle · badges ]             (the join control)
+//
+// Three deliberate changes from round 38:
+//
+//  1. NO AUDIO-vs-VIDEO SPLIT. There is no Headphones/Video icon branch,
+//     no per-medium room label and no per-medium count word. A room is a
+//     LIVE SPACE and the people in it are LISTENERS — one word, everywhere,
+//     on the bubbles AND on every button that opens this drawer (SigmaTopBar,
+//     CommunitiesTopBar, TokenTradingView, DiamondsLandingPreview).
+//     (`media` survives on the types below only because callers outside
+//     this file still write it; nothing reads it.)
+//  2. THE JOIN BUTTON IS GONE — the LIVE bubble IS the join control. It
+//     is a real <button> (own accessible name, own focus ring), a DOM
+//     SIBLING of the row-level join target rather than nested inside it,
+//     which is the house resolution for "clickable row + control on the
+//     row" (never a <button> inside a <button>/<a>).
+//  3. EVERY HOST AVATAR CARRIES A GREEN RING + the shared
+//     `.sigma-live-pulse-green` halo (globals.css). The ring reads as
+//     LIVE, not as decoration — the halo is what tells them apart.
 //
 // It reads at a glance: WHO is hosting (Avatar — the app-standard
-// square-rounded tile, never a circle), the room TITLE, that it is LIVE
-// (the canonical LivePill), and HOW MANY are in it (formatCount).
+// square-rounded tile, never a circle), the room TITLE, HOW MANY are in
+// it (formatCount), and that it is LIVE + joinable (LiveBadge).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Headphones, Mic, Plus, Search, Video, X } from "lucide-react";
+import { Mic, Plus, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
-import { LivePill } from "@/components/streams/LivePill";
+import { LiveBadge } from "@/components/ui/LiveBadge";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { formatCount } from "@/lib/streams/format";
 import type { LiveSpaces, LiveSpaceRoom } from "./liveSpaces";
@@ -47,8 +64,8 @@ export interface LiveSpaceBubbleData {
   /** Join target — the stream id where one exists. Callers decide what to
    *  do with it (openRoom on the dock surface, the drawer's onJoin). */
   id: string;
-  /** Room title. Empty/absent → the bubble prints the honest media label
-   *  ("Live audio" / "Live video") rather than inventing one. */
+  /** Room title. Empty/absent → the bubble prints the neutral "Live Space"
+   *  rather than inventing one. */
   title?: string | null;
   /** Host @handle without the leading @. */
   hostHandle: string;
@@ -59,8 +76,16 @@ export interface LiveSpaceBubbleData {
   /** Host badges, when the surface has them. Rendered through the
    *  canonical BadgeRow; an empty array renders nothing. */
   badges?: UserBadge[];
+  /** Everyone in the room. ONE word app-wide — "listeners" — regardless of
+   *  whether the host is on a mic or a camera. */
   listeners: number;
-  media: "audio" | "video";
+  /**
+   * @deprecated Round 39 removed the audio-vs-video split from every Live
+   * Spaces surface; NOTHING renders this any more. It stays on the type
+   * (optional) only because callers outside these files still write it —
+   * deleting it would be a compile break for them, not a design win.
+   */
+  media?: "audio" | "video";
   /** The token creator's own room — carries the green accent + tag. */
   featured?: boolean;
   /** Token the room is about, when known ("$SIGMA" chip). */
@@ -78,7 +103,6 @@ export function roomToBubble(room: LiveSpaceRoom): LiveSpaceBubbleData {
     hostName: room.displayName ?? null,
     avatarUrl: room.avatarUrl ?? null,
     listeners: room.listeners,
-    media: room.media,
     featured: room.isCreator,
     ticker: room.ticker ?? null,
   };
@@ -120,60 +144,79 @@ export function LiveSpaceBubble({
   className?: string;
 }) {
   const dock = density === "dock";
-  const MediaIcon = data.media === "video" ? Video : Headphones;
-  const mediaLabel = data.media === "video" ? "Live video" : "Live audio";
-  const title = data.title?.trim() || mediaLabel;
+  // No media fork: an untitled room is just a "Live Space" — never a
+  // per-medium name.
+  const title = data.title?.trim() || "Live Space";
   const listeners = formatCount(data.listeners);
+  const joinLabel = `Join ${title} — live space hosted by @${
+    data.hostHandle
+  }, ${data.listeners.toLocaleString()} listeners`;
+  const join = () => onJoin?.(data);
 
   return (
-    // A single <button> — the whole bubble joins. The JOIN pill is a
-    // <span>, never a nested button (the house guard against the
-    // nested-button hydration warning).
-    <button
-      type="button"
-      onClick={() => onJoin?.(data)}
-      aria-label={`Join ${title} — live ${data.media} room hosted by @${data.hostHandle}, ${listeners} listening`}
+    // A relative CONTAINER, not a button. The whole-row join target and the
+    // LIVE bubble are DOM siblings inside it, so the bubble is never a
+    // <button> nested in a <button>/<a> (invalid HTML + the known hydration
+    // trap in this repo). Both fire the same onJoin.
+    <div
       className={cn(
-        "group flex w-full items-center rounded-xl border text-left transition",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70",
+        "group relative flex w-full items-center rounded-xl border text-left transition",
+        // Charcoal: an ink-950 well on the ink-800 panel surface, lifting to
+        // the ink-700 structural tone on hover.
         data.featured
-          ? "border-green-400/35 bg-green-400/[0.07] hover:border-green-400/60 hover:bg-green-400/[0.12]"
-          : "border-white/10 bg-ink-950/70 hover:border-white/20 hover:bg-white/[0.06]",
+          ? "border-green-400/35 bg-ink-950 hover:border-green-400/60 hover:bg-ink-700/60"
+          : "border-white/10 bg-ink-950 hover:border-ink-600 hover:bg-ink-700/60",
         dock ? "gap-3 px-3 py-2.5" : "gap-2.5 px-2.5 py-2",
         className
       )}
+      data-testid="live-space-bubble"
     >
-      {/* ── WHO — square-rounded avatar + the medium tag. ── */}
-      <span className="relative shrink-0">
+      {/* Row-level join target — an absolutely-positioned SIBLING that fills
+          the row. Everything else sits above it at z-10; the static content
+          is pointer-events-none so a click anywhere on the row lands here.
+
+          It also carries the FULL room title as its `title`, which is how the
+          truncated title below stays readable. The obvious fix — putting
+          `title` back on the truncating span — does nothing: that span is
+          pointer-events-none, and the browser resolves a native tooltip from
+          the HIT-TEST target, so a title on a hit-transparent element is
+          never consulted. Hovering the title text hit-tests straight through
+          to THIS button, so the tooltip belongs here. No new interactive is
+          introduced and the row's hit-testing is untouched. */}
+      <button
+        type="button"
+        onClick={join}
+        aria-label={joinLabel}
+        title={title}
+        className="absolute inset-0 z-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
+      />
+
+      {/* ── WHO — square-rounded avatar, green LIVE ring + shared halo. ──
+          Every room in this list is live, so every host gets the ring; the
+          `.sigma-live-pulse-green` halo (globals.css) is what makes it read
+          as a live signal rather than a decorative outline.
+
+          The halo sits on the WRAPPER and the ring on the Avatar itself,
+          deliberately: Tailwind's `ring-*` compiles to box-shadow and the
+          pulse ANIMATES box-shadow, so on one element the keyframes win the
+          cascade and the ring disappears for the whole cycle. Two elements,
+          two box-shadows, both visible. */}
+      <span className="pointer-events-none relative z-10 inline-flex shrink-0 rounded-lg sigma-live-pulse-green">
         <Avatar
           src={data.avatarUrl ?? null}
           alt={data.hostName || data.hostHandle}
           size={dock ? 44 : 38}
-          className={cn(
-            "ring-1",
-            data.featured ? "ring-green-400/55" : "ring-white/10"
-          )}
+          className="ring-2 ring-green-400/80"
         />
-        <span
-          aria-hidden
-          title={mediaLabel}
-          className={cn(
-            "absolute -bottom-1 -right-1 inline-flex items-center justify-center rounded-md bg-ink-950 ring-1 ring-white/15",
-            dock ? "h-[18px] w-[18px]" : "h-4 w-4"
-          )}
-        >
-          <MediaIcon size={dock ? 10 : 9} className="text-green-400" />
-        </span>
       </span>
 
       {/* ── WHAT — title, then the host meta line. ── */}
-      <span className="min-w-0 flex-1">
+      <span className="pointer-events-none relative z-10 min-w-0 flex-1">
         <span
           className={cn(
             "block truncate font-bold leading-tight text-white",
             dock ? "text-[13.5px]" : "text-[12.5px]"
           )}
-          title={title}
         >
           {title}
         </span>
@@ -194,36 +237,36 @@ export function LiveSpaceBubble({
         </span>
       </span>
 
-      {/* ── STATUS — live indicator over the audience count. ── */}
-      <span className="flex shrink-0 flex-col items-end gap-1.5">
-        <LivePill size="sm" />
-        <span
-          className={cn(
-            "inline-flex items-center gap-1 font-bold tabular-nums text-white",
-            dock ? "text-[12px]" : "text-[11.5px]"
-          )}
-          title={`${data.listeners.toLocaleString()} ${
-            data.media === "video" ? "watching" : "listening"
-          }`}
-        >
-          <MediaIcon size={dock ? 12 : 11} className="text-ink-400" />
-          {listeners}
-        </span>
-      </span>
-
-      {/* ── JOIN — the affordance. Always visible in the dock column
-          (where there is room for it), hover/focus-lit in both. ── */}
+      {/* ── HOW MANY — listeners. One word, no media split. ── */}
       <span
         className={cn(
-          "shrink-0 rounded-lg border font-extrabold uppercase tracking-wide transition",
-          "border-white/12 bg-white/[0.04] text-ink-300",
-          "group-hover:border-green-400/60 group-hover:bg-green-400/15 group-hover:text-green-300",
-          dock ? "px-2.5 py-1.5 text-[11px]" : "px-2 py-1 text-[10px]"
+          "pointer-events-none relative z-10 inline-flex shrink-0 items-center gap-1 font-bold tabular-nums text-white",
+          dock ? "text-[12px]" : "text-[11.5px]"
         )}
       >
-        Join
+        <Users size={dock ? 12 : 11} className="text-ink-400" />
+        {listeners}
+        <span className="sr-only"> listeners</span>
       </span>
-    </button>
+
+      {/* ── THE LIVE BUBBLE — this REPLACED the Join button, so it carries
+          the join: real <button>, own accessible name, own focus ring,
+          keyboard-operable. Not a decorative badge. ── */}
+      <button
+        type="button"
+        onClick={join}
+        aria-label={`Live now — join ${title}, hosted by @${data.hostHandle}`}
+        title={`Join @${data.hostHandle}'s live space`}
+        className={cn(
+          "relative z-10 shrink-0 rounded-full transition",
+          "hover:scale-[1.06] active:scale-95",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950"
+        )}
+        data-testid="live-space-join"
+      >
+        <LiveBadge size={dock ? "md" : "sm"} />
+      </button>
+    </div>
   );
 }
 
@@ -252,8 +295,8 @@ export interface LiveSpacesDrawerProps {
 }
 
 /** Panel width. 400 (was 340): the redesigned bubble carries a title
- *  line, the host meta line, the live pill, the count AND the join
- *  affordance on one row — at 340 the title truncated after ~15
+ *  line, the host meta line, the listener count AND the LIVE join bubble
+ *  on one row — at 340 the title truncated after ~15
  *  characters. Applied as an inline width (not a class) so the
  *  edge-clamp in `measure` below can never drift from the real width. */
 const PANEL_WIDTH = 400;
@@ -385,7 +428,7 @@ export function LiveSpacesDrawer({
   const bubble = (r: LiveSpaceRoom) => roomToBubble(r);
 
   const emptyState = (
-    <div className="rounded-xl border border-white/10 bg-ink-950/60 px-4 py-8 text-center">
+    <div className="rounded-xl border border-white/10 bg-ink-950 px-4 py-8 text-center">
       <p className="text-[13px] text-ink-300">
         {q ? `No spaces match "${query.trim()}".` : "No live rooms yet."}
       </p>
@@ -454,13 +497,13 @@ export function LiveSpacesDrawer({
           <span className="font-bold tabular-nums text-white">
             {formatCount(totalListeners)}
           </span>{" "}
-          listening · {roomCount} live {roomCount === 1 ? "room" : "rooms"} ·{" "}
+          listeners · {roomCount} live {roomCount === 1 ? "room" : "rooms"} ·{" "}
           <span className="font-bold text-white">
             {isGlobal ? "all tokens" : `$${ticker}`}
           </span>
         </p>
         {/* Round 36: search — filters by space title, host and token. */}
-        <div className="mt-2.5 flex h-9 items-center gap-2 rounded-xl border border-ink-700 bg-ink-900/70 px-2.5 transition focus-within:border-green-400/45">
+        <div className="mt-2.5 flex h-9 items-center gap-2 rounded-xl border border-ink-700 bg-ink-950 px-2.5 transition focus-within:border-green-400/45">
           <Search size={13} className="shrink-0 text-ink-400" />
           <input
             value={query}

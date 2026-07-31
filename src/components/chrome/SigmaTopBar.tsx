@@ -813,7 +813,14 @@ export function SigmaTopBar({
           <button
             type="button"
             ref={liveSpacesButtonRef}
-            aria-label={`Live Spaces — ${liveSpacesCount} listening`}
+            // "listeners" — the ONE word the drawer this button opens uses
+            // for the people in a room (LiveSpacesDrawer, round 39). The
+            // older present-participle wording survived here after the drawer
+            // was reworded, so the entry point and the panel announced the
+            // same number two different ways.
+            aria-label={`Live Spaces — ${liveSpacesCount} ${
+              liveSpacesCount === 1 ? "listener" : "listeners"
+            }`}
             onClick={onLiveSpaces}
             className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
           >

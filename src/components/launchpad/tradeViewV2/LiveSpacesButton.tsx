@@ -13,6 +13,14 @@
 // Note vs the original: the original "+" navigates to the auth-gated /streams/new
 // route (pre-filled via URL params). This no-auth preview instead opens a
 // self-contained modal so nothing navigates away; the ticker pre-fill matches.
+//
+// ── Round 39 ─────────────────────────────────────────────────────────
+// Adopts the app-wide Live Spaces pattern: the cluster chrome moves off
+// its bespoke green-tinted hexes (#161916 / #232723) onto the shared
+// charcoal ink scale (ink-800 surface, ink-700 border, ink-950 wells), and
+// the audience is described with ONE word — "listeners" — never
+// "listening"/"watching". The dropdown it opens is the REAL
+// LiveSpacesDrawer, so the refined bubble comes along for free.
 
 import { useMemo, useRef, useState } from "react";
 import { Mic, Plus, Radio, Video, X } from "lucide-react";
@@ -56,8 +64,8 @@ export function LiveSpacesButton({
   return (
     <>
       <div className="flex h-10 items-stretch gap-2">
-        {/* Live Spaces bubble — exact styling from /token-trade-full (charcoal
-            ink surface, recolored to the page palette; green pulsing badge).
+        {/* Live Spaces bubble — the shared charcoal ink surface (ink-800 on
+            an ink-700 border) plus the green pulsing count badge.
             The dropdown centers on THIS wrapper (its anchor), so we extend the
             wrapper's box 48px to the left with pl-12 and cancel the visual shift
             with -ml-12: the button stays put, but the drawer's center moves ~24px
@@ -68,9 +76,9 @@ export function LiveSpacesButton({
           <button
             type="button"
             onClick={() => setSpacesOpen((v) => !v)}
-            aria-label={`Live Spaces — ${totalListeners} listening for $${ticker}`}
-            title={`${totalListeners} listening in live spaces for $${ticker}`}
-            className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
+            aria-label={`Live Spaces — ${totalListeners} listeners for $${ticker}`}
+            title={`${totalListeners} listeners in live spaces for $${ticker}`}
+            className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-lg border border-ink-700 bg-ink-800 px-4 text-[14px] font-bold text-white transition hover:border-ink-600 active:scale-[0.98]"
           >
             <Mic size={18} className="shrink-0 text-white" />
             <span className="whitespace-nowrap">Live Spaces</span>
@@ -94,7 +102,7 @@ export function LiveSpacesButton({
           onClick={() => setCreateOpen(true)}
           aria-label={`Start a Live Space for $${ticker}`}
           title={`Start a Live Space for $${ticker}`}
-          className="inline-flex aspect-square h-full shrink-0 items-center justify-center rounded-lg border border-[#232723] bg-[#161916] text-white transition hover:border-white/20 active:scale-[0.98]"
+          className="inline-flex aspect-square h-full shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-white transition hover:border-ink-600 active:scale-[0.98]"
         >
           <Plus size={20} />
         </button>
@@ -140,41 +148,41 @@ function CreateSpaceModal({
         onClick={onClose}
         className="absolute inset-0 cursor-default bg-black/70 backdrop-blur-sm"
       />
-      <div className="relative w-full max-w-[420px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]">
-        <div className="flex items-center justify-between border-b border-[#232723] px-4 py-3">
+      <div className="relative w-full max-w-[420px] overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]">
+        <div className="flex items-center justify-between border-b border-ink-700 px-4 py-3">
           <div className="flex items-center gap-2 text-[15px] font-bold text-white">
-            <Radio size={16} className="text-[#4ade80]" /> Create a Live Space
+            <Radio size={16} className="text-green-400" /> Create a Live Space
           </div>
           <button
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className="text-[#8b938b] transition hover:text-white"
+            className="text-ink-400 transition hover:text-white"
           >
             <X size={18} />
           </button>
         </div>
         <div className="space-y-4 p-4">
           <div>
-            <label className="mb-1.5 block text-[12px] font-semibold text-[#8b938b]">
+            <label className="mb-1.5 block text-[12px] font-semibold text-ink-400">
               Title
             </label>
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded-lg border border-[#232723] bg-[#0e100e] px-3 py-2.5 text-[14px] text-white outline-none transition focus:border-[#4ade80]/50"
+              className="w-full rounded-lg border border-ink-700 bg-ink-950 px-3 py-2.5 text-[14px] text-white outline-none transition focus:border-green-400/50"
             />
           </div>
           <div>
-            <div className="mb-1.5 text-[12px] font-semibold text-[#8b938b]">
+            <div className="mb-1.5 text-[12px] font-semibold text-ink-400">
               Tagged token
             </div>
-            <span className="inline-flex items-center gap-2 rounded-lg border border-[#232723] bg-[#0e100e] px-3 py-2 text-[13px] font-bold text-[#c9d1c9]">
+            <span className="inline-flex items-center gap-2 rounded-lg border border-ink-700 bg-ink-950 px-3 py-2 text-[13px] font-bold text-ink-200">
               ${ticker}
             </span>
           </div>
           <div>
-            <div className="mb-1.5 text-[12px] font-semibold text-[#8b938b]">
+            <div className="mb-1.5 text-[12px] font-semibold text-ink-400">
               Broadcast
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -186,8 +194,8 @@ function CreateSpaceModal({
                   className={
                     "flex h-10 items-center justify-center gap-2 rounded-lg text-[13px] font-bold capitalize transition " +
                     (media === m
-                      ? "bg-[#4ade80] text-[#052e16]"
-                      : "border border-[#232723] bg-[#0e100e] text-[#8b938b] hover:text-white")
+                      ? "bg-green-400 text-green-950"
+                      : "border border-ink-700 bg-ink-950 text-ink-400 hover:text-white")
                   }
                 >
                   {m === "audio" ? <Mic size={14} /> : <Video size={14} />} {m}
@@ -198,7 +206,7 @@ function CreateSpaceModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#4ade80] text-[14px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-green-400 text-[14px] font-bold text-green-950 transition hover:bg-green-300"
           >
             <Radio size={15} /> Go Live
           </button>

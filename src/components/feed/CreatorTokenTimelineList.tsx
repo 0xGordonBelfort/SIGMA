@@ -1,0 +1,612 @@
+"use client";
+
+// CreatorTokenTimelineList — the NEWEST-FIRST creator-token conveyor for the
+// For You page's third tab (the surface that replaces the Clips grid).
+//
+// WHAT IT REUSES (nothing here is a re-implementation):
+//   • CreatorTokenCueCard, layout="timeline" — the canonical creator-token
+//     cue card in its existing horizontal variant (art square left, content
+//     column right). No new prop was added to it; every knob used here
+//     (layout / hideBond / chartMarginRight) already exists.
+//   • useCardEngagement — ONE lifted heart/diamond store for the whole list
+//     (one batched GET /api/cue-hearts, one toast portal), the same way
+//     TerminalQCardGrid and CreatorTokensView wire their grids. Per-card
+//     wrappers (TimelineLaunchCard) would fire one request per row.
+//   • useGridFlip — the EXACT Trenches Creators-tab conveyor animation.
+//   • CueCardReactions + CueCardMenu — the cue-card system's OWN ◆/♥ row
+//     and ⋮ overflow, the pair the grid card renders internally. The
+//     timeline layout deliberately renders neither, so the host supplies
+//     them (see the ENGAGEMENT note below).
+//   • launchToTokenCueVM — the shared launch → cue-card VM adapter.
+//
+// ENGAGEMENT (2026-07-31): this row used to mount MarketEngagementRow via
+// launchToPredictionShape. That was a SILENT NO-OP here — the shape builds
+// a `t-<ticker>-<mint8>` slug for every token, and MarketEngagementRow
+// early-returns on `slug.startsWith("t-")` BEFORE its POST, so every ♥ /
+// repost / bookmark on this tab moved a number, wrote nothing, and died on
+// unmount (its mount-time GET /api/prediction-markets/<slug>/engagement had
+// no such guard and 404'd). Replaced with CueCardReactions on the SAME
+// lifted useCardEngagement store the grid cards use: ♥ POSTs the CueHeart
+// ledger (/api/cue-hearts), reverts on failure, and rehydrates from the
+// batch GET on mount. Reply/repost/bookmark are NOT re-created here — no
+// launch-side API backs them; distribution stays real via the ⋮ menu
+// (Post / Quote Post / Send via DM / React).
+//
+// 📣 CALL — DELIBERATELY NOT RESTORED (2026-07-31). Of the six controls
+// that row carried, Call was the one that genuinely wrote: it POSTs
+// /api/callouts { subjectKind:"TOKEN", subjectId:<mint> } and never hit the
+// `t-` slug guard. It is still not brought back here, because neither way
+// of shipping it on THIS surface is honest:
+//   • With the canonical quote-first composer (MarketQuoteComposer — what
+//     TradeViewV2's TokenHeader and MarketEngagementRow both open): its
+//     preview block unconditionally renders `YES {pricePct(outcomes[0])}% /
+//     NO {pricePct(outcomes[1])}%`, and a token shape carries
+//     `outcomes: []`, so every call on a creator token would open a modal
+//     reading "YES 0% NO 0%" — an invented prediction-market readout on a
+//     surface whose entire point this round was removing invented readouts.
+//   • Without a composer (one-tap POST): the callout cooldown is 6h GLOBAL
+//     per user across every subject, so a single mis-tap while scrolling an
+//     infinite newest-first conveyor spends the user's only call for six
+//     hours on whatever row their thumb landed on.
+// Call therefore stays where it has the right context and the right flow —
+// the token's own trade view, one row-click away. To restore it here
+// honestly, MarketQuoteComposer needs a token variant of its preview block
+// (e.g. render the YES/NO row only when `market.outcomes.length >= 2`);
+// that file is not owned by this change.
+//
+// CREATOR IDENTITY — THREE DISTINCT STATES, never a placeholder word.
+// TokenLaunch.createdById AND creatorAddress are both nullable, and
+// serializeForCard collapses the second into the literal string "anon"
+// (src/lib/launchpad/serialize.ts:83). shortenWalletAddress passes anything
+// <= 10 chars through unchanged, so that sentinel used to print verbatim —
+// a bare "anon" next to the green CREATOR badge, reading like a forgotten
+// placeholder. Resolved per row into exactly one of:
+//   "profile" — creatorUsername resolved to a Sigma account. The card's own
+//               CreatorRow renders, linking the REAL /profile/<handle>.
+//   "wallet"  — no account, but a REAL on-chain creator address. The card's
+//               creator row is hidden (launchToTokenCueVM stamps
+//               `isReal: false`, which turns CreatorRow into a button that
+//               toasts "is a demo creator" — a lie about a real launch, and
+//               a dead control) and the truncated address is drawn as PLAIN,
+//               NON-INTERACTIVE text in the card's own creator slot.
+//   "none"    — the launch has no account and no address. NOTHING is
+//               rendered. Absence is the honest signal; "anon" is not.
+// Detection is a POSITIVE test on the value we intend to display
+// (isCreatorAddress below), not a string-compare against "anon" — see the
+// note on that helper for why.
+//
+// MOTION (requirement: "rotate-down + slide-in"): useGridFlip, unchanged —
+// a WAAPI FLIP, not CSS. On a change to the MINT KEY LIST only, every row
+// that moved slides from its old slot to its new one (450ms) and any row
+// whose key is new slides in from the left with a fade (480ms), both on
+// cubic-bezier(0.22, 1, 0.36, 1). In a single column that reads exactly as
+// the founder described: the new launch lands at the top and the whole
+// column rotates down one slot behind it.
+//   TRIGGER: the key signature `mints.join("|")`. A poll that returns the
+//   same mints re-renders and animates NOTHING; a scroll animates nothing;
+//   the first paint animates nothing (it only records the baseline). Only a
+//   real arrival/drop/re-rank moves anything.
+//   REDUCED MOTION: useGridFlip is JS (WAAPI) — CSS @media can't stop it —
+//   so the guard is the JS form of the same query: under
+//   `(prefers-reduced-motion: reduce)` the FLIP refs are never attached, so
+//   the hook has no elements and runs no animation. The CSS transitions
+//   this file owns carry the literal @media block below.
+//
+// DATA: GET /api/launchpad/newest (real TokenLaunch rows, createdAt desc).
+// DEMO_MODE is OFF in this build, so an empty table renders the honest
+// empty state — never filler. The only fixture path is the DEMO_MODE-gated
+// fallback at the bottom of this file.
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useRouter } from "next/navigation";
+import { Loader2, RotateCw } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  liveFairLaunches,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
+import {
+  CreatorTokenCueCard,
+  toQuotedLaunch,
+  tokenHref,
+} from "@/components/cuecards/CreatorTokenCueCard";
+import { launchToTokenCueVM } from "@/components/cuecards/adapters";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { useGridFlip } from "@/components/cuecards/useGridFlip";
+import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
+import { CueCardMenu } from "@/components/cuecards/CueCardMenu";
+import { shortenWalletAddress } from "@/lib/wallet/connectWallet";
+import type { TokenCueCardVM } from "@/lib/cuecards/types";
+
+/** One row on the wire: the shared LaunchCardData/FakeSigmaLaunch payload
+ *  plus the REAL columns /api/launchpad/newest adds (see that route's
+ *  header). Every extra is optional — a stale/degraded payload just falls
+ *  back to the adapter's own value. Keep in sync with
+ *  src/app/api/launchpad/newest/route.ts. */
+type TimelineLaunch = FakeSigmaLaunch & {
+  creatorUsername?: string | null;
+  creatorAvatarUrl?: string | null;
+  creatorLive?: boolean;
+  /** REAL bonding fill, or null when the indexer has no curve data. */
+  bondPct?: number | null;
+  features?: {
+    goldenHour: boolean;
+    bigRed: boolean;
+    tokenizedAgent: boolean;
+    cashback: boolean;
+    pairUsdc: boolean;
+  };
+};
+
+/** Scoped chrome for THIS list only (no globals.css edit). The reduced-motion
+ *  block is the no-animation guard every animated surface in this repo
+ *  carries; the FLIP itself is guarded in JS (see the header note). */
+const SCOPED_CSS = `
+.ctl-card{transition:border-color 200ms ease-out,transform 200ms ease-out}
+.ctl-card:hover{border-color:rgba(255,255,255,.22);transform:translateY(-2px)}
+@media (prefers-reduced-motion:reduce){
+.ctl-card{transition:none}
+.ctl-card:hover{transform:none}
+}
+`;
+
+/** Solana addresses are base58 — 32–44 chars, alphabet minus 0 O I l.
+ *
+ *  This is the "is there a real creator here?" test, and it is deliberately
+ *  a POSITIVE shape check rather than `wire !== "anon"`:
+ *    • The sentinel lives in a file this component doesn't own
+ *      (serialize.ts:83 `row.creatorAddress ?? "anon"`). String-matching it
+ *      couples this render to a literal that can be renamed, and would keep
+ *      passing "", "  ", "unknown" or any future sentinel straight through.
+ *    • It is exactly the condition under which the display is even correct:
+ *      shortenWalletAddress returns its input UNCHANGED at <= 10 chars, so
+ *      only a value that passes this test actually renders as `4…4`.
+ *  Anything that fails it is treated as "no creator" and renders nothing. */
+const BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function isCreatorAddress(v: string | null | undefined): boolean {
+  return typeof v === "string" && BASE58_ADDRESS.test(v.trim());
+}
+
+/** Card-internal geometry this list has to mirror to place the wallet-only
+ *  creator line in the card's OWN creator slot from the outside. Every value
+ *  is the timeline layout's own token, not a measured fudge:
+ *  108px art square + `gap-3` row gap = where the content column starts;
+ *  `px-0.5` + a 24px (h-6/w-6) avatar + `gap-[7px]` = where CreatorRow's
+ *  handle text starts. See the CREATOR LINE note at the call site. */
+const CARD_ART_PX = 108;
+const CARD_AVATAR_PX = 24;
+
+export interface CreatorTokenTimelineListProps {
+  /** Rows to request (1–50, server-clamped). Default 30. */
+  limit?: number;
+  /** Refresh interval in ms — this is what makes new launches arrive (and
+   *  therefore what fires the conveyor). 0 disables polling. Default 30000.
+   *  Paused while the tab is hidden; refetches on re-show. */
+  pollMs?: number;
+  /** Override the row click (default: router.push(tokenHref(mint))). */
+  onOpenToken?: (mint: string) => void;
+  /** Extra classes on the list wrapper. */
+  className?: string;
+}
+
+export function CreatorTokenTimelineList({
+  limit = 30,
+  pollMs = 30_000,
+  onOpenToken,
+  className,
+}: CreatorTokenTimelineListProps) {
+  const router = useRouter();
+  const [rows, setRows] = useState<TimelineLaunch[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const inFlight = useRef(false);
+
+  const load = useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/launchpad/newest?limit=${limit}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        launches?: TimelineLaunch[];
+        error?: string;
+      };
+      // The route degrades to 200 + error rather than 500ing the feed —
+      // treat that as a load failure, NOT as "no launches exist".
+      if (data.error) throw new Error(data.error);
+      const next = Array.isArray(data.launches) ? data.launches : [];
+      setRows(next.length === 0 ? demoRows(limit) : next);
+      setFailed(false);
+      setLoaded(true);
+    } catch (err) {
+      console.error("[CreatorTokenTimelineList] load failed:", err);
+      // A failed POLL must not blank a populated list — keep what's on
+      // screen and surface the retry line underneath it.
+      setFailed(true);
+    } finally {
+      inFlight.current = false;
+      setLoading(false);
+    }
+  }, [limit]);
+
+  // Initial load — mounting this component IS the tab activation.
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Poll for arrivals. Skipped while the document is hidden (a background
+  // tab shouldn't hammer the route, and its animations are suspended
+  // anyway); refetches immediately when the tab comes back.
+  useEffect(() => {
+    if (!pollMs || pollMs <= 0) return;
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void load();
+    };
+    const id = window.setInterval(tick, pollMs);
+    const onVisible = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [pollMs, load]);
+
+  const reduceMotion = useMedia("(prefers-reduced-motion: reduce)");
+  // Narrow viewports: the card's fixed 108px art + 77px chart + 74px chart
+  // margin + glyph column leave the text column 0px wide at a 343px card
+  // (MEASURED). Both fixes use props the card already has — chart margin
+  // 74 → 0 and the glyph column off — which restores 108px of text.
+  // Desktop is untouched (245px of text at a 600px card, 293px at 648px).
+  //   NB (2026-07-31): chartMarginRight only costs anything when a chart is
+  //   actually drawn. CueCardSpark returns null with no real series and
+  //   DEMO_MODE off, and the card's chart wrapper is `empty:hidden`, so on
+  //   this surface today the column AND its margin are already out of the
+  //   flex row (MEASURED width 0 at 1600px). The prop stays because it is
+  //   the correct value the moment a real series is wired or demo is on.
+  const narrow = useMedia("(max-width: 640px)");
+
+  const items = useMemo(
+    () =>
+      rows.map((row) => {
+        const base = launchToTokenCueVM(row);
+        const bondReal =
+          typeof row.bondPct === "number" && Number.isFinite(row.bondPct);
+        // The raw creator field off the wire: serializeForCard's
+        // `creatorAddress ?? "anon"` for real rows, a fixture handle for
+        // DEMO rows. Never rendered directly — see creatorMode.
+        const wireCreator = base.creator.handle;
+        // Only a resolved Sigma account gives this launch a profile to
+        // open. Everything else is a bare creator WALLET (createdById is
+        // nullable) — real data with no destination, so it must not get
+        // the adapter's isReal:false "demo creator" treatment.
+        const hasProfile = Boolean(row.creatorUsername?.trim());
+        // THE THREE STATES (see the CREATOR IDENTITY header note). Order
+        // matters: a real address always beats the demo path, so turning
+        // DEMO_MODE on can never re-label a real launch's creator.
+        const creatorMode: "profile" | "wallet" | "demo" | "none" = hasProfile
+          ? "profile"
+          : isCreatorAddress(wireCreator)
+            ? "wallet"
+            : DEMO_MODE && wireCreator.trim() !== ""
+              ? "demo"
+              : "none";
+        const vm: TokenCueCardVM = {
+          ...base,
+          // REAL columns from the route beat the client adapter's
+          // hash-seeded stand-ins wherever the route supplied them.
+          creatorLive: row.creatorLive ?? base.creatorLive,
+          creator: hasProfile
+            ? {
+                handle: row.creatorUsername as string,
+                avatarUrl: row.creatorAvatarUrl ?? null,
+                isReal: true,
+              }
+            : base.creator,
+          bondPct: bondReal ? Math.round(row.bondPct as number) : base.bondPct,
+          bondIsReal: bondReal,
+          features: row.features ?? base.features,
+        };
+        return {
+          vm,
+          creatorMode,
+          // Only ever read in the "wallet" branch, where isCreatorAddress
+          // has already guaranteed shortenWalletAddress really truncates
+          // (4…4) instead of echoing the value back.
+          creatorWallet: wireCreator,
+          creatorWalletShort: shortenWalletAddress(wireCreator),
+          // Outside DEMO_MODE an unbacked bond % is seededBondingPct's
+          // invention — hide the LCD instead of printing fiction.
+          hideBond: !bondReal && !DEMO_MODE,
+        };
+      }),
+    [rows]
+  );
+
+  const baselines = useMemo(
+    () =>
+      items.map(({ vm }) => ({
+        id: vm.mint,
+        hearts: vm.hearts,
+        diamonds: vm.diamonds,
+      })),
+    [items]
+  );
+  const {
+    heartsOf,
+    diamondsOf,
+    isHearted,
+    onHeart,
+    onStar,
+    onDemoProfile,
+    showToast,
+    toastPortal,
+  } = useCardEngagement(baselines);
+
+  // The Trenches conveyor, verbatim. Keys are always passed so the hook's
+  // signature tracking stays coherent; under reduced motion no ref is
+  // attached, so it has nothing to animate.
+  const registerFlip = useGridFlip(items.map(({ vm }) => vm.mint));
+
+  const empty = loaded && !failed && rows.length === 0;
+
+  return (
+    <div className={cn("-mx-4", className)} data-testid="creator-token-timeline">
+      <style>{SCOPED_CSS}</style>
+
+      {empty && (
+        <div className="px-6 py-16 text-center text-ink-400">
+          No launches yet. The newest creator tokens land here the moment
+          they mint.
+        </div>
+      )}
+
+      {items.map(({
+        vm,
+        hideBond,
+        creatorMode,
+        creatorWallet,
+        creatorWalletShort,
+      }) => {
+        const open = () =>
+          onOpenToken ? onOpenToken(vm.mint) : router.push(tokenHref(vm.mint));
+        return (
+          <div
+            key={vm.mint}
+            ref={reduceMotion ? undefined : registerFlip(vm.mint)}
+            data-mint={vm.mint}
+            className="border-b border-ink-600 px-4 py-3"
+          >
+            {/* Navigation wrapper — the timeline cue card renders no
+                internal link, so the wrapper owns the click (the same
+                role="link" div DiscoveryCard uses). A <div>, never a
+                <button>: the card's own creator/star controls are
+                interactive, and a button inside a button is the repo's
+                known hydration trap. */}
+            <div
+              role="link"
+              tabIndex={0}
+              aria-label={`Open ${vm.name} ($${vm.ticker}) — trading view`}
+              onClick={(e) => {
+                // Portaled menus/modals from inside the card bubble
+                // through the React tree — only open on real in-DOM hits.
+                if (!e.currentTarget.contains(e.target as Node)) return;
+                open();
+              }}
+              onKeyDown={(e) => {
+                // Only when the wrapper itself is focused: inner controls
+                // stop click propagation, but their Enter keydown bubbles.
+                if (e.key === "Enter" && e.target === e.currentTarget) open();
+              }}
+              className="ctl-card cursor-pointer rounded-2xl border border-ink-700 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
+            >
+              {/* CREATOR LINE — the card and the wallet-only creator line
+                  share ONE grid cell (both `col-start-1 row-start-1`), so
+                  the line is drawn INSIDE the card's own band instead of
+                  being stacked under it. That is what makes a wallet-only
+                  row the SAME HEIGHT as a handle row: the grid row is
+                  sized by the taller child (the card's 108px art square),
+                  and a ~24px overlay can't add to it. Stacking it as a
+                  sibling added mt-2 + the line box on top of the card
+                  (MEASURED at 1600px: 160.0px vs a handle row's 134.0px,
+                  with the wallet text sitting 8px BELOW the art).
+
+                  `items-end` is the whole vertical story — no offset is
+                  hardcoded. The card's content column ends flush with the
+                  art square, so CreatorRow's bottom IS the card's bottom;
+                  bottom-aligning the overlay lands it on the same eyeline
+                  by construction, and it stays there if the card's type
+                  scale moves.
+
+                  HORIZONTALLY it does mirror three of the card's own
+                  tokens (CARD_ART_PX + gap-3, then px-0.5 + a
+                  CARD_AVATAR_PX avatar box + gap-[7px]) to reach the same
+                  left edge as a real @handle. That mirror is the honest
+                  limit of fixing this from the OUTSIDE. The clean fix is
+                  ONE prop on CreatorTokenCueCard —
+                  `creatorSlot?: ReactNode` — rendered in place of
+                  <CreatorRow> inside the timeline layout's content column
+                  when supplied; this whole overlay then collapses to
+                  `creatorSlot={walletLine}` and the mirrored constants
+                  disappear. That file is concurrently owned, so it is
+                  named here rather than edited. */}
+              <div className="grid">
+                <div className="col-start-1 row-start-1 min-w-0">
+                  <CreatorTokenCueCard
+                    vm={vm}
+                    layout="timeline"
+                    hearts={heartsOf(vm.mint, vm.hearts)}
+                    diamonds={diamondsOf(vm.mint, vm.diamonds)}
+                    hearted={isHearted(vm.mint)}
+                    onHeart={onHeart}
+                    onStar={onStar}
+                    onDemoProfile={onDemoProfile}
+                    onToast={showToast}
+                    hideBond={hideBond}
+                    // Only a resolvable identity may use the card's own
+                    // creator row: "profile" links a real /profile, "demo"
+                    // is the DEMO_MODE fixture path where the adapter's
+                    // "demo creator" toast is literally true. "wallet"
+                    // draws the overlay below; "none" draws nothing.
+                    hideCreator={
+                      creatorMode !== "profile" && creatorMode !== "demo"
+                    }
+                    hideGlyphs={narrow}
+                    chartMarginRight={narrow ? 0 : 74}
+                  />
+                </div>
+
+                {creatorMode === "wallet" && (
+                  // An on-chain creator address with no Sigma account:
+                  // real data with no destination. PLAIN TEXT — no link,
+                  // no button, no toast. pointer-events-none keeps the
+                  // overlay from swallowing clicks meant for the card
+                  // underneath; the address itself re-enables them only so
+                  // its full-value title tooltip works (a click there
+                  // still bubbles to the row wrapper and opens the token,
+                  // exactly like a click anywhere else on the card).
+                  // `relative` is load-bearing: the cue card's <article> is
+                  // positioned, so a static overlay paints (and hit-tests)
+                  // BENEATH it and the tooltip never fires — MEASURED,
+                  // elementFromPoint over the address returned the card's
+                  // text column.
+                  <div
+                    data-testid="ctl-wallet-creator"
+                    className="pointer-events-none relative col-start-1 row-start-1 flex items-end"
+                  >
+                    <span
+                      aria-hidden
+                      className="shrink-0"
+                      style={{ width: CARD_ART_PX }}
+                    />
+                    <span className="ml-3 flex min-w-0 flex-1 items-center gap-[7px] px-0.5">
+                      {/* Reserves the avatar box a real CreatorRow shows,
+                          so the address starts on the @handle's left edge.
+                          Empty on purpose: a launch with no Sigma account
+                          has no avatar, and the card's InitialPfp would
+                          mint a monogram identity out of a raw address. */}
+                      <span
+                        aria-hidden
+                        className="shrink-0"
+                        style={{
+                          width: CARD_AVATAR_PX,
+                          height: CARD_AVATAR_PX,
+                        }}
+                      />
+                      <span
+                        title={creatorWallet}
+                        className="pointer-events-auto min-w-0 truncate text-[12px] font-semibold text-ink-400"
+                      >
+                        {creatorWalletShort}
+                      </span>
+                      <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                        creator
+                      </span>
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* ◆/♥ + ⋮ — the timeline layout renders neither, so the host
+                supplies the cue-card system's own pair. The ♥ rides the
+                lifted useCardEngagement store, so a tap POSTs the CueHeart
+                ledger and survives a tab switch / reload. */}
+            <div className="mt-1.5 flex items-center gap-2.5 px-3">
+              <CueCardReactions
+                id={vm.mint}
+                hearts={heartsOf(vm.mint, vm.hearts)}
+                diamonds={diamondsOf(vm.mint, vm.diamonds)}
+                hearted={isHearted(vm.mint)}
+                onHeart={onHeart}
+                className="min-w-0 flex-1"
+              />
+              <CueCardMenu
+                label={vm.name}
+                displayName={`$${vm.ticker}`}
+                quotedLaunch={toQuotedLaunch(vm)}
+                share={{
+                  title: vm.name,
+                  subtitle: `$${vm.ticker} creator token`,
+                  avatarUrl: vm.imageUrl ?? undefined,
+                  message: `Check out ${vm.name} — $${vm.ticker}`,
+                }}
+                onToast={showToast}
+              />
+            </div>
+          </div>
+        );
+      })}
+
+      {failed && !loading && (
+        // Same failed-state grammar as the feed's FeedLoadError (that one
+        // is module-private to FeedTabs.tsx, so it can't be imported).
+        <div className="px-6 py-10 text-center">
+          <p className="text-sm text-ink-400">Couldn&apos;t load new launches.</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="mt-2 inline-flex h-6 items-center gap-1 rounded-full border border-white/15 bg-white/5 px-2.5 text-[10px] font-bold text-ink-200 transition hover:bg-white/10 hover:text-white"
+          >
+            <RotateCw size={10} />
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="flex h-12 items-center justify-center">
+        {loading && !loaded && (
+          <Loader2 size={18} className="animate-spin text-ink-400" />
+        )}
+        {loaded && !failed && rows.length > 0 && (
+          <span className="text-xs text-ink-400">You&apos;re caught up.</span>
+        )}
+      </div>
+
+      {toastPortal}
+    </div>
+  );
+}
+
+/** Local matchMedia subscription — the house pattern (each component owns
+ *  its own; there is no shared hook in this repo). SSR renders `false`. */
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(query);
+    const sync = () => setMatches(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [query]);
+  return matches;
+}
+
+/** THE ONLY FIXTURE PATH IN THIS FILE, and it is DEMO_MODE-gated. With
+ *  DEMO_MODE off (this build) an empty TokenLaunch table renders the honest
+ *  empty state. Reuses the existing FAKE_SIGMA_LAUNCHES helper — no new
+ *  invented tokens — re-sorted newest-first to match the real ordering. */
+function demoRows(limit: number): TimelineLaunch[] {
+  if (!DEMO_MODE) return [];
+  return liveFairLaunches()
+    .slice()
+    .sort(
+      (a, b) =>
+        new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
+    )
+    .slice(0, limit);
+}

@@ -1,6 +1,6 @@
 "use client";
 
-// Tabs above the feed: For You / Following / Clips.
+// Tabs above the feed: For You / Following / Creators.
 //
 // Tab semantics:
 //   • For You — the ranked feed. The server (/api/posts) serves a
@@ -14,21 +14,33 @@
 //   • Following — chronological posts + reposts from followed
 //     accounts via /api/posts/following (cursor pagination). Same
 //     PostCard column; repost entries carry the attribution line.
-//   • Clips — video/clip posts only (/api/posts?type=clips). Static
-//     thumbnail cards (NO autoplay) with a play glyph; clicking one
-//     opens the existing ClipViewerModal reel.
+//   • Creators — the newest-first creator-token conveyor
+//     (CreatorTokenTimelineList → /api/launchpad/newest). It owns its
+//     OWN fetch, poll, empty state, error+Retry and footer, so this
+//     file wires no cursor/sentinel for it. Replaced the old Clips
+//     grid (/api/posts?type=clips + ClipViewerModal) — that surface
+//     still lives at /clips and in the Clips dock module.
+//     ClipThumbCard below is KEPT because /cue-card-review imports it.
 //
 // (Trending tab removed — its route still serves the Docking Station
 // trending module. The Live grid lives on /streams + the dock.)
 //
 // Keyboard- and swipe-friendly across all three tabs.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Compass, Loader2, Play, RotateCw } from "lucide-react";
+import {
+  Coins,
+  Compass,
+  Loader2,
+  Play,
+  RotateCw,
+  Sparkles,
+  UserCheck,
+} from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { LiveSpaceCard, type LiveSpaceCardData } from "./LiveSpacesGrid";
-import { ClipViewerModal } from "@/components/post/ClipViewerModal";
+import { CreatorTokenTimelineList } from "./CreatorTokenTimelineList";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
@@ -47,15 +59,15 @@ import {
 } from "@/components/prediction-markets/LivePredictionCard";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
-import { MOCK_FOR_YOU_POSTS, type MockClip } from "@/lib/mock-content";
+import { MOCK_FOR_YOU_POSTS } from "@/lib/mock-content";
 // TEMPORARY (Phase 2 rendering demo) — remove with the file once the
 // DB-backed token/market repost path lands.
 import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { cn, formatRelative } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 20;
-type Tab = "foryou" | "following" | "clips";
+type Tab = "foryou" | "following" | "creators";
 
 /** Client mirror of the server's ForYouFeedItem union
  *  (src/lib/feed/scoring.ts) — `post` is widened to PostCardData so
@@ -130,39 +142,20 @@ export function FeedTabs({
   const [followingDone, setFollowingDone] = useState(false);
   const [followingLoaded, setFollowingLoaded] = useState(false);
 
-  // Clips state — chronological cursor over video posts. Initial
-  // population happens lazily on tab switch so the first paint of
-  // /feed isn't hauling a second query.
-  const [clipsPosts, setClipsPosts] = useState<PostCardData[]>([]);
-  const [clipsCursor, setClipsCursor] = useState<string | null>(null);
-  const [clipsDone, setClipsDone] = useState(false);
-  const [clipsLoaded, setClipsLoaded] = useState(false);
-  const [clipsFailed, setClipsFailed] = useState(false);
-  // Which clip is expanded into the ClipViewerModal reel; null = none.
-  const [expandedClipId, setExpandedClipId] = useState<string | null>(null);
-
-  /** Open a clip — desktop gets the immersive ClipViewerModal reel
-   *  (the modal renders lg+ only); mobile falls through to the post
-   *  detail page so the tap never opens an invisible overlay. */
-  function openClip(postId: string) {
-    if (
-      typeof window !== "undefined" &&
-      window.matchMedia("(min-width: 1024px)").matches
-    ) {
-      setExpandedClipId(postId);
-    } else {
-      window.location.href = `/posts/${postId}`;
-    }
-  }
+  // NO Creators-tab state here on purpose. The old Clips tab kept
+  // clipsPosts/clipsCursor/clipsDone/clipsLoaded/clipsFailed/clipsLoading
+  // plus a loadClips(/api/posts?type=clips) fetch; all of it is gone with
+  // the grid. CreatorTokenTimelineList owns its own fetch, poll, empty
+  // state, error+Retry and "You're caught up." footer, so leaving any of
+  // that behind would just be a dead second fetch on every tab switch.
 
   // Per-tab loading flags. One shared flag let an in-flight For You
-  // page fetch make the Following/Clips INITIAL load (fired only from
-  // the tab-change effect below) bail on its guard with
-  // `followingLoaded`/`clipsLoaded` still false — nothing retried and
-  // the tab stayed permanently blank until switched away and back.
+  // page fetch make the Following INITIAL load (fired only from the
+  // tab-change effect below) bail on its guard with `followingLoaded`
+  // still false — nothing retried and the tab stayed permanently blank
+  // until switched away and back.
   const [forYouLoading, setForYouLoading] = useState(false);
   const [followingLoading, setFollowingLoading] = useState(false);
-  const [clipsLoading, setClipsLoading] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const swipeRef = useRef<HTMLDivElement>(null);
 
@@ -170,9 +163,8 @@ export function FeedTabs({
     if (tab === "following" && !followingLoaded) {
       loadFollowing(null, true);
     }
-    if (tab === "clips" && !clipsLoaded) {
-      loadClips(null, true);
-    }
+    // The Creators tab needs no lazy kick — mounting
+    // CreatorTokenTimelineList IS its activation, and it fetches on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
@@ -281,41 +273,10 @@ export function FeedTabs({
     }
   }
 
-  async function loadClips(cursor: string | null, replace = false) {
-    if (clipsLoading) return;
-    if (!replace && (cursor === null || clipsDone)) return;
-    setClipsLoading(true);
-    try {
-      const url = cursor
-        ? `/api/posts?type=clips&cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
-        : `/api/posts?type=clips&limit=${PAGE_SIZE}`;
-      const res = await fetch(url);
-      // Same reasoning as loadForYou: an error body has no `posts`, and
-      // treating it as an empty page latched clipsDone + clipsLoaded — the
-      // tab then showed "No clips yet" permanently with no retry path.
-      if (!res.ok) {
-        setClipsFailed(true);
-        return;
-      }
-      const data = await res.json();
-      const next: PostCardData[] = data.posts ?? [];
-      setClipsPosts((prev) => (replace ? next : [...prev, ...next]));
-      if (next.length < PAGE_SIZE) {
-        setClipsDone(true);
-        setClipsCursor(null);
-      } else {
-        setClipsCursor(next[next.length - 1].createdAt);
-      }
-      setClipsLoaded(true);
-      setClipsFailed(false);
-    } catch {
-      setClipsFailed(true);
-    } finally {
-      setClipsLoading(false);
-    }
-  }
-
-  // IntersectionObserver — infinite scroll for all three tabs.
+  // IntersectionObserver — infinite scroll for the two PostCard tabs.
+  // The Creators tab renders NO sentinel (its list has no pagination
+  // yet), so on that tab `sentinelRef.current` is null and this effect
+  // no-ops on the guard below.
   useEffect(() => {
     const node = sentinelRef.current;
     if (!node) return;
@@ -325,8 +286,6 @@ export function FeedTabs({
         if (tab === "foryou") loadForYou();
         else if (tab === "following" && followingCursor !== null) {
           loadFollowing(followingCursor);
-        } else if (tab === "clips" && clipsCursor !== null) {
-          loadClips(clipsCursor);
         }
       },
       { rootMargin: "400px 0px" }
@@ -334,23 +293,15 @@ export function FeedTabs({
     obs.observe(node);
     return () => obs.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    tab,
-    forYouCursor,
-    forYouDone,
-    followingCursor,
-    followingDone,
-    clipsCursor,
-    clipsDone,
-  ]);
+  }, [tab, forYouCursor, forYouDone, followingCursor, followingDone]);
 
-  // Swipe-to-switch (touch) — cycle foryou → following → clips.
+  // Swipe-to-switch (touch) — cycle foryou → following → creators.
   useEffect(() => {
     const node = swipeRef.current;
     if (!node) return;
     let startX = 0;
     let dx = 0;
-    const order: Tab[] = ["foryou", "following", "clips"];
+    const order: Tab[] = ["foryou", "following", "creators"];
     function onStart(e: TouchEvent) {
       startX = e.touches[0].clientX;
       dx = 0;
@@ -377,38 +328,17 @@ export function FeedTabs({
     };
   }, [tab]);
 
-  // The clip reel fed to ClipViewerModal — derived from the loaded
-  // clip posts (first video media of each).
-  const clipReel: MockClip[] = useMemo(
-    () => clipsPosts.flatMap(toReelClip),
-    [clipsPosts]
-  );
-
   // The sentinel spinner shows the CURRENT tab's in-flight state only.
-  const loading =
-    tab === "foryou"
-      ? forYouLoading
-      : tab === "following"
-        ? followingLoading
-        : clipsLoading;
-  const done =
-    tab === "foryou"
-      ? forYouDone
-      : tab === "following"
-        ? followingDone
-        : clipsDone;
+  // Two-way now: the Creators tab renders none of this chrome (its list
+  // owns its own spinner / caught-up line / empty state).
+  const loading = tab === "foryou" ? forYouLoading : followingLoading;
+  const done = tab === "foryou" ? forYouDone : followingDone;
   const itemCount =
-    tab === "foryou"
-      ? forYouItems.length
-      : tab === "following"
-        ? followingPosts.length
-        : clipsPosts.length;
+    tab === "foryou" ? forYouItems.length : followingPosts.length;
   const initialEmpty =
     tab === "foryou"
       ? forYouItems.length === 0
-      : tab === "following"
-        ? followingLoaded && followingPosts.length === 0
-        : clipsLoaded && clipsPosts.length === 0;
+      : followingLoaded && followingPosts.length === 0;
 
   return (
     // Round 33 (item 1): FIXED PANES on desktop — this root joins the
@@ -433,38 +363,55 @@ export function FeedTabs({
         >
           <SigmaMark size={26} />
         </button>
-        <div className="flex-1 grid grid-cols-3">
-          <TabButton active={tab === "foryou"} onClick={() => setTab("foryou")}>
-            For you
-          </TabButton>
+        <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
+          <TabButton
+            active={tab === "foryou"}
+            onClick={() => setTab("foryou")}
+            icon={<Sparkles size={13} />}
+            label="For you"
+            dense
+          />
           <TabButton
             active={tab === "following"}
             onClick={() => setTab("following")}
-          >
-            Following
-          </TabButton>
-          <TabButton active={tab === "clips"} onClick={() => setTab("clips")}>
-            Clips
-          </TabButton>
+            icon={<UserCheck size={13} />}
+            label="Following"
+            dense
+          />
+          <TabButton
+            active={tab === "creators"}
+            onClick={() => setTab("creators")}
+            icon={<Coins size={13} />}
+            label="Creators"
+            dense
+          />
         </div>
       </div>
 
-      {/* Desktop tab strip — same minimal underline treatment as the
-          mobile row (the LeftSidebar owns page-level navigation; this
-          strip switches the feed surfaces in place). */}
-      <div className="hidden lg:grid grid-cols-3 border-b border-ink-600 -mx-4 lg:shrink-0">
-        <TabButton active={tab === "foryou"} onClick={() => setTab("foryou")}>
-          For you
-        </TabButton>
+      {/* Desktop tab strip — profile-page TILES (the StatTile recipe from
+          ProfileHeader: rounded-xl bg-ink-950 + ink-700/70 hairline →
+          green-tinted border + ink-800 fill + 1px lift on hover). The
+          LeftSidebar owns page-level navigation; this strip switches the
+          feed surfaces in place. */}
+      <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4 lg:shrink-0">
+        <TabButton
+          active={tab === "foryou"}
+          onClick={() => setTab("foryou")}
+          icon={<Sparkles size={14} />}
+          label="For you"
+        />
         <TabButton
           active={tab === "following"}
           onClick={() => setTab("following")}
-        >
-          Following
-        </TabButton>
-        <TabButton active={tab === "clips"} onClick={() => setTab("clips")}>
-          Clips
-        </TabButton>
+          icon={<UserCheck size={14} />}
+          label="Following"
+        />
+        <TabButton
+          active={tab === "creators"}
+          onClick={() => setTab("creators")}
+          icon={<Coins size={14} />}
+          label="Creators"
+        />
       </div>
 
       {/* Round 27: the Terminal's alternating Trending ⇄ Dex Boost carousel
@@ -494,63 +441,15 @@ export function FeedTabs({
         className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
         style={{ scrollbarWidth: "none" }}
       >
-      {tab === "clips" ? (
-        // ── CLIPS TAB ──
-        // Static thumbnail cards only — no autoplaying <video>
-        // elements in the grid. Clicking a card opens the existing
-        // ClipViewerModal reel at that clip.
-        <div className="-mx-4 px-4">
-          {initialEmpty && (
-            <div className="px-6 py-16 text-center text-ink-400">
-              No clips yet. Pull up shortly.
-            </div>
-          )}
-
-          {/* 3-up on desktop: the `@[640px]:` container-query variant this
-              grid used emits NO CSS (the container-queries plugin isn't
-              registered in tailwind.config), so the grid was stuck at 2
-              columns everywhere. Same viewport-breakpoint grammar the rest
-              of the file uses (lg: = the desktop feed). */}
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 py-4">
-            {clipsPosts.map((p) => (
-              <ClipThumbCard
-                key={p.id}
-                post={p}
-                onOpen={() => openClip(p.id)}
-              />
-            ))}
-          </div>
-
-          {clipsFailed && !clipsLoading && (
-            <FeedLoadError
-              label="Couldn't load clips."
-              onRetry={() =>
-                clipsPosts.length === 0
-                  ? loadClips(null, true)
-                  : loadClips(clipsCursor)
-              }
-            />
-          )}
-
-          <div
-            ref={sentinelRef}
-            className="h-12 flex items-center justify-center"
-          >
-            {loading && (
-              <Loader2 size={18} className="animate-spin text-ink-400" />
-            )}
-            {done && itemCount > 0 && (
-              <span className="text-xs text-ink-400">You're caught up.</span>
-            )}
-          </div>
-
-          <ClipViewerModal
-            open={expandedClipId !== null}
-            onClose={() => setExpandedClipId(null)}
-            clips={clipReel}
-            initialClipId={expandedClipId ?? clipReel[0]?.id ?? ""}
-          />
-        </div>
+      {tab === "creators" ? (
+        // ── CREATORS TAB ──
+        // The newest-first creator-token conveyor. It brings its own
+        // `-mx-4` bleed + per-row px-4 (identical to the PostCard column
+        // below), so do NOT wrap it in another -mx-4. It also owns its
+        // fetch/poll, its honest empty state (DEMO_MODE is off — no
+        // launches means it SAYS so), its error+Retry and its footer, so
+        // no sentinel is rendered on this tab.
+        <CreatorTokenTimelineList />
       ) : (
         // ── FOR YOU + FOLLOWING ──
         // Both tabs render the standard X-style PostCard column on
@@ -715,8 +614,10 @@ export function DiscoveryCard({
  *  caption overlay. Never plays inline; the click target opens the
  *  ClipViewerModal reel. The <video> below is purely a poster
  *  surface (preload="metadata", no autoplay, pointer-events-none).
- *  Exported so the /cue-card-review dev tool mounts the REAL Clips-tab
- *  timeline thumbnail bubble. */
+ *  NO LONGER MOUNTED BY THIS FILE — the For You Clips tab it belonged to
+ *  is now the Creators tab. Kept and still exported because
+ *  /cue-card-review (catalog.tsx) imports it to mount the REAL thumbnail
+ *  bubble; delete it only together with that catalog entry. */
 export function ClipThumbCard({
   post,
   onOpen,
@@ -769,44 +670,10 @@ export function ClipThumbCard({
   );
 }
 
-/** Map a video post into the MockClip shape ClipViewerModal consumes.
- *  Posts without video media yield nothing (defensive — the API
- *  already filters to posts with a video). */
-function toReelClip(post: PostCardData): MockClip[] {
-  const video = post.media.find((m) => m.kind === "video");
-  if (!video) return [];
-  return [
-    {
-      id: post.id,
-      // These reel items ARE timeline Posts — thread the id through so
-      // the viewer's quote/repost actions can hit the real APIs.
-      postId: post.id,
-      title: post.body ?? "",
-      thumbnailUrl: video.thumbnailUrl ?? "",
-      videoUrl: video.url,
-      durationSec: 0,
-      views: 0,
-      likes: post.counts?.likes ?? 0,
-      // Real counts + viewer state so the viewer rail shows the post's
-      // actual engagement (not the mock-fixture demo numbers) and the
-      // viewer's persisted toggles survive close/reopen.
-      comments: post.counts?.comments ?? 0,
-      reposts: post.counts?.reposts ?? 0,
-      bookmarks: post.counts?.bookmarks ?? 0,
-      viewer: {
-        liked: post.viewer?.liked ?? false,
-        reposted: post.viewer?.reposted ?? false,
-        // Legacy fallback mirrors PostCard's initial state.
-        bookmarked: post.viewer?.bookmarked ?? !!post.bookmarked,
-      },
-      authorUsername: post.author.username,
-      authorDisplayName: post.author.displayName ?? post.author.username,
-      authorAvatarUrl: post.author.avatarUrl ?? "",
-      authorBadges: post.author.badges,
-      postedRel: formatRelative(post.createdAt),
-    },
-  ];
-}
+/* toReelClip (PostCardData → MockClip for ClipViewerModal) lived here and
+ * is GONE with the Clips tab — this file no longer mounts the reel. The
+ * live reel path is ClipReel/useFetchedClips on /clips and in the Clips
+ * dock module; ClipViewerModal itself is untouched. */
 
 /** Round 29 (ws6): sizes its child to <main>'s full border box (flush to
  *  the left-nav border and the dock border), escaping the dock pages'
@@ -846,26 +713,81 @@ export function FullMainBleed({ children }: { children: React.ReactNode }) {
   );
 }
 
+/** One feed tab as a PROFILE-PAGE TILE — the exact StatTile recipe from
+ *  ProfileHeader (rounded-xl · border-ink-700/70 · bg-ink-950 · hover
+ *  border-green-400/40 + bg-ink-800 + -translate-y-px · active:scale-[0.98]
+ *  · focus-visible ring-2 ring-white with a black offset), wearing a glyph
+ *  and a label instead of a value and a caption.
+ *
+ *  ACTIVE SIGNAL — the old strip said "active" with white text + a white
+ *  underline pill (h-1 w-14) hanging off the bottom border. Inside a tile
+ *  there is no strip edge to hang it from, so the same pill moved INSIDE
+ *  the tile and picked up the system's on-colour, stacked with three more
+ *  cues so it can never be mistaken for a hover:
+ *    · border-green-400/70 (hover only reaches /40)
+ *    · bg-ink-800 fill + a green outer glow
+ *    · the glyph flips to green-400 and the label to white/extrabold
+ *    · the underline pill, green-400, inside the bottom edge
+ *  Inactive tiles stay recessed (bg-ink-950, ink-400 text), so the three
+ *  tiles never read as identical. */
 function TabButton({
   active,
   onClick,
-  children,
+  icon,
+  label,
+  dense = false,
 }: {
   active: boolean;
   onClick: () => void;
-  children: React.ReactNode;
+  icon: React.ReactNode;
+  label: string;
+  /** Mobile bar density — smaller type, fills the 44px row. */
+  dense?: boolean;
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
+      aria-pressed={active}
+      title={label}
       className={cn(
-        "h-14 text-sm font-bold relative transition flex items-center justify-center gap-1.5",
-        active ? "text-white" : "text-ink-400 hover:bg-ink-800/40"
+        "group relative inline-flex items-center justify-center gap-1.5 rounded-xl border text-center transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
+        dense ? "h-full px-1" : "h-11 px-2",
+        active
+          ? "-translate-y-px border-green-400/70 bg-ink-800 shadow-[0_0_14px_-3px_rgba(74,222,128,0.55)]"
+          : "border-ink-700/70 bg-ink-950 hover:-translate-y-px hover:border-green-400/40 hover:bg-ink-800"
       )}
     >
-      {children}
+      <span
+        aria-hidden
+        className={cn(
+          "shrink-0 transition-colors",
+          active
+            ? "text-green-400"
+            : "text-ink-500 group-hover:text-green-300"
+        )}
+      >
+        {icon}
+      </span>
+      <span
+        className={cn(
+          "truncate transition-colors",
+          dense ? "text-[11px]" : "text-[13px]",
+          active
+            ? "font-extrabold text-white"
+            : "font-bold text-ink-400 group-hover:text-ink-200"
+        )}
+      >
+        {label}
+      </span>
       {active && (
-        <span className="absolute bottom-0 left-1/2 -translate-x-1/2 h-1 w-14 rounded-full bg-white" />
+        <span
+          aria-hidden
+          className={cn(
+            "absolute left-1/2 h-[3px] w-8 -translate-x-1/2 rounded-full bg-green-400",
+            dense ? "bottom-[3px]" : "bottom-1"
+          )}
+        />
       )}
     </button>
   );
