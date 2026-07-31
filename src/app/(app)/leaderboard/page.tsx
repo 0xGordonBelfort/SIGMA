@@ -24,7 +24,7 @@
 //     7 PM ET — same math the parlor used).
 
 import Link from "next/link";
-import { Trophy } from "lucide-react";
+import { Camera, Clock, Trophy } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
 import { formatPoints } from "@/lib/points";
 // The ranked scan lives in the shared lib now (Max AI's router
@@ -59,16 +59,47 @@ export default async function LeaderboardPage() {
 
   return (
     <div className="pb-10 mx-auto w-full max-w-2xl">
-      {/* ── PAGE HEADER ────────────────────────────────────────── */}
-      <header className="mb-6">
-        <h1 className="text-3xl font-extrabold tracking-tight flex items-center gap-2.5">
-          <DiamondGlyph size={26} className="text-green-400" glow />
-          Diamond Leaderboard
-        </h1>
-        <p className="text-sm text-ink-400 mt-1.5">
-          Build, post, host, refer — every point counts at the halving
-          snapshot.
-        </p>
+      {/* ── PAGE HEADER ──────────────────────────────────────────
+          Adopts CalloutLeaderboardModal's header grammar so the two
+          leaderboards read as one family: an icon cluster, a mono
+          uppercase title at tracking-[0.18em], and a small muted
+          subtitle — replacing the lone text-3xl h1 this page used.
+
+          CHARCOAL, not green. The tiles use the ink surface tokens
+          (ink-950 well, ink-600 hairline) rather than the Callout's
+          green-tinted tiles, so the header recedes and the green stays
+          reserved for the points themselves further down the page.
+
+          Three icons for the three things that earn a place here, left
+          to right: the parachute (points), the camera (hosting and
+          clips), the clock (the halving snapshot every point is racing
+          — the countdown band directly below). */}
+      <header className="mb-6 flex items-start gap-3 rounded-2xl border border-ink-700 bg-ink-800 px-5 py-4">
+        <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
+          {[
+            { key: "points", node: <ParachuteGlyph size={15} />, label: "Points" },
+            { key: "hosting", node: <Camera size={15} />, label: "Hosting" },
+            { key: "halving", node: <Clock size={15} />, label: "Halving snapshot" },
+          ].map((i) => (
+            <span
+              key={i.key}
+              title={i.label}
+              aria-label={i.label}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-ink-600 bg-ink-950 text-ink-300"
+            >
+              {i.node}
+            </span>
+          ))}
+        </div>
+        <div className="min-w-0 flex-1">
+          <h1 className="font-mono text-[12px] font-semibold uppercase tracking-[0.18em] text-ink-200">
+            Diamond Leaderboard
+          </h1>
+          <p className="mt-1 text-[11px] leading-snug text-ink-500">
+            Build, post, host, refer — every point counts at the halving
+            snapshot.
+          </p>
+        </div>
       </header>
 
       {/* Data-fetch failure banner — visible only when the leaderboard
@@ -274,6 +305,43 @@ function CornerBrackets() {
 }
 
 /** Bitcoin ₿ glyph — inline SVG, no extra deps. */
+/* ── ParachuteGlyph ──────────────────────────────────────────────
+ * lucide-react 0.451.0 ships NO parachute icon (verified against
+ * dist/lucide-react.d.ts — importing `Parachute` is a type error and an
+ * undefined component at runtime), so this is a local inline SVG in
+ * lucide's conventions: 24×24 viewBox, currentColor stroke, round caps
+ * and joins. Same precedent as BitcoinGlyph below — page-local glyphs
+ * live here rather than in components/ui until a second caller needs
+ * them.
+ *
+ * Note the repo's "parachute" naming is otherwise vestigial: several
+ * comments still describe the points pill as a parachute, but every one
+ * of those surfaces renders DiamondGlyph. This is the first actual
+ * parachute in the codebase. */
+function ParachuteGlyph({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      focusable="false"
+    >
+      {/* Canopy dome, two ribs, then the shrouds converging on the load. */}
+      <path d="M2 12a10 10 0 0 1 20 0" />
+      <path d="M12 2v10" />
+      <path d="M7.6 2.8 5.4 12" />
+      <path d="M16.4 2.8 18.6 12" />
+      <path d="M2 12 12 22 22 12" />
+    </svg>
+  );
+}
+
 function BitcoinGlyph({
   size = 14,
   className,
