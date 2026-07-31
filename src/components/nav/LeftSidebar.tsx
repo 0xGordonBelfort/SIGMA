@@ -493,10 +493,19 @@ export function LeftSidebar({
           components re-fetch with the new session cookies. */}
       <div className="shrink-0 px-3 pt-3 pb-4 border-t border-ink-700/60">
         {/* Universal Create button — pinned at the bottom of the rail,
-            directly above the footer search bar. Visible on every page.
+            directly above the footer counter. Visible on every page.
             Opens a dropdown of the four creation flows (opens UPWARD
-            since it sits at the bottom of the sidebar). */}
-        <CreateMenu />
+            since it sits at the bottom of the sidebar).
+
+            mt-[58px] restores the breathing room the duplicate PTS pill
+            used to occupy. 58px is ONE NAV EYE-LINE, measured off the rail
+            itself — the nav rows are 56px tall on a 58px pitch — so Create
+            sits exactly one row below the last nav item instead of crowding
+            it. Written as the measured pitch rather than a rounded Tailwind
+            step so it stays locked to the row rhythm above it. */}
+        <div className="mt-[58px]">
+          <CreateMenu />
+        </div>
         <AccountSwitcherFooter
           linkedAccounts={linkedAccounts}
           points={points}
