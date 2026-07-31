@@ -1,19 +1,30 @@
 // Diamond Leaderboard — the consolidated points destination (the nav PTS
-// pill routes here). Deliberately minimal: two visual zones in a single
-// centered column, top to bottom:
+// pill routes here).
 //
-//   1. Halving hero — full-width Bitcoin-halving countdown band. The
-//      live ticking clock is the emotional anchor of the page: every
-//      point on the board is racing the same clock.
-//   2. Leaderboard list — one clean ranked top-25 list. Ranks 1–3 are
-//      distinguished only by medal-tinted rank numerals (gold/silver/
-//      bronze — no separate podium layout), and the signed-in viewer's
-//      own row is highlighted with a green tint + "You" chip so
-//      "where am I?" is answered in place.
+// DESIGN: this page is the page-scale twin of
+// src/components/callouts/CalloutLeaderboardModal.tsx. The whole surface
+// is ONE charcoal panel in that modal's grammar rather than a stack of
+// decorated bands:
 //
-// (The old standing card, podium, and right rail — rank search,
-// Points Playbook, Store teaser — were removed 2026-07 when the page
-// was slimmed to hero + list.)
+//   • frame  — rounded-3xl, border-ink-700, bg-ink-950 (the recessed
+//     well), one soft black drop shadow. No green border, no glow, no
+//     gradient, no corner brackets.
+//   • header — a strip, not a boxed banner: icon tiles + mono uppercase
+//     title at tracking-[0.18em] + one muted line, closed by a
+//     border-b border-white/10 hairline. Three green icon tiles
+//     (parachute / camera / clock) say what this board is about; the
+//     copy deliberately does not re-explain them.
+//   • sections — separated by the same white/10 hairline and labelled
+//     with the modal's footer-strip micro-type, so the rhythm is
+//     header → rule → content, top to bottom.
+//   • rows    — the modal's row vocabulary, which was copied FROM this
+//     page originally: medal tones for 1–3, viewer green ring + "You"
+//     chip, Avatar 34 square-rounded. Unchanged.
+//
+// Green is now spent only where it means something: the header icons,
+// the points values, and the viewer's own row. Every large surface is
+// charcoal (ink-950 well / ink-800 surface / ink-700 structural border /
+// white-10 hairline).
 //
 // Data sources are unchanged — the same resilient computePoints scan
 // behind unstable_cache — nothing here is demo filler:
@@ -24,7 +35,7 @@
 //     7 PM ET — same math the parlor used).
 
 import Link from "next/link";
-import { Camera, Clock, Trophy } from "lucide-react";
+import { Camera, Clock } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
 import { formatPoints } from "@/lib/points";
 // The ranked scan lives in the shared lib now (Max AI's router
@@ -36,7 +47,6 @@ import {
 } from "@/lib/points-leaderboard";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { CountdownClock } from "./CountdownClock";
 
 export const dynamic = "force-dynamic";
@@ -46,7 +56,7 @@ export default async function LeaderboardPage() {
 
   // Resilient data fetch — wrapped so a DB blip can't 500 the entire
   // page. Falls back to an empty leaderboard and continues rendering
-  // the hero + banner.
+  // the panel + banner.
   let ranked: RankedUser[] = [];
   let dataFetchFailed = false;
   try {
@@ -59,51 +69,9 @@ export default async function LeaderboardPage() {
 
   return (
     <div className="pb-10 mx-auto w-full max-w-2xl">
-      {/* ── PAGE HEADER ──────────────────────────────────────────
-          Adopts CalloutLeaderboardModal's header grammar so the two
-          leaderboards read as one family: an icon cluster, a mono
-          uppercase title at tracking-[0.18em], and a small muted
-          subtitle — replacing the lone text-3xl h1 this page used.
-
-          CHARCOAL, not green. The tiles use the ink surface tokens
-          (ink-950 well, ink-600 hairline) rather than the Callout's
-          green-tinted tiles, so the header recedes and the green stays
-          reserved for the points themselves further down the page.
-
-          Three icons for the three things that earn a place here, left
-          to right: the parachute (points), the camera (hosting and
-          clips), the clock (the halving snapshot every point is racing
-          — the countdown band directly below). */}
-      <header className="mb-6 flex items-start gap-3 rounded-2xl border border-ink-700 bg-ink-800 px-5 py-4">
-        <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
-          {[
-            { key: "points", node: <ParachuteGlyph size={15} />, label: "Points" },
-            { key: "hosting", node: <Camera size={15} />, label: "Hosting" },
-            { key: "halving", node: <Clock size={15} />, label: "Halving snapshot" },
-          ].map((i) => (
-            <span
-              key={i.key}
-              title={i.label}
-              aria-label={i.label}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-ink-600 bg-ink-950 text-ink-300"
-            >
-              {i.node}
-            </span>
-          ))}
-        </div>
-        <div className="min-w-0 flex-1">
-          <h1 className="font-mono text-[12px] font-semibold uppercase tracking-[0.18em] text-ink-200">
-            Diamond Leaderboard
-          </h1>
-          <p className="mt-1 text-[11px] leading-snug text-ink-500">
-            Build, post, host, refer — every point counts at the halving
-            snapshot.
-          </p>
-        </div>
-      </header>
-
       {/* Data-fetch failure banner — visible only when the leaderboard
-          query came back rejected. */}
+          query came back rejected. Sits OUTSIDE the panel: it is a
+          page-level condition, not a section of the board. */}
       {dataFetchFailed && (
         <div className="mb-5 rounded-2xl border border-amber-400/40 bg-amber-400/5 px-4 py-3 text-sm text-amber-300">
           We&apos;re having trouble loading points right now. The
@@ -111,77 +79,106 @@ export default async function LeaderboardPage() {
         </div>
       )}
 
-      {/* ── ZONE 1 — halving hero ──────────────────────────────── */}
-      <HalvingHero />
-
-      {/* ── ZONE 2 — the leaderboard list ──────────────────────── */}
-      <section aria-label="Top 25 leaderboard" className="mt-6">
-        <SectionHeader
-          icon={<Trophy size={14} />}
-          title="Top 25"
-          subtitle="Updates every minute"
-        />
-        {top.length === 0 ? (
-          <div className="rounded-2xl border border-ink-700 bg-black/40 px-6 py-14 text-center text-ink-400 text-sm">
-            No engagement yet — be the first on the board.
+      {/* ── THE PANEL ────────────────────────────────────────────
+          One charcoal frame for the whole board, matching the callout
+          modal's shell (rounded-3xl / border-ink-700 / bg-ink-950).
+          The modal carries a faint green outer ring because it floats
+          above a dimmed page; a full-page panel doesn't, so this one is
+          pure shadow. */}
+      <section
+        className="overflow-hidden rounded-3xl border border-ink-700 bg-ink-950"
+        style={{ boxShadow: "0 24px 60px rgba(0, 0, 0, 0.45)" }}
+      >
+        {/* ── HEADER STRIP ──────────────────────────────────────
+            The reference's header, one-for-one: icon tile(s), mono
+            uppercase title, one muted subtitle line, closed by a
+            white/10 rule. Three tiles instead of one, in the SAME
+            green treatment as the callout tile
+            (border-green-400/30 / bg-green-500/10 / text-green-400):
+            parachute, camera, clock — left to right, the three things
+            this board is about. They are the hint; the copy stays out
+            of their way. */}
+        <div className="flex items-start gap-3 border-b border-white/10 px-5 py-4">
+          <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
+            {[
+              { key: "points", node: <ParachuteGlyph size={15} />, label: "Points" },
+              { key: "hosting", node: <Camera size={15} />, label: "Hosting" },
+              { key: "halving", node: <Clock size={15} />, label: "Halving countdown" },
+            ].map((i) => (
+              <span
+                key={i.key}
+                title={i.label}
+                aria-label={i.label}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400"
+              >
+                {i.node}
+              </span>
+            ))}
           </div>
-        ) : (
-          <RankedRows rows={top} viewerId={me?.id ?? null} />
+          <div className="min-w-0 flex-1">
+            <h1 className="font-mono text-[12px] font-semibold uppercase tracking-[0.18em] text-ink-200">
+              Diamond Leaderboard
+            </h1>
+            <p className="mt-1 text-[11px] leading-snug text-ink-500">
+              Build, post, host, refer — every point counts.
+            </p>
+          </div>
+        </div>
+
+        {/* ── SECTION 1 — the halving countdown ─────────────────
+            Kept in full (it is the page's anchor: every point on the
+            board is racing this clock), but restyled charcoal. The
+            clock runs in its "neutral" variant — white digits in
+            ink-800 cells with hairline borders — instead of the green
+            glow, so the panel stays quiet and the ink-800 cells read
+            as surfaces sitting in the ink-950 well. */}
+        <SectionStrip
+          icon={<BitcoinGlyph size={12} className="text-ink-400" />}
+          title="Bitcoin Halving 2028"
+          meta="Apr 13, 2028 · 7 PM ET"
+        />
+        <div
+          className="px-5 py-5"
+          aria-label="Bitcoin halving airdrop countdown"
+        >
+          <div className="mx-auto w-full max-w-lg">
+            <CountdownClock variant="neutral" />
+          </div>
+          <p className="mx-auto mt-4 max-w-sm text-center text-[11px] leading-snug text-ink-500">
+            Earn now, redeem at the halving.
+          </p>
+        </div>
+
+        {/* ── SECTION 2 — the ranked board ──────────────────────── */}
+        <SectionStrip title="Top 25" meta="Updates every minute" />
+        <div className="px-4 py-4">
+          {top.length === 0 ? (
+            /* Empty state in the reference's shape — centered text in
+               the body, not another bordered box. Copy unchanged. */
+            <div className="px-6 py-10 text-center">
+              <p className="text-sm text-ink-500">
+                No engagement yet — be the first on the board.
+              </p>
+            </div>
+          ) : (
+            <RankedRows rows={top} viewerId={me?.id ?? null} />
+          )}
+        </div>
+
+        {/* Footer strip — the reference's closing count. Real numbers
+            (the board is the full user scan), so it only appears once
+            there is something to count. */}
+        {top.length > 0 && (
+          <div className="border-t border-white/10 px-5 py-2.5 text-center font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-600">
+            Top {top.length} of {ranked.length} ranked
+          </div>
         )}
       </section>
     </div>
   );
 }
 
-/* ─── Zone 1: Halving hero ────────────────────────────────────── */
-
-function HalvingHero() {
-  return (
-    <section
-      className="relative rounded-2xl border border-green-500/45 bg-gradient-to-br from-[#0a1410] via-black to-black px-5 py-6 overflow-hidden"
-      style={{
-        boxShadow:
-          "0 0 28px rgba(74, 222, 128, 0.18), inset 0 0 28px rgba(74, 222, 128, 0.06)",
-      }}
-      aria-label="Bitcoin halving airdrop countdown"
-    >
-      <CornerBrackets />
-
-      {/* Faint radial wash behind the clock so the digits sit on a
-          subtle glow rather than flat black. Pure decoration. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            "radial-gradient(ellipse 60% 70% at 50% 0%, rgba(74, 222, 128, 0.09) 0%, rgba(0, 0, 0, 0) 70%)",
-        }}
-      />
-
-      <div className="relative flex flex-col items-center text-center">
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-green-400/60 bg-green-500/10 px-3 py-1 mb-4">
-          <BitcoinGlyph size={13} className="text-green-400" />
-          <span
-            className="text-[11px] uppercase tracking-[0.18em] font-extrabold text-green-300"
-            style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.7)" }}
-          >
-            Bitcoin Halving 2028
-          </span>
-        </div>
-
-        <div className="w-full max-w-lg">
-          <CountdownClock variant="bitcoin" />
-        </div>
-
-        <p className="text-[11px] text-ink-400 mt-4 leading-snug max-w-sm">
-          Points snapshot at the halving. Earn now, redeem on epoch.
-        </p>
-      </div>
-    </section>
-  );
-}
-
-/* ─── Zone 2: Ranked rows (1–25) ──────────────────────────────── */
+/* ─── Ranked rows (1–25) ──────────────────────────────────────── */
 
 /** Medal tints for ranks 1–3 — text color + a faint glow on the rank
  *  numeral only. Deliberately NOT a podium layout: the top three stay
@@ -262,49 +259,35 @@ function RankedRows({
 
 /* ─── Building blocks ─────────────────────────────────────────── */
 
-/** Section header — small icon + uppercase title + optional
- *  subtitle on the right. */
-function SectionHeader({
+/** In-panel section rule — the divider between the panel's zones.
+ *  Typography is the reference modal's footer strip (mono, 9px,
+ *  extrabold, tracking-[0.14em]) so every label in the panel belongs to
+ *  one type system, and the white/10 hairline is the same rule the
+ *  header closes with. */
+function SectionStrip({
   icon,
   title,
-  subtitle,
+  meta,
 }: {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   title: string;
-  subtitle?: string;
+  meta?: string;
 }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 mb-3 px-1">
-      <h2 className="text-[11px] uppercase tracking-[0.2em] font-extrabold text-white inline-flex items-center gap-2">
-        <span className="text-green-400">{icon}</span>
-        {title}
+    <div className="flex items-center justify-between gap-3 border-b border-white/10 bg-white/[0.02] px-5 py-2.5">
+      <h2 className="inline-flex min-w-0 items-center gap-2 font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-300">
+        {icon && <span className="shrink-0">{icon}</span>}
+        <span className="truncate">{title}</span>
       </h2>
-      {subtitle && (
-        <span className="text-[10px] text-ink-500 italic shrink-0">
-          {subtitle}
+      {meta && (
+        <span className="shrink-0 font-mono text-[9px] uppercase tracking-[0.14em] text-ink-600">
+          {meta}
         </span>
       )}
     </div>
   );
 }
 
-/** Game-style corner bracket marks. Render four small L-shaped
- *  marks at the corners of a relative container via pseudo-styled
- *  spans. Pure decoration. */
-function CornerBrackets() {
-  const base =
-    "pointer-events-none absolute w-3 h-3 border-green-400/55";
-  return (
-    <>
-      <span className={`${base} top-2 left-2 border-t border-l`} />
-      <span className={`${base} top-2 right-2 border-t border-r`} />
-      <span className={`${base} bottom-2 left-2 border-b border-l`} />
-      <span className={`${base} bottom-2 right-2 border-b border-r`} />
-    </>
-  );
-}
-
-/** Bitcoin ₿ glyph — inline SVG, no extra deps. */
 /* ── ParachuteGlyph ──────────────────────────────────────────────
  * lucide-react 0.451.0 ships NO parachute icon (verified against
  * dist/lucide-react.d.ts — importing `Parachute` is a type error and an
@@ -342,6 +325,9 @@ function ParachuteGlyph({ size = 15 }: { size?: number }) {
   );
 }
 
+/** Bitcoin ₿ glyph — inline SVG, no extra deps. Rendered in an ink tone
+ *  inside the countdown's label strip: the halving tie-in is structural
+ *  information, not an accent. */
 function BitcoinGlyph({
   size = 14,
   className,
