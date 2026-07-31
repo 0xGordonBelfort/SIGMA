@@ -34,9 +34,9 @@ Every fix was verified against the running app on **:3050**.
   **same main checkout**. Start with `preview_start {name: "sigma-3050"}`.
   The old :3050 process (trenches-preview worktree, 22 h old, stale Prisma client) was
   fast-forwarded to main and then replaced by this config. `/liveroom-v2-preview`,
-  `/foryou-preview`, `/clips`, `/api/cue-hearts` all verified 200 there.
+  `/preview?view=foryou`, `/clips`, `/api/cue-hearts` all verified 200 there.
 
-No-auth verification surfaces: `/foryou-preview`, `/diamonds-preview`, `/trade-view-v2`,
+No-auth verification surfaces: `/preview?view=foryou`, `/diamonds-preview`, `/trade-view-v2`,
 `/liveroom-v2-preview`, `/cue-card-review` (⚠️ the shell top bar is `hidden lg:block` — use a
 **≥1400 px viewport** or you will chase phantom failures).
 

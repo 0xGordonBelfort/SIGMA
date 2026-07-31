@@ -1,13 +1,13 @@
 "use client";
 
-// Client shell for /profile-preview — the REAL AppShell + ProfileHeader +
-// ProfileTabs on canned data (the ForYouPreviewClient convention). The
-// owner ⇄ visitor toggle remounts the header so both action clusters are
-// reviewable; the carousel + banner order and the round-32 tile styling
-// are the real components, not mocks.
+// Profile view of the consolidated /preview route — the REAL AppShell +
+// ProfileHeader + ProfileTabs on canned data. The owner ⇄ visitor toggle
+// remounts the header so both action clusters are reviewable; the carousel +
+// banner order and the round-32 tile styling are the real components, not
+// mocks. (Was /userprofile-preview until the four dev replicas were folded
+// into /preview?view=profile.)
 
 import { useState } from "react";
-import Link from "next/link";
 import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { ProfileHeader } from "@/app/(app)/profile/[username]/ProfileHeader";
@@ -22,6 +22,11 @@ import {
 import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import { getMockTerminalColumns } from "@/lib/terminal/source";
+
+// Fixture columns handed straight to the carousel (see the note at the top of
+// page.tsx): the preview never flips NEXT_PUBLIC_DEMO_MODE.
+const PREVIEW_COLUMNS = getMockTerminalColumns("trending");
 
 const STUB_USER = {
   id: "preview-user",
@@ -40,16 +45,41 @@ const STUB_USER = {
   referralCount: 42,
   streamCount: 7,
   postCount: 318,
+  // ACTIVE creator subscriptions to this account — the Subscribers tile.
+  subscriberCount: 1_284,
+  // Lifetime reactions received across every post — deliberately far larger
+  // than postCount (318 posts averaging ~300 reactions each).
+  heartsCount: 96_430,
   badges: [],
   followersCount: 12840,
   followingCount: 512,
   viewerFollows: true,
   notifyOn: "POSTS" as const,
-  mutualFollowers: [],
-  mutualCount: 0,
+  mutualFollowers: [
+    {
+      id: "mf1",
+      username: "lockedin",
+      displayName: "Locked In",
+      avatarUrl: null,
+    },
+    {
+      id: "mf2",
+      username: "wickpriest",
+      displayName: "Wick Priest",
+      avatarUrl: null,
+    },
+    {
+      id: "mf3",
+      username: "greenpill",
+      displayName: "Green Pill",
+      avatarUrl: null,
+    },
+  ],
+  mutualCount: 37,
   points: 12480,
   // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
-  // canonical badges (Δ team seats through the shared DeltaGlyph).
+  // canonical badges (Δ team seats through the shared DeltaGlyph). Every row
+  // carries a realistic memberCount — the bubble renders that number inside.
   communities: [
     {
       mint: "So1aRideVault1111111111111111111111111111",
@@ -115,7 +145,7 @@ export function ProfilePreviewClient() {
         userId="preview-user"
         displayName="Degen"
         avatarUrl={null}
-        points={0}
+        points={12480}
         viewerBadges={[]}
         linkedAccounts={[]}
       >
@@ -125,7 +155,7 @@ export function ProfilePreviewClient() {
         <div className="-mx-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
           <div className="lg:shrink-0">
             <FullMainBleed>
-              <PageRailAlternator />
+              <PageRailAlternator columns={PREVIEW_COLUMNS} />
             </FullMainBleed>
           </div>
           <div
@@ -167,7 +197,9 @@ export function ProfilePreviewClient() {
           </div>
         </div>
 
-        {/* Owner ⇄ visitor toggle — preview-only chrome. */}
+        {/* Owner ⇄ visitor toggle — preview-only chrome. Kept from the old
+            /userprofile-preview route; the cross-links to the other three
+            replicas are gone, replaced by the /preview view switcher. */}
         <button
           type="button"
           onClick={() => setOwner((v) => !v)}
@@ -175,15 +207,6 @@ export function ProfilePreviewClient() {
         >
           Viewing as: {owner ? "Owner" : "Visitor"} — switch
         </button>
-
-        {/* Preview-only chrome: client-side hop to the For You replica —
-            exercises the round-33 auto-retract-on-navigation rule. */}
-        <Link
-          href="/foryou-preview"
-          className="fixed bottom-28 right-6 z-[200] rounded-lg border border-white/15 bg-ink-800 px-3 py-2 text-[12px] font-bold text-white shadow-2xl hover:bg-ink-700 transition"
-        >
-          → For You preview
-        </Link>
       </AppShell>
     </TerminalModeProvider>
   );

@@ -33,6 +33,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 // Round 32 (item 7): the r30 slot registration (trending dropdown + gold Σ)
 // moved to the SHELL as defaults — no per-page top-bar wiring here anymore.
 import {
@@ -70,11 +71,17 @@ export function FeedTabs({
   initialForYou,
   initialForYouCursor = null,
   viewerUserId,
+  railColumns,
 }: {
   initialForYou: FeedItem[];
   /** Page-index cursor for the next For You page; null = exhausted. */
   initialForYouCursor?: number | null;
   viewerUserId?: string | null;
+  /** Optional host-supplied board columns for the trending carousel. When
+   *  ABSENT (every production call site) PageRailAlternator resolves its own
+   *  value exactly as before. Used by the dev-only /preview route so the
+   *  carousel renders populated without flipping NEXT_PUBLIC_DEMO_MODE. */
+  railColumns?: TerminalColumns;
 }) {
   const drawer = useNavDrawer();
   const [tab, setTab] = useState<Tab>("foryou");
@@ -471,8 +478,10 @@ export function FeedTabs({
       <div className="lg:shrink-0">
         <FullMainBleed>
           {/* No category prop — the carousel reads the app-wide trending
-              store the shell bar's default dropdown writes (round 32). */}
-          <PageRailAlternator />
+              store the shell bar's default dropdown writes (round 32).
+              `columns` is undefined everywhere but the dev /preview route,
+              where it hands the rail a fixture instead of live board data. */}
+          <PageRailAlternator columns={railColumns} />
         </FullMainBleed>
       </div>
 

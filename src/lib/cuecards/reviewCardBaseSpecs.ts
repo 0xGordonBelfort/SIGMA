@@ -126,7 +126,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "presale-timeline-embed",
-    context: "For You timeline -> a Sigma Pre-Sale shared/embedded in a post (the user's @earlybird screenshot). This seven-seg PreSaleCueCard grammar is what the Launchpad Pre-Sales grid / Terminal Pre-Sales tab / Docking Station Presales module render today; the timeline itself currently renders a shared launch via PostCard->LaunchCueCard compact (progress-bar chrome, not the 7-seg LCD). Live today: /trenches-preview (Pre-Sales grid). Design target: /foryou-preview.",
+    context: "For You timeline -> a Sigma Pre-Sale shared/embedded in a post (the user's @earlybird screenshot). This seven-seg PreSaleCueCard grammar is what the Launchpad Pre-Sales grid / Terminal Pre-Sales tab / Docking Station Presales module render today; the timeline itself currently renders a shared launch via PostCard->LaunchCueCard compact (progress-bar chrome, not the 7-seg LCD). Live today: /trenches-preview (Pre-Sales grid). Design target: /preview?view=foryou.",
     label: "PreSaleCueCard — timeline embed (shared in a post)",
     category: "Timeline",
     aspectRatio: "art 1:1 (aspect-square w-full); card ~224px wide, art + content-below",
@@ -159,7 +159,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "trending-rail-card",
-    context: "Sigma Terminal trending rail above the board -> the Dex-Boost carousel (DexBoostRail) + TrendingCueRail. Live: /trenches-preview, /rail-preview.",
+    context: "Sigma Terminal trending rail above the board -> the Dex-Boost carousel (DexBoostRail) + TrendingCueRail. Live: /trenches-preview, /preview?view=rail.",
     label: "TrendingRailCard",
     category: "Timeline",
     aspectRatio: "212 × 132 art (fixed w-[212px], art h-[132px]); ~212 × 156 total",
@@ -206,7 +206,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-space-card",
-    context: "For You timeline -> Live Spaces grid (LiveSpacesGrid in FeedTabs) and the Docking Station -> Live Spaces module; also the Launchpad live rail. Live: /foryou-preview.",
+    context: "For You timeline -> Live Spaces grid (LiveSpacesGrid in FeedTabs) and the Docking Station -> Live Spaces module; also the Launchpad live rail. Live: /preview?view=foryou.",
     label: "LiveSpaceCard",
     category: "Timeline",
     aspectRatio: "art 16:9 (aspect-[16/9]); w-full; target container ~250–360px",
@@ -222,7 +222,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "post-embed-token",
-    context: "For You / profile timeline -> a token shared as a quote-post or repost, embedded in a PostCard (quotedLaunch -> LaunchCueCard compact). Live: /foryou-preview.",
+    context: "For You / profile timeline -> a token shared as a quote-post or repost, embedded in a PostCard (quotedLaunch -> LaunchCueCard compact). Live: /preview?view=foryou.",
     label: "PostCard token embed (LaunchCueCard + MarketEngagementRow)",
     category: "Timeline",
     aspectRatio: "fixed h-[280px] cue frame + engagement row (max-w-md); target container ~600px",
@@ -237,7 +237,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "post-embed-market",
-    context: "For You / profile timeline -> a prediction market shared as a quote-post/repost, embedded in a PostCard (quotedMarket -> LivePredictionCard compact). Live: /foryou-preview.",
+    context: "For You / profile timeline -> a prediction market shared as a quote-post/repost, embedded in a PostCard (quotedMarket -> LivePredictionCard compact). Live: /preview?view=foryou.",
     label: "PostCard market embed (LivePredictionCard + MarketEngagementRow)",
     category: "Timeline",
     aspectRatio: "auto-height compact cue frame + engagement row (max-w-md); target container ~600px",
@@ -252,7 +252,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "discovery-token-bubble",
-    context: "For You timeline -> an algorithmic Discover token injection (DiscoveryCard, kind:token) the ranked feed splices between organic posts. Live: /foryou-preview.",
+    context: "For You timeline -> an algorithmic Discover token injection (DiscoveryCard, kind:token) the ranked feed splices between organic posts. Live: /preview?view=foryou.",
     label: "DiscoveryCard token (For You compact bubble)",
     category: "Timeline",
     aspectRatio: "full-bleed feed row; h-[280px] compact LaunchCueCard frame + engagement row; target container ~600px",
@@ -270,7 +270,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "discovery-market-bubble",
-    context: "For You timeline -> an algorithmic Discover prediction-market injection (DiscoveryCard, kind:market). Live: /foryou-preview.",
+    context: "For You timeline -> an algorithmic Discover prediction-market injection (DiscoveryCard, kind:market). Live: /preview?view=foryou.",
     label: "DiscoveryCard market (For You compact bubble)",
     category: "Timeline",
     aspectRatio: "full-bleed feed row; auto-height compact LivePredictionCard frame + engagement row; target container ~600px",
@@ -288,7 +288,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "clip-thumb-card",
-    context: "For You -> Clips tab -> the poster-thumbnail grid tile (ClipThumbCard in FeedTabs) that opens the ClipViewerModal reel. Live: /foryou-preview (Clips tab).",
+    context: "For You -> Clips tab -> the poster-thumbnail grid tile (ClipThumbCard in FeedTabs) that opens the ClipViewerModal reel. Live: /preview?view=foryou (Clips tab).",
     label: "ClipThumbCard (For You Clips bubble)",
     category: "Timeline",
     aspectRatio: "portrait 3:4 (aspect-[3/4]); w-full grid tile in a 2-up / 3-up clips grid",
@@ -323,7 +323,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "gated-content-wall",
-    context: "For You / profile timeline -> the locked stand-in a PostCard renders for a redacted subscriber-only post (GatedContentWall). Live: /foryou-preview (when a gated post is present).",
+    context: "For You / profile timeline -> the locked stand-in a PostCard renders for a redacted subscriber-only post (GatedContentWall). Live: /preview?view=foryou (when a gated post is present).",
     label: "GatedContentWall (subscriber-locked post)",
     category: "Timeline",
     aspectRatio: "w-full; h-[120px] (no media) or h-[220px] (has media); target container ~560px",
@@ -343,7 +343,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-space-overlay-ended",
-    context: "For You / profile timeline -> a linked live space in its ENDED state, embedded in a PostCard (post.stream) via LiveSpaceCardOverlay; also the profile page. Live: /foryou-preview / profile.",
+    context: "For You / profile timeline -> a linked live space in its ENDED state, embedded in a PostCard (post.stream) via LiveSpaceCardOverlay; also the profile page. Live: /preview?view=foryou / profile.",
     label: "LiveSpaceCardOverlay — ENDED (past-space recording card)",
     category: "Timeline",
     aspectRatio: "w-full aspect-[16/9] min-h-[240px]; target container ~560px",
@@ -363,7 +363,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "live-space-overlay-scheduled",
-    context: "For You / profile timeline -> a linked live space in its SCHEDULED (upcoming) state, embedded in a PostCard via LiveSpaceCardOverlay. Live: /foryou-preview / profile.",
+    context: "For You / profile timeline -> a linked live space in its SCHEDULED (upcoming) state, embedded in a PostCard via LiveSpaceCardOverlay. Live: /preview?view=foryou / profile.",
     label: "LiveSpaceCardOverlay — SCHEDULED (upcoming space card)",
     category: "Timeline",
     aspectRatio: "w-full; min-h-[200px] compact; target container ~560px",
@@ -1183,7 +1183,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Timeline (PostCard base + embeds) ───────────────────────────────
   {
     id: "postcard-base",
-    context: "For You / Following / profile timeline -> the standard X-style post row (the primary unit of the feed), FeedTabs.tsx. Live: /foryou-preview.",
+    context: "For You / Following / profile timeline -> the standard X-style post row (the primary unit of the feed), FeedTabs.tsx. Live: /preview?view=foryou.",
     label: "PostCard (base timeline post)",
     category: "Timeline",
     aspectRatio: "full-width post row; auto height; target container ~600px",
@@ -1198,7 +1198,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "postcard-quoted-embed",
-    context: "Inside a quote-post -> the compact quoted-post bubble a PostCard renders when post.quotedPost is set (the whole bubble links to the quoted author). Live: /foryou-preview.",
+    context: "Inside a quote-post -> the compact quoted-post bubble a PostCard renders when post.quotedPost is set (the whole bubble links to the quoted author). Live: /preview?view=foryou.",
     label: "PostCard — quoted-post embed bubble",
     category: "Timeline",
     aspectRatio: "compact embed bubble; auto height; target container ~560px",
@@ -1213,7 +1213,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   },
   {
     id: "postcard-presale-qcard",
-    context: "For You / profile timeline -> a shared PRESALE in a post (post.quotedLaunch phase='presale') renders through PostCard -> LaunchCueCard compact, whose isPresale branch shows full-bleed art + a green 'Presale' pill + a BLUE LINEAR raise progress bar. Live: /foryou-preview.",
+    context: "For You / profile timeline -> a shared PRESALE in a post (post.quotedLaunch phase='presale') renders through PostCard -> LaunchCueCard compact, whose isPresale branch shows full-bleed art + a green 'Presale' pill + a BLUE LINEAR raise progress bar. Live: /preview?view=foryou.",
     label: "PostCard — presale Q-card embed (LaunchCueCard compact)",
     category: "Timeline",
     aspectRatio: "compact cue Q-card + engagement row; target container ~560px",

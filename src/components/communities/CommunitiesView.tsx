@@ -21,6 +21,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -68,8 +69,15 @@ const MC_GLOW = { textShadow: "0 0 8px rgba(74,222,128,0.4)" } as const;
 
 export function CommunitiesView({
   communities,
+  railColumns,
 }: {
   communities: CommunityCardVM[];
+  /** Optional host-supplied board columns for the trending carousel below.
+   *  ABSENT on the real /communities route, where the rail keeps resolving
+   *  its own value (and its honest empty strip). The dev-only /preview route
+   *  passes a fixture so the rail renders populated there without touching
+   *  the app-wide NEXT_PUBLIC_DEMO_MODE flag. */
+  railColumns?: TerminalColumns;
 }) {
   const rewards = useDiamondRewards();
   const [q, setQ] = useState("");
@@ -283,7 +291,7 @@ export function CommunitiesView({
                alternator's honest empty strip until real board data exists
                (or NEXT_PUBLIC_DEMO_MODE=1 for design iteration). ────────── */}
         <div className="mt-6">
-          <PageRailAlternator />
+          <PageRailAlternator columns={railColumns} />
         </div>
 
         {/* ── All communities: head + controls ───────────────────────── */}
