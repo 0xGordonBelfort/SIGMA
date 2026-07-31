@@ -154,6 +154,8 @@ model User {
   orgWhitelistAdded       OrgWhitelistEntry[]       @relation("OrgWhitelistAdder")
   orgDiscountCodesCreated OrgDiscountCode[]
   discountRedemptions     DiscountRedemption[]      @relation("DiscountRedeemer")
+  // Up-to-two communities featured under this user's bio (item 9).
+  profilePinnedCommunities ProfilePinnedCommunity[]  @relation("ProfilePinnedCommunities")
   // Founder-assigned Δ badges — no org, no payment. See PlatformDeltaBadge.
   platformDeltaGrants     PlatformDeltaGrant[]      @relation("PlatformDeltaHolder")
   platformDeltaGranted    PlatformDeltaGrant[]      @relation("PlatformDeltaGranter")
@@ -2488,9 +2490,51 @@ model Community {
   // the join/leave transaction — applied only when a row is actually inserted/
   // deleted, so it composes under concurrency (row lock) and can't drift.
   memberCount Int                   @default(0)
+  // Profiles featuring this community under their bio (item 9).
+  pinnedBy    ProfilePinnedCommunity[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+// ──────────────────────────────────────────────────────────
+// PROFILE FEATURED COMMUNITIES — item 9
+//
+// The up-to-two community chips a user shows under their bio. Until this
+// model existed the profile read them from a DEMO_MODE fixture, and
+// PUT /api/me/communities validated a selection then returned 503
+// NOT_PROVISIONED because there was nowhere to put it.
+//
+// A JOIN TABLE rather than a String[]/Json column on User (the shape
+// UserDockConfig.modules uses for the dock stack) because these rows point
+// at real records: onDelete Cascade means a deleted community disappears
+// from every profile featuring it, where a JSON array of mints would
+// silently rot into dangling ids that each read path had to re-validate.
+//
+// The two-item cap is enforced in application code, not here — Postgres
+// cannot express "at most N rows per userId" as a column constraint, and a
+// trigger would be invisible to every reader. PUT /api/me/communities is
+// the single writer and already caps, dedupes and checks membership.
+// ──────────────────────────────────────────────────────────
+model ProfilePinnedCommunity {
+  id          String @id @default(cuid())
+  userId      String
+  communityId String
+  /// 0-based slot in the profile row. Stored rather than derived so a
+  /// reorder is a column update. Deliberately NOT unique per user: the
+  /// writer replaces the whole selection in one transaction, and a unique
+  /// index would collide mid-swap (Postgres checks per statement, not
+  /// deferred). Read with `orderBy: [{ position: "asc" }, { createdAt: "asc" }]`.
+  position  Int      @default(0)
+  createdAt DateTime @default(now())
+
+  user      User      @relation("ProfilePinnedCommunities", fields: [userId], references: [id], onDelete: Cascade)
+  community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+
+  // One pin per (user, community) — re-picking the same community is an
+  // idempotent upsert rather than a duplicate chip.
+  @@unique([userId, communityId])
+  @@index([userId, position])
 }
 
 // A user's membership in a token-gated community. One row per (community,
