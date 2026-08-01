@@ -10,6 +10,12 @@ import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { unstable_cache } from "next/cache";
+import {
+  ONBOARDING_PATH,
+  isOnboarded,
+  isOnboardingGateEnforced,
+  safeInternalPath,
+} from "@/app/onboarding/onboarding-state";
 
 // 30s-cached wrappers for the shell chrome ONLY (drawer-header PTS pill +
 // viewer badges). Profile pages, the points API and the gift flow keep
@@ -145,6 +151,55 @@ export default async function AppLayout({
       pathname && pathname.startsWith("/") && !pathname.startsWith("//")
         ? `/login?next=${encodeURIComponent(pathname)}`
         : "/login"
+    );
+  }
+
+  // ── ONBOARDING GATE ──────────────────────────────────────────
+  // A user must have chosen their @handle, profile picture, banner and
+  // bio before they reach the feed. This is THE gate, and it is here
+  // rather than in a client effect for the obvious reason: a client
+  // redirect is decoration — the RSC payload for /feed has already been
+  // rendered and shipped by the time it runs. This layout is the single
+  // place every authenticated (app) route funnels through, and it is a
+  // server component, so nothing routes around it.
+  //
+  // WHAT IS EXEMPT, AND WHY EACH IS SAFE — the exemption list is the
+  // route tree itself, not a path matcher, so it cannot drift:
+  //   · /onboarding (+ /onboarding/*) — outside the (app) group, so this
+  //     layout never runs for it. This is the anti-loop: the destination
+  //     of the redirect can never re-fire the redirect.
+  //   · /login, /signup — the (auth) group, also outside this layout. A
+  //     user who cannot sign in has nothing to onboard.
+  //   · /api/** — route handlers do not render layouts. Critical: the
+  //     onboarding screen itself calls /api/users/check-handle,
+  //     /api/upload/{avatar,banner}, /api/me/bootstrap and PATCH /api/me.
+  //     Gating those would make the gate unsatisfiable.
+  //   · static assets + /_next/** — never rendered through a layout, and
+  //     the root middleware already excludes them from its matcher.
+  //   · /frozen — outside this group on purpose. getCurrentUser() reports
+  //     frozen accounts as signed out, so they are handled above and can
+  //     always reach a page that lets them sign out.
+  //   · /welcome — outside this group; it runs the SAME check itself (see
+  //     src/app/welcome/page.tsx) so it is covered without being able to
+  //     bounce anywhere except /onboarding.
+  //   · the dev-only *-preview routes — outside this group, `notFound()`
+  //     unless NODE_ENV === "development", and sessionless by design.
+  //
+  // isOnboarded() is the ONE predicate (src/app/onboarding/onboarding-state.ts).
+  // /onboarding decides the opposite direction from the same function, so
+  // the two can never disagree and ping-pong. There is no `onboardedAt`
+  // column yet — the frozen-database handover carries the ALTER TABLE, and
+  // swapping to it is a one-line change inside that predicate.
+  if (isOnboardingGateEnforced() && !isOnboarded(user)) {
+    // Preserve the destination the same way the sign-in redirect above
+    // does, so a shared deep link survives setup instead of dumping the
+    // user on /feed. safeInternalPath rejects anything not same-origin
+    // and refuses to point back at /onboarding.
+    const from = safeInternalPath((await headers()).get("x-pathname"), "/feed");
+    redirect(
+      from === "/feed"
+        ? ONBOARDING_PATH
+        : `${ONBOARDING_PATH}?next=${encodeURIComponent(from)}`
     );
   }
 

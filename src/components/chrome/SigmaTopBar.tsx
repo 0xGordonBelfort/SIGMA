@@ -29,7 +29,6 @@ import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import {
   Search,
   ChevronLeft,
-  Crosshair,
   Mic,
   Radio,
   ChevronDown,
@@ -44,131 +43,13 @@ import {
 } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
+import { useQuickBuy } from "@/lib/quickbuy";
 import {
-  useQuickBuy,
-  writeQuickBuy,
-  QUICK_BUY_PRESETS,
-  QUICK_BUY_DEFAULTS,
-} from "@/lib/quickbuy";
-
-/* ── Round-20 Trade Settings building blocks (kit divergence) — the ⚡
-   panel grows into a full pump.fun-parity Trade Settings surface in OUR
-   #151815 idiom: section headers, desc'd number rows with unit suffixes,
-   the house switch, slippage slider, Reset/Done footer. ── */
-
-function SettingsSectionHeader({ label }: { label: string }) {
-  return (
-    <div className="mt-3.5 mb-1.5 px-1 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">
-      {label}
-    </div>
-  );
-}
-
-function SettingsSwitch({
-  checked,
-  onChange,
-  ariaLabel,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  ariaLabel: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      onClick={() => onChange(!checked)}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-green-500" : "bg-[#2a2e2a]"}`}
-    >
-      <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${checked ? "left-[18px]" : "left-0.5"}`}
-      />
-    </button>
-  );
-}
-
-function SettingsToggleRow({
-  label,
-  desc,
-  checked,
-  onChange,
-  icon,
-}: {
-  label: string;
-  desc: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  icon?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-start justify-between gap-3 px-1 py-1.5">
-      <div className="min-w-0">
-        <div className="flex items-center gap-2 text-[13px] font-bold text-white">
-          {icon}
-          {label}
-        </div>
-        <p className="mt-0.5 text-[10.5px] leading-snug text-[#8b938b]">{desc}</p>
-      </div>
-      <div className="pt-0.5">
-        <SettingsSwitch checked={checked} onChange={onChange} ariaLabel={label} />
-      </div>
-    </div>
-  );
-}
-
-/** Number row — label + one-line desc, unit-suffixed input on the right.
- *  Uncontrolled (defaultValue) so partial typing never fights the store;
- *  valid parses write immediately (probe-friendly). `resetNonce` remounts
- *  the input after Reset to defaults. */
-function SettingsNumberRow({
-  label,
-  desc,
-  value,
-  suffix,
-  step,
-  onCommit,
-  resetNonce,
-  testId,
-}: {
-  label: string;
-  desc: string;
-  value: number;
-  suffix: string;
-  step: number;
-  onCommit: (v: number) => void;
-  resetNonce: number;
-  testId?: string;
-}) {
-  return (
-    <div className="flex items-start justify-between gap-3 px-1 py-1.5">
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-bold text-white">{label}</div>
-        <p className="mt-0.5 text-[10.5px] leading-snug text-[#8b938b]">{desc}</p>
-      </div>
-      <label className="mt-0.5 flex h-8 w-[104px] shrink-0 items-center gap-1 rounded-lg border border-[#232723] bg-[#161916] px-2">
-        <input
-          key={resetNonce}
-          type="number"
-          inputMode="decimal"
-          step={step}
-          min={0}
-          defaultValue={value}
-          data-testid={testId}
-          onChange={(e) => {
-            const n = Number(e.target.value);
-            if (Number.isFinite(n) && n > 0) onCommit(n);
-          }}
-          className="min-w-0 flex-1 bg-transparent text-right font-mono text-[12px] font-bold tabular-nums text-white focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-        />
-        <span className="shrink-0 font-mono text-[10px] font-bold uppercase text-[#8b938b]">
-          {suffix}
-        </span>
-      </label>
-    </div>
-  );
-}
+  DockTakeoverFrame,
+  TakeoverModalShell,
+  useDockOrModal,
+} from "@/components/dock/useDockOrModal";
+import { TradeSettingsPanel } from "./TradeSettingsPanel";
 
 /* ── Watchlist dropdown (round 17) — DIVERGENCE from the canonical kit @
    e4d3cfc. When the host passes `watchlist`, the ⭐ button stops being a
@@ -523,13 +404,40 @@ export function SigmaTopBar({
   const [ownSearch, setOwnSearch] = useState("");
   const value = search ?? ownSearch;
   const onChange = onSearchChange ?? setOwnSearch;
-  // Quick Buy — the platform-wide one-click purchase preference. The dropdown
+  // Quick Buy — the platform-wide one-click purchase preference. The ⚡ panel
   // toggles it and picks the preset spend; every Buy button on the page reads
-  // the same store and swaps to the ⚡ face when armed.
+  // the same store and swaps to the ⚡ face when armed. Read here ONLY for the
+  // trigger's own armed styling/tooltip — the panel reads the same store
+  // itself, so neither presentation can hold a stale copy.
   const quickBuy = useQuickBuy();
-  const [qbOpen, setQbOpen] = useState(false);
-  // Round 20: remounts the uncontrolled settings inputs after Reset.
-  const [resetNonce, setResetNonce] = useState(0);
+  // ── ⚡ Trade Settings: the orb rule ──────────────────────────────────
+  // Same rule as Go Live (item 12), Max AI (item 14), the Diamond
+  // Leaderboard and the gold-Σ Dex Boosts: POPULATE THE DOCKING STATION
+  // when the orb is present (>=1440px AND a dock route / pageDock), fall
+  // back to a MODAL when it is not. The gate, extend-before-override
+  // ordering, identity-guarded release, pathname + unmount cleanup and the
+  // modal state all live in useDockOrModal — do not hand-roll them here.
+  //
+  // BOTH branches render the SAME <TradeSettingsPanel />. The dock branch
+  // must NOT portal (PurchaseDexBoostsModal's unconditional
+  // createPortal(document.body) is exactly what emptied the dock column
+  // before it grew variant="inline"); DockTakeoverFrame renders in place and
+  // the panel has no portal of its own.
+  const settings = useDockOrModal();
+  const settingsOpen = settings.isDocked || settings.modalOpen;
+  const openSettings = () => {
+    // The ⚡ button was a dropdown toggle and stays one: a second click on an
+    // open panel closes it, in either presentation.
+    if (settingsOpen) {
+      settings.close();
+      return;
+    }
+    settings.open((close) => (
+      <DockTakeoverFrame label="Trade Settings" onClose={close}>
+        <TradeSettingsPanel onDone={close} />
+      </DockTakeoverFrame>
+    ));
+  };
   return (
     <div className="flex h-[60px] items-center gap-3 bg-[#0e100e] px-4">
       <button
@@ -609,205 +517,47 @@ export function SigmaTopBar({
             />
           </button>
         )}
-        <div className="relative shrink-0">
-          <button
-            type="button"
-            aria-expanded={qbOpen}
-            aria-label="Quick Buy settings"
-            onClick={() => setQbOpen((o) => !o)}
-            title={quickBuy.on ? `Quick Buy is ON — ◎ ${quickBuy.amountSol} per buy` : "Quick Buy is OFF"}
-            className={`inline-flex h-full w-10 items-center justify-center rounded-lg border transition active:scale-[0.98] ${
-              quickBuy.on || qbOpen
-                ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"
-                : "border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
-            }`}
+        {/* ⚡ Trade Settings — the orb rule (see openSettings above): dock
+            takeover where a Docking Station column exists, modal fallback
+            everywhere else. Both branches render the SAME
+            <TradeSettingsPanel />, which reads the Quick Buy store itself. */}
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={settingsOpen}
+          aria-label="Quick Buy settings"
+          onClick={openSettings}
+          title={quickBuy.on ? `Quick Buy is ON — ◎ ${quickBuy.amountSol} per buy` : "Quick Buy is OFF"}
+          className={`inline-flex h-full w-10 shrink-0 items-center justify-center rounded-lg border transition active:scale-[0.98] ${
+            quickBuy.on || settingsOpen
+              ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"
+              : "border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
+          }`}
+        >
+          {/* Icon-only trigger (round-14 user ask; the canonical kit @
+              e4d3cfc showed "Quick Buy" + the ◎ amount chip + a chevron —
+              divergence). Armed coloring and tooltip unchanged. */}
+          <Zap size={16} className={quickBuy.on ? "fill-green-300 text-green-300" : ""} />
+        </button>
+        {/* Fallback presentation ONLY — the docked branch renders through
+            setDockOverride, not here. This shell portals to <body>, which is
+            right for a modal (the bar sits inside a `hidden lg:block`
+            wrapper) and is precisely what the DOCK branch must never do. */}
+        {settings.modalOpen && (
+          <TakeoverModalShell
+            icon={<Zap size={15} />}
+            title="Trade Settings"
+            subtitle="Quick Buy amount, slippage, priority fee and execution behavior."
+            ariaLabel="Trade settings"
+            onClose={settings.close}
           >
-            {/* Icon-only trigger (round-14 user ask; the canonical kit @
-                e4d3cfc showed "Quick Buy" + the ◎ amount chip + a chevron —
-                divergence). Armed coloring, tooltip and the dropdown are
-                unchanged. */}
-            <Zap size={16} className={quickBuy.on ? "fill-green-300 text-green-300" : ""} />
-          </button>
-
-          {qbOpen && (
-            <>
-              <button type="button" aria-hidden tabIndex={-1} onClick={() => setQbOpen(false)} className="fixed inset-0 z-40 cursor-default" />
-              {/* Round 20 (kit divergence): the ⚡ dropdown is a FULL Trade
-                  Settings panel — pump.fun's content structure (EXECUTION:
-                  slippage/priority fee/MEV/tip · BEHAVIOR: auto-approve +
-                  our Sniper Gas · Reset/Done footer) in our #151815 idiom,
-                  keeping the Quick Buy master toggle + SOL presets on top.
-                  Scrollable body so it always fits in-viewport at 1280. */}
-              <div
-                data-testid="trade-settings-panel"
-                className="absolute right-0 top-[calc(100%+8px)] z-50 flex max-h-[min(76vh,660px)] w-[320px] flex-col overflow-hidden rounded-xl border border-[#232723] bg-[#151815] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
-              >
-                <div className="min-h-0 flex-1 overflow-y-auto p-3.5 pt-3">
-                {/* on/off */}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={quickBuy.on}
-                  onClick={() => writeQuickBuy({ ...quickBuy, on: !quickBuy.on })}
-                  className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left"
-                >
-                  <span className="flex items-center gap-2 text-[13px] font-bold text-white">
-                    <Zap size={14} className={quickBuy.on ? "fill-green-300 text-green-300" : "text-[#8b938b]"} />
-                    Quick Buy
-                  </span>
-                  <span
-                    className={`relative h-5 w-9 rounded-full transition-colors ${quickBuy.on ? "bg-green-500" : "bg-[#2a2e2a]"}`}
-                  >
-                    <span
-                      className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${quickBuy.on ? "left-[18px]" : "left-0.5"}`}
-                    />
-                  </span>
-                </button>
-                <p className="mt-1 px-1 text-[10.5px] leading-snug text-[#8b938b]">
-                  One click buys instantly at your preset amount — every Buy button becomes ⚡.
-                </p>
-                {/* presets */}
-                <div className="mt-3 grid grid-cols-5 gap-1.5">
-                  {QUICK_BUY_PRESETS.map((amt) => (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() =>
-                        writeQuickBuy({ ...quickBuy, on: true, amountSol: amt })
-                      }
-                      aria-pressed={quickBuy.amountSol === amt}
-                      className={`h-8 rounded-lg font-mono text-[11px] font-extrabold tabular-nums transition ${
-                        quickBuy.amountSol === amt
-                          ? "bg-green-500/20 text-green-300 shadow-[inset_0_0_0_1px_rgba(74,222,128,0.4)]"
-                          : "bg-[#161916] text-[#8b938b] shadow-[inset_0_0_0_1px_#232723] hover:text-white"
-                      }`}
-                    >
-                      {amt}
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-1.5 px-1 text-right font-mono text-[9.5px] uppercase tracking-wider text-[#8b938b]">SOL per buy</p>
-
-                {/* ── EXECUTION ────────────────────────────────────── */}
-                <SettingsSectionHeader label="Execution" />
-                <div className="px-1 pt-1">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13px] font-bold text-white">Max slippage</div>
-                      <p className="mt-0.5 text-[10.5px] leading-snug text-[#8b938b]">
-                        Largest price move you&apos;ll accept before the trade fails.
-                      </p>
-                    </div>
-                    <label className="mt-0.5 flex h-8 w-[84px] shrink-0 items-center gap-1 rounded-lg border border-[#232723] bg-[#161916] px-2">
-                      <input
-                        key={resetNonce}
-                        type="number"
-                        inputMode="decimal"
-                        step={1}
-                        min={0}
-                        max={100}
-                        defaultValue={quickBuy.maxSlippagePct}
-                        data-testid="setting-slippage"
-                        onChange={(e) => {
-                          const n = Number(e.target.value);
-                          if (Number.isFinite(n) && n > 0 && n <= 100)
-                            writeQuickBuy({ ...quickBuy, maxSlippagePct: n });
-                        }}
-                        className="min-w-0 flex-1 bg-transparent text-right font-mono text-[12px] font-bold tabular-nums text-white focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                      />
-                      <span className="shrink-0 font-mono text-[10px] font-bold text-[#8b938b]">%</span>
-                    </label>
-                  </div>
-                  {/* slider — tracks + drives the same store value */}
-                  <input
-                    type="range"
-                    min={1}
-                    max={50}
-                    step={1}
-                    value={Math.min(50, Math.max(1, Math.round(quickBuy.maxSlippagePct)))}
-                    aria-label="Max slippage slider"
-                    data-testid="setting-slippage-slider"
-                    onChange={(e) =>
-                      writeQuickBuy({ ...quickBuy, maxSlippagePct: Number(e.target.value) })
-                    }
-                    className="mt-2 h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2a2e2a] accent-green-400"
-                  />
-                </div>
-                <SettingsNumberRow
-                  label="Priority fee"
-                  desc="Paid to validators to land your trade faster on-chain."
-                  value={quickBuy.priorityFeeSol}
-                  suffix="SOL"
-                  step={0.001}
-                  resetNonce={resetNonce}
-                  testId="setting-priority-fee"
-                  onCommit={(v) => writeQuickBuy({ ...quickBuy, priorityFeeSol: v })}
-                />
-                <SettingsToggleRow
-                  label="MEV protection"
-                  desc="Route buys through the Jito block engine as a bundle instead of the public mempool. Costs a 0.001 SOL tip per trade (Jito requires one). Needs NEXT_PUBLIC_JITO_RELAY_URL — without it this stays off and trades go out normally."
-                  checked={quickBuy.mevProtection}
-                  onChange={(v) => writeQuickBuy({ ...quickBuy, mevProtection: v })}
-                />
-                <SettingsNumberRow
-                  label="Tip"
-                  desc="Extra incentive paid to the relay to confirm sooner."
-                  value={quickBuy.tipSol}
-                  suffix="SOL"
-                  step={0.001}
-                  resetNonce={resetNonce}
-                  testId="setting-tip"
-                  onCommit={(v) => writeQuickBuy({ ...quickBuy, tipSol: v })}
-                />
-
-                {/* ── BEHAVIOR ─────────────────────────────────────── */}
-                <SettingsSectionHeader label="Behavior" />
-                <SettingsToggleRow
-                  label="Auto-approve trades"
-                  desc="Not active yet — the trade path still asks your wallet to confirm every buy and sell."
-                  checked={quickBuy.autoApprove}
-                  onChange={(v) => writeQuickBuy({ ...quickBuy, autoApprove: v })}
-                />
-                {/* Sniper Gas (round-14; crosshair only while ON — r15). */}
-                <SettingsToggleRow
-                  label="Sniper Gas"
-                  desc="Not active yet — priority fee comes from ⚡ Trade Settings; this toggle does not raise it."
-                  checked={quickBuy.sniperGas}
-                  onChange={(v) => writeQuickBuy({ ...quickBuy, sniperGas: v })}
-                  icon={
-                    quickBuy.sniperGas ? (
-                      <Crosshair size={14} className="text-amber-300" />
-                    ) : undefined
-                  }
-                />
-                </div>
-
-                {/* Footer — Reset to defaults · Done */}
-                <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#232723] px-3.5 py-2.5">
-                  <button
-                    type="button"
-                    data-testid="settings-reset"
-                    onClick={() => {
-                      writeQuickBuy({ ...QUICK_BUY_DEFAULTS });
-                      setResetNonce((n) => n + 1);
-                    }}
-                    className="text-[11.5px] font-bold text-[#8b938b] transition hover:text-white"
-                  >
-                    Reset to defaults
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="settings-done"
-                    onClick={() => setQbOpen(false)}
-                    className="inline-flex h-8 items-center rounded-lg bg-green-500 px-4 text-[12px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.97]"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+            {/* A definite height, so the panel's footer pins and its body
+                scrolls rather than the frame's max-height clipping it. */}
+            <div className="flex h-[min(620px,calc(90vh-92px))] min-h-0 flex-col">
+              <TradeSettingsPanel onDone={settings.close} />
+            </div>
+          </TakeoverModalShell>
+        )}
         <WalletDropdown />
         <div className="relative">
           <button
