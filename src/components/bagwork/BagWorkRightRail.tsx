@@ -12,6 +12,32 @@ import { formatCompactAmount, formatUsd } from "@/lib/bagwork/format";
 import { UserShareMenu } from "./UserShareMenu";
 import type { BagWorkEligibility, HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "@/lib/bagwork/types";
 
+/**
+ * Payout / earner row shell — always a profile link.
+ *
+ * NOTE for anyone tempted to gate this on isDemoCohortHandle the way the
+ * leaderboard / diamonds / callout panels do: that guard exists because those
+ * handles used to 404. They no longer do — /profile/[username] falls through
+ * to demoPersonaProfile() for the canonical cohort under DEMO_MODE (verified:
+ * all eight personas resolve), and the Bag Work rail is populated exclusively
+ * from that cohort. Keep it a link.
+ */
+function RowShell({
+  username,
+  className,
+  children,
+}: {
+  username: string;
+  className: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Link href={`/profile/${username}`} className={className}>
+      {children}
+    </Link>
+  );
+}
+
 const MEDAL = ["#ffd76a", "#d6d6de", "#e0a06a"];
 
 const VIA_LABEL: Record<string, string> = {
@@ -172,9 +198,9 @@ export function BagWorkRightRail({
             {recentPayouts.map((p) => {
               const amount = p.amountUsd != null ? formatUsd(p.amountUsd) : `${p.amountCompact} ${p.symbol}`;
               return (
-                <Link
+                <RowShell
                   key={p.id}
-                  href={`/profile/${p.username}`}
+                  username={p.username}
                   className="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-green-500/[0.04]"
                 >
                   <CircleAvatar src={p.avatarUrl} alt={p.username} size={28} className="shrink-0" />
@@ -188,7 +214,7 @@ export function BagWorkRightRail({
                   <span className="shrink-0 opacity-40 transition-opacity group-hover:opacity-100">
                     <UserShareMenu user={{ username: p.username, avatarUrl: p.avatarUrl, context: `+${amount} payout` }} />
                   </span>
-                </Link>
+                </RowShell>
               );
             })}
           </div>
@@ -215,9 +241,9 @@ export function BagWorkRightRail({
                   : formatCompactAmount(e.totalUsdc);
               const medal = e.rank <= 3 ? MEDAL[e.rank - 1] : null;
               return (
-                <Link
+                <RowShell
                   key={e.id}
-                  href={`/profile/${e.username}`}
+                  username={e.username}
                   className="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-green-500/[0.04]"
                 >
                   <span
@@ -244,7 +270,7 @@ export function BagWorkRightRail({
                       user={{ username: e.username, avatarUrl: e.avatarUrl, context: `#${e.rank} top earner · ${glyph} ${value}` }}
                     />
                   </span>
-                </Link>
+                </RowShell>
               );
             })}
           </div>

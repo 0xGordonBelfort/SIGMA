@@ -2,108 +2,187 @@ import Image from "next/image";
 import type { CSSProperties } from "react";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { getPersonaByHandle, type MockPersona } from "@/lib/mock-content";
 import styles from "./landing.module.css";
 
-// Floating social-proof notifications for the landing hero. Confined to two
+// Floating social-proof notifications for the landing hero. Confined to four
 // zones — one cycling slot in the top-left, three drifting across the bottom
 // (under the signup card) — so they never cover the headline or buttons.
 //
-// Pure CSS animation (no client JS) — this stays a server component. The
-// avatar is the shared default profile image for now; swap to per-user images
-// once real data is wired.
+// Pure CSS animation (no client JS) — this stays a server component.
+//
+// ONE CAST, ONE STORY. Every handle, avatar and badge here is pulled from the
+// canonical PERSONAS in src/lib/mock-content.ts, and every event names a
+// canonical FAKE_SIGMA_LAUNCHES ticker. The front door is the first thing the
+// audience reads: a name here that appears nowhere else in the app (or worse,
+// the same person under a second handle) is what makes a demo feel fake. Do
+// not hand-write a handle in this file — add the persona to mock-content and
+// reference it by its canonical username.
+//
+// DEMO_MODE. This whole module is fixture content — invented Diamond pulls,
+// invented SOL amounts. With NEXT_PUBLIC_DEMO_MODE off the landing renders its
+// hero and signup card with no fabricated activity at all.
 
 type Accent = "green" | "gold" | "value";
 type Segment = { text: string; accent?: Accent };
 
 const ACCENT: Record<Accent, string> = {
-  green: "#86efac", // green-300 — products (predictions, memes)
-  gold: "#fcd34d", // amber-300 — Gold Diamonds
+  green: "#86efac", // green-300 — products (tokens, predictions, spaces)
+  gold: "#fcd34d", // amber-300 — Gold Diamonds / Vault
   value: "#e6edf0", // near-white — SOL amounts
 };
 
 interface Bubble {
-  handle: string;
-  goldCheck?: boolean;
-  delta?: boolean;
+  /** Canonical persona username (no @) — resolved against PERSONAS. */
+  persona: string;
   message: Segment[];
   pos: CSSProperties;
-  delay: string;
+  /** Seconds into the 30s loop at which this bubble appears. */
+  at: number;
 }
 
+/* ── Zones ────────────────────────────────────────────────────────────
+   Four fixed anchors. Entries sharing a zone are spaced 10s apart so two
+   never stack on the same coordinates (each bubble is on screen ~3.3s). */
+const TOP_LEFT: CSSProperties = { top: 20, left: 24 };
+const BOTTOM_LEFT: CSSProperties = { bottom: 12, left: 22 };
+const BOTTOM_MID: CSSProperties = { bottom: 12, left: 235 };
+const BOTTOM_RIGHT: CSSProperties = { bottom: 12, right: 22 };
+
+/* Twelve events on a 30s loop (one every 2.5s). The previous five-item list
+   repeated every 15s, which is very visible when the landing is held on
+   screen while someone talks over it. */
 const BUBBLES: Bubble[] = [
   {
-    handle: "@maya",
-    goldCheck: true,
-    delta: true,
+    persona: "shippingdaily", // Maya
     message: [{ text: "just pulled a " }, { text: "Gold Diamond", accent: "gold" }],
-    pos: { top: 20, left: 24 },
-    delay: "0s",
+    pos: TOP_LEFT,
+    at: 0,
   },
   {
-    handle: "@sol_sara",
-    goldCheck: true,
-    message: [{ text: "just created a " }, { text: "prediction market", accent: "green" }],
-    pos: { top: 20, left: 24 },
-    delay: "-7.5s",
+    persona: "kirawave", // Kira
+    message: [{ text: "just aped into " }, { text: "$MICHI", accent: "green" }],
+    pos: BOTTOM_LEFT,
+    at: 2.5,
   },
   {
-    handle: "@0xkai",
-    goldCheck: true,
-    delta: true,
+    persona: "tobimakes", // Tobi
     message: [{ text: "just sold a Diamond for " }, { text: "647 SOL", accent: "value" }],
-    pos: { bottom: 12, left: 22 },
-    delay: "-3s",
+    pos: BOTTOM_MID,
+    at: 5,
   },
   {
-    handle: "@degenz",
-    message: [{ text: "just traded a " }, { text: "meme", accent: "green" }],
-    pos: { bottom: 12, left: 235 },
-    delay: "-6s",
+    persona: "junodelta", // Juno
+    message: [{ text: "just created a " }, { text: "prediction market", accent: "green" }],
+    pos: BOTTOM_RIGHT,
+    at: 7.5,
   },
   {
-    handle: "@juno_eth",
-    goldCheck: true,
+    persona: "ariascout", // Aria
+    message: [{ text: "just bought " }, { text: "$WIF", accent: "green" }],
+    pos: TOP_LEFT,
+    at: 10,
+  },
+  {
+    persona: "leofounder", // Leo
+    message: [{ text: "just funded a bounty for " }, { text: "40 SOL", accent: "value" }],
+    pos: BOTTOM_LEFT,
+    at: 12.5,
+  },
+  {
+    persona: "ronanmint", // Ronan
+    message: [{ text: "just won a " }, { text: "Vault drop", accent: "gold" }],
+    pos: BOTTOM_MID,
+    at: 15,
+  },
+  {
+    persona: "ashbuilds", // Ash
+    message: [{ text: "just went live in a " }, { text: "Space", accent: "green" }],
+    pos: BOTTOM_RIGHT,
+    at: 17.5,
+  },
+  {
+    persona: "tobimakes", // Tobi
+    message: [{ text: "just aped into " }, { text: "$BONK", accent: "green" }],
+    pos: TOP_LEFT,
+    at: 20,
+  },
+  {
+    persona: "kirawave", // Kira
     message: [{ text: "just sold a Diamond for " }, { text: "312 SOL", accent: "value" }],
-    pos: { bottom: 12, right: 22 },
-    delay: "-10.5s",
+    pos: BOTTOM_LEFT,
+    at: 22.5,
+  },
+  {
+    persona: "junodelta", // Juno
+    message: [{ text: "just bought " }, { text: "$GOAT", accent: "green" }],
+    pos: BOTTOM_MID,
+    at: 25,
+  },
+  {
+    persona: "shippingdaily", // Maya
+    message: [{ text: "just joined the " }, { text: "$RAKEN presale", accent: "green" }],
+    pos: BOTTOM_RIGHT,
+    at: 27.5,
   },
 ];
 
+/** Gold check = any badge that carries one (FOUNDER). Σ marker = any org
+ *  affiliation (Delta Labs, Pump Collective). Data-driven so a badge change in
+ *  mock-content.ts can't leave the landing showing a stale verification. */
+function badgesOf(p: MockPersona) {
+  return {
+    goldCheck: p.badges.some((b) => b.goldCheck),
+    sigma: p.badges.some((b) => b.kind === "ORG"),
+  };
+}
+
 export function ActivityBubbles() {
+  if (!DEMO_MODE) return null;
+
   return (
     <>
-      {BUBBLES.map((b, i) => (
-        <div
-          key={i}
-          aria-hidden
-          className={styles.bubble}
-          style={{ position: "absolute", zIndex: 5, animationDelay: b.delay, ...b.pos }}
-        >
-          <div className="inline-flex items-center gap-[9px] whitespace-nowrap rounded-[13px] border border-[#303035] bg-[#1a1a1e]/90 py-[7px] pl-[7px] pr-[13px] shadow-[0_12px_28px_-12px_rgba(0,0,0,0.75)] backdrop-blur-sm">
-            <Image
-              src="/Anchor.jpg"
-              alt=""
-              width={30}
-              height={30}
-              className="h-[30px] w-[30px] shrink-0 rounded-[9px] object-cover"
-            />
-            <span className="flex flex-col leading-[1.3]">
-              <span className="flex items-center gap-1 text-[12.5px] font-bold text-white">
-                {b.handle}
-                {b.goldCheck && <VerifiedCheck size={14} />}
-                {b.delta && <SigmaBadge size={14} />}
+      {BUBBLES.map((b, i) => {
+        const persona = getPersonaByHandle(b.persona);
+        // A typo'd handle silently drops the bubble rather than rendering an
+        // @handle that exists nowhere else in the demo.
+        if (!persona) return null;
+        const { goldCheck, sigma } = badgesOf(persona);
+
+        return (
+          <div
+            key={i}
+            aria-hidden
+            className={styles.bubble}
+            style={{ position: "absolute", zIndex: 5, animationDelay: `${b.at}s`, ...b.pos }}
+          >
+            <div className="inline-flex items-center gap-[9px] whitespace-nowrap rounded-[13px] border border-[#303035] bg-[#1a1a1e]/90 py-[7px] pl-[7px] pr-[13px] shadow-[0_12px_28px_-12px_rgba(0,0,0,0.75)] backdrop-blur-sm">
+              <Image
+                src={persona.avatarUrl}
+                alt=""
+                width={30}
+                height={30}
+                className="h-[30px] w-[30px] shrink-0 rounded-[9px] bg-[#26262c] object-cover"
+              />
+              <span className="flex flex-col leading-[1.3]">
+                <span className="flex items-center gap-1 text-[12.5px] font-bold text-white">
+                  @{persona.username}
+                  {goldCheck && <VerifiedCheck size={14} />}
+                  {sigma && <SigmaBadge size={14} />}
+                </span>
+                <span className="text-[11.5px] font-normal text-[#8B98A5]">
+                  {b.message.map((s, j) => (
+                    <span key={j} style={s.accent ? { color: ACCENT[s.accent] } : undefined}>
+                      {s.text}
+                    </span>
+                  ))}
+                </span>
               </span>
-              <span className="text-[11.5px] font-normal text-[#8B98A5]">
-                {b.message.map((s, j) => (
-                  <span key={j} style={s.accent ? { color: ACCENT[s.accent] } : undefined}>
-                    {s.text}
-                  </span>
-                ))}
-              </span>
-            </span>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </>
   );
 }

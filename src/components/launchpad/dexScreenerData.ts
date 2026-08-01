@@ -7,6 +7,8 @@
 // flag (no such flag exists in the real data, so we invent it ~60/40 here).
 
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
 
 export type DexSubTab =
   | "watchlist"
@@ -169,26 +171,59 @@ function rnd(ticker: string, salt: string): number {
 
 function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow {
   const t = spec.ticker;
+  // ── Canonical alignment (DEMO_MODE only) ─────────────────────────────
+  // 24 of the 50 tickers below ALSO appear on the Terminal board, the
+  // trending rail and their own detail page. Those surfaces read the one
+  // market table in src/lib/launchpad/demoLaunches.ts, while this file used
+  // to hash its own market cap / price / change off the ticker — so $POPCAT
+  // was a $940M token on the board and a $77M token here, and $BONK wore
+  // 🐕 there and 🔨 here. In DEMO_MODE the canonical row wins outright
+  // (identity, mint AND market), so a ticker reads identically everywhere.
+  //
+  // GATED because this universe is not demo-only: buildDexRows() also feeds
+  // the shell top bar's watchlist + Live Spaces dropdown and the DEX boost
+  // rail, none of which check the flag. With DEMO_MODE off `canon` stays
+  // null and every row below is byte-identical to what it is today.
+  const canon = DEMO_MODE ? canonicalMarketForTicker(t) : null;
   // Price: log-spread from ~$0.00002 to ~$45.
-  const priceUsd = +(0.00002 * Math.pow(10, rnd(t, "price") * 6.35)).toPrecision(3);
+  const priceUsd =
+    canon?.priceUsd ??
+    +(0.00002 * Math.pow(10, rnd(t, "price") * 6.35)).toPrecision(3);
   // Market cap: $60k → ~$2.1B (log-spread).
-  const marketCapUsd = Math.round(60_000 * Math.pow(10, rnd(t, "mc") * 4.55));
-  const volumeUsd24h = Math.round(marketCapUsd * (0.05 + rnd(t, "vol") * 0.85));
+  const marketCapUsd =
+    canon?.marketCapUsd ??
+    Math.round(60_000 * Math.pow(10, rnd(t, "mc") * 4.55));
+  const volumeUsd24h =
+    canon?.volumeUsd24h ??
+    Math.round(marketCapUsd * (0.05 + rnd(t, "vol") * 0.85));
   // 24h transaction count ≈ volume / average trade size ($180–$3.2k, seeded).
   const avgTradeUsd = 180 + rnd(t, "avgtrade") * 3_000;
   const txns24h = Math.max(1, Math.round(volumeUsd24h / avgTradeUsd));
   const liquidityUsd = Math.round(marketCapUsd * (0.02 + rnd(t, "liq") * 0.11));
-  const change24h = +(-50 + rnd(t, "chg") * 300).toFixed(1); // -50% .. +250%
+  const change24h =
+    canon?.change24h ?? +(-50 + rnd(t, "chg") * 300).toFixed(1); // -50% .. +250%
   // Shorter windows trend smaller in magnitude than 24h.
   const change5m = +(-4 + rnd(t, "5m") * 9).toFixed(1); // -4% .. +5%
   const change1h = +(-11 + rnd(t, "1h") * 24).toFixed(1); // -11% .. +13%
   const change6h = +(-26 + rnd(t, "6h") * 58).toFixed(1); // -26% .. +32%
-  const holders = Math.floor(120 + rnd(t, "hold") * 240_000);
-  const ageHours = Math.floor(rnd(t, "age") * 900); // 0 .. ~37d
+  const holders = canon?.holders ?? Math.floor(120 + rnd(t, "hold") * 240_000);
+  // Canonical rows carry the age stamped on their launchedAt, so a token the
+  // board calls "4m old" is not simultaneously 26 days old here.
+  const ageHours =
+    canon != null
+      ? Math.max(0, Math.floor(canon.ageMin / 60))
+      : Math.floor(rnd(t, "age") * 900); // 0 .. ~37d
   const diamonds = Math.floor(1_000 + rnd(t, "dia") * 920_000);
   const hearts = Math.floor(40 + rnd(t, "hrt") * 42_000);
+  // …and their own lifecycle column, so a graduated token can't be
+  // re-bucketed as a New Pair here and contradict the board.
   const bucket: DexRow["bucket"] =
-    ageHours < 24 ? "new" : marketCapUsd > 450_000_000 ? "graduated" : "mid";
+    canon?.bucket ??
+    (ageHours < 24
+      ? "new"
+      : marketCapUsd > 450_000_000
+        ? "graduated"
+        : "mid");
   // ~60% Sigma-launched, deterministic.
   const isSigma = hash(t + ":sig") % 5 < 3;
   // One headline contract perk per token (~50% of Sigma pools carry one);
@@ -215,16 +250,19 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   const hasBanner = hash(t + ":hasbanner") % 4 !== 0;
 
   const launch: FakeSigmaLaunch = {
-    mint: `${t.toLowerCase()}sigmadex`,
+    // Canonical rows keep their REAL fixture mint so a click from the
+    // screener opens the SAME entry the board opens (getTerminalEntryByMint
+    // resolves it) rather than a screener-only twin of the token.
+    mint: canon?.mint ?? `${t.toLowerCase()}sigmadex`,
     ticker: t,
-    name: spec.name,
-    emoji: spec.emoji,
+    name: canon?.name ?? spec.name,
+    emoji: canon?.emoji ?? spec.emoji,
     imageUrl: null,
     logoUrl: null,
     bannerUrl: hasBanner ? bannerPick.url : null,
     bannerMediaType: bannerPick.type,
     tagline: TAGLINES[hash(t + ":tag") % TAGLINES.length],
-    creator: HANDLES[hash(t + ":h") % HANDLES.length],
+    creator: canon?.creator ?? HANDLES[hash(t + ":h") % HANDLES.length],
     kind: "fair",
     // "mid" rows are still ON the curve — the screener's own icon grid
     // shows "Not graduated yet" for them, and TradeViewV2's BondingBar
@@ -236,6 +274,9 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     change24h,
     marketCapUsd,
     volumeUsd24h,
+    // Canonical ATH comes from the one table; non-canonical rows leave it
+    // undefined so the card derives its own placeholder exactly as before.
+    ...(canon?.athUsd != null ? { athUsd: canon.athUsd } : {}),
     holders,
     raisedSol: null,
     graduationSol: 116,

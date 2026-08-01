@@ -17,9 +17,16 @@ import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
-import { demoCollections } from "@/lib/collections/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { demoDiamonds, type DiamondItemVM } from "@/lib/collections/demoDiamonds";
+// The landing's fixture cast is the SHARED cohort (PERSONAS), not a board of
+// its own invented creators — see lib/diamonds/demoCohort.ts for why. Both
+// builders are empty with the flag off.
+import {
+  demoCohortCollections,
+  demoCohortDiamondItems,
+  type CohortCollectionVM,
+} from "@/lib/diamonds/demoCohort";
+import { type DiamondItemVM } from "@/lib/collections/demoDiamonds";
 import { demoAuctions } from "@/lib/auctions/demo";
 import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
 import type { AuctionVM } from "@/lib/auctions/types";
@@ -29,7 +36,14 @@ import { CollectionShareMenu } from "./CollectionShareMenu";
 import { TrendingDiamondCard } from "./TrendingDiamondCard";
 import { useCollectionHeart } from "./useCollectionHeart";
 
-type SortKey = "price" | "minted" | "hearts";
+type SortKey = "price" | "floor" | "volume" | "minted" | "hearts";
+
+/** Secondary-market cell: "◎ 0.71", or an em-dash when the collection hasn't
+ *  traded yet (an UPCOMING drop has no floor — printing ◎ 0 would invent a
+ *  market for something that hasn't minted). */
+function fmtSol(v: number | undefined): string {
+  return v === undefined ? "—" : `◎ ${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+}
 
 function priceGlyph(c: CollectionVM) {
   return c.currency === "SOL" ? "◎" : "◆";
@@ -200,7 +214,9 @@ function CollectionRow({
   rank,
   onEngagement,
 }: {
-  collection: CollectionVM;
+  /** Accepts the plain mint VM too — the secondary columns are optional and
+   *  render "—" when a row doesn't carry them. */
+  collection: CohortCollectionVM;
   rank: number;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
 }) {
@@ -292,6 +308,18 @@ function CollectionRow({
           {priceGlyph(c)} {fmtPrice(c)}
         </span>
       </td>
+      {/* Secondary market — where it trades NOW (floor) and how much moved in
+          24h. Dash, never a zero, for a drop that hasn't minted yet. */}
+      <td className="px-2.5 py-3 text-right">
+        <span className="whitespace-nowrap font-mono text-[13px] font-extrabold tabular-nums text-white">
+          {fmtSol(c.floorSol)}
+        </span>
+      </td>
+      <td className="px-2.5 py-3 text-right">
+        <span className="whitespace-nowrap font-mono text-[12.5px] font-semibold tabular-nums text-ink-300">
+          {fmtSol(c.volume24hSol)}
+        </span>
+      </td>
       <td className="px-2.5 py-3">
         <div className="w-[92px]">
           <div className="h-1 overflow-hidden rounded-full bg-ink-800">
@@ -360,7 +388,7 @@ export function DiamondsRail({ search = "" }: { search?: string }) {
   // Fixture diamonds are a DEMO_MODE seam — the real beta shows the honest
   // empty strip until listed diamonds feed this rail.
   const [dRows, setDRows] = useState<DiamondItemVM[]>(() =>
-    DEMO_MODE ? demoDiamonds() : []
+    DEMO_MODE ? demoCohortDiamondItems() : []
   );
   const railRef = useRef<HTMLDivElement>(null);
   useAutoScroll(railRef, 0.6);
@@ -421,8 +449,8 @@ export function DiamondsMarketplaceLanding({
   // contract): the real beta renders honest empty sections until the
   // Collections backend lands. The auctions rail should eventually ride
   // the REAL /api auctions feed the Auctions tab uses — flagged.
-  const [rows, setRows] = useState<CollectionVM[]>(() =>
-    DEMO_MODE ? demoCollections() : []
+  const [rows, setRows] = useState<CohortCollectionVM[]>(() =>
+    DEMO_MODE ? demoCohortCollections() : []
   );
   // REAL auctions (GET /api/auctions — the same board the Auctions tab
   // renders, identical AuctionVM shape). Demo rows only as the DEMO_MODE
@@ -519,7 +547,16 @@ export function DiamondsMarketplaceLanding({
   const table = useMemo(() => {
     const t = [...filtered];
     if (!sort) return t.sort((a, b) => b.hearts - a.hearts);
-    const v = (r: CollectionVM) => (sort.key === "price" ? r.mintPrice : sort.key === "minted" ? (r.supply ? r.minted / r.supply : 0) : r.hearts);
+    const v = (r: CohortCollectionVM) =>
+      sort.key === "price"
+        ? r.mintPrice
+        : sort.key === "floor"
+          ? (r.floorSol ?? 0)
+          : sort.key === "volume"
+            ? (r.volume24hSol ?? 0)
+            : sort.key === "minted"
+              ? (r.supply ? r.minted / r.supply : 0)
+              : r.hearts;
     return t.sort((a, b) => (v(b) - v(a)) * sort.dir);
   }, [filtered, sort]);
 
@@ -588,7 +625,7 @@ export function DiamondsMarketplaceLanding({
           <span className="text-[11px] text-ink-500">sortable · every row hearts + shares like a card · sample data</span>
         </div>
         <div className="overflow-x-auto">
-        <table className="w-full min-w-[860px] border-collapse">
+        <table className="w-full min-w-[1040px] border-collapse">
           <thead>
             <tr className="border-b border-ink-700">
               <th className={TH} aria-label="watchlist"></th>
@@ -596,6 +633,12 @@ export function DiamondsMarketplaceLanding({
               <th className={TH}>Creator</th>
               <th className={cn(TH, "cursor-pointer select-none text-right hover:text-white")} onClick={() => toggleSort("price")}>
                 Mint {sortGlyph("price") ?? <ChevronsUpDown size={9} className="inline-block opacity-50" />}
+              </th>
+              <th className={cn(TH, "cursor-pointer select-none text-right hover:text-white")} onClick={() => toggleSort("floor")}>
+                Floor {sortGlyph("floor") ?? <ChevronsUpDown size={9} className="inline-block opacity-50" />}
+              </th>
+              <th className={cn(TH, "cursor-pointer select-none text-right hover:text-white")} onClick={() => toggleSort("volume")}>
+                24h vol {sortGlyph("volume") ?? <ChevronsUpDown size={9} className="inline-block opacity-50" />}
               </th>
               <th className={cn(TH, "cursor-pointer select-none hover:text-white")} onClick={() => toggleSort("minted")}>
                 Minted {sortGlyph("minted") ?? <ChevronsUpDown size={9} className="inline-block opacity-50" />}

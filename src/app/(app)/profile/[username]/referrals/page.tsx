@@ -15,6 +15,10 @@ import {
   badgesGrantReferralAccess,
 } from "@/lib/referralProgram";
 import { getBadgesForUser } from "@/lib/badges";
+// DEMO_MODE-ONLY. Both return null/[] with the flag off, so the notFound()
+// and the empty state below are untouched in production.
+import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
+import { tunedInFor } from "@/lib/mock-content";
 
 export const dynamic = "force-dynamic";
 
@@ -49,9 +53,45 @@ export default async function ProfileReferralsPage({
       },
     }),
   ]);
-  if (!user) notFound();
+  // DEMO_MODE-ONLY: the eight canonical personas render a profile now (see
+  // ../page.tsx) and their Referrals stat tile links here. `demoPersonaProfile`
+  // is null unless the flag is on AND the handle is in the demo cohort, so an
+  // unknown handle still 404s and production is unchanged.
+  const persona = user ? null : demoPersonaProfile(username);
+  if (!user && !persona) notFound();
 
-  const isOwner = me?.id === user.id;
+  const isOwner = !!user && me?.id === user.id;
+
+  /* DEMO_MODE-ONLY referred-accounts list. Applies to a persona (no User row
+   * at all) and to a real account whose referral list is genuinely empty —
+   * the profile's Referrals tile carries a demo count in that case and a tile
+   * reading 218 over "No referrals yet" is the contradiction this avoids.
+   *
+   * NO MONEY IS INVENTED. The owner's Earnings / Pending panel below stays on
+   * the REAL affiliatePayout aggregate ($0.00 here), because a fabricated
+   * payout figure is exactly the thing this codebase must never print. A
+   * referral count is not a payout. */
+  const demoReferrals =
+    persona || (user && user.referrals.length === 0)
+      ? demoFollowRows(username, "followers")
+          .slice(0, 12)
+          .map((r) => ({
+            id: `demo-ref-${r.id}`,
+            referred: {
+              id: r.id,
+              username: r.username,
+              displayName: r.displayName,
+              avatarUrl: r.avatarUrl,
+              // Joined 5-320 days ago, stable per handle (no clock, no random).
+              createdAt: new Date(
+                Date.parse("2026-08-01T09:00:00.000Z") -
+                  tunedInFor(`refjoin_${r.username}`, 5, 320) * 86_400_000
+              ),
+            },
+          }))
+      : [];
+
+  const referralRows = user && user.referrals.length > 0 ? user.referrals : demoReferrals;
 
   // Referral access is gated on holding $18 Matrix OR a $9 Delta seat, and
   // lapse stops NEW accrual. Without this check the empty state promised
@@ -60,14 +100,17 @@ export default async function ProfileReferralsPage({
   // /subscribe. Resolved from the SAME badge source the gate itself uses,
   // so the copy cannot drift from the payout writers. Owner-only, so this
   // adds no query for visitors.
-  const ownerHasReferralAccess = isOwner
-    ? badgesGrantReferralAccess(await getBadgesForUser(user.id).catch(() => []))
-    : false;
+  const ownerHasReferralAccess =
+    isOwner && user
+      ? badgesGrantReferralAccess(
+          await getBadgesForUser(user.id).catch(() => [])
+        )
+      : false;
 
   // Earnings (owner only)
   let paidCents = 0;
   let pendingCents = 0;
-  if (isOwner) {
+  if (isOwner && user) {
     const [paid, pending] = await Promise.all([
       prisma.affiliatePayout.aggregate({
         where: { payeeId: user.id, status: "paid" },
@@ -119,7 +162,7 @@ export default async function ProfileReferralsPage({
         </div>
       )}
 
-      {user.referrals.length === 0 ? (
+      {referralRows.length === 0 ? (
         <div className="px-6 py-16 text-center text-ink-400">
           <Users size={28} className="mx-auto mb-3" />
           <p className="font-semibold text-white mb-1">No referrals yet</p>
@@ -133,7 +176,7 @@ export default async function ProfileReferralsPage({
         </div>
       ) : (
         <div className="space-y-1 p-4">
-          {user.referrals.map((r) => (
+          {referralRows.map((r) => (
             <Link
               key={r.id}
               href={`/profile/${r.referred.username}`}

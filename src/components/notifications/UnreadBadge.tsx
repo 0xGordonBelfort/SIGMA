@@ -3,17 +3,21 @@
 // Polls the unread-count endpoint and renders a small badge over a bell icon.
 // Used by both the desktop sidebar item and the mobile bottom nav.
 import { useEffect, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { demoUnreadNotificationCount } from "@/lib/demoNotifications";
 
-// Demo mode keeps the historical "12" placeholder so the left-nav badge
-// looks exactly as it always has during demos; with demo mode off the
-// badge reflects only the real unread count (a true zero hides it).
-const DEMO_UNREAD_FALLBACK = 12;
+// DEMO_MODE-ONLY. The bell feed renders DB rows PLUS the fixture rows in
+// src/lib/demoNotifications.ts, so the badge adds the fixtures' unread
+// count to the API's — otherwise the nav says "0" while /notifications
+// says "12 new". It is DERIVED from the same array the page renders (it
+// used to be a hardcoded 12 that agreed with the old fixture list only by
+// luck), so adding or reading a fixture row moves both together.
+//
+// 0 with NEXT_PUBLIC_DEMO_MODE off: the badge is then the real unread
+// count alone and a true zero hides it, exactly as in production.
+const DEMO_UNREAD = demoUnreadNotificationCount();
 
 export function useUnreadNotifications(): number {
-  const [count, setCount] = useState<number>(
-    DEMO_MODE ? DEMO_UNREAD_FALLBACK : 0
-  );
+  const [count, setCount] = useState<number>(DEMO_UNREAD);
 
   useEffect(() => {
     let cancelled = false;
@@ -25,9 +29,7 @@ export function useUnreadNotifications(): number {
         if (!res.ok) return;
         const data = await res.json();
         if (!cancelled && typeof data.count === "number") {
-          setCount(
-            data.count === 0 && DEMO_MODE ? DEMO_UNREAD_FALLBACK : data.count
-          );
+          setCount(data.count + DEMO_UNREAD);
         }
       } catch {
         /* swallow — next tick will retry */

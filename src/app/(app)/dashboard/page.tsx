@@ -18,6 +18,7 @@ import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, LaunchPhase } from "@/lib/dashboard/types";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 import { FounderBlacklistSection } from "./FounderBlacklistSection";
+import { CreatorRevenueSections } from "./CreatorRevenueSections";
 
 export const dynamic = "force-dynamic";
 
@@ -151,6 +152,11 @@ export default async function DashboardPage() {
   return (
     <>
       <DashboardView data={data} />
+      {/* Earnings-over-time, referral performance, subscribers and payouts.
+          DEMO_MODE-only by construction (getCreatorRevenueDemo returns null with
+          the flag off and the component renders nothing), because none of the
+          four has a read layer — see CreatorRevenueSections. */}
+      <CreatorRevenueSections />
       {founder ? <FounderBlacklistSection /> : null}
     </>
   );

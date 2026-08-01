@@ -14,6 +14,7 @@
 
 import { PredictionMarketsPageLayout } from "@/components/prediction-markets/PredictionMarketsPageLayout";
 import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
+import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,13 @@ export const metadata = {
 };
 
 export default async function PredictionMarketsPage() {
-  const markets = await getOpenPredictionMarkets();
+  // withDemoPredictionMarkets is the SAME helper /launchpad, the terminal
+  // preview and /trenches-preview already wrap this call in. Without it this
+  // page — the "Predictions" left-nav destination — rendered "No open markets
+  // yet" while the For You dock beside it showed four markets, because the
+  // demo fallback had only been applied at the API route and at those three
+  // call sites. Real rows always win; the helper is a no-op when the query
+  // returns anything and with the flag off.
+  const markets = withDemoPredictionMarkets(await getOpenPredictionMarkets());
   return <PredictionMarketsPageLayout markets={markets} />;
 }

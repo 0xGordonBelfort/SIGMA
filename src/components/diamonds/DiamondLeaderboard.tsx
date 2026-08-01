@@ -9,14 +9,20 @@
 import { Gem, Trophy } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { getPersonaByHandle } from "@/lib/mock-content";
+import { DEMO_DIAMOND_HOLDINGS, cohortIdentity } from "@/lib/diamonds/demoCohort";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
 
-type Holder = { handle: string; diamonds: number; verified: boolean };
+type Holder = {
+  handle: string;
+  diamonds: number;
+  verified: boolean;
+  avatarUrl: string | null;
+  badges: UserBadge[];
+};
 
 // Gold founder check + Delta affiliate badge, shown together (matches the rest of
-// the marketplace).
+// the marketplace). Fallback only — a cohort member wears their OWN badges.
 const VERIFIED_BADGES: UserBadge[] = [
   { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
   { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
@@ -25,36 +31,20 @@ const VERIFIED_BADGES: UserBadge[] = [
 // Fixture holders — a DEMO_MODE seam (demoMode.ts contract): the real beta
 // shows the honest empty strip until a real leaderboard feeds this rail.
 //
-// THE HANDLES ARE THE SHARED PERSONAS, in the same order as the Diamond
-// POINTS board (/api/points/leaderboard's demo cohort). Green Diamonds and
-// PTS are different currencies, so the NUMBERS are their own — but the
-// people, and the order they rank in, must agree with every other board in
-// the demo. This rail used to run its own cast (titan / nova / apex …) who
-// appeared nowhere else in the app: a viewer who clicked one found nothing,
-// and the "top holder" was a stranger.
-//
-// Rank order below == PERSONAS sorted by `points` desc, which is exactly how
-// the points board ranks them. `verified` = the persona actually carries a
-// badge, so the gold check on this rail matches the badges on their posts.
-const DIAMOND_RANKS: Array<{ handle: string; diamonds: number }> = [
-  { handle: "tobimakes", diamonds: 48_920 },
-  { handle: "shippingdaily", diamonds: 41_330 },
-  { handle: "kirawave", diamonds: 37_650 },
-  { handle: "junodelta", diamonds: 33_120 },
-  { handle: "leofounder", diamonds: 29_870 },
-  { handle: "ariascout", diamonds: 26_540 },
-  { handle: "ashbuilds", diamonds: 22_910 },
-  { handle: "ronanmint", diamonds: 19_480 },
-  // Audience extras, below every hero — same pool the live-room grids use.
-  { handle: "miradev", diamonds: 16_350 },
-  { handle: "echofm", diamonds: 13_720 },
-];
-
-const HOLDERS: Holder[] = DIAMOND_RANKS.map((r) => ({
-  handle: r.handle,
-  diamonds: r.diamonds,
-  verified: (getPersonaByHandle(r.handle)?.badges.length ?? 0) > 0,
-}));
+// The ranks themselves now live in lib/diamonds/demoCohort so the Vault's hover
+// cards and any other "@x holds N diamonds" surface read the SAME number — this
+// rail used to be the only place the figure existed, and the hover card that
+// opened off it invented its own from a hash of the handle.
+const HOLDERS: Holder[] = DEMO_DIAMOND_HOLDINGS.map((r) => {
+  const identity = cohortIdentity(r.handle);
+  return {
+    handle: r.handle,
+    diamonds: r.diamonds,
+    verified: (identity?.badges.length ?? 0) > 0,
+    avatarUrl: identity?.avatarUrl ?? null,
+    badges: identity?.badges ?? VERIFIED_BADGES,
+  };
+});
 
 export function DiamondLeaderboard() {
   // Fixture holders render only under DEMO_MODE — the real beta shows the
@@ -99,9 +89,12 @@ export function DiamondLeaderboard() {
                   {rank}
                 </span>
                 <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-950 ring-1 ring-inset ring-white/10">
+                  {/* The persona's OWN avatar — the same face this handle
+                      wears on the timeline, in live rooms and on the Vault's
+                      reveal feed. */}
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={`https://picsum.photos/seed/${h.handle}-pfp/120/120`}
+                    src={h.avatarUrl ?? `https://picsum.photos/seed/${h.handle}-pfp/120/120`}
                     alt=""
                     aria-hidden
                     className="h-full w-full object-cover"
@@ -109,7 +102,7 @@ export function DiamondLeaderboard() {
                 </span>
                 <span className="flex min-w-0 flex-1 items-center text-[13px] font-extrabold text-white">
                   <span className="truncate">@{h.handle}</span>
-                  {h.verified && <BadgeRow badges={VERIFIED_BADGES} size={12} max={2} />}
+                  {h.verified && <BadgeRow badges={h.badges} size={12} max={2} />}
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-1 text-[15px] font-black tabular-nums leading-none text-green-300">
                   <Gem size={15} />

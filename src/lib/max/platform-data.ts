@@ -22,8 +22,19 @@
 //      error returns null (logged server-side): the router phrases
 //      [] as "nothing live right now" and null as "can't see the
 //      board right now", never a made-up name and never a positive
-//      claim about a state we couldn't observe. Callers can't get a
-//      fixture out of this module by construction.
+//      claim about a state we couldn't observe.
+//
+//      ONE EXCEPTION, AND ONLY BEHIND DEMO_MODE. When the flag is on
+//      AND the real query came back genuinely empty, the live-spaces
+//      and trending fetchers fall back to the SAME fixtures the
+//      surfaces themselves render (MOCK_LIVE_SPACES /
+//      FAKE_SIGMA_LAUNCHES — see ./demoPlatformData). The leaderboard
+//      fetcher has already behaved this way since fetchRankedLeaderboard
+//      started merging demoPointsLeaderboard(), so Max was in the odd
+//      position of naming the demo cohort's #1 while insisting the token
+//      board was empty and no one was live. A real row ALWAYS wins, a DB
+//      failure still returns null (never a fixture), and with DEMO_MODE
+//      off this module is byte-for-byte the honest fetcher it was.
 //   2. Bounded — every query is take:MAX_ROWS (5) except the
 //      leaderboard scan, which is the page's own cached-by-design
 //      full scan sliced to 5.
@@ -44,6 +55,8 @@
 
 import { prisma } from "@/lib/prisma";
 import { fetchRankedLeaderboard } from "@/lib/points-leaderboard";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { demoLiveSpacesForMax, demoTrendingForMax } from "./demoPlatformData";
 
 export type MaxLiveSpace = {
   /** Host handle, no leading @ (renderers add it). */
@@ -129,6 +142,9 @@ export async function getLiveSpacesForMax(): Promise<MaxLiveSpace[] | null> {
         spaces.push({ host, title: s.title, listeners: s.peakListenerCount });
         if (spaces.length === MAX_ROWS) break;
       }
+      // Nothing live in the DB, demo build → speak the same rooms the Live
+      // rail is showing. A real LIVE row always wins; [] with the flag off.
+      if (spaces.length === 0 && DEMO_MODE) return demoLiveSpacesForMax();
       return spaces;
     });
   } catch (err) {
@@ -161,6 +177,9 @@ export async function getTrendingLaunchesForMax(): Promise<
           volume24hUsd: true,
         },
       });
+      // Indexer has nothing, demo build → speak the same board the Terminal
+      // renders. A real TokenLaunch row always wins; [] with the flag off.
+      if (rows.length === 0 && DEMO_MODE) return demoTrendingForMax();
       return rows.map((r) => ({
         name: r.name,
         ticker: r.ticker,

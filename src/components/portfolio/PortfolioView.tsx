@@ -23,6 +23,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
@@ -71,11 +72,26 @@ export function PortfolioView({
   // $152 that lib/portfolio/demo.ts carries for its sample figures).
   const solUsd = livePrice ?? data.solUsd;
 
-  const live = wallet.ready && wallet.solBalance != null;
+  // A wallet that is ready but EMPTY (the usual case on a dev cluster) reports
+  // 0.00 SOL / 0 USDC. With the flag off that zero is the truth and is shown.
+  // Under DEMO_MODE it would zero out the Liquid KPI and a fifth of the hero on
+  // a page whose every other figure is a sample, so the sample balances stand in
+  // instead — and `demo` stays true, so the "Preview data" chip stays up.
+  const walletReady = wallet.ready && wallet.solBalance != null;
+  const walletFunded =
+    walletReady && (wallet.solBalance! > 0 || (wallet.usdcBalance ?? 0) > 0);
+  const live = DEMO_MODE ? walletFunded : walletReady;
   const liquidSol = live ? wallet.solBalance! : data.liquid.solAmount;
+  // A REAL balance is always priced at the live oracle. The SAMPLE balance is
+  // priced at the sample's own reference under DEMO_MODE — every other figure on
+  // the page (token positions, presale contributions, the collectible bag) was
+  // computed at that same reference, so mixing a live SOL price into one leg
+  // moved the hero by tens of thousands while nothing else budged. Flag off, the
+  // sample keeps using the live price exactly as before.
+  const sampleSolUsd = DEMO_MODE ? data.solUsd : solUsd;
   const liquidUsd = live
     ? wallet.solBalance! * solUsd + (wallet.usdcBalance ?? 0)
-    : data.liquid.solAmount * solUsd + data.liquid.usdcUsd;
+    : data.liquid.solAmount * sampleSolUsd + data.liquid.usdcUsd;
 
   // Real read layers for the connected wallet (null = not loaded yet → demo
   // sample). Holdings + LP are enumerated on-chain, activity from the indexed
@@ -115,7 +131,11 @@ export function PortfolioView({
       // PanelDashboardTab's summaryFailed rule instead of silently
       // asserting "no holdings" as authoritative fact.
       if (h == null || l == null || a == null || c == null) {
-        setLoadFailed(true);
+        // Under DEMO_MODE the sample is still on screen and is the point of the
+        // page — a red "couldn't load" banner over a working preview is noise,
+        // so the failure is swallowed and the sample simply stays. Flag off,
+        // the banner + Retry behave exactly as before.
+        setLoadFailed(!DEMO_MODE);
         return;
       }
       setLoadFailed(false);
@@ -134,18 +154,55 @@ export function PortfolioView({
   // Effective view data: the real read layers replace the demo sample once
   // loaded. Collectibles aren't USD-valued yet (needs a diamond floor feed), so
   // on the real path they don't contribute to net worth.
-  const viewData: PortfolioData = real
-    ? {
-        ...data,
-        tokens: real.tokens,
-        lpPositions: real.lpPositions,
-        activity: real.activity,
-        collectibles: real.collectibles,
-        collectiblesValueUsd: 0,
-        collectiblesFloorSol: 0,
-        demo: false,
-      }
-    : data;
+  //
+  // ⚠️ THE BLANK-PAGE TRAP. All four routes answer honestly with `[]` for a
+  // wallet that holds nothing — which is every wallet on the dev cluster. The
+  // unconditional swap below therefore replaced the whole sample with four
+  // empty arrays the moment a wallet connected, and /portfolio rendered $0.00
+  // net worth and six empty states. Under DEMO_MODE each slice is now adopted
+  // ONLY when it actually has rows, and `demo` stays true while any slice is
+  // still the sample, so the "Preview data" chip never claims sample rows are
+  // the user's real positions. With the flag off the swap is unchanged: real
+  // wins outright, empty included.
+  const viewData: PortfolioData = useMemo(() => {
+    if (!real) return data;
+    const allReal: PortfolioData = {
+      ...data,
+      tokens: real.tokens,
+      lpPositions: real.lpPositions,
+      activity: real.activity,
+      collectibles: real.collectibles,
+      collectiblesValueUsd: 0,
+      collectiblesFloorSol: 0,
+      // No cost-basis or earnings source behind the real read layers.
+      pnl: undefined,
+      rewards: undefined,
+      demo: false,
+    };
+    if (!DEMO_MODE) return allReal;
+
+    const tokensReal = real.tokens.length > 0;
+    const lpReal = real.lpPositions.length > 0;
+    const activityReal = real.activity.length > 0;
+    const collectiblesReal = real.collectibles.length > 0;
+    const anySample =
+      !tokensReal || !lpReal || !activityReal || !collectiblesReal;
+    return {
+      ...data,
+      tokens: tokensReal ? real.tokens : data.tokens,
+      lpPositions: lpReal ? real.lpPositions : data.lpPositions,
+      activity: activityReal ? real.activity : data.activity,
+      collectibles: collectiblesReal ? real.collectibles : data.collectibles,
+      collectiblesValueUsd: collectiblesReal ? 0 : data.collectiblesValueUsd,
+      collectiblesFloorSol: collectiblesReal ? 0 : data.collectiblesFloorSol,
+      // P&L / rewards belong to the sample positions; drop them the moment the
+      // holdings are the user's own, so no invented cost basis is attached to
+      // a real balance.
+      pnl: tokensReal ? undefined : data.pnl,
+      rewards: tokensReal ? undefined : data.rewards,
+      demo: anySample,
+    };
+  }, [real, data]);
   const tokens = viewData.tokens;
 
   const tokensUsd = useMemo(

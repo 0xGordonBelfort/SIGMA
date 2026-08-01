@@ -3,6 +3,10 @@ import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
+import {
+  demoConversationById,
+  isDemoConversationId,
+} from "@/lib/demoMessages";
 import { ConversationThread } from "@/components/messages/ConversationThread";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +19,27 @@ export default async function ThreadPage({
   const { id } = await params;
   const me = await getCurrentUser();
   if (!me) redirect("/login");
+
+  // DEMO_MODE-ONLY fixture threads (src/lib/demoMessages.ts). These ids have
+  // no Conversation row — the database is frozen — so the Prisma lookup below
+  // would notFound() them and the inbox's own rows would 404 mid-demo.
+  // `isDemoConversationId` is false with NEXT_PUBLIC_DEMO_MODE off, so this
+  // block is dead in production and every id takes the real path.
+  const demoConv = isDemoConversationId(id) ? demoConversationById(id) : null;
+  if (demoConv) {
+    return (
+      <div className="h-full">
+        <ConversationThread
+          conversationId={demoConv.id}
+          currentUserId={me.id}
+          initialOther={demoConv.isGroup ? null : demoConv.others[0] ?? null}
+          isGroup={demoConv.isGroup}
+          title={demoConv.title}
+          others={demoConv.others}
+        />
+      </div>
+    );
+  }
 
   const conv = await prisma.conversation.findUnique({
     where: { id },

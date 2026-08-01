@@ -11,6 +11,7 @@ import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { MembershipDemo } from "@/components/wallet/PanelMembershipTab";
 import type { CreatorSubsState } from "@/app/(app)/settings/CreatorSubsCard";
 import { DashboardView } from "@/components/dashboard/DashboardView";
+import { CreatorRevenueSections } from "@/app/(app)/dashboard/CreatorRevenueSections";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +58,10 @@ export default function DashboardPreviewPage() {
         membershipDemo={MEMBERSHIP}
         creatorSubsDemo={CREATOR_SUBS}
       />
+      {/* The creator-revenue band the real /dashboard shell appends below the
+          tab panel (earnings over time / referrals / subscribers / payouts).
+          DEMO_MODE-only — renders nothing with the flag off. */}
+      <CreatorRevenueSections />
     </div>
   );
 }

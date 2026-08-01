@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { demoBookmarkedPosts } from "@/lib/bookmarks/demoBookmarks";
 import { feedPostInclude, shapePosts, type ShapedPost } from "@/lib/posts";
 import {
   PostCard,
@@ -42,7 +44,17 @@ export default async function BookmarksPage() {
     bookmarks.map((b) => b.post),
     user
   );
-  const posts: PostCardData[] = shaped.map(toPostCardData);
+  const real: PostCardData[] = shaped.map(toPostCardData);
+
+  // DEMO_MODE-ONLY shelf. The Bookmark table is the only source of saved posts
+  // and it's empty on a demo build, so the page was permanently the empty
+  // state. Falls back to the CANONICAL feed fixtures (same personas, same
+  // posts, same counts as For You / Trending) only when the viewer genuinely
+  // has none of their own — a real bookmark always wins.
+  // demoBookmarkedPosts() returns [] with the flag off, so with DEMO_MODE off
+  // this line is `posts = real` and the empty state renders as it does today.
+  const posts: PostCardData[] =
+    real.length === 0 && DEMO_MODE ? demoBookmarkedPosts() : real;
 
   return (
     <div>

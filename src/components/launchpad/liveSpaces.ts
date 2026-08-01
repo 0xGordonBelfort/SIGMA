@@ -16,7 +16,10 @@
 //      the norm; the real path needs no further work.)
 
 import type { LiveRoomsInfo } from "./useLiveRooms";
+import type { UserBadge } from "@/components/org/BadgeIcon";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { EXTRA_AUDIENCE, PERSONAS } from "@/lib/mock-content";
+import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
 
 /** Minimal anchor the demo builders read — FakeSigmaLaunch satisfies it,
  *  and non-launch anchors (round 36: the predictions embed's market shim)
@@ -26,6 +29,13 @@ export interface SpacesAnchor {
   creator: string;
   imageUrl?: string | null;
   activeStreamId?: string | null;
+  /** Token market cap in USD, when the caller has it (FakeSigmaLaunch and
+   *  every DexRow launch do). DEMO-ONLY use: it tiers the fabricated
+   *  listener counts so a $1.8B token's room is busier than a presale's,
+   *  instead of every room landing in the same 5–30 band. Optional so the
+   *  non-launch anchors (the predictions embed's market shim) still
+   *  satisfy the shape. */
+  marketCapUsd?: number | null;
   /**
    * @deprecated Round 39 removed the audio-vs-video split from every Live
    * Spaces surface, so nothing here reads it any more. Kept on the shape
@@ -36,6 +46,10 @@ export interface SpacesAnchor {
   mockHost?: {
     displayName?: string | null;
     avatarUrl?: string | null;
+    /** Creator's verification / org badges, when the caller has them
+     *  (FakeSigmaLaunch seeds these for its live rows). Rendered by the
+     *  drawer bubble's BadgeRow; absent renders nothing. */
+    badges?: UserBadge[];
   } | null;
 }
 
@@ -61,6 +75,10 @@ export interface LiveSpaceRoom {
   media?: "audio" | "video";
   /** True for the token creator's own room (green accent + "Creator" tag). */
   isCreator: boolean;
+  /** Host verification / org badges, when the surface knows them. Rendered
+   *  through the canonical BadgeRow inside the bubble; absent or empty
+   *  renders nothing, so a host with no badges stays honest. */
+  badges?: UserBadge[];
   /** Round 36 (global drawer): the room's title line + the token it's
    *  about. Set on the global all-spaces list; scoped per-token rooms
    *  omit both (the drawer's header already names the token). */
@@ -77,20 +95,50 @@ export interface LiveSpaces {
   totalListeners: number;
 }
 
-const HOST_NAMES = [
-  "degenmike",
-  "moonfarmer",
-  "chartwizard",
-  "gigabrain",
-  "solsniper",
-  "frogfather",
-  "vibesonly",
-  "earlybird",
-  "tapeworm",
-  "wagmiqueen",
-  "papa_solana",
-  "nightshade",
-];
+/* ── DEMO cohort: who hosts a community room ──────────────────────────
+ *
+ * These used to be twelve invented handles (degenmike, moonfarmer,
+ * chartwizard…) that existed nowhere else in the product. Opening the Live
+ * Spaces drawer therefore introduced a SECOND cast — a demo dies faster on
+ * "@alphahunter here, @tobimakes there" than on emptiness. The pool below
+ * is drawn from the canonical cohort in src/lib/mock-content.ts, so every
+ * @handle in this drawer is the same person on the feed, the points
+ * leaderboard and the callout board, with the same face and the same
+ * badges.
+ *
+ * WHO IS EXCLUDED, AND WHY. The eight hero PERSONAS are already hosting a
+ * CONTENT room somewhere in the demo (the /streams grid, the dock's Live
+ * Spaces module, the For You live embed). One live space per account is a
+ * real app rule — livePageData dedupes live cards by host id to enforce it —
+ * so putting Tobi in a $WIF room while /streams has him running a design
+ * crit would contradict itself in one click. The token-room cast is
+ * therefore the AUDIENCE cohort plus the token creators themselves, which
+ * are disjoint from the content-room hosts by construction.
+ */
+const CONTENT_ROOM_HOSTS: ReadonlySet<string> = new Set([
+  ...PERSONAS.map((p) => p.username),
+  // @nightcap (Sam) hosts "Late night founder therapy" in the shared
+  // FAKE_LIVE_SPACES fixture the dock + /feed Live tab render.
+  "nightcap",
+]);
+
+interface DemoHost {
+  handle: string;
+  displayName: string;
+  avatarUrl: string;
+  badges: UserBadge[];
+}
+
+/** Canonical community-room hosts, in a stable order (a deterministic
+ *  index into this array is what keys a room to a host). */
+const COMMUNITY_HOSTS: DemoHost[] = EXTRA_AUDIENCE.filter(
+  (a) => !CONTENT_ROOM_HOSTS.has(a.username)
+).map((a) => ({
+  handle: a.username,
+  displayName: a.displayName,
+  avatarUrl: a.avatarUrl,
+  badges: a.badges,
+}));
 
 /** Deterministic 32-bit hash so a given mint always yields the same rooms
  *  + listener counts (no flicker across renders / polls). */
@@ -101,6 +149,75 @@ function hashStr(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return Math.abs(h | 0);
+}
+
+/** Deterministic value in [min, max] for a seed string. */
+function seeded(seed: string, min: number, max: number): number {
+  const span = Math.max(1, max - min);
+  return min + (hashStr(seed) % (span + 1));
+}
+
+/**
+ * DEMO-ONLY listener count for a token's own creator room, tiered by the
+ * token's market cap so the numbers read like a real board: the $1.8B names
+ * pull five figures, presales pull a few hundred.
+ *
+ * EXPORTED because /streams renders the SAME rooms as cards
+ * (livePageData's demo token lives) and must print the SAME number the
+ * drawer does — a token whose card says 14,200 viewers and whose drawer row
+ * says 340 listeners is one screenshot away from being noticed.
+ *
+ * Returns 0 outside DEMO_MODE. Nothing calls it there (both call sites are
+ * behind their own flag check), but a fabricated audience size must not be
+ * derivable with the flag off.
+ */
+export function demoRoomListeners(
+  mint: string,
+  marketCapUsd?: number | null
+): number {
+  if (!DEMO_MODE) return 0;
+  const mc = marketCapUsd ?? 0;
+  if (mc >= 1_000_000_000) return seeded(`lst:${mint}`, 6_400, 15_200);
+  if (mc >= 250_000_000) return seeded(`lst:${mint}`, 2_100, 6_300);
+  if (mc >= 50_000_000) return seeded(`lst:${mint}`, 760, 2_400);
+  if (mc >= 1_000_000) return seeded(`lst:${mint}`, 210, 940);
+  // Presales + not-yet-trading rows (marketCapUsd 0 / null).
+  return seeded(`lst:${mint}`, 70, 430);
+}
+
+/** Room-title templates. `%` is the $TICKER. Creator rooms draw from the
+ *  first half, community rooms from the second, so a token's two rooms
+ *  never read like the same room listed twice. */
+const CREATOR_ROOM_TITLES = [
+  "% holders call — live",
+  "Deep dive: % tokenomics",
+  "% launch talk with the team",
+  "Alpha hour · %",
+];
+const COMMUNITY_ROOM_TITLES = [
+  "% chart room — open mic",
+  "Trading % live",
+  "% community call",
+  "Late tape: % flows",
+];
+
+/**
+ * DEMO-ONLY room title for a token room. Exported for the same reason
+ * demoRoomListeners is: /streams and the drawer render the same room and
+ * must name it identically. Empty string outside DEMO_MODE.
+ */
+export function demoRoomTitle(
+  ticker: string,
+  mint: string,
+  kind: "creator" | "community" = "creator",
+  /** Distinguishes a token's SECOND community room from its first, so the
+   *  board never lists one token twice under an identical title. */
+  variant = 0
+): string {
+  if (!DEMO_MODE) return "";
+  const pool = kind === "creator" ? CREATOR_ROOM_TITLES : COMMUNITY_ROOM_TITLES;
+  const t = pool[(hashStr(`${kind}:${mint}`) + variant) % pool.length];
+  return t.replace("%", `$${ticker}`);
 }
 
 export function buildLiveSpaces(
@@ -155,36 +272,75 @@ function buildFromRealRooms(live: LiveRoomsInfo): LiveSpaces {
 }
 
 /** Deterministic demo rooms (creator + a few community) so the drawer always
- *  has content to test against, keyed off the mint so it's stable. */
+ *  has content to test against, keyed off the mint so it's stable.
+ *
+ *  Round 41: the community hosts now come from the canonical cohort
+ *  (COMMUNITY_HOSTS) with their real faces, display names and badges, and
+ *  the counts are market-cap tiered via demoRoomListeners rather than the
+ *  old flat 2–30 band that made every token on the platform look dead. */
 function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
   const h = hashStr(launch.mint);
-  const communityN = 1 + (h % 4); // 1..4 demo community rooms
+  const communityN = 2 + (h % 4); // 2..5 demo community rooms
 
-  const creator: LiveSpaceRoom = {
-    streamId: launch.activeStreamId ?? null,
-    handle: launch.creator,
-    displayName: launch.mockHost?.displayName ?? null,
-    avatarUrl: launch.imageUrl ?? launch.mockHost?.avatarUrl ?? null,
-    listeners: 5 + (h % 26), // 5..30 — creator room usually busiest
-    isCreator: true,
-  };
+  const creatorListeners = demoRoomListeners(launch.mint, launch.marketCapUsd);
+
+  // The canonical launch registry (lib/launchpad/demoLaunches.ts) makes
+  // several hero PERSONAS token creators — @junodelta launched $AI16Z,
+  // @kirawave launched $ZEREBRO — and those same people are already hosting a
+  // CONTENT room on the Live page and in the dock's Live Spaces module. One
+  // live space per account, so their token room does not exist: the drawer
+  // shows this token's community rooms with no creator room pinned above
+  // them, which is the honest "the creator isn't live right now" state the
+  // LiveSpaces type already documents.
+  const creator: LiveSpaceRoom | null = CONTENT_ROOM_HOSTS.has(launch.creator)
+    ? null
+    : {
+        streamId: launch.activeStreamId ?? null,
+        handle: launch.creator,
+        displayName: launch.mockHost?.displayName ?? null,
+        avatarUrl:
+          launch.imageUrl ??
+          launch.mockHost?.avatarUrl ??
+          // Deterministic stand-in face so no row in a demo drawer renders as
+          // a bare initial tile. Keyed on the handle, so the same creator
+          // wears the same face on every token they launched. DEMO path only
+          // — the real rooms path (buildFromRealRooms) passes the account's
+          // own avatar or null.
+          `https://picsum.photos/seed/sigma-host-${launch.creator}/200/200`,
+        // The same badge row the token's trade view prints for this creator.
+        badges: launch.mockHost?.badges,
+        listeners: creatorListeners,
+        isCreator: true,
+      };
 
   const community: LiveSpaceRoom[] = Array.from(
     { length: communityN },
     (_, i) => {
       const seed = hashStr(`${launch.mint}:${i}`);
+      // Stride by a co-prime-ish offset so a token's own community rooms
+      // never land on the same host twice.
+      const host =
+        COMMUNITY_HOSTS[(seed + i * 7) % COMMUNITY_HOSTS.length];
       return {
         streamId: null,
-        handle: HOST_NAMES[seed % HOST_NAMES.length],
-        avatarUrl: null,
-        listeners: 2 + (seed % 17), // 2..18
+        handle: host.handle,
+        displayName: host.displayName,
+        avatarUrl: host.avatarUrl,
+        badges: host.badges,
+        // A community room runs 8–28% of the creator's room, floored so a
+        // quiet token still lists a believable handful of listeners.
+        listeners: Math.max(
+          8,
+          Math.round((creatorListeners * seeded(`cw:${launch.mint}:${i}`, 8, 28)) / 100)
+        ),
         isCreator: false,
       };
     }
   );
 
   const totalListeners =
-    creator.listeners + community.reduce((sum, r) => sum + r.listeners, 0);
+    (creator?.listeners ?? 0) +
+    community.reduce((sum, r) => sum + r.listeners, 0);
 
   return { creator, community, totalListeners };
 }
@@ -198,14 +354,44 @@ function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
  * real "all live rooms" endpoint when one lands — the drawer's global
  * mode consumes plain LiveSpaceRoom[]s either way. */
 
-const ROOM_TITLES = [
-  "Trading",
-  "Charting",
-  "Deep dive:",
-  "Community call:",
-  "Launch talk:",
-  "Alpha hour:",
-];
+/**
+ * Snap an anchor onto the CANONICAL launch row for its ticker, when one
+ * exists.
+ *
+ * WHY. Two fixture sets describe the same tokens and disagree about who
+ * launched them: FAKE_SIGMA_LAUNCHES (what the cue cards, the trade view and
+ * the callout ledger render — $WIF by @wifgang at $1.84B) and
+ * dexScreenerData's 50 synthesized rows (what the DEX table renders, which
+ * hands $WIF to @chartwizard at its own hashed market cap). The global
+ * drawer is built off the DEX rows, so before this it advertised a $WIF room
+ * hosted by @chartwizard with 151 listeners, while opening $WIF's own page
+ * showed @wifgang with 13,920. Same token, same drawer component, two
+ * different hosts.
+ *
+ * Snapping to the canonical row where there is one means the header drawer,
+ * the token page's scoped drawer and the /streams token card all name the
+ * same host, the same room and the same count. Tickers with no canonical row
+ * (the other 40 DEX names) pass through untouched.
+ */
+function canonicalAnchor<T extends SpacesAnchor & { ticker: string }>(
+  anchor: T
+): SpacesAnchor & { ticker: string } {
+  const canon = FAKE_SIGMA_LAUNCHES.find((l) => l.ticker === anchor.ticker);
+  if (!canon) return anchor;
+  return {
+    ...anchor,
+    mint: canon.mint,
+    creator: canon.creator,
+    imageUrl: canon.imageUrl,
+    marketCapUsd: canon.marketCapUsd,
+    mockHost: canon.mockHost,
+  };
+}
+
+/** How many rooms the global drawer lists. 18 (was 14): the panel scrolls
+ *  at min(62vh, 540px) either way, and a demo audience scrolling a live
+ *  board should not hit the bottom in four flicks. */
+const GLOBAL_ROOM_CAP = 18;
 
 export function buildGlobalDemoSpaces(
   launches: ReadonlyArray<SpacesAnchor & { ticker: string }>
@@ -215,18 +401,28 @@ export function buildGlobalDemoSpaces(
   // (and the badge shows 0) until a global live-rooms endpoint exists.
   if (!DEMO_MODE) return [];
   const rooms: LiveSpaceRoom[] = [];
-  for (const l of launches.slice(0, 10)) {
+  // ONE ROOM PER HOST. Without this the board listed @chartwizard hosting
+  // both the $WIF and the $BONK room simultaneously (dexScreenerData hands
+  // the same creator handle to several tickers), which is the same
+  // one-live-per-account rule /streams enforces by deduping on host id.
+  const seenHost = new Set<string>();
+  const take = (r: LiveSpaceRoom, ticker: string, title: string) => {
+    if (seenHost.has(r.handle)) return;
+    seenHost.add(r.handle);
+    rooms.push({ ...r, ticker, title });
+  };
+  // 14 tokens (was 10) so the cap below is filled from a real spread of
+  // market caps rather than the same handful of names.
+  for (const raw of launches.slice(0, 14)) {
+    const l = canonicalAnchor(raw);
     const s = buildDemoSpaces(l);
-    const h = hashStr(`${l.mint}:global`);
-    const title = (i: number) =>
-      `${ROOM_TITLES[(h + i) % ROOM_TITLES.length]} $${l.ticker}`;
     if (s.creator) {
-      rooms.push({ ...s.creator, ticker: l.ticker, title: title(0) });
+      take(s.creator, l.ticker, demoRoomTitle(l.ticker, l.mint, "creator"));
     }
-    if (s.community[0]) {
-      rooms.push({ ...s.community[0], ticker: l.ticker, title: title(1) });
-    }
+    s.community.slice(0, 2).forEach((c, i) => {
+      take(c, l.ticker, demoRoomTitle(l.ticker, l.mint, "community", i));
+    });
   }
   // Busiest rooms first, capped so the drawer stays scannable.
-  return rooms.sort((a, b) => b.listeners - a.listeners).slice(0, 14);
+  return rooms.sort((a, b) => b.listeners - a.listeners).slice(0, GLOBAL_ROOM_CAP);
 }

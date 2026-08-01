@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+// DEMO_MODE-ONLY inbox fixtures — [] with the flag off, so every branch
+// below behaves exactly as it does today in production.
+import { demoConversations } from "@/lib/demoMessages";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { formatRelative, cn } from "@/lib/utils";
@@ -40,6 +43,24 @@ function convName(c: Conversation): string {
   return o?.displayName ?? o?.username ?? "Unknown";
 }
 
+/**
+ * Merge the DEMO_MODE fixture inbox into whatever the API returned, newest
+ * thread first.
+ *
+ * `demoConversations()` is [] with NEXT_PUBLIC_DEMO_MODE off, so with the
+ * flag off this is the identity function and the list renders exactly the
+ * rows the API sent — including the genuine "No messages yet" empty state.
+ * Real threads always win a tie: fixture ids are prefixed `demo-dm-` and
+ * can never collide with a cuid.
+ */
+function withDemo(real: Conversation[]): Conversation[] {
+  const demo = demoConversations();
+  if (demo.length === 0) return real;
+  return [...real, ...demo].sort(
+    (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+  );
+}
+
 export function ConversationList({
   activeId,
   query,
@@ -58,7 +79,7 @@ export function ConversationList({
         .then((r) => r.json())
         .then((d) => {
           setLoadError(false);
-          setConvos(d.conversations ?? []);
+          setConvos(withDemo(d.conversations ?? []));
           if (d.viewerId) setViewerId(d.viewerId);
           setLoading(false);
         })
@@ -66,7 +87,15 @@ export function ConversationList({
         // genuinely empty inbox — "No messages yet" with no error and no
         // retry — so a user with unread DMs was told they had none.
         .catch(() => {
-          setLoadError(true);
+          // Demo mode still has an inbox to show when the API is
+          // unreachable; production keeps the error + retry state.
+          const demo = withDemo([]);
+          if (demo.length > 0) {
+            setConvos(demo);
+            setLoadError(false);
+          } else {
+            setLoadError(true);
+          }
           setLoading(false);
         }),
     []

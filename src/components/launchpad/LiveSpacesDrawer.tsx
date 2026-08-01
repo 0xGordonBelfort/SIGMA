@@ -102,6 +102,9 @@ export function roomToBubble(room: LiveSpaceRoom): LiveSpaceBubbleData {
     hostHandle: room.handle,
     hostName: room.displayName ?? null,
     avatarUrl: room.avatarUrl ?? null,
+    // Absent on rooms whose source has no badge data (the real live-rooms
+    // endpoint) — BadgeRow then renders nothing and the row stays honest.
+    badges: room.badges,
     listeners: room.listeners,
     featured: room.isCreator,
     ticker: room.ticker ?? null,

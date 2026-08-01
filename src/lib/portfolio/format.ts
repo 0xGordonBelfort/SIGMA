@@ -6,9 +6,21 @@ export function formatUsd(n: number): string {
   return "$" + Math.round(n).toLocaleString("en-US");
 }
 
-/** Compact USD, e.g. "$1.2M" / "$610K" / "$84". One rule everywhere so KPI tiles
- *  and table cells never disagree (1 decimal under $100K, whole-K above). */
+/** Compact USD, e.g. "$1.84B" / "$1.2M" / "$610K" / "$84". One rule everywhere so
+ *  KPI tiles and table cells never disagree (1 decimal under $100K, whole-K above).
+ *
+ *  The BILLIONS branch matters for coherence, not just polish: the canonical
+ *  cue-card tokens sit above $1B ($WIF $1.84B, $BONK $1.82B), the cue cards and
+ *  the live-room ticker already print "$1.8B" (LiveTopBar has its own formatter
+ *  that does), and without this branch the Creator Dashboard's combined-mcap KPI
+ *  and the callout composer rendered the same market cap as "$1840M". */
 export function formatCompactUsd(n: number): string {
+  if (n >= 1_000_000_000)
+    return (
+      "$" +
+      (n / 1_000_000_000).toFixed(n >= 10_000_000_000 ? 1 : 2).replace(/\.?0+$/, "") +
+      "B"
+    );
   if (n >= 1_000_000)
     return "$" + (n / 1_000_000).toFixed(n >= 10_000_000 ? 1 : 2).replace(/\.?0+$/, "") + "M";
   if (n >= 1_000) return "$" + (n / 1_000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, "") + "K";

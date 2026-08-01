@@ -20,6 +20,10 @@ import type { FakeSigmaLaunch } from "./fakeLaunches";
 import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { seededBondingPct } from "./CreatorTokenCard";
+import {
+  DEMO_MARKET_ROWS,
+  demoRowToLaunch,
+} from "@/lib/launchpad/demoLaunches";
 
 export type TerminalBucket = "new" | "mid" | "graduated";
 export type TerminalTab = "trending" | "dex" | "multidex";
@@ -168,107 +172,36 @@ function buildPriceSeries(mint: string, change24h: number): number[] {
   return raw.map((x) => 0.06 + ((x - lo) / span) * 0.88);
 }
 
-/* ── Generated meme-token pool ─────────────────────────────────── */
+/* ── The board pool ────────────────────────────────────────────── */
 //
-// A pool of generated launches so each column reads densely (the base
-// FAKE_SIGMA_LAUNCHES has only ~6 fair tokens). These are pure mocks; a
-// real buy against them is a no-op stub (see Fast Buy in TerminalTokenRow).
+// The extra launches that make each lifecycle column read densely — the
+// base FAKE_SIGMA_LAUNCHES carries only 6 fair tokens, and a three-column
+// board with two cards per column reads as broken.
+//
+// These used to be a local list whose market cap / price / 24h change were
+// all derived from a hash of the mint, which meant the SAME ticker printed
+// a different market cap here and in the DEX screener (dexScreenerData.ts
+// hashed the ticker instead). Both now resolve through the ONE table in
+// src/lib/launchpad/demoLaunches.ts, so $POPCAT is the same $940M token on
+// the board, the rail, the screener and its detail page.
+//
+// Still pure fixtures: a real buy against one is a no-op stub (see Fast Buy
+// in TerminalTokenRow, which detects them via getTerminalEntryByMint).
 
 interface Spec {
-  ticker: string;
-  name: string;
-  emoji: string;
-  creator: string;
+  launch: FakeSigmaLaunch;
   bucket: TerminalBucket;
-  /** Optional hard-coded bonding-curve fill (0-100). Used to seed a clean
-   *  spread of progress values across the board so the green perimeter
-   *  trace is visible at every stage — 25 / 50 / 75 / 100 milestones plus
-   *  the fills in between. When omitted, a seeded value is derived. */
-  bondingPct?: number;
+  /** Hard-coded bonding-curve fill (0-100) from the registry, so the green
+   *  perimeter trace is visible at every stage of the curve rather than
+   *  clustering wherever the hash happened to land. */
+  bondingPct: number;
 }
 
-const POOL: Spec[] = [
-  { ticker: "PNUT", name: "Peanut the Squirrel", emoji: "🐿️", creator: "pnutarmy", bucket: "graduated" },
-  { ticker: "POPCAT", name: "Popcat", emoji: "😺", creator: "popcatsol", bucket: "graduated" },
-  { ticker: "GIGA", name: "Gigachad", emoji: "💪", creator: "gigachadhq", bucket: "graduated" },
-  { ticker: "CHILL", name: "Chill Guy", emoji: "🐕", creator: "chillguy", bucket: "graduated" },
-  { ticker: "RETARDIO", name: "Retardio", emoji: "🤪", creator: "retardiocult", bucket: "graduated" },
-  { ticker: "MUMU", name: "Mumu the Bull", emoji: "🐂", creator: "mumubull", bucket: "graduated" },
-  // MID CURVE — a clean climb up the back half of the curve: top edge
-  // (50-75%), right edge (75-100%), and the completed circuit at 100%.
-  { ticker: "SLERF", name: "Slerf", emoji: "🦥", creator: "slerfsol", bucket: "mid", bondingPct: 50 },
-  { ticker: "BODEN", name: "Jeo Boden", emoji: "🇺🇸", creator: "bodengang", bucket: "mid", bondingPct: 58 },
-  { ticker: "WEN", name: "Wen", emoji: "🐱", creator: "wendao", bucket: "mid", bondingPct: 66 },
-  { ticker: "MYRO", name: "Myro", emoji: "🐶", creator: "myrodog", bucket: "mid", bondingPct: 75 },
-  { ticker: "BILLY", name: "Billy", emoji: "🐐", creator: "billygoat", bucket: "mid", bondingPct: 84 },
-  { ticker: "SC", name: "Smoking Chicken", emoji: "🐔", creator: "smokingchk", bucket: "mid", bondingPct: 92 },
-  { ticker: "HARAMBE", name: "Harambe", emoji: "🦍", creator: "harambecto", bucket: "mid", bondingPct: 100 },
-  // NEW — the front half of the curve: bottom edge (0-25%) and partway up
-  // the left edge (25-50%).
-  { ticker: "MICHI2", name: "Michi Reborn", emoji: "😼", creator: "michireborn", bucket: "new", bondingPct: 8 },
-  { ticker: "DUKO", name: "Duko", emoji: "🐕‍🦺", creator: "dukosol", bucket: "new", bondingPct: 15 },
-  { ticker: "WAFFLES", name: "Waffles", emoji: "🧇", creator: "wafflesfren", bucket: "new", bondingPct: 25 },
-  { ticker: "SIGGY", name: "Siggy", emoji: "🦔", creator: "siggyfren", bucket: "new", bondingPct: 31 },
-  { ticker: "TOASTY", name: "Toasty", emoji: "🍞", creator: "toastydao", bucket: "new", bondingPct: 38 },
-  { ticker: "GRUMPY", name: "Grumpy Frog", emoji: "🐸", creator: "grumpyfrog", bucket: "new", bondingPct: 12 },
-  { ticker: "ZOOMER", name: "Zoomer", emoji: "🛹", creator: "zoomergang", bucket: "new", bondingPct: 21 },
-  { ticker: "MOONPIG", name: "Moon Pig", emoji: "🐷", creator: "moonpighq", bucket: "new", bondingPct: 44 },
-  { ticker: "NYAN", name: "Nyan Redux", emoji: "🌈", creator: "nyanredux", bucket: "new", bondingPct: 28 },
-];
-
-const NOW = Date.parse("2026-06-01T12:00:00Z");
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
-
-function specToLaunch(spec: Spec): FakeSigmaLaunch {
-  const mint = `${spec.ticker}${hash(spec.ticker, 0x1234).toString(36)}sigma`;
-  const isGrad = spec.bucket === "graduated";
-  // Newer tokens launched more recently; graduated ones are older.
-  const ageMs =
-    spec.bucket === "new"
-      ? range(mint, 11, 2 * MIN, 90 * MIN)
-      : spec.bucket === "mid"
-        ? range(mint, 11, 2 * HOUR, 30 * HOUR)
-        : range(mint, 11, 2 * DAY, 21 * DAY);
-  const marketCapUsd = isGrad
-    ? range(mint, 21, 40_000_000, 900_000_000)
-    : spec.bucket === "mid"
-      ? range(mint, 21, 800_000, 18_000_000)
-      : range(mint, 21, 18_000, 420_000);
-  const volumeUsd24h = Math.round(
-    marketCapUsd * (0.08 + unit(mint, 31) * 0.9)
-  );
-  const change24h = Number(
-    ((unit(mint, 41) - (spec.bucket === "new" ? 0.32 : 0.42)) * 160).toFixed(1)
-  );
-  const priceUsd = Number((unit(mint, 51) * 0.5 + 0.00001).toFixed(6));
-  return {
-    mint,
-    ticker: spec.ticker,
-    name: spec.name,
-    emoji: spec.emoji,
-    imageUrl: null,
-    tagline: `${spec.name} — community-led Sigma launch.`,
-    creator: spec.creator,
-    kind: "fair",
-    phase: isGrad ? "graduated" : "live",
-    priceUsd,
-    change24h,
-    marketCapUsd,
-    volumeUsd24h,
-    holders: isGrad
-      ? range(mint, 61, 12_000, 280_000)
-      : spec.bucket === "mid"
-        ? range(mint, 61, 1_200, 22_000)
-        : range(mint, 61, 60, 1_400),
-    raisedSol: null,
-    graduationSol: 116,
-    chartSeries: [],
-    launchedAt: new Date(NOW - ageMs).toISOString(),
-    socials: { twitter: `https://twitter.com/${spec.creator}` },
-  };
-}
+const POOL: Spec[] = DEMO_MARKET_ROWS.map((row) => ({
+  launch: demoRowToLaunch(row),
+  bucket: row.bucket as TerminalBucket,
+  bondingPct: row.bondingPct,
+}));
 
 /* ── Bucket + metric derivation ────────────────────────────────── */
 
@@ -415,7 +348,7 @@ const ALL_ENTRIES: TerminalEntry[] = [
   ...REAL_FAIR.map((l) =>
     buildEntry(l, l.marketCapUsd >= 500_000_000 ? "graduated" : "mid")
   ),
-  ...POOL.map((s) => buildEntry(specToLaunch(s), s.bucket, s.bondingPct)),
+  ...POOL.map((s) => buildEntry(s.launch, s.bucket, s.bondingPct)),
 ];
 
 /** All board entries grouped into the three lifecycle columns, sorted

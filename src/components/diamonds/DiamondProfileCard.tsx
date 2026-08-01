@@ -16,6 +16,7 @@ import { Gem, Heart } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { cohortIdentity, demoDiamondHolding } from "@/lib/diamonds/demoCohort";
 import { formatCount } from "@/lib/streams/format";
 
 const VERIFIED_BADGES: UserBadge[] = [
@@ -63,7 +64,17 @@ export function DiamondProfileCard({
   children: ReactNode;
 }) {
   const router = useRouter();
-  const diamondCount = diamonds ?? seed(handle, 17, 800, 40000);
+  // Who this handle actually is, when it belongs to the shared demo cohort
+  // (null off-cohort and always null with DEMO_MODE off, so a real account
+  // that happens to share a name never inherits a fixture identity).
+  //
+  // WHY: this popover used to derive EVERYTHING from a hash of the handle — a
+  // different avatar, different follower counts and a different diamond
+  // balance than the very row it opened off. Hovering @tobimakes on the Top-10
+  // rail showed one face at 48,920 diamonds and a stranger's face at some
+  // other number inside the card.
+  const identity = cohortIdentity(handle);
+  const diamondCount = diamonds ?? demoDiamondHolding(handle) ?? seed(handle, 17, 800, 40000);
   const rewards = useDiamondRewards();
   const triggerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -168,7 +179,12 @@ export function DiamondProfileCard({
     });
   };
 
-  const avatarSrc = `https://picsum.photos/seed/${handle}-pfp/120/120`;
+  const avatarSrc = identity?.avatarUrl ?? `https://picsum.photos/seed/${handle}-pfp/120/120`;
+  // Published follower/following counts for the eight hero personas; the
+  // handle-seeded filler for everyone else (the audience extras publish none).
+  const followerCount = identity?.followers ?? seed(handle, 7, 200, 9000);
+  const followingCount = identity?.following ?? seed(handle, 11, 40, 900);
+  const cardBadges = identity?.badges ?? VERIFIED_BADGES;
   const [h1, h2] = hues(handle);
 
   return (
@@ -206,14 +222,14 @@ export function DiamondProfileCard({
               <div className="min-w-0 flex-1 pb-0.5">
                 <div className="flex items-center text-[13px] font-extrabold leading-none text-white">
                   <span className="truncate">@{handle}</span>
-                  {verified && <BadgeRow badges={VERIFIED_BADGES} size={13} max={2} />}
+                  {verified && <BadgeRow badges={cardBadges} size={13} max={2} />}
                 </div>
                 <div className="mt-1.5 flex items-center gap-3 text-[10px] leading-none text-ink-400">
                   <span>
-                    <b className="font-extrabold text-white">{formatCount(seed(handle, 7, 200, 9000))}</b> followers
+                    <b className="font-extrabold text-white">{formatCount(followerCount)}</b> followers
                   </span>
                   <span>
-                    <b className="font-extrabold text-white">{formatCount(seed(handle, 11, 40, 900))}</b> following
+                    <b className="font-extrabold text-white">{formatCount(followingCount)}</b> following
                   </span>
                 </div>
               </div>

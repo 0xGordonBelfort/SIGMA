@@ -16,6 +16,13 @@
 
 import { prisma } from "@/lib/prisma";
 import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
+import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  demoFairLaunches,
+  demoPresales,
+} from "@/lib/launchpad/demoLaunches";
+import { demoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import {
   demoExtrasFor,
   marketExtrasFor,
@@ -137,6 +144,128 @@ function toPresaleVM(row: LaunchRow): PresaleCueCardVM {
   };
 }
 
+/* ── DEMO_MODE stand-ins ───────────────────────────────────────────
+ *
+ * The TokenLaunch table is EMPTY in this environment (frozen database), so
+ * every query below returns [] and both cue-card pages render their empty
+ * state. These adapters map the canonical demo cohort
+ * (src/lib/launchpad/demoLaunches.ts — the SAME table the Terminal board,
+ * the trending rail and the DEX screener read) into the page's view models,
+ * so a ticker carries the same market cap and creator on the cue card as it
+ * does on the board.
+ *
+ * They return [] with the flag off, and every caller only reaches them when
+ * its own query came back empty — one real launch and the real launch wins.
+ */
+
+function demoTokenVM(l: FakeSigmaLaunch): TokenCueCardVM {
+  const extras = demoExtrasFor(l.ticker);
+  const graduated = l.phase === "graduated";
+  return {
+    kind: "token",
+    mint: l.mint,
+    name: l.name,
+    ticker: l.ticker,
+    imageUrl: l.logoUrl ?? null,
+    marketCapUsd: l.marketCapUsd > 0 ? l.marketCapUsd : null,
+    change24hPct: l.change24h,
+    bondPct: graduated ? 100 : (extras.bond ?? seededBondPct(l.mint)),
+    // A fixture curve is not indexer data — say so, exactly as the real
+    // path does for launches the indexer has no raisedLamports for.
+    bondIsReal: graduated,
+    graduated,
+    creatorLive: !!l.isLive,
+    // The demo cast has no User row (this DB is frozen), so the handle must
+    // NOT advertise itself as a real profile link — isReal:false keeps the
+    // card from routing to a 404.
+    creator: { handle: l.creator, avatarUrl: null, isReal: false },
+    hearts: extras.hearts,
+    diamonds: extras.diamonds,
+    motif: extras.motif,
+    hue: extras.hue,
+    launchedAt: l.launchedAt,
+  };
+}
+
+function demoPresaleVM(l: FakeSigmaLaunch): PresaleCueCardVM {
+  const extras = demoExtrasFor(l.ticker);
+  const raisedSol = Math.max(0, l.raisedSol ?? 0);
+  const target = l.graduationSol || PRESALE_TARGET_SOL;
+  return {
+    kind: "presale",
+    mint: l.mint,
+    name: l.name,
+    ticker: l.ticker,
+    imageUrl: l.logoUrl ?? null,
+    raisedSol: Math.round(raisedSol),
+    targetSol: target,
+    bondPct: Math.round(Math.max(0, Math.min(100, (raisedSol / target) * 100))),
+    creator: { handle: l.creator, avatarUrl: null, isReal: false },
+    hearts: extras.hearts,
+    diamonds: extras.diamonds,
+    motif: extras.motif,
+    hue: extras.hue,
+    launchedAt: l.launchedAt,
+  };
+}
+
+/** EMPTY unless DEMO_MODE. */
+function demoCreatorCards(): TokenCueCardVM[] {
+  if (!DEMO_MODE) return [];
+  return demoFairLaunches().map(demoTokenVM);
+}
+
+/** EMPTY unless DEMO_MODE. */
+function demoPresaleCards(): PresaleCueCardVM[] {
+  if (!DEMO_MODE) return [];
+  return demoPresales().map(demoPresaleVM);
+}
+
+/** EMPTY unless DEMO_MODE. Reuses the SAME fixture feed the Terminal's
+ *  Predictions tab renders, so the cue grid and the tab can't disagree
+ *  about a market's odds, volume or author. */
+function demoMarketCards(): MarketCueCardVM[] {
+  if (!DEMO_MODE) return [];
+  return demoPredictionMarkets().flatMap((m): MarketCueCardVM[] => {
+    const yes = m.outcomes.find((o) => o.label.toLowerCase() === "yes");
+    const no = m.outcomes.find((o) => o.label.toLowerCase() === "no");
+    if (!yes || !no) return [];
+    const yesPrice = Number(yes.currentPrice);
+    const noPrice = Number(no.currentPrice);
+    const extras = marketExtrasFor(m.slug);
+    return [
+      {
+        kind: "market",
+        id: m.id,
+        slug: m.slug,
+        question: m.question,
+        imageUrl: m.imageUrl,
+        category: titleCaseCategory(m.category),
+        volumeUsd: Number(m.volumeUsdc),
+        endsLabel: endsLabel(m.closesAt),
+        yesPct: Math.round(yesPrice * 100),
+        yesPriceUsd: yesPrice,
+        noPriceUsd: noPrice,
+        winningSide: yesPrice >= noPrice ? "YES" : "NO",
+        // The fixture's author IS one of the canonical personas, but that
+        // persona has no User row on this frozen DB — isReal:false so the
+        // @handle never links to a 404.
+        creator: {
+          handle: m.createdBy?.username ?? extras.creatorHandle,
+          avatarUrl: m.createdBy?.avatarUrl ?? null,
+          isReal: false,
+          badges: extras.creatorBadges,
+        },
+        hearts: m.heartCount ?? 0,
+        diamonds: extras.diamonds,
+        createdAt: m.createdAt ?? new Date().toISOString(),
+        motif: extras.motif,
+        hue: extras.hue,
+      },
+    ];
+  });
+}
+
 /** Creators grid: TRADING tokens only — fair launches (LIVE|GRADUATED)
  *  plus graduated PUMP_MAX (a graduated pre-sale trades like any token).
  *  Active pre-sales are EXCLUDED — strict type-per-page separation (user
@@ -160,6 +289,7 @@ export async function getCreatorsGrid(): Promise<TokenCueCardVM[]> {
     }),
   ]);
   const liveCreatorIds = new Set(liveStreams.map((s) => s.creatorId));
+  if (rows.length === 0) return demoCreatorCards();
   return rows.map((r) => toTokenVM(r as LaunchRow, liveCreatorIds));
 }
 
@@ -171,12 +301,14 @@ export async function getPresaleCards(): Promise<PresaleCueCardVM[]> {
     orderBy: [{ raisedLamports: "desc" }, { createdAt: "desc" }],
     take: 100,
   });
+  if (rows.length === 0) return demoPresaleCards();
   return rows.map((r) => toPresaleVM(r as LaunchRow));
 }
 
 /** Prediction markets — real OPEN rows via the app's shared feed helper. */
 export async function getMarketCards(): Promise<MarketCueCardVM[]> {
   const markets = await getOpenPredictionMarkets();
+  if (markets.length === 0) return demoMarketCards();
   // getOpenPredictionMarkets doesn't join the author — one lean batch query
   // fills the creator row (real Sigma users; markets always have one).
   const creators = await prisma.predictionMarket.findMany({

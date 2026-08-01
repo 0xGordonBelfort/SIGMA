@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Send, Loader2, Users, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+// DEMO_MODE-ONLY thread fixtures — [] for every id with the flag off.
+import { demoThreadMessages } from "@/lib/demoMessages";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -87,6 +89,18 @@ export function ConversationThread({
   // faster than React re-renders the async loadingOlder state).
   const loadingOlderRef = useRef(false);
 
+  // DEMO_MODE-ONLY: a fixture thread has no rows in the database (it is not
+  // a real Conversation), so it serves its own history and echoes sends
+  // locally instead of calling the API — which would 404 and leave the
+  // founder looking at "Couldn't load this conversation" mid-demo.
+  // demoThreadMessages() returns [] for every id with the flag off, so
+  // `isDemoThread` is false in production and nothing below changes.
+  const demoSeed = useMemo(
+    () => demoThreadMessages(conversationId, currentUserId),
+    [conversationId, currentUserId]
+  );
+  const isDemoThread = demoSeed.length > 0;
+
   // Pick up a card handed off from the Share sheet (one-shot).
   useEffect(() => {
     const p = takePendingShare();
@@ -101,6 +115,12 @@ export function ConversationThread({
     let cancelled = false;
     setLoading(true);
     setLoadError(false);
+    if (isDemoThread) {
+      setMessages(demoSeed);
+      setHasMore(false);
+      setLoading(false);
+      return;
+    }
     fetch(`/api/conversations/${conversationId}/messages`)
       .then(async (r) => {
         if (!r.ok) throw new Error(String(r.status));
@@ -123,13 +143,16 @@ export function ConversationThread({
     return () => {
       cancelled = true;
     };
-  }, [conversationId, reloadKey]);
+  }, [conversationId, reloadKey, isDemoThread, demoSeed]);
 
   /** Pull the page BEFORE the oldest loaded message and prepend it,
    *  keeping the viewport anchored on the row the user was looking at. */
   async function loadOlder() {
     const el = scrollRef.current;
     const oldest = messages.find((m) => !m.pending);
+    // A fixture thread ships its whole history up front (hasMore is false
+    // too — this is belt and braces so no scroll can reach the API).
+    if (isDemoThread) return;
     if (!oldest || loadingOlderRef.current || !hasMore) return;
     loadingOlderRef.current = true;
     setLoadingOlder(true);
@@ -165,6 +188,9 @@ export function ConversationThread({
 
   // Realtime subscription
   useEffect(() => {
+    // No realtime channel for a fixture thread — there is no server-side
+    // conversation to broadcast on.
+    if (isDemoThread) return;
     const channel = supabase
       .channel(`dm:${conversationId}`)
       .on("broadcast", { event: "message" }, (payload) => {
@@ -198,7 +224,7 @@ export function ConversationThread({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [conversationId, supabase, currentUserId]);
+  }, [conversationId, supabase, currentUserId, isDemoThread]);
 
   // Auto-scroll on new message — skipped when the change was a
   // prepend of older history (loadOlder re-anchors the viewport itself).
@@ -241,6 +267,18 @@ export function ConversationThread({
     setDraft("");
     setPendingCard(null);
 
+    // DEMO_MODE-ONLY: a fixture thread has no server row to POST to, so the
+    // message is confirmed locally (it would otherwise 404 and roll straight
+    // back out of the thread). Unreachable in production.
+    if (isDemoThread) {
+      setMessages((m) =>
+        m.map((x) => (x.id === tempId ? { ...x, pending: false } : x))
+      );
+      inFlightRef.current = false;
+      setSending(false);
+      return;
+    }
+
     const rollback = () => {
       setMessages((m) => m.filter((x) => x.id !== tempId));
       setDraft((d) => d || body);
@@ -282,6 +320,36 @@ export function ConversationThread({
 
   const threadItems = useMemo(() => buildThreadItems(messages), [messages]);
 
+  // Identity block of a 1:1 thread header. Normally a link to the other
+  // person's profile — but a DEMO_MODE fixture persona has no User row (the
+  // database is frozen), so /profile/<handle> notFound()s. A header that
+  // doesn't navigate beats a 404 opened in front of an audience, so the
+  // fixture threads render the same block unlinked. Production is unchanged:
+  // isDemoThread is false for every real conversation.
+  const otherIdentity = initialOther && (
+    <>
+      <Avatar
+        src={initialOther.avatarUrl}
+        alt={initialOther.username}
+        size={36}
+        className="!rounded-xl"
+      />
+      <div className="min-w-0">
+        <div className="flex items-center gap-1 truncate text-[14px] font-bold text-white">
+          <span className="truncate group-hover:underline">
+            {initialOther.displayName ?? initialOther.username}
+          </span>
+          {initialOther.badges && initialOther.badges.length > 0 && (
+            <BadgeRow badges={initialOther.badges} size={13} />
+          )}
+        </div>
+        <div className="truncate text-[12px] text-ink-500">
+          @{initialOther.username}
+        </div>
+      </div>
+    </>
+  );
+
   return (
     <div className="flex flex-col h-full">
       {/* Thread header */}
@@ -310,32 +378,19 @@ export function ConversationThread({
             </div>
           </div>
         ) : (
-          initialOther && (
+          initialOther &&
+          (isDemoThread ? (
+            <div className="-mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1">
+              {otherIdentity}
+            </div>
+          ) : (
             <Link
               href={`/profile/${initialOther.username}`}
               className="group -mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 transition-colors hover:bg-white/[0.04]"
             >
-              <Avatar
-                src={initialOther.avatarUrl}
-                alt={initialOther.username}
-                size={36}
-                className="!rounded-xl"
-              />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1 truncate text-[14px] font-bold text-white">
-                  <span className="truncate group-hover:underline">
-                    {initialOther.displayName ?? initialOther.username}
-                  </span>
-                  {initialOther.badges && initialOther.badges.length > 0 && (
-                    <BadgeRow badges={initialOther.badges} size={13} />
-                  )}
-                </div>
-                <div className="truncate text-[12px] text-ink-500">
-                  @{initialOther.username}
-                </div>
-              </div>
+              {otherIdentity}
             </Link>
-          )
+          ))
         )}
       </header>
 

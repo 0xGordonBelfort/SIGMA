@@ -13,8 +13,15 @@ import { prisma } from "@/lib/prisma";
 import { listParticipantsCached } from "./liveParticipantsCache";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
-import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
-import { MOCK_CLIPS, tunedInFor } from "@/lib/mock-content";
+import { EXTRA_AUDIENCE, tunedInFor } from "@/lib/mock-content";
+import { canonicalDemoHost } from "./demoHosts";
+import { demoReelClips } from "@/lib/clips/demoClips";
+import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import { buildDexRows } from "@/components/launchpad/dexScreenerData";
+import {
+  demoRoomListeners,
+  demoRoomTitle,
+} from "@/components/launchpad/liveSpaces";
 import { getBadgesForUsers } from "@/lib/badges";
 import type { StreamTokenRole } from "@prisma/client";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -391,84 +398,215 @@ function isBetterLiveCard(a: LiveStreamCardVM, b: LiveStreamCardVM): boolean {
   return a.viewerCount > b.viewerCount;
 }
 
-/** DEMO_MODE-only token-live examples (so the page shows token cards: market-cap
- *  chips, green sparklines, video). No real source — remove before shipping. */
-function demoTokenLives(): LiveStreamCardVM[] {
-  const t = (
-    n: number,
-    p: {
-      title: string;
-      host: string;
-      viewers: number;
-      ticker: string;
-      mcap: number;
-      mode?: "AUDIO" | "VIDEO";
-    }
-  ): LiveStreamCardVM => {
-    const id = `__demo_token_${n}__`;
-    const mode = p.mode ?? "VIDEO";
-    const cap = p.host.charAt(0).toUpperCase() + p.host.slice(1);
+/* ── DEMO COHORT ───────────────────────────────────────────────────────
+ *
+ * Everything below is DEMO_MODE-only and draws its people from the ONE
+ * canonical cohort in src/lib/mock-content.ts (the eight hero PERSONAS +
+ * the EXTRA_AUDIENCE extras) and its tokens from FAKE_SIGMA_LAUNCHES —
+ * the same rows the cue cards, the callout ledger and the Live Spaces
+ * drawer render.
+ *
+ * It used to invent a parallel cast: six token lives hosted by @usol,
+ * @vortexia, @cbuddy, @bloxen, @glitchdev and @nebula, surfacing tokens
+ * ($USOL, $VORTX, $CBUDDY, $BLX, $GLITCH, $NEB) that exist on no other
+ * surface of the app, plus a replay row where all three cards were hosted
+ * by the same @0xfounder. A demo dies faster on "@alphahunter here,
+ * @tobimakes there" than on emptiness, so none of those names survive.
+ */
+
+/** Canonical identity for a demo host @handle (lib/streams/demoHosts.ts:
+ *  hero persona → audience extra → the handle as given), with this page's
+ *  own deterministic badge seed as the last resort so a non-cohort host
+ *  still shows the founder check / org tile variety the design expects. */
+function demoHostIdentity(
+  username: string,
+  fallback?: {
+    displayName?: string | null;
+    avatarUrl?: string | null;
+    badges?: UserBadge[] | null;
+  }
+): LiveStreamCardVM["host"] {
+  const h = canonicalDemoHost(username, {
+    ...fallback,
+    // A launch that seeded its own mockHost badges keeps them (that is the
+    // badge row the token's trade view already prints for this creator);
+    // everyone else falls back to the deterministic demo seed.
+    badges: fallback?.badges ?? demoBadges(username),
+  });
+  return {
+    id: h.id,
+    username: h.username,
+    displayName: h.displayName,
+    avatarUrl: h.avatarUrl,
+    badges: h.badges,
+  };
+}
+
+/**
+ * DEMO_MODE-only token lives — one room per canonical launch.
+ *
+ * THE SAME ROOMS THE LIVE SPACES DRAWER LISTS. Title and listener count both
+ * come from the shared demo seam in components/launchpad/liveSpaces.ts
+ * (demoRoomTitle / demoRoomListeners), which is what the header drawer and
+ * each token page's scoped drawer read. Open $WIF from the drawer and from
+ * this grid and it is the same host, the same title and the same number —
+ * before this they were @chartwizard/151 in one place and a made-up $USOL
+ * room in the other.
+ */
+function demoTokenLives(contentRoomHosts: ReadonlySet<string>): LiveStreamCardVM[] {
+  if (!DEMO_MODE) return [];
+  // The canonical ten first, then the DEX cohort (the 50 synthesized rows the
+  // Terminal's screener table renders) for every OTHER ticker, biggest cap
+  // first. Two reasons for the second pass: the Live page's "Creator Tokens"
+  // shelf holds six cards and StreamsView de-dupes across shelves, so six
+  // canonical token rooms all land in "Most Viewed" and leave that shelf with
+  // one card; and the header's Live Spaces drawer already lists rooms for
+  // these same DEX tickers, so surfacing them here is what makes the two
+  // agree instead of introducing anything new.
+  const canonicalTickers = new Set(FAKE_SIGMA_LAUNCHES.map((l) => l.ticker));
+  const seenHost = new Set<string>();
+  const pool = [
+    ...FAKE_SIGMA_LAUNCHES,
+    ...buildDexRows()
+      .map((r) => r.launch)
+      .filter((l) => !canonicalTickers.has(l.ticker))
+      .sort((a, b) => b.marketCapUsd - a.marketCapUsd)
+      .slice(0, 16),
+    // ONE LIVE ROOM PER ACCOUNT — the same rule the host dedupe below
+    // enforces and the drawer applies. Two ways it gets violated here:
+    // dexScreenerData hands the same creator handle to several tickers, and
+    // the canonical launch registry (lib/launchpad/demoLaunches.ts) makes
+    // several of the hero PERSONAS token creators — @junodelta launched
+    // $AI16Z, @kirawave launched $ZEREBRO — while those same people are
+    // already hosting a CONTENT room in the shared live fixture (which is
+    // what the dock's Live Spaces module and the /feed Live tab render). The
+    // content room wins: it is the one the rest of the demo already shows.
+  ].filter((l) => {
+    if (contentRoomHosts.has(l.creator)) return false;
+    if (seenHost.has(l.creator)) return false;
+    seenHost.add(l.creator);
+    return true;
+  });
+  return pool.map((l, i): LiveStreamCardVM => {
+    const id = `__demo_token_${l.ticker}__`;
+    // Presales have no market cap to print (marketCapUsd 0 in the fixture);
+    // liveTypes documents null as "unknown / not yet trading", and the
+    // market-cap-ranked carousel drops those rather than showing "$0".
+    const isPresale = l.phase === "presale";
+    // A LIVE audio room stays audio (BONK is tagged liveMode "audio" on the
+    // cue card, so it must not appear here as a video room); the rest run
+    // video except every 4th, which keeps a believable audio/video mix.
+    const mode: "AUDIO" | "VIDEO" =
+      l.liveMode === "audio" || i % 4 === 3 ? "AUDIO" : "VIDEO";
     return {
       id,
-      title: p.title,
-      backgroundUrl: `https://picsum.photos/seed/${p.host}-live/1280/720`,
+      title: demoRoomTitle(l.ticker, l.mint, "creator"),
+      backgroundUrl: `https://picsum.photos/seed/sigma-room-${l.ticker}/1280/720`,
       mode,
-      host: {
-        id: `__demo_host_${p.host}__`,
-        username: p.host,
-        displayName: cap,
-        avatarUrl: `https://picsum.photos/seed/${p.host}-pfp/200/200`,
-        badges: demoBadges(p.host),
-      },
-      viewerCount: p.viewers,
+      host: demoHostIdentity(l.creator, {
+        displayName: l.mockHost?.displayName ?? null,
+        // Same precedence the drawer's demo creator room uses, so a token
+        // creator wears one face on both surfaces.
+        avatarUrl: l.imageUrl ?? l.mockHost?.avatarUrl ?? null,
+        badges: l.mockHost?.badges ?? null,
+      }),
+      viewerCount: demoRoomListeners(l.mint, l.marketCapUsd),
       audienceSample: [],
-      startedAt: new Date(Date.now() - n * 60_000).toISOString(),
+      startedAt: new Date(Date.now() - (11 + i * 17) * 60_000).toISOString(),
       spaceType: "CREATOR",
       isTokenLive: true,
       token: {
-        mint: `Demo${p.ticker}1111111111111111111111111111111111`,
-        ticker: p.ticker,
-        name: cap,
-        imageUrl: `https://picsum.photos/seed/token-${p.ticker}/100/100`,
-        marketCapUsd: p.mcap,
+        mint: l.mint,
+        ticker: l.ticker,
+        name: l.name,
+        imageUrl: l.logoUrl ?? l.imageUrl ?? null,
+        marketCapUsd: isPresale ? null : l.marketCapUsd,
       },
-      // Demo a mix: odd-numbered token lives open in Trading View by default,
-      // even ones run as a normal video/audio content stream (token present but
-      // the creator opted out of Trading-View-by-default).
-      showTradingViewDefault: n % 2 === 1,
+      // A mix: some token lives open in Trading View by default, others run
+      // as a normal room (token present, creator opted out).
+      showTradingViewDefault: i % 2 === 0,
       isBridge: false,
       heartCount: demoSeed(`h${id}`, 200, 6000),
       diamondCount: demoSeed(`d${id}`, 500, 11000),
       videoUrl: mode === "VIDEO" ? DEMO_SAMPLE_VIDEO : undefined,
     };
-  };
-  return [
-    t(1, { title: "Unstable Solana — devnet speedrun", host: "usol", viewers: 14200, ticker: "USOL", mcap: 14_200_000 }),
-    t(2, { title: "Vortexia — on-chain MMO build", host: "vortexia", viewers: 12400, ticker: "VORTX", mcap: 1_990_000 }),
-    t(3, { title: "Claude Buddy — pair-programming live", host: "cbuddy", viewers: 9190, ticker: "CBUDDY", mcap: 9_190_000 }),
-    t(4, { title: "Bloxen presale party — 316M cap", host: "bloxen", viewers: 31, ticker: "BLX", mcap: 316_000_000 }),
-    t(5, { title: "$GLITCH community AMA", host: "glitchdev", viewers: 770, ticker: "GLITCH", mcap: 51_900, mode: "AUDIO" }),
-    t(6, { title: "Nebula Finance — yield workshop", host: "nebula", viewers: 2300, ticker: "NEB", mcap: 41_000_000 }),
-  ];
+  });
 }
 
-/** DEMO_MODE-only placeholder live cards: token-live examples + the content
- *  fakes. Mirrors the fakes the original /streams page prepended. Remove with
- *  fake-live-spaces.ts. */
+/**
+ * DEMO_MODE-only content rooms for the three hero personas that the shared
+ * FAKE_LIVE_SPACES fixture never gave a room: Tobi, Ronan and Leo. Without
+ * them the live grid shows five of the eight people the rest of the demo
+ * talks about.
+ *
+ * Tobi's and Ronan's rooms are NOT new inventions: id, title, listener count
+ * and cover art are copied from MOCK_LIVE_SPACES, which is what the For You
+ * timeline's embedded live card renders (p_fy_4 embeds ls_ronan_longevity at
+ * 487 listeners). Scrolling For You and then opening Live shows one room,
+ * one host, one number.
+ */
+const DEMO_CONTENT_ROOMS: {
+  id: string;
+  host: string;
+  title: string;
+  mode: "AUDIO" | "VIDEO";
+  listeners: number;
+  minutesAgo: number;
+  coverSeed: string;
+}[] = [
+  {
+    id: "ls_tobi_design",
+    host: "tobimakes",
+    title: "Design crit Friday — bring your worst shot",
+    mode: "VIDEO",
+    listeners: 4_872,
+    minutesAgo: 28,
+    coverSeed: "sigma-live-tobi",
+  },
+  {
+    id: "ls_ronan_longevity",
+    host: "ronanmint",
+    title: "Cold plunges, sauna stacks, and 5am routines",
+    mode: "AUDIO",
+    listeners: 487,
+    minutesAgo: 95,
+    coverSeed: "sigma-live-ronan",
+  },
+  {
+    id: "ls_leo_tooling",
+    host: "leofounder",
+    title: "Sigma-native tooling — builder office hours",
+    mode: "VIDEO",
+    listeners: 1_206,
+    minutesAgo: 41,
+    coverSeed: "sigma-live-leo",
+  },
+];
+
+/** DEMO_MODE-only placeholder live cards: token lives + the shared content
+ *  fakes (hosts re-identified onto the canonical cohort) + the three hero
+ *  personas the shared fixture leaves out. */
 function demoLiveCards(): LiveStreamCardVM[] {
   if (!DEMO_MODE) return [];
+  // Everyone hosting a content room. A token room is never built for one of
+  // these handles (see demoTokenLives) — one live space per account.
+  const contentRoomHosts = new Set<string>([
+    ...FAKE_LIVE_SPACES.map((f) => f.creator.username),
+    ...DEMO_CONTENT_ROOMS.map((r) => r.host),
+  ]);
   const content = FAKE_LIVE_SPACES.map((f): LiveStreamCardVM => ({
     id: f.id,
     title: f.title,
     backgroundUrl: f.backgroundUrl ?? null,
     mode: "AUDIO",
-    host: {
-      id: f.creator.id,
-      username: f.creator.username,
-      displayName: f.creator.displayName ?? null,
-      avatarUrl: f.creator.avatarUrl ?? null,
-      badges: demoBadges(f.creator.username),
-    },
+    // The fixture writes canonical handles (@shippingdaily, @junodelta,
+    // @ariascout, @kirawave, @ashbuilds, @nightcap) but its OWN ids and
+    // avatar seeds, so Maya wore one face here and a different one on the
+    // feed. Re-identify against the cohort: same handle ⇒ same person.
+    host: demoHostIdentity(f.creator.username, {
+      displayName: f.creator.displayName,
+      avatarUrl: f.creator.avatarUrl,
+    }),
     viewerCount: f.listenerCount ?? 0,
     audienceSample: f.audienceSample ?? [],
     startedAt: f.startedAt ?? null,
@@ -479,31 +617,98 @@ function demoLiveCards(): LiveStreamCardVM[] {
     isBridge: false,
     heartCount: demoSeed(`h${f.id}`, 200, 6000),
     diamondCount: demoSeed(`d${f.id}`, 500, 11000),
+    videoUrl: undefined,
   }));
-  return [...demoTokenLives(), ...content];
+  const heroes = DEMO_CONTENT_ROOMS.map((r): LiveStreamCardVM => ({
+    id: r.id,
+    title: r.title,
+    backgroundUrl: `https://picsum.photos/seed/${r.coverSeed}/1280/720`,
+    mode: r.mode,
+    host: demoHostIdentity(r.host),
+    viewerCount: r.listeners,
+    audienceSample: EXTRA_AUDIENCE.slice(0, 5).map((a) => ({
+      id: a.id,
+      username: a.username,
+      avatarUrl: a.avatarUrl,
+    })),
+    startedAt: new Date(Date.now() - r.minutesAgo * 60_000).toISOString(),
+    spaceType: "COMMUNITY",
+    isTokenLive: false,
+    token: null,
+    showTradingViewDefault: false,
+    isBridge: false,
+    heartCount: demoSeed(`h${r.id}`, 200, 6000),
+    diamondCount: demoSeed(`d${r.id}`, 500, 11000),
+    videoUrl: r.mode === "VIDEO" ? DEMO_SAMPLE_VIDEO : undefined,
+  }));
+  return [...demoTokenLives(contentRoomHosts), ...content, ...heroes];
 }
+
+/* ── Replays ──────────────────────────────────────────────────────────
+ *
+ * Was three cards, all hosted by @0xfounder — a shelf that read as one
+ * person's archive rather than a platform's. Twelve now, every one of them
+ * hosted by a member of the canonical cohort and every one of them carrying
+ * a real recording URL so the REPLAY cards actually play (the Clip button
+ * only appears on ENDED + recorded streams).
+ *
+ * The first three keep FAKE_ENDED_SPACES' titles + cover art verbatim and
+ * just re-attribute the host to the person whose bio the topic belongs to
+ * (Ronan is the cold-plunge one — mock-content gives him "cold plunges ·
+ * 5am club").
+ */
+const SAMPLE_RECORDINGS = [
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+];
+
+const DEMO_REPLAYS: {
+  id: string;
+  host: string;
+  title: string;
+  mode: "AUDIO" | "VIDEO";
+  hoursAgo: number;
+  durationSec: number;
+  coverSeed: string;
+}[] = [
+  { id: "__fake_ended_1__", host: "shippingdaily", title: "How to ship in 7 days — playbook from last week's hackathon", mode: "VIDEO", hoursAgo: 14, durationSec: 4_920, coverSeed: "ended-space-hackathon" },
+  { id: "__fake_ended_2__", host: "ronanmint", title: "Cold-plunge Tuesdays · Wallets and willpower", mode: "AUDIO", hoursAgo: 38, durationSec: 3_540, coverSeed: "ended-space-coldplunge" },
+  { id: "__fake_ended_3__", host: "leofounder", title: "$SIGMA tokenomics walkthrough — investor AMA replay", mode: "VIDEO", hoursAgo: 61, durationSec: 5_760, coverSeed: "ended-space-sigma-ama" },
+  { id: "__demo_replay_tobi__", host: "tobimakes", title: "Design crit #14 — 40 portfolios in 90 minutes", mode: "VIDEO", hoursAgo: 20, durationSec: 5_340, coverSeed: "replay-design-crit" },
+  { id: "__demo_replay_kira__", host: "kirawave", title: "The night $BONK ran — full tape review", mode: "VIDEO", hoursAgo: 27, durationSec: 4_260, coverSeed: "replay-bonk-tape" },
+  { id: "__demo_replay_aria__", host: "ariascout", title: "Office hours: 9 pitches, 2 term sheets", mode: "AUDIO", hoursAgo: 45, durationSec: 6_120, coverSeed: "replay-office-hours" },
+  { id: "__demo_replay_juno__", host: "junodelta", title: "Delta Labs Q3 portfolio call", mode: "VIDEO", hoursAgo: 52, durationSec: 3_180, coverSeed: "replay-delta-q3" },
+  { id: "__demo_replay_ash__", host: "ashbuilds", title: "Ship-along — a Solana app in one sitting", mode: "VIDEO", hoursAgo: 70, durationSec: 7_380, coverSeed: "replay-ship-along" },
+  { id: "__demo_replay_echo__", host: "echofm", title: "Lo-fi + liquidity — the three-hour focus set", mode: "AUDIO", hoursAgo: 88, durationSec: 10_800, coverSeed: "replay-lofi-set" },
+  { id: "__demo_replay_mira__", host: "miradev", title: "Devnet → mainnet checklist, line by line", mode: "VIDEO", hoursAgo: 96, durationSec: 4_560, coverSeed: "replay-devnet-checklist" },
+  { id: "__demo_replay_kyo__", host: "kyokineticx", title: "$WIF room replay — from 43M to 1.8B", mode: "AUDIO", hoursAgo: 112, durationSec: 3_900, coverSeed: "replay-wif-room" },
+  { id: "__demo_replay_zara__", host: "zaramints", title: "Mint night — what actually sold out, and why", mode: "VIDEO", hoursAgo: 134, durationSec: 4_080, coverSeed: "replay-mint-night" },
+];
 
 function demoReplayCards(): ReplayCardVM[] {
   if (!DEMO_MODE) return [];
-  return FAKE_ENDED_SPACES.map((s): ReplayCardVM => ({
-    id: s.id,
-    title: s.title,
-    backgroundUrl: s.backgroundUrl ?? null,
-    host: {
-      id: "__demo_host_0xfounder__",
-      username: "0xfounder",
-      displayName: "Founder",
-      avatarUrl: "https://picsum.photos/seed/founder-avatar/200/200",
-      // The demo replays are all the "Founder" host → gold check.
-      badges: [
-        { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
-      ],
-    },
-    recordingUrl: s.recordingUrl ?? null,
-    tunedInTotal: tunedInFor(s.id),
-    heartCount: demoSeed(`h${s.id}`, 200, 6000),
-    diamondCount: demoSeed(`d${s.id}`, 500, 11000),
-  }));
+  return DEMO_REPLAYS.map((s, i): ReplayCardVM => {
+    const host = demoHostIdentity(s.host);
+    return {
+      id: s.id,
+      title: s.title,
+      backgroundUrl: `https://picsum.photos/seed/${s.coverSeed}/1200/675`,
+      host,
+      recordingUrl: SAMPLE_RECORDINGS[i % SAMPLE_RECORDINGS.length],
+      mode: s.mode,
+      durationSec: s.durationSec,
+      endedAt: new Date(Date.now() - s.hoursAgo * 3_600_000).toISOString(),
+      tunedInTotal: tunedInFor(s.id),
+      heartCount: demoSeed(`h${s.id}`, 200, 6000),
+      diamondCount: demoSeed(`d${s.id}`, 500, 11000),
+    };
+  });
 }
 
 export async function getLivePageData(): Promise<LivePageData> {
@@ -682,10 +887,10 @@ export async function getLivePageData(): Promise<LivePageData> {
   // "Trending clips": DEMO mock; prod reads real Clip rows (empty until clips are
   // seeded or recorded — clip creation is gated on the video pipeline).
   const clips: ClipCardVM[] = DEMO_MODE
-    ? MOCK_CLIPS.slice(0, 8).map((c) => ({
+    ? demoReelClips().slice(0, 10).map((c) => ({
         id: c.id,
         title: c.title,
-        // MOCK_CLIPS thumbnails are portrait (600x900); the card is 16:9, so use a
+        // Reel thumbnails are portrait (600x900); the card is 16:9, so use a
         // landscape demo still to avoid an awkward center-crop in the preview.
         thumbnailUrl: `https://picsum.photos/seed/clip-${c.id}/640/360`,
         // DEMO only — gives every clip a preview so hover-to-play is demonstrable
