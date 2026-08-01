@@ -4,6 +4,7 @@ import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaste
 import { getCurrentUser, isFrozenSession } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
+import { badgesGrantReferralAccess } from "@/lib/referralProgram";
 import { computePointsForUser } from "@/lib/points";
 import { getRankedLeaderboard } from "@/lib/points-leaderboard";
 import { prisma } from "@/lib/prisma";
@@ -249,6 +250,18 @@ export default async function AppLayout({
     getLayoutDiamondRank(user.id),
   ]);
 
+  // The nav's referral link is ENTITLEMENT-GATED: only holders of the $18
+  // Matrix subscription or a $9 Delta seat get a link, because only they can
+  // be paid on it (src/lib/referralProgram.ts). Decided from the
+  // already-fetched, already-cached viewerBadges — the same source the
+  // server-side gate uses — so this costs zero extra queries and can never
+  // disagree with it.
+  const referralCode = (user as { referralCode?: string | null }).referralCode;
+  const referralUrl =
+    badgesGrantReferralAccess(viewerBadges) && referralCode
+      ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${referralCode}`
+      : null;
+
   return (
     <TerminalModeProvider>
     <AppShell
@@ -267,13 +280,7 @@ export default async function AppLayout({
       embeddedWalletAddress={
         (user as { embeddedWalletAddress?: string | null }).embeddedWalletAddress ?? null
       }
-      referralUrl={
-        (user as { referralCode?: string | null }).referralCode
-          ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${
-              (user as { referralCode?: string | null }).referralCode
-            }`
-          : null
-      }
+      referralUrl={referralUrl}
       showFollowFounderPrompt={showFollowFounderPrompt}
     >
       {children}

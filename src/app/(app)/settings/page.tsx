@@ -38,6 +38,11 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { Avatar } from "@/components/ui/Avatar";
 import { isAdminUser, FOUNDER_EMAIL } from "@/lib/admin";
+import { hasReferralProgramAccess } from "@/lib/referral";
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_DURATION_LABEL,
+} from "@/lib/referralProgram";
 
 import { NotificationsSettings } from "./NotificationsSettings";
 import { AffiliateShareCard } from "./AffiliateShareCard";
@@ -125,6 +130,12 @@ export default async function SettingsPage() {
     where: { payeeId: user.id, status: "paid" },
     _sum: { amountUsdCents: true },
   });
+
+  // Referral program entitlement — same source as the badges
+  // (getBadgesForUsers): $18 Matrix subscription OR a $9 Delta seat.
+  // Earnings above are NOT gated: a lapse pauses the perk, it never
+  // erases money already earned.
+  const referralAccess = await hasReferralProgramAccess(user.id);
 
   // Per-followee notification preferences ("reminders") so the
   // NotificationsSettings panel can render the live list.
@@ -420,13 +431,25 @@ export default async function SettingsPage() {
             real referral code, share URL, and lifetime earnings. */}
         <SettingsModalCard
           title="Affiliate Program"
-          subtitle="Earn 39% of every payment from accounts you refer, forever."
+          /* NOT "forever" — the program is gated (Matrix or a Delta seat) and
+             a lapse stops NEW accrual. The duration clause is the single
+             exported REFERRAL_DURATION_LABEL so this can't drift from the
+             other three surfaces that make the same promise. */
+          subtitle={`Earn ${REFERRAL_SUB_PCT_MATRIX}% of every payment from accounts you refer, ${REFERRAL_DURATION_LABEL}.`}
           icon={<Share2 size={16} />}
         >
+          {/* The code is withheld server-side unless the viewer holds the
+              $18 Matrix subscription or a $9 Delta seat — never render a
+              code the payout writers would refuse to pay on. */}
           <AffiliateShareCard
-            referralCode={user.referralCode}
-            referralUrl={`https://sigma.app/signup?ref=${user.referralCode}`}
+            referralCode={referralAccess ? user.referralCode : null}
+            referralUrl={
+              referralAccess
+                ? `https://sigma.app/signup?ref=${user.referralCode}`
+                : null
+            }
             lifetimeEarningsCents={earnings._sum.amountUsdCents ?? 0}
+            programAccess={referralAccess}
           />
         </SettingsModalCard>
 

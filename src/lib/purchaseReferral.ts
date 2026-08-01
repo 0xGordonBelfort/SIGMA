@@ -171,6 +171,46 @@ export function resolvePayoutPayee(opts: {
 }
 
 /**
+ * resolvePayoutPayee + THE SUBSCRIPTION-SIDE ENTITLEMENT GATE.
+ *
+ * This is the function every payout WRITER must call. The pure
+ * resolvePayoutPayee above answers "who is attributed?"; this one answers
+ * "who may actually be PAID?" — a referrer earns the 39% / 20% recurring cut
+ * only while they hold the $18 Matrix subscription or a $9 Delta badge seat.
+ *
+ * Gate placement is deliberate: it runs at PAYOUT-WRITE time, i.e. once per
+ * payment. That is what makes the lapse rule fall out for free —
+ *
+ *   • money already earned is untouched, because gating a future write can
+ *     never retract an AffiliatePayout row that already exists (pending rows
+ *     stay claimable; POST /api/affiliates/claim is NOT gated), and
+ *   • new accrual stops at the next renewal after the lapse, because that
+ *     renewal's write asks the gate again and gets `null`.
+ *
+ * That is the "perk-only lapse" decision applied to money: the perk (earning)
+ * pauses, the earnings do not vanish.
+ *
+ * Returns null when there is no attributed referrer OR the attributed
+ * referrer is not entitled. Callers already skip the payout on null, so an
+ * unentitled referrer simply produces no AffiliatePayout row — the cut stays
+ * with the House, exactly as an unreferred payment does. Fails CLOSED: a
+ * badge-layer error resolves to null rather than paying a lapsed user.
+ */
+export async function resolveGatedPayoutPayee(opts: {
+  buyerId: string;
+  purchaseReferrerId?: string | null;
+  storedReferrerId?: string | null;
+  signupReferrerId?: string | null;
+}): Promise<string | null> {
+  const payee = resolvePayoutPayee(opts);
+  if (!payee) return null;
+  // Imported lazily so this module (read by feed/render paths) does not pull
+  // the badge fan-out into every graph that only wanted the accessors above.
+  const { hasReferralProgramAccess } = await import("@/lib/referral");
+  return (await hasReferralProgramAccess(payee)) ? payee : null;
+}
+
+/**
  * AffiliatePayout.affiliateId is a REQUIRED FK — every payout must
  * anchor on an Affiliate row. Under per-purchase attribution the payee
  * may differ from (or predate) the buyer's signup Affiliate row, so:

@@ -13,7 +13,21 @@
 //   200 { referrer: { … }, default: { … } | null }   // input valid
 //   400 { error: "SELF_REFERRAL" }
 //   404 { error: "REFERRER_NOT_FOUND" }
+//   404 { error: "REFERRER_NOT_ELIGIBLE" }
 //   401 { error: "UNAUTHORIZED" }
+//
+// ENTITLEMENT: a resolvable user who does NOT hold the $18 Matrix
+// subscription or a $9 Delta badge seat is rejected with
+// REFERRER_NOT_ELIGIBLE. Accepting them would print a green "valid ✓" next
+// to a code the payout writers will refuse to pay on — a UI state implying
+// access the server would deny. Kept at 404 (not 400) on purpose: the
+// existing checkout field reads 400 as "self-referral" and anything else as
+// "invalid", so this lands as a plain invalid code with no copy changes and
+// no dead control. The distinct error string is there for callers that want
+// to explain WHY.
+//
+// The same rule is applied to the PREFILL default: a signup referrer who has
+// since lapsed is not offered as a suggestion.
 //
 // Auth-gated: resolveReferrer accepts @handles, and while username
 // lookup is nothing a signed-in user couldn't do via search, it must
@@ -21,7 +35,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { resolveReferrer } from "@/lib/referral";
+import { resolveReferrer, getReferralProgramAccess } from "@/lib/referral";
 
 const IDENTITY = {
   username: true,
@@ -41,23 +55,46 @@ export async function GET(req: Request) {
   // convenience: the buyer can clear or replace it per purchase.
   const signup = await prisma.affiliate.findUnique({
     where: { referredId: user.id },
-    include: { referrer: { select: IDENTITY } },
+    include: { referrer: { select: { id: true, ...IDENTITY } } },
   });
-  const fallback = signup?.referrer ?? null;
 
   const input = new URL(req.url).searchParams.get("ref")?.slice(0, 40) ?? "";
-  if (!input.trim()) {
-    return NextResponse.json({ referrer: null, default: fallback });
-  }
 
   // Resolve WITHOUT the self-block first so self-referral gets its own
   // distinct 400 (resolveReferrer folds self into null otherwise).
-  const resolved = await resolveReferrer(input);
-  if (!resolved) {
+  const resolved = input.trim() ? await resolveReferrer(input) : null;
+  if (input.trim() && !resolved) {
     return NextResponse.json({ error: "REFERRER_NOT_FOUND" }, { status: 404 });
   }
-  if (resolved.id === user.id) {
+  if (resolved && resolved.id === user.id) {
     return NextResponse.json({ error: "SELF_REFERRAL" }, { status: 400 });
+  }
+
+  // ONE batched entitlement lookup covering both the prefill default and
+  // the typed input — the gate is the same for both.
+  const access = await getReferralProgramAccess(
+    [signup?.referrer?.id, resolved?.id].filter((id): id is string =>
+      Boolean(id)
+    )
+  );
+  const signupRef = signup?.referrer;
+  const fallback =
+    signupRef && access.get(signupRef.id)
+      ? {
+          username: signupRef.username,
+          displayName: signupRef.displayName,
+          avatarUrl: signupRef.avatarUrl,
+        }
+      : null;
+
+  if (!resolved) {
+    return NextResponse.json({ referrer: null, default: fallback });
+  }
+  if (!access.get(resolved.id)) {
+    return NextResponse.json(
+      { error: "REFERRER_NOT_ELIGIBLE" },
+      { status: 404 }
+    );
   }
 
   return NextResponse.json({

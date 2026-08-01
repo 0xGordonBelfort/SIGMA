@@ -90,6 +90,25 @@ export default function ReferralsPreviewPage() {
     <div className="min-h-screen bg-black pb-16">
       <ReferralsScreen
         referralUrl="https://sigma.app/signup?ref=demo1234"
+        programAccess
+        badgeMonthlyUsd={41.04}
+        badgeRows={MOCK_BADGES}
+        pendingCents={4863}
+        paidCents={21060}
+        demoToken={MOCK_TOKEN}
+      />
+
+      {/* LOCKED state — no Matrix subscription and no Delta seat, so the
+          server issues no link. Earned figures still render (perk-only
+          lapse). This is what a lapsed referrer sees. */}
+      <div className="max-w-3xl mx-auto px-4 mt-6">
+        <h2 className="text-[13px] font-extrabold uppercase tracking-[0.12em] text-ink-400">
+          Locked (no Matrix subscription, no Delta seat)
+        </h2>
+      </div>
+      <ReferralsScreen
+        referralUrl={null}
+        programAccess={false}
         badgeMonthlyUsd={41.04}
         badgeRows={MOCK_BADGES}
         pendingCents={4863}
@@ -104,6 +123,7 @@ export default function ReferralsPreviewPage() {
         </h2>
         <ReferralsScreen
           referralUrl="https://sigma.app/signup?ref=demo1234"
+          programAccess
           badgeMonthlyUsd={0}
           badgeRows={[]}
           pendingCents={463}
@@ -114,6 +134,7 @@ export default function ReferralsPreviewPage() {
         />
         <ReferralsScreen
           referralUrl="https://sigma.app/signup?ref=demo1234"
+          programAccess
           badgeMonthlyUsd={0}
           badgeRows={[]}
           pendingCents={4863}
@@ -124,6 +145,7 @@ export default function ReferralsPreviewPage() {
         />
         <ReferralsScreen
           referralUrl="https://sigma.app/signup?ref=demo1234"
+          programAccess
           badgeMonthlyUsd={0}
           badgeRows={[]}
           pendingCents={4863}
@@ -134,6 +156,7 @@ export default function ReferralsPreviewPage() {
         />
         <ReferralsScreen
           referralUrl="https://sigma.app/signup?ref=demo1234"
+          programAccess
           badgeMonthlyUsd={0}
           badgeRows={[]}
           pendingCents={4863}

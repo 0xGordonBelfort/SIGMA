@@ -28,6 +28,13 @@ import { useRouter } from "next/navigation";
 import { Check, Crown, Loader2, Sparkles } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { priceLabelMonthly } from "@/lib/pricing";
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_SUB_PCT_FOUNDER,
+  REFERRAL_DURATION_LABEL,
+  REFERRAL_UNLOCK_LABEL,
+  referralSubCutAtListLabel,
+} from "@/lib/referralProgram";
 import { usePlatform } from "@/lib/usePlatform";
 
 export function SubscribeContent({
@@ -116,7 +123,12 @@ export function SubscribeContent({
               <FeatureRow tone="blue" text="Unlimited live audio & video spaces" />
               <FeatureRow tone="blue" text="Send and earn from Super Chats" />
               <FeatureRow tone="blue" text="Access to all Sigma SaaS products" />
-              <FeatureRow tone="blue" text="39% lifetime revenue on Sigma Membership + 20% on Organization subscriptions" />
+              {/* Rates from the rule sheet, not retyped; "lifetime" removed —
+                  accrual is conditional on holding Matrix or a Delta seat. */}
+              <FeatureRow
+                tone="blue"
+                text={`${REFERRAL_SUB_PCT_MATRIX}% recurring revenue on Sigma Membership + ${REFERRAL_SUB_PCT_FOUNDER}% on Organization subscriptions, ${REFERRAL_DURATION_LABEL}`}
+              />
               <FeatureRow tone="blue" text="Built-in Sigma Wallet (USDC + SOL)" />
             </ul>
 
@@ -227,12 +239,24 @@ export function SubscribeContent({
             spellCheck={false}
             className="w-full h-11 rounded-xl bg-black/60 border border-amber-400/30 px-4 text-center font-mono text-[14px] tracking-[0.2em] text-white placeholder:text-amber-200/30 focus:outline-none focus:border-amber-300 transition"
           />
+          {/* Derived from the canonical rates in src/lib/referralProgram.ts —
+              the old "$7 / $20 per month" wording was the superseded flat-fee
+              model and did not match what the payout writers actually pay.
+              "in perpetuity" is gone for the same reason: the program is gated
+              and a lapse stops NEW accrual, so the duration clause comes from
+              REFERRAL_DURATION_LABEL and the gate from REFERRAL_UNLOCK_LABEL. */}
           <p className="text-[11px] text-amber-100/70 leading-relaxed">
             Referrers earn{" "}
-            <span className="font-bold text-white">$7 per month</span> from
-            Sigma Membership and{" "}
-            <span className="font-bold text-white">$20 per month</span> from
-            Sigma Organization subscriptions in perpetuity.
+            <span className="font-bold text-white">
+              {referralSubCutAtListLabel("MATRIX")} per month
+            </span>{" "}
+            ({REFERRAL_SUB_PCT_MATRIX}%) from Sigma Membership and{" "}
+            <span className="font-bold text-white">
+              {referralSubCutAtListLabel("FOUNDER")} per month
+            </span>{" "}
+            ({REFERRAL_SUB_PCT_FOUNDER}%) from Sigma Organization
+            subscriptions, {REFERRAL_DURATION_LABEL}.{" "}
+            {REFERRAL_UNLOCK_LABEL}.
           </p>
         </div>
       </div>

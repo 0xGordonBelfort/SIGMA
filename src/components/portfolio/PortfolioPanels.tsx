@@ -25,6 +25,7 @@ import {
 import { cn } from "@/lib/utils";
 import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
+import { VAULT_COST_BY_TIER, VAULT_COST_MAX } from "@/lib/diamonds/vault";
 import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
@@ -480,6 +481,19 @@ function GreenDiamondCard({ greenDiamonds }: { greenDiamonds: number }) {
   );
 }
 
+// ── Vault scan price on this panel ─────────────────────────────────────
+// The scan-in price is TIERED and resolved SERVER-SIDE from the scanner's
+// badges (500 gold check / 1,000 Δ or Matrix / 2,000 free — see
+// lib/diamonds/vault.ts and lib/diamonds/server/vaultCost.ts). This panel is
+// fed by PortfolioData, which carries no badge information, so it genuinely
+// cannot know the viewer's rate — and a UI must NEVER quote a price cheaper
+// than the server will charge. It therefore states the honest RANGE, both
+// ends derived from the exported tier table so the copy cannot drift, and
+// leaves the exact figure to the Vault itself: /diamonds resolves the charge
+// with resolveVaultCharge() and DiamondVault prints "<cost> Green per scan"
+// beside the scan button before anything is spent.
+const VAULT_COST_MIN = Math.min(...Object.values(VAULT_COST_BY_TIER));
+
 export function DiamondsPanel({ data }: { data: PortfolioData }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
@@ -489,8 +503,11 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
           <Radar size={18} className="text-green-400" /> The Vault
         </div>
         <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-400">
-          Spend 500 Green Diamonds per scan for a chance to reveal a rare
-          collectible. Wins are delivered as real cNFTs to your wallet.
+          Scans cost {VAULT_COST_MIN.toLocaleString()}–
+          {VAULT_COST_MAX.toLocaleString()} Green Diamonds depending on your
+          badge — the Vault shows your exact rate before you scan. Each scan is
+          a chance to reveal a rare collectible, delivered as a real cNFT to
+          your wallet.
         </p>
         <div className="mt-4 grid grid-cols-3 gap-2.5">
           {TIER_LIST.map((t) => (

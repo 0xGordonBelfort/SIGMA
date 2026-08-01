@@ -35,7 +35,12 @@ import {
 import { formatCount } from "@/lib/streams/format";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
-import { VAULT_COST, type VaultOutcome } from "@/lib/diamonds/vault";
+import {
+  VAULT_COST_MAX,
+  VAULT_COST_TIER_LABEL,
+  type VaultCostTier,
+  type VaultOutcome,
+} from "@/lib/diamonds/vault";
 import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
 
 const GREEN_RGB = "74,222,128";
@@ -65,6 +70,8 @@ export function DiamondsView({
   canCreateAuctions = false,
   canLootAuctions = false,
   viewerId = null,
+  vaultCost = VAULT_COST_MAX,
+  vaultCostTier = "FREE",
 }: {
   data: DiamondMarketData;
   /** Subscriber gate for creating auctions (same gate as posting bounties). */
@@ -73,6 +80,13 @@ export function DiamondsView({
   canLootAuctions?: boolean;
   /** Viewer's user id — auctions filter their own realtime echoes with it. */
   viewerId?: string | null;
+  /** Green Diamonds THIS viewer pays for one Vault scan, resolved SERVER-SIDE from their
+   *  badges (see lib/diamonds/server/vaultCost.ts). Never computed here — the client has no
+   *  say in pricing. Defaults to the most expensive (FREE) tier so a surface that can't know
+   *  the viewer (the dev preview routes) over-states rather than under-states the price. */
+  vaultCost?: number;
+  /** Which tier that price came from — shown next to it so the price is explained, not magic. */
+  vaultCostTier?: VaultCostTier;
 }) {
   // Deep-linkable tab: /diamonds?tab=auctions lands on Auctions (the
   // auction detail's back link relies on this). Unknown/absent → the
@@ -89,6 +103,13 @@ export function DiamondsView({
   const [globalSearch, setGlobalSearch] = useState("");
   // Green Diamond balance — debited per scan.
   const [balance, setBalance] = useState(data.balance);
+  // The scan-in price shown in the Vault. SEEDED from the server-resolved prop and then kept
+  // honest by the server: every scan response carries the amount actually charged (`cost`), and
+  // an INSUFFICIENT_DIAMONDS rejection carries what was `required`. If the viewer's badge
+  // changed since this page rendered, the next server answer corrects the quote — the UI can
+  // drift stale but it is never allowed to keep advertising a price the server won't honour.
+  const [scanCost, setScanCost] = useState(vaultCost);
+  const [scanTier, setScanTier] = useState<VaultCostTier>(vaultCostTier);
   // SOL balance + owned set live in the shared account (the diamonds layout provider),
   // so a buy here and a buy on the listing-detail page settle against the same wallet.
   const { solBalance, walletConnected, balanceLoading, spendFor, isOwned, addOwned, buy } =
@@ -183,12 +204,16 @@ export function DiamondsView({
   const onScan = async (
     nonce: string
   ): Promise<{ outcome: VaultOutcome; assetId: string | null }> => {
-    setBalance((b) => Math.max(0, b - VAULT_COST));
+    // Snapshot the quoted price for this one scan, so debit and restore always agree even if a
+    // server answer re-tiers `scanCost` mid-flight. The server's `newBalance` is authoritative
+    // either way — this is only the optimistic display.
+    const spend = scanCost;
+    setBalance((b) => Math.max(0, b - spend));
     let restored = false;
     const restore = () => {
       if (!restored) {
         restored = true;
-        setBalance((b) => b + VAULT_COST);
+        setBalance((b) => b + spend);
       }
     };
     try {
@@ -198,6 +223,14 @@ export function DiamondsView({
         body: JSON.stringify({ nonce }),
       });
       const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      // Adopt the server's price whenever it states one — on success (`cost`, what it charged)
+      // or on an INSUFFICIENT_DIAMONDS rejection (`required`, what it would have charged). This
+      // is the only writer of the displayed price other than the server-rendered prop.
+      const quoted = typeof j.cost === "number" ? j.cost : typeof j.required === "number" ? j.required : null;
+      if (quoted !== null) setScanCost(quoted);
+      if (typeof j.tier === "string" && j.tier in VAULT_COST_TIER_LABEL) {
+        setScanTier(j.tier as VaultCostTier);
+      }
       if (!r.ok) {
         restore();
         // Surface a friendly line, never a raw error CODE. The scan
@@ -368,7 +401,8 @@ export function DiamondsView({
           <DiamondLeaderboard />
           <DiamondVault
             balance={balance}
-            cost={VAULT_COST}
+            cost={scanCost}
+            costTierLabel={VAULT_COST_TIER_LABEL[scanTier]}
             onScan={onScan}
             onResult={onScanResult}
             onSell={(tier) => {

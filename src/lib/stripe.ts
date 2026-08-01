@@ -24,26 +24,37 @@ export const stripe = new Stripe(
 export const SUBSCRIPTION_PRICE_USD = Number(
   process.env.SUBSCRIPTION_PRICE_USD ?? 18
 );
-// Affiliate split rates — TWO TIERS, not one.
+// Affiliate split rates — TWO TIERS, not one. Both now RE-EXPORT the
+// canonical founder-specified rates from the referral rule sheet
+// (src/lib/referralProgram.ts). This module no longer defines them.
 //
-// • AFFILIATE_PERCENTAGE      → 39%  on the $18/mo Sigma Membership
-//                               ($18 * 0.39 = $7.02 → floored to 702¢
-//                                so the referrer takes home a clean $7)
+// • AFFILIATE_PERCENTAGE      → 39%  on the $18/mo Matrix plan
+//                               ($18.00 × 0.39 = $7.02/mo to the referrer)
 // • AFFILIATE_PERCENTAGE_ORG  → 20%  on the $99/mo Organization /
-//                               Founder tier ($99 * 0.20 = $19.80 →
-//                                1980¢, marketed as "$20/mo")
+//                               Founder plan ($99.00 × 0.20 = $19.80/mo)
 //
-// Both can be overridden at deploy time via env vars if product tweaks
-// the splits later. Anywhere the codebase prints these percentages —
-// /subscribe page, Settings → Affiliate, profile referrals page,
-// landing page — must be updated together so the marketing copy
-// never drifts from the math.
-export const AFFILIATE_PERCENTAGE = Number(
-  process.env.AFFILIATE_PERCENTAGE ?? 39
-);
-export const AFFILIATE_PERCENTAGE_ORG = Number(
-  process.env.AFFILIATE_PERCENTAGE_ORG ?? 20
-);
+// ⚠️ THE env OVERRIDES ARE DELIBERATELY GONE (`AFFILIATE_PERCENTAGE` /
+// `AFFILIATE_PERCENTAGE_ORG` are no longer read). They were a silent
+// drift vector on a founder-specified number, and they had already
+// drifted: .env in this checkout sets AFFILIATE_PERCENTAGE=40, so the
+// running app was paying 40%, not the 39% the product copy promises.
+// A rate change is a product decision and belongs in a reviewed commit
+// to referralProgram.ts, not in an unreviewed environment variable.
+// The stale .env / .env.example lines are now INERT — ops should delete
+// them (this agent may not edit .env).
+//
+// Anywhere the codebase prints these percentages — /subscribe, Settings →
+// Affiliate, /referrals — imports from the rule sheet so the marketing
+// copy can never drift from the math.
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_SUB_PCT_FOUNDER,
+  referralSubCutCents,
+  type ReferralSubPlan,
+} from "@/lib/referralProgram";
+
+export const AFFILIATE_PERCENTAGE = REFERRAL_SUB_PCT_MATRIX;
+export const AFFILIATE_PERCENTAGE_ORG = REFERRAL_SUB_PCT_FOUNDER;
 
 /** Which subscription tier a payment belongs to — drives the cut rate. */
 export type AffiliateTier = "membership" | "org";
@@ -212,12 +223,15 @@ export function resolvePriceId(
  * The `tier` argument selects the rate:
  *   - "membership" (default — back-compat with existing callers) → 39%
  *   - "org"                                                       → 20%
+ *
+ * Thin adapter only: the arithmetic (and the Math.floor) lives once, in
+ * referralSubCutCents. Kept so the dozen existing `affiliateCutCents`
+ * call sites don't all have to learn the rule sheet's plan names.
  */
 export function affiliateCutCents(
   amountUsdCents: number,
   tier: AffiliateTier = "membership"
 ) {
-  const pct =
-    tier === "org" ? AFFILIATE_PERCENTAGE_ORG : AFFILIATE_PERCENTAGE;
-  return Math.floor((amountUsdCents * pct) / 100);
+  const plan: ReferralSubPlan = tier === "org" ? "FOUNDER" : "MATRIX";
+  return referralSubCutCents(amountUsdCents, plan);
 }

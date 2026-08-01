@@ -1,8 +1,14 @@
-// Cron-style endpoint: reconciles Vault scans stranded in status PENDING. A win debits 500
-// Green and writes a PENDING DiamondVaultScan row, then delivers a cNFT (→ AWARDED) or refunds
-// (→ REFUNDED) OUTSIDE that transaction. If the process dies in between, the row is stuck
+// Cron-style endpoint: reconciles Vault scans stranded in status PENDING. A win debits the
+// scanner's TIERED scan-in price (500 gold check / 1,000 Δ-or-Matrix / 2,000 free) and writes a
+// PENDING DiamondVaultScan row recording that exact `cost`, then delivers a cNFT (→ AWARDED) or
+// refunds (→ REFUNDED) OUTSIDE that transaction. If the process dies in between, the row is stuck
 // PENDING: the user was debited but neither got a diamond nor a refund. This sweeper reconciles
 // such rows once they're old enough to be definitely-not-in-flight, so no scan stays stranded.
+//
+// REFUND AMOUNT: always the row's persisted `cost`, never a constant and never recomputed from
+// the user's badges today. A user whose badge changed (or lapsed) between the charge and the
+// sweep must get back exactly what they paid — recomputing would over- or under-credit them.
+// refundPendingScan enforces this by reading the row itself; it takes no amount argument.
 //
 // RECOVER-or-REFUND (per-scan reservation breadcrumb): a win reserves its leaf and records each
 // transfer signature before submit (reservedAssetId / reservedTxSigs). So for a stranded row the
@@ -68,6 +74,9 @@ async function runReconcile() {
   let refunded = 0;
   let recovered = 0;
   let deferred = 0;
+  // Green actually credited back this sweep, summed from each row's PERSISTED cost — now that
+  // the price is tiered this is no longer `refunded * 500`, so ops needs the real total.
+  let refundedDiamonds = 0;
   for (const row of stale) {
     try {
       // RECOVER before refund: if this win reserved a leaf and one of its recorded transfer
@@ -101,7 +110,12 @@ async function runReconcile() {
         }
       }
       // Every recorded sig is definitively not-landed (or there were none) → refund + release.
-      if (await refundPendingScan(row.id, row.userId, row.cost)) refunded++;
+      // No amount is passed: refundPendingScan credits back this row's persisted `cost` (the
+      // tiered amount the scan actually paid), read inside its own transaction.
+      if (await refundPendingScan(row.id, row.userId)) {
+        refunded++;
+        refundedDiamonds += row.cost; // the persisted charge, for the ops summary
+      }
     } catch (e) {
       console.error("[reconcile-vault] failed to reconcile scan", row.id, (e as Error).message);
     }
@@ -114,7 +128,7 @@ async function runReconcile() {
   if (capped) {
     console.warn("[reconcile-vault] page full — stranded-PENDING backlog likely remains", { batch: BATCH, refunded });
   }
-  return NextResponse.json({ ok: true, scanned: stale.length, recovered, refunded, deferred, capped, staleMinutes: STALE_MINUTES });
+  return NextResponse.json({ ok: true, scanned: stale.length, recovered, refunded, refundedDiamonds, deferred, capped, staleMinutes: STALE_MINUTES });
 }
 
 // Vercel Cron (GET) + external scheduler / manual admin (POST).

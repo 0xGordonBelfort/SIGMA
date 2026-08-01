@@ -7,6 +7,14 @@ import { getCurrentUser } from "@/lib/auth";
 import { Card } from "@/components/ui/Card";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatRelative } from "@/lib/utils";
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_SUB_PCT_FOUNDER,
+  REFERRAL_DURATION_LABEL,
+  REFERRAL_UNLOCK_LABEL,
+  badgesGrantReferralAccess,
+} from "@/lib/referralProgram";
+import { getBadgesForUser } from "@/lib/badges";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +52,17 @@ export default async function ProfileReferralsPage({
   if (!user) notFound();
 
   const isOwner = me?.id === user.id;
+
+  // Referral access is gated on holding $18 Matrix OR a $9 Delta seat, and
+  // lapse stops NEW accrual. Without this check the empty state promised
+  // 39%/20% to an owner who would earn nothing on the next renewal — the
+  // same false promise already removed from /referrals, /settings and
+  // /subscribe. Resolved from the SAME badge source the gate itself uses,
+  // so the copy cannot drift from the payout writers. Owner-only, so this
+  // adds no query for visitors.
+  const ownerHasReferralAccess = isOwner
+    ? badgesGrantReferralAccess(await getBadgesForUser(user.id).catch(() => []))
+    : false;
 
   // Earnings (owner only)
   let paidCents = 0;
@@ -105,9 +124,11 @@ export default async function ProfileReferralsPage({
           <Users size={28} className="mx-auto mb-3" />
           <p className="font-semibold text-white mb-1">No referrals yet</p>
           <p className="text-sm">
-            {isOwner
-              ? "Share your code to earn 39% of every payment they make."
-              : `@${username} hasn't referred anyone.`}
+            {!isOwner
+              ? `@${username} hasn't referred anyone.`
+              : ownerHasReferralAccess
+                ? `Share your code to earn ${REFERRAL_SUB_PCT_MATRIX}% of every Matrix payment and ${REFERRAL_SUB_PCT_FOUNDER}% of every org payment they make — paid ${REFERRAL_DURATION_LABEL}.`
+                : `${REFERRAL_UNLOCK_LABEL}. Until then your code earns nothing on new payments; anything you have already earned stays yours.`}
           </p>
         </div>
       ) : (

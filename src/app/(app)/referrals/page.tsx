@@ -13,6 +13,7 @@ import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { affiliateCutCents, SUBSCRIPTION_PRICE_USD } from "@/lib/stripe";
+import { hasReferralProgramAccess } from "@/lib/referral";
 import {
   listSubscriptionsReferredBy,
   listOrganizationsReferredBy,
@@ -138,11 +139,19 @@ export default async function ReferralsPage() {
   }
 
   const badgeMonthlyUsd = badgeRows.reduce((s, r) => s + r.monthlyUsd, 0);
-  const referralUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${me.referralCode}`;
+
+  // Entitlement — same source as the badges. The link is only built when
+  // the program is unlocked; a locked viewer still sees every earned figure
+  // (perk-only lapse: accrual stops, earnings stay).
+  const programAccess = await hasReferralProgramAccess(me.id);
+  const referralUrl = programAccess
+    ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${me.referralCode}`
+    : null;
 
   return (
     <ReferralsScreen
       referralUrl={referralUrl}
+      programAccess={programAccess}
       badgeMonthlyUsd={badgeMonthlyUsd}
       badgeRows={badgeRows}
       pendingCents={pendingAgg._sum.amountUsdCents ?? 0}
