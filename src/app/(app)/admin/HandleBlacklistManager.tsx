@@ -25,12 +25,41 @@ export function HandleBlacklistManager() {
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
+  // Separate from `error` (which belongs to the add form): this one says the
+  // LIST itself is untrustworthy, and it must be loud. See refresh().
+  const [listError, setListError] = useState<string | null>(null);
 
   async function refresh() {
-    const res = await fetch("/api/admin/blacklist");
-    const data = await res.json();
-    setEntries(data.entries ?? []);
-    setLoading(false);
+    // EVERY FAILURE HERE MUST BE VISIBLE. This used to be three unguarded
+    // lines: no res.ok check, no catch. A 403, a 500 or schema drift left
+    // `data.entries` undefined, so `?? []` painted an EMPTY LIST — and on a
+    // surface whose entire job is telling the founder which handles are
+    // protected, "empty" reads as "nothing is reserved". That is a failure
+    // in the reassuring direction on a security control. A rejected fetch
+    // was worse still: setLoading(false) never ran and the spinner hung
+    // forever. Now the list is only ever replaced by a list the server
+    // actually sent.
+    try {
+      const res = await fetch("/api/admin/blacklist");
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(
+          data.error === "FORBIDDEN"
+            ? "You are not signed in as the founder — this list is not visible."
+            : `Couldn't load the reserved handles (HTTP ${res.status}).`
+        );
+      }
+      const data = await res.json();
+      setEntries(Array.isArray(data.entries) ? data.entries : []);
+      setListError(null);
+    } catch (e) {
+      setListError(
+        (e as Error).message ||
+          "Couldn't load the reserved handles. This list may be incomplete."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -70,8 +99,24 @@ export function HandleBlacklistManager() {
     if (!confirm("Remove this handle from the blacklist?")) return;
     const before = entries;
     setEntries((arr) => arr.filter((x) => x.id !== id));
-    const res = await fetch(`/api/admin/blacklist/${id}`, { method: "DELETE" });
-    if (!res.ok) setEntries(before);
+    setError(null);
+    // A FAILED RELEASE MUST SAY SO. This previously restored the row and
+    // said nothing, so the founder saw it blink out and back with no
+    // explanation — and a rejected fetch (offline) wasn't caught at all, so
+    // the optimistic removal simply stuck and the release LOOKED like it
+    // worked while the handle stayed reserved.
+    try {
+      const res = await fetch(`/api/admin/blacklist/${id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error ?? `Couldn't release it (HTTP ${res.status}).`);
+      }
+    } catch (e) {
+      setEntries(before);
+      setError(`Still reserved — ${(e as Error).message}`);
+    }
   }
 
   return (
@@ -135,6 +180,30 @@ export function HandleBlacklistManager() {
         <div className="flex justify-center py-6">
           <Loader2 size={18} className="animate-spin text-ink-400" />
         </div>
+      ) : listError ? (
+        // CHECKED BEFORE THE EMPTY STATE, deliberately. If the fetch failed
+        // we do NOT know what is reserved, and "No handles yet" would be a
+        // confident claim we cannot back — the founder could conclude a
+        // brand is unprotected and go re-add it, or worse, assume it is
+        // protected when the list simply never loaded.
+        <Card className="p-4 text-sm text-amber-300 border-amber-400/40 bg-amber-400/5">
+          <p className="font-semibold">Couldn&apos;t load the reserved handles.</p>
+          <p className="mt-1 text-[13px] leading-snug text-amber-300/85">
+            {listError} Handles already reserved are still enforced at
+            signup and rename — this is a display problem, not a gap in
+            protection.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              refresh();
+            }}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/10 px-2.5 py-1.5 text-[12px] font-bold text-amber-200 transition hover:bg-amber-400/20"
+          >
+            Try again
+          </button>
+        </Card>
       ) : entries.length === 0 ? (
         <Card className="p-6 text-sm text-ink-400 text-center">
           No handles in the dynamic blacklist yet.
