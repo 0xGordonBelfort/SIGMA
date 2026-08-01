@@ -1,3 +1,4 @@
+import { DEMO_MODE } from "@/lib/demoMode";
 // Chart callouts — the PFP "callout" bubbles scattered across a token's
 // price chart (Pump.fun style). Each callout is one user's call on the token
 // at a point in time. The bubble's on-chart POSITION (x = time, y = price)
@@ -88,6 +89,16 @@ export function generateChartCallouts(
   mint: string,
   count = 9
 ): ChartCallout[] {
+  // GATED AT THE GENERATOR, not at each call site. These are invented
+  // callers with invented position sizes and P&L, drawn from a hardcoded
+  // name table — and TokenTradingView calls this unconditionally for EVERY
+  // real token, which put @alphahunter / @degenmike / @moonfarmer on the
+  // chart directly above a callouts table naming an entirely different set
+  // of real callers. Two casts for one token on one screen.
+  //
+  // Gating here rather than at the caller means no future call site can
+  // reintroduce it by forgetting the check.
+  if (!DEMO_MODE) return [];
   if (!mint) return [];
   const n = Math.max(0, count);
   // A CLUSTER of callers all called on the same candle — they share one `at`

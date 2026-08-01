@@ -53,9 +53,17 @@
 // required, and nothing private is returned (handle, display name, avatar,
 // badges and callout performance are all already public elsewhere).
 
+//
+// DEMO_MODE: the Callout table is empty on this database, so the board has
+// nothing to rank and returns the honest `{ rows: [], total: 0 }`. Behind
+// the flag the shared persona cohort is merged in under the SAME comparator
+// the real rows use. demoCalloutLeaders() returns [] with the flag off.
+
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { demoCalloutLeaders } from "@/lib/mock-content";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
 export const dynamic = "force-dynamic";
@@ -95,6 +103,18 @@ export async function GET(req: Request) {
     Math.min(MAX_LIMIT, Number.isFinite(requested) ? requested : DEFAULT_LIMIT)
   );
 
+  // Empty unless DEMO_MODE (the helper self-gates). Computed once and used
+  // by both exits below.
+  const demoRows = DEMO_MODE ? demoCalloutLeaders() : [];
+
+  /** The route's documented rank: bestMultiple desc → pointsFromCallouts
+   *  desc → username asc. Applied to real and demo rows alike so a merged
+   *  board can't be ordered by two different rules. */
+  const byRank = (a: CalloutLeaderRow, b: CalloutLeaderRow) =>
+    b.bestMultiple - a.bestMultiple ||
+    b.pointsFromCallouts - a.pointsFromCallouts ||
+    a.username.localeCompare(b.username);
+
   try {
     // ── Two DB-side aggregates, never a per-user loop. groupBy collapses
     // both tables to one row per caller before anything reaches Node.
@@ -111,9 +131,13 @@ export async function GET(req: Request) {
     ]);
 
     // Nearly-empty DB → honest zero rows. Short-circuit before spending
-    // three more queries on nobody.
+    // three more queries on nobody. (With DEMO_MODE off demoRows is [], so
+    // this is byte-identical to the old `{ rows: [], total: 0 }`.)
     if (calloutsByUser.length === 0) {
-      return NextResponse.json({ rows: [], total: 0 });
+      return NextResponse.json({
+        rows: demoRows.slice(0, limit),
+        total: demoRows.length,
+      });
     }
 
     const pointsById = new Map<string, number>(
@@ -196,7 +220,22 @@ export async function GET(req: Request) {
       };
     });
 
-    return NextResponse.json({ rows, total: ranked.length });
+    // Merge the demo cohort (empty unless DEMO_MODE) under the same
+    // comparator, dropping any persona whose handle a real caller already
+    // holds — a real row always wins. With the flag off `demoRows` is [], so
+    // this re-sorts an already-sorted list and returns it unchanged.
+    const realHandles = new Set(rows.map((r) => r.username.toLowerCase()));
+    const keptDemo = demoRows.filter(
+      (d) => !realHandles.has(d.username.toLowerCase())
+    );
+    const merged = [...rows, ...keptDemo].sort(byRank);
+
+    return NextResponse.json({
+      rows: merged.slice(0, limit),
+      // Count what actually made it in — a persona dropped for colliding
+      // with a real handle must not inflate the total.
+      total: ranked.length + keptDemo.length,
+    });
   } catch (e) {
     console.error("[callouts/leaderboard] failed:", e);
     return NextResponse.json(

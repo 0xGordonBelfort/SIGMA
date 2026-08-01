@@ -161,7 +161,7 @@ export default async function NotificationsPage() {
                 <div className="overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-800">
                   <div className="divide-y divide-ink-700/60">
                     {groups[g].map((n) => (
-                      <NotificationRow key={n.id} n={n} />
+                      <NotificationRow key={n.id} n={n} viewerId={me.id} />
                     ))}
                   </div>
                 </div>
@@ -244,10 +244,16 @@ interface NotificationRowData {
 
 interface NotificationRowProps {
   n: NotificationRowData;
+  /** The signed-in user's id — every row above is queried with
+   *  `recipientId: me.id`, so this IS the row's recipientId. `decorate`
+   *  compares it against `actor.id` to tell a CREATOR subscription
+   *  notice apart from a Sigma-badge/org one (see the
+   *  SUBSCRIPTION_RENEWAL_DUE case). */
+  viewerId: string;
 }
 
-function NotificationRow({ n }: NotificationRowProps) {
-  const { Icon, rgb, summary, href, chip } = decorate(n);
+function NotificationRow({ n, viewerId }: NotificationRowProps) {
+  const { Icon, rgb, summary, href, chip } = decorate(n, viewerId);
   const ago = formatRelative(new Date(n.createdAt));
   const preview =
     n.post?.body ?? n.stream?.title ?? n.callout?.subjectName ?? null;
@@ -352,7 +358,7 @@ interface Decorated {
   chip?: React.ReactNode;
 }
 
-function decorate(n: NotificationRowData): Decorated {
+function decorate(n: NotificationRowData, viewerId: string): Decorated {
   switch (n.type) {
     case "LIKE":
       return {
@@ -497,7 +503,49 @@ function decorate(n: NotificationRowData): Decorated {
     // access"/"avoid a freeze" wording described the retired gate.
     // /renew resolves what's due server-side (org dashboard vs the
     // Matrix pay modal) since notifications carry no payload.
+    //
+    // TWO DIFFERENT PRODUCTS SHARE THIS ONE TYPE, and the Notification
+    // model has no payload/subscriptionId column to tell them apart, so
+    // the discriminator is WHO THE ACTOR IS:
+    //
+    //   actorId === recipientId  → Sigma BADGE or ORG renewal. Both
+    //     emitters set the actor to the recipient themselves:
+    //     /api/subscriptions/cron/renewals PASS A (`recipientId:
+    //     sub.userId, actorId: sub.userId`) and PASS C1 (`recipientId:
+    //     org.ownerId, actorId: org.ownerId`). Copy + /renew below are
+    //     LIVE today — do not change them.
+    //
+    //   actorId !== recipientId  → CREATOR subscription renewal. The
+    //     creator-subs cron sets the actor to the CREATOR
+    //     (`recipientId: sub.subscriberId, actorId: sub.creatorId` in
+    //     sendCreatorSubRenewalPrompts) and skips self-subs outright,
+    //     so it can never produce a self-actor row. Sending this fan to
+    //     /renew would pitch them an $18 Matrix badge they never asked
+    //     for — wrong product, wrong price. They belong on the
+    //     creator's profile, where the "Subscribed ✓" chip opens the
+    //     manage/cancel sheet.
+    //
+    // The shared createNotification() helper can never manufacture a
+    // self-actor row (it early-returns when recipientId === actorId),
+    // so every actor===recipient row here really is a direct-create
+    // from a billing route.
+    //
+    // ⚠️ KNOWN GAP, NOT FIXABLE FROM THIS FILE: runCreatorSubLifecycle's
+    // grace-rollover nudge (src/lib/creatorSubs.ts) sets `actorId:
+    // r.subscriberId` — a creator-sub row wearing the badge shape. It
+    // falls into the badge branch below and there is no field that
+    // could tell it apart. The one-line fix is in that emitter (use
+    // creatorId); until then that specific nudge still misroutes.
     case "SUBSCRIPTION_RENEWAL_DUE":
+      if (n.actor.id !== viewerId) {
+        return {
+          Icon: Bell,
+          rgb: "251,191,36",
+          summary:
+            "your monthly subscription renews in 24h — manage it on their profile.",
+          href: `/profile/${n.actor.username}`,
+        };
+      }
       return {
         Icon: Bell,
         rgb: "251,191,36",

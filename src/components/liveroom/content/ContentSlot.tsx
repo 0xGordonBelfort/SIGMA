@@ -2998,6 +2998,10 @@ const HOLDER_HANDLES = [
   "stormrider",
 ];
 function deriveTokenMetrics(token: FakeSigmaLaunch) {
+  // Holder ROWS are seeded fiction (invented handles, invented balances,
+  // some wearing gold checks). The numeric metrics below are derived from
+  // the token itself and stay; only the invented people are withheld —
+  // see the holders array at the end of this function.
   const r = seededStream(token.mint, 34);
   const devPct = +(1 + r[0] * 7).toFixed(1); // 1.0–8.0%
   const devSold = r[1] > 0.62;
@@ -3023,7 +3027,12 @@ function deriveTokenMetrics(token: FakeSigmaLaunch) {
             : null;
     // Identity: Dev / LP holders stay anon wallets; most others are known
     // @handles with seeded org badges (gold check / Δ affiliate).
-    const named = tag !== "Dev" && tag !== "LP" && r[20 + i] > 0.22;
+    // The invented @handle (and the seeded gold check / Δ that ride with
+    // it) only exist under DEMO_MODE. With the flag off every row stays an
+    // anonymous wallet — the numbers are token-derived, but attaching a
+    // fabricated PERSON to them, badged as verified, is the part that lies.
+    const named =
+      DEMO_MODE && tag !== "Dev" && tag !== "LP" && r[20 + i] > 0.22;
     const username = named
       ? HOLDER_HANDLES[(nameStart + i) % HOLDER_HANDLES.length]
       : null;
@@ -3433,6 +3442,12 @@ const CALLER_NAMES = [
   "wagmiqueen",
 ];
 function deriveCallouts(token: FakeSigmaLaunch, count = 8) {
+  // GATED AT THE DERIVER. These rows are seeded fiction — invented
+  // handles, invented balances, invented entry prices, an invented
+  // buy/sell tape. They are dormant until a HOST links a token, but
+  // Link Token is one click away in the host view, so with the flag
+  // off this must return nothing rather than fabricate a market.
+  if (!DEMO_MODE) return [];
   const r = seededStream(token.mint + "calls", count * 3);
   // Distinct callers: seeded start, then walk consecutively so 8 rows never show
   // the same @handle twice (count < CALLER_NAMES.length).
@@ -3549,9 +3564,12 @@ function TokenTradesPanel({
 }) {
   // Three independent seeded values per row (side / size / jitter) so trade size
   // isn't correlated with age.
-  const n = TRADE_WALLET_SEEDS.length;
-  const r = seededStream(token.mint + "trades", n * 3);
-  const trades = TRADE_WALLET_SEEDS.map((s, i) => {
+  // An invented buy/sell tape reads as live market activity, which is the
+  // most misleading thing on this panel — so with the flag off there is no
+  // tape at all and the panel shows its empty state.
+  const n = DEMO_MODE ? TRADE_WALLET_SEEDS.length : 0;
+  const r = seededStream(token.mint + "trades", Math.max(n, 1) * 3);
+  const trades = (DEMO_MODE ? TRADE_WALLET_SEEDS : []).map((s, i) => {
     const buy = r[i] > 0.42;
     const sol = +(0.2 + r[i + n] * 12).toFixed(2);
     const usd = Math.round(sol * 168); // ~SOL price
@@ -3670,9 +3688,14 @@ function ContentDrawer({
 }) {
   // Received Super Chats sit NEWEST-first ahead of the mock seed; mapped to the
   // drawer card shape (the seed carries a `warn` flag).
+  // DRAWER_SUPERCHATS is demo furniture exactly like DRAWER_PINNED below —
+  // invented DOLLAR AMOUNTS ($50 / $25 / $10) attributed to invented @handles.
+  // Rendering fabricated money into every real room reads as real revenue that
+  // never happened, so the seed is demo-only; a real room shows only the Super
+  // Chats it actually received.
   const superChats = [
     ...receivedSuperChats.map((s) => ({ ...s, warn: false })),
-    ...DRAWER_SUPERCHATS,
+    ...(DEMO_MODE ? DRAWER_SUPERCHATS : []),
   ].filter((s) => !dismissed.includes(s.id));
   // DRAWER_PINNED is demo furniture — invented pins including a GOLD-VERIFIED
   // "gm degens … drop your wallets 👇" post attributed to a made-up Sigma-badged
@@ -3906,6 +3929,23 @@ function ContentDrawer({
                 </Carousel>
               </section>
             )}
+
+            {/* Honest empty state. Both sections above are conditional, so a
+                room with no Super Chats received and nothing pinned would
+                otherwise open the drawer onto a blank blurred scrim with no
+                explanation. Says what the drawer is for instead. */}
+            {superChats.length === 0 &&
+              pinnedCharts.length + pinnedItems.length === 0 && (
+                <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 text-center">
+                  <div className="text-[13px] font-semibold text-ink-300">
+                    Nothing pinned yet
+                  </div>
+                  <div className="mt-1 text-[11px] leading-snug text-ink-500">
+                    Super Chats sent to this room and anything the host pins
+                    will show up here.
+                  </div>
+                </div>
+              )}
           </>
         )}
       </div>

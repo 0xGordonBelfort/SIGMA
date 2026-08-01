@@ -59,6 +59,7 @@ import { CountdownClock } from "./CountdownClock";
 import { RowShareMenu } from "./RowShareMenu";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
+import { isDemoCohortHandle } from "@/lib/mock-content";
 
 export const dynamic = "force-dynamic";
 
@@ -258,8 +259,9 @@ function RankedRows({
                the menu is absolutely placed over the link's reserved
                right gutter (pr-12) so nothing overlaps the points. */
             <li key={u.id} className="relative">
-              <Link
+              <LeaderRowShell
                 href={`/profile/${u.username}`}
+                linked={!isDemoCohortHandle(u.username)}
                 className={cn(
                   "flex items-center gap-3 py-2.5 pl-3.5 pr-12 transition-colors",
                   // Viewer's own row — green tint + inset ring so the
@@ -302,7 +304,7 @@ function RankedRows({
                 >
                   {formatPoints(u.points)}
                 </span>
-              </Link>
+              </LeaderRowShell>
               {/* Sibling of the Link — the row's ⋯ share menu. Points
                   are exact here (not the abbreviated pill value) so the
                   share text carries the real number. */}
@@ -396,5 +398,30 @@ function BitcoinGlyph({
         strokeLinecap="round"
       />
     </svg>
+  );
+}
+
+/** Row shell. DEMO COHORT ROWS DO NOT LINK: the seeded personas have no
+ *  User row (the database is frozen), so /profile/<handle> notFound()s —
+ *  a clickable 404 on stage is worse than a row that simply is not a
+ *  link. Real users keep their link. isDemoCohortHandle is itself
+ *  DEMO_MODE-gated, so with the flag off every row links exactly as
+ *  before. */
+function LeaderRowShell({
+  href,
+  linked,
+  className,
+  children,
+}: {
+  href: string;
+  linked: boolean;
+  className: string;
+  children: React.ReactNode;
+}) {
+  if (!linked) return <div className={className}>{children}</div>;
+  return (
+    <Link href={href} className={className}>
+      {children}
+    </Link>
   );
 }

@@ -16,6 +16,18 @@
 //   atomically (verifyUsdcTransfers + payer binding) → create/extend
 //   the CreatorSubscription + CreatorSubPayment ledger row.
 //
+// IDEMPOTENCY (one signature buys exactly one month, end to end):
+//   • fast path — a signature already in the ledger returns
+//     alreadyApplied without re-doing anything;
+//   • the real guarantee — the period move and the ledger row are ONE
+//     `prisma.$transaction` (applyCreatorSubPayment), so
+//     CreatorSubPayment.txSignature's @unique index gates the
+//     ENTITLEMENT, not just the ledger. A crash between the two, a
+//     replay, or two concurrent confirms of one signature can no longer
+//     grant a second month: the loser aborts and its extension rolls
+//     back. A failed apply FAILS THE REQUEST (503) — it is never
+//     confirmed as ok, because a retry is the correct recovery.
+//
 // Price authority: a LIVE sub renews at its grandfathered price; a new
 // or fully-lapsed sub pays the creator's current price. Confirm
 // recomputes the same way — a price change mid-checkout fails
@@ -35,10 +47,9 @@ import { creatorSubSplit } from "@/lib/pricing";
 import {
   creatorSubsMigrated,
   creatorSubPaymentExists,
-  createOrExtendCreatorSub,
+  applyCreatorSubPayment,
   getCreatorSub,
   getCreatorSubSettings,
-  insertCreatorSubPayment,
 } from "@/lib/creatorSubs";
 import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
 
@@ -245,22 +256,38 @@ export async function POST(
     ? await resolveReferrer(body.referral, user.id)
     : null;
 
-  const sub = await createOrExtendCreatorSub({
+  // ONE atomic apply: the period move and the CreatorSubPayment ledger
+  // row commit together or not at all (applyCreatorSubPayment). The
+  // extension is NOT written first with a fire-and-forget ledger insert
+  // behind it — that ordering let a ledger failure leave a granted month
+  // with no guard row, so the next retry of the SAME signature granted a
+  // second one. Now the @unique txSignature index gates the entitlement:
+  // a loser of that race commits nothing.
+  const applied = await applyCreatorSubPayment({
     subscriberId: user.id,
     creatorId: creator.id,
     priceUsdCents,
     referrerId: referrer?.id ?? null,
-  });
-  if (!sub) {
-    return NextResponse.json({ error: "NOT_MIGRATED" }, { status: 503 });
-  }
-  await insertCreatorSubPayment({
-    subscriptionId: sub.id,
-    amountUsdCents: priceUsdCents,
     platformFeeCents,
     creatorNetCents,
     txSignature: body.signature,
   });
+  // The signature was claimed by a concurrent confirm (or a replay that
+  // slipped past the fast-path guard above). Same answer that guard
+  // gives — the payment is applied exactly once, by whoever won.
+  if (applied.status === "ALREADY_APPLIED") {
+    return NextResponse.json({ ok: true, alreadyApplied: true });
+  }
+  // Nothing was written — the transaction rolled back. Fail the request
+  // (the ledger's return value is no longer discarded): the client's
+  // "Retry verification" re-POSTs the same signature and applies it
+  // once. Answering ok here would confirm a subscription that does not
+  // exist. Contract unchanged: this is the same 503 NOT_MIGRATED the
+  // write path has always returned when it could not land.
+  if (applied.status === "WRITE_FAILED") {
+    return NextResponse.json({ error: "NOT_MIGRATED" }, { status: 503 });
+  }
+  const sub = applied.subscription;
 
   return NextResponse.json({
     ok: true,

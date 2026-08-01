@@ -22,8 +22,19 @@
 // this route is unauthenticated — returning it would let anyone enumerate public
 // mints and harvest balances for every user who has ever made a call.
 
+//
+// DEMO_MODE. The Callout table is empty here, so no timeline Q-card ever
+// shows the callout header and the trade view's Callouts table is blank.
+// Behind the flag this route also answers for the two FIXTURE mints (WIF and
+// BONK — the only two whose mints pass MINT_RE below), using the shared
+// persona cohort. demoCalloutsForMint() returns [] with the flag off AND for
+// every mint it has no seed for, so a REAL mint is never contaminated:
+// a real token's callers still come only from the database.
+
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { demoCalloutsForMint } from "@/lib/mock-content";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +56,20 @@ export async function GET(req: Request) {
     1,
     Math.min(MAX_LIMIT, Number.isFinite(requested) ? requested : DEFAULT_LIMIT)
   );
+
+  // Fixture callers for this mint — [] unless DEMO_MODE, and [] for any mint
+  // the cohort has no seed for. Checked BEFORE the query so a demo mint (which
+  // has no TokenLaunch row either) doesn't pay for two dead round-trips.
+  if (DEMO_MODE) {
+    const demo = demoCalloutsForMint(mint);
+    if (demo.length > 0) {
+      return NextResponse.json({
+        mint,
+        count: demo.length,
+        callouts: demo.slice(0, limit),
+      });
+    }
+  }
 
   // Uses the [subjectKind, subjectId, createdAt] index added for this route.
   const rows = await prisma.callout
