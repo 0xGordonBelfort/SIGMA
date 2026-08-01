@@ -35,7 +35,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { verifyUsdcPayment } from "@/lib/solana";
 import { affiliateCutCents, SUBSCRIPTION_PRICE_USD } from "@/lib/stripe";
-import { resolveReferrer } from "@/lib/referral";
+import { resolveReferrer, getReferralProgramAccess } from "@/lib/referral";
 import {
   getSubscriptionReferrer,
   setSubscriptionReferrer,
@@ -204,6 +204,28 @@ export async function POST(req: Request) {
       ? await getSubscriptionReferrer(preLive.id)
       : null;
 
+  // ── Referral entitlement gate (subscription side) ──────────────
+  // The 39% cut is only payable while the referrer holds the $18 Matrix
+  // subscription or a $9 Delta seat. Resolved HERE, before the interactive
+  // transaction, on purpose: the gate reads the badge layer through the
+  // global prisma client, and running that inside `$transaction` would hold
+  // a pooled connection open across an unrelated fan-out. Every candidate
+  // the payee resolution can pick is pre-checked, so the in-transaction
+  // decision is a pure Set lookup.
+  //
+  // The signup Affiliate row is re-read inside the transaction for the FK
+  // anchor; reading its referrerId here as a gate CANDIDATE is safe because
+  // nothing in this request writes it before that point.
+  const signupAffiliate = await prisma.affiliate.findUnique({
+    where: { referredId: user!.id },
+    select: { referrerId: true },
+  });
+  const referralAccess = await getReferralProgramAccess(
+    [resolvedRef?.id, storedReferrerId, signupAffiliate?.referrerId].filter(
+      (id): id is string => Boolean(id)
+    )
+  );
+
   const amountUsdCents = SUBSCRIPTION_PRICE_USD * 100;
   const now = new Date();
 
@@ -278,7 +300,8 @@ export async function POST(req: Request) {
       },
     });
 
-    // Affiliate payout (39% — see AFFILIATE_PERCENTAGE in src/lib/stripe.ts).
+    // Affiliate payout (39% — REFERRAL_SUB_PCT_MATRIX in
+    // src/lib/referralProgram.ts; $18.00 × 0.39 = $7.02/mo).
     // PAYEE resolution is per-purchase: this payment's entered referrer →
     // the row's stored referrer (previous purchase) → the signup
     // Affiliate row (legacy fallback). The signup row keeps recording
@@ -287,12 +310,18 @@ export async function POST(req: Request) {
     const affiliate = await tx.affiliate.findUnique({
       where: { referredId: user!.id },
     });
-    const payee = resolvePayoutPayee({
+    const attributed = resolvePayoutPayee({
       buyerId: user!.id,
       purchaseReferrerId: resolvedRef?.id,
       storedReferrerId,
       signupReferrerId: affiliate?.referrerId,
     });
+    // Entitlement gate (pre-resolved above): an attributed-but-unentitled
+    // referrer produces NO AffiliatePayout row, so the cut stays with the
+    // House exactly as an unreferred payment's does. Already-written rows
+    // are untouched — a lapse stops new accrual, it never claws back.
+    const payee =
+      attributed && referralAccess.get(attributed) ? attributed : null;
     if (payee) {
       // AffiliatePayout.affiliateId is a required FK — anchor on the
       // buyer's existing Affiliate row, or create one when the buyer

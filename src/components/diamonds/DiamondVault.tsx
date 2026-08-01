@@ -11,9 +11,11 @@
 // (right). All on the app's two-tone charcoal (ink) surfaces. MOBILE collapses to
 // just the chamber bubble + odds line (the side bubbles are lg:-only).
 //
-// FRONT-END ONLY: the draw is a local weighted pick (lib/diamonds/vault.ts) and the
-// "spend" is a local balance change in the parent. No backend / settlement yet — the
-// placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
+// The draw and the SPEND are server-authoritative (POST /api/diamonds/vault/scan): the
+// parent's balance change is optimistic display only, and the scan-in price is TIERED by
+// the viewer's badge (500 gold check / 1,000 Δ-or-Matrix / 2,000 free), resolved server-side
+// and handed in via `cost`. This component never derives or defaults a price.
+// The reveal placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -212,12 +214,20 @@ const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink
 export function DiamondVault({
   balance,
   cost,
+  costTierLabel,
   onScan,
   onResult,
   onSell,
 }: {
   balance: number;
+  /** Green Diamonds THIS viewer pays for one scan. The scan-in price is TIERED by badge
+   *  (500 gold check / 1,000 Δ-or-Matrix / 2,000 free) and is resolved SERVER-SIDE — this
+   *  component only renders what it is handed and never derives or defaults a price, so it
+   *  cannot quote a discount the scan endpoint would refuse. */
   cost: number;
+  /** Which tier that price came from ("Gold check rate" / "Δ / Matrix rate" / "Standard
+   *  rate"), shown beside it so the number is explained rather than arbitrary. */
+  costTierLabel?: string;
   /** Run a real scan: POST the endpoint with the `nonce`, resolve to the server's
    *  authoritative outcome (+ the delivered cNFT asset id on a win). Rejects on failure. */
   onScan: (nonce: string) => Promise<{ outcome: VaultOutcome; assetId: string | null }>;
@@ -511,9 +521,17 @@ export function DiamondVault({
       {/* cost (left) + time-range toggle (bottom-right of the column, below the
           chart — demo-only, there's nothing to zoom without a chart) */}
       <div className="mt-3 flex items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1.5 rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
-          <Coins size={13} />
-          {cost} Green per scan
+        <div className="inline-flex flex-col items-start gap-0.5 rounded-lg bg-green-400/10 px-3 py-2 text-[11px] font-semibold text-green-300">
+          <span className="inline-flex items-center gap-1.5">
+            <Coins size={13} />
+            {cost.toLocaleString()} Green per scan
+          </span>
+          {/* The tier behind the number, so a discounted rate reads as earned, not random. */}
+          {costTierLabel ? (
+            <span className="pl-[21px] text-[9px] font-medium uppercase tracking-[0.14em] text-green-300/60">
+              {costTierLabel}
+            </span>
+          ) : null}
         </div>
         {DEMO_MODE ? (
           <div className="inline-flex items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5 ring-1 ring-inset ring-white/10">
@@ -945,7 +963,7 @@ export function DiamondVault({
               </div>
             ) : (
               <div className="text-[11px] tracking-[0.18em] text-green-300/50">
-                ◇ INSERT {cost} GREEN DIAMONDS TO BEGIN SCAN
+                ◇ INSERT {cost.toLocaleString()} GREEN DIAMONDS TO BEGIN SCAN
               </div>
             )}
           </div>
@@ -988,7 +1006,9 @@ export function DiamondVault({
                 onClick={() => setConfirmOpen(true)}
                 disabled={busy || balance < cost}
                 aria-label={
-                  !busy && balance >= cost ? `Activate scanner — costs ${cost} Green Diamonds` : undefined
+                  !busy && balance >= cost
+                    ? `Activate scanner — costs ${cost.toLocaleString()} Green Diamonds`
+                    : undefined
                 }
                 className={`group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 px-6 text-[14px] font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${BTN_HOVER}`}
               >
@@ -1007,7 +1027,7 @@ export function DiamondVault({
                       Obtain Generational Wealth
                     </span>
                     <span className="col-start-1 row-start-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100">
-                      Activate Scanner = {cost}
+                      Activate Scanner = {cost.toLocaleString()}
                     </span>
                   </span>
                 )}
@@ -1019,7 +1039,10 @@ export function DiamondVault({
 
       {/* mobile-only odds line (desktop uses the Rarity Table bubble) */}
       <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] font-medium text-ink-500 lg:hidden">
-        <span>Each scan costs {cost} Green</span>
+        <span>
+          Each scan costs {cost.toLocaleString()} Green
+          {costTierLabel ? <span className="text-ink-600"> · {costTierLabel}</span> : null}
+        </span>
         <span className="text-ink-700">|</span>
         {VAULT_PRIZES.map((p) => (
           <span key={p.key} className="inline-flex items-center gap-1">
@@ -1077,6 +1100,7 @@ export function DiamondVault({
       <VaultScanConfirmModal
         open={confirmOpen}
         cost={cost}
+        costTierLabel={costTierLabel}
         balance={balance}
         onConfirm={() => {
           setConfirmOpen(false);
@@ -1201,12 +1225,15 @@ function PostModal({
 function VaultScanConfirmModal({
   open,
   cost,
+  costTierLabel,
   balance,
   onConfirm,
   onClose,
 }: {
   open: boolean;
+  /** The server-resolved, badge-tiered price for THIS viewer. */
   cost: number;
+  costTierLabel?: string;
   balance: number;
   onConfirm: () => void;
   onClose: () => void;
@@ -1259,6 +1286,13 @@ function VaultScanConfirmModal({
             <span className="font-bold text-green-300">{cost.toLocaleString()} Green Diamonds</span>{" "}
             to run one Vault scan. Diamonds are burned whether or not you reveal a collectible.
           </p>
+          {/* Which rate this viewer is on — the scan endpoint charges from the same badge
+              resolution, so this is the price that will actually be debited. */}
+          {costTierLabel ? (
+            <p className="mt-1 text-center font-mono text-[10px] uppercase tracking-[0.16em] text-green-300/60">
+              {costTierLabel}
+            </p>
+          ) : null}
           <div className="mt-4 flex items-center justify-between rounded-xl bg-ink-800/60 px-4 py-3 text-[12px] ring-1 ring-inset ring-white/5">
             <span className="text-ink-400">Balance after scan</span>
             <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-white">

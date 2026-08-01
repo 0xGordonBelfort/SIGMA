@@ -2,6 +2,16 @@
 // AffiliatePayout owed to the viewer into ONE on-chain USDC transfer
 // from the referral-payouts hot wallet, then mark the rows paid.
 //
+// ⚠️ DELIBERATELY NOT ENTITLEMENT-GATED. The referral program is gated
+// behind the $18 Matrix subscription / $9 Delta badge (see
+// src/lib/referralProgram.ts), but that gate governs ACCRUAL, not
+// WITHDRAWAL. Per the perk-only lapse rule, a referrer whose subscription
+// lapses keeps every dollar already earned and simply stops earning new
+// ones — the gate lives at payout-WRITE time (resolveGatedPayoutPayee) and
+// at swap-build time (resolveReferrerWallet). Adding a gate here would
+// strand money a lapsed user is genuinely owed, which is not what
+// "perk-only" means. Do not "tighten" this without an explicit founder go.
+//
 // Deliberately NO new tables (schema rule): the batch lives entirely on
 // the AffiliatePayout rows — `status` walks pending → processing → paid,
 // `paidAt` + `externalId` (the tx signature) record the settlement. A

@@ -18,9 +18,21 @@
 // Honest empties: no affiliates → referred: [] and zeroed totals. BigInt
 // lamports become Number SOL before JSON (BigInt is not serializable).
 // Tight selects only — no emails or ids leak for referred users.
+//
+// GATED SURFACE: `code` / `referralUrl` are only returned while the viewer
+// holds the $18 Matrix subscription or a $9 Delta badge seat — the same
+// entitlement the badges use. Locked viewers get code: null +
+// programAccess: false so the panel can render a locked state instead of a
+// link that would never pay. Everything already EARNED still comes back
+// (perk-only lapse).
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { hasReferralProgramAccess } from "@/lib/referral";
+import {
+  REFERRAL_LOCKED_REASON,
+  REFERRAL_UNLOCK_LABEL,
+} from "@/lib/referralProgram";
 
 export const dynamic = "force-dynamic";
 
@@ -37,9 +49,13 @@ export async function GET() {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  // Referral link — same construction the (app) layout hands the nav.
-  const code = me.referralCode;
-  const referralUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${code}`;
+  // Referral link — same construction the (app) layout hands the nav, but
+  // withheld unless the program is unlocked for this viewer.
+  const programAccess = await hasReferralProgramAccess(me.id);
+  const code = programAccess ? me.referralCode : null;
+  const referralUrl = code
+    ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${code}`
+    : null;
 
   // Everyone the viewer referred. joinedAt = the Affiliate row's createdAt
   // (written at signup, i.e. when the referee joined through the link).
@@ -126,6 +142,9 @@ export async function GET() {
   return NextResponse.json({
     code,
     referralUrl,
+    programAccess,
+    lockedReason: programAccess ? null : REFERRAL_LOCKED_REASON,
+    unlockLabel: programAccess ? null : REFERRAL_UNLOCK_LABEL,
     totals: {
       referredCount: referred.length,
       launchVolumeSol: referred.reduce((s, r) => s + r.launchVolumeSol, 0),

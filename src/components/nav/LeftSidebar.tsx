@@ -56,7 +56,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
-import { BadgesModal } from "@/components/org/BadgesModal";
+import { useBadgesLauncher } from "@/components/dock/BadgesDockView";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
 import { useUnreadMessages } from "@/components/messages/useUnreadMessages";
 import {
@@ -838,17 +838,21 @@ function CreateMenu() {
  *  precedent (local open state + portal overlay).
  *  [Authorized frozen-nav exception — this tile's Link→button swap only.] */
 function OrganizationsIconButton({ pathname }: { pathname: string }) {
-  const [open, setOpen] = useState(false);
-  const active = open || pathname.startsWith("/orgs");
+  // ORB-TO-DOCK, the platform rule: the storefront takes over the Docking
+  // Station where one exists (>=1440px on a dock route) and falls back to
+  // the floating modal everywhere else. Same hook the Callout board in this
+  // very file already uses, so calling it from this subtree is proven safe.
+  const badges = useBadgesLauncher();
+  const active = badges.active || pathname.startsWith("/orgs");
   return (
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={badges.open}
         aria-label="Organizations"
         title="Organizations"
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={badges.active}
         aria-current={pathname.startsWith("/orgs") ? "page" : undefined}
         className={cn(
           // Same small square rounded green tile as the Settings gear so the
@@ -861,8 +865,10 @@ function OrganizationsIconButton({ pathname }: { pathname: string }) {
       >
         <HollowCheckSeal size={18} strokeWidth={active ? 2.5 : 2} />
       </button>
-      {/* Portals to <body> so it sits above the sidebar (MaxAIModal pattern). */}
-      <BadgesModal open={open} onClose={() => setOpen(false)} />
+      {/* The MODAL fallback only. When the dock takes over, this is null and
+          the storefront renders inside the column instead — see
+          BadgesDockView for why that needed a variant prop on the modal. */}
+      {badges.modal}
     </>
   );
 }

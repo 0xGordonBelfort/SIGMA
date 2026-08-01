@@ -23,7 +23,7 @@ import {
   setOrganizationReferrer,
   getSubscriptionReferrer,
   getOrganizationReferrer,
-  resolvePayoutPayee,
+  resolveGatedPayoutPayee,
   ensurePayoutAnchor,
 } from "@/lib/purchaseReferral";
 import type Stripe from "stripe";
@@ -106,7 +106,7 @@ async function enforceSingleLiveMatrixSub(userId: string): Promise<void> {
 // Here that referrer is written onto the purchased row itself
 // (Subscription.referrerId / Organization.referrerId — the referrer
 // rides that row's renewals), and every invoice.paid resolves its
-// payout payee via resolvePayoutPayee(): purchase metadata → stored row
+// payout payee via resolveGatedPayoutPayee(): purchase metadata → stored row
 // referrer → signup Affiliate row (LEGACY fallback only). The signup
 // Affiliate row keeps recording signup attribution but no longer has
 // payout authority for badge subscriptions.
@@ -288,8 +288,10 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         });
 
         // Affiliate payout (20% — AFFILIATE_PERCENTAGE_ORG in
-        // src/lib/stripe.ts). $99 * 0.20 = $19.80 → 1980¢, marketed
-        // as "$20/mo to the referrer". PAYEE resolution is per-purchase:
+        // src/lib/referralProgram.ts). $99.00 × 0.20 = $19.80/mo → 1980¢.
+        // (The old comment here marketed this as a flat "$20/mo" — that was
+        // the superseded flat-fee model; the payout is the exact 20%.)
+        // PAYEE resolution is per-purchase:
         // the Stripe subscription's own purchase metadata → the org
         // row's stored referrerId → the signup Affiliate row (legacy
         // fallback). Keep the org row's column in sync opportunistically
@@ -301,7 +303,8 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         const orgAffiliate = await prisma.affiliate.findUnique({
           where: { referredId: org.ownerId },
         });
-        const orgPayee = resolvePayoutPayee({
+        // Gated: pays only while the referrer holds Matrix or a Delta seat.
+        const orgPayee = await resolveGatedPayoutPayee({
           buyerId: org.ownerId,
           purchaseReferrerId: stripeSub.metadata?.purchaseReferrerId,
           storedReferrerId: await getOrganizationReferrer(org.id),
@@ -414,8 +417,10 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         },
       });
 
-      // Affiliate payout (39% — AFFILIATE_PERCENTAGE in src/lib/stripe.ts).
-      // $18 * 0.39 = $7.02 → 702¢, marketed as "$7/mo to the referrer".
+      // Affiliate payout (39% — REFERRAL_SUB_PCT_MATRIX in
+      // src/lib/referralProgram.ts). $18.00 × 0.39 = $7.02/mo → 702¢.
+      // (The old comment here marketed this as a flat "$7/mo" — that was the
+      // superseded flat-fee model; the payout is the exact 39%.)
       // PAYEE resolution is per-purchase: the Stripe subscription's own
       // purchase metadata (survives every renewal AND the ordering race
       // where invoice.paid lands before checkout.session.completed) →
@@ -429,7 +434,8 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
       const affiliate = await prisma.affiliate.findUnique({
         where: { referredId: sub.userId },
       });
-      const payee = resolvePayoutPayee({
+      // Gated: pays only while the referrer holds Matrix or a Delta seat.
+      const payee = await resolveGatedPayoutPayee({
         buyerId: sub.userId,
         purchaseReferrerId: stripeSub.metadata?.purchaseReferrerId,
         storedReferrerId: await getSubscriptionReferrer(sub.id),

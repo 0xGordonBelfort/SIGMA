@@ -21,7 +21,7 @@ import { resolveReferrer } from "@/lib/referral";
 import {
   getOrganizationReferrer,
   setOrganizationReferrer,
-  resolvePayoutPayee,
+  resolveGatedPayoutPayee,
   ensurePayoutAnchor,
   markSubscriptionKindOrg,
 } from "@/lib/purchaseReferral";
@@ -427,7 +427,9 @@ export async function PATCH(
   const affiliate = await prisma.affiliate.findUnique({
     where: { referredId: user.id },
   });
-  const payee = resolvePayoutPayee({
+  // Gated: the 20% cut is payable only while the referrer holds the $18
+  // Matrix subscription or a $9 Delta seat (resolveGatedPayoutPayee).
+  const payee = await resolveGatedPayoutPayee({
     buyerId: user.id,
     purchaseReferrerId: resolvedRef?.id,
     storedReferrerId,

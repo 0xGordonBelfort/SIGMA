@@ -27,12 +27,21 @@ import {
   ExternalLink,
   Gift,
   Loader2,
+  Lock,
   TriangleAlert,
   Users,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
+import {
+  REFERRAL_SUB_PCT_MATRIX,
+  REFERRAL_SUB_PCT_FOUNDER,
+  REFERRAL_UNLOCK_LABEL,
+  REFERRAL_DURATION_LABEL,
+  REFERRAL_VOLUME_LABEL,
+  REFERRAL_VOLUME_CEILING_LABEL,
+} from "@/lib/referralProgram";
 
 export interface BadgeReferralRow {
   key: string;
@@ -65,7 +74,12 @@ export interface TokenReferralSummary {
 }
 
 export interface ReferralsScreenProps {
-  referralUrl: string;
+  /** Null when the program is locked for this viewer. */
+  referralUrl: string | null;
+  /** Server-resolved entitlement ($18 Matrix or a $9 Delta seat). When
+   *  false the share link is withheld — the payout writers would refuse to
+   *  pay on it — but every earned figure below still renders. */
+  programAccess: boolean;
   badgeMonthlyUsd: number;
   badgeRows: BadgeReferralRow[];
   pendingCents: number;
@@ -87,6 +101,7 @@ function usd(n: number): string {
 
 export function ReferralsScreen({
   referralUrl,
+  programAccess,
   badgeMonthlyUsd,
   badgeRows,
   pendingCents,
@@ -122,6 +137,7 @@ export function ReferralsScreen({
 
   const copy = async () => {
     try {
+      if (!referralUrl) return;
       await navigator.clipboard.writeText(referralUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
@@ -150,41 +166,98 @@ export function ReferralsScreen({
           Referrals
         </h1>
         <p className="text-sm text-ink-300 mt-1">
-          Share your link — earn 39% of every Matrix payment, 20% of every
-          org payment, and the on-chain DEX referral fee from your
-          referees&apos; swaps.
+          Share your link — earn {REFERRAL_SUB_PCT_MATRIX}% of every Matrix
+          payment, {REFERRAL_SUB_PCT_FOUNDER}% of every org payment, and{" "}
+          {REFERRAL_VOLUME_LABEL} of your referees&apos; trading volume up to a{" "}
+          {REFERRAL_VOLUME_CEILING_LABEL} market cap. Paid{" "}
+          {REFERRAL_DURATION_LABEL}.
         </p>
-        <div className="mt-3 flex gap-2">
-          <div className="flex-1 h-10 rounded-full bg-ink-800 border border-ink-600 px-4 flex items-center font-mono text-[12px] text-ink-200 truncate">
-            {referralUrl}
+        {programAccess && referralUrl ? (
+          <div className="mt-3 flex gap-2">
+            <div className="flex-1 h-10 rounded-full bg-ink-800 border border-ink-600 px-4 flex items-center font-mono text-[12px] text-ink-200 truncate">
+              {referralUrl}
+            </div>
+            <button
+              type="button"
+              onClick={copy}
+              className="h-10 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-sm font-extrabold inline-flex items-center gap-1.5 transition"
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+              {copied ? "Copied" : "Copy"}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={copy}
-            className="h-10 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-sm font-extrabold inline-flex items-center gap-1.5 transition"
-          >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            {copied ? "Copied" : "Copy"}
-          </button>
-        </div>
+        ) : (
+          /* Locked — no link is issued, so no copy control is rendered
+             (a disabled button copying nothing would be a dead control).
+             Everything already earned still shows below. */
+          <div className="mt-3 flex items-start gap-2.5 rounded-2xl border border-ink-600 bg-ink-800/60 px-3.5 py-3">
+            <Lock size={15} className="mt-0.5 shrink-0 text-ink-400" />
+            <p className="text-[12px] text-ink-300 leading-relaxed">
+              Your referral link is locked. {REFERRAL_UNLOCK_LABEL}. Anything
+              you have already earned stays yours and is still claimable
+              below.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* ── Program totals — two SEPARATE programs, never summed ──── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {/* Badge subscriptions.
+            `badgeMonthlyUsd` is a FORWARD PROJECTION — what the currently
+            ACTIVE referred subscriptions would pay over the next month — not
+            money already earned. Earned money is the ClaimCard below
+            (pending + claimed lifetime), which is the only place a dollar
+            figure here is real.
+            When the program is LOCKED that projection will not be paid at
+            all: the payout writers evaluate the entitlement gate at
+            payout-write time, so new accrual is stopped the moment the badge
+            lapses. Rendering it as live "/mo recurring" income promised a
+            locked referrer money they will never receive, so the tile goes
+            muted + PAUSED and says why. The accrued figures below stay
+            untouched — lapse is perk-only and /api/affiliates/claim is
+            deliberately ungated. */}
         <div className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
           <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold inline-flex items-center gap-1.5">
-            <BadgeCheck size={12} className="text-green-400" />
+            {programAccess ? (
+              <BadgeCheck size={12} className="text-green-400" />
+            ) : (
+              <Lock size={12} className="text-ink-400" />
+            )}
             Badge subscriptions
           </div>
-          <div className="mt-1 text-2xl font-extrabold tabular-nums text-green-300">
+          <div
+            className={cn(
+              "mt-1 text-2xl font-extrabold tabular-nums",
+              programAccess ? "text-green-300" : "text-ink-400"
+            )}
+          >
             {usd(badgeMonthlyUsd)}
             <span className="text-[13px] font-bold text-ink-400"> /mo</span>
+            {!programAccess && (
+              <span className="ml-2 align-middle text-[10px] uppercase tracking-[0.12em] font-extrabold text-yellow-300/90">
+                paused
+              </span>
+            )}
           </div>
-          <p className="text-[11px] text-ink-400 mt-1">
-            Recurring from {badgeRows.length} active referred{" "}
-            {badgeRows.length === 1 ? "subscription" : "subscriptions"} —
-            39% Matrix · 20% org.
-          </p>
+          {programAccess ? (
+            <p className="text-[11px] text-ink-400 mt-1">
+              Projected from {badgeRows.length} active referred{" "}
+              {badgeRows.length === 1 ? "subscription" : "subscriptions"} —{" "}
+              {REFERRAL_SUB_PCT_MATRIX}% Matrix · {REFERRAL_SUB_PCT_FOUNDER}%
+              org. What you have actually earned is under Pending rewards
+              below.
+            </p>
+          ) : (
+            <p className="text-[11px] text-ink-400 mt-1">
+              Paused — projected from {badgeRows.length} active referred{" "}
+              {badgeRows.length === 1 ? "subscription" : "subscriptions"}, but
+              new accrual is stopped, so none of it is being paid.{" "}
+              {REFERRAL_UNLOCK_LABEL} — restore either one and accrual resumes.
+              Anything you already earned is unaffected and still claimable
+              below.
+            </p>
+          )}
         </div>
         <div className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
           <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold inline-flex items-center gap-1.5">
@@ -229,6 +302,14 @@ export function ReferralsScreen({
         <h2 className="text-[13px] font-extrabold uppercase tracking-[0.12em] text-ink-300 mb-2 inline-flex items-center gap-1.5">
           <BadgeCheck size={13} className="text-green-400" />
           Active badge referrals
+          {/* Same projection, per row. If the tile above is paused these
+              per-row "/mo" figures are paused too — say so once here rather
+              than let three green numbers imply live income. */}
+          {!programAccess && badgeRows.length > 0 && (
+            <span className="text-[10px] font-bold tracking-[0.12em] text-yellow-300/90">
+              · PAUSED
+            </span>
+          )}
         </h2>
         {badgeRows.length === 0 ? (
           <EmptyRow text="No active badge subscriptions are attributed to you yet — they appear the moment a referred purchase goes live." />
@@ -263,10 +344,17 @@ export function ReferralsScreen({
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-[13px] font-extrabold tabular-nums text-green-300">
+                  <div
+                    className={cn(
+                      "text-[13px] font-extrabold tabular-nums",
+                      programAccess ? "text-green-300" : "text-ink-400"
+                    )}
+                  >
                     +{usd(r.monthlyUsd)}
                   </div>
-                  <div className="text-[10px] text-ink-500">/mo</div>
+                  <div className="text-[10px] text-ink-500">
+                    {programAccess ? "/mo" : "/mo paused"}
+                  </div>
                 </div>
               </Link>
             ))}
