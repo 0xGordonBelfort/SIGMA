@@ -15,8 +15,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { computePointsForUsers } from "@/lib/points";
-import { DEMO_MODE } from "@/lib/demoMode";
-import { demoPointsLeaderboard } from "@/lib/mock-content";
+import { mergeDemoLeaderboardRows } from "@/lib/points-leaderboard";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -46,16 +45,12 @@ export async function GET(req: Request) {
     ...u,
     points: pointsMap.get(u.id) ?? 0,
   }));
-  const realHandles = new Set(realRows.map((u) => u.username.toLowerCase()));
-  const demoRows = DEMO_MODE
-    ? demoPointsLeaderboard().filter(
-        (d) => !realHandles.has(d.username.toLowerCase())
-      )
-    : [];
-
-  const ranked = [...realRows, ...demoRows].sort(
-    (a, b) => b.points - a.points || a.username.localeCompare(b.username)
-  );
+  // ONE implementation, shared with the /leaderboard PAGE and Max AI's
+  // router (src/lib/points-leaderboard.ts). This block used to live here
+  // inline, which is exactly why the docked board showed 22 rows while the
+  // full page showed 2 — the page reads that lib, and only this route had
+  // the merge.
+  const ranked = mergeDemoLeaderboardRows(realRows);
 
   const top = ranked.slice(0, limit);
   const myRank = me ? ranked.findIndex((u) => u.id === me.id) + 1 : null;
