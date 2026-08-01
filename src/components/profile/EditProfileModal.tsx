@@ -16,6 +16,42 @@
 //     coercion on the API, so a blank name is rejected client-side
 //     instead of saving as "".
 //
+// ── THE ONBOARDING GATE IS THE OTHER HALF OF THIS CONTRACT ───────────
+// src/app/(app)/layout.tsx redirects any user missing handle / avatar /
+// banner / bio to /onboarding, on the SERVER, at layout render. So the
+// four gate fields are not ordinary optional profile fields: emptying one
+// of them here does not just blank a row, it evicts the account from the
+// whole app on its next full page load.
+//
+// This editor used to hand out two ways to do that — the "Remove banner"
+// button (staged as "" → coerced to null by PATCH) and simply clearing the
+// bio textarea (bio is NOT in that route's ""→null coercion list, so ""
+// was written verbatim, and `filled()` rejects "" exactly like null). Both
+// looked like they worked; the eviction landed later, on the next full
+// load, with no connection to the edit that caused it.
+//
+// So the rule here is: a gate field that is ALREADY satisfied can be
+// CHANGED but never EMPTIED. That is not this file inventing a validation
+// rule — the product rule already exists, it just only existed on the
+// server, and the two disagreeing is what produced the lockout. The lock
+// is asked of missingOnboardingFields(), THE predicate the layout
+// redirects on, so "filled" cannot drift between the two.
+//   · Only fields the account already satisfies are locked, mirroring the
+//     displayName rule below: you can only be stopped from UNDOING
+//     something, never from finishing a profile that was already partial
+//     (reachable when the ops kill switch SIGMA_ONBOARDING_GATE=off lets a
+//     half-filled account past the gate).
+//   · That switch is server-only and unreadable from here, so this editor
+//     assumes the gate is ON — the conservative direction, since the cost
+//     of assuming wrong is one unavailable "remove", not a lockout.
+//   · The AVATAR needs no lock: it has no remove control at all (only
+//     "Change profile picture"), and avatarUrl is only ever assigned an
+//     uploaded publicUrl, so it cannot be staged empty once set.
+//   · The HANDLE needs no lock either, and deliberately gets none — see
+//     the handle note below for why no validation lives on this client.
+//     PatchSchema's username.min(3) means a blank handle can never be
+//     written, so there is no lockout path through it.
+//
 // Handle (@username) rename:
 //   - There is NO client-side validator here on purpose. Every verdict
 //     — format, reserved list, admin blacklist, uniqueness — comes from
@@ -35,6 +71,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import { Avatar } from "@/components/ui/Avatar";
+import { missingOnboardingFields } from "@/app/onboarding/onboarding-state";
 import {
   AlertCircle,
   Camera,
@@ -115,6 +152,25 @@ export function EditProfileModal({
   }, [onClose]);
 
   const handleChanged = handle !== initialHandle;
+
+  // ── Gate locks ─────────────────────────────────────────────────────
+  // Which gate fields this account ALREADY satisfies, asked of the same
+  // predicate the (app) layout redirects on so the two can never disagree
+  // about what counts as filled (whitespace-only is not filled, there and
+  // therefore here). Derived from `initial`, never from the staged edit:
+  // the lock is on undoing what the account has, not on the value being
+  // typed. See the gate note at the top of this file.
+  const gateMissing = missingOnboardingFields({
+    username,
+    bio: initial.bio,
+    avatarUrl: initial.avatarUrl,
+    bannerUrl: initial.bannerUrl,
+  });
+  const bannerLocked = !gateMissing.includes("banner");
+  const bioLocked = !gateMissing.includes("bio");
+  // The bio is a textarea, so unlike the banner it cannot be locked by
+  // withholding a control — it is warned live here and refused at Save.
+  const bioCleared = bioLocked && bio.trim().length === 0;
 
   // Debounced availability probe. The cleanup aborts the in-flight request
   // on every keystroke, which is also what keeps a slow early response from
@@ -233,6 +289,26 @@ export function EditProfileModal({
     // (an unchanged name is never sent in the payload anyway).
     if (!name && (initial.displayName ?? "") !== "") {
       setError("Display name can’t be blank.");
+      return;
+    }
+    // Same shape as the rule above — refuse only the UNDO — but for the two
+    // gate fields the cost of letting it through is the account being
+    // redirected out of the app, so the message says so instead of just
+    // "can't be blank". The payload below can therefore never carry
+    // bio:"" or bannerUrl:"" for an account that satisfies the gate.
+    if (bioCleared) {
+      setError(
+        "Your bio is required — saving it empty would send you back to profile setup. Add a bio to continue."
+      );
+      return;
+    }
+    // Backstop, not a live path: the remove control is withheld while the
+    // banner is locked, so nothing can stage "" today. It stands guard over
+    // the invariant if another clear path is ever added above.
+    if (bannerLocked && !bannerUrl) {
+      setError(
+        "Your banner is required — saving without one would send you back to profile setup. Choose a banner to continue."
+      );
       return;
     }
 
@@ -377,7 +453,13 @@ export function EditProfileModal({
                   <Camera size={17} />
                 )}
               </button>
-              {bannerUrl && (
+              {/* Remove is offered only when clearing cannot empty a
+                  satisfied gate field. When the banner IS the gate's
+                  banner, the button is withheld rather than shown-and-
+                  refused (a control that never does what it says is a dead
+                  control) — and its absence is explained in the note below
+                  the avatar, so nothing goes missing silently. */}
+              {bannerUrl && !bannerLocked && (
                 <button
                   type="button"
                   aria-label="Remove banner"
@@ -417,6 +499,15 @@ export function EditProfileModal({
               </button>
             </div>
           </div>
+
+          {/* Why there is no remove button on the banner. Sits directly
+              under the banner/avatar block, where the missing control was. */}
+          {bannerLocked && (
+            <p className="px-4 pt-3 text-[11px] leading-snug text-ink-400">
+              Your banner is required — you can swap it for another, but
+              removing it would send you back to profile setup.
+            </p>
+          )}
 
           {error && (
             <p className="px-4 pt-3 text-[12px] text-red-400" role="alert">
@@ -570,22 +661,63 @@ export function EditProfileModal({
               />
             </label>
 
-            <label className="block">
-              <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-                Bio
-                <span className="tabular-nums normal-case tracking-normal text-ink-500">
-                  {bio.length}/280
+            {/* Bio — a gate field. Labelled required up front, and warned
+                the moment it goes empty rather than only at Save, so the
+                consequence lands at the point of clearing. The status line
+                is a SIBLING of the label, not a child: a button or a second
+                control inside a label is a nested-interactive trap. */}
+            <div>
+              <label htmlFor="edit-bio" className="block">
+                <span className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+                  <span className="flex items-center gap-1.5">
+                    Bio
+                    {bioLocked && (
+                      <span className="font-semibold normal-case tracking-normal text-ink-500">
+                        · required
+                      </span>
+                    )}
+                  </span>
+                  <span className="tabular-nums normal-case tracking-normal text-ink-500">
+                    {bio.length}/280
+                  </span>
                 </span>
-              </span>
-              <textarea
-                value={bio}
-                onChange={(e) => setBio(e.target.value)}
-                maxLength={280}
-                rows={3}
-                placeholder="Tell people about yourself"
-                className="w-full resize-none rounded-xl border border-ink-700 bg-ink-800 px-3 py-2 text-sm text-white placeholder:text-ink-400 focus:border-white focus:outline-none"
-              />
-            </label>
+                <textarea
+                  id="edit-bio"
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  maxLength={280}
+                  rows={3}
+                  aria-invalid={bioCleared}
+                  aria-describedby={bioLocked ? "edit-bio-status" : undefined}
+                  placeholder="Tell people about yourself"
+                  className={`w-full resize-none rounded-xl border bg-ink-800 px-3 py-2 text-sm text-white placeholder:text-ink-400 focus:border-white focus:outline-none ${
+                    bioCleared ? "border-red-500/60" : "border-ink-700"
+                  }`}
+                />
+              </label>
+              {bioLocked && (
+                <p
+                  id="edit-bio-status"
+                  aria-live="polite"
+                  className={`mt-1.5 flex items-start gap-1.5 text-[11px] leading-snug ${
+                    bioCleared ? "text-red-400" : "text-ink-400"
+                  }`}
+                >
+                  {bioCleared && (
+                    <AlertCircle
+                      size={13}
+                      aria-hidden="true"
+                      className="mt-px shrink-0"
+                    />
+                  )}
+                  <span>
+                    {bioCleared
+                      ? "Your bio is required — saving it empty would send you back to profile setup. Add a bio to continue."
+                      : "Your bio is required — you can rewrite it, but it can’t be saved empty."}
+                  </span>
+                </p>
+              )}
+            </div>
 
             <label className="block">
               <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-ink-400">

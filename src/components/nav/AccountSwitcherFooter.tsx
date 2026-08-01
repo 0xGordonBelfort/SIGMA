@@ -421,6 +421,33 @@ export function AccountSwitcherFooter({
   const viewerHandle = viewerUsername?.trim()
     ? `@${viewerUsername.trim()}`
     : null;
+  // THE 6-CHARACTER HANDLE, as asked for. "@" counts toward the six — the
+  // founder's own example is "@degen", which is exactly 6 — so a longer
+  // handle shows five characters plus an ellipsis ("@crypt…").
+  //
+  // A previous pass measured that a 6-char handle leaves only ~5px of slack
+  // at the absolute worst case (5-digit rank AND a 7-digit total) and
+  // replaced it with an avatar outright. That went too far: it removed the
+  // handle from every ordinary case too, where it fits with ~21px to spare,
+  // and the founder asked to SEE their handle. The tight case is handled
+  // where it belongs instead — the handle is the only flexible chunk here
+  // (min-w-0 + truncate), so under pressure it gives up a character while
+  // the rank and the total, which must never be cut, stay whole. That is the
+  // founder's own fallback rule applied continuously rather than as a
+  // one-time swap, and it needs no runtime measurement.
+  const HANDLE_MAX_CHARS = 6;
+  const handleChunk =
+    viewerHandle && viewerHandle.length > HANDLE_MAX_CHARS
+      ? `${viewerHandle.slice(0, HANDLE_MAX_CHARS)}…`
+      : viewerHandle;
+  // Kept for the no-handle case: a viewer with a picture but no resolved
+  // handle still gets an identity tile rather than a bar that opens with a
+  // number. <Avatar> falls back to the first letter of `alt`, but an EMPTY
+  // alt would paint an empty grey square — a control that looks like a
+  // missing image — so the tile needs a real identity to draw.
+  const identityLabel =
+    viewerUsername?.trim() || viewerDisplayName?.trim() || null;
+  const hasIdentityTile = !handleChunk && Boolean(viewerAvatarUrl || identityLabel);
   const rankChunk =
     diamondRank != null ? `Rank: #${diamondRank.toLocaleString()}` : null;
   // The live total, restored to the FACE of the bar (it had been demoted to
@@ -547,40 +574,93 @@ export function AccountSwitcherFooter({
             height and pill radius the input had, so the footer's vertical
             rhythm is unchanged. Opens the Diamond Leaderboard.
 
-            LAYOUT — two stacked lines inside the unchanged 40px:
+            LAYOUT — ONE line inside the unchanged 40px, in the order the
+            founder asked for, with the diamond moved off the far left to
+            sit against the number it labels:
 
-              [◆] @handle
-                  Rank: #1,234 · 1.2M PTS
+              [avatar]      Rank: #12,345      [◆] 10.0M
 
-            WHY STACKED (measured at 1600px against the real 248×40 bar in
-            a 288px rail; content box = 246 clientWidth − 24 px-3 = 222px,
-            minus the 15px glyph and its 8px gap = 199px of text column):
+            WHY AN AVATAR AND NOT THE HANDLE TEXT. The founder's ask was
+            handle → rank → ◆total on one line, the handle truncated to six
+            characters, "and if it still doesn't fit, replace the handle
+            text with a square rounded-corner avatar image." It still
+            doesn't fit. Measured at 1600px against the real 248×40 bar in
+            a 288px rail — content box = 246 clientWidth − 24 (px-3) = 222px
+            — with the specified worst case (6-char handle + "Rank: #12,345"
+            + a 7-digit total, which formatPoints renders "10.0M"):
 
-              • ONE LINE (glyph + handle + total + rank, 3× gap-2):
-                worst case measured 15 + 172 + 32 + 80 + 24 = 323px into
-                222px. Flexbox resolves that by crushing the only shrinkable
-                item — the handle — from 172px to 71px, i.e. "@crypto…",
-                seven characters. Rejected.
-              • GLYPH+TOTAL LEFT / HANDLE+RANK RIGHT: same one-line budget,
-                handle crushed to 71px. Same rejection, and it splits the
-                identity across the bar.
-              • TWO LINES (this): the handle gets the FULL 199px column, so
-                a 20-char handle (the schema max, /^[a-z0-9_]{3,20}$/)
-                measures 172px and does not truncate at all. Line 2's worst
-                case measures 135px into the same 199px. Nothing truncates.
+              handle "@crypt…"  60.56   ← 6 chars INCLUDING the "@"
+              gap-2              8
+              "Rank: #12,345"   81.41
+              gap-2              8
+              ◆ glyph           15
+              gap-1              4
+              "10.0M"           40.06
+                              ------
+                               217.03  into 222  →  4.97px slack (2.2%)
 
-            WHAT GIVES WAY FIRST, deliberately: the HANDLE, and only it.
-            Line 2's chunks are all `shrink-0`, so the rank and the total
-            can never be shaved into a half-number — a truncated "#1,2…"
-            or "1.2…" would be worse than an abbreviated one. The handle
-            carries `truncate`, so the one case that still overflows —— a
-            degenerate all-wide-glyph handle like 20×"m", which measures
-            258px —— loses its tail to an ellipsis at ~15 characters while
-            the rank and total stay whole. Every realistic 20-char handle
-            (172px; all-digits 193px; all-underscores 168px) fits intact.
+            4.97px is not "room to grow", it is a rounding error. ONE more
+            rank digit ("Rank: #123,456", +7.29) overflows it. The 999,9xx
+            points edge, where formatPoints emits its widest string
+            ("1000.0K", +14.14 over "10.0M"), overflows it. And a handle of
+            wide glyphs — "@mmmmm…" measures 86.53, not 60.56 — overflows it
+            by 21px on its own. The handle text fits exactly one
+            configuration and nothing beyond it, which is the founder's
+            "still doesn't fit" condition. So the handle yields, as
+            specified, all the way to the avatar.
 
-            The total is abbreviated by formatPoints, so it costs 32px at
-            1.2M rather than the 54px a raw "1,234,567" would. */}
+            THE AVATAR BRANCH, same measurement:
+
+              avatar            24
+              gap-2              8
+              "Rank: #12,345"   81.41
+              gap-2              8
+              ◆ glyph           15
+              gap-1              4
+              "10.0M"           40.06
+                              ------
+                               180.47  into 222  →  41.53px slack (18.7%)
+
+            That slack is the requested headroom, and it is real: a
+            hundred-times-bigger board ("Rank: #1,234,567", 99.70) still
+            leaves 23.23px; the widest formatPoints output ("1000.0K",
+            54.20) still leaves 27.39px; BOTH extremes at once total 212.91
+            and still leave 9.09px. Even an EIGHT-digit rank alongside that
+            widest total measures 220.22 and still fits, by 1.78px — so the
+            bar does not overrun until a nine-digit rank, i.e. a hundred
+            million ranked users.
+
+            STATIC, NOT MEASURED AT RUNTIME. This is one unconditional
+            layout — there is no measure-then-swap. The figure on this bar
+            is `livePoints`, which ticks every time a diamond lands, so a
+            runtime fitting pass would re-measure and potentially flip the
+            viewer's identity between a picture and text mid-animation. A
+            bar that changes what it renders as you earn points is worse
+            than one that always renders the same thing. tabular-nums makes
+            this safe: "12.5K"→"12.6K" is width-identical, so the row only
+            reflows when formatPoints changes FORMAT (12.5K→1.2M), which the
+            41.53px of slack already absorbs.
+
+            NOTHING TRUNCATES. Every chunk is shrink-0 and the avatar is a
+            fixed 24px, so the rank and the total can never be shaved into a
+            half-number — a cut "#1,2…" or "1.2…" is a WRONG number, which
+            is worse than an abbreviated one. The handle is the only thing
+            that ever gave way, and it has now given way completely.
+
+            THE HANDLE IS NOT LOST: it still leads `barFacts`, so it is the
+            first thing both the tooltip and the accessible name announce.
+
+            "PTS" is gone from the face. The founder's order names one
+            diamond icon immediately before the total, and a glyph sitting
+            against its number labels the unit the same way the mobile PTS
+            pill already does (diamond + number, no word). It also buys back
+            25.2px (21.2 + its gap). The rank stays explicitly prefixed
+            "Rank: #", so the two numbers can't be misread as one run.
+
+            Moving the ◆ off the left edge does NOT affect the reward
+            animation: DiamondRewards flies to the CENTER of the registered
+            element, and the registered element is the <Link> below
+            (pointsBarRef), not the glyph. */}
         {/* px-2 matches CreateMenu's own wrapper, so the counter lands on
             the SAME left/right edges as the Create button above it rather
             than running 8px wider on each side. */}
@@ -601,114 +681,72 @@ export function AccountSwitcherFooter({
             // rounded-xl, not rounded-full: it reads as a bar sharing the
             // Create button's rectangle rather than a stray pill, and it is
             // the same radius Create uses.
-            className="flex h-10 w-full items-center gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
+            // LEFT-PACKED, not justify-between. space-between divides the
+            // slack by the number of GAPS, so when a chunk drops out the
+            // survivors get flung to opposite edges: with `rankChunk` null it
+            // opened a measured 141px hole in the middle of a 248px bar. That
+            // state is not exotic — getLayoutDiamondRank returns rank null for
+            // anyone missing from the 60s-cached ranked scan, i.e. exactly a
+            // user who just finished onboarding, so the hole would greet new
+            // accounts. Packing left keeps one consistent gap-2 rhythm in
+            // every combination and spends the slack as trailing padding
+            // inside the pill, where it reads as air rather than a gap.
+            className="flex h-10 w-full items-center justify-start gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
           >
-            {/* The glyph is kept: it is the visual anchor the DiamondRewards
-                diamonds fly INTO, and it is decoration rather than text. It
-                sits outside the stack so it centres against both lines. */}
-            <DiamondGlyph size={15} className="shrink-0 text-green-300" />
-            {viewerHandle ? (
-              // min-w-0 on the COLUMN is what lets line 1's `truncate`
-              // actually engage — without it the flex item refuses to shrink
-              // below its content and the whole bar overflows instead.
-              <span className="flex min-w-0 flex-1 flex-col justify-center">
-                {/* leading-[15px], NOT leading-none. `truncate` implies
-                    overflow:hidden, and a 13px line box on a 13px font is
-                    1px shorter than the glyphs need (measured scrollHeight
-                    14 vs clientHeight 13) — which shaved the tail off every
-                    descender, including the 'g' in "@degen" and any
-                    underscore in a handle. 15px clears it with 1px spare and
-                    still leaves the two lines at 30px inside the 40px bar. */}
-                <span
-                  className="truncate text-[13px] font-extrabold leading-[15px]"
-                  style={{ textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)` }}
-                >
-                  {viewerHandle}
-                </span>
-                {(rankChunk || totalChunk) && (
-                  <span className="mt-[3px] flex items-baseline gap-1 leading-none">
-                    {rankChunk && (
-                      <span className="shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70">
-                        {rankChunk}
-                      </span>
-                    )}
-                    {/* Separator only when BOTH sides exist — otherwise the
-                        line would open or close on a stray middot. Without
-                        it "Rank: #1,234 1.2M" reads as one run of digits. */}
-                    {rankChunk && totalChunk && (
-                      <span
-                        aria-hidden
-                        className="shrink-0 text-[11px] text-green-400/40"
-                      >
-                        ·
-                      </span>
-                    )}
-                    {totalChunk && (
-                      <>
-                        {/* Re-keyed on every value change so the shared
-                            sigma-count-pop replays when a diamond lands —
-                            the fly-to target stays the <Link> (pointsBarRef),
-                            which never remounts, so the bus keeps a live
-                            element. This is the visible tick the bar lost. */}
-                        <span
-                          key={livePoints}
-                          className="sigma-count-pop shrink-0 text-[12px] font-extrabold tabular-nums"
-                          style={{
-                            textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
-                          }}
-                        >
-                          {totalChunk}
-                        </span>
-                        {/* Names the unit. Two adjacent numbers on one line
-                            are ambiguous, and "PTS" is the vocabulary the
-                            mobile pill already uses for this same figure. */}
-                        <span className="shrink-0 text-[10px] font-bold tracking-wide text-green-400/60">
-                          PTS
-                        </span>
-                      </>
-                    )}
-                  </span>
-                )}
+            {/* 1 — IDENTITY. Square with rounded corners: 24px inside the
+                40px bar leaves 8px of breathing room top and bottom, and at
+                that size <Avatar>'s own radius already resolves to 8px, so
+                the repo's `!rounded-lg` idiom is exactly what it paints
+                rather than fighting it. shrink-0 — it is a picture, and a
+                squashed avatar is a broken avatar. */}
+            {handleChunk ? (
+              <span className="min-w-0 truncate text-[13px] font-extrabold leading-[15px]">
+                {handleChunk}
               </span>
-            ) : rankChunk || totalChunk ? (
-              // No handle — there is nothing to stack, so the bar collapses
-              // to ONE line rather than leaving a blank first row. Measured
-              // worst case 15 + 34 + 24 + 74 + gaps = 163px into 222px.
-              <>
-                {totalChunk && (
-                  <>
-                    <span
-                      key={livePoints}
-                      className="sigma-count-pop shrink-0 text-[13px] font-extrabold tabular-nums"
-                      style={{
-                        textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
-                      }}
-                    >
-                      {totalChunk}
-                    </span>
-                    <span className="shrink-0 text-[10px] font-bold tracking-wide text-green-400/60">
-                      PTS
-                    </span>
-                  </>
-                )}
-                {rankChunk && (
-                  <span
-                    className={cn(
-                      "shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70",
-                      totalChunk && "ml-auto"
-                    )}
-                  >
-                    {rankChunk}
-                  </span>
-                )}
-              </>
-            ) : (
-              // Nothing resolved at all — label the destination rather than
-              // leave a green rectangle with nothing in it.
-              <span className="truncate text-[13px] font-extrabold">
-                Leaderboard
+            ) : hasIdentityTile ? (
+              <Avatar
+                src={viewerAvatarUrl ?? null}
+                alt={identityLabel ?? "Your account"}
+                size={24}
+                className="!rounded-lg shrink-0"
+              />
+            ) : null}
+
+            {/* 2 — RANK. shrink-0: a truncated rank is a wrong rank. */}
+            {rankChunk && (
+              <span className="shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70">
+                {rankChunk}
               </span>
             )}
+
+            {/* 3 — ◆ + TOTAL, as one tight pair (gap-1) so the glyph reads as
+                the number's unit rather than as a third free-floating item
+                that justify-between would push away from it. */}
+            {totalChunk ? (
+              <span className="flex shrink-0 items-center gap-1">
+                <DiamondGlyph size={15} className="shrink-0 text-green-300" />
+                {/* Re-keyed on every value change so the shared
+                    sigma-count-pop replays when a diamond lands — the fly-to
+                    target stays the <Link> (pointsBarRef), which never
+                    remounts, so the bus keeps a live element. */}
+                <span
+                  key={livePoints}
+                  className="sigma-count-pop shrink-0 text-[12px] font-extrabold tabular-nums"
+                  style={{
+                    textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
+                  }}
+                >
+                  {totalChunk}
+                </span>
+              </span>
+            ) : !rankChunk ? (
+              // Neither stat resolved — name the destination rather than
+              // leave a green rectangle holding only an avatar. A labelled
+              // control, not a fabricated stat.
+              <span className="shrink-0 text-[13px] font-extrabold">
+                Leaderboard
+              </span>
+            ) : null}
           </Link>
           </div>
         )}

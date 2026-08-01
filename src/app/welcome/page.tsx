@@ -1,216 +1,53 @@
-// Post-signup welcome screen.
+// /welcome — post-signup welcome screen, now a SERVER component whose
+// only job is auth + the onboarding gate. The screen itself is
+// <WelcomeScreen> (src/components/onboarding/WelcomeScreen.tsx), moved
+// out of this file unchanged.
 //
-// This is the page the user lands on the first time they complete
-// signup, after Supabase has authenticated them and Privy has
-// provisioned their embedded "Sigma Wallet". We use it to:
+// WHY THIS FILE GAINED A GATE
+// /welcome lives OUTSIDE the (app) route group, so it never renders
+// src/app/(app)/layout.tsx and therefore never sees that layout's
+// onboarding check. It is a real authenticated page (the middleware
+// lists it in protectedPaths), so without this it would be the one
+// authenticated surface an un-onboarded account could sit on. It holds
+// no app functionality — its only CTA is /feed, which is gated — but
+// "the gate covers every authed page I own" is a much easier property to
+// keep true than "…every authed page except this one".
 //
-//   1. Confirm their new @handle (with a quick "you can change this
-//      later" reassurance — handles are unique, validated against
-//      the admin-managed BlacklistedHandle table, and can be edited
-//      from Settings).
-//   2. Introduce the Sigma Wallet as their primary wallet — show the
-//      truncated address with a click-to-copy chip, and surface the
-//      live USDC + SOL balances from the embedded wallet.
-//   3. Point them at the next two beats: "Browse live rooms" (the
-//      main feed) and "Fund my wallet" (the on-ramp via Privy).
-//
-// The whole page is intentionally calm — single column, large type,
-// no crypto jargon. The Pump.fun comparison the user asked for: the
-// crypto layer should fade into the background; the welcome screen
-// is the one moment we surface it explicitly so the user understands
-// what they have.
+// It can only ever bounce to /onboarding, and /onboarding never bounces
+// here, so this cannot participate in a loop. It reads the SAME
+// isOnboarded() predicate as the (app) layout — the single definition in
+// src/app/onboarding/onboarding-state.ts — so the two cannot disagree.
 
-"use client";
+import { Suspense } from "react";
+import { redirect } from "next/navigation";
+import { getCurrentUser, isFrozenSession } from "@/lib/auth";
+import { WelcomeScreen } from "@/components/onboarding/WelcomeScreen";
+import {
+  ONBOARDING_PATH,
+  isOnboarded,
+  isOnboardingGateEnforced,
+} from "@/app/onboarding/onboarding-state";
 
-import { Suspense, useState } from "react";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { Check, Copy, Globe2, Wallet } from "lucide-react";
-// `Wallet` is still used inside the Sigma Wallet card header below.
-// `Globe2` is the icon on the single "Browse Sigma" CTA. Other icons
-// (Copy, Check) drive the address chip's copy button.
-import { SigmaMark } from "@/components/ui/SigmaMark";
-import { Button } from "@/components/ui/Button";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+export const dynamic = "force-dynamic";
 
-function WelcomeInner() {
-  const params = useSearchParams();
-  const handle = (params.get("handle") ?? "").trim();
-  // `?fresh=1` means the user just signed up — first impression. We
-  // could swap copy here for a returning-user scenario but for now
-  // the screen reads well in both contexts.
-  const wallet = useSigmaWallet();
-
-  const [copied, setCopied] = useState(false);
-  async function copyAddress() {
-    if (!wallet.address) return;
-    try {
-      await navigator.clipboard.writeText(wallet.address);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
-    } catch {
-      /* clipboard blocked — silently no-op */
-    }
+export default async function WelcomePage() {
+  const user = await getCurrentUser();
+  if (!user) {
+    // Same terminal-page rule as the (app) layout: a frozen account keeps
+    // a valid Supabase session, so /login would deadlock against the
+    // middleware's authed-user bounce.
+    if (await isFrozenSession()) redirect("/frozen");
+    redirect(`/login?next=${encodeURIComponent("/welcome")}`);
   }
 
-  // Truncate the address for display (8…8 keeps both ends visible
-  // so the user can spot-check what they're copying).
-  const truncated = wallet.address
-    ? `${wallet.address.slice(0, 8)}…${wallet.address.slice(-8)}`
-    : null;
+  if (isOnboardingGateEnforced() && !isOnboarded(user)) {
+    redirect(`${ONBOARDING_PATH}?next=${encodeURIComponent("/welcome")}`);
+  }
 
   return (
-    <main className="min-h-screen flex items-center justify-center px-6 py-10 bg-ink-900">
-      <div className="w-full max-w-md space-y-6">
-        {/* Same logo lockup as the signup screens — `SigmaMark` already
-            renders the rounded-square frame + black fill + bold Σ
-            internally, so we use it directly. The previous version
-            wrapped it in an extra `bg-white` square, which produced
-            the "small white tile with a tiny Σ inside" look the user
-            flagged. Size + tight `mb-2` mirror /signup so all three
-            screens read as one branded sequence. */}
-        <div className="text-center">
-          <span className="block mx-auto w-fit mb-2" aria-label="Sigma">
-            <SigmaMark size={112} />
-          </span>
-          <h1 className="text-3xl font-extrabold tracking-tight">
-            Welcome to Sigma
-          </h1>
-          <p className="mt-3 text-sm text-ink-400 leading-relaxed">
-            Your account is ready. Two quick things to know before you head in.
-          </p>
-        </div>
-
-        {/* @handle confirmation card */}
-        <section className="rounded-2xl border border-ink-700 bg-ink-900/40 p-5 space-y-2">
-          <div className="text-[10px] uppercase tracking-widest text-ink-400 font-bold">
-            Your handle
-          </div>
-          <div className="text-2xl font-extrabold text-white tracking-tight">
-            @{handle || "you"}
-          </div>
-          <p className="text-[12px] text-ink-400 leading-relaxed">
-            This is how people find you on Sigma. It's unique to you — no two
-            users share the same handle, and reserved names (brand names,
-            platform terms) are protected. You can change it later from
-            Settings.
-          </p>
-        </section>
-
-        {/* Sigma Wallet card */}
-        <section className="rounded-2xl border border-ink-700 bg-ink-900/40 p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <Wallet size={14} className="text-white" />
-            <div className="text-[10px] uppercase tracking-widest text-ink-400 font-bold">
-              Your Sigma Wallet
-            </div>
-          </div>
-          <p className="text-[12px] text-ink-300 leading-relaxed">
-            We've created a built-in wallet for you. All Super Chat earnings
-            and creator payouts land here automatically. No recovery phrase
-            to remember — it's secured by your Sigma login.
-          </p>
-
-          {/* Address chip — copy on tap */}
-          {truncated ? (
-            <button
-              type="button"
-              onClick={copyAddress}
-              className="w-full flex items-center justify-between gap-2 rounded-xl border border-ink-600 bg-ink-800 hover:border-white transition px-3 py-2.5 text-left"
-              title="Copy address"
-            >
-              <span className="font-mono text-[12px] text-ink-100 truncate">
-                {truncated}
-              </span>
-              <span className="shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-md text-ink-300">
-                {copied ? (
-                  <Check size={13} className="text-green-400" />
-                ) : (
-                  <Copy size={13} />
-                )}
-              </span>
-            </button>
-          ) : (
-            <div className="rounded-xl border border-dashed border-ink-700 px-3 py-2.5 text-[12px] text-ink-400">
-              Setting up your wallet… you can fund it from Settings →
-              Wallet whenever you're ready.
-            </div>
-          )}
-
-          {/* Balance row — only renders meaningful values when Privy
-              is wired up. The hook returns null while loading and
-              0 when the address has no on-chain activity yet, which
-              is the default state for a brand-new wallet. */}
-          <div className="flex items-center gap-2">
-            <BalancePill
-              label="USDC"
-              value={wallet.usdcBalance}
-              precision={2}
-            />
-            <BalancePill
-              label="SOL"
-              value={wallet.solBalance}
-              precision={4}
-            />
-          </div>
-        </section>
-
-        {/* CTA — single "Browse Sigma" button.
-            The "Manage wallet" affordance was removed per the
-            redesign: the welcome screen should focus the user on
-            entering the product. Wallet management is one tap away
-            inside the app from Settings → Wallet whenever they
-            want it. */}
-        <Link href="/feed" className="block">
-          <Button
-            variant="primary"
-            className="w-full inline-flex items-center justify-center gap-1.5"
-          >
-            <Globe2 size={14} />
-            Browse Sigma
-          </Button>
-        </Link>
-
-        <p className="text-center text-[11px] text-ink-500 leading-relaxed">
-          You can revisit this any time from Settings. Welcome to the 24/7
-          town square for builders.
-        </p>
-      </div>
-    </main>
-  );
-}
-
-/** Small pill that shows a balance (or "—" while we're still
- *  fetching). Kept inline because the welcome screen is the only
- *  place we need this exact treatment — bigger surfaces use
- *  `<PrimaryWalletCard>` from `src/components/wallet/`. */
-function BalancePill({
-  label,
-  value,
-  precision,
-}: {
-  label: string;
-  value: number | null;
-  precision: number;
-}) {
-  const display =
-    value == null ? "—" : value.toFixed(precision).replace(/\.?0+$/, "");
-  return (
-    <div className="flex-1 rounded-xl border border-ink-700 bg-ink-800/60 px-3 py-2 flex items-center justify-between">
-      <span className="text-[10px] uppercase tracking-widest text-ink-400 font-bold">
-        {label}
-      </span>
-      <span className="font-bold text-white tabular-nums text-sm">
-        {display || "0"}
-      </span>
-    </div>
-  );
-}
-
-export default function WelcomePage() {
-  return (
+    // Suspense because WelcomeScreen reads useSearchParams().
     <Suspense>
-      <WelcomeInner />
+      <WelcomeScreen fallbackHandle={user.username} />
     </Suspense>
   );
 }
