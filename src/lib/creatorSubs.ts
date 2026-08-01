@@ -24,6 +24,7 @@ import "server-only";
 //   • VIEWING gated content: the author, plus subscribers whose row is
 //     ACTIVE or GRACE_PERIOD (grace keeps content readable — the same
 //     perk rule the badge tiers follow).
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { pgTableExists } from "@/lib/pgProbe";
 
@@ -195,60 +196,75 @@ export async function countActiveSubscribers(
 }
 
 
+/** The already-read subscription row a payment is being applied to. */
+type ExistingSubRow = {
+  id: string;
+  status: string;
+  priceUsdCents: number;
+  currentPeriodEnd: Date;
+};
+
 /** Create or EXTEND (never duplicate — @@unique([subscriberId,
  *  creatorId])) the pair's sub after a verified payment. Early renewal
  *  stacks +1 month on the remaining period; lapsed catch-up rolls from
  *  now. Re-activation clears the status. A NEW purchase re-prices the
  *  row at the creator's current price only when the previous sub fully
  *  lapsed (PAST_DUE/CANCELED/EXPIRED); live renewals keep the
- *  grandfathered price. Returns null when the write couldn't land
- *  (callers answer 503). */
-export async function createOrExtendCreatorSub(opts: {
-  subscriberId: string;
-  creatorId: string;
-  priceUsdCents: number;
-  referrerId: string | null;
-}): Promise<{ id: string; currentPeriodEnd: Date } | null> {
-  try {
-    const existing = await getCreatorSub(opts.subscriberId, opts.creatorId);
-    if (existing) {
-      const now = new Date();
-      const wasLive = (LIVE_STATUSES as readonly string[]).includes(
-        existing.status
-      );
-      const base =
-        existing.currentPeriodEnd > now
-          ? new Date(existing.currentPeriodEnd)
-          : now;
-      const end = addOneMonth(base);
-      await prisma.creatorSubscription.update({
-        where: { id: existing.id },
-        data: {
-          status: "ACTIVE",
-          currentPeriodEnd: end,
-          priceUsdCents: wasLive ? existing.priceUsdCents : opts.priceUsdCents,
-          ...(opts.referrerId ? { referrerId: opts.referrerId } : {}),
-        },
-      });
-      return { id: existing.id, currentPeriodEnd: end };
-    }
-    const end = addOneMonth(new Date());
-    const created = await prisma.creatorSubscription.create({
-      data: {
-        subscriberId: opts.subscriberId,
-        creatorId: opts.creatorId,
-        status: "ACTIVE",
-        method: "SOLANA",
-        priceUsdCents: opts.priceUsdCents,
-        currentPeriodEnd: end,
-        referrerId: opts.referrerId,
-      },
-      select: { id: true },
-    });
-    return { id: created.id, currentPeriodEnd: end };
-  } catch {
-    return null;
+ *  grandfathered price.
+ *
+ *  TRANSACTION-SCOPED AND NOT EXPORTED, on purpose. Moving the period
+ *  is only ever correct TOGETHER WITH the ledger row that paid for it,
+ *  so the sole way to reach it is applyCreatorSubPayment, which commits
+ *  both or neither. It also THROWS instead of returning null: a
+ *  swallowed failure here would let a caller commit half the work,
+ *  which is exactly the hole this shape closes. `existing` is passed in
+ *  (read by the caller inside the same transaction) so the caller can
+ *  put the ledger insert BEFORE the extension on the renewal path. */
+async function createOrExtendCreatorSub(
+  tx: Prisma.TransactionClient,
+  existing: ExistingSubRow | null,
+  opts: {
+    subscriberId: string;
+    creatorId: string;
+    priceUsdCents: number;
+    referrerId: string | null;
   }
+): Promise<{ id: string; currentPeriodEnd: Date }> {
+  if (existing) {
+    const now = new Date();
+    const wasLive = (LIVE_STATUSES as readonly string[]).includes(
+      existing.status
+    );
+    const base =
+      existing.currentPeriodEnd > now
+        ? new Date(existing.currentPeriodEnd)
+        : now;
+    const end = addOneMonth(base);
+    await tx.creatorSubscription.update({
+      where: { id: existing.id },
+      data: {
+        status: "ACTIVE",
+        currentPeriodEnd: end,
+        priceUsdCents: wasLive ? existing.priceUsdCents : opts.priceUsdCents,
+        ...(opts.referrerId ? { referrerId: opts.referrerId } : {}),
+      },
+    });
+    return { id: existing.id, currentPeriodEnd: end };
+  }
+  const end = addOneMonth(new Date());
+  const created = await tx.creatorSubscription.create({
+    data: {
+      subscriberId: opts.subscriberId,
+      creatorId: opts.creatorId,
+      status: "ACTIVE",
+      method: "SOLANA",
+      priceUsdCents: opts.priceUsdCents,
+      currentPeriodEnd: end,
+      referrerId: opts.referrerId,
+    },
+    select: { id: true },
+  });
+  return { id: created.id, currentPeriodEnd: end };
 }
 
 /** Immediate cancel (USDC has no biller to notify). Idempotent. */
@@ -287,30 +303,154 @@ export async function creatorSubPaymentExists(
   }
 }
 
-export async function insertCreatorSubPayment(opts: {
-  subscriptionId: string;
-  amountUsdCents: number;
+/** Write the ledger row for a verified payment. TRANSACTION-SCOPED,
+ *  NOT EXPORTED, and a plain `create` — never an upsert.
+ *
+ *  It MUST throw on a duplicate txSignature. The previous shape was
+ *  `upsert({ where: { txSignature }, update: {} })`, i.e. ON CONFLICT
+ *  DO NOTHING: it turned the @unique index into a silent no-op, so the
+ *  index could protect the LEDGER but was structurally incapable of
+ *  gating the ENTITLEMENT beside it. A create raises P2002 instead,
+ *  which aborts the surrounding transaction and rolls the period move
+ *  back with it — the CalloutReward `@@unique([calloutId, multiple])`
+ *  rule, where the constraint is the backstop that makes the resolver's
+ *  idempotency true rather than merely intended. */
+async function insertCreatorSubPayment(
+  tx: Prisma.TransactionClient,
+  opts: {
+    subscriptionId: string;
+    amountUsdCents: number;
+    platformFeeCents: number;
+    creatorNetCents: number;
+    txSignature: string;
+  }
+): Promise<void> {
+  await tx.creatorSubPayment.create({
+    data: {
+      subscriptionId: opts.subscriptionId,
+      amountUsdCents: opts.amountUsdCents,
+      platformFeeCents: opts.platformFeeCents,
+      creatorNetCents: opts.creatorNetCents,
+      txSignature: opts.txSignature,
+    },
+  });
+}
+
+/** Outcome of applying ONE verified on-chain payment. */
+export type ApplyCreatorSubPaymentResult =
+  /** This call moved the period AND wrote the ledger row. */
+  | { status: "APPLIED"; subscription: { id: string; currentPeriodEnd: Date } }
+  /** The signature is already ledgered — nothing was written now, and
+   *  nothing needed to be. The honest idempotent no-op. */
+  | { status: "ALREADY_APPLIED" }
+  /** Nothing committed. The caller MUST fail the request: the payment
+   *  is unrecorded and the period did NOT move, so a retry of the same
+   *  signature is safe and is the correct next step. */
+  | { status: "WRITE_FAILED" };
+
+/**
+ * THE ONLY WAY A CREATOR SUB IS EVER EXTENDED: the entitlement (period
+ * move) and the ledger row commit in ONE transaction, or neither does.
+ *
+ * WHY THIS SHAPE. CreatorSubPayment.txSignature is @unique, which by
+ * itself only backstops the LEDGER. The entitlement used to be written
+ * FIRST, in a separate statement, and the ledger insert's return value
+ * was discarded — so a ledger write that failed after the period had
+ * already moved left NO guard row behind, and a retry of the very same
+ * signature bought a second free month. Two concurrent confirms of one
+ * signature both extended, for the same reason. Wrapping both in
+ * `$transaction` makes the unique index gate the entitlement too:
+ * whichever writer loses the index race aborts, and its extension is
+ * rolled back with it.
+ *
+ * The renewal path additionally writes the LEDGER ROW FIRST, before a
+ * single day is added — so the loser of a race blocks on the index
+ * before touching the subscription at all. A first purchase cannot use
+ * that order (the ledger row references the subscription id), and does
+ * not need to: atomicity covers it, and @@unique([subscriberId,
+ * creatorId]) gates the create itself.
+ *
+ * READ COMMITTED is sufficient here — unlike the super-chat confirm,
+ * which needs SERIALIZABLE precisely because SuperChat.txHash has no
+ * unique index to lose the race on.
+ *
+ * Residual (documented, not silently swallowed): two DIFFERENT verified
+ * signatures for the same pair racing a FIRST purchase — the loser
+ * aborts on @@unique([subscriberId, creatorId]) and returns
+ * WRITE_FAILED. Nothing is lost: its signature is still unconsumed, and
+ * the client's retry finds the row and extends correctly. That errs
+ * toward "not applied", the safe direction; the old code's error was
+ * "applied twice".
+ */
+export async function applyCreatorSubPayment(opts: {
+  subscriberId: string;
+  creatorId: string;
+  priceUsdCents: number;
+  referrerId: string | null;
   platformFeeCents: number;
   creatorNetCents: number;
   txSignature: string;
-}): Promise<boolean> {
+}): Promise<ApplyCreatorSubPaymentResult> {
   try {
-    // Upsert keyed on the unique signature = the old ON CONFLICT DO
-    // NOTHING idempotency (a replayed confirm can't double-ledger).
-    await prisma.creatorSubPayment.upsert({
-      where: { txSignature: opts.txSignature },
-      update: {},
-      create: {
-        subscriptionId: opts.subscriptionId,
-        amountUsdCents: opts.amountUsdCents,
+    const subscription = await prisma.$transaction(async (tx) => {
+      // Read inside the transaction so the branch decision and the
+      // write it drives see one snapshot.
+      const existing = await tx.creatorSubscription.findUnique({
+        where: {
+          subscriberId_creatorId: {
+            subscriberId: opts.subscriberId,
+            creatorId: opts.creatorId,
+          },
+        },
+        select: {
+          id: true,
+          status: true,
+          priceUsdCents: true,
+          currentPeriodEnd: true,
+        },
+      });
+
+      if (existing) {
+        // RENEWAL — ledger first, so the signature is claimed before
+        // the period can move.
+        await insertCreatorSubPayment(tx, {
+          subscriptionId: existing.id,
+          amountUsdCents: opts.priceUsdCents,
+          platformFeeCents: opts.platformFeeCents,
+          creatorNetCents: opts.creatorNetCents,
+          txSignature: opts.txSignature,
+        });
+        return await createOrExtendCreatorSub(tx, existing, opts);
+      }
+
+      // FIRST PURCHASE — the sub must exist for the ledger row to
+      // reference it, so order flips and atomicity does the work.
+      const created = await createOrExtendCreatorSub(tx, null, opts);
+      await insertCreatorSubPayment(tx, {
+        subscriptionId: created.id,
+        amountUsdCents: opts.priceUsdCents,
         platformFeeCents: opts.platformFeeCents,
         creatorNetCents: opts.creatorNetCents,
         txSignature: opts.txSignature,
-      },
+      });
+      return created;
     });
-    return true;
-  } catch {
-    return false;
+    return { status: "APPLIED", subscription };
+  } catch (e) {
+    // NOTHING COMMITTED — the rollback took the period move with it.
+    // Classify after the fact (the super-chat confirm's pattern): if a
+    // ledger row now owns this signature, some transaction committed it
+    // together with its entitlement, so the payment IS applied and the
+    // honest answer is the idempotent no-op. Otherwise this is a real
+    // failure and it must surface — never a silent ok.
+    if (await creatorSubPaymentExists(opts.txSignature)) {
+      return { status: "ALREADY_APPLIED" };
+    }
+    console.error(
+      "[creator-subs] apply failed — nothing written, retry is safe:",
+      (e as Error).message
+    );
+    return { status: "WRITE_FAILED" };
   }
 }
 
@@ -427,6 +567,109 @@ export async function setStreamSubscriberGate(
   }
 }
 
+/* ── Recurring monthly billing (creator-subs renewals cron) ───────── */
+
+/** One day in ms — the prompt lead time AND the grace window. */
+export const CREATOR_SUB_DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * PASS A of the creator-sub renewals cron: the T-24h "your monthly
+ * payment is due" nudge.
+ *
+ * ⚠️ THERE IS NO AUTO-DEBIT, AND THIS FUNCTION DELIBERATELY DOES NOT
+ * INVENT ONE. Creator subs are USDC-only (createOrExtendCreatorSub
+ * hard-codes method SOLANA) and the platform holds no custody of and no
+ * SPL delegate authority over a subscriber's wallet — the only rails
+ * that exist server-side are OUTBOUND hot wallets (referral payouts,
+ * the Vault dispenser). So the monthly charge works exactly like the
+ * Matrix badge's SOLANA tier does in
+ * /api/subscriptions/cron/renewals PASS A: we notify the subscriber
+ * 24h out and they pay through the existing checkout. Nothing here
+ * moves money or writes a CreatorSubPayment row — a payment row is only
+ * ever created against a verified on-chain signature.
+ *
+ * IDEMPOTENCY (no schema change available): CreatorSubscription has no
+ * `renewalPromptedAt` column, so the once-per-period key is the
+ * notification row itself — (recipientId = subscriber, actorId =
+ * creator, type SUBSCRIPTION_RENEWAL_DUE, createdAt >= periodEnd-24h).
+ * That window is exactly this period's prompt window, and the previous
+ * period's prompt is ~a month older, so it can never match. actorId is
+ * the CREATOR (not the subscriber, as the grace nudge below uses) so
+ * the key is per subscriber-creator PAIR — a fan subscribed to two
+ * creators due the same day still gets both nudges.
+ * Residual risk: read-then-write, so two cron invocations running
+ * literally concurrently could both insert one nudge. The blast radius
+ * is a duplicate NOTIFICATION — never a duplicate charge, never a
+ * period move. The DB-level backstop is a `renewalPromptedAt` column
+ * (SQL in the cron route's header); do not add it here.
+ */
+export async function sendCreatorSubRenewalPrompts(limit = 500): Promise<{
+  scanned: number;
+  prompted: number;
+  alreadyPrompted: number;
+}> {
+  const now = new Date();
+  const horizon = new Date(now.getTime() + CREATOR_SUB_DAY_MS);
+  try {
+    const due = await prisma.creatorSubscription.findMany({
+      where: {
+        // ACTIVE only: a GRACE_PERIOD row by definition has
+        // currentPeriodEnd <= now and already got its lapse nudge from
+        // runCreatorSubLifecycle, so it can't match this window anyway.
+        // CANCELED / PAST_DUE / EXPIRED are never scanned — cancelling
+        // stops every future nudge and every future charge, full stop.
+        status: "ACTIVE",
+        currentPeriodEnd: { gt: now, lte: horizon },
+      },
+      select: { id: true, subscriberId: true, creatorId: true, currentPeriodEnd: true },
+      take: limit,
+    });
+
+    let prompted = 0;
+    let alreadyPrompted = 0;
+    for (const sub of due) {
+      // Self-subs can't exist (checkout rejects SELF_SUB) but a
+      // self-notification would be nonsense — skip defensively.
+      if (sub.subscriberId === sub.creatorId) continue;
+      const windowStart = new Date(
+        sub.currentPeriodEnd.getTime() - CREATOR_SUB_DAY_MS
+      );
+      try {
+        const existing = await prisma.notification.findFirst({
+          where: {
+            recipientId: sub.subscriberId,
+            actorId: sub.creatorId,
+            type: "SUBSCRIPTION_RENEWAL_DUE",
+            createdAt: { gte: windowStart },
+          },
+          select: { id: true },
+        });
+        if (existing) {
+          alreadyPrompted++;
+          continue;
+        }
+        await prisma.notification.create({
+          data: {
+            recipientId: sub.subscriberId,
+            actorId: sub.creatorId,
+            type: "SUBSCRIPTION_RENEWAL_DUE",
+          },
+        });
+        prompted++;
+      } catch (e) {
+        console.error(
+          "[creator-subs/renewals] prompt failed for sub",
+          sub.id,
+          (e as Error).message
+        );
+      }
+    }
+    return { scanned: due.length, prompted, alreadyPrompted };
+  } catch {
+    return { scanned: 0, prompted: 0, alreadyPrompted: 0 };
+  }
+}
+
 /* ── Renewal lifecycle (cron PASS D) ──────────────────────────────── */
 
 /**
@@ -437,40 +680,60 @@ export async function setStreamSubscriberGate(
  *     notification to the subscriber (the transition itself is the
  *     once-per-period dedupe — no prompt column needed)
  *   GRACE_PERIOD + period +24h past  → PAST_DUE (access ends)
- * Never touches User.frozenAt (nothing here ever freezes anyone).
+ * Never touches User.frozenAt (nothing here ever freezes anyone), and
+ * an unpaid month NEVER deletes or cancels the row — a later payment
+ * revives it through createOrExtendCreatorSub.
+ *
+ * IDEMPOTENCY: every write is a CONDITIONAL update whose WHERE clause
+ * includes the status it is moving OUT of, so a second run (or a retry
+ * after a crash, or an overlap with /api/subscriptions/cron/renewals
+ * PASS D, which calls this same function) matches zero rows. The
+ * per-row updateMany below is a compare-and-swap: only the invocation
+ * whose update reports count === 1 owns the transition and sends the
+ * nudge, so concurrent runs cannot double-notify.
  */
 export async function runCreatorSubLifecycle(): Promise<{
   graced: number;
   lapsed: number;
 }> {
   const now = new Date();
-  const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const dayAgo = new Date(now.getTime() - CREATOR_SUB_DAY_MS);
   try {
     // Collect the about-to-grace rows first so we can notify.
     const toGrace = await prisma.creatorSubscription.findMany({
       where: { status: "ACTIVE", currentPeriodEnd: { lte: now } },
-      select: { id: true, subscriberId: true },
+      // creatorId is load-bearing, not decoration: the notification
+      // renderer distinguishes a CREATOR sub from a BADGE sub by
+      // `actorId !== recipientId` (the badge/org crons set actor = the
+      // recipient). Emitting actor = subscriber here made this row
+      // indistinguishable from a badge notice, so a fan whose creator sub
+      // lapsed was told "your Sigma badge renews in 24h" and deep-linked
+      // to the $18 Matrix checkout they never bought.
+      select: { id: true, subscriberId: true, creatorId: true },
       take: 500,
     });
     let graced = 0;
-    if (toGrace.length) {
-      await prisma.creatorSubscription.updateMany({
-        where: { id: { in: toGrace.map((r) => r.id) } },
+    for (const r of toGrace) {
+      // CAS: re-assert ACTIVE inside the write. A concurrent runner
+      // that already flipped this row gets count 0 and stays silent.
+      const claimed = await prisma.creatorSubscription.updateMany({
+        where: { id: r.id, status: "ACTIVE", currentPeriodEnd: { lte: now } },
         data: { status: "GRACE_PERIOD" },
       });
-      graced = toGrace.length;
-      // One renewal nudge per lapse — the status transition dedupes.
-      for (const r of toGrace) {
-        await prisma.notification
-          .create({
-            data: {
-              recipientId: r.subscriberId,
-              actorId: r.subscriberId,
-              type: "SUBSCRIPTION_RENEWAL_DUE",
-            },
-          })
-          .catch(() => {});
-      }
+      if (claimed.count !== 1) continue;
+      graced++;
+      // One renewal nudge per lapse — the won transition is the dedupe.
+      await prisma.notification
+        .create({
+          data: {
+            recipientId: r.subscriberId,
+            // The CREATOR, so the renderer routes this to their profile
+            // (where the manage/cancel sheet lives) instead of /renew.
+            actorId: r.creatorId,
+            type: "SUBSCRIPTION_RENEWAL_DUE",
+          },
+        })
+        .catch(() => {});
     }
     const lapsed = await prisma.creatorSubscription.updateMany({
       where: { status: "GRACE_PERIOD", currentPeriodEnd: { lte: dayAgo } },

@@ -46,6 +46,7 @@ import {
   TakeoverModalShell,
   useDockOrModal,
 } from "@/components/dock/useDockOrModal";
+import { isDemoCohortHandle } from "@/lib/mock-content";
 
 /** Mirrors CalloutLeaderRow in src/app/api/callouts/leaderboard/route.ts.
  *  Redeclared rather than imported (the house pattern — see Tv2HolderRow vs
@@ -274,8 +275,9 @@ function LeaderRow({
 
   return (
     <li>
-      <Link
+      <LeaderRowShell
         href={`/profile/${row.username}`}
+        linked={!isDemoCohortHandle(row.username)}
         className={cn(
           "flex items-center gap-3 px-3.5 py-2.5 transition-colors",
           // Viewer's own row — green tint + inset ring so the highlight
@@ -343,7 +345,32 @@ function LeaderRow({
           <DiamondGlyph size={13} glow={false} />
           {formatPoints(row.pointsFromCallouts)}
         </span>
-      </Link>
+      </LeaderRowShell>
     </li>
+  );
+}
+
+/** Row shell. DEMO COHORT ROWS DO NOT LINK: the seeded personas have no
+ *  User row (the database is frozen), so /profile/<handle> notFound()s —
+ *  a clickable 404 on stage is worse than a row that simply is not a
+ *  link. Real users keep their link. isDemoCohortHandle is itself
+ *  DEMO_MODE-gated, so with the flag off every row links exactly as
+ *  before. */
+function LeaderRowShell({
+  href,
+  linked,
+  className,
+  children,
+}: {
+  href: string;
+  linked: boolean;
+  className: string;
+  children: React.ReactNode;
+}) {
+  if (!linked) return <div className={className}>{children}</div>;
+  return (
+    <Link href={href} className={className}>
+      {children}
+    </Link>
   );
 }

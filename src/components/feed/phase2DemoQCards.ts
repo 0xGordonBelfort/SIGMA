@@ -33,6 +33,7 @@ import type { PostCardData } from "@/components/post/PostCard";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { getPersonaByHandle } from "@/lib/mock-content";
 
 // STATIC timestamps only — never Date.now()/new Date() here. This
 // module is evaluated separately on the server and the client, so a
@@ -48,13 +49,31 @@ const TS_3 = "2026-05-21T16:26:00.000Z";
 const TS_4 = "2026-05-21T16:24:00.000Z";
 const MARKET_CLOSES_AT = "2026-08-20T12:00:00.000Z";
 
-const demoAuthor = (n: number) => ({
-  id: `demo-user-${n}`,
-  username: `caller_${n}`,
-  displayName: `Caller ${n}`,
-  avatarUrl: null,
-  badges: [],
-});
+// AUTHORS ARE THE SHARED PERSONAS, not "Caller 1"/"Caller 2".
+//
+// Two reasons, and the second one is functional rather than cosmetic:
+//
+//  1. Coherence. These same eight people are the feed posts, the live
+//     spaces, the clips, the leaderboards and the callout board. A demo
+//     that introduces a second, nameless cast on its very first screen
+//     reads as broken.
+//  2. The callout header only renders when the POST AUTHOR has a Callout
+//     row on THIS mint — useTimelineCallout joins post.author.username to
+//     the caller's handle (there is no Post→Callout key in the schema, and
+//     the database is frozen). "@caller_2" is not a caller of anything, so
+//     with placeholder authors the header could never appear. The handles
+//     below are the FIRST caller seeded for each mint in mock-content's
+//     MINT_CALLOUTS — change one and you must change the other.
+const demoAuthor = (handle: string): PostCardData["author"] => {
+  const p = getPersonaByHandle(handle);
+  return {
+    id: p?.id ?? `demo-user-${handle}`,
+    username: p?.username ?? handle,
+    displayName: p?.displayName ?? handle,
+    avatarUrl: p?.avatarUrl ?? null,
+    badges: p?.badges ?? [],
+  };
+};
 
 // A minimal BINARY prediction market so the market Q-card has data
 // to render without a DB round-trip.
@@ -101,7 +120,9 @@ const DEMO_QCARD_ROWS: PostCardData[] = [
     body: "This one's about to run 🚀 calling it.",
     type: "TEXT",
     createdAt: TS_1,
-    author: demoAuthor(1),
+    // GOAT: mint is 45 chars, so MINT_RE rejects it and no callout request
+    // ever fires — this row stays the PLAIN-BYLINE half of the behaviour.
+    author: demoAuthor("shippingdaily"),
     media: [],
     quotedLaunch: FAKE_SIGMA_LAUNCHES[0] ?? null,
   },
@@ -111,7 +132,9 @@ const DEMO_QCARD_ROWS: PostCardData[] = [
     body: null,
     type: "TEXT",
     createdAt: TS_2,
-    author: demoAuthor(2),
+    // WIF — @tobimakes is the first seeded caller on this mint, so this row
+    // demonstrates the CALLOUT HEADER (called at $575M, now $1.84B → 3.2×).
+    author: demoAuthor("tobimakes"),
     media: [],
     quotedLaunch: FAKE_SIGMA_LAUNCHES[1] ?? null,
   },
@@ -120,7 +143,9 @@ const DEMO_QCARD_ROWS: PostCardData[] = [
     body: "Still early. Size accordingly.",
     type: "TEXT",
     createdAt: TS_3,
-    author: demoAuthor(3),
+    // BONK — @kirawave is the first seeded caller on this mint (called at
+    // $455M, now $1.82B → 4.0×).
+    author: demoAuthor("kirawave"),
     media: [],
     quotedLaunch: FAKE_SIGMA_LAUNCHES[2] ?? null,
   },
@@ -129,7 +154,8 @@ const DEMO_QCARD_ROWS: PostCardData[] = [
     body: "Locking in my position before this closes.",
     type: "TEXT",
     createdAt: TS_4,
-    author: demoAuthor(4),
+    // The same market @ariascout's callout-board best call is on.
+    author: demoAuthor("ariascout"),
     media: [],
     quotedMarket: DEMO_MARKET,
   },

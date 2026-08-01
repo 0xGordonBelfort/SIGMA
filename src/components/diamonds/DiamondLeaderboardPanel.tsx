@@ -60,6 +60,7 @@ import { CountdownClock } from "@/app/(app)/leaderboard/CountdownClock";
 // imports, so the twin surfaces share ONE definition of what a row can do
 // instead of two lists that drift.
 import { RowShareMenu } from "@/app/(app)/leaderboard/RowShareMenu";
+import { isDemoCohortHandle } from "@/lib/mock-content";
 
 /** Mirrors the shape of GET /api/points/leaderboard. Redeclared rather
  *  than imported (the house pattern — see CalloutLeaderRow vs the callouts
@@ -363,8 +364,9 @@ function LeaderRow({
   const medal = rank <= 3 ? MEDAL_TONES[rank - 1] : null;
   return (
     <li className="relative">
-      <Link
+      <LeaderRowShell
         href={`/profile/${row.username}`}
+        linked={!isDemoCohortHandle(row.username)}
         className={cn(
           "flex items-center gap-3 py-2.5 pl-3.5 pr-11 transition-colors",
           isViewer
@@ -403,7 +405,7 @@ function LeaderRow({
         >
           {formatPoints(row.points)}
         </span>
-      </Link>
+      </LeaderRowShell>
       {/* Sibling of the Link — the page's ⋯ share menu, same actions
           (Post / Quote Post / Send via DM / Copy summary), all real.
           Points are passed EXACT (not the abbreviated pill value) so the
@@ -419,5 +421,30 @@ function LeaderRow({
         />
       </div>
     </li>
+  );
+}
+
+/** Row shell. DEMO COHORT ROWS DO NOT LINK: the seeded personas have no
+ *  User row (the database is frozen), so /profile/<handle> notFound()s —
+ *  a clickable 404 on stage is worse than a row that simply is not a
+ *  link. Real users keep their link. isDemoCohortHandle is itself
+ *  DEMO_MODE-gated, so with the flag off every row links exactly as
+ *  before. */
+function LeaderRowShell({
+  href,
+  linked,
+  className,
+  children,
+}: {
+  href: string;
+  linked: boolean;
+  className: string;
+  children: React.ReactNode;
+}) {
+  if (!linked) return <div className={className}>{children}</div>;
+  return (
+    <Link href={href} className={className}>
+      {children}
+    </Link>
   );
 }

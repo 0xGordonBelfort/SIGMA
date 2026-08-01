@@ -9,6 +9,7 @@
 import { Gem, Trophy } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { getPersonaByHandle } from "@/lib/mock-content";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
 
@@ -23,18 +24,37 @@ const VERIFIED_BADGES: UserBadge[] = [
 
 // Fixture holders — a DEMO_MODE seam (demoMode.ts contract): the real beta
 // shows the honest empty strip until a real leaderboard feeds this rail.
-const HOLDERS: Holder[] = [
-  { handle: "titan", diamonds: 48920, verified: true },
-  { handle: "nova", diamonds: 41330, verified: true },
-  { handle: "apex", diamonds: 37650, verified: true },
-  { handle: "zenith", diamonds: 33120, verified: true },
-  { handle: "lumen", diamonds: 29870, verified: true },
-  { handle: "vela", diamonds: 26540, verified: true },
-  { handle: "orbital", diamonds: 22910, verified: false },
-  { handle: "forge", diamonds: 19480, verified: false },
-  { handle: "echo", diamonds: 16350, verified: false },
-  { handle: "kairo", diamonds: 13720, verified: false },
+//
+// THE HANDLES ARE THE SHARED PERSONAS, in the same order as the Diamond
+// POINTS board (/api/points/leaderboard's demo cohort). Green Diamonds and
+// PTS are different currencies, so the NUMBERS are their own — but the
+// people, and the order they rank in, must agree with every other board in
+// the demo. This rail used to run its own cast (titan / nova / apex …) who
+// appeared nowhere else in the app: a viewer who clicked one found nothing,
+// and the "top holder" was a stranger.
+//
+// Rank order below == PERSONAS sorted by `points` desc, which is exactly how
+// the points board ranks them. `verified` = the persona actually carries a
+// badge, so the gold check on this rail matches the badges on their posts.
+const DIAMOND_RANKS: Array<{ handle: string; diamonds: number }> = [
+  { handle: "tobimakes", diamonds: 48_920 },
+  { handle: "shippingdaily", diamonds: 41_330 },
+  { handle: "kirawave", diamonds: 37_650 },
+  { handle: "junodelta", diamonds: 33_120 },
+  { handle: "leofounder", diamonds: 29_870 },
+  { handle: "ariascout", diamonds: 26_540 },
+  { handle: "ashbuilds", diamonds: 22_910 },
+  { handle: "ronanmint", diamonds: 19_480 },
+  // Audience extras, below every hero — same pool the live-room grids use.
+  { handle: "miradev", diamonds: 16_350 },
+  { handle: "echofm", diamonds: 13_720 },
 ];
+
+const HOLDERS: Holder[] = DIAMOND_RANKS.map((r) => ({
+  handle: r.handle,
+  diamonds: r.diamonds,
+  verified: (getPersonaByHandle(r.handle)?.badges.length ?? 0) > 0,
+}));
 
 export function DiamondLeaderboard() {
   // Fixture holders render only under DEMO_MODE — the real beta shows the

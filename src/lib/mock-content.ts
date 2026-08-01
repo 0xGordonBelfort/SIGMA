@@ -18,6 +18,10 @@
 import type { PostCardData } from "@/components/post/PostCard";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 import type { UserBadge } from "@/components/org/BadgeIcon";
+// Value imports (the two below are NOT type-only) — used by the DEMO_MODE
+// leaderboard / callout cohorts at the foot of this file.
+import { DEMO_MODE } from "@/lib/demoMode";
+import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 
 /* ─── Personas ────────────────────────────────────────────────────── */
 
@@ -285,16 +289,23 @@ export const MOCK_FOR_YOU_POSTS: PostCardData[] = [
   },
   {
     id: "p_fy_4",
-    body: "Going live in 5 minutes — wallet review + cold-plunge takes.",
+    // Ronan is LIVE in exactly one room, and it is the same room the Live
+    // rail card below points at (ls_ronan_longevity). The embedded stream
+    // therefore reuses that room's id / title / art rather than declaring a
+    // second one: a host with two simultaneous rooms — previously with the
+    // identical 487 listeners on both — contradicts itself in a single
+    // scroll of For You, and the id being a real MOCK_LIVE_SPACES id is
+    // also what lets findLiveSpace() resolve this card.
+    body: "Room's open — wallet review + cold-plunge takes. Come through.",
     type: "TEXT",
     createdAt: isoMinutesAgo(58),
     author: authorOf(PERSONAS[5]),
     media: [],
     counts: { likes: 196, comments: 14, bookmarks: 28, reposts: 28 },
     stream: {
-      id: "st_ronan_1",
-      title: "Cold-plunge Tuesdays · Wallets and willpower",
-      backgroundUrl: "https://picsum.photos/seed/sigma-stream-ronan/900/500",
+      id: "ls_ronan_longevity",
+      title: "Cold plunges, sauna stacks, and 5am routines",
+      backgroundUrl: "https://picsum.photos/seed/sigma-live-ronan/960/600",
       status: "LIVE",
       recordingUrl: null,
       recordingEnabled: true,
@@ -620,6 +631,14 @@ export const MOCK_LIVE_SPACES: LiveSpaceCardData[] = [
         displayName: PERSONAS[5].displayName,
         avatarUrl: PERSONAS[5].avatarUrl,
       },
+      // Leo co-hosts. Same pair the p_fy_4 timeline card lists for this
+      // room — one room, one cast, whichever surface you open it from.
+      {
+        id: PERSONAS[7].id,
+        username: PERSONAS[7].username,
+        displayName: PERSONAS[7].displayName,
+        avatarUrl: PERSONAS[7].avatarUrl,
+      },
     ],
     listenerEstimate: 487,
   },
@@ -855,4 +874,434 @@ export function tunedInFor(
   }
   const span = Math.max(1, max - min);
   return min + (h % span);
+}
+
+/* ─── DEMO_MODE cohorts: leaderboards + callouts ──────────────────────
+ *
+ * WHY THESE LIVE HERE. Three API routes (/api/points/leaderboard,
+ * /api/callouts/leaderboard, /api/callouts/by-mint) read tables that are
+ * empty on this database, so with the demo flag ON those surfaces still
+ * rendered nothing. Rather than give each route its own invented cohort —
+ * three parallel casts that would disagree about who @tobimakes is and what
+ * BONK is worth — all three read the SAME eight PERSONAS defined at the top
+ * of this file. The handle on the leaderboard is the handle on the feed post
+ * is the handle on the callout header.
+ *
+ * GATING. Every export below is a FUNCTION, and every one of them returns an
+ * EMPTY result unless DEMO_MODE. That is deliberate: an exported const array
+ * is one careless import away from putting invented callers into a real
+ * surface (this repo has been bitten by exactly that). With the flag off
+ * these can only ever contribute nothing, whether or not the call site
+ * remembers its own gate — and the three routes gate again on their side.
+ *
+ * COHERENCE RULES, so the demo cannot contradict itself:
+ *   • Points on the board are the persona's OWN `points` field — the same
+ *     number their profile prints. Not a second invented total.
+ *   • pointsFromCallouts is a SLICE of that total (always < points), which
+ *     is what the callouts route documents it to be (SUM of CalloutReward,
+ *     one term inside the PTS balance) — never a parallel currency.
+ *   • Market caps come from FAKE_SIGMA_LAUNCHES, the same rows the cue cards
+ *     render, so "CALLED AT" and "NOW" can never drift from the bubble
+ *     directly underneath the callout header.
+ *   • ONE LEDGER FEEDS BOTH CALLOUT SURFACES. Every multiple on the callout
+ *     board is derived from MINT_CALLOUTS — the same rows the per-token
+ *     callout header renders. Nothing below hand-writes a multiple or a
+ *     subject ticker for a token call. (It used to, and the two sets
+ *     disagreed on screen: the board credited @tobimakes with 42x on BONK
+ *     while the BONK card listed a different cast entirely.)
+ *   • Every handle named below is one of the eight PERSONAS, so the same
+ *     @handle is the same person on the feed, the board and the token card.
+ */
+
+/** Live market cap for a fixture ticker, straight off the cue-card row. */
+function fixtureMcap(ticker: string): number | null {
+  const row = FAKE_SIGMA_LAUNCHES.find((l) => l.ticker === ticker);
+  return row && row.marketCapUsd > 0 ? row.marketCapUsd : null;
+}
+
+/* ── THE CALL LEDGER — one source for every multiple in the demo ───────
+ *
+ * This table is the ONLY place a demo call is written down. Both callout
+ * surfaces read it:
+ *
+ *   • GET /api/callouts/by-mint  → demoCalloutsForMint() — the callout
+ *     header on a token's Q-card / trade view, which prints
+ *     NOW ÷ CALLED AT to one decimal ("42.3×").
+ *   • GET /api/callouts/leaderboard → demoCalloutLeaders() — the CALLOUT
+ *     RETURNS board, whose bestMultiple / bestSubjectName / bestCalloutAt
+ *     are DERIVED from the rows below by bestMintCallByHandle().
+ *
+ * They previously disagreed: the board hand-wrote a multiple and a ticker
+ * while this table independently derived multiples from FAKE_SIGMA_LAUNCHES,
+ * so the board credited @tobimakes with 42x on BONK — a token he had never
+ * called — and printed 27x for a WIF call whose own header read 2.1x. Never
+ * hand-write a bestMultiple again: put the call here and let the board read
+ * it. Changing a calledAtMcap below moves BOTH surfaces together.
+ *
+ * WHICH MINTS, AND WHY ONLY TWO. /api/callouts/by-mint rejects anything that
+ * is not base58 (32–44 chars, no 0 O I l) with a 400, and the client skips
+ * the request for the same reason. Of the ten FAKE_SIGMA_LAUNCHES rows only
+ * WIF and BONK carry mints that satisfy that — the others are 44–45 chars or
+ * contain excluded glyphs. So those two are the only tokens whose cue cards
+ * can EVER show a callout header, and seeding calls against any other
+ * fixture mint would be dead data. It is also why the board's top rows all
+ * point at WIF or BONK: those are the only calls the demo can actually open
+ * and show the receipts for.
+ *
+ * The first handle under each mint is the author of the matching demo
+ * Q-card in phase2DemoQCards, because useTimelineCallout joins the post
+ * author's handle to the caller's handle — if those two disagree the header
+ * silently does not render.
+ *
+ * CALLED-AT CAPS rise as the call gets more recent and all sit under the
+ * cue card's live cap, so the callout header stack reads like one climbing
+ * chart instead of a scatter. The whole multiple each call floors to is
+ * noted per row — that number is what the board publishes, so it is the
+ * figure to read when tuning drama.
+ */
+const MINT_CALLOUTS: Record<
+  string,
+  {
+    ticker: string;
+    callers: Array<{
+      handle: string;
+      calledAtMcap: number;
+      daysAgo: number;
+      quote: string | null;
+    }>;
+  }
+> = {
+  // WIF — cue card MC $1.84B. tobimakes authors the WIF demo Q-card.
+  wif3kJgKvqLU7yQ6Vj1VgABHaXYwhfDqNkjUq8sigma: {
+    ticker: "WIF",
+    callers: [
+      // 1.84B / 43.5M  = 42.30× → board 42x
+      { handle: "tobimakes",     calledAtMcap: 43_500_000,  daysAgo: 9,  quote: "Pink hat, no leash. Calling it here." },
+      // 1.84B / 67M    = 27.46× → board 27x
+      { handle: "shippingdaily", calledAtMcap: 67_000_000,  daysAgo: 6,  quote: "Still early relative to the float." },
+      // 1.84B / 148M   = 12.43× → board 12x
+      { handle: "junodelta",     calledAtMcap: 148_000_000, daysAgo: 3,  quote: null },
+      // 1.84B / 780M   =  2.36× → board 2x
+      { handle: "ronanmint",     calledAtMcap: 780_000_000, daysAgo: 1,  quote: "Late but the chart says continue." },
+    ],
+  },
+  // BONK — cue card MC $1.82B. kirawave authors the BONK demo Q-card.
+  BoNk9D8XPnRJZ3rWXBoRGiXC6xjnB7YaB1qpAPsigma: {
+    ticker: "BONK",
+    callers: [
+      // 1.82B / 94M    = 19.36× → board 19x
+      { handle: "kirawave",   calledAtMcap: 94_000_000,  daysAgo: 14, quote: "Micro-cap era of this one is over. Called." },
+      // 1.82B / 215M   =  8.47× → board 8x
+      { handle: "leofounder", calledAtMcap: 215_000_000, daysAgo: 8,  quote: null },
+      // 1.82B / 420M   =  4.33× → board 4x
+      { handle: "ashbuilds",  calledAtMcap: 420_000_000, daysAgo: 2,  quote: "Adding on strength." },
+    ],
+  },
+};
+
+/** A caller's single best call across every seeded mint. */
+interface BestMintCall {
+  ticker: string;
+  /** Exact ratio — what the callout header prints, to one decimal. */
+  multiple: number;
+  /** Floored whole multiple — what the BOARD publishes. The real route
+   *  documents bestMultiple as `floor(currentMarketCap / calledAt)`
+   *  (Callout.lastMultipleAwarded, Int NOT NULL @default(1)), so it is
+   *  clamped at 1: that column can never hold 0, and "0x" on a board whose
+   *  whole point is returns would read as a bug. */
+  whole: number;
+  calledAtIso: string;
+}
+
+/**
+ * Best call per handle, derived from THE CALL LEDGER above. `nowMs` is
+ * threaded in (rather than read here) so one board build stamps every row
+ * off a single clock — the board's bestCalloutAt then matches the same
+ * call's calledAt in the per-mint response exactly.
+ */
+function bestMintCallByHandle(nowMs: number): Map<string, BestMintCall> {
+  const best = new Map<string, BestMintCall>();
+  for (const entry of Object.values(MINT_CALLOUTS)) {
+    const current = fixtureMcap(entry.ticker);
+    // No live cap → the multiple is unknown, not 1. Such a call simply
+    // cannot back a board row (same rule demoCalloutsForMint applies).
+    if (current == null) continue;
+    for (const c of entry.callers) {
+      if (!(c.calledAtMcap > 0)) continue;
+      const multiple = current / c.calledAtMcap;
+      const prev = best.get(c.handle);
+      if (prev && prev.multiple >= multiple) continue;
+      best.set(c.handle, {
+        ticker: entry.ticker,
+        multiple,
+        whole: Math.max(1, Math.floor(multiple)),
+        calledAtIso: new Date(nowMs - c.daysAgo * 86_400_000).toISOString(),
+      });
+    }
+  }
+  return best;
+}
+
+/* ── Diamond Points leaderboard ───────────────────────────────────── */
+
+/** Row shape of GET /api/points/leaderboard's `top[]`. Redeclared rather
+ *  than imported (house pattern) so no client bundle reaches into a server
+ *  route module. */
+export interface MockLeaderboardRow {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  points: number;
+}
+
+/**
+ * The demo Diamond-Points cohort: the eight hero personas at their own
+ * published point totals, padded with twelve audience extras.
+ *
+ * The pad is capped BELOW Ronan's 7,960 (the lowest hero) so the eight
+ * characters the rest of the demo actually talks about always hold the top
+ * of the board — a leaderboard whose top row is a name that appears nowhere
+ * else is worse than a short leaderboard. Pad points are FNV-derived from
+ * the handle via the existing `tunedInFor`, so they are stable across
+ * renders and across server/client (no Math.random, no clock).
+ *
+ * EMPTY unless DEMO_MODE.
+ */
+export function demoPointsLeaderboard(): MockLeaderboardRow[] {
+  if (!DEMO_MODE) return [];
+  const heroes: MockLeaderboardRow[] = PERSONAS.map((p) => ({
+    id: p.id,
+    username: p.username,
+    displayName: p.displayName,
+    avatarUrl: p.avatarUrl,
+    points: p.points,
+  }));
+  const pad: MockLeaderboardRow[] = EXTRA_AUDIENCE.slice(0, 12).map((a) => ({
+    id: a.id,
+    username: a.username,
+    displayName: a.displayName,
+    avatarUrl: a.avatarUrl,
+    // 900–7,800: strictly under the lowest hero total (Ronan, 7,960).
+    points: tunedInFor(`pts_${a.username}`, 900, 7_800),
+  }));
+  return [...heroes, ...pad];
+}
+
+/** Every handle the demo cohort can put on screen — the eight heroes plus
+ *  the audience extras used as leaderboard padding. */
+const DEMO_COHORT_HANDLES: ReadonlySet<string> = new Set([
+  ...PERSONAS.map((p) => p.username.toLowerCase()),
+  ...EXTRA_AUDIENCE.map((a) => a.username.toLowerCase()),
+]);
+
+/**
+ * True when this handle belongs to the DEMO_MODE cohort rather than a real
+ * account. ALWAYS false with the flag off, so a real user named after a
+ * persona is never mistaken for one.
+ *
+ * WHY IT EXISTS — DEAD LINKS. These handles have no User row (the demo cast
+ * is data, not accounts, and this database is frozen), so
+ * /profile/<username> hits `notFound()` for every one of them. Any surface
+ * that wraps a leaderboard row in `<Link href={`/profile/${row.username}`}>`
+ * must check this first and render a plain non-interactive row instead —
+ * a 404 clicked in front of an audience is worse than a row that doesn't
+ * navigate. Known call sites: src/app/(app)/leaderboard/page.tsx,
+ * DiamondLeaderboardPanel.tsx, CalloutLeaderboardModal.tsx.
+ */
+export function isDemoCohortHandle(
+  username: string | null | undefined
+): boolean {
+  if (!DEMO_MODE || !username) return false;
+  return DEMO_COHORT_HANDLES.has(username.toLowerCase());
+}
+
+/* ── Callout leaderboard ──────────────────────────────────────────── */
+
+/** Row shape of GET /api/callouts/leaderboard's `rows[]`. */
+export interface MockCalloutLeaderRow {
+  userId: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  badges: UserBadge[];
+  bestMultiple: number;
+  calloutCount: number;
+  pointsFromCallouts: number;
+  bestSubjectName: string | null;
+  bestSubjectKind: "TOKEN" | "MARKET" | null;
+  bestCalloutAt: string | null;
+}
+
+/**
+ * Per-persona board record — the columns THE CALL LEDGER cannot supply.
+ *
+ * DELIBERATELY ABSENT: bestMultiple, bestSubjectName, bestSubjectKind and
+ * bestCalloutAt. Those are DERIVED from MINT_CALLOUTS by
+ * bestMintCallByHandle(), because a hand-written multiple here is exactly
+ * what let the board claim 42x on a token the caller never called. If a
+ * persona should top the board, move their call's `calledAtMcap` in the
+ * ledger — do not add a number here.
+ *
+ * `calloutCount` is a career total (OPEN + RESOLVED, all subject kinds), so
+ * it is legitimately larger than the handful of calls seeded per mint;
+ * `pointsFromCallouts` is always a fraction of that persona's total PTS
+ * (see COHERENCE RULES above).
+ */
+const CALLOUT_RECORD: Array<{
+  handle: string;
+  calloutCount: number;
+  pointsFromCallouts: number;
+  /** Board-only best call, for a caller whose best subject is a prediction
+   *  MARKET. There is no per-mint surface to contradict — /api/callouts/
+   *  by-mint answers for TOKEN subjects only — so this is the one kind of
+   *  call that can be stated here without a ledger row behind it. The
+   *  subject string must match a market that actually exists in the demo
+   *  (phase2DemoQCards' DEMO_MARKET), and the multiple must stay under
+   *  CALLOUT_MAX_MULTIPLE (50), the cap the resolver enforces. */
+  marketCall?: { subject: string; bestMultiple: number; daysAgo: number };
+}> = [
+  // Listed in the board order these currently produce; the builder sorts
+  // by the route's own comparator regardless, so this order is cosmetic.
+  { handle: "tobimakes",     calloutCount: 31, pointsFromCallouts: 18_600 }, // WIF  42x
+  { handle: "shippingdaily", calloutCount: 24, pointsFromCallouts: 12_400 }, // WIF  27x
+  { handle: "kirawave",      calloutCount: 38, pointsFromCallouts: 9_850 },  // BONK 19x
+  { handle: "junodelta",     calloutCount: 19, pointsFromCallouts: 7_200 },  // WIF  12x
+  { handle: "leofounder",    calloutCount: 15, pointsFromCallouts: 5_100 },  // BONK  8x
+  {
+    handle: "ariascout",
+    calloutCount: 22,
+    pointsFromCallouts: 3_400,
+    marketCall: {
+      subject: "Will BTC hit $150K before 2026?",
+      bestMultiple: 6,
+      daysAgo: 3,
+    },
+  },
+  { handle: "ashbuilds",     calloutCount: 11, pointsFromCallouts: 2_050 },  // BONK  4x
+  { handle: "ronanmint",     calloutCount: 7,  pointsFromCallouts: 880 },    // WIF   2x
+];
+
+/**
+ * The demo callout board, pre-sorted by the SAME key the real route ranks
+ * on (bestMultiple desc → pointsFromCallouts desc → username asc), so the
+ * demo rows and any real rows interleave under one comparator.
+ *
+ * Every headline number here is READ, never written: bestMultiple is the
+ * floored multiple of that caller's best row in THE CALL LEDGER, and
+ * bestSubjectName is that row's ticker. Open the token card for the ticker
+ * the board names and the header shows the same call, the same date and the
+ * same multiple to one decimal.
+ *
+ * EMPTY unless DEMO_MODE.
+ */
+export function demoCalloutLeaders(): MockCalloutLeaderRow[] {
+  if (!DEMO_MODE) return [];
+  const now = Date.now();
+  const bestByHandle = bestMintCallByHandle(now);
+
+  const rows = CALLOUT_RECORD.flatMap((r) => {
+    const p = getPersonaByHandle(r.handle);
+    if (!p) return [];
+
+    const mint = bestByHandle.get(r.handle);
+    const market = r.marketCall;
+    // Whichever call actually landed higher wins, which is what the real
+    // route's MAX(lastMultipleAwarded) does across all of a user's calls
+    // regardless of subject kind.
+    const useMarket =
+      market != null && (mint == null || market.bestMultiple > mint.whole);
+
+    // A caller with neither a ledger row nor a market call has no best call
+    // to publish. Dropped rather than shown with an invented multiple.
+    if (!useMarket && mint == null) return [];
+
+    return [
+      {
+        userId: p.id,
+        username: p.username,
+        displayName: p.displayName,
+        avatarUrl: p.avatarUrl,
+        badges: p.badges,
+        bestMultiple: useMarket ? market!.bestMultiple : mint!.whole,
+        calloutCount: r.calloutCount,
+        pointsFromCallouts: r.pointsFromCallouts,
+        bestSubjectName: useMarket ? market!.subject : mint!.ticker,
+        bestSubjectKind: (useMarket ? "MARKET" : "TOKEN") as "TOKEN" | "MARKET",
+        bestCalloutAt: useMarket
+          ? new Date(now - market!.daysAgo * 86_400_000).toISOString()
+          : mint!.calledAtIso,
+      },
+    ];
+  });
+
+  return rows.sort(
+    (a, b) =>
+      b.bestMultiple - a.bestMultiple ||
+      b.pointsFromCallouts - a.pointsFromCallouts ||
+      a.username.localeCompare(b.username)
+  );
+}
+
+/* ── Per-token callouts (the timeline callout header) ─────────────── */
+
+/** Row shape of GET /api/callouts/by-mint's `callouts[]`. */
+export interface MockMintCallout {
+  id: string;
+  handle: string;
+  name: string;
+  avatarUrl: string | null;
+  calledAt: string;
+  calledAtMarketCapUsd: number | null;
+  currentMarketCapUsd: number | null;
+  multiple: number | null;
+  status: string;
+  quote: string | null;
+  hasPosition: null;
+  positionUsd: null;
+  pnlUsd: null;
+  pnlPct: null;
+}
+
+/**
+ * Demo callers for one mint, newest-first (the ordering the real route
+ * returns and the timeline hook assumes). Reads THE CALL LEDGER
+ * (MINT_CALLOUTS, defined above with the rest of the callout data) —
+ * the same rows the callout board derives its multiples from, so the two
+ * surfaces cannot drift. `multiple` is computed against the cue card's own
+ * market cap, so the header's NOW ÷ CALLED AT arithmetic lands on the same
+ * figure the bubble underneath it prints.
+ *
+ * EMPTY unless DEMO_MODE, and empty for any mint with no seeded callers.
+ */
+export function demoCalloutsForMint(mint: string): MockMintCallout[] {
+  if (!DEMO_MODE) return [];
+  const entry = MINT_CALLOUTS[mint];
+  if (!entry) return [];
+  const current = fixtureMcap(entry.ticker);
+  const now = Date.now();
+  return entry.callers
+    .flatMap((c) => {
+      const p = getPersonaByHandle(c.handle);
+      if (!p) return [];
+      return [
+        {
+          id: `demo-callout-${entry.ticker}-${c.handle}`,
+          handle: p.username,
+          name: p.displayName,
+          avatarUrl: p.avatarUrl,
+          calledAt: new Date(now - c.daysAgo * 86_400_000).toISOString(),
+          calledAtMarketCapUsd: c.calledAtMcap,
+          currentMarketCapUsd: current,
+          multiple: current != null ? current / c.calledAtMcap : null,
+          status: "OPEN",
+          quote: c.quote,
+          hasPosition: null,
+          positionUsd: null,
+          pnlUsd: null,
+          pnlPct: null,
+        } satisfies MockMintCallout,
+      ];
+    })
+    .sort((a, b) => Date.parse(b.calledAt) - Date.parse(a.calledAt));
 }
