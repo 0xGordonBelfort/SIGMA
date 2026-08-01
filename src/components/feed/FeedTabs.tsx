@@ -113,11 +113,11 @@ export function FeedTabs({
   // first thing visible on the For You tab. Outside demo mode the
   // feed is real items only.
   const seededForYou: FeedItem[] = DEMO_MODE
-    ? [
+    ? dedupeFeedItems([
         ...PHASE2_DEMO_QCARDS.map((p) => ({ kind: "post" as const, post: p })),
         ...initialForYou,
         ...MOCK_FOR_YOU_POSTS.map((p) => ({ kind: "post" as const, post: p })),
-      ]
+      ])
     : initialForYou;
 
   // For You state — page-index cursor; mock seeds never participate
@@ -791,4 +791,34 @@ function TabButton({
       )}
     </button>
   );
+}
+
+/** De-duplicate composed feed items by post id, FIRST OCCURRENCE WINS.
+ *
+ *  The seeded branch above concatenates three sources, and a caller can
+ *  legitimately have already included one of them: /preview's
+ *  ForYouPreviewClient builds its own list as DEV_PREVIEW_QCARDS +
+ *  MOCK_FOR_YOU_POSTS and hands it in as `initialForYou`, so with DEMO_MODE
+ *  on, MOCK_FOR_YOU_POSTS arrived twice and React logged
+ *  "Encountered two children with the same key" for p_fy_2…p_fy_8 — which it
+ *  warns "may cause children to be duplicated and/or omitted". On screen that
+ *  is the same post appearing twice in a demo.
+ *
+ *  Deduping HERE rather than in the preview harness means no present or
+ *  future caller can reintroduce it, and it also protects the real feed if a
+ *  server item ever collides with a seed id. First-occurrence-wins preserves
+ *  the deliberate ordering (Q-cards pinned to the top).
+ */
+function dedupeFeedItems(items: FeedItem[]): FeedItem[] {
+  const seen = new Set<string>();
+  const out: FeedItem[] = [];
+  for (const item of items) {
+    const id = item.kind === "post" ? item.post?.id : undefined;
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(item);
+  }
+  return out;
 }
