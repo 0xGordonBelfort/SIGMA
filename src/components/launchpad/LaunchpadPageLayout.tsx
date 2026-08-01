@@ -601,6 +601,11 @@ export function LaunchpadPageLayout({
       sublabel: `$${l.ticker}`,
       imageUrl: l.imageUrl,
       emoji: l.emoji,
+      // The cap the composer shows the call being made at — the SAME
+      // launch.marketCapUsd the board rows already render (0 when the
+      // indexer has none, which the composer reports as "no market cap
+      // on record" rather than "$0").
+      marketCapUsd: l.marketCapUsd,
     }));
     const markets: CalloutSubject[] = predictionMarkets.map((m) => ({
       kind: "MARKET",

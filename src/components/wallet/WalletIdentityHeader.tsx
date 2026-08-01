@@ -10,11 +10,16 @@
 // into the launchpad bundle just to draw a header.
 //
 // The measurements are the account hover bubble's grammar
-// (Tv2ProfileHoverCard / ProfileCardHeader): 74px banner under a bottom-up
+// (Tv2ProfileHoverCard / ProfileCardHeader): a banner under a bottom-up
 // scrim, a 64px avatar pulled 9 units up over it with a 2px page-coloured
 // ring, then name / @handle / counts. Reproduced rather than imported because
 // that component lives inside the 3k-line TradeViewV2 module and takes a
 // Tv2Profile assembled from token-page state.
+//
+// The one deliberate divergence from that bubble is the banner FRAME: it is
+// `aspect-[3/1]` (318×106 in the 320px panels), matching ProfileBanner, so a
+// correctly-sized upload is shown whole instead of cropped. See the block
+// comment on the frame below for the measurements.
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -108,8 +113,30 @@ export function WalletIdentityHeader({
   const name = me.displayName || handle || "Your account";
   return (
     <div className="-mx-4 -mt-4 mb-3">
+      {/* THE FRAME IS THE CROP. `aspect-[3/1]` is not decoration — it is the
+          fix, and it is the SAME ratio ProfileBanner / EditProfileModal author
+          banners against, so this window is now congruent with the one the
+          user composed in. At the panel's fixed 320px width (318px inside the
+          border) it resolves to 318×106.
+
+          Measured with a real 1200×400 banner:
+            • old 318×74 frame → cover scale 0.265, image renders 106px tall,
+              32px of vertical overflow. `50% 50%` split it 16/16; the previous
+              pass's `object-top` (= `50% 0%`) threw all 32px off the BOTTOM,
+              which is what dropped the artwork's centre line to 72% down the
+              frame and cut its lower half.
+            • new 318×106 frame → same 0.265 scale, 106px image in a 106px
+              window: overflow 0. croppedTop 0.00 / croppedBottom 0.00. Image
+              rows 0–400 all survive, and centring is free rather than a
+              trade against the top.
+          A non-3:1 upload still crops, but now EVENLY about the centre
+          (16:9 → ~36px each way) instead of losing everything below the fold.
+
+          NOTE: panel padding CANNOT do this. The crop is a property of the
+          frame-vs-image ratio, not of where the frame sits — see the reverted
+          20px experiment documented in AccountSwitcherFooter. */}
       <div
-        className="relative h-[74px] w-full overflow-hidden"
+        className="relative aspect-[3/1] w-full overflow-hidden"
         style={{ background: bannerBg }}
       >
         {me.bannerUrl && (
@@ -117,30 +144,14 @@ export function WalletIdentityHeader({
           // user-uploaded to arbitrary S3 hosts; next/image would need every
           // one whitelisted in next.config remotePatterns.
           //
-          // object-top IS THE CROP FIX — do not drop it back to the default.
-          //
-          // This 318×74 frame is ~4.3:1. Profile banners are authored against
-          // /profile's `aspect-[3/1]` frame, so `object-cover` always has
-          // vertical overflow here and something gets cut. With the default
-          // `object-position: 50% 50%` the overflow is split evenly: measured
-          // with a 1200×400 banner, cover scale 0.265 → the image renders
-          // 106px tall in a 74px frame → 16px cropped off the TOP and 16px off
-          // the bottom (≈60 image px each way, 15% of the artwork's height).
-          //
-          // Banners are top-weighted — logos, wordmarks and faces sit in the
-          // upper band — so the even split ate the part people actually
-          // composed. Pinning to the top gives the whole 32px of overflow to
-          // the bottom, where banners carry background. The horizontal axis
-          // stays centred (object-top computes to `50% 0%`), which is what an
-          // ultra-wide banner needs when the crop lands on the other axis.
-          //
-          // NOTE: panel padding CANNOT fix this. The crop is a property of the
-          // frame/image ratio, not of where the frame sits — see
-          // AccountSwitcherFooter's portfolio dropdown.
+          // object-center is `50% 50%` — the image sits centred on BOTH axes,
+          // which is what an ultra-wide upload needs when the overflow lands
+          // on the horizontal axis instead. Do not re-pin this to an edge;
+          // the frame above is where a crop problem gets solved.
           <img
             src={me.bannerUrl}
             alt=""
-            className="h-full w-full object-cover object-top"
+            className="h-full w-full object-cover object-center"
           />
         )}
         <div

@@ -1,19 +1,38 @@
-// TEMPORARY — Phase 2 rendering demo.
+// Phase 2 rendering fixture — HOW A REPOSTED TOKEN / MARKET LOOKS.
 //
-// These are throwaway in-memory feed items so we can SEE how a
-// reposted / quote-posted token or prediction market renders as a
-// cue-card "Q-card" on the timeline (with MarketEngagementRow + its
-// 📣 Call button). They are prepended to the For-You feed on the
-// client only — nothing is persisted.
+// ⚠️ THESE ARE INVENTED POSTS BY INVENTED USERS ("Caller 1" / @caller_1 …).
+// They exist only so the Q-card rendering can be SEEN. They are not, and must
+// never become, feed content.
 //
-// REMOVE this file (and its import in ForYouFeed) once Phase 2's
-// DB-backed path lands: a real Post will carry a token mint /
-// market slug, and `shapePosts` will hydrate `quotedLaunch` /
-// `quotedMarket` server-side.
+// GATING (2026-08-01). This file used to export the fixture array raw, with no
+// reference to DEMO_MODE anywhere in it — the gate lived only at one call site
+// (FeedTabs' `seededForYou`), and a second call site (the /preview dev route)
+// spread it unconditionally. An ungated export is one careless import away
+// from putting "Caller 1" into the real timeline, so the gate now lives HERE,
+// on the export the app is allowed to touch:
+//
+//   PHASE2_DEMO_QCARDS  — app-facing. EMPTY unless DEMO_MODE. Import this
+//                         anywhere; with the flag off it can only ever
+//                         contribute nothing, whether or not the call site
+//                         remembers its own gate.
+//   DEV_PREVIEW_QCARDS  — the rows themselves, for the two DEV-ONLY routes
+//                         that `notFound()` outside `next dev`
+//                         (/preview?view=foryou and /cue-card-review). The
+//                         name is the warning: if you are importing this from
+//                         a route a user can reach, you are doing it wrong.
+//
+// With DEMO_MODE off (this build) the real For You timeline therefore shows
+// ONLY real posts — and a token Q-card renders its callout header only when a
+// real Callout row backs it. No callouts, no header, no filler.
+//
+// REMOVE this file entirely once the DB-backed path lands: a real Post carries
+// a token mint / market slug and `shapePosts` hydrates quotedLaunch /
+// quotedMarket server-side.
 
 import type { PostCardData } from "@/components/post/PostCard";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 // STATIC timestamps only — never Date.now()/new Date() here. This
 // module is evaluated separately on the server and the client, so a
@@ -26,6 +45,7 @@ import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 const TS_1 = "2026-05-21T16:30:00.000Z";
 const TS_2 = "2026-05-21T16:28:00.000Z";
 const TS_3 = "2026-05-21T16:26:00.000Z";
+const TS_4 = "2026-05-21T16:24:00.000Z";
 const MARKET_CLOSES_AT = "2026-08-20T12:00:00.000Z";
 
 const demoAuthor = (n: number) => ({
@@ -64,10 +84,18 @@ const DEMO_MARKET: LivePredictionCardData = {
   chartSeries: [],
 };
 
-/** Prepended to the For-You feed so the Phase 2 Q-card rendering is
- *  visible. Order: quote-post of a token, plain repost of a token,
- *  quote-post of a prediction market. */
-export const PHASE2_DEMO_QCARDS: PostCardData[] = [
+// Order: quote-post of a token, plain repost of a token, a second token
+// quote-post, quote-post of a prediction market.
+//
+// WHICH LAUNCHES, AND WHY IT MATTERS FOR THE CALLOUT HEADER: the header reads
+// GET /api/callouts/by-mint, whose ?mint= must be base58 (32–44 chars, no
+// 0 O I l), and the client skips the request for anything that isn't. Of the
+// ten fixture launches only two carry mints that satisfy that — index 1
+// (wif3…sigma) and index 2 (BoNk…sigma) — so those are the two rows that can
+// ever demonstrate a callout header. Index 0 (GOAT, 45 chars) is kept exactly
+// as it was and stands for the other half of the behaviour: a Q-card with no
+// resolvable call, which correctly keeps the plain byline.
+const DEMO_QCARD_ROWS: PostCardData[] = [
   {
     id: "demo-qcard-token-quote",
     body: "This one's about to run 🚀 calling it.",
@@ -88,12 +116,30 @@ export const PHASE2_DEMO_QCARDS: PostCardData[] = [
     quotedLaunch: FAKE_SIGMA_LAUNCHES[1] ?? null,
   },
   {
-    id: "demo-qcard-market-quote",
-    body: "Locking in my position before this closes.",
+    id: "demo-qcard-token-quote-2",
+    body: "Still early. Size accordingly.",
     type: "TEXT",
     createdAt: TS_3,
     author: demoAuthor(3),
     media: [],
+    quotedLaunch: FAKE_SIGMA_LAUNCHES[2] ?? null,
+  },
+  {
+    id: "demo-qcard-market-quote",
+    body: "Locking in my position before this closes.",
+    type: "TEXT",
+    createdAt: TS_4,
+    author: demoAuthor(4),
+    media: [],
     quotedMarket: DEMO_MARKET,
   },
 ];
+
+/** DEV-ONLY. For the routes that hard-404 outside `next dev`. Never import
+ *  this from anything a user can reach — use PHASE2_DEMO_QCARDS. */
+export const DEV_PREVIEW_QCARDS: PostCardData[] = DEMO_QCARD_ROWS;
+
+/** App-facing export — EMPTY unless DEMO_MODE. See the gating note above. */
+export const PHASE2_DEMO_QCARDS: PostCardData[] = DEMO_MODE
+  ? DEMO_QCARD_ROWS
+  : [];

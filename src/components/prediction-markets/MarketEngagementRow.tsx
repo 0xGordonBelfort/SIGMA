@@ -49,16 +49,10 @@ import { createPortal } from "react-dom";
 import { subscribeMarketChannel } from "@/lib/prediction-markets/marketChannelBus";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
-import {
-  CALLOUT_BASE_REWARD,
-  CALLOUT_COOLDOWN_MS,
-  formatCalloutCooldown,
-} from "@/lib/launchpad/callouts";
-import {
-  setCalloutCooldown,
-  useCalloutCooldownRemaining,
-} from "@/lib/launchpad/useCalloutCooldown";
-import type { LivePredictionCardData } from "./LivePredictionCard";
+import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
+import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
+import { postCallout } from "@/lib/launchpad/postCallout";
+import type { MarketOrTokenSubject } from "@/lib/launchpad/launchToPredictionShape";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromMarket } from "@/lib/reaction-sources";
@@ -87,7 +81,12 @@ const TOGGLE_KINDS: ReadonlySet<EngagementKind> = new Set([
 ] as const);
 
 export interface MarketEngagementRowProps {
-  market: LivePredictionCardData;
+  /** A prediction market, OR a creator token adapted through
+   *  launchToPredictionShape (which carries `tokenSubject` — the ticker /
+   *  mint / market cap the 📣 composer needs, and the discriminator that
+   *  keeps a YES/NO readout off a token). A plain LivePredictionCardData
+   *  still satisfies this: the extra field is optional. */
+  market: MarketOrTokenSubject;
   /** `compact` mode renders smaller icons + tighter spacing for
    *  the grid view (280px cards). `default` for banner cue cards
    *  and the expanded modal. */
@@ -426,50 +425,31 @@ export function MarketEngagementRow({
       // `t-` slug prefix (see launchToPredictionShape); everything
       // else is a real prediction market.
       const subjectKind = market.slug?.startsWith("t-") ? "TOKEN" : "MARKET";
-      const res = await fetch("/api/callouts", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          subjectKind,
-          subjectId: market.id,
-          subjectName: market.question,
-          ...(quote ? { quote } : {}),
-        }),
+      // postCallout owns the roundtrip, the shared-countdown sync on BOTH
+      // outcomes, and the throw-on-failure contract the composer relies on
+      // to keep the user's thesis. It never throws for a 429 — a cooldown
+      // isn't a retryable composer error, so it closes with a countdown.
+      const result = await postCallout({
+        subjectKind,
+        subjectId: market.id,
+        subjectName: market.question,
+        quote,
       });
-      if (res.status === 429) {
-        // Server-enforced 6h cooldown — not a retryable composer error:
-        // close normally and show the countdown toast.
-        const data = (await res.json().catch(() => ({}))) as {
-          remainingMs?: number;
-        };
-        const remaining = data.remainingMs ?? CALLOUT_COOLDOWN_MS;
-        setCalloutCooldown(remaining);
+      if (!result.ok) {
         setCallNotice({
           tone: "cooldown",
           text: `On cooldown — you can call again in ${formatCalloutCooldown(
-            remaining
+            result.remainingMs
           )}.`,
         });
         return;
       }
-      if (!res.ok) {
-        // Throw → the composer stays open with the quote intact.
-        throw new Error("Couldn't record your call — try again.");
-      }
-      const data = (await res.json().catch(() => ({}))) as { reward?: number };
-      const reward = typeof data.reward === "number" ? data.reward : CALLOUT_BASE_REWARD;
-      // Start the shared 6h countdown so every Call button greys out.
-      setCalloutCooldown(CALLOUT_COOLDOWN_MS);
       setCallNotice({
         tone: "ok",
-        text: `📣 Called! +${reward} Diamond Points — now climb, baby, climb 🚀`,
+        text: `📣 Called! +${result.reward} Diamond Points — now climb, baby, climb 🚀`,
       });
       // Multiplier bonuses (+100/×1 to 10×, +200/×1 beyond) accrue
       // server-side via the resolver cron as the token climbs.
-    } catch (e) {
-      // Keep house copy for transport failures; composer shows the message.
-      if (e instanceof Error && e.message.startsWith("Couldn't")) throw e;
-      throw new Error("Network error — try again.");
     } finally {
       setCalling(false);
     }
@@ -799,6 +779,7 @@ export function MarketEngagementRow({
         onClose={() => setCallOpen(false)}
         market={market}
         onSubmit={submitCall}
+        calloutMode
         title="Make your call"
         ctaLabel="📣 Call it"
         ctaBusyLabel="Calling…"
@@ -930,7 +911,7 @@ function formatEngagementCount(n: number): string {
 export function CompactSocialMetrics({
   market,
 }: {
-  market: LivePredictionCardData;
+  market: MarketOrTokenSubject;
 }) {
   const heart = market.heartCount ?? 0;
   const reply = market.replyCount ?? 0;

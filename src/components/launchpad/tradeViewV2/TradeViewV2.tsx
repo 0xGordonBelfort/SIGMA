@@ -45,15 +45,9 @@ import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
-import {
-  CALLOUT_COOLDOWN_MS,
-  CALLOUT_BASE_REWARD,
-  formatCalloutCooldown,
-} from "@/lib/launchpad/callouts";
-import {
-  setCalloutCooldown,
-  useCalloutCooldownRemaining,
-} from "@/lib/launchpad/useCalloutCooldown";
+import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
+import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
+import { postCallout } from "@/lib/launchpad/postCallout";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import { useTokenQuote } from "@/components/launchpad/useTokenQuote";
 import {
@@ -532,31 +526,24 @@ function TokenHeader() {
     setCallOpen(true);
   }
   async function submitCall(quote: string) {
-    const res = await fetch("/api/callouts", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        subjectKind: "TOKEN",
-        subjectId: launch.mint,
-        subjectName: TOKEN.name,
-        ...(quote ? { quote } : {}),
-      }),
-    }).catch(() => null);
-    if (!res) throw new Error("Network error — try again.");
-    if (res.status === 429) {
-      const data = (await res.json().catch(() => ({}))) as { remainingMs?: number };
-      const remaining = data.remainingMs ?? CALLOUT_COOLDOWN_MS;
-      setCalloutCooldown(remaining);
+    // Shared submit — owns the 429 handling and the shared-countdown sync.
+    // Throws on real failures so the composer keeps the thesis on screen.
+    const result = await postCallout({
+      subjectKind: "TOKEN",
+      subjectId: launch.mint,
+      subjectName: TOKEN.name,
+      quote,
+    });
+    if (!result.ok) {
       flashItemToast(
-        `On cooldown — you can call again in ${formatCalloutCooldown(remaining)}.`
+        `On cooldown — you can call again in ${formatCalloutCooldown(
+          result.remainingMs
+        )}.`
       );
       return;
     }
-    if (!res.ok) throw new Error("Couldn't record your call — try again.");
-    const data = (await res.json().catch(() => ({}))) as { reward?: number };
-    setCalloutCooldown(CALLOUT_COOLDOWN_MS);
     flashItemToast(
-      `📣 Called! +${data.reward ?? CALLOUT_BASE_REWARD} Diamond Points — now climb, baby, climb 🚀`
+      `📣 Called! +${result.reward} Diamond Points — now climb, baby, climb 🚀`
     );
   }
   // Share — native sheet where available, clipboard fallback (the
@@ -724,12 +711,17 @@ function TokenHeader() {
         </div>
       </div>
 
-      {/* 📣 Call composer — quote-first; the call records on submit. */}
+      {/* 📣 Call composer — quote-first; the call records on submit. The
+          composer reads `callMarket.tokenSubject` (set by
+          launchToPredictionShape off THIS launch) and shows the token's art,
+          ticker and market cap — the same TOKEN.marketCapUsd the header
+          above renders — instead of the YES/NO row it used to fabricate. */}
       <MarketQuoteComposer
         open={callOpen}
         onClose={() => setCallOpen(false)}
         market={callMarket}
         onSubmit={submitCall}
+        calloutMode
         title="Make your call"
         ctaLabel="📣 Call it"
         ctaBusyLabel="Calling…"
