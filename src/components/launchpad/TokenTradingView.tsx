@@ -548,6 +548,10 @@ function TopBar({
     sublabel: launch.ticker,
     imageUrl: launch.imageUrl,
     emoji: launch.emoji,
+    // Same launch.marketCapUsd this view already displays — so the composer
+    // names the baseline the call is stamped at, and says so honestly when
+    // the launch has none (0).
+    marketCapUsd: launch.marketCapUsd,
   };
 
   // Feature glyphs — mirror the Quick-Buy Q-cards (same single-teardrop

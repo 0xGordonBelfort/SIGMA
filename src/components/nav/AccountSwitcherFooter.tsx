@@ -944,6 +944,24 @@ export function AccountSwitcherFooter({
                       left: portfolioCoords.left,
                       bottom: portfolioCoords.bottom,
                       zIndex: 120,
+                      // TOP-CLAMPED. This panel is bottom-anchored, so it
+                      // grows UPWARD and its top edge can walk off the top of
+                      // a short window — where the banner, the very thing the
+                      // header exists to show, is the first casualty. Growing
+                      // the banner frame to a true 3:1 (74px → 106px, which is
+                      // what makes a centred crop lose zero pixels) pushed the
+                      // minimum usable viewport from ~840px to ~872px and
+                      // opened a band where the top clipped.
+                      //
+                      // Capping the height to whatever is actually above the
+                      // trigger removes that band entirely, and keeps working
+                      // if the panel's content grows again later — which a
+                      // hand-picked frame height would not. `bottom` is
+                      // measured from the trigger, so this expression is the
+                      // exact space available; the 8px matches the offset in
+                      // that same measurement.
+                      maxHeight: `calc(100vh - ${portfolioCoords.bottom}px - 8px)`,
+                      overflowY: "auto",
                     }}
                     onMouseEnter={cancelPortfolioClose}
                     onMouseLeave={schedulePortfolioClose}
@@ -969,10 +987,17 @@ export function AccountSwitcherFooter({
                       // so it stops clipping user banners". BOTH halves of that
                       // measured false and it was reverted:
                       //   • CLIP: unchanged. Toggling 16↔36px on the live node
-                      //     left objectFit cover / objectPosition 50% 50% /
-                      //     croppedTop 16.00 / croppedBottom 16.00 identical.
-                      //     The crop is frame-vs-image ratio, fixed in
-                      //     WalletIdentityHeader with `object-top`.
+                      //     left objectFit cover / objectPosition 50% 50% and
+                      //     the crop byte-identical. The crop is purely
+                      //     frame-vs-image ratio, and it is fixed in
+                      //     WalletIdentityHeader by making that frame a true
+                      //     aspect-[3/1] — the ratio the app authors banners
+                      //     at — so a CENTRED cover crop loses nothing.
+                      //     Measured after that change: croppedTop 0.00 /
+                      //     croppedBottom 0.00 on both dropdowns. Do NOT
+                      //     re-pin object-position to an edge; anchoring to
+                      //     one side is what threw the whole overflow off the
+                      //     other and caused the original complaint.
                       //   • POSITION: unchanged. This panel is position:fixed
                       //     and BOTTOM-anchored (`bottom:` above), so padding
                       //     grows it UPWARD: panelHeight 738.25→758.25,

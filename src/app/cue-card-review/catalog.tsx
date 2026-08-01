@@ -37,7 +37,10 @@ import {
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { LiveSpaceCard } from "@/components/feed/LiveSpacesGrid";
 import { MOCK_LIVE_SPACES } from "@/lib/mock-content";
-import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
+// DEV_PREVIEW_QCARDS, not PHASE2_DEMO_QCARDS: the app-facing export is now
+// DEMO_MODE-gated (empty in this build) and this catalog reads a row by index.
+// /cue-card-review hard-404s outside `next dev`, so the raw rows are fine here.
+import { DEV_PREVIEW_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import {
   TimelineLaunchCard,
@@ -216,7 +219,7 @@ const ancrTimelinePresaleVM: PresaleCueCardVM = {
   launchedAt: new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString(),
 };
 
-const demoMarket = PHASE2_DEMO_QCARDS[2]?.quotedMarket ?? null;
+const demoMarket = DEV_PREVIEW_QCARDS[3]?.quotedMarket ?? null;
 const FALLBACK_MARKET_VM: MarketCueCardVM = {
   kind: "market",
   id: "review-market-1",

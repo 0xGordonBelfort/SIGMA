@@ -11,7 +11,10 @@ import { AppShell } from "@/components/nav/AppShell";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { FeedTabs } from "@/components/feed/FeedTabs";
 import { MOCK_FOR_YOU_POSTS } from "@/lib/mock-content";
-import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
+// DEV_PREVIEW_QCARDS, not PHASE2_DEMO_QCARDS: the app-facing export is now
+// DEMO_MODE-gated (empty in this build). This route hard-404s outside
+// `next dev`, so it is one of the two places allowed to read the raw rows.
+import { DEV_PREVIEW_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { getMockTerminalColumns } from "@/lib/terminal/source";
 import type { FeedItem } from "@/components/feed/FeedTabs";
 
@@ -25,7 +28,7 @@ const PREVIEW_COLUMNS = getMockTerminalColumns("trending");
 // that seed uses (quote cue-cards pinned to the top, then the text/media mix)
 // so the preview matches what demo mode would show.
 const PREVIEW_FEED: FeedItem[] = [
-  ...PHASE2_DEMO_QCARDS.map((post) => ({ kind: "post" as const, post })),
+  ...DEV_PREVIEW_QCARDS.map((post) => ({ kind: "post" as const, post })),
   ...MOCK_FOR_YOU_POSTS.map((post) => ({ kind: "post" as const, post })),
 ];
 

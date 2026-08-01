@@ -46,6 +46,10 @@ import { seedFrom } from "@/lib/cuecards/seeds";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { CuePill, tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import {
+  CalloutTimelineHeader,
+  useTimelineCallout,
+} from "@/components/feed/CalloutTimelineHeader";
+import {
   TimelineLaunchCard,
   TimelineMarketCard,
 } from "@/components/cuecards/TimelineCueCards";
@@ -256,6 +260,19 @@ export const PostCard = memo(function PostCard({
   // onClick (not a <Link>) so the cue card's inner star button can
   // stopPropagation without triggering a native anchor navigation.
   const router = useRouter();
+
+  // TIMELINE CALLOUT HEADER — when the author of this token Q-card genuinely
+  // CALLED that token, the generic byline above the bubble is replaced by the
+  // callout line (@handle · called-at MC · current MC · multiple ±%). Real
+  // Callout rows only (GET /api/callouts/by-mint); null → the byline stays.
+  // Called unconditionally and BEFORE the `embedded` early return so hook
+  // order is stable; a null mint is the hook's documented no-fetch input, and
+  // `isQcard` is already false in embedded mode.
+  const timelineCallout = useTimelineCallout({
+    mint: isQcard && quotedLaunch ? quotedLaunch.mint : null,
+    username: post.author.username,
+    nearIso: post.createdAt,
+  });
 
   const [liked, setLiked] = useState(initial.liked);
   const [reactionEmoji, setReactionEmoji] = useState<string | null>(
@@ -478,28 +495,46 @@ export const PostCard = memo(function PostCard({
         </Link>
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1 text-sm">
-            <Link
-              href={`/profile/${post.author.username}`}
-              className="font-bold text-white hover:underline"
-            >
-              {post.author.displayName ?? post.author.username}
-            </Link>
-            {post.author.badges && post.author.badges.length > 0 && (
-              <BadgeRow badges={post.author.badges} size={14} />
-            )}
-            <span className="text-ink-400">@{post.author.username}</span>
-            <span className="text-ink-400">·</span>
-            <span className="text-ink-400">{formatRelative(post.createdAt)}</span>
-            {post.editedAt && (
-              <span
-                className="text-ink-500 italic"
-                title={`Edited ${new Date(post.editedAt).toLocaleString()}`}
+          {/* HEADER ABOVE THE BUBBLE. A token Q-card whose author really
+              called that token gets the CALLOUT line instead of the generic
+              byline: one line, @handle (green, hover bubble, real profile
+              link) on the left, called-at MC / current MC / multiple ±% on
+              the right. Everything else — and any Q-card with no matching
+              Callout row — keeps the standard byline below. The post's own
+              timestamp moves into the callout line's tooltips (the call's
+              age is the relevant clock there). */}
+          {timelineCallout && quotedLaunch ? (
+            <CalloutTimelineHeader
+              launch={quotedLaunch}
+              callout={timelineCallout}
+              badges={post.author.badges}
+            />
+          ) : (
+            <div className="flex items-center gap-1 text-sm">
+              <Link
+                href={`/profile/${post.author.username}`}
+                className="font-bold text-white hover:underline"
               >
-                · edited
+                {post.author.displayName ?? post.author.username}
+              </Link>
+              {post.author.badges && post.author.badges.length > 0 && (
+                <BadgeRow badges={post.author.badges} size={14} />
+              )}
+              <span className="text-ink-400">@{post.author.username}</span>
+              <span className="text-ink-400">·</span>
+              <span className="text-ink-400">
+                {formatRelative(post.createdAt)}
               </span>
-            )}
-          </div>
+              {post.editedAt && (
+                <span
+                  className="text-ink-500 italic"
+                  title={`Edited ${new Date(post.editedAt).toLocaleString()}`}
+                >
+                  · edited
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Disclosure + promotional pills — sit between the byline and the
               body so they're impossible to miss. The Subscribers pill

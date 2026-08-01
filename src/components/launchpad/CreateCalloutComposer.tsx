@@ -10,11 +10,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Loader2, Megaphone, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { setCalloutCooldown } from "@/lib/launchpad/useCalloutCooldown";
-import {
-  CALLOUT_COOLDOWN_MS,
-  formatCalloutCooldown,
-} from "@/lib/launchpad/callouts";
+import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
+import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
+import { postCallout } from "@/lib/launchpad/postCallout";
+import { formatCompactUsd } from "@/lib/portfolio/format";
 
 export interface CalloutSubject {
   kind: "TOKEN" | "MARKET";
@@ -25,6 +24,15 @@ export interface CalloutSubject {
   sublabel?: string | null;
   imageUrl?: string | null;
   emoji?: string | null;
+  /**
+   * TOKEN subjects only — the REAL market cap the call is being made at,
+   * off the same launch the picker row is already rendering. Omit (or null)
+   * for markets, and for any surface that genuinely has no cap: the composer
+   * then SAYS there is none rather than printing "$0". Never send a guess —
+   * POST /api/callouts re-reads `TokenLaunch.marketCapUsd` itself, so a
+   * number invented here would only ever contradict the record.
+   */
+  marketCapUsd?: number | null;
 }
 
 export function CreateCalloutComposer({
@@ -47,6 +55,11 @@ export function CreateCalloutComposer({
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ name: string; reward: number } | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The 6h cooldown is GLOBAL per user across every subject. This composer
+  // used to discover it only from the 429 — after the user had picked a
+  // subject and written a thesis. Read the shared countdown up front instead.
+  const cooldownRemaining = useCalloutCooldownRemaining();
+  const onCooldown = cooldownRemaining > 0 && !done;
 
   useEffect(() => {
     if (!open) return;
@@ -99,43 +112,35 @@ export function CreateCalloutComposer({
   }, [subjects, query, filter]);
 
   async function submit() {
-    if (!selected || submitting) return;
+    if (!selected || submitting || onCooldown) return;
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch("/api/callouts", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          subjectKind: selected.kind,
-          subjectId: selected.id,
-          subjectName: selected.name,
-          ...(quote.trim() ? { quote: quote.trim() } : {}),
-        }),
+      // postCallout owns the roundtrip AND the shared-countdown sync on both
+      // outcomes — the sync this composer used to skip, which left every
+      // other 📣 button on screen live after the server had refused.
+      const result = await postCallout({
+        subjectKind: selected.kind,
+        subjectId: selected.id,
+        subjectName: selected.name,
+        quote,
       });
-      if (res.status === 429) {
-        const data = (await res.json().catch(() => ({}))) as {
-          remainingMs?: number;
-        };
-        const remaining = data.remainingMs ?? CALLOUT_COOLDOWN_MS;
-        // Sync the SHARED countdown store so every 📣 button greys out —
-        // this composer used to skip it, leaving stale Call buttons live.
-        setCalloutCooldown(remaining);
+      if (!result.ok) {
         setError(
-          `On cooldown — you can call again in ${formatCalloutCooldown(remaining)}.`
+          `On cooldown — you can call again in ${formatCalloutCooldown(
+            result.remainingMs
+          )}.`
         );
         return;
       }
-      if (!res.ok) {
-        setError("Couldn't record your call — try again.");
-        return;
-      }
-      const data = (await res.json().catch(() => ({}))) as { reward?: number };
-      setCalloutCooldown(CALLOUT_COOLDOWN_MS);
-      setDone({ name: selected.name, reward: data.reward ?? 100 });
+      setDone({ name: selected.name, reward: result.reward });
       closeTimer.current = setTimeout(() => onClose(), 2200);
-    } catch {
-      setError("Network error — try again.");
+    } catch (e) {
+      setError(
+        e instanceof Error && e.message
+          ? e.message
+          : "Couldn't record your call — try again."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -211,6 +216,25 @@ export function CreateCalloutComposer({
           </div>
         ) : (
           <div className="flex flex-col flex-1 min-h-0">
+            {/* Cooldown FIRST — above the picker, so the user learns they
+                can't call BEFORE choosing a subject and writing a thesis
+                (this used to surface only as a 429 after Call was pressed).
+                The countdown is the shared global one; it ticks live. */}
+            {onCooldown && (
+              <div
+                role="status"
+                className="shrink-0 mx-5 mb-2 rounded-2xl border border-orange-400/40 bg-orange-500/10 px-3.5 py-2.5"
+              >
+                <p className="text-[12.5px] font-extrabold text-orange-200">
+                  On cooldown — you can call again in{" "}
+                  {formatCalloutCooldown(cooldownRemaining)}.
+                </p>
+                <p className="mt-0.5 text-[11px] text-orange-200/70">
+                  One call every 6 hours, across every token and market.
+                </p>
+              </div>
+            )}
+
             {/* Search + filter */}
             <div className="shrink-0 px-5 pb-2 space-y-2">
               <div className="relative">
@@ -309,7 +333,33 @@ export function CreateCalloutComposer({
             {/* Footer CTA */}
             <div className="shrink-0 px-5 pt-2 pb-4 space-y-2">
               {/* Quote-first: the thesis field appears once a subject is
-                  picked — recorded with the call (Callout.quote). */}
+                  picked — recorded with the call (Callout.quote). Above it,
+                  the market cap the call is about to be stamped at, so the
+                  baseline is visible BEFORE the thesis is written. */}
+              {selected?.kind === "TOKEN" && !done && (
+                <p className="text-[11.5px] text-ink-400">
+                  {typeof selected.marketCapUsd === "number" &&
+                  selected.marketCapUsd > 0 ? (
+                    <>
+                      Calling{" "}
+                      <span className="font-bold text-white">
+                        {selected.sublabel ?? selected.name}
+                      </span>{" "}
+                      at{" "}
+                      <span className="font-extrabold tabular-nums text-white">
+                        {formatCompactUsd(selected.marketCapUsd)}
+                      </span>{" "}
+                      market cap
+                    </>
+                  ) : (
+                    // 0 / absent is NOT "$0" — POST /api/callouts stamps 0
+                    // when the mint has no indexed cap, and every surface
+                    // that later reads it renders "—". Say that here.
+                    <>No market cap on record — this call records without a
+                    baseline.</>
+                  )}
+                </p>
+              )}
               {selected && !done && (
                 <textarea
                   value={quote}
@@ -327,15 +377,15 @@ export function CreateCalloutComposer({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!selected || submitting}
+                disabled={!selected || submitting || onCooldown}
                 className={cn(
                   "w-full rounded-2xl py-3.5 text-[14px] font-extrabold tracking-tight transition-all duration-200 inline-flex items-center justify-center gap-2",
-                  !selected || submitting
+                  !selected || submitting || onCooldown
                     ? "bg-green-500/15 border border-green-500/25 text-green-300/70 cursor-not-allowed"
                     : "bg-gradient-to-b from-green-400 to-green-500 text-black border border-green-300/60 hover:from-green-300 hover:to-green-400 active:scale-[0.985]"
                 )}
                 style={
-                  !selected || submitting
+                  !selected || submitting || onCooldown
                     ? undefined
                     : {
                         boxShadow:
@@ -348,6 +398,8 @@ export function CreateCalloutComposer({
                     <Loader2 size={15} className="animate-spin" />
                     Calling…
                   </>
+                ) : onCooldown ? (
+                  <>On cooldown · {formatCalloutCooldown(cooldownRemaining)}</>
                 ) : selected ? (
                   <>
                     <Megaphone size={15} />

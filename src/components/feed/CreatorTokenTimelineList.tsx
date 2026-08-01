@@ -32,27 +32,27 @@
 // launch-side API backs them; distribution stays real via the ⋮ menu
 // (Post / Quote Post / Send via DM / React).
 //
-// 📣 CALL — DELIBERATELY NOT RESTORED (2026-07-31). Of the six controls
-// that row carried, Call was the one that genuinely wrote: it POSTs
-// /api/callouts { subjectKind:"TOKEN", subjectId:<mint> } and never hit the
-// `t-` slug guard. It is still not brought back here, because neither way
-// of shipping it on THIS surface is honest:
-//   • With the canonical quote-first composer (MarketQuoteComposer — what
-//     TradeViewV2's TokenHeader and MarketEngagementRow both open): its
-//     preview block unconditionally renders `YES {pricePct(outcomes[0])}% /
-//     NO {pricePct(outcomes[1])}%`, and a token shape carries
-//     `outcomes: []`, so every call on a creator token would open a modal
-//     reading "YES 0% NO 0%" — an invented prediction-market readout on a
-//     surface whose entire point this round was removing invented readouts.
-//   • Without a composer (one-tap POST): the callout cooldown is 6h GLOBAL
-//     per user across every subject, so a single mis-tap while scrolling an
-//     infinite newest-first conveyor spends the user's only call for six
-//     hours on whatever row their thumb landed on.
-// Call therefore stays where it has the right context and the right flow —
-// the token's own trade view, one row-click away. To restore it here
-// honestly, MarketQuoteComposer needs a token variant of its preview block
-// (e.g. render the YES/NO row only when `market.outcomes.length >= 2`);
-// that file is not owned by this change.
+// 📣 CALL — REMOVED 2026-07-31, RESTORED 2026-08-01 once both objections
+// were actually fixed. Of the six controls this row used to carry, Call was
+// the one that genuinely wrote: it POSTs /api/callouts
+// { subjectKind:"TOKEN", subjectId:<mint> } and never hit the `t-` slug
+// guard. It was pulled because neither way of shipping it was honest yet:
+//   • The canonical quote-first composer (MarketQuoteComposer) rendered
+//     `YES {pricePct(outcomes[0])}% / NO {pricePct(outcomes[1])}%`
+//     UNCONDITIONALLY, and a token shape carries `outcomes: []` — so every
+//     call on a creator token opened a modal reading "YES 0% NO 0%", an
+//     invented prediction-market readout. FIXED: that row is now gated on
+//     `market.outcomes.length >= 2`, and a token subject renders its own
+//     block instead (art, ticker, and the REAL market cap the call is being
+//     made at, carried on `tokenSubject` by launchToPredictionShape).
+//   • A one-tap POST would spend the user's only call for six hours on
+//     whatever row their thumb landed on. NOT DONE — and structurally can't
+//     be: the button opens the composer, and the call is recorded only when
+//     the user submits a thesis from it. The cooldown is read BEFORE that
+//     screen too: while it runs the trigger is a disabled countdown, not a
+//     button that fails at POST time.
+// ONE composer instance serves the whole list (keyed by the launch being
+// called), not one per row.
 //
 // CREATOR IDENTITY — THREE DISTINCT STATES, never a placeholder word.
 // TokenLaunch.createdById AND creatorAddress are both nullable, and
@@ -105,9 +105,14 @@ import {
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, RotateCw } from "lucide-react";
+import { Loader2, Megaphone, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
+import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
+import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
+import { postCallout } from "@/lib/launchpad/postCallout";
 import {
   liveFairLaunches,
   type FakeSigmaLaunch,
@@ -182,6 +187,15 @@ function isCreatorAddress(v: string | null | undefined): boolean {
  *  handle text starts. See the CREATOR LINE note at the call site. */
 const CARD_ART_PX = 108;
 const CARD_AVATAR_PX = 24;
+
+/** The 📣 trigger sits in the same strip as CueCardMenu's ⋮ and has to read
+ *  as its sibling, so it mirrors that trigger's geometry + chrome exactly
+ *  (h-6 w-6, rounded-[7px], inset hairline, lift-on-hover). CueCardMenu's
+ *  own TRIGGER_CLASS is module-private, so the string is repeated here
+ *  rather than the button being re-implemented as a fork of the menu; the
+ *  only deviation is the green hover, the app-wide callout colour. */
+const CALL_TRIGGER_CLASS =
+  "grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-green-400/15 hover:text-green-300 hover:shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)] active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70";
 
 export interface CreatorTokenTimelineListProps {
   /** Rows to request (1–50, server-clamped). Default 30. */
@@ -322,6 +336,11 @@ export function CreatorTokenTimelineList({
         };
         return {
           vm,
+          // The RAW launch, kept alongside the VM purely for the 📣 Call
+          // flow: the composer needs the ticker + the REAL marketCapUsd,
+          // and launchToPredictionShape is the one adapter that carries
+          // them (as `tokenSubject`). Never rendered directly.
+          launch: row,
           creatorMode,
           // Only ever read in the "wallet" branch, where isCreatorAddress
           // has already guaranteed shortenWalletAddress really truncates
@@ -361,6 +380,48 @@ export function CreatorTokenTimelineList({
   // attached, so it has nothing to animate.
   const registerFlip = useGridFlip(items.map(({ vm }) => vm.mint));
 
+  // ── 📣 Call ──────────────────────────────────────────────────────────
+  // ONE composer for the whole list. `callLaunch` is both the open flag and
+  // the subject, so there is no window where a stale token is on screen.
+  // The 6h cooldown is global per user and shared across every Call button
+  // in the app; it is read here so the trigger can refuse BEFORE the
+  // composer opens, not at POST time.
+  const [callLaunch, setCallLaunch] = useState<TimelineLaunch | null>(null);
+  const callCooldown = useCalloutCooldownRemaining();
+  const callMarket = useMemo(
+    () => (callLaunch ? launchToPredictionShape(callLaunch) : null),
+    [callLaunch]
+  );
+  const submitCall = useCallback(
+    async (quote: string) => {
+      if (!callLaunch) return;
+      // Throws on a real failure → the composer stays open with the thesis
+      // intact. A 429 resolves instead, so a cooldown closes cleanly.
+      const result = await postCallout({
+        subjectKind: "TOKEN",
+        subjectId: callLaunch.mint,
+        subjectName: callLaunch.name,
+        quote,
+      });
+      if (!result.ok) {
+        showToast(
+          <span>
+            On cooldown — you can call again in{" "}
+            <b>{formatCalloutCooldown(result.remainingMs)}</b>.
+          </span>
+        );
+        return;
+      }
+      showToast(
+        <span>
+          📣 Called <b className="text-green-300">${callLaunch.ticker}</b> ·{" "}
+          <b className="text-green-300">+{result.reward}</b> Diamond Points
+        </span>
+      );
+    },
+    [callLaunch, showToast]
+  );
+
   const empty = loaded && !failed && rows.length === 0;
 
   return (
@@ -376,6 +437,7 @@ export function CreatorTokenTimelineList({
 
       {items.map(({
         vm,
+        launch,
         hideBond,
         creatorMode,
         creatorWallet,
@@ -534,6 +596,36 @@ export function CreatorTokenTimelineList({
                 onHeart={onHeart}
                 className="min-w-0 flex-1"
               />
+              {/* 📣 Call — opens the quote screen; NOTHING is recorded until
+                  the user submits a thesis from it. On cooldown it is a
+                  disabled countdown, so the 6h global limit is visible
+                  before the composer, not discovered at POST. This row sits
+                  OUTSIDE the role="link" card wrapper, so it is a plain
+                  sibling button, not a nested interactive. */}
+              {callCooldown > 0 ? (
+                <span
+                  aria-label={`Call on cooldown — ${formatCalloutCooldown(
+                    callCooldown
+                  )} left`}
+                  title={`On cooldown — you can call again in ${formatCalloutCooldown(
+                    callCooldown
+                  )}`}
+                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[7px] bg-white/[0.03] px-1.5 text-[10px] font-bold tabular-nums text-ink-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]"
+                >
+                  <Megaphone size={12} />
+                  {formatCalloutCooldown(callCooldown)}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCallLaunch(launch)}
+                  aria-label={`Call $${vm.ticker}`}
+                  title={`Call $${vm.ticker}`}
+                  className={CALL_TRIGGER_CLASS}
+                >
+                  <Megaphone size={14} />
+                </button>
+              )}
               <CueCardMenu
                 label={vm.name}
                 displayName={`$${vm.ticker}`}
@@ -575,6 +667,27 @@ export function CreatorTokenTimelineList({
           <span className="text-xs text-ink-400">You&apos;re caught up.</span>
         )}
       </div>
+
+      {/* 📣 Call composer — ONE for the list. Quote-first: this screen is
+          what "Call" opens, and POST /api/callouts only fires when the user
+          submits from it. It reads `tokenSubject` off the adapted shape, so
+          it shows the token's art, ticker and REAL market cap — never a
+          YES/NO row, which a token has no outcomes to price. */}
+      {callMarket && (
+        <MarketQuoteComposer
+          open
+          onClose={() => setCallLaunch(null)}
+          market={callMarket}
+          onSubmit={submitCall}
+          calloutMode
+          title="Make your call"
+          ctaLabel="📣 Call it"
+          ctaBusyLabel="Calling…"
+          placeholder="Add your thesis (optional)…"
+          dialogLabel="Make your call"
+          icon={<Megaphone size={14} className="text-green-300" />}
+        />
+      )}
 
       {toastPortal}
     </div>
