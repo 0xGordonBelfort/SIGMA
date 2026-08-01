@@ -22,7 +22,20 @@ import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 
-export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
+export function DiamondListingView({
+  listing,
+  moreFromSeller = [],
+  tierStats = null,
+}: {
+  listing: DiamondBundleVM;
+  /** The seller's other open asks, cheapest first — assembled server-side from
+   *  the SAME market the grid renders, so every tile here links to a listing
+   *  that actually exists. Empty ⇒ the rail hides. */
+  moreFromSeller?: DiamondBundleVM[];
+  /** Where this listing sits in its own tier. Null ⇒ the strip hides rather
+   *  than quoting a "floor" derived from this listing alone. */
+  tierStats?: { floorSol: number; listings: number } | null;
+}) {
   const { seller, tier } = listing;
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
@@ -150,6 +163,35 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
               </span>
               <span className="text-sm font-bold text-ink-300">SOL</span>
             </div>
+            {/* Where the ask sits against the rest of the tier. Both numbers are
+                read off the live market, so "at floor" here means this really is
+                the cheapest one on the grid. */}
+            {tierStats ? (
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold text-ink-400">
+                <span className="tabular-nums">
+                  {t.short} floor{" "}
+                  <span className="font-extrabold text-ink-200">
+                    {formatSol(tierStats.floorSol)} SOL
+                  </span>
+                </span>
+                <span aria-hidden className="text-ink-600">
+                  ·
+                </span>
+                <span className="tabular-nums">{tierStats.listings} listed</span>
+                {listing.priceSol <= tierStats.floorSol ? (
+                  <span
+                    className="ml-0.5 rounded-md px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide"
+                    style={{ color: ac(1), background: ac(0.14) }}
+                  >
+                    At floor
+                  </span>
+                ) : (
+                  <span className="ml-0.5 text-ink-500 tabular-nums">
+                    +{Math.round(((listing.priceSol - tierStats.floorSol) / tierStats.floorSol) * 100)}%
+                  </span>
+                )}
+              </div>
+            ) : null}
           </div>
 
           {owned ? (
@@ -208,6 +250,63 @@ export function DiamondListingView({ listing }: { listing: DiamondBundleVM }) {
           </div>
         </aside>
       </div>
+
+      {/* ── More from this seller — the page used to dead-end at the Buy button.
+          Compact tier tiles (no nested Buy flow); each links to a listing that
+          exists on the grid. Hidden entirely when the seller has nothing else
+          open, so it can never render an empty shelf. ── */}
+      {moreFromSeller.length > 0 ? (
+        <section className="mt-8">
+          <div className="mb-3 flex items-baseline justify-between gap-3">
+            <h2 className="text-[15px] font-extrabold tracking-tight text-white">
+              More from @{seller.username}
+            </h2>
+            <span className="text-[11px] font-semibold text-ink-500 tabular-nums">
+              {moreFromSeller.length} other {moreFromSeller.length === 1 ? "listing" : "listings"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            {moreFromSeller.map((b) => {
+              const bt = TIERS[b.tier];
+              return (
+                <Link
+                  key={b.id}
+                  href={`/diamonds/${b.id}`}
+                  className="group flex flex-col gap-2 rounded-xl border border-ink-800 p-2 transition-all duration-150 ease-out hover:-translate-y-0.5 hover:border-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <span
+                    className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-lg"
+                    style={{ background: bt.cardBg }}
+                  >
+                    <span
+                      aria-hidden
+                      className="transition-transform duration-300 group-hover:scale-110"
+                      style={{ color: `rgb(${bt.rgb})` }}
+                    >
+                      <Gem size={40} />
+                    </span>
+                    <span
+                      className="absolute bottom-1 right-1.5 text-[9px] font-extrabold uppercase tracking-wide"
+                      style={{ color: `rgb(${bt.rgb})` }}
+                    >
+                      {bt.short}
+                    </span>
+                  </span>
+                  <span className="px-0.5">
+                    <span className="block text-[13px] font-extrabold tabular-nums text-white">
+                      {formatSol(b.priceSol)}{" "}
+                      <span className="text-[10px] font-bold text-ink-400">SOL</span>
+                    </span>
+                    <span className="mt-0.5 block text-[10px] font-semibold tabular-nums text-ink-500">
+                      {serialTag(b.serial)}
+                    </span>
+                  </span>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
 
       {/* Same buy flow as the grid: SOL gate, fee breakdown, in-modal success. */}
       <DiamondBuyModal

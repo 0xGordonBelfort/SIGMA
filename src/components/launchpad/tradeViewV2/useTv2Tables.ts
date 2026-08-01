@@ -15,6 +15,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tv2ShortAddr } from "./tokenContext";
+// DEMO_MODE stand-ins. Both helpers self-gate (null with the flag off) and are
+// only consulted AFTER the real request has failed or come back empty, so the
+// live data path and the flag-off render are untouched. See the module header
+// in src/lib/terminal/demoTokenTables.ts for the coherence contract.
+import {
+  demoTokenHolders,
+  demoTokenTrades,
+} from "@/lib/terminal/demoTokenTables";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 /* ── formatting ───────────────────────────────────────────────────────────── */
 
@@ -130,6 +139,29 @@ function useJson<T>(url: string | null): Fetched<T> & { reload: () => void } {
   return { ...state, reload };
 }
 
+/* ── demo deadline ────────────────────────────────────────────────────────── */
+
+/**
+ * DEMO_MODE only: `true` once `ms` has elapsed since `key` last changed.
+ *
+ * WHY: the holders route is an on-chain RPC read. Against a fixture mint on a
+ * demo box it does not 404 quickly — it hangs past 100s — so a fallback gated
+ * purely on `!loading` never opens and the panel sits on "Reading holders from
+ * chain…" forever. This gives the real request a couple of seconds to win and
+ * then lets the stand-in through. Always false with the flag off, so the
+ * production panel keeps waiting on the real read exactly as it does today.
+ */
+function useDemoDeadline(key: string, ms: number): boolean {
+  const [past, setPast] = useState(false);
+  useEffect(() => {
+    if (!DEMO_MODE || !key) return;
+    setPast(false);
+    const id = window.setTimeout(() => setPast(true), ms);
+    return () => window.clearTimeout(id);
+  }, [key, ms]);
+  return past;
+}
+
 /* ── holders ──────────────────────────────────────────────────────────────── */
 
 export interface Tv2HolderRow {
@@ -173,16 +205,31 @@ export function useTv2Holders(mint: string) {
   const { data, loading, error } = useJson<HoldersResponse>(
     mint ? `/api/launchpad/${encodeURIComponent(mint)}/holders` : null,
   );
+  // The holders route 404s for every fixture mint (no TokenLaunch row on a
+  // frozen DB), which renders as a permanently empty holders table under a
+  // header that prints 188.4K holders. In DEMO_MODE substitute the board
+  // card's OWN top-10 split; null with the flag off → unchanged.
+  const pastDeadline = useDemoDeadline(mint, 2_500);
+  const demo = useMemo(
+    () =>
+      (!loading || pastDeadline) && !(data?.holders ?? []).length
+        ? demoTokenHolders(mint)
+        : null,
+    [mint, loading, pastDeadline, data],
+  );
+  const source = demo ?? data;
   const rows: Tv2HolderRow[] = useMemo(
     () =>
-      (data?.holders ?? []).map((h) => ({
+      (source?.holders ?? []).map((h) => ({
         key: h.tokenAccount,
         rank: h.rank,
         wallet: h.owner ? tv2ShortAddr(h.owner) : tv2ShortAddr(h.tokenAccount),
         fullWallet: h.owner,
-        handle: h.handle,
-        displayName: h.displayName,
-        avatarUrl: h.avatarUrl,
+        // The demo rows are raw wallets with no Sigma identity behind them —
+        // the table then shows the address, never an invented @handle.
+        handle: "handle" in h ? h.handle : null,
+        displayName: "displayName" in h ? h.displayName : null,
+        avatarUrl: "avatarUrl" in h ? h.avatarUrl : null,
         isDev: h.isDev,
         supply: `${h.pct.toFixed(2)}%`,
         supplyPct: h.pct,
@@ -193,14 +240,16 @@ export function useTv2Holders(mint: string) {
         hearts: null,
         diamonds: null,
       })),
-    [data],
+    [source],
   );
   return {
     rows,
-    top10Pct: data?.top10Pct ?? null,
-    loading,
-    // An explicit chain error must not read as "no holders".
-    error: error ?? data?.error ?? null,
+    top10Pct: source?.top10Pct ?? null,
+    // A stand-in that is already on screen is not "still loading".
+    loading: demo ? false : loading,
+    // An explicit chain error must not read as "no holders" — but a demo
+    // stand-in supersedes the 404 that produced it.
+    error: demo ? null : (error ?? data?.error ?? null),
   };
 }
 
@@ -277,18 +326,32 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
       ? `/api/launchpad/${encodeURIComponent(mint)}/trades?limit=${limit}&window=${encodeURIComponent(window)}`
       : null,
   );
+  // Same posture as holders: the trades route 404s for fixture mints, so the
+  // tape and the Stats card render "—" under a header that prints $142.00M of
+  // 24h volume. DEMO_MODE substitutes a tape whose volume is a slice of that
+  // same figure; null with the flag off → unchanged.
+  const pastDeadline = useDemoDeadline(mint, 2_500);
+  const demo = useMemo(
+    () =>
+      (!loading || pastDeadline) && !(data?.trades ?? []).length
+        ? demoTokenTrades(mint, window, limit)
+        : null,
+    [mint, window, limit, loading, pastDeadline, data],
+  );
+  const src = demo ?? data;
 
   const rows: Tv2TradeRow[] = useMemo(
     () =>
-      (data?.trades ?? []).map((t) => ({
+      (src?.trades ?? []).map((t) => ({
         key: t.id,
         side: t.side === "buy" ? "BUY" : "SELL",
         venue: t.venue,
         wallet: tv2ShortAddr(t.wallet),
         fullWallet: t.wallet,
-        handle: t.handle,
-        displayName: t.displayName,
-        avatarUrl: t.avatarUrl,
+        // Demo tape rows are bare wallets — no invented Sigma identities.
+        handle: "handle" in t ? t.handle : null,
+        displayName: "displayName" in t ? t.displayName : null,
+        avatarUrl: "avatarUrl" in t ? t.avatarUrl : null,
         amount: `${t.sol.toFixed(t.sol < 1 ? 3 : 2)} SOL`,
         usd: fmtUsd(t.usd),
         time: ago(t.at),
@@ -296,10 +359,10 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
         hearts: null,
         diamonds: null,
       })),
-    [data],
+    [src],
   );
 
-  const s = data?.stats;
+  const s = src?.stats;
   const totalSol = s ? s.volumeSol : 0;
   const stats: Tv2Stats | null = s
     ? {
@@ -317,7 +380,13 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
       }
     : null;
 
-  return { rows, stats, solUsd: data?.solUsd ?? null, loading, error };
+  return {
+    rows,
+    stats,
+    solUsd: src?.solUsd ?? null,
+    loading: demo ? false : loading,
+    error: demo ? null : error,
+  };
 }
 
 /* ── callouts ─────────────────────────────────────────────────────────────── */

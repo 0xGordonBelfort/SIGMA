@@ -15,123 +15,72 @@ import {
   ProfileTabs,
   type ProfileTab,
 } from "@/app/(app)/profile/[username]/ProfileTabs";
-import {
-  ProfileCalloutsList,
-  type ProfileCalloutRow,
-} from "@/components/profile/ProfileCalloutsList";
+import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
 import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import { PostCard } from "@/components/post/PostCard";
 import { getMockTerminalColumns } from "@/lib/terminal/source";
+import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
+// DEV-ONLY raw builders — this route hard-404s outside `next dev`, so it is
+// allowed the ungated twin (the phase2DemoQCards DEV_PREVIEW_QCARDS split).
+// App routes use the gated `demo*` exports from the same module instead.
+import { DEV_PREVIEW_PROFILE } from "@/lib/profile-demo";
 
 // Fixture columns handed straight to the carousel (see the note at the top of
 // page.tsx): the preview never flips NEXT_PUBLIC_DEMO_MODE.
 const PREVIEW_COLUMNS = getMockTerminalColumns("trending");
 
+// WHOSE PROFILE THE REPLICA SHOWS.
+//
+// It used to be "@degen" — a handle that appears nowhere else in the app —
+// promoting $RIDE / $SIGMA / $MATRX by @solrider / @degenqueen / @neo_trades,
+// and followed by @lockedin / @wickpriest / @greenpill. Nine invented people
+// and four invented tickers on one screen, none of which the leaderboard, the
+// feed, the callout board or the token cards have ever heard of.
+//
+// It is now @tobimakes: one of the eight canonical personas in
+// src/lib/mock-content.ts, rendered from the SAME fixture module the real
+// /profile/[username] route falls back to. Every number, community, follower
+// and post below therefore matches what the real page shows for that handle.
+const PREVIEW_HANDLE = "tobimakes";
+const PREVIEW_IDENTITY = DEV_PREVIEW_PROFILE.identity(PREVIEW_HANDLE)!;
+const PREVIEW_MUTUALS = DEV_PREVIEW_PROFILE.mutuals(PREVIEW_HANDLE);
+
+const PREVIEW_AUTHOR = {
+  id: PREVIEW_IDENTITY.id,
+  username: PREVIEW_IDENTITY.username,
+  displayName: PREVIEW_IDENTITY.displayName,
+  avatarUrl: PREVIEW_IDENTITY.avatarUrl,
+  badges: PREVIEW_IDENTITY.badges,
+};
+
+const PREVIEW_POSTS = [
+  ...DEV_PREVIEW_PROFILE.posts(PREVIEW_AUTHOR, "posts"),
+  ...buildFakeEndedPosts(PREVIEW_AUTHOR),
+];
+const PREVIEW_REPLIES = DEV_PREVIEW_PROFILE.posts(PREVIEW_AUTHOR, "replies");
+const PREVIEW_MEDIA = DEV_PREVIEW_PROFILE.posts(PREVIEW_AUTHOR, "media");
+const PREVIEW_CALLOUTS = DEV_PREVIEW_PROFILE.callouts(PREVIEW_HANDLE);
+const PREVIEW_HOLDINGS = DEV_PREVIEW_PROFILE.holdings(PREVIEW_HANDLE);
+
 const STUB_USER = {
-  id: "preview-user",
-  username: "degen",
-  displayName: "Degen",
-  bio: "Full-time trench dweller. Building on Sigma — cue cards, live rooms and the occasional rug survivor story.",
-  websiteUrl: "https://sigma.xyz",
-  avatarUrl: null,
-  bannerUrl: null,
-  embeddedWalletAddress: "B25fGxk9qXvR3mWpL8dTzY4hNc6aE7uJsKQfCgD1MoAB",
+  ...PREVIEW_IDENTITY,
+  ...PREVIEW_IDENTITY.stats,
+  // WALLET — kept as an explicit preview-only literal (the fixture module
+  // returns null for every persona wallet on purpose, so no real surface can
+  // ever print an invented address). This route hard-404s outside `next dev`
+  // and the wallet dropdown has to stay reviewable somewhere, so the address
+  // lives here and only here.
   walletAddress: "B25fGxk9qXvR3mWpL8dTzY4hNc6aE7uJsKQfCgD1MoAB",
   bitcoinAddress: null,
   ethereumAddress: null,
   dogecoinAddress: null,
-  createdAt: "2025-11-02T12:00:00.000Z",
-  referralCount: 42,
-  streamCount: 7,
-  postCount: 318,
-  // ACTIVE creator subscriptions to this account — the Subscribers tile.
-  subscriberCount: 1_284,
-  // Lifetime reactions received across every post — deliberately far larger
-  // than postCount (318 posts averaging ~300 reactions each).
-  heartsCount: 96_430,
-  badges: [],
-  followersCount: 12840,
-  followingCount: 512,
   viewerFollows: true,
   notifyOn: "POSTS" as const,
-  mutualFollowers: [
-    {
-      id: "mf1",
-      username: "lockedin",
-      displayName: "Locked In",
-      avatarUrl: null,
-    },
-    {
-      id: "mf2",
-      username: "wickpriest",
-      displayName: "Wick Priest",
-      avatarUrl: null,
-    },
-    {
-      id: "mf3",
-      username: "greenpill",
-      displayName: "Green Pill",
-      avatarUrl: null,
-    },
-  ],
-  mutualCount: 37,
-  points: 12480,
-  // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
-  // canonical badges (Δ team seats through the shared DeltaGlyph). Every row
-  // carries a realistic memberCount — the bubble renders that number inside.
-  communities: [
-    {
-      mint: "So1aRideVault1111111111111111111111111111",
-      name: "Solana Riders",
-      imageUrl: null,
-      ticker: "RIDE",
-      memberCount: 12840,
-      creatorHandle: "solrider",
-      creatorBadges: [
-        { kind: "DELTA" as const, orgSlug: "delta-labs", orgName: "Delta Labs", badgeUrl: null },
-      ],
-    },
-    {
-      mint: "SigmaDegen222222222222222222222222222222222",
-      name: "Sigma Degens",
-      imageUrl: null,
-      ticker: "SIGMA",
-      memberCount: 3120,
-      creatorHandle: "degenqueen",
-      creatorBadges: [
-        { kind: "FOUNDER" as const, orgSlug: "founder", orgName: "Sigma Founder", badgeUrl: null, goldCheck: true },
-      ],
-    },
-    {
-      mint: "MatrixGreen3333333333333333333333333333333",
-      name: "Matrix Green",
-      imageUrl: null,
-      ticker: "MATRX",
-      memberCount: 874,
-      creatorHandle: "neo_trades",
-    },
-    {
-      mint: "TrenchLords444444444444444444444444444444444",
-      name: "Trench Lords",
-      imageUrl: null,
-      ticker: "TRNCH",
-      memberCount: 5480,
-      creatorHandle: "trenchlord",
-      creatorBadges: [
-        { kind: "DELTA" as const, orgSlug: "trench-labs", orgName: "Trench Labs", badgeUrl: null },
-      ],
-    },
-  ],
+  mutualFollowers: PREVIEW_MUTUALS.mutualFollowers,
+  mutualCount: PREVIEW_MUTUALS.mutualCount,
 };
-
-// Demo callout rows for the replica (the real page queries the Callout
-// model — see profile/[username]/page.tsx).
-const DEMO_CALLOUTS: ProfileCalloutRow[] = [
-  { id: "c1", subjectName: "$GRIND", subjectKind: "TOKEN", calledAtMarketCapUsd: 2_400_000, lastMultipleAwarded: 5, status: "OPEN", createdAt: "2026-07-14T10:00:00.000Z" },
-  { id: "c2", subjectName: "Will BTC clear $150K by Q3?", subjectKind: "MARKET", calledAtMarketCapUsd: 0, lastMultipleAwarded: 1, status: "OPEN", createdAt: "2026-07-12T18:30:00.000Z" },
-  { id: "c3", subjectName: "$WOJAK", subjectKind: "TOKEN", calledAtMarketCapUsd: 850_000, lastMultipleAwarded: 12, status: "RESOLVED", createdAt: "2026-06-28T09:15:00.000Z" },
-];
 
 export function ProfilePreviewClient() {
   const [owner, setOwner] = useState(false);
@@ -141,12 +90,12 @@ export function ProfilePreviewClient() {
   return (
     <TerminalModeProvider>
       <AppShell
-        username="degen"
-        userId="preview-user"
-        displayName="Degen"
-        avatarUrl={null}
-        points={12480}
-        viewerBadges={[]}
+        username={PREVIEW_IDENTITY.username}
+        userId={PREVIEW_IDENTITY.id}
+        displayName={PREVIEW_IDENTITY.displayName ?? PREVIEW_IDENTITY.username}
+        avatarUrl={PREVIEW_IDENTITY.avatarUrl}
+        points={PREVIEW_IDENTITY.stats.points}
+        viewerBadges={PREVIEW_IDENTITY.badges}
         linkedAccounts={[]}
       >
         {/* Round 33 (item 1): FIXED PANES — mirrors the real profile
@@ -169,28 +118,39 @@ export function ProfilePreviewClient() {
               isOwner={owner}
             />
             <div className="border-t border-ink-600 mt-4 overflow-x-hidden">
-              <ProfileTabs username="degen" active={tab} onSelect={setTab} />
+              <ProfileTabs
+                username={PREVIEW_IDENTITY.username}
+                active={tab}
+                onSelect={setTab}
+              />
               {tab === "callouts" ? (
-                // DEMO rows — the real page reads the Callout model.
-                <ProfileCalloutsList rows={DEMO_CALLOUTS} />
+                // Derived from THE CALL LEDGER in mock-content.ts — the same
+                // rows the token's callout header and the callout board read.
+                <ProfileCalloutsList rows={PREVIEW_CALLOUTS} />
               ) : tab === "holdings" ? (
-                // ProfileHoldings self-labels its demo data.
-                <ProfileHoldings />
-              ) : tab === "media" ? (
-                <div className="grid grid-cols-3 gap-1 px-4 py-4" data-testid="profile-media-grid">
-                  {["from-green-500/30 to-emerald-800/40", "from-sky-500/30 to-blue-800/40", "from-violet-500/30 to-purple-800/40", "from-amber-500/30 to-orange-800/40", "from-rose-500/30 to-red-800/40", "from-teal-500/30 to-cyan-800/40"].map((g, i) => (
-                    <div
-                      key={i}
-                      className={`aspect-square rounded-xl bg-gradient-to-br ${g} ring-1 ring-inset ring-white/10`}
-                      aria-label={`Demo media tile ${i + 1}`}
+                // ProfileHoldings self-labels its demo data; the rows are the
+                // canonical tokens, valued at their own fixture prices.
+                <ProfileHoldings rows={PREVIEW_HOLDINGS} />
+              ) : (
+                // Posts / Replies / Media all render REAL PostCards now — the
+                // media tab used to be six gradient squares, which is not what
+                // the real page draws (it renders the PHOTO/VIDEO subset of
+                // the timeline as ordinary cards). The three lists come from
+                // the same builder the real route's fallback uses.
+                <div data-testid={`profile-${tab}-list`}>
+                  {(tab === "replies"
+                    ? PREVIEW_REPLIES
+                    : tab === "media"
+                      ? PREVIEW_MEDIA
+                      : PREVIEW_POSTS
+                  ).map((p, i) => (
+                    <PostCard
+                      key={p.id}
+                      post={p}
+                      viewerUserId={owner ? PREVIEW_IDENTITY.id : "preview-visitor"}
+                      pinnedHeader={tab === "posts" && i === 0}
                     />
                   ))}
-                </div>
-              ) : (
-                <div className="px-6 py-16 text-center text-ink-400">
-                  {tab === "posts"
-                    ? "No posts in the preview — header/tab styling review only."
-                    : "No replies in the preview."}
                 </div>
               )}
             </div>

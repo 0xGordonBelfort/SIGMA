@@ -16,6 +16,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { tv2SeriesFrom, type Candle, type Series } from "./tv2ChartMath";
 import type { Tv2CalloutRow } from "./useTv2Tables";
+// DEMO_MODE stand-in. Self-gating (empty array with the flag off) and only
+// consulted when the real endpoint answers with NO points, so the live chart
+// and the flag-off render are untouched. The fixture series is pinned to the
+// same close the header prints — see src/lib/terminal/demoTokenTables.ts.
+import {
+  demoTokenChart,
+  demoTokenTradeCount,
+} from "@/lib/terminal/demoTokenTables";
 
 /** UI timeframe tab → the API's `range` window. */
 export const TV2_RANGE_PARAM: Record<string, string> = {
@@ -97,18 +105,36 @@ export function useTv2Series(
       })
       .then((json) => {
         if (cancelled || id !== reqIdRef.current) return;
-        const pts = json.points ?? [];
+        const real = json.points ?? [];
+        // A 200 with zero points is what every fixture mint gets back (the
+        // indexer has no trades for it). Demo substitutes a series that CLOSES
+        // on the token's own price; [] with the flag off → honest empty state.
+        const demo = real.length === 0 ? demoTokenChart(mint, param) : [];
+        const pts = real.length ? real : demo;
         setState({
           pts: pts.length ? pts : null,
           loading: false,
           empty: pts.length === 0,
           error: null,
-          tradeCount: json.summary?.tradeCount ?? 0,
+          tradeCount:
+            json.summary?.tradeCount ?? (demo.length ? demoTokenTradeCount(mint) : 0),
         });
       })
       .catch((e: unknown) => {
         if (cancelled || id !== reqIdRef.current) return;
-        // No procedural fallback: a chart we invented is worse than no chart.
+        // No procedural fallback OUTSIDE DEMO_MODE: a chart we invented is
+        // worse than no chart. Inside it, the same fixture series stands in.
+        const demo = demoTokenChart(mint, param);
+        if (demo.length) {
+          setState({
+            pts: demo,
+            loading: false,
+            empty: false,
+            error: null,
+            tradeCount: demoTokenTradeCount(mint),
+          });
+          return;
+        }
         setState({
           pts: null,
           loading: false,

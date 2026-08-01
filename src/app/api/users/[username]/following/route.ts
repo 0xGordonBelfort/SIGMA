@@ -3,6 +3,9 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
+// DEMO_MODE-ONLY fixtures. Both helpers return null/[] with the flag off, so
+// every branch below collapses to today's behaviour. See src/lib/profile-demo.ts.
+import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
 
 export async function GET(
   req: Request,
@@ -22,7 +25,18 @@ export async function GET(
     where: { username: username.toLowerCase() },
     select: { id: true },
   });
-  if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+  if (!target) {
+    // DEMO_MODE-ONLY — mirrors the followers route. `demoPersonaProfile` is
+    // null unless the flag is on AND the handle is in the demo cohort, so an
+    // unknown handle still 404s and production is untouched.
+    if (demoPersonaProfile(username)) {
+      return NextResponse.json({
+        users: demoFollowRows(username, "following"),
+        nextCursor: null,
+      });
+    }
+    return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+  }
 
   const follows = await prisma.follow.findMany({
     where: {
@@ -50,12 +64,23 @@ export async function GET(
 
   const badgeMap = await getBadgesForUsers(follows.map((f) => f.following.id));
 
+  const users = follows.map((f) => ({
+    ...f.following,
+    badges: badgeMap.get(f.following.id) ?? [],
+    viewerFollows: viewerFollowingIds.has(f.following.id),
+  }));
+
+  // DEMO_MODE-ONLY: first page only, and only when the real query came back
+  // genuinely empty. [] with the flag off. See the followers route.
+  if (users.length === 0 && !before) {
+    const demo = demoFollowRows(username, "following");
+    if (demo.length > 0) {
+      return NextResponse.json({ users: demo, nextCursor: null });
+    }
+  }
+
   return NextResponse.json({
-    users: follows.map((f) => ({
-      ...f.following,
-      badges: badgeMap.get(f.following.id) ?? [],
-      viewerFollows: viewerFollowingIds.has(f.following.id),
-    })),
+    users,
     nextCursor:
       follows.length === limit
         ? follows[follows.length - 1].createdAt.toISOString()

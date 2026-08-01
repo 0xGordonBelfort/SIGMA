@@ -1,8 +1,13 @@
 // Listing detail (/diamonds/[id]) — a single P2P diamond listing. Thin server
 // shell: finds the listing in the assembled market and hands it to the client
 // DiamondListingView. null → 404, same as /streams/[id].
+//
+// It also hands over the MARKET CONTEXT around the listing (the seller's other
+// asks + where this tier's floor sits). Both are DERIVED from the same market
+// the grid renders, so nothing here can disagree with the page you came from —
+// and an empty market simply yields no context sections.
 import { notFound } from "next/navigation";
-import { getDiamondListing } from "@/lib/diamonds/diamondMarketData";
+import { getDiamondListingDetail } from "@/lib/diamonds/diamondMarketData";
 import { DiamondListingView } from "@/components/diamonds/DiamondListingView";
 
 export const dynamic = "force-dynamic";
@@ -13,8 +18,14 @@ export default async function DiamondListingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const listing = await getDiamondListing(id);
-  if (!listing) notFound();
+  const detail = await getDiamondListingDetail(id);
+  if (!detail) notFound();
 
-  return <DiamondListingView listing={listing} />;
+  return (
+    <DiamondListingView
+      listing={detail.listing}
+      moreFromSeller={detail.moreFromSeller}
+      tierStats={detail.tierStats}
+    />
+  );
 }

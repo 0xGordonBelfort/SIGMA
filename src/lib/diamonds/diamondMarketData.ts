@@ -82,3 +82,49 @@ export async function getDiamondListing(id: string): Promise<DiamondBundleVM | n
   const fallback = DEMO_MODE ? demoDiamondMarket() : EMPTY;
   return fallback.bundles.find((b) => b.id === id) ?? null;
 }
+
+/** The listing plus the market context around it, for the detail page. */
+export interface DiamondListingDetail {
+  listing: DiamondBundleVM;
+  /** Other open listings from the SAME seller (max 6, cheapest first). */
+  moreFromSeller: DiamondBundleVM[];
+  /** Where this listing sits in its own tier. Null when the market has nothing
+   *  else in that tier to compare against — the panel hides rather than
+   *  publishing a "floor" that is just this listing's own ask. */
+  tierStats: { floorSol: number; listings: number } | null;
+}
+
+/**
+ * The detail page's view model. Everything beyond the listing itself is DERIVED
+ * from the same assembled market the grid renders — nothing here is invented,
+ * so the "tier floor" the detail page prints is a price you can actually find
+ * on the grid, and "more from @seller" only ever links to listings that exist.
+ *
+ * Follows the market: demo rows under DEMO_MODE, on-chain rows behind the flag,
+ * and an empty market in prod ⇒ no context sections at all.
+ */
+export async function getDiamondListingDetail(
+  id: string
+): Promise<DiamondListingDetail | null> {
+  const listing = await getDiamondListing(id);
+  if (!listing) return null;
+
+  const market = await getDiamondMarketData().catch(() => null);
+  const bundles = market?.bundles ?? [];
+
+  const moreFromSeller = bundles
+    .filter((b) => b.id !== listing.id && b.seller.username === listing.seller.username)
+    .sort((a, b) => a.priceSol - b.priceSol)
+    .slice(0, 6);
+
+  const sameTier = bundles.filter((b) => b.tier === listing.tier);
+  const tierStats =
+    sameTier.length > 1
+      ? {
+          floorSol: Math.min(...sameTier.map((b) => b.priceSol)),
+          listings: sameTier.length,
+        }
+      : null;
+
+  return { listing, moreFromSeller, tierStats };
+}

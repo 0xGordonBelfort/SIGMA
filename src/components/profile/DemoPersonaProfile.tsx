@@ -1,0 +1,162 @@
+// DemoPersonaProfile — DEMO_MODE-ONLY profile page for one of the eight
+// canonical personas (@tobimakes, @shippingdaily, @kirawave, @junodelta,
+// @ariascout, @ashbuilds, @ronanmint, @leofounder).
+//
+// WHY IT EXISTS. Those eight are the cast of every populated surface in the
+// app — the points leaderboard, the callout board, the feed, the clips, the
+// live rail — but they are DATA, not accounts: this database is frozen and
+// none of them has a User row. So /profile/<persona> hit notFound(), and
+// every leaderboard row had to be rendered as a dead, non-linking row
+// (see isDemoCohortHandle in src/lib/mock-content.ts) to keep a 404 off the
+// screen. This component is the profile those rows can now point at.
+//
+// It mounts the REAL components — the same PageRailAlternator, ProfileHeader,
+// ProfileTabs, PostCard and ProfileCalloutsList the database-backed page
+// renders, in the same order and the same wrappers — on fixture data from
+// src/lib/profile-demo.ts. It is not a second design.
+//
+// GATING. The only call site is the `!user` branch of
+// src/app/(app)/profile/[username]/page.tsx, which reaches for
+// demoPersonaProfile() (null unless DEMO_MODE) and falls through to
+// notFound() when that returns null. With the flag off this file renders
+// nowhere and the 404 behaviour is byte-identical to before.
+//
+// Nothing here is writable: the persona has no User row, so Follow, DM and
+// Subscribe all fail against the real endpoints exactly as they would for
+// any nonexistent account. That is deliberate — the alternative is faking
+// writes.
+
+import { ProfileHeader } from "@/app/(app)/profile/[username]/ProfileHeader";
+import {
+  ProfileTabs,
+  type ProfileTab,
+} from "@/app/(app)/profile/[username]/ProfileTabs";
+import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
+import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
+import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import { FullMainBleed } from "@/components/feed/FeedTabs";
+import { PostCard } from "@/components/post/PostCard";
+import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
+import {
+  demoMutualFollowers,
+  demoProfileCallouts,
+  demoProfileHoldings,
+  demoProfilePosts,
+  type DemoProfileIdentity,
+} from "@/lib/profile-demo";
+
+export function DemoPersonaProfile({
+  identity,
+  tab,
+  viewerUserId,
+}: {
+  identity: DemoProfileIdentity;
+  tab: ProfileTab;
+  viewerUserId?: string | null;
+}) {
+  const { stats } = identity;
+  const { mutualFollowers, mutualCount } = demoMutualFollowers(
+    identity.username
+  );
+
+  const author = {
+    id: identity.id,
+    username: identity.username,
+    displayName: identity.displayName,
+    avatarUrl: identity.avatarUrl,
+    badges: identity.badges,
+  };
+
+  // Ended + recorded spaces, so the green "Clip" button is exercisable on
+  // this profile exactly as it is on a real user's. Posts tab only, same
+  // as the database-backed page.
+  const endedPosts = tab === "posts" ? buildFakeEndedPosts(author) : [];
+  const posts =
+    tab === "posts" || tab === "replies" || tab === "media"
+      ? demoProfilePosts(author, tab)
+      : [];
+
+  // The newest post doubles as the pinned one, so the "Pinned post" header
+  // is on screen without inventing a second copy of a card.
+  const [pinned, ...rest] = tab === "posts" ? posts : [];
+  const timeline =
+    tab === "posts" ? [...rest, ...endedPosts] : posts;
+
+  return (
+    // Same shell as src/app/(app)/profile/[username]/page.tsx: pinned
+    // carousel, then one internal scroll region.
+    <div className="-mx-4 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
+      <div className="lg:shrink-0">
+        <FullMainBleed>
+          <PageRailAlternator />
+        </FullMainBleed>
+      </div>
+
+      <div
+        data-testid="profile-scroll-region"
+        className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
+        style={{ scrollbarWidth: "none" }}
+      >
+        <ProfileHeader
+          user={{
+            id: identity.id,
+            username: identity.username,
+            displayName: identity.displayName,
+            bio: identity.bio,
+            websiteUrl: identity.websiteUrl,
+            avatarUrl: identity.avatarUrl,
+            bannerUrl: identity.bannerUrl,
+            // Null on purpose — a persona has no wallet on file, so the
+            // WalletMenu renders nothing rather than an invented address.
+            walletAddress: identity.walletAddress,
+            bitcoinAddress: identity.bitcoinAddress,
+            ethereumAddress: identity.ethereumAddress,
+            dogecoinAddress: identity.dogecoinAddress,
+            createdAt: identity.createdAt,
+            referralCount: stats.referralCount,
+            streamCount: stats.streamCount,
+            postCount: stats.postCount,
+            subscriberCount: stats.subscriberCount,
+            heartsCount: stats.heartsCount,
+            badges: identity.badges,
+            followersCount: stats.followersCount,
+            followingCount: stats.followingCount,
+            viewerFollows: false,
+            notifyOn: "NONE",
+            mutualFollowers,
+            mutualCount,
+            points: stats.points,
+            communities: identity.communities,
+          }}
+          isOwner={false}
+        />
+
+        <div
+          id="posts"
+          className="border-t border-ink-600 mt-4 scroll-mt-16 overflow-x-hidden"
+        >
+          <ProfileTabs username={identity.username} active={tab} />
+
+          {tab === "callouts" && (
+            <ProfileCalloutsList rows={demoProfileCallouts(identity.username)} />
+          )}
+          {tab === "holdings" && (
+            <ProfileHoldings rows={demoProfileHoldings(identity.username)} />
+          )}
+
+          {tab === "posts" && pinned && (
+            <PostCard
+              key={`pinned-${pinned.id}`}
+              post={pinned}
+              viewerUserId={viewerUserId}
+              pinnedHeader
+            />
+          )}
+          {timeline.map((p) => (
+            <PostCard key={p.id} post={p} viewerUserId={viewerUserId} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

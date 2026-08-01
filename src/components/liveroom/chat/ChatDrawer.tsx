@@ -45,6 +45,11 @@ import {
   MoreVertical,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
+// The canonical demo cast — the same eight personas the feed, the leaderboard
+// and the live-space cards use. The room's seeded stage chat reads from here
+// instead of inventing its own handles.
+import { getPersonaByHandle } from "@/lib/mock-content";
 // Real "Send via DM" engine — recipient picker + the conversations API,
 // portaled to <body> (z-[200]) so it sits above the room surface.
 import { useShareDM } from "@/components/launchpad/useShareDM";
@@ -114,32 +119,49 @@ type CurrentUser = {
 
 /* ── Seed fixtures (mock) ─────────────────────────────────────────────── */
 
-const SEED_STAGE: StageMsg[] = [
-  {
-    id: "s1",
-    kind: "user",
-    body: "Max, summarize the last 5 min for anyone just joining?",
-    senderUsername: "devon",
-    senderDisplayName: "Devon",
-    senderAvatarUrl: null,
-    role: "cohost",
-  },
-  {
-    id: "s2",
-    kind: "max",
-    body: "On it — the host walked through the buyback design, MC crossed $2M, and two co-hosts joined to talk liquidity. Ask me to go deeper on any of it.",
-  },
-  {
-    id: "s3",
-    kind: "user",
-    body: "psst — keep the next drop quiet until we're ready to announce",
-    senderUsername: "ivy",
-    senderDisplayName: "Ivy",
-    senderAvatarUrl: null,
-    role: "speaker",
-    private: true,
-  },
-];
+/* ONE CAST, ONE STORY. The stage-chat seed used to be a conversation between
+ * two invented accounts (@devon / @ivy) who existed nowhere else in the app —
+ * so the room's interior introduced a second cohort the moment a viewer
+ * opened the drawer. The speakers here are now the SAME people the room's
+ * speaker grid seats: @junodelta (co-host) and @ariascout (speaker), both
+ * canonical mock-content personas, rendered with their real display names and
+ * avatars so the rows show faces instead of letter tiles.
+ *
+ * DEMO_MODE. These three messages are fabricated — a real room must not open
+ * with a conversation nobody had — so the seed is gated the same way the live
+ * chat's SEED is in liveChatStore. With the flag off the stage chat starts
+ * genuinely empty and only real sends appear. */
+const stageFace = (handle: string) =>
+  getPersonaByHandle(handle)?.avatarUrl ?? null;
+
+const SEED_STAGE: StageMsg[] = DEMO_MODE
+  ? [
+      {
+        id: "s1",
+        kind: "user",
+        body: "Max, summarize the last 5 min for anyone just joining?",
+        senderUsername: "junodelta",
+        senderDisplayName: "Juno",
+        senderAvatarUrl: stageFace("junodelta"),
+        role: "cohost",
+      },
+      {
+        id: "s2",
+        kind: "max",
+        body: "On it — the host walked through the buyback design, MC crossed $2M, and two co-hosts joined to talk liquidity. Ask me to go deeper on any of it.",
+      },
+      {
+        id: "s3",
+        kind: "user",
+        body: "psst — keep the next drop quiet until we're ready to announce",
+        senderUsername: "ariascout",
+        senderDisplayName: "Aria",
+        senderAvatarUrl: stageFace("ariascout"),
+        role: "speaker",
+        private: true,
+      },
+    ]
+  : [];
 
 /* ── Component ────────────────────────────────────────────────────────── */
 

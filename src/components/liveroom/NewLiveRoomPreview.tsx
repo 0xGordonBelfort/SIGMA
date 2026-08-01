@@ -17,6 +17,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
+// ONE CAST, ONE STORY — the eight canonical demo personas (and the audience
+// extras) that the feed, the leaderboard, the callout board and the live-space
+// cards all read from. The room's mock participants are built from these, so a
+// viewer who clicks @kirawave's space finds the people they already recognise
+// inside it instead of a second, parallel cohort.
+import { getPersonaByHandle } from "@/lib/mock-content";
 import { resetLiveChatForRoom } from "./chat/liveChatStore";
 import { useRoomConnection } from "./hooks/useRoomConnection";
 import { RoomAudioProvider } from "./RoomAudioProvider";
@@ -133,67 +139,70 @@ const SIGMA_BADGES: UserBadge[] = [
   { kind: "DELTA", orgSlug: "sigma", orgName: "Sigma", badgeUrl: null },
 ];
 
-const MOCK_CREATOR: MobileHost = {
-  userId: "u-max",
-  username: "max",
-  displayName: "Max",
-  avatarUrl: null,
-  isCreator: true,
-  badges: SIGMA_BADGES,
-};
+/**
+ * Build a mock participant from a CANONICAL persona handle.
+ *
+ * The room used to hardcode its own cohort — @devon, @ivy, @kai, @lea, @mo —
+ * none of whom appear anywhere else in the app. Because LiveRoomController
+ * mounts ONE NewLiveRoomPreview for every surface (space cards, the dock, the
+ * minimize bubble), that invented cast was the whole interior of every live
+ * room in the demo. These are now mock-content personas: same @handle, same
+ * display name and same face as their feed posts, clips, leaderboard rows and
+ * live-space cards.
+ *
+ * Badges stay SIGMA_BADGES (gold check + Δ) for every mock profile, exactly as
+ * before — the badge row is part of the room's LOCKED design, and per-persona
+ * badge sets would change how many chips each tile renders. Only WHO appears
+ * changed here, never the layout.
+ */
+function mockParticipant(handle: string, isCreator = false): MobileHost {
+  const p = getPersonaByHandle(handle);
+  return {
+    userId: `u-${handle}`,
+    username: p?.username ?? handle,
+    displayName: p?.displayName ?? handle,
+    avatarUrl: p?.avatarUrl ?? null,
+    isCreator,
+    badges: SIGMA_BADGES,
+  };
+}
 
-const COHOST: MobileHost = {
-  userId: "u-devon",
-  username: "devon",
-  displayName: "Devon",
-  avatarUrl: null,
-  isCreator: false,
-  badges: SIGMA_BADGES,
-};
+// Fallback host, used ONLY when nobody is signed in. It renders with the flag
+// OFF too (a logged-out viewer still needs a host object), so the canonical
+// identity is gated and the flag-off fallback is left byte-identical to what
+// it has always been rather than swapped for a different invented name.
+const MOCK_CREATOR: MobileHost = DEMO_MODE
+  ? mockParticipant("tobimakes", true)
+  : {
+      userId: "u-max",
+      username: "max",
+      displayName: "Max",
+      avatarUrl: null,
+      isCreator: true,
+      badges: SIGMA_BADGES,
+    };
 
-const SPEAKER_IVY: MobileHost = {
-  userId: "u-ivy",
-  username: "ivy",
-  displayName: "Ivy",
-  avatarUrl: null,
-  isCreator: false,
-  badges: SIGMA_BADGES,
-};
+// Juno — Delta Labs partner. Co-hosts with Tobi and Aria on the feed's
+// office-hours space too, so the seeded stage is a trio that really works
+// together in the fixture data.
+const COHOST: MobileHost = mockParticipant("junodelta");
+
+// Aria — VC scout, the seeded speaker.
+const SPEAKER_ARIA: MobileHost = mockParticipant("ariascout");
 
 // Every mock profile carries the same gold-check + Δ pair as the host, so the
 // Requests tab, speaker grid, and video bubbles all render them consistently.
-const LISTENER_KAI: MobileHost = {
-  userId: "u-kai",
-  username: "kai",
-  displayName: "Kai",
-  avatarUrl: null,
-  isCreator: false,
-  badges: SIGMA_BADGES,
-};
+const LISTENER_ASH: MobileHost = mockParticipant("ashbuilds");
 
-const LISTENER_LEA: MobileHost = {
-  userId: "u-lea",
-  username: "lea",
-  displayName: "Lea",
-  avatarUrl: null,
-  isCreator: false,
-  badges: SIGMA_BADGES,
-};
+const LISTENER_RONAN: MobileHost = mockParticipant("ronanmint");
 
-const LISTENER_MO: MobileHost = {
-  userId: "u-mo",
-  username: "mo",
-  displayName: "Mo",
-  avatarUrl: null,
-  isCreator: false,
-  badges: SIGMA_BADGES,
-};
+const LISTENER_LEO: MobileHost = mockParticipant("leofounder");
 
 // The stage/host model + the ✋ / pending-dot indicator sets are all derived
 // per-render inside the component from `stage` + the live `speakRequests`.
 
 // Listeners who can be promoted from the Requests tab.
-const LISTENERS: MobileHost[] = [LISTENER_KAI, LISTENER_LEA, LISTENER_MO];
+const LISTENERS: MobileHost[] = [LISTENER_ASH, LISTENER_RONAN, LISTENER_LEO];
 
 // Seed pending requests from the mock listeners (newest first via the
 // descending requestedAt — fixed values, not Date.now(), to stay SSR-stable).
@@ -212,28 +221,37 @@ const mkReq = (
   requestedAt,
 });
 
-// NOTE: Kai is the audience viewer's identity (currentUserId when role =
-// "audience"), so Kai is intentionally NOT pre-seeded here — the bottom-nav
-// mic starts neutral and Kai's request only appears once the viewer taps
+// NOTE: Ash is the audience viewer's identity (currentUserId when role =
+// "audience"), so Ash is intentionally NOT pre-seeded here — the bottom-nav
+// mic starts neutral and Ash's request only appears once the viewer taps
 // "Request to Speak" (which then also shows up in the Requests tab).
 const SEED_REQUESTS: SpeakRequest[] = [
-  mkReq(LISTENER_LEA, "speak", 3),
-  mkReq(LISTENER_MO, "video", 1),
+  mkReq(LISTENER_RONAN, "speak", 3),
+  mkReq(LISTENER_LEO, "video", 1),
 ];
 
 // Mock incoming Super Chats (from OTHER viewers) — the preview cycles through
 // these to fire the public slide-in notification. The real room feeds these
 // from the live Super Chat event stream.
+//
+// Senders are canonical personas: Kira's $50 is the same Super Chat the For
+// You timeline already talks about ("Kira just super-chatted $50 into the
+// room… Mint's tonight"), and Leo is one of the listeners sitting in the
+// audience grid — so the notification names someone the viewer can see.
 const INCOMING_SUPERCHATS: {
   username: string;
   amountUsd: number;
   message: string;
 }[] = [
-  { username: "kai", amountUsd: 20, message: "let's gooo 🚀 love this space" },
-  { username: "lea", amountUsd: 5, message: "gm from tokyo ☀️" },
-  { username: "degenmo", amountUsd: 50, message: "wen next drop? bullish af" },
-  { username: "whale", amountUsd: 100, message: "straight to Valhalla 🐳" },
-  { username: "juno", amountUsd: 15, message: "great alpha — thanks host!" },
+  { username: "kirawave", amountUsd: 50, message: "mint's tonight 💎" },
+  { username: "nightcap", amountUsd: 5, message: "gm from tokyo ☀️" },
+  {
+    username: "daltonbuilds",
+    amountUsd: 20,
+    message: "wen next drop? bullish af",
+  },
+  { username: "kestrelco", amountUsd: 100, message: "straight to Valhalla 🐳" },
+  { username: "leofounder", amountUsd: 15, message: "great alpha — thanks host!" },
 ];
 
 // Preview-only tokens for the state selector so a reviewer can jump straight to
@@ -613,15 +631,15 @@ export function NewLiveRoomPreview({
   const [speakRequests, setSpeakRequests] = useState<SpeakRequest[]>(
     DEMO_MODE ? SEED_REQUESTS : []
   );
-  // Everyone on stage (NOT the host), each with INDEPENDENT flags. Devon = a
-  // co-host, Ivy = a muted speaker.
+  // Everyone on stage (NOT the host), each with INDEPENDENT flags. Juno = a
+  // co-host, Aria = a speaker.
   const [stage, setStage] = useState<StageParticipant[]>(
     DEMO_MODE
       ? [
           // Seeded video-ON so the Video content mode shows a populated
-          // 3-tile grid (host + Devon + Ivy) out of the box.
+          // 3-tile grid (host + Juno + Aria) out of the box.
           { host: COHOST, cohost: true, video: true, muted: false },
-          { host: SPEAKER_IVY, cohost: false, video: true, muted: false },
+          { host: SPEAKER_ARIA, cohost: false, video: true, muted: false },
         ]
       : []
   );
@@ -750,7 +768,7 @@ export function NewLiveRoomPreview({
   // host of a joined embedded room) so a handed-off host (removed from
   // `stage`) is still resolvable.
   const participantsById = new Map<string, MobileHost>(
-    [viewer, ...(roomHost ? [roomHost] : []), COHOST, SPEAKER_IVY, ...LISTENERS].map(
+    [viewer, ...(roomHost ? [roomHost] : []), COHOST, SPEAKER_ARIA, ...LISTENERS].map(
       (p) => [p.userId, p]
     )
   );
@@ -764,9 +782,9 @@ export function NewLiveRoomPreview({
   const isCreator = isHost && isCurrentHost;
   // Who the viewer IS in the room: embedded rooms always use the signed-in
   // viewer's identity (host or listener); the standalone preview keeps its
-  // Kai-as-audience demo convention for the Audience toggle.
+  // Ash-as-audience demo convention for the Audience toggle.
   const currentUserId =
-    embedded || isHost ? viewer.userId : LISTENER_KAI.userId;
+    embedded || isHost ? viewer.userId : LISTENER_ASH.userId;
 
   // Co-hosts = hand-off targets.
   const coHosts: MobileHost[] = stage
@@ -790,7 +808,7 @@ export function NewLiveRoomPreview({
     !stageIds.has(viewer.userId)
       ? [{ ...viewer, isCreator: false }]
       : []),
-    // LISTENERS are three invented accounts (Kai / Lea / Mo). Padding a real
+    // LISTENERS are three fixture accounts (Ash / Ronan / Leo). Padding a real
     // room's audience with people who aren't there overstates the room and
     // makes the listener count a lie — demo seam only.
     ...(DEMO_MODE
@@ -905,7 +923,7 @@ export function NewLiveRoomPreview({
   // audience viewer (currentUserId = a listener); no-ops for the host.
   const toggleSpeakRequest = () => {
     if (isHost) return;
-    // The viewer's own identity (embedded rooms) or the Kai demo listener
+    // The viewer's own identity (embedded rooms) or the Ash demo listener
     // (standalone preview's Audience toggle) — both resolve from the map.
     const me = participantsById.get(currentUserId);
     if (!me) return;

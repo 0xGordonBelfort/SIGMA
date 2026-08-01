@@ -29,6 +29,7 @@ import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { formatCount } from "@/lib/streams/format";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { cohortIdentity, demoCohortVerified } from "@/lib/diamonds/demoCohort";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 import {
   VAULT_PRIZES,
@@ -65,21 +66,40 @@ const VERIFIED_BADGES: UserBadge[] = [
 // Demo "recent reveals" feed (other collectors) — a DEMO_MODE seam (demoMode.ts
 // contract): the real beta starts from an honest empty feed. The viewer's own
 // wins prepend live in both modes.
+//
+// THE HANDLES ARE THE SHARED COHORT (lib/diamonds/demoCohort → mock-content
+// PERSONAS), same as the Top-10 rail two panels away and the sellers on the
+// Market grid. This feed used to run its own cast (@lumen / @nova / @apex /
+// @titan …) who existed on no other surface in the app: the Vault claimed a
+// gold reveal for someone the leaderboard had never heard of. `verified`
+// mirrors whether that persona actually carries a badge, so the check here
+// matches the badges on their posts.
+//
+// Frequency follows the published odds — mostly green, some blue, gold rare —
+// so the feed can't contradict the Rarity Table sitting on the other side of
+// the chamber.
 const SEED_REVEALS: Reveal[] = [
-  { id: 1, handle: "lumen", tier: "blue", ago: "2m", verified: true },
-  { id: 2, handle: "nova", tier: "green", ago: "6m", verified: true },
-  { id: 3, handle: "apex", tier: "gold", ago: "11m", verified: true },
-  { id: 4, handle: "forge", tier: "blue", ago: "17m", verified: false },
-  { id: 5, handle: "vela", tier: "green", ago: "23m", verified: true },
-  { id: 6, handle: "kairo", tier: "green", ago: "31m", verified: false },
-  { id: 7, handle: "zenith", tier: "blue", ago: "38m", verified: true },
-  { id: 8, handle: "orbital", tier: "green", ago: "45m", verified: false },
-  { id: 9, handle: "pixel", tier: "green", ago: "52m", verified: false },
-  { id: 10, handle: "titan", tier: "gold", ago: "1h", verified: true },
-  { id: 11, handle: "echo", tier: "blue", ago: "1h", verified: false },
-  { id: 12, handle: "delta", tier: "green", ago: "2h", verified: false },
-  { id: 13, handle: "zephyr", tier: "blue", ago: "2h", verified: true },
-];
+  { id: 1, handle: "kirawave", tier: "blue", ago: "2m" },
+  { id: 2, handle: "ronanmint", tier: "green", ago: "6m" },
+  { id: 3, handle: "tobimakes", tier: "gold", ago: "11m" },
+  { id: 4, handle: "miradev", tier: "blue", ago: "17m" },
+  { id: 5, handle: "ashbuilds", tier: "green", ago: "23m" },
+  { id: 6, handle: "echofm", tier: "green", ago: "31m" },
+  { id: 7, handle: "junodelta", tier: "blue", ago: "38m" },
+  { id: 8, handle: "ariascout", tier: "green", ago: "45m" },
+  { id: 9, handle: "nightcap", tier: "green", ago: "52m" },
+  { id: 10, handle: "shippingdaily", tier: "gold", ago: "1h" },
+  { id: 11, handle: "leofounder", tier: "blue", ago: "1h" },
+  { id: 12, handle: "inescode", tier: "green", ago: "2h" },
+  { id: 13, handle: "zaramints", tier: "blue", ago: "2h" },
+  { id: 14, handle: "jasperj", tier: "green", ago: "2h" },
+  { id: 15, handle: "kyokineticx", tier: "green", ago: "3h" },
+].map((r) => ({
+  ...(r as Omit<Reveal, "verified">),
+  // Derived, never hand-written: a cohort member is "verified" here exactly
+  // when they carry a badge everywhere else in the app.
+  verified: demoCohortVerified(r.handle),
+}));
 
 // The Hold-Potential meter's target before the server outcome lands — a neutral
 // "analysis in progress" reading, not any tier's real score. Once the scan resolves the
@@ -567,7 +587,14 @@ export function DiamondVault({
         ) : null}
         {reveals.map((r) => {
           const t = TIERS[r.tier];
-          const avatarSrc = `https://picsum.photos/seed/${r.handle}-pfp/120/120`;
+          // The cohort's OWN face and badges, so @tobimakes here is the same
+          // person as @tobimakes on the timeline — not a generic gold check on
+          // a stock photo. Off-cohort handles (and the local "you" row) keep
+          // the handle-seeded placeholder + the generic verified pair.
+          const identity = cohortIdentity(r.handle);
+          const avatarSrc =
+            identity?.avatarUrl ?? `https://picsum.photos/seed/${r.handle}-pfp/120/120`;
+          const rowBadges = identity?.badges ?? VERIFIED_BADGES;
           return (
             <DiamondProfileCard
               key={r.id}
@@ -583,7 +610,7 @@ export function DiamondVault({
               <Avatar src={avatarSrc} alt={r.handle} size={32} className="shrink-0 ring-1 ring-ink-700" />
               <span className="flex min-w-0 items-center text-[12px] font-semibold text-ink-100">
                 <span className="truncate">{r.handle === "you" ? "You" : `@${r.handle}`}</span>
-                {r.verified && <BadgeRow badges={VERIFIED_BADGES} size={12} max={2} />}
+                {r.verified && <BadgeRow badges={rowBadges} size={12} max={2} />}
               </span>
               {/* hollow diamond, tier-coloured outline — fixed column so these line up */}
               <Gem size={15} style={{ color: `rgb(${t.rgb})` }} />

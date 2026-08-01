@@ -19,9 +19,20 @@
 // Decimal fields are stringified at the boundary so the consuming
 // client doesn't need to pull Prisma's Decimal class into the
 // browser bundle.
+//
+// DEMO_MODE: the three page call sites (launchpad, token-pages-preview
+// terminal, trenches-preview) already wrap their server-side rows in
+// withDemoPredictionMarkets(). This route is the FETCH-side twin of
+// those pages — the For You dock's Predictions module, the in-room
+// Predictions tab and the /prediction-markets middle column all read
+// it — so it applies the SAME helper to the SAME fixture cohort. Real
+// rows always win: the helper only substitutes when the live query
+// came back empty, and it returns [] outright when DEMO_MODE is off,
+// leaving this response byte-identical to before.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import type {
   PredictionMarket,
   PredictionOutcome,
@@ -248,7 +259,12 @@ export async function GET() {
         // (escrowAddress) instead of guessing. Without these fields
         // a future escrow-backed row would render mislabeled as
         // paper on /open consumers (live-room tabs, presale drawer).
-        engine: m.engine === "PARIMUTUEL" ? "PARIMUTUEL" : "AMM",
+        // `as const` keeps the literal union instead of widening to
+        // `string` — this object literal has no contextual type, and the
+        // widened form isn't assignable to LivePredictionCardData.engine.
+        engine: (m.engine === "PARIMUTUEL" ? "PARIMUTUEL" : "AMM") as
+          | "AMM"
+          | "PARIMUTUEL",
         currency: m.currency ?? null,
         escrowAddress: m.escrowAddress ?? null,
         poolYesRaw: m.poolYesRaw != null ? m.poolYesRaw.toString() : null,
@@ -260,13 +276,23 @@ export async function GET() {
       };
     });
 
-    return NextResponse.json({ ok: true, markets });
+    // Real rows win outright; the fixture cohort only fills a genuinely
+    // empty feed, and only under DEMO_MODE.
+    return NextResponse.json({
+      ok: true,
+      markets: withDemoPredictionMarkets(markets),
+    });
   } catch (err) {
     console.warn(
       "[prediction-markets/open] query failed:",
       err instanceof Error ? err.message : err
     );
-    return NextResponse.json({ ok: true, markets: [] });
+    // A failed query is an empty feed as far as consumers are concerned,
+    // so it takes the same fallback (still [] with DEMO_MODE off).
+    return NextResponse.json({
+      ok: true,
+      markets: withDemoPredictionMarkets([]),
+    });
   }
 }
 

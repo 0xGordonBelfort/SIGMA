@@ -31,7 +31,8 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { ClipViewerModal } from "@/components/post/ClipViewerModal";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { MOCK_CLIPS, type MockClip } from "@/lib/mock-content";
+import { demoReelClips } from "@/lib/clips/demoClips";
+import type { MockClip } from "@/lib/mock-content";
 
 interface Props {
   open: boolean;
@@ -138,7 +139,9 @@ export function useFetchedClips(active: boolean): {
       }
       if (!cancelled) {
         setLoadError(failed);
-        setClips(shaped.length === 0 && DEMO_MODE ? MOCK_CLIPS : shaped);
+        // demoReelClips() is itself DEMO_MODE-gated (returns [] with the
+        // flag off), so this can never backfill a real empty reel.
+        setClips(shaped.length === 0 && DEMO_MODE ? demoReelClips() : shaped);
       }
     })();
     return () => {

@@ -13,6 +13,7 @@
 
 import { useSyncExternalStore } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { PERSONAS, EXTRA_AUDIENCE } from "@/lib/mock-content";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
 export type LiveChatMsg = {
@@ -24,55 +25,94 @@ export type LiveChatMsg = {
   replyTo?: { username: string; bodySnippet: string };
 };
 
+/* ── The room's chat cast ──────────────────────────────────────────────
+ *
+ * ONE CAST, ONE STORY. Every handle below is a canonical persona from
+ * src/lib/mock-content.ts — the same eight heroes the feed, the leaderboard
+ * and the live-space cards use, padded with that file's audience extras for
+ * the ambient stream. The room used to run its own invented cohort (ivy /
+ * kai / devon / degenmike / sol_sarah / ape_ant …), so opening a space
+ * dropped the viewer into a chat full of people who existed nowhere else in
+ * the app.
+ *
+ * The avatar comes from the persona record too, so chat rows render real
+ * faces instead of letter tiles. Purely a data swap: message count, shape
+ * (including the one replyTo row) and every DEMO_MODE gate below are
+ * unchanged. */
+const FACES: ReadonlyMap<string, string> = new Map(
+  [...PERSONAS, ...EXTRA_AUDIENCE].map((p) => [p.username, p.avatarUrl])
+);
+
+/** Persona avatar for a canonical handle (null → the letter tile, same as
+ *  before). Keeps every seed row honest about whose face it shows. */
+function face(username: string): string | null {
+  return FACES.get(username) ?? null;
+}
+
 const SEED: LiveChatMsg[] = [
-  { id: "l1", username: "ivy", avatarUrl: null, body: "gm degens ☀️" },
-  { id: "l2", username: "kai", avatarUrl: null, body: "wen next milestone" },
+  {
+    id: "l1",
+    username: "kirawave",
+    avatarUrl: face("kirawave"),
+    body: "gm degens ☀️",
+  },
+  {
+    id: "l2",
+    username: "nightcap",
+    avatarUrl: face("nightcap"),
+    body: "wen next milestone",
+  },
   {
     id: "l3",
-    username: "devon",
-    avatarUrl: null,
-    body: "chart looking clean ngl",
+    username: "shippingdaily",
+    avatarUrl: face("shippingdaily"),
+    body: "$WIF chart looking clean ngl",
   },
   {
     id: "l4",
-    username: "lea",
-    avatarUrl: null,
+    username: "miradev",
+    avatarUrl: face("miradev"),
     body: "this room is cooking 🔥",
-    replyTo: { username: "devon", bodySnippet: "chart looking clean ngl" },
+    replyTo: {
+      username: "shippingdaily",
+      bodySnippet: "$WIF chart looking clean ngl",
+    },
   },
-  { id: "s0", username: "degenmike", avatarUrl: null, body: "LFG 🚀" },
+  { id: "s0", username: "echofm", avatarUrl: face("echofm"), body: "LFG 🚀" },
   {
     id: "s1",
-    username: "sol_sarah",
-    avatarUrl: null,
-    body: "this room actually cooking",
+    username: "inescode",
+    avatarUrl: face("inescode"),
+    body: "best space of the week tbh",
   },
 ];
 
-// Ambient "other viewers" chatter streamed into the shared log.
+// Ambient "other viewers" chatter streamed into the shared log. Handles are
+// mock-content's audience extras — background regulars who also pad the
+// Diamond Points leaderboard, so nobody in the room is a stranger.
 const AUTO_LINES: { username: string; body: string }[] = [
-  { username: "ape_ant", body: "wen moon ser" },
-  { username: "vibecheck", body: "chart is clean af" },
-  { username: "0xnova", body: "aped the dip 😤" },
-  { username: "frog_fren", body: "gm gm ☀️" },
-  { username: "maxi_max", body: "buyback incoming?" },
-  { username: "liquidity_lucy", body: "adding LP now 💧" },
-  { username: "bagholder", body: "up only from here" },
-  { username: "pixel_pat", body: "🔥🔥🔥" },
-  { username: "chad_cheng", body: "who's the dev" },
-  { username: "green_candles", body: "diamond hands 💎🙌" },
-  { username: "night_owl", body: "still bullish tbh" },
-  { username: "the_intern", body: "sending it" },
-  { username: "wagmi_wendy", body: "we so back" },
+  { username: "jasperj", body: "wen moon ser" },
+  { username: "wrenwrites", body: "chart is clean af" },
+  { username: "liorx", body: "aped the dip 😤" },
+  { username: "remyhandles", body: "gm gm ☀️" },
+  { username: "sorashapes", body: "buyback incoming?" },
+  { username: "kyokineticx", body: "adding LP now 💧" },
+  { username: "veeverse", body: "up only from here" },
+  { username: "hexnext", body: "🔥🔥🔥" },
+  { username: "daltonbuilds", body: "who's the dev" },
+  { username: "nikoreaper", body: "diamond hands 💎🙌" },
+  { username: "piperlabs", body: "still bullish on $BONK tbh" },
+  { username: "oakglyph", body: "sending it" },
+  { username: "zaramints", body: "we so back" },
 ];
 
 const CAP = 60;
 const EMPTY: LiveChatMsg[] = [];
 
-// SEED is a fabricated conversation between invented accounts (ivy / kai /
-// devon). It used to be the initial state of EVERY room, so a real room
-// opened with a chat log nobody wrote — and, because this store is
-// module-scoped, that log then persisted across rooms. Demo seam only.
+// SEED is a fabricated conversation between the canonical demo personas. It
+// used to be the initial state of EVERY room, so a real room opened with a
+// chat log nobody wrote — and, because this store is module-scoped, that log
+// then persisted across rooms. Demo seam only.
 let messages: LiveChatMsg[] = DEMO_MODE ? SEED : [];
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -119,7 +159,7 @@ function startStream() {
     push({
       id: `auto-${seq++}`,
       username: line.username,
-      avatarUrl: null,
+      avatarUrl: face(line.username),
       body: line.body,
     });
   }, 2400);

@@ -20,6 +20,19 @@ import { DEMO_MODE } from "@/lib/demoMode";
 // See src/lib/fake-ended-spaces.ts — remove the import + the
 // `mockEndedPosts` block in the render before shipping.
 import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
+// DEMO_MODE-ONLY: profile fixtures for the frozen database. Every export
+// below returns null/[] with the flag off, so each `??` and `.length` guard
+// resolves to today's behaviour exactly. See src/lib/profile-demo.ts.
+import {
+  demoPersonaProfile,
+  demoProfileCallouts,
+  demoProfileCommunities,
+  demoProfilePosts,
+  demoProfileHoldings,
+  demoMutualFollowers,
+  demoStatsForRealUser,
+} from "@/lib/profile-demo";
+import { DemoPersonaProfile } from "@/components/profile/DemoPersonaProfile";
 
 // ShapedPost types stream.status as plain string (Prisma serialization);
 // PostCard's LinkedStream needs the literal union. Narrow at the boundary
@@ -75,7 +88,26 @@ export default async function ProfilePage({
       },
     }),
   ]);
-  if (!user) notFound();
+  if (!user) {
+    // DEMO_MODE-ONLY: the eight canonical personas are the cast of every
+    // populated surface in the app (leaderboard, callout board, feed, clips,
+    // live rail) but they have no User row — this database is frozen. Rather
+    // than 404 when someone clicks @tobimakes on the leaderboard, render the
+    // fixture profile. `demoPersonaProfile` returns null unless DEMO_MODE
+    // AND the handle is one of the eight, so with the flag off this whole
+    // branch collapses back to the bare notFound() it replaced.
+    const persona = demoPersonaProfile(username);
+    if (persona) {
+      return (
+        <DemoPersonaProfile
+          identity={persona}
+          tab={tab}
+          viewerUserId={me?.id ?? null}
+        />
+      );
+    }
+    notFound();
+  }
 
   const isOwner = me?.id === user.id;
 
@@ -87,40 +119,16 @@ export default async function ProfilePage({
   // entirely (owners included — there's no promote picker to send them to yet).
   // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
   // canonical badges (Δ team seats through the shared DeltaGlyph).
-  const promotedCommunities = DEMO_MODE
-    ? [
-        {
-          mint: "So1aRideVault1111111111111111111111111111",
-          name: "Solana Riders",
-          imageUrl: null,
-          ticker: "RIDE",
-          memberCount: 12840,
-          creatorHandle: "solrider",
-          creatorBadges: [
-            { kind: "DELTA" as const, orgSlug: "delta-labs", orgName: "Delta Labs", badgeUrl: null },
-          ],
-        },
-        {
-          mint: "SigmaDegen222222222222222222222222222222222",
-          name: "Sigma Degens",
-          imageUrl: null,
-          ticker: "SIGMA",
-          memberCount: 3120,
-          creatorHandle: "degenqueen",
-          creatorBadges: [
-            { kind: "FOUNDER" as const, orgSlug: "founder", orgName: "Sigma Founder", badgeUrl: null, goldCheck: true },
-          ],
-        },
-        {
-          mint: "MatrixGreen3333333333333333333333333333333",
-          name: "Matrix Green",
-          imageUrl: null,
-          ticker: "MATRX",
-          memberCount: 874,
-          creatorHandle: "neo_trades",
-        },
-      ]
-    : [];
+  //
+  // The trio used to be @solrider / @degenqueen / @neo_trades on $RIDE /
+  // $SIGMA / $MATRX — three handles and three tickers that exist NOWHERE
+  // else in the app. A demo dies on a parallel cast, so the rows now come
+  // from demoProfileCommunities(), which projects REAL FAKE_SIGMA_LAUNCHES
+  // tokens (their own mint, creator handle and holder count) — the same rows
+  // the cue cards, the callout ledger and the /c/[mint] hub read. Still
+  // DEMO_MODE-only; production passes an empty list and the section hides
+  // itself entirely.
+  const promotedCommunities = demoProfileCommunities(username);
 
   // Build the tab-specific Prisma where clause. The "posts" tab pins the
   // author's pinned post to the top — fetched in the Promise.all below and
@@ -303,6 +311,71 @@ export default async function ProfilePage({
   const shapedPinned = pinnedRow ? shapedAll[0] ?? null : null;
   const posts = pinnedRow ? shapedAll.slice(1) : shapedAll;
 
+  /* ── DEMO_MODE fixture overlay for an EMPTY real account ─────────────
+   *
+   * This database has two User rows and neither has a single Post, Follow,
+   * Callout or CreatorSubscription, so a real profile renders a bare header
+   * over "No posts yet." with all five stat tiles reading 0.
+   *
+   * Every line below is (a) null/[] with the flag off — the helpers return
+   * nothing — and (b) applied ONLY where the real column is 0 or the real
+   * list is empty. A real follower, a real post or a real callout therefore
+   * always wins, and with DEMO_MODE off these are all no-ops:
+   * `demoStats` is null, `?? real` keeps the real value, and every
+   * `demo*.length === 0` guard leaves the real (empty) list untouched.
+   */
+  const demoStats = demoStatsForRealUser(user.username);
+  const zeroFill = (real: number, demo: number | undefined) =>
+    real > 0 || demo == null ? real : demo;
+
+  const shownFollowers = zeroFill(followersCount, demoStats?.followersCount);
+  const shownFollowing = zeroFill(followingCount, demoStats?.followingCount);
+  const shownPostCount = zeroFill(postCount, demoStats?.postCount);
+  const shownSubscribers = zeroFill(subscriberCount, demoStats?.subscriberCount);
+  const shownHearts = zeroFill(heartsCount, demoStats?.heartsCount);
+  const shownStreams = zeroFill(user._count.ownedStreams, demoStats?.streamCount);
+  const shownReferrals = zeroFill(user._count.referrals, demoStats?.referralCount);
+  const shownPoints = zeroFill(points, demoStats?.points);
+
+  // "Followed by …" needs a viewer AND a non-owner view, same as the real
+  // mutual query above.
+  const demoMutuals =
+    me && !isOwner && mutualCount === 0
+      ? demoMutualFollowers(user.username)
+      : null;
+  // demoMutualFollowers returns a SHAPE ({ [], 0 }) rather than null with the
+  // flag off, and an object is truthy — so test the rows, not the object.
+  const hasDemoMutuals = !!demoMutuals && demoMutuals.mutualFollowers.length > 0;
+
+  // Callouts: the user's REAL Callout rows win; the fixture record only
+  // fills a genuinely empty tab.
+  const demoCallouts =
+    tab === "callouts" && calloutRows.length === 0
+      ? demoProfileCallouts(user.username)
+      : [];
+
+  // Holdings: [] with the flag off → pass undefined so ProfileHoldings keeps
+  // its own default list, unchanged.
+  const demoHoldings = demoProfileHoldings(user.username);
+  const holdingRows = demoHoldings.length > 0 ? demoHoldings : undefined;
+
+  // Posts / Replies / Media: authored BY this account so the cards read as
+  // their own timeline, not a stranger's. Only when the real query came back
+  // empty for that tab.
+  const demoPosts =
+    posts.length === 0 && !shapedPinned && tab !== "callouts" && tab !== "holdings"
+      ? demoProfilePosts(
+          {
+            id: user.id,
+            username: user.username,
+            displayName: user.displayName,
+            avatarUrl: user.avatarUrl,
+            badges: ownerBadges,
+          },
+          tab as "posts" | "replies" | "media"
+        )
+      : [];
+
   return (
     // Round 33 (item 1): FIXED PANES — this root joins AppShell's
     // desktop height chain; the carousel below pins directly under the
@@ -340,19 +413,24 @@ export default async function ProfilePage({
           ethereumAddress: user.ethereumAddress,
           dogecoinAddress: (user as any).dogecoinAddress ?? null,
           createdAt: user.createdAt.toISOString(),
-          referralCount: user._count.referrals,
-          streamCount: user._count.ownedStreams,
-          postCount,
-          subscriberCount,
-          heartsCount,
+          // Every `shown*` below is the REAL column unless it is 0 AND
+          // DEMO_MODE is on — see the zeroFill block above. Flag off ⇒
+          // each one is the identical value this header used to receive.
+          referralCount: shownReferrals,
+          streamCount: shownStreams,
+          postCount: shownPostCount,
+          subscriberCount: shownSubscribers,
+          heartsCount: shownHearts,
           badges: ownerBadges,
-          followersCount,
-          followingCount,
+          followersCount: shownFollowers,
+          followingCount: shownFollowing,
           viewerFollows: !!viewerFollow,
           notifyOn: viewerFollow?.notifyOn ?? "NONE",
-          mutualFollowers,
-          mutualCount,
-          points,
+          mutualFollowers: hasDemoMutuals
+            ? demoMutuals!.mutualFollowers
+            : mutualFollowers,
+          mutualCount: hasDemoMutuals ? demoMutuals!.mutualCount : mutualCount,
+          points: shownPoints,
           communities: promotedCommunities,
         }}
         isOwner={isOwner}
@@ -374,18 +452,31 @@ export default async function ProfilePage({
             holdings list. */}
         {tab === "callouts" && (
           <ProfileCalloutsList
-            rows={calloutRows.map((c) => ({
-              id: c.id,
-              subjectName: c.subjectName ?? c.subjectId.slice(0, 10),
-              subjectKind: c.subjectKind as "TOKEN" | "MARKET",
-              calledAtMarketCapUsd: c.calledAtMarketCapUsd,
-              lastMultipleAwarded: c.lastMultipleAwarded,
-              status: c.status,
-              createdAt: c.createdAt.toISOString(),
-            }))}
+            rows={
+              // Real rows win outright. `demoCallouts` is [] unless the real
+              // record came back empty AND DEMO_MODE is on, so with the flag
+              // off this is exactly `calloutRows.map(...)` — including the
+              // empty case, which still renders the honest empty state.
+              calloutRows.length > 0
+                ? calloutRows.map((c) => ({
+                    id: c.id,
+                    subjectName: c.subjectName ?? c.subjectId.slice(0, 10),
+                    subjectKind: c.subjectKind as "TOKEN" | "MARKET",
+                    calledAtMarketCapUsd: c.calledAtMarketCapUsd,
+                    lastMultipleAwarded: c.lastMultipleAwarded,
+                    status: c.status,
+                    createdAt: c.createdAt.toISOString(),
+                  }))
+                : demoCallouts
+            }
           />
         )}
-        {tab === "holdings" && <ProfileHoldings />}
+        {tab === "holdings" && (
+          // Canonical tokens (the same rows the cue cards price) under
+          // DEMO_MODE; `undefined` with the flag off, which is ProfileHoldings'
+          // own default list — i.e. exactly what renders today.
+          <ProfileHoldings rows={holdingRows} />
+        )}
         {/* Pinned post — only on the Posts tab, only when one exists. */}
         {tab === "posts" && shapedPinned && (
           <PostCard
@@ -413,7 +504,16 @@ export default async function ProfilePage({
           // Round 37: callouts/holdings render their own bodies above —
           // the post list only serves the post-backed tabs.
           if (tab === "callouts" || tab === "holdings") return null;
-          const renderable = [...mockEndedPosts, ...posts.map(toPostCardData)];
+          // DEMO_MODE-ONLY: `demoPosts` is [] unless the real query for THIS
+          // tab came back completely empty and the flag is on (see the
+          // overlay block above), so a single real post suppresses all of
+          // it. Fixture posts are days old and the ended-space cards are
+          // months old, so this order stays newest-first.
+          const renderable = [
+            ...demoPosts,
+            ...mockEndedPosts,
+            ...posts.map(toPostCardData),
+          ];
           if (renderable.length === 0 && !shapedPinned) {
             return (
               <div className="px-6 py-16 text-center text-ink-400">

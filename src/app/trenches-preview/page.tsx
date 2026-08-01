@@ -15,6 +15,11 @@ import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
+import {
+  withDemoFairLaunches,
+  withDemoPresales,
+} from "@/lib/launchpad/demoLaunches";
+import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import { TrenchesPreviewClient } from "./TrenchesPreviewClient";
 
 export const dynamic = "force-dynamic";
@@ -47,9 +52,13 @@ export default async function TrenchesPreviewPage() {
 
   return (
     <TrenchesPreviewClient
-      fairLaunches={fairRows.map(serializeForCard)}
-      presales={presaleRows.map(serializeForCard)}
-      predictionMarkets={predictionMarkets}
+      // The Trenches BOARD is injected by the client (boardColumnsOverride);
+      // these props feed the SURROUNDING tabs (Creators / Pre-Sales) and the
+      // trending rail, which are empty against the frozen DB. DEMO_MODE
+      // stand-in only — real rows win, [] with the flag off.
+      fairLaunches={withDemoFairLaunches(fairRows.map(serializeForCard))}
+      presales={withDemoPresales(presaleRows.map(serializeForCard))}
+      predictionMarkets={withDemoPredictionMarkets(predictionMarkets)}
     />
   );
 }

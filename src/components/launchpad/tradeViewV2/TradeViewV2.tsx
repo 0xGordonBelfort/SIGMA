@@ -56,6 +56,7 @@ import {
 } from "@/components/launchpad/useShareDM";
 import { PriorityFeeModal } from "@/components/launchpad/PriorityFeeModal";
 import { terminalLinks } from "@/lib/terminal/source";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { getConnection } from "@/lib/solanaConfig";
@@ -2018,9 +2019,12 @@ function HoldersPanel() {
               )}
               {holders.rows.length > 0 && (
                 <p className="mt-3 text-[11.5px] leading-relaxed text-[#5f665f]">
-                  Live from chain, top {holders.rows.length} by balance (curve vault
-                  excluded). Entry mcap, PnL, diamonds and hearts aren&apos;t indexed
-                  per-holder yet.
+                  {/* Never label a DEMO_MODE stand-in as an on-chain read —
+                      these wallets are fixtures, and saying otherwise presents
+                      a fabricated address as a real one. */}
+                  {DEMO_MODE
+                    ? `Demo holder set, top ${holders.rows.length} by balance. Entry mcap, PnL, diamonds and hearts aren't indexed per-holder yet.`
+                    : `Live from chain, top ${holders.rows.length} by balance (curve vault excluded). Entry mcap, PnL, diamonds and hearts aren't indexed per-holder yet.`}
                 </p>
               )}
             </div>
@@ -2862,8 +2866,9 @@ function AuditCard() {
         ))}
       </div>
       <p className="mt-2.5 text-[11px] leading-relaxed text-[#5f665f]">
-        Read from chain. Sniper, bundler and fee analysis isn&apos;t indexed yet —
-        those tiles are hidden rather than shown as zero.
+        {DEMO_MODE
+          ? "Demo figures. Sniper, bundler and fee analysis isn't indexed yet — those tiles are hidden rather than shown as zero."
+          : "Read from chain. Sniper, bundler and fee analysis isn't indexed yet — those tiles are hidden rather than shown as zero."}
       </p>
     </div>
   );

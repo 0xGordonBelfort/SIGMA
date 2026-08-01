@@ -888,21 +888,21 @@ function SuperChatTypewriterOverlay({
 export const DRAWER_SUPERCHATS = [
   {
     id: "s1",
-    username: "whale",
+    username: "leofounder",
     amountUsd: 50,
     message: "buy the dip legends 🌊 straight to Valhalla from here",
     warn: true,
   },
   {
     id: "s2",
-    username: "maya",
+    username: "shippingdaily",
     amountUsd: 10,
     message: "welcome everyone to the space! big things coming 🚀",
     warn: false,
   },
   {
     id: "s3",
-    username: "juno",
+    username: "junodelta",
     amountUsd: 25,
     message: "roadmap question — when's the next drop landing?",
     warn: false,
@@ -1007,7 +1007,7 @@ export const DRAWER_PINNED: PinnedItem[] = [
   {
     kind: "post",
     id: "p1",
-    username: "jax",
+    username: "ashbuilds",
     displayName: "Jax",
     createdAtRel: "2m",
     body: "gm degens — $SIGMA about to send. pinned for the room 🚀 drop your wallets 👇",

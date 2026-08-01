@@ -9,6 +9,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { DEMO_MODE } from "@/lib/demoMode";
 // DEMO_MODE-ONLY: shared placeholder data — see src/lib/fake-live-spaces.ts.
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+// DEMO_MODE-ONLY: one identity per @handle across every live surface.
+import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 
 export async function GET() {
   const me = await getCurrentUser();
@@ -61,8 +63,24 @@ export async function GET() {
     mode: f.mode,
     backgroundUrl: f.backgroundUrl,
     startedAt: f.startedAt,
-    creator: f.creator,
-    hosts: f.hosts,
+    // The fixture writes canonical @handles but its own ids + avatar seeds,
+    // so @shippingdaily wore one face here (the dock's Live Spaces module,
+    // the /feed Live tab) and a different one on the feed and her profile.
+    // Resolve to the cohort: same handle ⇒ same person. Ids, titles and
+    // listener counts are untouched, so every existing consumer of these
+    // rows keeps working.
+    creator: canonicalDemoHost(f.creator.username, {
+      id: f.creator.id,
+      displayName: f.creator.displayName,
+      avatarUrl: f.creator.avatarUrl,
+    }),
+    hosts: f.hosts.map((h) =>
+      canonicalDemoHost(h.username, {
+        id: h.id,
+        displayName: h.displayName,
+        avatarUrl: h.avatarUrl,
+      })
+    ),
     listenerEstimate: f.listenerCount,
     viewerHasReminder: false,
     // Max AI Co-Pilot — surface the flag so LiveSpaceCardData on the

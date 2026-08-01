@@ -8,7 +8,8 @@
 // ClipsFeed were retired with this layout; deep links and the mobile
 // drawer land here and get the reel directly.
 import { ClipReel } from "@/components/post/ClipViewerModal";
-import { MOCK_CLIPS, type MockClip } from "@/lib/mock-content";
+import { demoReelClips } from "@/lib/clips/demoClips";
+import type { MockClip } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { prisma } from "@/lib/prisma";
 
@@ -90,7 +91,9 @@ export default async function ClipsPage() {
   } catch (err) {
     console.error("[/clips] realClips failed:", err);
   }
-  const clips = real.length === 0 && DEMO_MODE ? MOCK_CLIPS : real;
+  // demoReelClips() is itself DEMO_MODE-gated (returns [] with the flag
+  // off), so this can never backfill a real empty reel.
+  const clips = real.length === 0 && DEMO_MODE ? demoReelClips() : real;
 
   return (
     // --clips-chrome = vertical layout chrome around the frame: the

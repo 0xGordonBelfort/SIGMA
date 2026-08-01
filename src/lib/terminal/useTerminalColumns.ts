@@ -27,8 +27,34 @@ import {
   getMockTerminalColumns,
   isLiveTerminal,
 } from "./source";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 export type TerminalColumns = Record<TerminalBucket, TerminalEntry[]>;
+
+/** True when the live feed answered but had nothing in it. */
+function isEmptyColumns(c: TerminalColumns): boolean {
+  return c.new.length + c.mid.length + c.graduated.length === 0;
+}
+
+/**
+ * DEMO_MODE stand-in for a live board that answered with nothing (or could
+ * not be reached at all).
+ *
+ * WHY: the board's source flag is `live` in this environment
+ * (NEXT_PUBLIC_TERMINAL_DATA_SOURCE=live) and /api/terminal/board answers
+ * `{ tokens: [] }` off a frozen, empty TokenLaunch table — so all three
+ * board tabs render "Nothing here yet." over the whole primary DEX surface.
+ *
+ * The live path is UNCHANGED: a feed with even one token still renders that
+ * token and nothing else. This only substitutes for a board that would
+ * otherwise be blank, and only with the demo flag on. With the flag off
+ * this returns null and the board keeps its honest empty / error state.
+ */
+function demoFallbackColumns(tab: TerminalTab): TerminalColumns | null {
+  if (!DEMO_MODE) return null;
+  const cols = getMockTerminalColumns(tab);
+  return isEmptyColumns(cols) ? null : cols;
+}
 
 /** Refetch cadence while the board is open + visible (live source only). */
 const REFRESH_MS = 45_000;
@@ -74,7 +100,10 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
     fetchLiveTerminalColumns(tab, ctrl.signal)
       .then((cols) => {
         if (ctrl.signal.aborted) return;
-        setColumns(cols);
+        // A live feed with rows always wins. An EMPTY live feed falls back
+        // to the demo board (DEMO_MODE only; null otherwise → unchanged).
+        const fallback = isEmptyColumns(cols) ? demoFallbackColumns(tab) : null;
+        setColumns(fallback ?? cols);
         setError(false);
       })
       .catch((err: unknown) => {
@@ -83,7 +112,15 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
           "[terminal] live board fetch failed:",
           err instanceof Error ? err.message : err
         );
-        setError(true);
+        // Same posture on an outage: demo shows the demo board, production
+        // keeps the error + Retry row it has today.
+        const fallback = demoFallbackColumns(tab);
+        if (fallback) {
+          setColumns(fallback);
+          setError(false);
+        } else {
+          setError(true);
+        }
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);

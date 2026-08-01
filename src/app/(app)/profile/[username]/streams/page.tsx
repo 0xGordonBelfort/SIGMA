@@ -7,6 +7,11 @@ import { Card } from "@/components/ui/Card";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatRelative } from "@/lib/utils";
 import { cn } from "@/lib/utils";
+// DEMO_MODE-ONLY. Both return null/[] with the flag off, so the notFound()
+// and the empty state below are untouched in production.
+import { demoPersonaProfile } from "@/lib/profile-demo";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +41,90 @@ export default async function ProfileStreamsPage({
       },
     },
   });
+  // DEMO_MODE-ONLY: the eight canonical personas render a profile now (see
+  // ../page.tsx) and their Streams stat tile links here, so this route has to
+  // answer for them instead of 404ing. `demoPersonaProfile` is null unless the
+  // flag is on AND the handle is in the demo cohort — an unknown handle still
+  // 404s, and production still 404s for every handle without a User row.
+  const persona = user ? null : demoPersonaProfile(username);
+  if (!user && !persona) notFound();
+
+  // DEMO_MODE-ONLY recorded spaces, from the shared ENDED-space fixture.
+  // Shown for a persona (no Stream rows exist for them at all) AND for a real
+  // account whose stream list is genuinely empty — the profile's Streams tile
+  // carries a demo count in that case, and a tile reading 25 over a page
+  // reading "No streams yet" is the contradiction this avoids.
+  //
+  // Rendered as NON-LINK cards on purpose: there is no Stream row behind them,
+  // so a <Link href={`/streams/${id}`}> would be a dead end on stage.
+  const fallbackHost = persona
+    ? {
+        id: persona.id,
+        username: persona.username,
+        avatarUrl: persona.avatarUrl,
+      }
+    : user && user.ownedStreams.length === 0 && DEMO_MODE
+      ? { id: user.id, username: user.username, avatarUrl: user.avatarUrl }
+      : null;
+
+  const demoStreams = fallbackHost
+    ? FAKE_ENDED_SPACES.map((s) => ({
+        id: s.id,
+        title: s.title,
+        endedAt: s.endedAt,
+        host: fallbackHost,
+      }))
+    : [];
+
+  if (demoStreams.length > 0) {
+    return (
+      <div className="-mx-4">
+        <header className="px-3 h-14 border-b border-ink-600 flex items-center gap-3 sticky top-0 bg-black/90 backdrop-blur z-10">
+          <Link
+            href={`/profile/${username}`}
+            className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"
+            aria-label="Back"
+          >
+            <ArrowLeft size={18} />
+          </Link>
+          <div>
+            <h1 className="font-bold leading-tight">Streams</h1>
+            <div className="text-xs text-ink-400">@{username}</div>
+          </div>
+        </header>
+        <div className="space-y-2 p-4">
+          {demoStreams.map((s) => (
+            <Card key={s.id} className="p-4">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="px-2 py-0.5 rounded-full text-[10px] uppercase font-bold border bg-ink-800 text-ink-300 border-ink-600">
+                  ENDED
+                </span>
+                <span className="text-[11px] uppercase text-ink-400 font-semibold">
+                  audio
+                </span>
+                <span className="ml-auto text-xs text-ink-400">
+                  {formatRelative(s.endedAt)}
+                </span>
+              </div>
+              <h3 className="font-semibold mb-2">{s.title}</h3>
+              <div className="flex -space-x-2">
+                <Avatar
+                  src={s.host.avatarUrl}
+                  alt={s.host.username}
+                  size={24}
+                  className="ring-2 ring-black"
+                />
+              </div>
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // Unreachable — the guard above already 404'd a missing user, and the
+  // persona branch returned. Present so TS narrows `user` for the real
+  // render below.
   if (!user) notFound();
 
   return (

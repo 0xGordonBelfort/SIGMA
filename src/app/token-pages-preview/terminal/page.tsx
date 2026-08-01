@@ -18,6 +18,11 @@ import {
   type LaunchpadTab,
 } from "@/components/launchpad/LaunchpadPageLayout";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import {
+  withDemoFairLaunches,
+  withDemoPresales,
+} from "@/lib/launchpad/demoLaunches";
+import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 
 export const dynamic = "force-dynamic";
 
@@ -67,9 +72,11 @@ export default async function TerminalSmokePage({
       <div className="min-h-screen bg-ink-900 px-4">
         <Suspense fallback={null}>
           <LaunchpadPageLayout
-            fairLaunches={fairRows.map(serializeForCard)}
-            presales={presaleRows.map(serializeForCard)}
-            predictionMarkets={predictionMarkets}
+            // Same DEMO_MODE stand-in the real /launchpad page applies —
+            // real rows win, [] with the flag off.
+            fairLaunches={withDemoFairLaunches(fairRows.map(serializeForCard))}
+            presales={withDemoPresales(presaleRows.map(serializeForCard))}
+            predictionMarkets={withDemoPredictionMarkets(predictionMarkets)}
             initialTab={initialTab}
             viewer={null}
           />

@@ -36,6 +36,8 @@ import {
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+// DEMO_MODE-ONLY: one identity per @handle across every live surface.
+import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 
@@ -555,8 +557,21 @@ async function fetchDiscoverySpaces(): Promise<LiveSpaceCardData[]> {
     mode: f.mode,
     backgroundUrl: f.backgroundUrl,
     startedAt: f.startedAt,
-    creator: f.creator,
-    hosts: f.hosts,
+    // Same identity resolution the live endpoint and the /streams assembler
+    // apply: the fixture's canonical @handles get the cohort's face, name and
+    // id, so this rail agrees with the Live page and the dock module.
+    creator: canonicalDemoHost(f.creator.username, {
+      id: f.creator.id,
+      displayName: f.creator.displayName,
+      avatarUrl: f.creator.avatarUrl,
+    }),
+    hosts: f.hosts.map((h) =>
+      canonicalDemoHost(h.username, {
+        id: h.id,
+        displayName: h.displayName,
+        avatarUrl: h.avatarUrl,
+      })
+    ),
     listenerEstimate: f.listenerCount,
   }));
 }
