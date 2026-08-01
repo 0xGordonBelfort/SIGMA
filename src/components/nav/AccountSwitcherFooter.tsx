@@ -402,16 +402,20 @@ export function AccountSwitcherFooter({
   // the plain left click, so cmd/middle-click still opens the real page and
   // the status bar still shows a real URL.
   const diamondBoard = useDiamondLeaderboardLauncher();
-  // ── Rank-bar label ────────────────────────────────────────────────
-  // The desktop rail's bar under Create reads "@handle Rank: #X". Both
-  // halves are OPTIONAL and are omitted rather than faked:
+  // ── Rank-bar content ──────────────────────────────────────────────
+  // The desktop rail's bar under Create carries THREE values: the handle,
+  // the rank, and the live diamond total. All three are OPTIONAL and are
+  // omitted rather than faked:
   //   • no handle (viewerUsername null / empty / whitespace) → the whole
   //     "@" chunk is dropped. Never a bare "@" and never the literal
   //     "undefined" that `@${viewerUsername}` would print.
   //   • no rank (diamondRank null — the ranked scan can be unavailable)
-  //     → the rank chunk is dropped. Never "#—" or "#0"; that is the same
-  //     intent the previous points+rank version had and it is preserved.
-  // If BOTH are missing the bar would render as an empty green rectangle,
+  //     → the rank chunk is dropped. Never "#—" or "#0".
+  //   • no usable total → dropped rather than printing "NaN PTS" (see
+  //     hasTotal below). A user with no rank still sees their points, and
+  //     a genuine zero balance still renders "0 PTS" — that is a real
+  //     value, not a placeholder.
+  // If ALL are missing the bar would render as an empty green rectangle,
   // so it falls back to naming its own destination. That is a labelled
   // control, not a fabricated stat.
   const viewerHandle = viewerUsername?.trim()
@@ -419,6 +423,47 @@ export function AccountSwitcherFooter({
     : null;
   const rankChunk =
     diamondRank != null ? `Rank: #${diamondRank.toLocaleString()}` : null;
+  // The live total, restored to the FACE of the bar (it had been demoted to
+  // the tooltip, which left the desktop rail displaying the number nowhere —
+  // the Row-3 PTS pill is `showSearch &&`, i.e. mobile drawer only).
+  //
+  // `livePoints`, NOT the static `points` prop: this element is the
+  // DiamondRewards fly-to target, so the figure a landing diamond animates
+  // into has to be the one that already includes this session's bonus.
+  //
+  // Abbreviated through the app's existing formatPoints (1,234 → "1,234";
+  // 12,480 → "12.5K"; 1,234,567 → "1.2M") — the SAME helper the mobile PTS
+  // pill uses, so the two surfaces never disagree, and a seven-figure
+  // balance costs 32px instead of 54px. `points` is typed number and
+  // LeftSidebar defaults it to 0, but the finite check is cheap insurance:
+  // a NaN would otherwise render as the literal "NaN PTS".
+  const hasTotal = Number.isFinite(livePoints);
+  const totalChunk = hasTotal ? formatPoints(livePoints) : null;
+  // Tooltip + accessible name = the PRECISE expansion of what the face now
+  // shows, not a repeat of it: the exact unabbreviated total (the face shows
+  // "12.5K") and the size of the board (the face shows only the position).
+  // Built by joining resolved chunks so a missing half drops out cleanly
+  // instead of leaving a dangling "·", and so a zero-size board can't
+  // produce "rank 7 of 0".
+  const barFacts = [
+    // "Your account" when the handle hasn't resolved: the tooltip still
+    // needs a SUBJECT, or a handle-less viewer gets a bare "12,480 diamond
+    // points" with no indication whose they are.
+    viewerHandle ?? "Your account",
+    diamondRank != null
+      ? diamondTotal > 0
+        ? `rank ${diamondRank.toLocaleString()} of ${diamondTotal.toLocaleString()}`
+        : `rank ${diamondRank.toLocaleString()}`
+      : null,
+    hasTotal ? `${livePoints.toLocaleString()} diamond points` : null,
+  ].filter((v): v is string => Boolean(v));
+  // TWO joins, deliberately. The middot is right on a visual tooltip, but
+  // screen readers commonly skip U+00B7 entirely, which would run the facts
+  // together as one breathless phrase ("at degen twelve thousand four
+  // hundred eighty diamond points"). The accessible name uses commas so the
+  // reader pauses between them.
+  const barSummary = barFacts.join(" · ");
+  const barSummarySpoken = barFacts.join(", ");
   const displayedAddress: string | null =
     connectedWallet?.address ?? embeddedWalletAddress ?? sigmaWallet.address ?? null;
   // Chain logo renders only for EXTERNAL connections so users can
@@ -497,23 +542,45 @@ export function AccountSwitcherFooter({
   return (
     <>
       <div className="space-y-2">
-        {/* ── Row 1 (desktop): Identity + rank bar ─────────────────
+        {/* ── Row 1 (desktop): Identity + rank + points bar ────────
             Replaces the search field on the desktop rail. Same 40px
             height and pill radius the input had, so the footer's vertical
-            rhythm is unchanged. Reads "@handle Rank: #X"; the rank half is
-            omitted entirely when the ranked scan is unavailable rather
-            than showing a placeholder position, and the handle half is
-            omitted when the viewer has no username. Opens the Diamond
-            Leaderboard.
+            rhythm is unchanged. Opens the Diamond Leaderboard.
 
-            ⚠️ REGRESSION TO KNOW ABOUT: this bar used to be the ONLY
-            place the desktop rail showed the live diamond total (the PTS
-            pill in Row 3 is `showSearch &&` — mobile drawer only). The
-            handle+rank format has no room for the number, so the desktop
-            rail no longer displays it anywhere; it survives only in this
-            element's title + aria-label. The DiamondRewards fly-to target
-            is unchanged (pointsBarRef, below), so landing diamonds still
-            animate here — they just no longer tick a visible counter. */}
+            LAYOUT — two stacked lines inside the unchanged 40px:
+
+              [◆] @handle
+                  Rank: #1,234 · 1.2M PTS
+
+            WHY STACKED (measured at 1600px against the real 248×40 bar in
+            a 288px rail; content box = 246 clientWidth − 24 px-3 = 222px,
+            minus the 15px glyph and its 8px gap = 199px of text column):
+
+              • ONE LINE (glyph + handle + total + rank, 3× gap-2):
+                worst case measured 15 + 172 + 32 + 80 + 24 = 323px into
+                222px. Flexbox resolves that by crushing the only shrinkable
+                item — the handle — from 172px to 71px, i.e. "@crypto…",
+                seven characters. Rejected.
+              • GLYPH+TOTAL LEFT / HANDLE+RANK RIGHT: same one-line budget,
+                handle crushed to 71px. Same rejection, and it splits the
+                identity across the bar.
+              • TWO LINES (this): the handle gets the FULL 199px column, so
+                a 20-char handle (the schema max, /^[a-z0-9_]{3,20}$/)
+                measures 172px and does not truncate at all. Line 2's worst
+                case measures 135px into the same 199px. Nothing truncates.
+
+            WHAT GIVES WAY FIRST, deliberately: the HANDLE, and only it.
+            Line 2's chunks are all `shrink-0`, so the rank and the total
+            can never be shaved into a half-number — a truncated "#1,2…"
+            or "1.2…" would be worse than an abbreviated one. The handle
+            carries `truncate`, so the one case that still overflows —— a
+            degenerate all-wide-glyph handle like 20×"m", which measures
+            258px —— loses its tail to an ellipsis at ~15 characters while
+            the rank and total stay whole. Every realistic 20-char handle
+            (172px; all-digits 193px; all-underscores 168px) fits intact.
+
+            The total is abbreviated by formatPoints, so it costs 32px at
+            1.2M rather than the 54px a raw "1,234,567" would. */}
         {/* px-2 matches CreateMenu's own wrapper, so the counter lands on
             the SAME left/right edges as the Create button above it rather
             than running 8px wider on each side. */}
@@ -523,17 +590,13 @@ export function AccountSwitcherFooter({
             ref={pointsBarRef}
             href="/leaderboard"
             onClick={diamondBoard.onTriggerClick}
-            // The total is no longer on the face of the bar, so it rides
-            // the tooltip + accessible name instead of disappearing.
-            title={
-              diamondRank != null
-                ? `${viewerHandle ?? "Your account"} · rank ${diamondRank.toLocaleString()} of ${diamondTotal.toLocaleString()} · ${livePoints.toLocaleString()} diamond points`
-                : `${viewerHandle ?? "Your account"} · ${livePoints.toLocaleString()} diamond points`
-            }
+            // Precise expansion of the visible face — exact total + board
+            // size. See barFacts above for why this is joined, not templated.
+            title={barSummary || "Diamond Leaderboard"}
             aria-label={
-              diamondRank != null
-                ? `${viewerHandle ?? "Your account"}, rank ${diamondRank.toLocaleString()} of ${diamondTotal.toLocaleString()}, ${livePoints.toLocaleString()} diamond points — open Diamond Leaderboard`
-                : `${viewerHandle ?? "Your account"}, ${livePoints.toLocaleString()} diamond points — open Diamond Leaderboard`
+              barSummarySpoken
+                ? `${barSummarySpoken} — open Diamond Leaderboard`
+                : "Open Diamond Leaderboard"
             }
             // rounded-xl, not rounded-full: it reads as a bar sharing the
             // Create button's rectangle rather than a stray pill, and it is
@@ -541,25 +604,107 @@ export function AccountSwitcherFooter({
             className="flex h-10 w-full items-center gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
           >
             {/* The glyph is kept: it is the visual anchor the DiamondRewards
-                diamonds fly INTO, and it is decoration rather than text, so
-                the face of the bar still reads exactly "@handle Rank: #X". */}
+                diamonds fly INTO, and it is decoration rather than text. It
+                sits outside the stack so it centres against both lines. */}
             <DiamondGlyph size={15} className="shrink-0 text-green-300" />
-            {viewerHandle && (
-              <span
-                className="min-w-0 truncate text-[13px] font-extrabold"
-                style={{ textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)` }}
-              >
-                {viewerHandle}
+            {viewerHandle ? (
+              // min-w-0 on the COLUMN is what lets line 1's `truncate`
+              // actually engage — without it the flex item refuses to shrink
+              // below its content and the whole bar overflows instead.
+              <span className="flex min-w-0 flex-1 flex-col justify-center">
+                {/* leading-[15px], NOT leading-none. `truncate` implies
+                    overflow:hidden, and a 13px line box on a 13px font is
+                    1px shorter than the glyphs need (measured scrollHeight
+                    14 vs clientHeight 13) — which shaved the tail off every
+                    descender, including the 'g' in "@degen" and any
+                    underscore in a handle. 15px clears it with 1px spare and
+                    still leaves the two lines at 30px inside the 40px bar. */}
+                <span
+                  className="truncate text-[13px] font-extrabold leading-[15px]"
+                  style={{ textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)` }}
+                >
+                  {viewerHandle}
+                </span>
+                {(rankChunk || totalChunk) && (
+                  <span className="mt-[3px] flex items-baseline gap-1 leading-none">
+                    {rankChunk && (
+                      <span className="shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70">
+                        {rankChunk}
+                      </span>
+                    )}
+                    {/* Separator only when BOTH sides exist — otherwise the
+                        line would open or close on a stray middot. Without
+                        it "Rank: #1,234 1.2M" reads as one run of digits. */}
+                    {rankChunk && totalChunk && (
+                      <span
+                        aria-hidden
+                        className="shrink-0 text-[11px] text-green-400/40"
+                      >
+                        ·
+                      </span>
+                    )}
+                    {totalChunk && (
+                      <>
+                        {/* Re-keyed on every value change so the shared
+                            sigma-count-pop replays when a diamond lands —
+                            the fly-to target stays the <Link> (pointsBarRef),
+                            which never remounts, so the bus keeps a live
+                            element. This is the visible tick the bar lost. */}
+                        <span
+                          key={livePoints}
+                          className="sigma-count-pop shrink-0 text-[12px] font-extrabold tabular-nums"
+                          style={{
+                            textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
+                          }}
+                        >
+                          {totalChunk}
+                        </span>
+                        {/* Names the unit. Two adjacent numbers on one line
+                            are ambiguous, and "PTS" is the vocabulary the
+                            mobile pill already uses for this same figure. */}
+                        <span className="shrink-0 text-[10px] font-bold tracking-wide text-green-400/60">
+                          PTS
+                        </span>
+                      </>
+                    )}
+                  </span>
+                )}
               </span>
-            )}
-            {rankChunk && (
-              <span className="shrink-0 text-[12px] font-semibold tabular-nums text-green-400/70">
-                {rankChunk}
-              </span>
-            )}
-            {/* Neither half resolved — label the destination rather than
-                leave a green rectangle with nothing in it. */}
-            {!viewerHandle && !rankChunk && (
+            ) : rankChunk || totalChunk ? (
+              // No handle — there is nothing to stack, so the bar collapses
+              // to ONE line rather than leaving a blank first row. Measured
+              // worst case 15 + 34 + 24 + 74 + gaps = 163px into 222px.
+              <>
+                {totalChunk && (
+                  <>
+                    <span
+                      key={livePoints}
+                      className="sigma-count-pop shrink-0 text-[13px] font-extrabold tabular-nums"
+                      style={{
+                        textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
+                      }}
+                    >
+                      {totalChunk}
+                    </span>
+                    <span className="shrink-0 text-[10px] font-bold tracking-wide text-green-400/60">
+                      PTS
+                    </span>
+                  </>
+                )}
+                {rankChunk && (
+                  <span
+                    className={cn(
+                      "shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70",
+                      totalChunk && "ml-auto"
+                    )}
+                  >
+                    {rankChunk}
+                  </span>
+                )}
+              </>
+            ) : (
+              // Nothing resolved at all — label the destination rather than
+              // leave a green rectangle with nothing in it.
               <span className="truncate text-[13px] font-extrabold">
                 Leaderboard
               </span>
