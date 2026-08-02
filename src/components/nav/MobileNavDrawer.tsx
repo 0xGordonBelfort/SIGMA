@@ -28,7 +28,20 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { MaxAIModal } from "@/components/max/MaxAIModal";
+import { warmableLazy } from "@/components/dock/warmableLazy";
+// ── LAZY ────────────────────────────────────────────────────────────────
+// AppShell imports this drawer statically (it is the mobile nav), so its
+// static import of MaxAIModal put the whole 73.6 KB Max tree in the bundle
+// of every page — including every DESKTOP page, where this component returns
+// null and the drawer can never open. One static importer is enough to pull
+// a module back into the initial chunk, so this had to move in lockstep with
+// LeftSidebar and MaxShellOrb or none of the three would have split.
+const maxSurface = warmableLazy(
+  () => import("@/components/max/MaxAIModal"),
+  (m) => m.MaxAIModal
+);
+const MaxAIModal = maxSurface.Component;
+const maxChunk = maxSurface.warm;
 import {
   Home,
   User,
@@ -510,6 +523,9 @@ export function MobileNavDrawer({
                         setMaxOpen(true);
                         onClose();
                       }}
+                      // Touch has no hover, so warm the lazy chunk on the
+                      // press that precedes the click.
+                      onPointerDown={() => void maxChunk()}
                       aria-label="Open MAX AI"
                       className={cn(
                         "flex items-center gap-4 px-4 py-3 rounded-full text-base transition-all duration-150 ease-out w-full text-left active:scale-[0.98]",
@@ -590,8 +606,12 @@ export function MobileNavDrawer({
       {/* Max AI modal — portals to <body>, sits above the drawer
           backdrop. Stays mounted across drawer open/close so the
           chat history is preserved if the user dismisses the
-          drawer with the modal still open behind it. */}
-      <MaxAIModal open={maxOpen} onClose={() => setMaxOpen(false)} />
+          drawer with the modal still open behind it. Mount-gated on
+          `maxOpen` (not rendered with open={false}) so the lazy chunk is
+          fetched by the click, not by page load — the modal already
+          returned null while closed, and it still stays mounted for the
+          whole time `maxOpen` is true, which is what that guarantee is. */}
+      {maxOpen && <MaxAIModal open onClose={() => setMaxOpen(false)} />}
     </div>
   );
 }

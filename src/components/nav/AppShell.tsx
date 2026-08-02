@@ -4,7 +4,7 @@
 // LeftSidebar (desktop), BottomMobileNav (mobile), MobileTopBar (mobile-
 // only header), MobileNavDrawer (mobile-only slide-in nav), and the
 // CreatePostModal. Desktop layout (lg+) is intentionally unchanged.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { LeftSidebar } from "./LeftSidebar";
@@ -41,26 +41,39 @@ import {
   useWideDesktop,
 } from "@/components/dock/DockUxContext";
 import { MaxShellOrb } from "@/components/max/MaxShellOrb";
+import { warmableLazy, useIdleWarm } from "@/components/dock/warmableLazy";
+import { warmTopBarSurfaces } from "@/components/chrome/TopBarContext";
+import { preloadMaxSurfaces } from "@/components/nav/LeftSidebar";
+import { preloadBadgesStorefront } from "@/components/dock/BadgesDockView";
+import { preloadDiamondLeaderboard } from "@/components/dock/DiamondLeaderboardDockView";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
-// Both modals are dynamic-imported so their (heavy) module graphs —
-// CreatePostModal pulls PostCard → clip editor, DesktopLiveRoomModal
-// pulls the live-room stack — stay out of the shared layout chunk that
-// every authed page ships. They're mounted only once their open flag
-// flips (composeOpen / modalSpaceId below), and the shared loaders are
-// warmed on idle after mount so opening still feels instant.
-const loadCreatePostModal = () => import("@/components/post/CreatePostModal");
-const CreatePostModal = dynamic(
-  () => loadCreatePostModal().then((m) => m.CreatePostModal),
-  { ssr: false, loading: () => null }
+// Both modals are split so their (heavy) module graphs — CreatePostModal
+// pulls PostCard → clip editor, DesktopLiveRoomModal pulls the live-room
+// stack — stay out of the shared layout chunk that every authed page ships.
+// They're mounted only once their open flag flips (composeOpen /
+// modalSpaceId below), and warmed on idle after mount so opening is instant.
+//
+// warmableLazy, not next/dynamic: idle-warming already removed the FETCH
+// from the click, but dynamic() also charges a ~330ms Suspense hop that a
+// warm chunk does not avoid. warmableLazy renders the resolved module in the
+// click's own commit, which is what makes the idle warm actually pay off.
+// Mechanism and measurements: warmableLazy.tsx.
+const createPost = warmableLazy(
+  () => import("@/components/post/CreatePostModal"),
+  (m) => m.CreatePostModal
 );
-const loadDesktopLiveRoomModal = () => import("./DesktopLiveRoomModal");
-const DesktopLiveRoomModal = dynamic(
-  () => loadDesktopLiveRoomModal().then((m) => m.DesktopLiveRoomModal),
-  { ssr: false, loading: () => null }
+const CreatePostModal = createPost.Component;
+const loadCreatePostModal = createPost.warm;
+
+const liveRoomModal = warmableLazy(
+  () => import("./DesktopLiveRoomModal"),
+  (m) => m.DesktopLiveRoomModal
 );
+const DesktopLiveRoomModal = liveRoomModal.Component;
+const loadDesktopLiveRoomModal = liveRoomModal.warm;
 // DockStation pulls the dock module registry (live tokens / trending /
 // live spaces content), so it's dynamic-imported like the modals above
 // to keep that graph out of the shared layout chunk — it only loads on
@@ -137,22 +150,23 @@ export function AppShell({
   // Mobile-only — toggled by tapping the Sigma logo in the top bar.
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // Warm both modal chunks once the main thread goes idle so the
-  // compose button / live cards open without a perceptible fetch
-  // delay despite the dynamic imports above. setTimeout fallback
-  // covers browsers without requestIdleCallback (older Safari).
-  useEffect(() => {
-    const prefetch = () => {
-      void loadCreatePostModal();
-      void loadDesktopLiveRoomModal();
-    };
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(prefetch);
-      return () => cancelIdleCallback(id);
-    }
-    const t = setTimeout(prefetch, 1500);
-    return () => clearTimeout(t);
-  }, []);
+  // Warm EVERY click-to-open surface the shell can reach, once the main
+  // thread goes idle. This is what makes warmableLazy's synchronous path the
+  // normal one: hover only warms what the pointer happens to pass over (and
+  // touch has no hover at all), whereas by a second after page load all of
+  // these are resolved and their first click renders in one commit.
+  //
+  // Still off the critical path — the initial bundle does not contain them;
+  // they stream in behind first paint. setTimeout fallback covers browsers
+  // without requestIdleCallback (older Safari).
+  useIdleWarm([
+    loadCreatePostModal,
+    loadDesktopLiveRoomModal,
+    warmTopBarSurfaces, // Go Live composer + Dex Boosts (both branches)
+    preloadMaxSurfaces, // Max console AND Max modal — separate chunks
+    preloadBadgesStorefront,
+    preloadDiamondLeaderboard,
+  ]);
 
   // /feed renders its own combined Sigma + Tabs sticky row inside
   // FeedTabs, so MobileTopBar self-suppresses there. Mirror that here:
@@ -170,18 +184,41 @@ export function AppShell({
   // (every class below is lg:-scoped).
   const isFixedPane = isFixedPanePath(pathname ?? "");
 
-  function openCompose() {
+  // ── Context identity ────────────────────────────────────────────────
+  // These two objects are the VALUES of app-wide contexts, and PostCard —
+  // which is deliberately memo()'d (PostCard.tsx:201) — consumes
+  // QuoteComposeContext. A context value change re-renders every consumer
+  // regardless of memo, so rebuilding these objects on each AppShell render
+  // silently cancelled that memoisation for the whole feed.
+  //
+  // MEASURED on /preview?view=foryou at 1680px with a render counter in
+  // PostCard: opening the global composer (Create → Create Post) re-rendered
+  // 52 of 52 mounted PostCards, none of whose props had changed. AppShell
+  // re-renders on composeOpen / quotedPost / drawerOpen / liquidityMode /
+  // pathname, so every one of those was doing the same thing.
+  //
+  // useCallback with only setState functions in the closure ⇒ the handlers
+  // are stable for the component's lifetime, so the memo objects below never
+  // change identity and the feed is no longer re-rendered by shell state.
+  const openCompose = useCallback(() => {
     setQuotedPost(null);
     setComposeOpen(true);
-  }
+  }, []);
 
-  const quoteCtx: QuoteCompose = {
-    openCompose,
-    openQuoteModal: (post) => {
-      setQuotedPost(post);
-      setComposeOpen(true);
-    },
-  };
+  const openQuoteModal = useCallback((post: PostCardData) => {
+    setQuotedPost(post);
+    setComposeOpen(true);
+  }, []);
+
+  const quoteCtx: QuoteCompose = useMemo(
+    () => ({ openCompose, openQuoteModal }),
+    [openCompose, openQuoteModal]
+  );
+
+  const navDrawerCtx = useMemo(
+    () => ({ openDrawer: () => setDrawerOpen(true) }),
+    []
+  );
 
   // Liquidity mode re-skins the whole shell (nav + bottom bar + Create
   // button + accents) from green → blue via the `liquidity-theme` class.
@@ -192,7 +229,7 @@ export function AppShell({
       <DiamondRewardsProvider>
       {/* r28 merge: main's LiveRoomProvider (v2 app-wide live room) joins
           this branch's TopBarProvider in the provider stack. */}
-      <NavDrawerProvider value={{ openDrawer: () => setDrawerOpen(true) }}>
+      <NavDrawerProvider value={navDrawerCtx}>
       <MiniLiveProvider>
       <LiveRoomProvider>
       <RightRailOverrideProvider>

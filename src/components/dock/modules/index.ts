@@ -11,11 +11,27 @@
 
 import type { ComponentType, ReactNode } from "react";
 import { createElement } from "react";
+import dynamic from "next/dynamic";
 import { Coins, Film, Flame, Mic, Radio, Target, TrendingUp } from "lucide-react";
 import { LiveTokensModule } from "./LiveTokensModule";
 import { TrendingModule } from "./TrendingModule";
 import { LiveSpacesModule } from "./LiveSpacesModule";
-import { ClipsModule } from "./ClipsModule";
+
+// ── Clips is LAZY ───────────────────────────────────────────────────────
+// This registry is imported by DockStation, which AppShell mounts on every
+// dock page, so every module listed here lands in the app-wide bundle. Clips
+// is the expensive one and the least used: it drags ClipReel/ClipViewerModal
+// (90.1 KB / 7 modules) plus ClipsReelModal (15.6 KB), and it is NOT in
+// DEFAULT_DOCK_MODULES (constants.ts:77) — nobody sees it until they add it
+// from the Customize library or dock a clip. The other six modules are
+// defaults or cheap, so they stay static.
+//
+// DockStation.tsx has its own dynamic() against this same path for the
+// full-bleed takeover branch; webpack resolves both to one shared chunk.
+export const ClipsModule = dynamic(
+  () => import("./ClipsModule").then((m) => m.ClipsModule),
+  { ssr: false, loading: () => null }
+);
 // Round 29 (ws6): the locked dock design's missing modules — cue-card
 // grids for creator tokens, pre-sales and prediction markets.
 import { TokensModule } from "./TokensModule";

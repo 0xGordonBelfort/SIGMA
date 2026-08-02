@@ -24,11 +24,45 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { MaxAIModal } from "@/components/max/MaxAIModal";
-import { MaxDockView } from "@/components/dock/MaxDockView";
+import { warmableLazy } from "@/components/dock/warmableLazy";
+// ── Click-only surfaces are LAZY ────────────────────────────────────────
+// The left rail is mounted by AppShell on EVERY authed route, so a static
+// import here is parsed and evaluated on every page in the app. Max AI
+// (73.6 KB / 5 modules across the modal + the dock console) and the Clips
+// reel (15.6 KB) are only reachable through a deliberate click on their nav
+// row, and both already return null while closed — so deferring the module
+// to that click cannot change what renders, only when the code arrives.
+//
+// warmableLazy rather than next/dynamic: dynamic() puts a ~330ms Suspense
+// hop between the click and the surface that prefetching does not remove
+// (measured — see warmableLazy.tsx). Each chunk is ALSO warmed, on idle
+// after page load and again on pointerenter/focus of its own trigger, so by
+// the time the row is clicked the module renders in that click's own commit.
+const maxChunk = () => import("@/components/max/MaxAIModal");
+const maxModal = warmableLazy(maxChunk, (m) => m.MaxAIModal);
+const MaxAIModal = maxModal.Component;
+// MaxDockView IMPORTS MaxConsole across a module boundary, so webpack emits
+// it as its OWN chunk — warming maxChunk() does NOT cover it. Since ≥1440px
+// takes the dock branch, that is the branch the founder actually hits, so it
+// gets its own warm and preloadMaxSurfaces() below fires both.
+const maxDockChunk = () => import("@/components/dock/MaxDockView");
+const maxDock = warmableLazy(maxDockChunk, (m) => m.MaxDockView);
+const MaxDockView = maxDock.Component;
+
+/** Warm BOTH Max branches — the dock console and the modal — so whichever
+ *  one the width picks is already resolved. */
+export function preloadMaxSurfaces(): void {
+  maxModal.warm();
+  maxDock.warm();
+}
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { isDockPath } from "@/components/dock/constants";
-import { ClipsReelModal } from "@/components/clips/ClipsReelModal";
+const clipsReel = warmableLazy(
+  () => import("@/components/clips/ClipsReelModal"),
+  (m) => m.ClipsReelModal
+);
+const ClipsReelModal = clipsReel.Component;
+const clipsChunk = clipsReel.warm;
 import { useCalloutLeaderboardLauncher } from "@/components/callouts/CalloutLeaderboardModal";
 import {
   Home,
@@ -56,7 +90,10 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
-import { useBadgesLauncher } from "@/components/dock/BadgesDockView";
+import {
+  preloadBadgesStorefront,
+  useBadgesLauncher,
+} from "@/components/dock/BadgesDockView";
 import { useUnreadNotifications } from "@/components/notifications/UnreadBadge";
 import { useUnreadMessages } from "@/components/messages/useUnreadMessages";
 import {
@@ -446,6 +483,10 @@ export function LeftSidebar({
                   <button
                     type="button"
                     onClick={openMax}
+                    // Warm the lazy Max chunk on hover/focus so the click
+                    // itself never waits on a fetch.
+                    onMouseEnter={preloadMaxSurfaces}
+                    onFocus={preloadMaxSurfaces}
                     aria-label="Open Max AI Support"
                     className={cn(
                       // Identical premium idiom to the nav rows above —
@@ -497,11 +538,19 @@ export function LeftSidebar({
 
       {/* Max AI modal — portals to <body> so it sits above this
           sidebar and any other surface. */}
-      <MaxAIModal open={maxOpen} onClose={() => setMaxOpen(false)} />
+      {/* MOUNT-GATED, not just `open`-gated: with a lazy component an
+          always-mounted `open={false}` copy would fetch the chunk on page
+          load and undo the split. This is behaviour-identical because both
+          modals already `return null` when closed and every effect inside
+          them is `if (!open) return`-guarded — nothing survives a close
+          today, so there is no state to lose by unmounting. */}
+      {maxOpen && <MaxAIModal open onClose={() => setMaxOpen(false)} />}
 
       {/* Clips reel modal — same portal treatment (see the Clips nav
           row above). */}
-      <ClipsReelModal open={clipsOpen} onClose={() => setClipsOpen(false)} />
+      {clipsOpen && (
+        <ClipsReelModal open onClose={() => setClipsOpen(false)} />
+      )}
       {/* Fallback presentation only — the docked branch renders through
           setDockOverride, not here. */}
       {calloutBoard.modal}
@@ -598,6 +647,8 @@ export function LeftSidebar({
           <button
             type="button"
             onClick={() => setClipsOpen(true)}
+            onMouseEnter={clipsChunk}
+            onFocus={clipsChunk}
             aria-label="Open Clips"
             title="Clips"
             aria-haspopup="dialog"
@@ -849,6 +900,8 @@ function OrganizationsIconButton({ pathname }: { pathname: string }) {
       <button
         type="button"
         onClick={badges.open}
+        onMouseEnter={preloadBadgesStorefront}
+        onFocus={preloadBadgesStorefront}
         aria-label="Organizations"
         title="Organizations"
         aria-haspopup="dialog"

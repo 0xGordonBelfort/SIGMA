@@ -21,7 +21,7 @@
 // override is set, so module scroll/config state survives underneath).
 
 import { X } from "lucide-react";
-import { NewStreamPage } from "@/app/(app)/streams/new/page";
+import { NewStreamPage } from "@/components/streams/NewStreamComposer";
 
 export function GoLiveDockView({ onClose }: { onClose: () => void }) {
   return (

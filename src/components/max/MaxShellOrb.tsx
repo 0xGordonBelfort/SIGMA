@@ -19,8 +19,21 @@
 //     to its native job and opens the Max AI modal.
 
 import { useState } from "react";
+import { warmableLazy } from "@/components/dock/warmableLazy";
 import { MaxOrb } from "./MaxOrb";
-import { MaxAIModal } from "./MaxAIModal";
+
+// ── LAZY ────────────────────────────────────────────────────────────────
+// AppShell mounts this orb on every dock-capable page, so a static import
+// here kept the whole Max conversation surface (73.6 KB / 5 modules) in the
+// app-wide bundle — and would have silently defeated the same split made in
+// LeftSidebar, since one static importer anywhere is enough to pull a module
+// back into the initial chunk. Warmed on hover of the orb below.
+const maxSurface = warmableLazy(
+  () => import("./MaxAIModal"),
+  (m) => m.MaxAIModal
+);
+const MaxAIModal = maxSurface.Component;
+const maxChunk = maxSurface.warm;
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 
 export function MaxShellOrb({
@@ -61,15 +74,24 @@ export function MaxShellOrb({
         }
         title="Max"
         onClick={() => (togglesDock ? toggleDock() : setMaxOpen(true))}
+        // Only the non-dock branch opens Max — warm its chunk on hover so
+        // that branch's first click never waits on the fetch.
+        onMouseEnter={() => {
+          if (!togglesDock) void maxChunk();
+        }}
+        onFocus={() => {
+          if (!togglesDock) void maxChunk();
+        }}
         className="hidden lg:inline-flex fixed top-[60px] right-3 z-40 h-8 w-8 items-center justify-center cursor-pointer"
       >
         <MaxOrb size={32} breathing className="pointer-events-none" />
       </button>
 
       {/* The orb's native destination — the same MaxAIModal the sidebar
-          row opens (it returns null while closed, exactly like the
-          sidebar's always-mounted copy). */}
-      <MaxAIModal open={maxOpen} onClose={() => setMaxOpen(false)} />
+          row opens. Mount-gated rather than `open`-gated now that it is
+          lazy: an always-mounted copy would fetch the chunk on page load.
+          Identical output either way — it returned null while closed. */}
+      {maxOpen && <MaxAIModal open onClose={() => setMaxOpen(false)} />}
     </>
   );
 }
