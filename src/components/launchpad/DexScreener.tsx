@@ -2496,15 +2496,12 @@ export function DexScreener({
             vertical line as the screener rows below (left-0 = the table's
             left edge). Behavior unchanged. */}
         <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onOpenLiquidity?.()}
-            aria-label="Liquidity pools"
-            title="Liquidity pools"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-[0.96]"
-          >
-            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
-          </button>
+          {/* Reserved 40px slot — the Liquidity teardrop moved DOWN into the
+              table header row's own teardrop cell (the only place it can line
+              up with the rows). This spacer holds the layout toggle and the
+              filter menu on their existing x positions rather than sliding
+              them 46px left. */}
+          <span aria-hidden className="h-10 w-10 shrink-0" />
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
           <DexFilterMenu filters={filters} onChange={setFilters} />
         </div>
@@ -2558,7 +2555,15 @@ export function DexScreener({
           <div
             className={cn(
               compact ? DEX_GRID_COMPACT : DEX_GRID,
-              "sticky top-0 z-10 bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
+              // border-transparent is LOAD-BEARING, not decoration. Every data
+              // row below is `border ... px-3`, so its grid box starts 1px
+              // further in and is 2px narrower than this header's was. Because
+              // three columns are minmax(_,fr), that 2px redistributed and put
+              // the header's cells ~0.5px off the rows' — visible as a hair of
+              // drift on the teardrop that now shares this grid. Matching the
+              // border makes both boxes identical, so every header cell sits
+              // exactly on its column.
+              "sticky top-0 z-10 border border-transparent bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
             )}
           >
             <span>Token</span>
@@ -2591,7 +2596,30 @@ export function DexScreener({
             <span className="text-right">24h</span>
             {/* Liquidity leads the pair (right-aligned so B/M/K line up). */}
             <span className="text-right">Liquidity</span>
-            <span aria-hidden />
+            {/* Liquidity-pools button — lives HERE, in the header row's own
+                teardrop cell, so it sits on the exact vertical line as every
+                row's Add-Liquidity teardrop below it.
+
+                It used to be pinned `left-0` in the nav bar above, 1097px off
+                the column. It cannot be aligned from there by any offset: the
+                rows live inside an `overflow-x-auto` scroller with
+                `min-w-[1520px]` while that bar sits OUTSIDE it, so a computed
+                left would (a) drift with viewport width — the flanking
+                minmax(92px,0.7fr) columns measure 92px at 1680 and 108px at
+                1920 — and (b) desync entirely the moment the table scrolls
+                sideways. Sharing the grid cell is the only alignment that
+                survives both. */}
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => onOpenLiquidity?.()}
+                aria-label="Liquidity pools"
+                title="Liquidity pools"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-sky-300 transition hover:border-sky-400/50 hover:bg-sky-500/15 hover:text-sky-200 active:scale-95"
+              >
+                <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
+              </button>
+            </div>
             {/* Volume reflects the Time Range selected in the second nav. */}
             <span className="text-left">{`Vol ${volWindow}`}</span>
             <span className="text-right">Social / Actions</span>
