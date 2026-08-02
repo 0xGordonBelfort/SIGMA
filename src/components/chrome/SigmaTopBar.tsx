@@ -15,6 +15,7 @@
 // keeps its own local state.
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
@@ -25,7 +26,23 @@ import {
 import { formatCount } from "@/lib/streams/format";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { WithdrawModal } from "@/components/wallet/WithdrawModal";
+// ── Click-only surfaces are LAZY ────────────────────────────────────────
+// This bar is the PLATFORM header: AppShell mounts one copy on every authed
+// route, so anything statically imported here is parsed and evaluated on
+// every page in the app. WithdrawModal is a 75 KB / 4-module subtree (wallet
+// connect + transfer build) that can only ever appear after two clicks —
+// open the wallet dropdown, then Withdraw. TradeSettingsPanel (16 KB) is the
+// same story behind the ⚡ button. Both were already gated at render time
+// (`withdrawOpen &&`, `settings.modalOpen &&`), so next/dynamic changes only
+// WHEN the code is fetched, never what renders. Repo precedent:
+// DockSemiExpanded.tsx:78. `withdrawChunk` is also called on pointerenter
+// over the Withdraw tile so the chunk is already warm by the click — a lazy
+// surface must never turn a live control into a dead one.
+const withdrawChunk = () => import("@/components/wallet/WithdrawModal");
+const WithdrawModal = dynamic(
+  () => withdrawChunk().then((m) => m.WithdrawModal),
+  { ssr: false, loading: () => null }
+);
 import {
   Search,
   ChevronLeft,
@@ -49,7 +66,11 @@ import {
   TakeoverModalShell,
   useDockOrModal,
 } from "@/components/dock/useDockOrModal";
-import { TradeSettingsPanel } from "./TradeSettingsPanel";
+const tradeSettingsChunk = () => import("./TradeSettingsPanel");
+const TradeSettingsPanel = dynamic(
+  () => tradeSettingsChunk().then((m) => m.TradeSettingsPanel),
+  { ssr: false, loading: () => null }
+);
 
 /* ── Watchlist dropdown (round 17) — DIVERGENCE from the canonical kit @
    e4d3cfc. When the host passes `watchlist`, the ⭐ button stops being a
@@ -311,6 +332,8 @@ function WalletDropdown() {
               </button>
               <button
                 type="button"
+                onMouseEnter={() => void withdrawChunk()}
+                onFocus={() => void withdrawChunk()}
                 onClick={() => {
                   setOpen(false);
                   setWithdrawOpen(true);
@@ -526,6 +549,8 @@ export function SigmaTopBar({
           aria-haspopup="dialog"
           aria-expanded={settingsOpen}
           aria-label="Quick Buy settings"
+          onMouseEnter={() => void tradeSettingsChunk()}
+          onFocus={() => void tradeSettingsChunk()}
           onClick={openSettings}
           title={quickBuy.on ? `Quick Buy is ON — ◎ ${quickBuy.amountSol} per buy` : "Quick Buy is OFF"}
           className={`inline-flex h-full w-10 shrink-0 items-center justify-center rounded-lg border transition active:scale-[0.98] ${

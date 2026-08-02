@@ -22,7 +22,11 @@ import { cn } from "@/lib/utils";
 import { DOCK_MODULES } from "@/components/dock/modules";
 import type { DockModuleId } from "@/components/dock/modules";
 import { DockDensityContext } from "@/components/dock/modules/DockCueBands";
-import { ClipsModule } from "@/components/dock/modules/ClipsModule";
+// Re-exported from the registry as a next/dynamic wrapper — see the note
+// there. Importing the real module here instead would have pulled the whole
+// clip reel (105 KB) back into every dock page's bundle for a takeover that
+// only exists once the user has docked Clips.
+import { ClipsModule } from "@/components/dock/modules";
 import {
   DEFAULT_DOCK_MODULES,
   MAX_DOCK_MODULES,

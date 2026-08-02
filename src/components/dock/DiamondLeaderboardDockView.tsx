@@ -21,10 +21,31 @@
 
 import { useCallback, type MouseEvent, type ReactNode } from "react";
 import { DockTakeoverFrame, useDockOrModal } from "./useDockOrModal";
-import {
-  DiamondLeaderboardModal,
-  DiamondLeaderboardPanel,
-} from "@/components/diamonds/DiamondLeaderboardPanel";
+import { warmableLazy } from "./warmableLazy";
+
+// ── LAZY ────────────────────────────────────────────────────────────────
+// Same shape as BadgesDockView: useDiamondLeaderboardLauncher is a HOOK, so
+// AccountSwitcherFooter — mounted app-wide under the left rail — imports
+// this module statically, and that used to drag the board itself into every
+// page's bundle for a surface that only appears when the PTS counter bar is
+// clicked. The split defers the board; the hook, the orb gate and the
+// cmd-click passthrough are unchanged.
+//
+// warmableLazy rather than next/dynamic — dynamic() adds a ~330ms Suspense
+// hop between click and board that prefetching does not remove. Both mounts
+// share one import specifier, so warming either warms both.
+const boardChunk = () => import("@/components/diamonds/DiamondLeaderboardPanel");
+const boardPanel = warmableLazy(boardChunk, (m) => m.DiamondLeaderboardPanel);
+const boardModal = warmableLazy(boardChunk, (m) => m.DiamondLeaderboardModal);
+const DiamondLeaderboardPanel = boardPanel.Component;
+const DiamondLeaderboardModal = boardModal.Component;
+
+/** Warm the board chunk from a trigger's pointerenter/focus or an idle tick,
+ *  so the click renders the board in its own commit. */
+export function preloadDiamondLeaderboard(): void {
+  boardPanel.warm();
+  boardModal.warm();
+}
 
 export function DiamondLeaderboardDockView({
   onClose,
@@ -85,6 +106,11 @@ export function useDiamondLeaderboardLauncher(): DiamondLeaderboardLauncher {
     active: modalOpen || isDocked,
     isDocked,
     modalOpen,
-    modal: <DiamondLeaderboardModal open={modalOpen} onClose={close} />,
+    // Mount-gated (not just `open`-gated) so the lazy chunk is fetched by
+    // the click, not by page load. The modal already returned null while
+    // closed, so nothing about what renders changes.
+    modal: modalOpen ? (
+      <DiamondLeaderboardModal open onClose={close} />
+    ) : null,
   };
 }

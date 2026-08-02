@@ -38,6 +38,7 @@
 "use client";
 
 import Link from "next/link";
+import { warmableLazy } from "@/components/dock/warmableLazy";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -51,10 +52,31 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { PortfolioPanel } from "@/components/launchpad/PortfolioPanel";
+// ── LAZY ────────────────────────────────────────────────────────────────
+// The footer is mounted app-wide under the left rail. PortfolioPanel is a
+// 45 KB / 3-module subtree (balances, the dashboard/referrals/membership
+// tabs, WithdrawModal) that is ALREADY gated at render time — it only ever
+// mounts inside `portfolioOpen && portfolioCoords && createPortal(...)`
+// below. So this static import bought nothing but bundle weight on every
+// page. next/dynamic keeps the exact same render path and fetches the panel
+// with the click that opens it. Repo precedent: DockSemiExpanded.tsx:78.
+const portfolio = warmableLazy(
+  () => import("@/components/launchpad/PortfolioPanel"),
+  (m) => m.PortfolioPanel
+);
+const PortfolioPanel = portfolio.Component;
+
+/** Warm the portfolio panel from an idle tick, so the wallet row opens it in
+ *  one commit instead of flashing an empty popover. */
+export function preloadPortfolioPanel(): void {
+  portfolio.warm();
+}
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
-import { useDiamondLeaderboardLauncher } from "@/components/dock/DiamondLeaderboardDockView";
+import {
+  preloadDiamondLeaderboard,
+  useDiamondLeaderboardLauncher,
+} from "@/components/dock/DiamondLeaderboardDockView";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -164,7 +186,7 @@ export function AccountSwitcherFooter({
   // leave the bus holding a detached element whose getBoundingClientRect()
   // reads 0,0 — sending later diamonds to the top-left corner instead of
   // the counter. The button never remounts, so it stays a valid target.
-  const pointsPillRef = useRef<HTMLButtonElement>(null);
+  const pointsPillRef = useRef<HTMLAnchorElement>(null);
   // The desktop rail's counter is the wide bar under Create, not the pill —
   // the pill now renders on MOBILE ONLY (see Row 2). Both are registered
   // below; the bus already tracks every registered counter and flies to
@@ -182,9 +204,7 @@ export function AccountSwitcherFooter({
     // is visible, so the hidden one for the current breakpoint is ignored.
     if (!rewards) return;
     const unsubs = [pointsPillRef.current, pointsBarRef.current]
-      .filter(
-        (el): el is HTMLButtonElement | HTMLAnchorElement => el !== null
-      )
+      .filter((el): el is HTMLAnchorElement => el !== null)
       .map((el) => rewards.registerCounter(el));
     return () => unsubs.forEach((u) => u?.());
   }, [rewards]);
@@ -670,6 +690,10 @@ export function AccountSwitcherFooter({
             ref={pointsBarRef}
             href="/leaderboard"
             onClick={diamondBoard.onTriggerClick}
+            // Warm the lazy board chunk on hover/focus so the intercepted
+            // click paints as fast as the old static import did.
+            onMouseEnter={preloadDiamondLeaderboard}
+            onFocus={preloadDiamondLeaderboard}
             // Precise expansion of the visible face — exact total + board
             // size. See barFacts above for why this is joined, not templated.
             title={barSummary || "Diamond Leaderboard"}
@@ -1024,10 +1048,19 @@ export function AccountSwitcherFooter({
                 pill stays there as the only counter — deleting it outright
                 would have taken mobile's diamond total away entirely. */}
             {showSearch && (
-            <button
+            <a
               ref={pointsPillRef}
-              type="button"
-              onClick={() => router.push("/leaderboard")}
+              href="/leaderboard"
+              // Was a bare router.push, which navigated to the auth-gated
+              // route and measured 3.3s. Same launcher as the desktop bar
+              // above: opens the board in place (dock where one exists,
+              // modal otherwise) and leaves cmd/ctrl-click to the browser —
+              // which is why this is an anchor and not a button.
+              onClick={diamondBoard.onTriggerClick}
+              onMouseEnter={preloadDiamondLeaderboard}
+              onFocus={preloadDiamondLeaderboard}
+              aria-haspopup="dialog"
+              aria-expanded={diamondBoard.active}
               aria-label={`${livePoints.toLocaleString()} PTS — open Diamond Leaderboard`}
               title={`${livePoints.toLocaleString()} PTS`}
               // Fixed width = the two square utility buttons below combined
@@ -1043,15 +1076,15 @@ export function AccountSwitcherFooter({
               <DiamondGlyph size={13} className="text-green-300 shrink-0" />
               {/* Re-key the value span on every change so the shared
                   sigma-count-pop replays each time a diamond lands. The
-                  fly-to target is the parent <button> (stable ref), not
-                  this span — see pointsPillRef above. */}
+                  fly-to target is the parent <a> (stable ref), not this
+                  span — see pointsPillRef above. */}
               <span
                 key={livePoints}
                 className="text-[12px] font-extrabold sigma-count-pop"
               >
                 {formatPoints(livePoints)}
               </span>
-            </button>
+            </a>
             )}
           </div>
         </div>
