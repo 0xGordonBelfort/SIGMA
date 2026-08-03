@@ -100,9 +100,13 @@ export function LiveSpacesBubbleList({
       </div>
       {showFooter && (
         <div className="mt-2 flex justify-end px-0.5">
+          {/* Green rectangle, not a pill: the app-standard actionable
+              treatment (bg-green-500 → green-400 on hover, BLACK label for
+              contrast, rounded-lg corners, NO glow/box-shadow). Matches the
+              shipped small green buttons elsewhere (e.g. PanelMembershipTab). */}
           <Link
             href="/streams"
-            className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-ink-400 transition hover:text-green-300"
+            className="inline-flex items-center gap-1 rounded-lg bg-green-500 px-2 py-1 text-[10px] font-extrabold uppercase tracking-wider text-black transition hover:bg-green-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950"
           >
             All live spaces
             <ArrowUpRight size={11} />
@@ -167,10 +171,13 @@ export function LiveSpacesModule() {
         <p className="text-[11px] text-ink-400">
           Couldn&apos;t load live spaces.
         </p>
+        {/* Was a white pill (rounded-full bg-white/5 + white/15 border).
+            Now the app-standard green rectangle: green-500 fill, black
+            label, rounded-lg, no glow. */}
         <button
           type="button"
           onClick={() => void load()}
-          className="mt-2 inline-flex items-center gap-1 px-2.5 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
+          className="mt-2 inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-green-500 text-[10px] font-extrabold text-black transition hover:bg-green-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950"
         >
           <RotateCw size={10} />
           Retry
