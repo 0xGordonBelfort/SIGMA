@@ -46,6 +46,61 @@ import { ScheduleWheel, fromKeys } from "@/components/streams/ScheduleWheel";
 type RecordOption = "LIVE_ONLY" | "LIVE_AND_RECORD";
 type Mode = "NOW" | "SCHEDULE";
 
+/* ── The composer's bottom CTA ──────────────────────────────────────────────
+   The button was still the shared <Button> primary: white fill, black text,
+   `rounded-full`. Every other commit surface shipped this session (the
+   landing "Create account", the auth pages, the Live Spaces controls) is the
+   flat green rectangle, so this one read as the odd one out.
+
+   The fix is scoped to the two call sites at the bottom of this file, NOT to
+   src/components/ui/Button.tsx: that primitive is used across the whole
+   product and restyling its `primary` variant would repaint every button in
+   the app. `cn()` is tailwind-merge, so a bg-/text-/rounded- passed through
+   className beats the primitive's own primary+md classes, while everything
+   the primitive carries (disabled handling, forwarded ref, focus semantics)
+   stays exactly as it was.
+
+   Two details that are easy to get wrong:
+     • NO shadow utility of any kind in the resting state. "No glow" was
+       explicit, and staying free of shadow/ring classes is also what keeps
+       computed box-shadow literally "none" — a `shadow-none` class would
+       instead compute to three transparent shadow layers, which is not the
+       same thing to anything reading the value.
+     • The focus ring is WHITE at an offset, copied from the landing/auth
+       recipe. A green ring on a green button is invisible; the offset ring
+       reads against both the green fill and the near-black dock behind it.
+   Height is deliberately unchanged (h-10 from `size="md"`): the collapsed
+   composer clears its dock column by ~12px, so growing the CTA to the
+   landing's 46px would be paid for out of the no-scroll budget. */
+const GREEN_CTA_CLASS = cn(
+  "rounded-xl border border-[#22c55e] bg-[#22c55e] font-extrabold text-[#06210f]",
+  "hover:border-[#2ecf6d] hover:bg-[#2ecf6d]",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/90 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-900",
+  // A disabled green button must not read as "a slightly darker green
+  // button" — 50% of #22c55e over the dock is still recognisably green and
+  // still looks pressable. So disabled drops the hue entirely for the
+  // surface fill + a hairline + a muted label, at full opacity so it reads
+  // as a deliberate state rather than a faded one.
+  "disabled:border-ink-700 disabled:bg-ink-800 disabled:text-ink-400 disabled:opacity-100"
+);
+
+/* The post-creation "Open your live space" button.
+ *
+ * Deliberately NOT the green CTA. It occupies the exact same slot as the
+ * green button, in a different state — so if both were solid green, the one
+ * signal that tells a host "your space already exists, this no longer
+ * creates anything" would be a text swap alone. Green is also this app's
+ * commit colour; re-entering a room that is already live is navigation, not
+ * a commit, and spending the loudest colour on it dilutes it on the button
+ * that actually does something irreversible. It still leaves the white pill
+ * behind — it is the landing's own secondary recipe (hairline, transparent,
+ * mint label), so the pair reads as one family with a clear primary. */
+const GREEN_GHOST_CLASS = cn(
+  "rounded-xl border border-ink-600 bg-transparent font-bold text-[#86efac]",
+  "hover:border-[#4ade80]/60 hover:bg-[#22c55e]/10 hover:text-[#bbf7d0]",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-2 focus-visible:ring-offset-ink-900"
+);
+
 /** Media mode every Live Space is created with.
  *
  *  The host-facing "Audio space / Video space" picker is gone: the Live
@@ -275,7 +330,14 @@ export function NewStreamPage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [backgroundUrl, setBackgroundUrl] = useState<string | null>(null);
+  /* Recording. The union survives the move from two pills to one switch so
+     the POST body's `recordingEnabled: recordOption === "LIVE_AND_RECORD"`
+     line is byte-for-byte what it was; `recording` is just the boolean view
+     of it that the switch binds to. The initial value is unchanged —
+     LIVE_ONLY, i.e. the switch is OFF and nothing is saved until the host
+     opts in. */
   const [recordOption, setRecordOption] = useState<RecordOption>("LIVE_ONLY");
+  const recording = recordOption === "LIVE_AND_RECORD";
 
   // Advanced options drawer — collapsed by default so the form
   // surface area on first paint is just the four core fields plus
@@ -1256,23 +1318,23 @@ export function NewStreamPage() {
             }}
           />
 
-          {/* Schedule (left) + Live-only / Live+Record (right) — ONE 30px row.
+          {/* Schedule (left) + Recording (right) — ONE 30px row.
               Schedule was promoted out of Advanced and given the space the old
               "Recording · Nothing is saved" caption held. Two rules govern the
               shape:
                 • ZERO added height in either schedule state. The collapsed form
-                  fits its dock column with ~14px of slack, so the picker had to
+                  fits its dock column with ~12px of slack, so the picker had to
                   live INSIDE this row, not below it — hence ONE `datetime-local`
-                  (h-7 = 28px, under the row's 30px floor set by the segmented
-                  pills) instead of the old h-11 date + h-11 time + timezone
-                  paragraph, which was ~100px+ of new height.
-                • The standalone "Recording" label is gone too. It was ~75px of
-                  the ~254px left cell and the two pills already read "Live only"
-                  and "Live + Record", so it was near-redundant — that width is
-                  what lets the picker sit here without wrapping.
-              The caption's meaning is preserved on the pills' `title` tooltips
-              (which always stated the same consequence), and the timezone note
-              the old block carried moved onto the picker's own tooltip. */}
+                  (h-7 = 28px, matching the Recording switch, which together set
+                  the row's 30px floor) instead of the old h-11 date + h-11 time
+                  + timezone paragraph, which was ~100px+ of new height.
+                • The standalone "Recording" heading is gone: the switch itself
+                  is labelled "Recording", so a separate label would say it
+                  twice — and that width is what lets the picker sit here
+                  without wrapping.
+              The timezone note the old caption carried moved onto the picker's
+              own tooltip; the recording consequence is stated beside the switch
+              and again in its tooltip. */}
           <div className="flex items-center gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
               {/* A real focusable button, not the old checkbox-in-a-label row:
@@ -1339,33 +1401,59 @@ export function NewStreamPage() {
                 </button>
               )}
             </div>
-            {/* role=group + aria-label is the ONLY thing standing in for the
-                deleted "Recording" heading, and it costs no pixels — which is
-                the point, since the row has exactly 0px of spare width (left
-                cell + gap + pills = 492 of 492). Visually the two pills are
-                self-describing; programmatically they had no group name at all
-                before this (the old <span>Recording</span> was never
-                aria-associated), so this is a net a11y gain rather than a
-                patch for the removal. */}
-            <div
-              role="group"
-              aria-label="Recording"
-              className="inline-flex shrink-0 items-center rounded-lg border border-ink-600 bg-ink-900/60 p-0.5"
-            >
-              <RecordChoice
-                active={recordOption === "LIVE_ONLY"}
-                onClick={() => setRecordOption("LIVE_ONLY")}
-                icon={<Radio size={12} />}
-                label="Live only"
-                title="Live only — nothing is saved."
-              />
-              <RecordChoice
-                active={recordOption === "LIVE_AND_RECORD"}
-                onClick={() => setRecordOption("LIVE_AND_RECORD")}
-                icon={<Disc size={12} />}
-                label="Live + Record"
-                title="Live + Record — the replay is saved to your profile."
-              />
+            {/* ── Recording ──────────────────────────────────────────────
+                ONE switch, not a two-pill segmented picker. It is the SAME
+                idiom as the Schedule control immediately to its left — same
+                role="switch", same h-7 lozenge, same "on = inverted fill" —
+                so the row reads as one family of two toggles instead of a
+                picker sitting next to a toggle.
+
+                Default OFF is preserved, not re-derived: `recordOption`
+                still initialises to "LIVE_ONLY", so a host who touches
+                nothing goes live with nothing saved, exactly as before.
+
+                The consequence copy the two pills carried only in their
+                hover tooltips now lives in TWO places: the `title` here, and
+                a visible hint beside the switch, so it no longer takes a
+                hover (or a mouse at all) to learn what the switch does.
+                Width: measured at 1680×1000 in the dock, the old two-pill
+                group was 199.9px and the switch + hint together are 174.5px,
+                so 25.4px comes back. It is NOT reclaimed by anything on the
+                right — it goes to the left cell (284 → 309.5px), whose
+                scheduled-slot summary is `flex-1 truncate` and therefore
+                elides ~25px later. Row height also drops 30 → 28px, since
+                the 24px pills inside a bordered p-0.5 group are gone and the
+                switch is the same h-7 as its Schedule neighbour. */}
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span
+                aria-hidden
+                className="whitespace-nowrap text-[10.5px] font-semibold leading-none text-ink-400"
+              >
+                {recording ? "Replay saved" : "Nothing saved"}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={recording}
+                aria-label="Recording"
+                title={
+                  recording
+                    ? "Recording on — the replay is saved to your profile. Click to go live only, saving nothing."
+                    : "Recording off — this space is live only, nothing is saved. Click to save the replay to your profile."
+                }
+                onClick={() =>
+                  setRecordOption(recording ? "LIVE_ONLY" : "LIVE_AND_RECORD")
+                }
+                className={cn(
+                  "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition",
+                  recording
+                    ? "border-white bg-white text-ink-900"
+                    : "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white"
+                )}
+              >
+                <Disc size={12} />
+                Recording
+              </button>
             </div>
           </div>
         </div>
@@ -1410,7 +1498,7 @@ export function NewStreamPage() {
               <LiveAdsField />
 
               {/* Schedule used to sit here. It now lives inline beside the
-                  Live-only / Live+Record toggle above — see that row. */}
+                  Recording switch above — see that row. */}
 
               {/* ── Super Chats ─────────────────────────────────── */}
               <div>
@@ -1792,7 +1880,7 @@ export function NewStreamPage() {
           <>
             <Button
               onClick={() => enterLiveSpace(createdStreamId)}
-              className="w-full gap-1.5"
+              className={cn("w-full gap-1.5", GREEN_GHOST_CLASS)}
             >
               <Radio size={15} /> Open your live space
             </Button>
@@ -1805,7 +1893,7 @@ export function NewStreamPage() {
           <Button
             onClick={start}
             disabled={!title.trim() || loading}
-            className="w-full"
+            className={cn("w-full", GREEN_CTA_CLASS)}
           >
             {loading
               ? mode === "NOW"
@@ -1959,48 +2047,10 @@ export function NewStreamPage() {
   );
 }
 
-/* One half of the Live-only / Live+Record segmented toggle.
- *
- * Was a 65px two-line tile (icon + title + subtitle) in a 2-up grid; now a
- * 24px pill so the whole Recording control is a single inline row. The
- * subtitle copy it used to carry ("No recording is saved" / "Save replay to
- * your profile") now lives ONLY in the hover `title` here: the caption that
- * briefly held it beside a "Recording" label was removed to make room for the
- * inline Schedule control, so these tooltips are the sole place the
- * consequence is stated — keep them saying it. Selection is shown by full
- * inversion (white fill, dark text), so which one is on reads at a glance
- * without the border cue the old tiles needed. */
-function RecordChoice({
-  active,
-  onClick,
-  icon,
-  label,
-  title,
-}: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  title: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-pressed={active}
-      className={cn(
-        "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-bold leading-none transition",
-        active
-          ? "bg-white text-ink-900"
-          : "text-ink-400 hover:bg-ink-800 hover:text-white"
-      )}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-}
+/* `RecordChoice` — one half of the old Live-only / Live+Record segmented
+   picker — lived here. It went away with the picker itself (replaced by the
+   single "Recording" switch inline in the schedule row); it had no other call
+   site in the app, so it is deleted rather than left orphaned. */
 
 /* Single privacy radio row. Mirrors the shape of the existing
    checkbox rows in the form but uses a controlled radio so only

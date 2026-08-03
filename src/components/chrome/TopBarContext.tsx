@@ -41,7 +41,10 @@ import {
 import { X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
-import { warmableLazy } from "@/components/dock/warmableLazy";
+import {
+  useFirstInputWarm,
+  warmableLazy,
+} from "@/components/dock/warmableLazy";
 import {
   SigmaTopBar,
   type TopBarWatchlist,
@@ -265,11 +268,21 @@ const goLiveModal = warmableLazy(
 const GoLiveModalView = goLiveModal.Component;
 
 /** Warms the SAME chunk both mounts above render, so a hover or an idle tick
- *  makes the next click synchronous whichever branch it takes. */
-const preloadGoLiveChunk = (): void => {
-  goLiveTakeover.warm();
-  goLiveModal.warm();
-};
+ *  makes the next click synchronous whichever branch it takes.
+ *
+ *  EXPORTED because the shell warms it as its FIRST idle entry — ahead of
+ *  the Max console, the badges storefront, the leaderboard and the two
+ *  megabyte-class modal chunks. See useIdleWarm's two-wave comment for the
+ *  measurement that motivated the ordering: warmed inside that eight-chunk
+ *  burst this took 1041ms to land, and a click before it landed got the
+ *  skeleton. Warmed alone it takes 176–200ms.
+ *
+ *  Returns a promise so the idle queue can hold the tail until it lands.
+ *  Both handles resolve the same chunk, so this is one request. */
+export const preloadGoLiveChunk = (): Promise<void> =>
+  Promise.all([goLiveTakeover.warm(), goLiveModal.warm()]).then(
+    () => undefined
+  );
 
 /** The Go Live page. NOT the fallback any more — the fallback is a modal
  *  (item 4: "loads into the docking station when available, otherwise falls
@@ -323,12 +336,19 @@ const boostOverlay = warmableLazy(
 const PurchaseDexBoostsOverlay = boostOverlay.Component;
 
 /** Everything this header can open, warmed together once the page is idle.
- *  Exported so the shell can warm the header's surfaces from one call. */
-export const warmTopBarSurfaces = (): void => {
-  preloadGoLiveChunk();
-  boostInline.warm();
-  boostOverlay.warm();
-};
+ *  Exported so the shell can warm the header's surfaces from one call.
+ *
+ *  Go Live is warmed FIRST and separately by the shell now (it is the
+ *  priority entry in AppShell's useIdleWarm list), so by the time this
+ *  runs its two handles are already resolved and cost nothing — it stays
+ *  in the call for the surfaces that mount their own header, and so this
+ *  export keeps meaning "everything the header can open". */
+export const warmTopBarSurfaces = (): Promise<void> =>
+  Promise.all([
+    preloadGoLiveChunk(),
+    boostInline.warm(),
+    boostOverlay.warm(),
+  ]).then(() => undefined);
 
 export interface TopBarSlots {
   /** Suppress the shell bar (full-frame views with their own chrome). */
@@ -518,6 +538,14 @@ export function ShellTopBar({
   // onGoLive (the Terminal's startLiveSpace) goes somewhere else entirely,
   // and warming our branches for it would be pure waste.
   const shellOwnsGoLive = !slots?.onGoLive;
+  // Hover is the LAST signal before the click, and on a page whose idle
+  // callback does not fire until its 3s timeout that is far too late to
+  // start a 238 KB chunk. The first pointermove/keydown anywhere on the
+  // page is the same signal, seconds earlier — and it warms the chunk the
+  // shell was going to download unconditionally moments later anyway, so it
+  // costs no extra bytes and nothing new lands on first paint. Measured
+  // effect and the full reasoning: useFirstInputWarm in warmableLazy.tsx.
+  useFirstInputWarm(preloadGoLiveChunk, shellOwnsGoLive);
   const warmFromEvent = useCallback(
     (target: EventTarget | null) => {
       if (!shellOwnsGoLive) return;

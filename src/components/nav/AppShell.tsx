@@ -42,7 +42,10 @@ import {
 } from "@/components/dock/DockUxContext";
 import { MaxShellOrb } from "@/components/max/MaxShellOrb";
 import { warmableLazy, useIdleWarm } from "@/components/dock/warmableLazy";
-import { warmTopBarSurfaces } from "@/components/chrome/TopBarContext";
+import {
+  preloadGoLiveChunk,
+  warmTopBarSurfaces,
+} from "@/components/chrome/TopBarContext";
 import { preloadMaxSurfaces } from "@/components/nav/LeftSidebar";
 import { preloadBadgesStorefront } from "@/components/dock/BadgesDockView";
 import { preloadDiamondLeaderboard } from "@/components/dock/DiamondLeaderboardDockView";
@@ -159,10 +162,21 @@ export function AppShell({
   // Still off the critical path — the initial bundle does not contain them;
   // they stream in behind first paint. setTimeout fallback covers browsers
   // without requestIdleCallback (older Safari).
+  //
+  // ORDER IS LOAD ORDER, and the FIRST entry is a priority slot that goes
+  // out alone (useIdleWarm warms it, waits for it, then releases the rest
+  // together). Go Live holds that slot because it is the shell's most-
+  // clicked takeover and, at 238 KB, the one most punished by sharing a
+  // window with the megabyte-class CreatePost and live-room chunks: warmed
+  // inside the old single burst it took 1041ms to land on
+  // /preview?view=foryou, so every click before ~4.3s into the page load
+  // got DockChunkSkeleton and waited. Warmed alone the same chunk takes
+  // 176–200ms. Full timeline in useIdleWarm's comment.
   useIdleWarm([
+    preloadGoLiveChunk, // ← priority: the Go Live composer, alone, first
     loadCreatePostModal,
     loadDesktopLiveRoomModal,
-    warmTopBarSurfaces, // Go Live composer + Dex Boosts (both branches)
+    warmTopBarSurfaces, // Dex Boosts (Go Live is already resolved by here)
     preloadMaxSurfaces, // Max console AND Max modal — separate chunks
     preloadBadgesStorefront,
     preloadDiamondLeaderboard,
