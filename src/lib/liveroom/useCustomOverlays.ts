@@ -21,15 +21,40 @@ const STORAGE_KEY = "sigma:custom-overlays";
 /** Preset slots in the live-room Overlays menu (Preset 1..N). */
 export const MAX_OVERLAYS = 5;
 
-/** Recommended overlay canvas — matches the 16:9 camera the room publishes, so
- *  a branded overlay lines up over the video screen. Surfaced as the hover /
- *  tooltip hint in the upload UI. */
+/** Recommended overlay canvas.
+ *
+ *  WHY NOT 16:9. The old recommendation was 1920 × 1080, which does NOT match
+ *  the surface it lands on. The room's video panel is `width: 100%` of the
+ *  520px room shell with a FIXED 288px height (ContentSlot PANEL_HEIGHT_PX),
+ *  which measures 486 × 288 in both the dock and the modal — exactly 27:16
+ *  (1.6875). A 16:9 source (1.7778) is 5.4% too wide for that box, so every
+ *  1920 × 1080 overlay lost a strip off its left and right edges.
+ *
+ *  27:16 is the ONE aspect that is stable across presentations: the room shell
+ *  is a locked 520px wide, so the panel never changes shape. FULLSCREEN is the
+ *  exception — it fills the viewport, so its aspect is whatever the viewer's
+ *  screen is (measured 1678 × 998 ≈ 1.681 on a 1680 × 1000 desktop, but 1.778
+ *  on a 16:9 monitor and wider still on an ultrawide). Nothing can fill a
+ *  variable-aspect box edge-to-edge without cropping or stretching, which is
+ *  precisely why the renderer uses `object-contain` (see ContentSlot): the art
+ *  is never cut off and never distorted, and at 27:16 it fills the panel
+ *  exactly in the surface hosts actually use most.
+ *
+ *  2160 × 1280 is 27:16 to the pixel — 4.4× the panel's CSS size, so it stays
+ *  sharp on high-DPR screens and when blown up to fullscreen.
+ *
+ *  SAFE AREA: fullscreen letterboxes by a few percent on non-27:16 screens, so
+ *  keep logos and text inside the middle ~90% and let decorative frame edges
+ *  run to the bleed. */
 export const OVERLAY_RECOMMENDED = {
-  width: 1920,
-  height: 1080,
-  ratio: "16:9",
-  label: "1920 × 1080 px (16:9)",
-  hint: "Recommended: 1920 × 1080 px (16:9), transparent PNG. It fills the video screen edge-to-edge.",
+  width: 2160,
+  height: 1280,
+  ratio: "27:16",
+  label: "2160 × 1280 px (27:16)",
+  hint: "Recommended: 2160 × 1280 px (27:16), transparent PNG — the exact shape of the room's video screen, so it fills it edge-to-edge. It scales to fullscreen without stretching or cropping; keep logos and text inside the middle 90% so nothing is clipped on wider screens.",
+  /** Fraction of the canvas guaranteed visible in every presentation. Anything
+   *  outside this is bleed and may letterbox away in fullscreen. */
+  safeAreaPct: 90,
 } as const;
 
 export interface CustomOverlay {

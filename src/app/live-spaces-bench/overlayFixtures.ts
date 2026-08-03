@@ -2,9 +2,12 @@
 //
 // These are SELF-CONTAINED SVG data URIs — no network, no upload endpoint, no
 // S3 — so the bench can fill the room's ⋯ → Overlays preset slots on a machine
-// with nothing configured. They are shaped like the real thing: 1920×1080
-// (OVERLAY_RECOMMENDED), mostly transparent, with the busy area kept out of the
-// middle so the camera feed stays readable underneath.
+// with nothing configured. They are shaped like the real thing —
+// OVERLAY_RECOMMENDED's 2160×1280 (27:16), the exact aspect of the room's video
+// panel — mostly transparent, with the busy area kept out of the middle so the
+// camera feed stays readable underneath. Authoring them at the recommended
+// canvas is the point: the bench is where overlay framing gets checked, so a
+// fixture in the wrong aspect would validate the wrong thing.
 //
 // They go into the SAME localStorage store the create-a-space form writes
 // (`sigma:custom-overlays`, via useCustomOverlays) — the bench does not invent a
@@ -12,12 +15,15 @@
 // it grants nobody anything, because APPLYING an overlay is still the host-only
 // ⋯ → Overlays menu inside the room.
 
+import { OVERLAY_RECOMMENDED } from "@/lib/liveroom/useCustomOverlays";
+
 function svgDataUri(svg: string): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg.replace(/\s+/g, " ").trim())}`;
 }
 
-const W = 1920;
-const H = 1080;
+// Single source of truth — if the recommended canvas moves, these move with it.
+const W = OVERLAY_RECOMMENDED.width;
+const H = OVERLAY_RECOMMENDED.height;
 
 /** Full-bleed broadcast frame — corner brackets + a LIVE lockup top-left. */
 const FRAME = svgDataUri(`
