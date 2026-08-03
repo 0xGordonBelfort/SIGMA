@@ -3,17 +3,31 @@
 // Long-press reaction picker for the like button.
 //
 // Behavior:
-//   - Desktop: single tap toggles ❤️ exactly like before — no picker
-//     ever opens. Keeps muscle memory + screen-reader semantics intact.
-//   - Mobile (touch): single tap toggles ❤️; touch-and-hold for ~450ms
-//     pops a 9-emoji picker above the button. Tapping any emoji sets
-//     it as the reaction (replacing the previous one if any).
+//   - Single tap/click toggles ❤️ on EVERY input type — muscle memory
+//     and screen-reader semantics unchanged.
+//   - Press-and-HOLD for ~450ms pops the 11-emoji picker above the
+//     button. Tapping any emoji sets it as the reaction (replacing the
+//     previous one if any).
+//
+// Long CLICK, not just long TAP: this used to gate on `touchstart`, so
+// the picker was reachable on phones only and a desktop mouse-hold did
+// nothing. It now gates on POINTER events, which cover mouse, pen and
+// touch from one code path, with `pointerType`-agnostic timing. The
+// synthesized click that follows the hold is still swallowed by the
+// `fireLongPress` guard so releasing never also toggles the heart.
 //
 // Counts: API treats every emoji as one "like" so the points engine
-// stays unchanged (3 points per liker per post, no double-counting on
-// emoji swap). The button label shows the total reaction count;
-// the row of chips beneath the post (rendered separately by
-// <ReactionSummary>) shows the per-emoji breakdown.
+// stays unchanged (one Like row per liker per post, no double-counting
+// on emoji swap). The button label shows the total reaction count;
+// the Facebook-style pile beneath the post (rendered separately by
+// <ReactionSummary>) shows the top-3 emoji + the total.
+//
+// The DIAMOND REWARD (heart flutter + diamond explosion) is fired by the
+// HOST, not here — this component only reports WHERE the press happened
+// via the second `onSetReaction` argument (the heart pill's rect), so
+// the host can hand it to the rewards bus as `heartRect`. Passing the
+// rect back through the existing callback is a smaller seam than
+// forwarding a ref out of a component that owns its own DOM.
 
 import { useEffect, useRef, useState } from "react";
 import { Heart } from "lucide-react";
@@ -59,8 +73,15 @@ export function ReactionButton({
   reactionEmoji: string | null;
   count: number;
   /** Called with the chosen emoji — also handles toggling the heart on
-   *  short-tap (caller decides whether to clear or apply). */
-  onSetReaction: (emoji: ReactionEmoji) => void;
+   *  short-tap (caller decides whether to clear or apply).
+   *
+   *  `heartRect` is the live bounding box of the heart pill at press
+   *  time. The host feeds it to the diamond-rewards bus so the heart
+   *  cue flutters up from the button the user actually pressed (the
+   *  picker's own emoji buttons report the HEART's rect too, not their
+   *  own — the cue always rises off the pill). Optional so existing
+   *  callers that ignore it keep compiling. */
+  onSetReaction: (emoji: ReactionEmoji, heartRect?: DOMRect | null) => void;
   /** Called when the viewer short-taps an already-liked button. */
   onClear: () => void;
 }) {
@@ -68,6 +89,10 @@ export function ReactionButton({
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fireLongPress = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  /** The heart pill's live rect — the origin of the reward animation. */
+  const heartRect = () => btnRef.current?.getBoundingClientRect() ?? null;
 
   // Close picker on outside tap / Esc.
   useEffect(() => {
@@ -87,36 +112,36 @@ export function ReactionButton({
     };
   }, [pickerOpen]);
 
-  // Touch-only long-press detection. Pointer events with `pointerType`
-  // would also fire for mouse, but we want desktop to keep its
-  // single-tap behavior. We gate on touchstart so a desktop user
-  // holding the mouse button never triggers the picker.
-  function onTouchStart() {
-    fireLongPress.current = false;
-    if (longPressTimer.current) clearTimeout(longPressTimer.current);
-    longPressTimer.current = setTimeout(() => {
-      fireLongPress.current = true;
-      setPickerOpen(true);
-    }, LONG_PRESS_MS);
-  }
-  function onTouchEnd() {
-    if (longPressTimer.current) {
-      clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
-    }
-  }
-  function onTouchCancel() {
+  // POINTER-based long-press detection — one code path for mouse, pen
+  // and touch, so the founder's "long click" works on desktop and the
+  // original touch-and-hold keeps working on phones. (This used to gate
+  // on `touchstart`, which is why a mouse-hold never opened the picker.)
+  function cancelLongPress() {
     if (longPressTimer.current) {
       clearTimeout(longPressTimer.current);
       longPressTimer.current = null;
     }
   }
 
+  function onPointerDown(e: React.PointerEvent) {
+    // Primary button only — a right-click/middle-click hold must not
+    // arm the picker (right-click also opens the context menu we
+    // preventDefault below).
+    if (e.button !== 0) return;
+    fireLongPress.current = false;
+    cancelLongPress();
+    longPressTimer.current = setTimeout(() => {
+      longPressTimer.current = null;
+      fireLongPress.current = true;
+      setPickerOpen(true);
+    }, LONG_PRESS_MS);
+  }
+
   function handleClick(e: React.MouseEvent) {
-    // Suppress the click that follows the long-press release on mobile
-    // browsers (they synthesize a click after touchend even when the
-    // long-press timer fired). Without this, the picker would open and
-    // immediately race a click event that toggles the heart.
+    // Suppress the click that follows the long-press release. Browsers
+    // synthesize a click on pointerup (and after touchend) even when the
+    // long-press timer already fired — without this, the picker would
+    // open and immediately race a click that toggles the heart.
     if (fireLongPress.current) {
       fireLongPress.current = false;
       e.preventDefault();
@@ -125,18 +150,20 @@ export function ReactionButton({
     if (liked) {
       onClear();
     } else {
-      onSetReaction("❤️");
+      onSetReaction("❤️", heartRect());
     }
   }
 
   return (
     <div ref={rootRef} className="relative inline-flex">
       <button
+        ref={btnRef}
         type="button"
         onClick={handleClick}
-        onTouchStart={onTouchStart}
-        onTouchEnd={onTouchEnd}
-        onTouchCancel={onTouchCancel}
+        onPointerDown={onPointerDown}
+        onPointerUp={cancelLongPress}
+        onPointerLeave={cancelLongPress}
+        onPointerCancel={cancelLongPress}
         onContextMenu={(e) => e.preventDefault()}
         aria-label={liked ? "Remove reaction" : "Like"}
         className={cn(
@@ -166,8 +193,12 @@ export function ReactionButton({
               type="button"
               role="menuitem"
               onClick={() => {
+                // Capture the heart pill's rect BEFORE closing — the
+                // reward cue always rises off the pill, never off the
+                // picker chip that was tapped.
+                const r = heartRect();
                 setPickerOpen(false);
-                onSetReaction(e);
+                onSetReaction(e, r);
               }}
               className={cn(
                 "h-8 w-8 rounded-full inline-flex items-center justify-center text-[18px] leading-none transition active:scale-95",
@@ -186,9 +217,25 @@ export function ReactionButton({
   );
 }
 
+/** Facebook caps its reaction pile at three faces before the count. */
+const PILE_MAX = 3;
+
 /**
- * Facebook-style reaction summary row — small chips under the post body
- * showing the top emojis + their counts. Empty array → renders nothing.
+ * Facebook-style reaction PILE — up to three OVERLAPPING emoji discs,
+ * most-used first, with the TOTAL reaction count beside them. Empty
+ * array → renders nothing, so untouched posts stay clean.
+ *
+ * This replaces the old one-chip-per-emoji wrap row (which could print
+ * nine separate bordered chips with nine separate numbers). Facebook's
+ * grammar is a single compact cluster: the faces tell you WHAT people
+ * felt, the one number tells you HOW MANY — so the count here is the
+ * SUM across every emoji, not a per-emoji breakdown.
+ *
+ * Stacking details: the leading (most-used) disc sits ON TOP, so the
+ * z-index counts DOWN across the row; each disc carries a ring in the
+ * surface colour so the overlap reads as separation rather than mush.
+ * The viewer's own emoji keeps a red-tinted ring so they can still see
+ * which one is theirs at a glance.
  */
 export function ReactionSummary({
   reactions,
@@ -199,22 +246,36 @@ export function ReactionSummary({
 }) {
   const visible = reactions.filter((r) => r.count > 0);
   if (visible.length === 0) return null;
+  // Total is the sum over ALL emoji — including the ones that didn't
+  // make the top-3 pile, exactly like Facebook.
+  const total = visible.reduce((sum, r) => sum + r.count, 0);
+  const pile = [...visible]
+    .sort((a, b) => b.count - a.count)
+    .slice(0, PILE_MAX);
   return (
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      {visible.slice(0, 9).map((r) => (
-        <span
-          key={r.emoji}
-          className={cn(
-            "inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] tabular-nums",
-            viewerEmoji === r.emoji
-              ? "border-red-500/60 bg-red-500/10 text-white"
-              : "border-ink-600 bg-ink-900/40 text-ink-200"
-          )}
-        >
-          <span className="text-[13px] leading-none">{r.emoji}</span>
-          <span className="font-bold">{formatCount(r.count)}</span>
-        </span>
-      ))}
+    <div className="mt-2 flex items-center gap-1.5" data-reaction-pile>
+      <span className="flex items-center">
+        {pile.map((r, i) => (
+          <span
+            key={r.emoji}
+            title={`${r.emoji} ${formatCount(r.count)}`}
+            data-reaction-pile-emoji={r.emoji}
+            className={cn(
+              "inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-ink-800 text-[11px] leading-none ring-1",
+              // Overlap every disc after the first.
+              i > 0 && "-ml-1.5",
+              viewerEmoji === r.emoji ? "ring-red-500/70" : "ring-ink-600"
+            )}
+            // Most-used disc on top; each subsequent one tucks behind.
+            style={{ zIndex: PILE_MAX - i }}
+          >
+            {r.emoji}
+          </span>
+        ))}
+      </span>
+      <span className="text-[11px] font-bold tabular-nums text-ink-300">
+        {formatCount(total)}
+      </span>
     </div>
   );
 }
