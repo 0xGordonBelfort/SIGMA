@@ -281,7 +281,7 @@ export function ExpandedMarketModal({
                     className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
                   >
                     <Quote size={14} />
-                    Quote post
+                    Quote Post
                   </button>
                   <button
                     type="button"
