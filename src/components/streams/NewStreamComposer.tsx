@@ -8,6 +8,7 @@ import {
   useState,
   useRef,
 } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
   Camera,
@@ -40,6 +41,7 @@ import {
   TokenLinkField,
   type LinkedToken,
 } from "@/components/streams/TokenLinkField";
+import { ScheduleWheel, fromKeys } from "@/components/streams/ScheduleWheel";
 
 type RecordOption = "LIVE_ONLY" | "LIVE_AND_RECORD";
 type Mode = "NOW" | "SCHEDULE";
@@ -109,6 +111,78 @@ function defaultScheduleLocal(): { date: string; time: string } {
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
   return { date: `${yyyy}-${mm}-${dd}`, time: "09:00" };
+}
+
+/** One human-readable line for a `scheduleDate` / `scheduleTime` pair, e.g.
+ *  "Tue, Aug 4, 9:00 AM". Empty string when the pair is unset or malformed —
+ *  callers render their own placeholder rather than an "Invalid Date".
+ *
+ *  Goes through ScheduleWheel's `fromKeys` (numeric Date constructor) on
+ *  purpose: `new Date("2026-08-04")` is parsed as UTC midnight by spec, so
+ *  formatting the string form would show the previous day to anyone west of
+ *  Greenwich. */
+function formatSlot(
+  date: string,
+  time: string,
+  opts?: Intl.DateTimeFormatOptions
+): string {
+  const d = fromKeys(date, time);
+  if (!d) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    ...opts,
+  }).format(d);
+}
+
+/** The element that actually scrolls behind the composer.
+ *
+ *  Walks ancestors and prefers the first one that is CURRENTLY overflowing,
+ *  falling back to the first `overflow-y: auto|scroll` box. Both halves are
+ *  load-bearing in the dock: GoLiveDockView wraps the composer in its own
+ *  `overflow-y-auto` div, but that div sits in an auto-height frame so it
+ *  never scrolls — the real scroller is AppShell's `[data-testid=dock-shell]`
+ *  further up. With the form collapsed nothing overflows at all, and then the
+ *  inner box is the right answer because it is the same size as the visible
+ *  slice anyway. */
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  let fallback: HTMLElement | null = null;
+  let node = el?.parentElement ?? null;
+  while (node) {
+    const oy = getComputedStyle(node).overflowY;
+    if (oy === "auto" || oy === "scroll") {
+      if (node.scrollHeight - node.clientHeight > 1) return node;
+      if (!fallback) fallback = node;
+    }
+    node = node.parentElement;
+  }
+  return fallback;
+}
+
+/** Where to park the docked schedule sheet, in the composer root's own
+ *  coordinate space — i.e. the slice of the composer the user can actually
+ *  SEE right now.
+ *
+ *  This is why the docked sheet is `position: absolute` and not `fixed`: the
+ *  dock column lives inside a transformed ancestor (AppShell animates the
+ *  aside), and a transform is a containing block for fixed descendants, so a
+ *  `fixed inset-0` sheet does NOT cover the viewport — it lands wherever that
+ *  transform puts it. Absolute + a measured box keeps the sheet inside the
+ *  takeover, which is what the dock wants anyway: one coherent surface. */
+function measureSheetBox(
+  root: HTMLElement | null
+): { top: number; height: number } | null {
+  if (!root) return null;
+  const scroller = findScrollParent(root);
+  if (!scroller) return { top: 0, height: root.clientHeight };
+  const rootTop = root.getBoundingClientRect().top;
+  const r = scroller.getBoundingClientRect();
+  // clientTop/clientHeight = the scroller's PADDING box, so a bordered
+  // scroller (dock-shell has a 1px border) doesn't shift the sheet.
+  return { top: r.top + scroller.clientTop - rootTop, height: scroller.clientHeight };
 }
 
 /* ─── The takeover this composer is mounted in ─────────────────────────────
@@ -214,6 +288,118 @@ export function NewStreamPage() {
   const [scheduleDate, setScheduleDate] = useState(initialSchedule.date);
   const [scheduleTime, setScheduleTime] = useState(initialSchedule.time);
 
+  /* ─── The schedule wheel sheet ──────────────────────────────────────────
+   * Tapping "Schedule" no longer flips `mode` on the spot — it opens the
+   * carousel wheel, and only CONFIRMING writes the picked slot into
+   * scheduleDate / scheduleTime and sets mode = "SCHEDULE". Cancel and Escape
+   * leave every one of those three untouched, so the form can never end up
+   * half-scheduled.
+   *
+   * The wheel edits a DRAFT pair rather than the committed state for exactly
+   * that reason: ScheduleWheel is controlled and reports corrections through
+   * onChange (a past or malformed value comes straight back as the earliest
+   * valid slot), so pointing it at the real state would mutate the form the
+   * moment the sheet opened — Cancel would already be too late.
+   *
+   * WHICH SURFACE: `goLiveSurface` is non-null exactly inside the Docking
+   * Station takeover. There the sheet is an ABSOLUTE overlay layered over the
+   * composer's own takeover (see measureSheetBox for why not `fixed`) — it
+   * must never be a second dock override, which would EVICT this composer and
+   * bin a half-filled form. Off the dock (the standalone /streams/new page)
+   * it is a portaled, centred modal with a scrim. */
+  const docked = goLiveSurface !== null;
+  // Both of these are read ONLY inside markup that requires mode ===
+  // "SCHEDULE" or an open sheet — i.e. never on a first/SSR render — so the
+  // client's zone can't disagree with the server's during hydration.
+  const localTimeZone = useMemo(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    []
+  );
+  const scheduledLabel = formatSlot(scheduleDate, scheduleTime);
+  const [wheelOpen, setWheelOpen] = useState(false);
+  const [draftDate, setDraftDate] = useState(initialSchedule.date);
+  const [draftTime, setDraftTime] = useState(initialSchedule.time);
+  const [sheetBox, setSheetBox] = useState<{
+    top: number;
+    height: number;
+  } | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  /** What opened the sheet, so closing it can hand focus straight back.
+   *  Recorded from the trigger's own click rather than read off
+   *  `document.activeElement` at open time: a mouse-driven open may leave
+   *  the document focused on <body>, and "restore to body" is a focus black
+   *  hole — the next Tab restarts at the top of the page. */
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  // createPortal needs a DOM that exists — guarded so the server render and
+  // the first client render agree.
+  const [portalReady, setPortalReady] = useState(false);
+  useEffect(() => setPortalReady(true), []);
+
+  // While the sheet is open: nothing behind it scrolls, and the docked sheet
+  // keeps covering the visible slice if the window is resized under it.
+  useEffect(() => {
+    if (!wheelOpen) return;
+    const scroller = docked ? findScrollParent(rootRef.current) : null;
+    const prevScroller = scroller?.style.overflowY ?? "";
+    if (scroller) scroller.style.overflowY = "hidden";
+    const prevBody = document.body.style.overflow;
+    if (!docked) document.body.style.overflow = "hidden";
+    const onResize = () => setSheetBox(measureSheetBox(rootRef.current));
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (scroller) scroller.style.overflowY = prevScroller;
+      if (!docked) document.body.style.overflow = prevBody;
+    };
+  }, [wheelOpen, docked]);
+
+  // Focus moves INTO the sheet on open and back to whatever opened it on
+  // close (the toggle and the summary chip both survive the mode flip, so the
+  // restore target is always still in the DOM). Escape cancels; Tab cycles
+  // inside the sheet instead of walking off into the form behind it.
+  //
+  // Capture phase + stopPropagation so the Escape belongs to the sheet alone
+  // and never reaches a surface that would close the whole takeover.
+  useEffect(() => {
+    if (!wheelOpen) return;
+    const restoreTo =
+      restoreFocusRef.current ?? (document.activeElement as HTMLElement | null);
+    sheetRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setWheelOpen(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const el = sheetRef.current;
+      if (!el) return;
+      const f = Array.from(
+        el.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((n) => !n.hasAttribute("disabled"));
+      if (!f.length) return;
+      const first = f[0];
+      const last = f[f.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || active === el)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      restoreTo?.focus?.();
+    };
+  }, [wheelOpen]);
+
   // Super Chats — defaults to enabled with USDC routed to the host's
   // saved personal wallet. Charity flow opts into a custom address.
   const [superChatsEnabled, setSuperChatsEnabled] = useState(true);
@@ -294,13 +480,18 @@ export function NewStreamPage() {
     "COMMUNITY"
   );
 
-  // Post-go-live share modal — when the user has "Share to timeline"
-  // checked AND is going live now, suppress the auto-post on the
-  // create call and pop a Quote modal so they can pair the share
-  // with text.
-  const [sharePrompt, setSharePrompt] = useState<null | { streamId: string }>(
-    null
-  );
+  // Post-create share composer — the auto-post on the create call is
+  // suppressed and this Quote modal pops instead, so the host can pair the
+  // share with text. Both kinds of space use it: a NOW space lands in its
+  // room afterwards, a SCHEDULE space lands on its edit page. `scheduled`
+  // is what tells submitShare which — it must NOT be re-read off `mode`,
+  // because `mode` is still live form state the host could flip while the
+  // composer is open, and the space that was actually created would then be
+  // handed the wrong destination.
+  const [sharePrompt, setSharePrompt] = useState<null | {
+    streamId: string;
+    scheduled: boolean;
+  }>(null);
   const [shareQuote, setShareQuote] = useState("");
   const [sharingPost, setSharingPost] = useState(false);
 
@@ -581,6 +772,40 @@ export function NewStreamPage() {
     goLiveSurface?.close();
   }
 
+  /** Open the wheel on the slot the form currently holds. Measured here, in
+   *  the click handler, rather than in a layout effect: the box is known
+   *  synchronously with the state that opens the sheet, so the sheet's first
+   *  paint is already in the right place. */
+  function openScheduleWheel(e?: React.MouseEvent<HTMLElement>) {
+    // Read synchronously: React nulls `currentTarget` once the handler
+    // returns. Both triggers (the switch and the summary chip) survive the
+    // mode flip, so this node is still in the DOM when the sheet closes.
+    restoreFocusRef.current =
+      (e?.currentTarget as HTMLElement | undefined) ?? null;
+    setDraftDate(scheduleDate);
+    setDraftTime(scheduleTime);
+    setSheetBox(measureSheetBox(rootRef.current));
+    setWheelOpen(true);
+  }
+
+  /** Close and change NOTHING — not the slot, not `mode`. */
+  function cancelScheduleWheel() {
+    setWheelOpen(false);
+  }
+
+  /** The sheet's "Schedule" button: the draft becomes the real slot and the
+   *  form switches to SCHEDULE mode. This is the ONLY path that turns
+   *  scheduling on, so mode and the slot always agree. */
+  function confirmSchedule() {
+    setScheduleDate(draftDate);
+    setScheduleTime(draftTime);
+    setMode("SCHEDULE");
+    setWheelOpen(false);
+    // A stale "Scheduled time must be in the future." from an earlier submit
+    // is answered by this pick — clearing it here keeps the two in step.
+    setError(null);
+  }
+
   async function start() {
     setError(null);
 
@@ -651,10 +876,17 @@ export function NewStreamPage() {
 
     // For "Go live now" + "Share to timeline" we DON'T have the API
     // create the share post automatically — pop the Quote modal first
-    // so the user can pair the share with text. SCHEDULED streams
-    // keep the auto-share behavior since there's no live room to
-    // drop into.
-    const promptForQuote = shareToTimeline && mode === "NOW";
+    // so the user can pair the share with text.
+    //
+    // SCHEDULED spaces now take that same composer UNCONDITIONALLY: the
+    // founder's handoff is "confirm Schedule → the timeline post composer, so
+    // they can quote or add context before the scheduled space goes live",
+    // and a heads-up post is the whole point of announcing a space in
+    // advance. That makes suppressing the server-side auto-share mandatory
+    // rather than optional here — with both on, a host who left "Share to
+    // timeline" checked would get TWO posts for one space. A host who
+    // unchecked it still gets the composer, and Skip still posts nothing.
+    const promptForQuote = mode === "SCHEDULE" || shareToTimeline;
 
     setLoading(true);
     try {
@@ -733,10 +965,12 @@ export function NewStreamPage() {
       }
 
       if (mode === "SCHEDULE") {
-        // Scheduled spaces have no room to enter yet: keep the existing hop to
-        // the edit page. In the dock, useDockOrModal's pathname cleanup drops
-        // the takeover as the route changes.
-        router.replace(`/streams/${streamId}/edit?created=1`);
+        // Scheduled spaces have no room to enter yet, and the hop to the edit
+        // page is still where they land — but they now go through the timeline
+        // post composer FIRST (the same one the live path uses), so the host
+        // can announce the space while it is fresh. submitShare owns the
+        // edit-page hop from here; see `scheduled` on sharePrompt.
+        setSharePrompt({ streamId, scheduled: true });
         return;
       }
 
@@ -745,7 +979,7 @@ export function NewStreamPage() {
       setCreatedStreamId(streamId);
 
       if (promptForQuote) {
-        setSharePrompt({ streamId });
+        setSharePrompt({ streamId, scheduled: false });
         return;
       }
 
@@ -761,9 +995,22 @@ export function NewStreamPage() {
 
   async function submitShare(skip: boolean) {
     if (!sharePrompt) return;
-    const streamId = sharePrompt.streamId;
-    if (skip) {
+    const { streamId, scheduled } = sharePrompt;
+    /** Where the host goes once the post is dealt with. A LIVE space has a
+     *  room to enter; a SCHEDULED one does not exist as a room yet, so it
+     *  keeps the hop to its edit page — the destination this composer was
+     *  inserted in front of. */
+    const leave = () => {
+      if (scheduled) {
+        // In the dock, useDockOrModal's pathname cleanup drops the takeover
+        // as the route changes.
+        router.replace(`/streams/${streamId}/edit?created=1`);
+        return;
+      }
       enterLiveSpace(streamId);
+    };
+    if (skip) {
+      leave();
       return;
     }
     setSharingPost(true);
@@ -779,16 +1026,82 @@ export function NewStreamPage() {
         }),
       });
     } catch {
-      /* land in the live room either way */
+      /* move on either way */
     } finally {
-      // Both paths end in the room — the space is already LIVE; a failed share
-      // post must not hold the host outside their own space.
-      enterLiveSpace(streamId);
+      // Both paths leave — the space already EXISTS; a failed share post must
+      // not strand the host on a form for a space that was created.
+      leave();
     }
   }
 
+  /* The wheel sheet's contents — ONE panel, worn by two chromes (the docked
+     absolute overlay and the portaled modal) so the two presentations cannot
+     drift apart. Built unconditionally; it is only ever MOUNTED while
+     `wheelOpen`, which is also what remounts ScheduleWheel on every open so
+     its "earliest allowed moment" is re-read from the clock each time. */
+  const schedulePanel = (
+    <div
+      ref={sheetRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Pick a date and time"
+      tabIndex={-1}
+      className="relative w-full max-w-[420px] rounded-2xl border border-ink-600 bg-ink-900 p-3 shadow-[0_24px_60px_rgba(0,0,0,0.7)] outline-none"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="inline-flex items-center gap-1.5 text-sm font-extrabold tracking-tight text-white">
+          <Calendar size={14} /> Schedule this space
+        </h2>
+        <button
+          type="button"
+          onClick={cancelScheduleWheel}
+          aria-label="Cancel scheduling"
+          title="Cancel"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-ink-600 text-ink-300 transition hover:border-white/30 hover:text-white"
+        >
+          <X size={14} />
+        </button>
+      </div>
+
+      <ScheduleWheel
+        value={{ date: draftDate, time: draftTime }}
+        onChange={(v) => {
+          setDraftDate(v.date);
+          setDraftTime(v.time);
+        }}
+      />
+
+      <p className="mt-2 text-center text-[11px] leading-snug text-ink-400">
+        {formatSlot(draftDate, draftTime, { weekday: "long", month: "long" }) ||
+          "Pick a future date and time."}
+        <span className="ml-1 text-ink-500">({localTimeZone})</span>
+      </p>
+
+      <div className="mt-3 flex gap-2">
+        <button
+          type="button"
+          onClick={cancelScheduleWheel}
+          className="h-9 flex-1 rounded-full border border-ink-600 text-sm font-semibold text-white transition hover:bg-ink-800"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={confirmSchedule}
+          className="inline-flex h-9 flex-[2] items-center justify-center gap-1.5 rounded-full bg-white text-sm font-bold text-ink-900 transition hover:bg-ink-200"
+        >
+          <Calendar size={14} /> Schedule
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="max-w-xl mx-auto pb-12">
+    // `relative` is the docked sheet's anchor — see measureSheetBox. It has no
+    // other effect here: nothing else in this subtree is absolutely
+    // positioned against an outer box, and `position: fixed` descendants
+    // (the share composer) are unaffected by a positioned ancestor.
+    <div ref={rootRef} className="relative max-w-xl mx-auto pb-12">
       <h1 className="text-2xl font-bold mb-1">
         {mode === "NOW" ? "Go live" : "Schedule a space"}
       </h1>
@@ -970,12 +1283,25 @@ export function NewStreamPage() {
                 role="switch"
                 aria-checked={mode === "SCHEDULE"}
                 aria-label="Schedule for later"
+                aria-haspopup={mode === "SCHEDULE" ? undefined : "dialog"}
                 title={
                   mode === "SCHEDULE"
                     ? "Scheduled for later — click to go live immediately instead."
                     : "Schedule for later — pick a future date and time instead of going live now."
                 }
-                onClick={() => setMode(mode === "SCHEDULE" ? "NOW" : "SCHEDULE")}
+                /* ON → OFF is still one tap on this same switch, unchanged:
+                   the toggle stays the way back to "go live now", and it is
+                   the inverted (filled) pill while scheduling is on. OFF → ON
+                   no longer happens HERE, though — it opens the wheel, and
+                   confirming there is what flips the switch. A schedule with
+                   no slot behind it isn't a state worth being able to reach. */
+                onClick={(e) => {
+                  if (mode === "SCHEDULE") {
+                    setMode("NOW");
+                    return;
+                  }
+                  openScheduleWheel(e);
+                }}
                 className={cn(
                   "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition",
                   mode === "SCHEDULE"
@@ -988,30 +1314,29 @@ export function NewStreamPage() {
               </button>
 
               {mode === "SCHEDULE" && (
-                /* One control, not two: `datetime-local` yields
-                   "YYYY-MM-DDTHH:mm", which splits straight back into the
-                   existing scheduleDate / scheduleTime state, so the submit
-                   path (`new Date(`${scheduleDate}T${scheduleTime}`)`) and the
-                   SCHEDULE branch that routes to /streams/[id]/edit are
-                   untouched by this move. */
-                <input
-                  type="datetime-local"
-                  aria-label="Scheduled date and time"
-                  title={`Scheduled start, in your local timezone (${Intl.DateTimeFormat().resolvedOptions().timeZone}). Followers see the local conversion automatically.`}
-                  value={
-                    scheduleDate && scheduleTime
-                      ? `${scheduleDate}T${scheduleTime}`
-                      : ""
+                /* A READ-ONLY summary, not an input. The wheel is now the one
+                   way to pick a slot, so a second editable control beside it
+                   would be a second source of truth (and `datetime-local`
+                   renders a whole native picker of its own on click). Same
+                   28px box, same flex-1 slot, same state — it just re-opens
+                   the wheel instead of editing in place, which is what keeps
+                   the row at 30px and the dock free of scroll in BOTH
+                   schedule states. */
+                <button
+                  type="button"
+                  onClick={openScheduleWheel}
+                  aria-haspopup="dialog"
+                  aria-expanded={wheelOpen}
+                  aria-label={
+                    scheduledLabel
+                      ? `Scheduled for ${scheduledLabel} — change`
+                      : "Pick a scheduled date and time"
                   }
-                  onChange={(e) => {
-                    const [nextDate, nextTime] = e.target.value.split("T");
-                    setScheduleDate(nextDate ?? "");
-                    // Some engines append :ss — the submit path and the state
-                    // both want HH:mm.
-                    setScheduleTime((nextTime ?? "").slice(0, 5));
-                  }}
-                  className="h-7 min-w-0 flex-1 rounded-lg border border-ink-600 bg-ink-800 px-1.5 text-[11.5px] text-white transition focus:border-white focus:outline-none"
-                />
+                  title={`Scheduled start, in your local timezone (${localTimeZone}). Followers see the local conversion automatically. Click to change.`}
+                  className="h-7 min-w-0 flex-1 truncate rounded-lg border border-ink-600 bg-ink-800 px-2 text-left text-[11.5px] font-semibold text-white transition hover:border-white/40 focus:border-white focus:outline-none"
+                >
+                  {scheduledLabel || "Pick a date and time"}
+                </button>
               )}
             </div>
             {/* role=group + aria-label is the ONLY thing standing in for the
@@ -1498,8 +1823,48 @@ export function NewStreamPage() {
         )}
       </div>
 
-      {/* Share-to-timeline modal — appears after Go Live when the user
-          opted in to sharing. Optional quote text mirrors any other post. */}
+      {/* ── The schedule wheel ────────────────────────────────────────────
+          DOCKED: an absolute overlay inside the composer's OWN takeover,
+          covering exactly the slice of the dock column the user can see. Not
+          a second dock override (that would evict this composer and bin the
+          half-filled form), and not `fixed` (trapped by the dock's transform
+          containing block — see measureSheetBox).
+          NOT DOCKED: a portaled, centred modal over the standalone page. */}
+      {wheelOpen &&
+        (docked ? (
+          <div
+            className="absolute inset-x-0 z-40 flex items-center justify-center px-3"
+            style={{
+              top: sheetBox?.top ?? 0,
+              height: sheetBox?.height ?? undefined,
+            }}
+          >
+            <button
+              type="button"
+              aria-label="Cancel scheduling"
+              onClick={cancelScheduleWheel}
+              className="absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
+            />
+            {schedulePanel}
+          </div>
+        ) : portalReady ? (
+          createPortal(
+            <div className="fixed inset-0 z-[130] flex items-center justify-center p-4">
+              <button
+                type="button"
+                aria-label="Cancel scheduling"
+                onClick={cancelScheduleWheel}
+                className="absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
+              />
+              {schedulePanel}
+            </div>,
+            document.body
+          )
+        ) : null)}
+
+      {/* Share-to-timeline composer — appears after the space is created,
+          for a live space AND a scheduled one. Optional quote text mirrors
+          any other post. */}
       {sharePrompt && (
         <div
           className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
@@ -1524,15 +1889,32 @@ export function NewStreamPage() {
               </button>
             </div>
             <div className="px-4 pb-3">
+              {/* Same composer, honest copy for each kind of space: one is
+                  already live, the other is an invitation to a slot. */}
               <p className="text-xs text-ink-400 mb-3">
-                Drop in a line about what you're going live to talk about. It
-                posts to your followers' feeds with the live-space card
-                attached. Skip to go straight to the room.
+                {sharePrompt.scheduled ? (
+                  <>
+                    Drop in a line about what you&apos;ll be talking about. It
+                    posts to your followers&apos; feeds with the space&apos;s
+                    card and its start time attached. Skip to go straight to the
+                    space&apos;s settings.
+                  </>
+                ) : (
+                  <>
+                    Drop in a line about what you&apos;re going live to talk
+                    about. It posts to your followers&apos; feeds with the
+                    live-space card attached. Skip to go straight to the room.
+                  </>
+                )}
               </p>
               <Textarea
                 value={shareQuote}
                 onChange={(e) => setShareQuote(e.target.value)}
-                placeholder={`Live now — ${title || "join me"}`}
+                placeholder={
+                  sharePrompt.scheduled
+                    ? `Going live ${scheduledLabel || "soon"} — ${title || "join me"}`
+                    : `Live now — ${title || "join me"}`
+                }
                 rows={4}
                 maxLength={500}
               />
@@ -1558,6 +1940,10 @@ export function NewStreamPage() {
                 {sharingPost ? (
                   <>
                     <Loader2 size={14} className="animate-spin" /> Posting…
+                  </>
+                ) : sharePrompt.scheduled ? (
+                  <>
+                    <Share2 size={14} /> Post and continue
                   </>
                 ) : (
                   <>
