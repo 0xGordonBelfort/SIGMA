@@ -30,13 +30,25 @@ export interface PrivyWallet {
  *  values are nullable while the SDK is initializing, returning from
  *  RPC, or when the feature flag is off. */
 export interface SigmaWalletSnapshot {
-  /** Whether the Privy SDK has finished bootstrapping. */
+  /** Whether the wallet snapshot has SETTLED — either Privy finished
+   *  bootstrapping, or we've established it never will (chunk failed) and
+   *  fallen back to the stored address. False means "still resolving";
+   *  it does NOT mean "no wallet". */
   ready: boolean;
   /** True only when ready AND a user is signed in AND an embedded
    *  wallet has been provisioned. */
   hasEmbeddedWallet: boolean;
   /** The embedded wallet's Solana address (or null). */
   address: string | null;
+  /** Where `address` came from. `"privy"` is a live SDK wallet object;
+   *  `"profile"` is the address stored on the signed-in user's row —
+   *  correct for display, lookups and creator-matching, but NOT a signer.
+   *  null when there is no address. */
+  addressSource: "privy" | "profile" | null;
+  /** True only when `address` belongs to a live Privy wallet that can
+   *  actually sign a transaction. Gate any "sign / send / trade" CTA on
+   *  this, never on `address` alone. */
+  canSign: boolean;
   /** USDC balance in this wallet, expressed as USD whole + decimals
    *  (e.g. 12.34 = $12.34). null while loading. */
   usdcBalance: number | null;

@@ -686,10 +686,31 @@ export function FeedTabs({
       {/* Round 33 (item 1): the ONLY scrolling region on the desktop
           feed — everything above (bar / tab strip / carousel) is pinned.
           Invisible scrollbar per the house pattern (no-scrollbar +
-          inline scrollbarWidth). Inert on mobile. */}
+          inline scrollbarWidth). Inert on mobile.
+
+          `lg:relative` is LOAD-BEARING, not decoration — it is the fix for
+          the "blank gray scroll area below the feed" report. Tailwind's
+          `sr-only` recipe is `position:absolute` with NO top/left, so those
+          spans resolve their STATIC position against their containing
+          block. Every ancestor from here up to <body> was `position:static`
+          (this div → the dock reading column → <main> → the shell row →
+          the shell wrapper), so the containing block was the INITIAL
+          containing block — and an absolutely-positioned box anchored to
+          the ICB is not clipped by any ancestor's overflow and DOES count
+          toward the root scroller's overflow. The three
+          `<span class="sr-only"> listeners</span>` inside LiveSpacesGrid
+          (LiveSpacesGrid.tsx:262) therefore reported used `top` values of
+          2890 / 4882 / 9303px, and documentElement.scrollHeight came out
+          at exactly 9303 against a 1000px clientHeight: ~8.3k px of
+          scrollable nothing, which is the empty gray the founder hit.
+          Making this div a containing block re-anchors those spans inside
+          the scroller, where its own overflow clips them. Measured on
+          /preview?view=foryou at 1680×1000: scrollHeight 9303 → 1000.
+          lg-scoped so mobile (where the page is SUPPOSED to scroll) is
+          byte-identical. z-index stays auto, so no new stacking context. */}
       <div
         data-testid="feed-scroll-region"
-        className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
+        className="lg:relative lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
         style={{ scrollbarWidth: "none" }}
       >
       {tab === "creators" ? (

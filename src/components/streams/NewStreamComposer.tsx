@@ -1,6 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState, useRef } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   Camera,
@@ -28,6 +35,7 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { loadStoredWallet } from "@/lib/wallet/connectWallet";
 import { CustomOverlaysField } from "@/components/liveroom/overlays/CustomOverlaysField";
 import { LiveAdsField } from "@/components/liveroom/ads/LiveAdsField";
+import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 
 type RecordOption = "LIVE_ONLY" | "LIVE_AND_RECORD";
 type Mode = "NOW" | "SCHEDULE";
@@ -83,6 +91,78 @@ function defaultScheduleLocal(): { date: string; time: string } {
   return { date: `${yyyy}-${mm}-${dd}`, time: "09:00" };
 }
 
+/* ─── The takeover this composer is mounted in ─────────────────────────────
+ * Today that is the Docking Station's Go Live panel (GoLiveDockView). A
+ * successful "Go live" has to CLOSE that takeover before the live room opens
+ * over the same column — otherwise the room paints on top of a form that is
+ * still sitting in the dock behind it, and closing the room returns the user to
+ * a filled-in create form for a space they already started.
+ *
+ * A context, not a prop, on purpose: `src/app/(app)/streams/new/page.tsx` does
+ * `export { NewStreamPage as default }`, and Next's generated route type checks
+ * the default export's props against PageProps — a component with an extra
+ * `onClose` prop fails that check (the same class of error that forced the
+ * composer out of the route module in the first place). The context leaves
+ * NewStreamPage's signature prop-free, so the route stays typecheckable while
+ * the docked mount can still tell the composer how to dismiss itself. */
+interface GoLiveSurface {
+  /** Dismiss the surface hosting the composer (the dock takeover's ✕ path). */
+  close: () => void;
+}
+const GoLiveSurfaceCtx = createContext<GoLiveSurface | null>(null);
+
+export function GoLiveSurfaceProvider({
+  onClose,
+  children,
+}: {
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const value = useMemo<GoLiveSurface>(() => ({ close: onClose }), [onClose]);
+  return (
+    <GoLiveSurfaceCtx.Provider value={value}>
+      {children}
+    </GoLiveSurfaceCtx.Provider>
+  );
+}
+
+/** Turn a POST /api/streams failure into something a host can act on.
+ *
+ *  The route answers with machine codes — UNAUTHORIZED / INVALID_BODY /
+ *  CREATOR_SUBS_NOT_ENABLED — and the form used to print them verbatim, so a
+ *  signed-out host saw the single word "UNAUTHORIZED" under the button. Any
+ *  code we don't recognise is still shown (never swallowed), and a body with no
+ *  code at all falls back to the HTTP status so the failure is never silent. */
+function createStreamErrorMessage(status: number, code: unknown): string {
+  const c = typeof code === "string" ? code.trim() : "";
+  switch (c) {
+    case "UNAUTHORIZED":
+      return "You're signed out — sign in again, then start the space.";
+    case "INVALID_BODY":
+      return "The space was rejected: check the title, and any wallet or mint address you pasted.";
+    case "CREATOR_SUBS_NOT_ENABLED":
+      return "Subscribers-only needs creator subscriptions switched on first — pick another privacy option, or enable subs in Settings.";
+    default:
+      break;
+  }
+  if (c) return `Couldn't start the space — the server said "${c}".`;
+  if (status === 401 || status === 403)
+    return "You're not allowed to start a space right now — sign in again and retry.";
+  if (status === 429)
+    return "Too many spaces started too quickly — wait a moment and try again.";
+  if (status >= 500)
+    return `The server failed while creating the space (HTTP ${status}). Try again in a moment.`;
+  return `Couldn't start the space (HTTP ${status}).`;
+}
+
+/** The signed-in host, as the live room's meta wants it. */
+interface MeSummary {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
+
 // Named export so the Docking Station can mount THIS composer rather than a
 // second copy of it. Item 12 makes Go Live populate the dock where a dock
 // column exists, and a fork of a 1,449-line live-creation flow would drift
@@ -90,6 +170,13 @@ function defaultScheduleLocal(): { date: string; time: string } {
 // scheduling, privacy, wallet choice and the overlay/ads fields all live here.
 export function NewStreamPage() {
   const router = useRouter();
+  // The app-wide v2 live room, when one is mounted above us (AppShell mounts
+  // LiveRoomProvider + LiveRoomHost for every (app) route, so this is non-null
+  // in the dock takeover AND on the standalone /streams/new page). null only
+  // where the composer is rendered outside the shell — then the legacy route
+  // navigation below is the honest fallback.
+  const liveRoom = useOptionalLiveRoom();
+  const goLiveSurface = useContext(GoLiveSurfaceCtx);
   // Always-visible main fields
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -200,16 +287,27 @@ export function NewStreamPage() {
   const [sharingPost, setSharingPost] = useState(false);
 
   // Pull the viewer's saved Solana wallet so we can offer "Send to my
-  // wallet" as the default option in the Super Chats picker.
+  // wallet" as the default option in the Super Chats picker. The rest of the
+  // row is kept too: the live room's meta wants the host's handle / display
+  // name / avatar, and this is the one request that already has them — the
+  // alternative was a second /api/me at submit time, on the critical path
+  // between "created" and "opened".
+  const [me, setMe] = useState<MeSummary | null>(null);
   useEffect(() => {
     fetch("/api/me", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        const w = data?.user?.walletAddress ?? null;
+        const u = data?.user;
+        const w = u?.walletAddress ?? null;
         setMyWallet(w);
-        // No saved wallet → flip the default to charity so we don't
-        // silently route Super Chats to a missing address.
-        if (!w) setWalletChoice("CHARITY");
+        if (u?.id && u?.username) {
+          setMe({
+            id: String(u.id),
+            username: String(u.username),
+            displayName: u.displayName ?? null,
+            avatarUrl: u.avatarUrl ?? null,
+          });
+        }
       })
       .catch(() => {});
   }, []);
@@ -248,6 +346,32 @@ export function NewStreamPage() {
   const isCreatorViewer =
     !!creatorWalletParam && myWallets.has(creatorWalletParam.toLowerCase());
 
+  // ── Where Super Chats land ────────────────────────────────────────────
+  // The address the "My wallet" option actually pays out to. It is NOT just
+  // the legacy /api/me walletAddress: a creator whose only wallet is the
+  // Privy-provisioned embedded one (Sigma Wallet) has that column empty, and
+  // keying off it alone silently defaulted them to CHARITY — i.e. their Super
+  // Chat revenue was routed to a cause they never chose. Prefer the saved
+  // address, fall back to the embedded wallet, then to a connected external
+  // one; the same three sources myWallets above already trusts for creator
+  // identity, so the two can no longer disagree.
+  const payoutWallet =
+    myWallet ?? sigmaWallet.address ?? loadStoredWallet()?.address ?? null;
+
+  // Whether the user has actually touched the picker. Once they have, their
+  // choice is theirs — the default below must never move under them.
+  const walletChoiceTouched = useRef(false);
+
+  // Default the picker REACTIVELY rather than inside the /api/me callback.
+  // Privy resolves asynchronously and usually LATER than /api/me, so the old
+  // one-shot flip ran while the embedded wallet was still unknown and could
+  // never be revisited once it arrived. This re-evaluates when the address
+  // does, and leaves a touched picker alone.
+  useEffect(() => {
+    if (walletChoiceTouched.current) return;
+    setWalletChoice(payoutWallet ? "MINE" : "CHARITY");
+  }, [payoutWallet]);
+
   // Pre-select Creator vs Community once the wallets are known.
   useEffect(() => {
     if (!creatorWalletParam) return;
@@ -261,6 +385,17 @@ export function NewStreamPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  // The space this form already created, if any (NOW mode only).
+  //
+  // Two jobs. (1) NO DOUBLE-CREATE: opening the room as a MODAL leaves the
+  // form mounted behind it, so a second click on "Go live" would POST a
+  // second space. Once this is set the CTA re-opens the space it made instead
+  // of creating another. (2) NO DEAD END: if the host closes the room, the
+  // button underneath is a live way back in rather than a form for a space
+  // that already exists. In the DOCK the composer unmounts the moment the
+  // takeover closes, so this only ever matters on the modal surface.
+  const [createdStreamId, setCreatedStreamId] = useState<string | null>(null);
 
   async function handleBackground(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -299,6 +434,54 @@ export function NewStreamPage() {
     } finally {
       setUploading(false);
     }
+  }
+
+  /** OPEN the space that was just created.
+   *
+   *  This is the half of "Go Live" that was missing. The form created the
+   *  Stream row and then did `router.replace("/streams/" + id)` — a FULL page
+   *  navigation to the LEGACY v1 room. Submitted from the Docking Station that
+   *  tore the whole page away from the dock the takeover had just populated,
+   *  and it landed the host in the old room even though LiveRoomController's v2
+   *  room is what every other entry point in the app now opens (LiveSpaceCard,
+   *  LiveSpacesGrid, the dock's LiveSpacesModule, the top bar's Live Spaces
+   *  drawer — all `openRoom`).
+   *
+   *  Surface choice is the same rule those call sites use, read from the one
+   *  source of truth: `dockSlotEl` is non-null exactly when AppShell has a dock
+   *  column mounted (≥1440px on a dock route), so "dock when a dock column
+   *  exists, modal otherwise". The controller re-checks it anyway — a "dock"
+   *  home with no slot degrades to the modal rather than stranding the room
+   *  over a column that isn't there.
+   *
+   *  NO DEAD END: with no controller above us (the composer rendered outside
+   *  AppShell) we still do exactly what the form always did. */
+  function enterLiveSpace(streamId: string) {
+    if (!liveRoom) {
+      router.replace(`/streams/${streamId}`);
+      return;
+    }
+    liveRoom.openRoom(streamId, {
+      surface: liveRoom.dockSlotEl ? "dock" : "modal",
+      meta: {
+        title: title.trim() || "Live Space",
+        hostName: me?.displayName ?? me?.username,
+        hostUsername: me?.username,
+        hostUserId: me?.id,
+        hostAvatarUrl: me?.avatarUrl ?? null,
+        listenerCount: 0,
+        // The creator IS the host — this is the own-room path the room's
+        // `viewerIsHost` flag exists for, so the host gets host chrome
+        // instead of joining their own space as audience.
+        viewerIsHost: true,
+      },
+    });
+    // Close the Go Live takeover so the room replaces it in the column rather
+    // than opening on top of a form that is still sitting behind it. Ordering
+    // is deliberate: openRoom first, close second — both are context state
+    // updates batched into this one event, and closing first would unmount the
+    // composer (and this closure's `liveRoom`) mid-handler.
+    goLiveSurface?.close();
   }
 
   async function start() {
@@ -382,7 +565,10 @@ export function NewStreamPage() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          title,
+          // Trimmed: the server's z.string().min(1) happily accepts a title of
+          // pure spaces, which the CTA's own `!title.trim()` guard already
+          // refuses — sending the raw value made the two disagree.
+          title: title.trim(),
           description,
           // Always VIDEO — see SPACE_MEDIA_MODE. The field is still sent so
           // the API contract (z.enum(["VIDEO","AUDIO"])) is unchanged.
@@ -429,26 +615,37 @@ export function NewStreamPage() {
       // leaves the button stuck on "Starting…".
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error ?? "Failed to start stream");
+        setError(createStreamErrorMessage(res.status, data?.error));
         return;
       }
       const streamId: string | undefined = data?.stream?.id;
       if (!streamId) {
-        setError("Failed to start stream");
+        // 200 with no id — the space may or may not exist. Say so instead of
+        // implying the create failed outright.
+        setError(
+          "The server accepted the space but didn't return its id — check /streams before starting another one."
+        );
         return;
       }
 
       if (mode === "SCHEDULE") {
+        // Scheduled spaces have no room to enter yet: keep the existing hop to
+        // the edit page. In the dock, useDockOrModal's pathname cleanup drops
+        // the takeover as the route changes.
         router.replace(`/streams/${streamId}/edit?created=1`);
         return;
       }
+
+      // Live from here down — remember the id so a second click re-opens this
+      // space instead of creating another one.
+      setCreatedStreamId(streamId);
 
       if (promptForQuote) {
         setSharePrompt({ streamId });
         return;
       }
 
-      router.replace(`/streams/${streamId}`);
+      enterLiveSpace(streamId);
     } catch (e) {
       // Network failure (offline, server unreachable) — same surfacing
       // grammar as handleBackground above.
@@ -462,7 +659,7 @@ export function NewStreamPage() {
     if (!sharePrompt) return;
     const streamId = sharePrompt.streamId;
     if (skip) {
-      router.replace(`/streams/${streamId}`);
+      enterLiveSpace(streamId);
       return;
     }
     setSharingPost(true);
@@ -480,7 +677,9 @@ export function NewStreamPage() {
     } catch {
       /* land in the live room either way */
     } finally {
-      router.replace(`/streams/${streamId}`);
+      // Both paths end in the room — the space is already LIVE; a failed share
+      // post must not hold the host outside their own space.
+      enterLiveSpace(streamId);
     }
   }
 
@@ -849,23 +1048,26 @@ export function NewStreamPage() {
                         walletChoice === "MINE"
                           ? "border-white bg-ink-800/60"
                           : "border-ink-600 hover:bg-ink-800/40",
-                        !myWallet && "opacity-60 cursor-not-allowed"
+                        !payoutWallet && "opacity-60 cursor-not-allowed"
                       )}
                     >
                       <input
                         type="radio"
                         name="superChatWallet"
                         checked={walletChoice === "MINE"}
-                        disabled={!myWallet}
-                        onChange={() => setWalletChoice("MINE")}
+                        disabled={!payoutWallet}
+                        onChange={() => {
+                          walletChoiceTouched.current = true;
+                          setWalletChoice("MINE");
+                        }}
                         className="h-4 w-4 accent-white"
                       />
                       <Wallet size={14} className="text-ink-300" />
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-semibold">My wallet</div>
-                        {myWallet ? (
+                        {payoutWallet ? (
                           <div className="text-[11px] font-mono text-ink-300 truncate">
-                            {myWallet.slice(0, 6)}…{myWallet.slice(-6)}
+                            {payoutWallet.slice(0, 6)}…{payoutWallet.slice(-6)}
                           </div>
                         ) : (
                           <div className="text-[11px] text-ink-400">
@@ -895,7 +1097,10 @@ export function NewStreamPage() {
                         type="radio"
                         name="superChatWallet"
                         checked={walletChoice === "CHARITY"}
-                        onChange={() => setWalletChoice("CHARITY")}
+                        onChange={() => {
+                          walletChoiceTouched.current = true;
+                          setWalletChoice("CHARITY");
+                        }}
                         className="h-4 w-4 accent-white"
                       />
                       <Heart size={14} className="text-pink-300" />
@@ -1179,17 +1384,46 @@ export function NewStreamPage() {
           )}
         </div>
 
-        {/* ── Submit ─────────────────────────────────────────────── */}
-        <Button onClick={start} disabled={!title || loading} className="w-full">
-          {loading
-            ? mode === "NOW"
-              ? "Starting…"
-              : "Scheduling…"
-            : mode === "NOW"
-              ? "Go live"
-              : "Schedule space"}
-        </Button>
-        {error && <p className="text-red-400 text-sm">{error}</p>}
+        {/* ── Submit ───────────────────────────────────────────────
+            Once a space HAS been created (NOW mode), the CTA stops being a
+            create button and becomes the way back into that space — see
+            `createdStreamId`. Without this, the modal surface (which leaves
+            this form mounted underneath the room) let a second click POST a
+            second space, and closing the room left the host staring at a
+            create form for a space that was already live. */}
+        {createdStreamId ? (
+          <>
+            <Button
+              onClick={() => enterLiveSpace(createdStreamId)}
+              className="w-full gap-1.5"
+            >
+              <Radio size={15} /> Open your live space
+            </Button>
+            <p className="text-[11px] text-ink-400">
+              Your space is live. This button re-opens it — it won&apos;t create
+              another one.
+            </p>
+          </>
+        ) : (
+          <Button
+            onClick={start}
+            disabled={!title.trim() || loading}
+            className="w-full"
+          >
+            {loading
+              ? mode === "NOW"
+                ? "Starting…"
+                : "Scheduling…"
+              : mode === "NOW"
+                ? "Go live"
+                : "Schedule space"}
+          </Button>
+        )}
+        {error && (
+          <p role="alert" className="text-red-400 text-sm">
+            {error}
+          </p>
+        )}
       </div>
 
       {/* Share-to-timeline modal — appears after Go Live when the user

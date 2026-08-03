@@ -240,7 +240,30 @@ export function AppShell({
           "min-h-screen flex justify-center",
           // Fixed-panes pages: the viewport IS the page — nothing at the
           // page level ever scrolls (probe: scrollHeight == clientHeight).
-          isFixedPane && "lg:h-screen lg:overflow-hidden",
+          //
+          // `lg:relative` is the BACKSTOP that makes that probe true.
+          // `lg:overflow-hidden` alone does not: a descendant with
+          // `position:absolute` and no top/left (Tailwind's `sr-only` is
+          // exactly that) resolves its containing block to the nearest
+          // POSITIONED ancestor, and this whole subtree was static — so
+          // those boxes anchored to the initial containing block instead,
+          // escaped every overflow clip on the way up, and inflated
+          // documentElement.scrollHeight to their own document offset.
+          // That was the "blank gray scroll area" report: on
+          // /preview?view=foryou the sr-only spans in LiveSpacesGrid pushed
+          // the root scroller to 9303px against a 1000px viewport, and the
+          // sticky dock (top-[60px] inside a 940px-tall parent) slid out of
+          // view past ~940px of root scroll, leaving bare page background.
+          // FeedTabs' scroll region carries its own `lg:relative` for the
+          // same reason; this one covers every OTHER subtree on a
+          // fixed-pane page (profile, and anything added later) so one
+          // stray sr-only can never reintroduce a phantom page scroll.
+          // Only `position:absolute` descendants are affected — `fixed`
+          // ones need a transform/filter/contain ancestor, not this — and
+          // `relative` with z-index:auto creates no stacking context, so
+          // paint order is unchanged. lg-scoped: below lg the page still
+          // scrolls normally, exactly as before.
+          isFixedPane && "lg:relative lg:h-screen lg:overflow-hidden",
           liquidityMode && "liquidity-theme"
         )}
       >

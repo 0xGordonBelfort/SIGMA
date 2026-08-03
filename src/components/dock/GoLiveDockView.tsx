@@ -21,7 +21,10 @@
 // override is set, so module scroll/config state survives underneath).
 
 import { X } from "lucide-react";
-import { NewStreamPage } from "@/components/streams/NewStreamComposer";
+import {
+  GoLiveSurfaceProvider,
+  NewStreamPage,
+} from "@/components/streams/NewStreamComposer";
 
 export function GoLiveDockView({ onClose }: { onClose: () => void }) {
   return (
@@ -44,9 +47,17 @@ export function GoLiveDockView({ onClose }: { onClose: () => void }) {
           the 520px dock rather than being re-laid-out here — restyling it for
           this width is a design pass, deliberately not bundled into the
           mechanical conditional this item asked for. */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <NewStreamPage />
-      </div>
+      {/* The composer needs the SAME `onClose` this panel's ✕ uses: a
+          successful "Go live" opens the v2 live room over this very column,
+          so the takeover has to get out of the way first. Handed down as
+          context rather than a prop because NewStreamPage is also the
+          /streams/new route's default export, and Next type-checks that
+          export's props against PageProps. */}
+      <GoLiveSurfaceProvider onClose={onClose}>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <NewStreamPage />
+        </div>
+      </GoLiveSurfaceProvider>
     </div>
   );
 }

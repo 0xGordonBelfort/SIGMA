@@ -8,10 +8,24 @@
 //   3. The hook still works (returning a "not ready" snapshot) when
 //      Privy isn't configured yet — keeps the demo build green.
 //
-// The SDK itself is NOT imported here: `PrivySdkHost` (lazy-loaded by
-// `PrivyAppProvider`) mirrors Privy state into a context this hook
-// reads via `usePrivySnapshot()`, so importing this module costs no
+// The SDK itself is NOT imported here: `PrivySdkHost` (lazily imported by
+// `PrivyAppProvider` on mount) mirrors Privy state into a context this
+// hook reads via `usePrivySnapshot()`, so importing this module costs no
 // bundle weight beyond the snapshot plumbing.
+//
+// Address resolution order (why there are two sources)
+// ----------------------------------------------------
+// Sigma authenticates with Supabase; nothing ever calls Privy's login(),
+// so `usePrivy().authenticated` never flips and Privy's own wallet list
+// stays empty for a normal signed-in user. See the long comment in
+// PrivyAppProvider.tsx. Consequently:
+//
+//   1. A live Privy wallet, when one exists — the only source that can
+//      SIGN (`canSign: true`).
+//   2. Otherwise the address stored on the user's row (embedded first,
+//      then the legacy external wallet), read once per page load by
+//      PrivyAppProvider. This resolves on mount with no user action —
+//      which is the whole point — but it is display-only.
 //
 // Why "Sigma Wallet" + "Privy wallet" are the same thing
 // ------------------------------------------------------
@@ -23,13 +37,16 @@
 
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchSigmaWalletBalances,
 } from "@/lib/privy/balances";
 import {
   usePrivyMounted,
+  usePrivySdkStatus,
   usePrivySnapshot,
+  useSigmaSessionWallet,
+  type PrivyWalletEntry,
 } from "@/lib/privy/PrivyAppProvider";
 import type { SigmaWallet } from "@/lib/privy/types";
 
@@ -37,6 +54,8 @@ const NOT_READY: SigmaWallet = {
   ready: false,
   hasEmbeddedWallet: false,
   address: null,
+  addressSource: null,
+  canSign: false,
   usdcBalance: null,
   solBalance: null,
   fundWallet: async () => {},
@@ -54,9 +73,10 @@ const NOT_READY: SigmaWallet = {
  */
 export function useSigmaWallet(): SigmaWallet {
   const mounted = usePrivyMounted();
+  const sdkStatus = usePrivySdkStatus();
+  const session = useSigmaSessionWallet();
   const {
     ready: privyReady,
-    authenticated,
     user,
     wallets,
     fundWallet: privyFundWallet,
@@ -64,26 +84,51 @@ export function useSigmaWallet(): SigmaWallet {
     connectWallet: privyConnectWallet,
   } = usePrivySnapshot();
 
-  // Resolve the embedded wallet — Privy may return multiple wallets
+  // Resolve the live Privy wallet — Privy may return multiple wallets
   // (embedded + imported + connected). We prefer:
   //   1. an embedded Solana wallet (`walletClientType === "privy"`)
   //   2. anything Solana-y on `user.wallet`
-  //   3. nothing (return null and let the UI show the empty state)
-  const address = useMemo(() => {
-    if (!mounted || !privyReady || !authenticated) return null;
+  //   3. any other wallet the SDK is holding
+  //
+  // Note: this deliberately does NOT require `authenticated`. A wallet
+  // object handed to us by `useWallets()` is a real wallet regardless of
+  // the auth flag — the old `!authenticated → null` guard meant a
+  // connected wallet still read as "not connected".
+  const privyWallet = useMemo<PrivyWalletEntry | null>(() => {
+    if (!mounted || !privyReady) return null;
     const embedded = wallets.find(
       (w) => w.walletClientType === "privy" && (w.type === "solana" || !w.type)
     );
-    if (embedded) return embedded.address;
-    if (user?.wallet?.address) return user.wallet.address;
-    return null;
-  }, [mounted, privyReady, authenticated, wallets, user]);
+    if (embedded) return embedded;
+    if (user?.wallet?.address) {
+      const matched = wallets.find((w) => w.address === user.wallet?.address);
+      if (matched) return matched;
+      return { address: user.wallet.address };
+    }
+    return wallets[0] ?? null;
+  }, [mounted, privyReady, wallets, user]);
+
+  const privyAddress = privyWallet?.address ?? null;
+  const address = privyAddress ?? session.address;
+  const addressSource: "privy" | "profile" | null = privyAddress
+    ? "privy"
+    : session.address
+      ? "profile"
+      : null;
+  const canSign =
+    !!privyWallet && typeof privyWallet.signTransaction === "function";
 
   // Balances — null while loading, refreshed via the `refresh` action.
   const [usdcBalance, setUsdcBalance] = useState<number | null>(null);
   const [solBalance, setSolBalance] = useState<number | null>(null);
 
+  // Guards against a slow RPC for a stale address landing after a newer
+  // one (address changes exactly when Privy hands us the real wallet, so
+  // the two fetches genuinely overlap).
+  const balanceSeqRef = useRef(0);
+
   const loadBalances = useCallback(async () => {
+    const seq = ++balanceSeqRef.current;
     if (!address) {
       setUsdcBalance(null);
       setSolBalance(null);
@@ -91,23 +136,51 @@ export function useSigmaWallet(): SigmaWallet {
     }
     const { usdcBalance: u, solBalance: s } =
       await fetchSigmaWalletBalances(address);
+    if (seq !== balanceSeqRef.current) return;
     setUsdcBalance(u);
     setSolBalance(s);
   }, [address]);
 
   // Initial fetch + refetch when the address changes (which happens
-  // exactly once for most users — at the moment Privy provisions
-  // their embedded wallet).
+  // exactly once for most users — at the moment the stored address, or
+  // Privy's own wallet, first resolves).
   useEffect(() => {
     void loadBalances();
   }, [loadBalances]);
 
-  if (!mounted) return NOT_READY;
+  // Privy not configured at all. The stored profile address is still the
+  // user's wallet, so keep serving it (display-only, no actions) rather
+  // than blanking every wallet surface in the app.
+  if (!mounted) {
+    return {
+      ...NOT_READY,
+      ready: session.status !== "idle" && session.status !== "loading",
+      hasEmbeddedWallet: !!session.address,
+      address: session.address,
+      addressSource: session.address ? "profile" : null,
+      usdcBalance,
+      solBalance,
+      refresh: loadBalances,
+    };
+  }
+
+  // "Settled", not "Privy booted". Privy staying un-ready forever (chunk
+  // dead, or simply never logged in) must not leave every wallet surface
+  // spinning — once we have an answer, say so.
+  const ready =
+    privyReady ||
+    sdkStatus === "failed" ||
+    !!address ||
+    session.status === "no-session" ||
+    session.status === "resolved" ||
+    session.status === "error";
 
   return {
-    ready: privyReady,
+    ready,
     hasEmbeddedWallet: !!address,
     address,
+    addressSource,
+    canSign,
     usdcBalance,
     solBalance,
     fundWallet: async () => {
