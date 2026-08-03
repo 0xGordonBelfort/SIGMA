@@ -15,7 +15,6 @@ import {
   Loader2,
   X,
   Radio,
-  Disc,
   CandlestickChart,
   Share2,
   Calendar,
@@ -1424,37 +1423,54 @@ export function NewStreamPage() {
                 elides ~25px later. Row height also drops 30 → 28px, since
                 the 24px pills inside a bordered p-0.5 group are gone and the
                 switch is the same h-7 as its Schedule neighbour. */}
-            <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={recording}
+              aria-label="Record"
+              // The state now reads off the dot and the word, so the tooltip is
+              // the only place the CONSEQUENCE still lives. Kept short, and kept
+              // at all, because "Recorded" alone does not tell a first-time host
+              // that a replay lands on their profile.
+              title={
+                recording ? "Recording — replay saved" : "Not recording"
+              }
+              onClick={() =>
+                setRecordOption(recording ? "LIVE_ONLY" : "LIVE_AND_RECORD")
+              }
+              className={cn(
+                // No shadow/ring utility at all in the resting state — that is
+                // what keeps computed boxShadow the literal string "none" (a
+                // `shadow-none` class instead computes to three transparent
+                // layers). rounded-lg, and NEVER a white fill: ON is carried by
+                // the app's standard green, OFF by the same neutral the
+                // Schedule switch beside it uses.
+                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition-colors",
+                recording
+                  ? "border-[#22c55e] bg-[#22c55e]/15 text-[#4ade80]"
+                  : "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white"
+              )}
+            >
+              {/* The dot IS the state indicator — green and travelled right when
+                  on, grey and parked left when off. A 20px track with an 8px
+                  dot and 2px insets gives exactly 8px of travel, which reads as
+                  a slide at this size without widening the row. */}
               <span
                 aria-hidden
-                className="whitespace-nowrap text-[10.5px] font-semibold leading-none text-ink-400"
-              >
-                {recording ? "Replay saved" : "Nothing saved"}
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={recording}
-                aria-label="Recording"
-                title={
-                  recording
-                    ? "Recording on — the replay is saved to your profile. Click to go live only, saving nothing."
-                    : "Recording off — this space is live only, nothing is saved. Click to save the replay to your profile."
-                }
-                onClick={() =>
-                  setRecordOption(recording ? "LIVE_ONLY" : "LIVE_AND_RECORD")
-                }
                 className={cn(
-                  "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition",
-                  recording
-                    ? "border-white bg-white text-ink-900"
-                    : "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white"
+                  "relative inline-block h-3.5 w-5 shrink-0 rounded-full transition-colors",
+                  recording ? "bg-[#22c55e]/25" : "bg-ink-700"
                 )}
               >
-                <Disc size={12} />
-                Recording
-              </button>
-            </div>
+                <span
+                  className={cn(
+                    "absolute top-[3px] h-2 w-2 rounded-full transition-all duration-200 ease-out",
+                    recording ? "left-[10px] bg-[#22c55e]" : "left-[2px] bg-ink-400"
+                  )}
+                />
+              </span>
+              {recording ? "Recorded" : "Record"}
+            </button>
           </div>
         </div>
 
