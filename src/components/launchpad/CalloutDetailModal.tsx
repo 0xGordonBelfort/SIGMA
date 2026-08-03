@@ -10,10 +10,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { Heart, Megaphone, Quote, Repeat2, X } from "lucide-react";
+import {
+  Heart,
+  Megaphone,
+  PictureInPicture2,
+  Quote,
+  Repeat2,
+  X,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
 import type { ChartCallout } from "@/lib/launchpad/chartCallouts";
 
 // Hearting a callout earns a diamond at most once per hour (matches the
@@ -101,12 +111,18 @@ export function CalloutPopover({
   const [heartBump, setHeartBump] = useState(0);
   const [diamondBump, setDiamondBump] = useState(0);
   const [rewardPulse, setRewardPulse] = useState(0);
-  // Repost state + the standard Repost/Quote menu.
+  // Repost state + the standard Repost / Quote Post / React menu.
   const [reposted, setReposted] = useState(false);
   const [repostBump, setRepostBump] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
+  // React (camera over the subject, Clip Studio green-screen/PiP). Held in
+  // state so the reference stays stable while the studio is open — the
+  // studio's reset-on-open keys on the `reactionTo` identity.
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(
+    null
+  );
 
   const heartKey = callout ? `sigma:callout-heart:${callout.id}` : "";
 
@@ -230,6 +246,24 @@ export function CalloutPopover({
     setQuoteOpen(false);
     setQuoteText("");
   };
+  /** React → the Clip Studio in reaction mode over this call. The caller's
+   *  avatar is the static base layer and the call itself (who called what,
+   *  at which market cap) is the quote-card text, so the reaction reads on
+   *  its own once it leaves the chart. */
+  const doReact = () => {
+    setMenuOpen(false);
+    setReactSource(
+      makeReactionSource({
+        id: `callout:${callout.id}`,
+        title: `@${callout.handle} called $${token.ticker}`,
+        thumbnailUrl: callout.avatarUrl,
+        postText: `@${callout.handle} called $${token.ticker} at ${fmtUsdCompact(
+          callout.calledAtMc
+        )} MC`,
+        author: { username: callout.handle, avatarUrl: callout.avatarUrl },
+      })
+    );
+  };
 
   // Only REAL callers have a profile — procedural chart bubbles use
   // invented handles, and navigating there abandoned the trading view for
@@ -317,6 +351,13 @@ export function CalloutPopover({
               aria-label="Repost options"
               className="absolute right-0 top-full z-[40] mt-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)] animate-sigma-fade-in"
             >
+              {/* Repost / Quote Post / React — the platform's repost window,
+                  the same three the PostCard RepostMenu and RepostEntryMenu
+                  carry. Only the FIRST item is stateful: Quote Post and React
+                  used to live inside the not-yet-reposted branch, so the
+                  moment a user reposted, the menu collapsed to a lone "Undo
+                  repost" and both of the other actions became unreachable on
+                  this surface until they undid the repost. */}
               {reposted ? (
                 <button
                   type="button"
@@ -330,32 +371,41 @@ export function CalloutPopover({
                   <Repeat2 size={14} /> Undo repost
                 </button>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      doRepost();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-                  >
-                    <Repeat2 size={14} /> Repost
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuOpen(false);
-                      setQuoteOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
-                  >
-                    <Quote size={14} /> Quote Post
-                  </button>
-                </>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    doRepost();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+                >
+                  <Repeat2 size={14} /> Repost
+                </button>
               )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                  setQuoteOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+              >
+                <Quote size={14} /> Quote Post
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  doReact();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-semibold text-ink-200 transition-colors hover:bg-white/[0.06] hover:text-white"
+              >
+                <PictureInPicture2 size={14} /> React
+              </button>
             </div>
           )}
         </div>
@@ -611,6 +661,14 @@ export function CalloutPopover({
           </div>,
           document.body
         )}
+
+      {/* Clip Studio in reaction mode — portals itself to <body> and stays
+          unmounted (so its editor chunk never downloads) until the first
+          React. */}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
     </>
   );
 }
