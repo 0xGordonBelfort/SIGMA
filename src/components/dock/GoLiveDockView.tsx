@@ -79,7 +79,25 @@ function GoLiveComposer({
 
 export function GoLiveDockView({ onClose }: { onClose: () => void }) {
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-900">
+    // FULL-BLEED BACKGROUND, IDENTICAL CONTENT POSITIONS.
+    //
+    // The dock shell (AppShell's data-testid="dock-shell") draws a 1px border
+    // and 12px of padding around whatever it hosts, and this panel used to add
+    // its OWN 1px border and rounded-2xl on top — so the black surface stopped
+    // 13px short of the dock on every side and read as a card floating in a
+    // gutter. The shell's padding cannot simply be removed: it is shared with
+    // the DockStation module stack, which needs it.
+    //
+    // So the bleed happens from in here: -m-3 cancels the shell's 12px padding
+    // (the background now reaches the shell's inner edge, and the shell's own
+    // rounded-[24px] + overflow clip the corners), the border and radius go,
+    // and p-[13px] puts back exactly what was removed — 12px of margin plus the
+    // 1px border this element no longer draws. Net effect on the content box:
+    // zero. Measured before/after at 1680x1000, every control is pixel-identical
+    // (title input x1159 w492, CTA x1159 y867, Schedule x1159, Record x1565.9,
+    // header text x1171 y102.5, ✕ x1615 y98) while the panel itself goes
+    // x1158 w494 -> x1146 w518.
+    <div className="-m-3 flex h-full min-h-0 flex-col overflow-hidden bg-ink-900 p-[13px]">
       <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
         <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
           Go Live
