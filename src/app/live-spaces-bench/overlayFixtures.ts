@@ -2,12 +2,20 @@
 //
 // These are SELF-CONTAINED SVG data URIs — no network, no upload endpoint, no
 // S3 — so the bench can fill the room's ⋯ → Overlays preset slots on a machine
-// with nothing configured. They are shaped like the real thing —
-// OVERLAY_RECOMMENDED's 2160×1280 (27:16), the exact aspect of the room's video
-// panel — mostly transparent, with the busy area kept out of the middle so the
-// camera feed stays readable underneath. Authoring them at the recommended
-// canvas is the point: the bench is where overlay framing gets checked, so a
-// fixture in the wrong aspect would validate the wrong thing.
+// with nothing configured. They EXPORT at OVERLAY_RECOMMENDED's canvas — the
+// exact size of the room's video panel — mostly transparent, with the busy area
+// kept out of the middle so the camera feed stays readable underneath.
+// Exporting at the recommended canvas is the point: the bench is where overlay
+// framing gets checked, so a fixture in the wrong size would validate the wrong
+// thing.
+//
+// The ART is authored on a fixed 2160 × 1280 DESIGN GRID and mapped onto that
+// canvas by the viewBox. That separation matters: every coordinate below is an
+// absolute number (a 150px corner bracket, an 8px stroke, a 1020px lower
+// third), so re-pointing the grid itself at a 486-wide canvas would make a
+// bracket 31% of the frame and push the lower third clean off the edge. The
+// viewBox scales the whole grid instead, so the art looks identical at any
+// export size and only `width`/`height` follow the recommendation.
 //
 // They go into the SAME localStorage store the create-a-space form writes
 // (`sigma:custom-overlays`, via useCustomOverlays) — the bench does not invent a
@@ -21,13 +29,18 @@ function svgDataUri(svg: string): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg.replace(/\s+/g, " ").trim())}`;
 }
 
-// Single source of truth — if the recommended canvas moves, these move with it.
-const W = OVERLAY_RECOMMENDED.width;
-const H = OVERLAY_RECOMMENDED.height;
+// The grid the art coordinates below are drawn on. Same 27:16 as the panel.
+const W = 2160;
+const H = 1280;
+
+// The exported canvas — single source of truth. If the recommendation moves,
+// the fixtures follow, and the viewBox rescales the art to match.
+const OUT_W = OVERLAY_RECOMMENDED.width;
+const OUT_H = OVERLAY_RECOMMENDED.height;
 
 /** Full-bleed broadcast frame — corner brackets + a LIVE lockup top-left. */
 const FRAME = svgDataUri(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${OUT_W}" height="${OUT_H}">
   <rect x="14" y="14" width="${W - 28}" height="${H - 28}" rx="28"
         fill="none" stroke="#4ade80" stroke-opacity="0.85" stroke-width="8"/>
   <g fill="#4ade80">
@@ -50,7 +63,7 @@ const FRAME = svgDataUri(`
 
 /** Lower third — the name/title bar most streams run. */
 const LOWER_THIRD = svgDataUri(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${OUT_W}" height="${OUT_H}">
   <g transform="translate(96,${H - 300})">
     <rect width="1020" height="132" rx="18" fill="#0b0b0b" fill-opacity="0.82"/>
     <rect width="12" height="132" rx="6" fill="#4ade80"/>
@@ -63,7 +76,7 @@ const LOWER_THIRD = svgDataUri(`
 
 /** Corner badge + soft vignette — the lightest of the three. */
 const CORNER_BADGE = svgDataUri(`
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${OUT_W}" height="${OUT_H}">
   <defs>
     <radialGradient id="v" cx="50%" cy="50%" r="72%">
       <stop offset="55%" stop-color="#000000" stop-opacity="0"/>
