@@ -17,12 +17,17 @@ import {
   MAX_ADS,
   SKIP_AFTER_MIN,
   SKIP_AFTER_MAX,
+  formatClock,
 } from "@/lib/liveroom/useLiveAds";
 
 const ACCEPT =
   "image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime";
+// The skip gate now reaches 30 minutes, so "a short video" no longer describes
+// what this accepts — intros, outros and full-length spots are the point. The
+// 64 MB ceiling is the real remaining limit and is stated plainly, because it
+// is what a host will actually hit on a long upload.
 const HINT =
-  "Upload a short video or image (MP4/WebM up to 64 MB, or PNG/JPG). It plays full-screen on the video board when you tap the green dot, then returns to the live feed.";
+  "Upload a video or image — an intro, an outro, or a full-length advertisement (MP4/WebM up to 64 MB, or PNG/JPG). It plays full-screen on the video board when you tap the green dot, then returns to the live feed.";
 
 export function LiveAdsField() {
   const { ads, add, remove, setEnabled, rename, isFull, adConfig, setAdConfig } =
@@ -131,14 +136,26 @@ export function LiveAdsField() {
                 type="number"
                 min={SKIP_AFTER_MIN}
                 max={SKIP_AFTER_MAX}
+                step={1}
                 value={adConfig.skipAfterSec}
                 onChange={(e) =>
                   setAdConfig({ skipAfterSec: Number(e.target.value) })
                 }
                 aria-label="Skip after seconds"
-                className="h-8 w-16 rounded-lg border border-ink-700 bg-ink-900 px-2 text-center text-sm font-semibold text-white focus:border-green-400 focus:outline-none"
+                aria-valuemin={SKIP_AFTER_MIN}
+                aria-valuemax={SKIP_AFTER_MAX}
+                title={`0 – ${SKIP_AFTER_MAX} seconds (up to ${SKIP_AFTER_MAX / 60} minutes)`}
+                className="h-8 w-20 rounded-lg border border-ink-700 bg-ink-900 px-2 text-center text-sm font-semibold text-white focus:border-green-400 focus:outline-none"
               />
-              <span className="text-[12px] text-ink-400">seconds</span>
+              {/* Seconds stay the unit — the room counts down in them and the
+                  stored config is in them — but past a minute a bare number
+                  stops being readable ("900" tells a host nothing), so the
+                  mm:ss equivalent rides alongside it. */}
+              <span className="w-[68px] shrink-0 text-[12px] text-ink-400">
+                {adConfig.skipAfterSec >= 60
+                  ? `sec · ${formatClock(adConfig.skipAfterSec)}`
+                  : "seconds"}
+              </span>
             </span>
           </label>
         )}

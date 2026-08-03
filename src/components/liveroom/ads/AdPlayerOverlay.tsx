@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Megaphone, ChevronRight } from "lucide-react";
-import type { LiveAd } from "@/lib/liveroom/useLiveAds";
+import { formatClock, type LiveAd } from "@/lib/liveroom/useLiveAds";
 
 // How long an IMAGE ad shows before auto-returning to the live feed (videos
 // play to their natural end instead).
@@ -162,7 +162,9 @@ export function AdPlayerOverlay({
               skipInset ? "top-12" : "top-2"
             } right-2 z-10 inline-flex items-center gap-1 rounded-full bg-black/70 px-3 py-1.5 text-[11px] font-semibold tabular-nums text-white/70`}
           >
-            Skip in {skipIn}s
+            {/* A bare "Skip in 1750s" is unreadable now that the cap is 30
+                minutes, so anything past a minute counts down as m:ss. */}
+            Skip in {skipIn >= 60 ? formatClock(skipIn) : `${skipIn}s`}
           </span>
         ))}
 

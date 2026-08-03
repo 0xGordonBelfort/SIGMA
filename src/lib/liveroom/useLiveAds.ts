@@ -50,9 +50,25 @@ export const DEFAULT_AD_CONFIG: LiveAdConfig = {
   skippable: true,
   skipAfterSec: 5,
 };
-/** Bounds for the "Skip after N seconds" field. */
+/** Bounds for the "Skip after N seconds" field.
+ *
+ *  The ceiling used to be 30 SECONDS, which quietly made this a bumper-only
+ *  feature: a host could upload a full-length ad, an intro or an outro, but
+ *  could never require more than half a minute of it be watched. 30 MINUTES
+ *  is the cap now, so the whole runtime of a real advertisement can be
+ *  covered. Anything longer than the media itself is harmless — the overlay
+ *  ends with the video, so the skip timer simply never elapses. */
 export const SKIP_AFTER_MIN = 0;
-export const SKIP_AFTER_MAX = 30;
+export const SKIP_AFTER_MAX = 30 * 60;
+
+/** m:ss for a second count. Lives here, beside the bounds it renders, because
+ *  BOTH the composer field and the in-room countdown need it — putting it in
+ *  either component would make the other import a UI module it has no other
+ *  reason to load. */
+export function formatClock(totalSec: number): string {
+  const s = Math.max(0, Math.round(totalSec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
 
 // In-tab sync (one mount's change re-renders the others); cross-tab sync is the
 // native "storage" event. Same two-channel approach as useCustomOverlays.
