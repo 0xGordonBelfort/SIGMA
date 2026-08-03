@@ -1,17 +1,29 @@
 "use client";
 
-// MarketEngagementRow — the six-button social engagement strip
+// MarketEngagementRow — the six-slot social engagement strip
 // shown under Bet Yes/No on every cue card AND inside the
-// ExpandedMarketModal. Each button:
+// ExpandedMarketModal.
 //
-//   • Heart      — toggle, fills rose when active
+// SLOT ORDER (founder-locked 2026-08-03): heart · repost · comment ·
+// callout · ◆ diamonds · ⋮. Bookmark is NOT a slot — it lives inside
+// the ⋮ menu.
+//
+//   • Heart      — toggle, fills rose when active. Short click = ❤️,
+//                  press-and-HOLD opens the shared emoji picker
+//                  (useLongPressReaction + <EmojiReactionPopover>, the
+//                  same pair the timeline post heart uses). A fresh
+//                  heart FIRES THE DIAMOND REWARD via the shared bus;
+//                  an emoji swap or an un-heart fires nothing, because
+//                  the server keeps one row per (user, subject) and the
+//                  derived points engine would never pay a second time.
 //   • Reply      — opens / scrolls to the chat panel; records a
 //                  REPLY engagement event
 //   • Repost     — toggle, switches to emerald when active.
 //                  Dropdown opens "Repost" / "Quote post" / "React"
 //                  — quote hands off to MarketQuoteComposer, react
 //                  opens the Clip Studio over the market.
-//   • Bookmark   — toggle, fills amber when active
+//   • Bookmark   — toggle, fills amber when active. Lives INSIDE the
+//                  ⋮ menu, not in the row.
 //   • Share      — fires navigator.share (or clipboard fallback)
 //                  + records a SHARE engagement event
 //
@@ -45,6 +57,10 @@ import {
 } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { seedDiamonds } from "@/components/launchpad/EngagementCounters";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { useLongPressReaction } from "@/components/post/ReactionButton";
+import { EmojiReactionPopover } from "@/components/post/EmojiReactionPopover";
+import type { ReactionEmoji } from "@/components/post/ReactionButton";
 import { createPortal } from "react-dom";
 import { subscribeMarketChannel } from "@/lib/prediction-markets/marketChannelBus";
 import { createClient } from "@/lib/supabase/client";
@@ -110,6 +126,13 @@ export interface MarketEngagementRowProps {
    *     beside other controls (the Sigma-tokens chat header), so the
    *     icons stay a compact cluster rather than spanning the bar. */
   layout?: "spread" | "cluster";
+  /** Live rect of the CREATOR the reward's second diamond flies to —
+   *  on a timeline Q-card that's the post author's @handle in the
+   *  byline. A getter (not a ref) so the host keeps ownership of its
+   *  own DOM and the value is always measured at press time. Omitted
+   *  (or returning null) → the creator diamond is skipped and only the
+   *  footer-counter diamond flies; the bus handles that gracefully. */
+  getCreatorRect?: () => DOMRect | null;
 }
 
 export function MarketEngagementRow({
@@ -118,6 +141,7 @@ export function MarketEngagementRow({
   onReply,
   hideReply = false,
   layout = "spread",
+  getCreatorRect,
 }: MarketEngagementRowProps) {
   // Seed counts from the bundled market payload so cold render
   // has data immediately. GET /engagement hydrates active toggle
@@ -149,6 +173,55 @@ export function MarketEngagementRow({
   const [diamondBump, setDiamondBump] = useState(0);
   const diamondCount = seedDiamonds(market.id) + diamondBump;
   const repostBtnRef = useRef<HTMLDivElement>(null);
+
+  // ── DIAMOND REWARD ANIMATION ────────────────────────────────────────
+  // The app-wide heart reward (heart flutters off the ♥, the ◆ chip
+  // explodes, one diamond flies to the viewer's footer PTS counter and
+  // one to the post's creator) — the SAME bus PostCard, BountyCard,
+  // CreatorTokenCard and LiveCardReactions already use. This row is the
+  // engagement bar the founder actually taps on a token / market
+  // Q-card, and until now it fired NOTHING: it only bumped a local ◆.
+  // `useDiamondRewards()` is null outside a DiamondRewardsProvider, so
+  // every call below no-ops rather than throwing on surfaces that don't
+  // mount the bus.
+  const rewards = useDiamondRewards();
+  /** Wrapper around the ♥ button — origin of the heart flutter AND the
+   *  anchor the long-press picker attaches to. */
+  const heartWrapRef = useRef<HTMLDivElement>(null);
+  /** The ◆ chip in THIS row — origin of the diamond explosion. */
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  /** Which emoji the viewer reacted with (null → plain ♥). The server
+   *  stores one HEART engagement per (user, subject) regardless of
+   *  glyph, exactly like the post Like row, so the emoji is a display
+   *  concern only — which is precisely why a SWAP must mint nothing. */
+  const [reactionEmoji, setReactionEmoji] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  /** True once THIS session minted a diamond for this subject — guards
+   *  the ◆ decrement so un-hearting a server-hydrated heart can't push
+   *  the local bump negative. */
+  const mintedRef = useRef(false);
+
+  /**
+   * Fire the reward — ONLY on a genuine not-hearted → hearted
+   * transition.
+   *
+   * This is the single most important correctness rule in this file.
+   * The points engine (src/lib/points.ts) is DERIVED and the server
+   * keeps ONE row per (user, subject): swapping ❤️ → 🔥, or un-hearting
+   * and re-hearting, mints nothing new. Animating either would promise
+   * a diamond the engine never pays.
+   */
+  function fireHeartReward() {
+    if (!rewards) return;
+    const heartRect = heartWrapRef.current?.getBoundingClientRect() ?? null;
+    if (!heartRect) return;
+    rewards.rewardFromHeart({
+      heartRect,
+      diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
+      creatorRect: getCreatorRect?.() ?? null,
+      amount: 1,
+    });
+  }
   // Viewport gate (perf, 2026-07-26): a feed of quoted market cards used
   // to open one Supabase channel + one engagement GET PER MOUNTED CARD,
   // visible or not. The row now hydrates and subscribes only while on
@@ -361,15 +434,66 @@ export function MarketEngagementRow({
     e.stopPropagation();
   }
 
+  /**
+   * Apply a reaction. Three distinct paths, and only ONE of them mints:
+   *
+   *   • not hearted → hearted   : POST the toggle, bump ◆, FIRE the reward
+   *   • hearted → different emoji: display-only swap. No POST (the toggle
+   *                                endpoint would UN-heart), no ◆, no FX.
+   *   • hearted → un-hearted     : POST the toggle, give back the ◆ this
+   *                                session minted, no FX.
+   */
+  function applyReaction(emoji: string) {
+    const wasHearted = activeKinds.has("HEART");
+    if (wasHearted) {
+      // Pure emoji swap — nothing new is earned, so nothing animates.
+      setReactionEmoji(emoji);
+      return;
+    }
+    setReactionEmoji(emoji);
+    // Optimistic ◆ + FX so the animation is instant instead of waiting on
+    // the round-trip (the order every other reward surface uses); both
+    // roll back together if the POST is rejected, so a failed heart can
+    // never leave a phantom ◆ behind.
+    setDiamondBump((b) => b + 1);
+    mintedRef.current = true;
+    fireHeartReward();
+    void postEngagement("HEART").then((ok) => {
+      if (ok) return;
+      mintedRef.current = false;
+      setDiamondBump((b) => Math.max(0, b - 1));
+      setReactionEmoji(null);
+    });
+  }
+
+  function clearReaction() {
+    setReactionEmoji(null);
+    if (mintedRef.current) {
+      mintedRef.current = false;
+      setDiamondBump((b) => Math.max(0, b - 1));
+    }
+    void postEngagement("HEART");
+  }
+
+  // Long-press (mouse hold or touch hold) on the ♥ opens the shared
+  // emoji picker — the SAME detector and the SAME emoji set the
+  // timeline post heart uses (useLongPressReaction + REACTION_EMOJIS),
+  // rendered through the existing <EmojiReactionPopover>. No second
+  // picker implementation exists.
+  const { consumeLongPress, handlers: heartLongPress } = useLongPressReaction(
+    () => setPickerOpen(true)
+  );
+
   function handleHeart(e: React.MouseEvent) {
     stop(e);
-    // Round 37: a fresh heart mints a diamond into the row's ◆ metric
-    // (the cue-card economy). The mint waits for the heart to actually
-    // LAND — a failed POST used to revert the ♥ but leave the phantom ◆.
-    const fresh = !activeKinds.has("HEART");
-    void postEngagement("HEART").then((ok) => {
-      if (ok && fresh) setDiamondBump((b) => b + 1);
-    });
+    // Swallow the synthetic click that trails a long press — otherwise
+    // releasing the hold would open the picker AND toggle the heart.
+    if (consumeLongPress()) {
+      e.preventDefault();
+      return;
+    }
+    if (activeKinds.has("HEART")) clearReaction();
+    else applyReaction("❤️");
   }
   function handleReply(e: React.MouseEvent) {
     stop(e);
@@ -514,21 +638,57 @@ export function MarketEngagementRow({
         )}
         onClick={stop}
       >
-        {/* Reply — suppressed via `hideReply` on surfaces where a
-            compose input sits directly above the row (Sigma
-            tokens). Removing it lets the remaining 4 icons spread
-            evenly via the parent's justify-between. */}
-        {!hideReply && (
+        {/* ♥ Heart — FIRST slot (founder order: heart · repost · comment
+            · callout · ◆ · ⋮). Short click toggles ❤️; press-and-HOLD
+            opens the shared emoji picker. A fresh heart fires the
+            diamond reward; a swap or an un-heart fires nothing. */}
+        <div ref={heartWrapRef} className="relative">
           <EngagementButton
-            icon={<MessageCircle size={iconSize} strokeWidth={2} />}
-            count={counts.replyCount}
-            active={false}
-            activeClass="text-blue-300"
-            label="Reply"
-            onClick={handleReply}
+            icon={
+              activeKinds.has("HEART") &&
+              reactionEmoji &&
+              reactionEmoji !== "❤️" ? (
+                <span
+                  className="leading-none"
+                  style={{ fontSize: iconSize + 1 }}
+                >
+                  {reactionEmoji}
+                </span>
+              ) : (
+                <Heart
+                  size={iconSize}
+                  className={
+                    activeKinds.has("HEART")
+                      ? "fill-rose-400 text-rose-400"
+                      : ""
+                  }
+                  strokeWidth={2}
+                />
+              )
+            }
+            count={counts.heartCount}
+            active={activeKinds.has("HEART")}
+            activeClass="text-rose-300"
+            label={activeKinds.has("HEART") ? "Unheart" : "Heart"}
+            onClick={handleHeart}
+            pointerHandlers={heartLongPress}
             compact={compact}
           />
-        )}
+          {pickerOpen && (
+            <EmojiReactionPopover
+              anchorRef={heartWrapRef}
+              selectedEmojis={
+                activeKinds.has("HEART") && reactionEmoji ? [reactionEmoji] : []
+              }
+              side="top"
+              onPick={(emoji: ReactionEmoji) => {
+                setPickerOpen(false);
+                applyReaction(emoji);
+              }}
+              onClose={() => setPickerOpen(false)}
+            />
+          )}
+        </div>
 
         {/* Repost — chevron-down menu with Repost + Quote post */}
         <div ref={repostBtnRef} className="relative">
@@ -595,27 +755,21 @@ export function MarketEngagementRow({
           )}
         </div>
 
-        {/* Heart — AFTER Repost, matching the caller-bubble (PostCard
-            engagement bar) relative order: Reply · Repost · ♥ · … · ◆ ·
-            ⋮. The strip used to lead with ♥, giving the timeline three
-            competing metric orders (K2). */}
-        <EngagementButton
-          icon={
-            <Heart
-              size={iconSize}
-              className={
-                activeKinds.has("HEART") ? "fill-rose-400 text-rose-400" : ""
-              }
-              strokeWidth={2}
-            />
-          }
-          count={counts.heartCount}
-          active={activeKinds.has("HEART")}
-          activeClass="text-rose-300"
-          label={activeKinds.has("HEART") ? "Unheart" : "Heart"}
-          onClick={handleHeart}
-          compact={compact}
-        />
+        {/* Comment (Reply) — THIRD slot. Suppressed via `hideReply` on
+            surfaces where a compose input sits directly above the row
+            (Sigma tokens); the remaining icons then spread evenly via
+            the parent's justify-between. */}
+        {!hideReply && (
+          <EngagementButton
+            icon={<MessageCircle size={iconSize} strokeWidth={2} />}
+            count={counts.replyCount}
+            active={false}
+            activeClass="text-blue-300"
+            label="Reply"
+            onClick={handleReply}
+            compact={compact}
+          />
+        )}
 
         {/* Call — 📣 megaphone. On cooldown the button greys out and
             shows the time remaining; otherwise it fires a call. The
@@ -662,6 +816,7 @@ export function MarketEngagementRow({
             grammar: heart first, diamond second-to-last, ⋮ vertical
             at the end). Borderless house idiom. */}
         <span
+          ref={diamondChipRef}
           data-testid="engagement-diamonds"
           className={cn(
             "inline-flex items-center font-bold tabular-nums text-green-300",
@@ -830,6 +985,7 @@ function EngagementButton({
   activeClass,
   label,
   onClick,
+  pointerHandlers,
   compact,
 }: {
   icon: React.ReactNode;
@@ -838,16 +994,26 @@ function EngagementButton({
   activeClass: string;
   label: string;
   onClick: (e: React.MouseEvent) => void;
+  /** Long-press detector handlers (useLongPressReaction). Only the ♥
+   *  passes these; every other button stays a plain click target. */
+  pointerHandlers?: {
+    onPointerDown: (e: React.PointerEvent) => void;
+    onPointerUp: () => void;
+    onPointerLeave: () => void;
+    onPointerCancel: () => void;
+    onContextMenu: (e: React.MouseEvent) => void;
+  };
   compact: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      {...pointerHandlers}
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex items-center transition-all duration-150 active:scale-[0.92]",
+        "inline-flex items-center select-none transition-all duration-150 active:scale-[0.92]",
         compact ? "gap-1" : "gap-1.5",
         active ? activeClass : "text-ink-400 hover:text-white"
       )}

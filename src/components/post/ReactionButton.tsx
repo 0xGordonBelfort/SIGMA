@@ -29,7 +29,7 @@
 // rect back through the existing callback is a smaller seam than
 // forwarding a ref out of a component that owns its own DOM.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -59,7 +59,76 @@ export const REACTION_EMOJIS = [
 ] as const;
 export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
 
-const LONG_PRESS_MS = 450;
+export const LONG_PRESS_MS = 450;
+
+/**
+ * THE long-press detector for every reaction heart in the app.
+ *
+ * Extracted from <ReactionButton> so the market / token engagement row
+ * (MarketEngagementRow) opens the SAME picker with the SAME timing
+ * instead of growing a second, subtly-different implementation. Both
+ * hosts spread `handlers` onto their heart <button> and call
+ * `consumeLongPress()` first thing in their click handler.
+ *
+ * POINTER-based (not touch-based): one code path covers mouse, pen and
+ * touch, so a desktop mouse-HOLD opens the picker exactly like a phone
+ * touch-and-hold. Browsers synthesize a click on pointerup even after
+ * the hold fired, which is what `consumeLongPress()` swallows — without
+ * it, releasing the hold would open the picker AND toggle the heart.
+ */
+export function useLongPressReaction(onLongPress: () => void) {
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fired = useRef(false);
+  // Keep the latest callback without re-arming the handlers each render.
+  const cb = useRef(onLongPress);
+  cb.current = onLongPress;
+
+  const cancel = useCallback(() => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }, []);
+
+  // Never leave a timer running past unmount (it would setState on a
+  // dead component when a row scrolls out mid-press).
+  useEffect(() => cancel, [cancel]);
+
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      // Primary button only — a right/middle-click hold must not arm the
+      // picker (right-click also opens the context menu we preventDefault).
+      if (e.button !== 0) return;
+      fired.current = false;
+      cancel();
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        fired.current = true;
+        cb.current();
+      }, LONG_PRESS_MS);
+    },
+    [cancel]
+  );
+
+  /** True when the click that just arrived is the tail of a long press —
+   *  the caller must then do NOTHING (the picker is already open). */
+  const consumeLongPress = useCallback(() => {
+    if (!fired.current) return false;
+    fired.current = false;
+    return true;
+  }, []);
+
+  return {
+    consumeLongPress,
+    handlers: {
+      onPointerDown,
+      onPointerUp: cancel,
+      onPointerLeave: cancel,
+      onPointerCancel: cancel,
+      onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    },
+  };
+}
 
 export function ReactionButton({
   liked,
@@ -86,10 +155,12 @@ export function ReactionButton({
   onClear: () => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fireLongPress = useRef(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  // Shared detector — the SAME hook MarketEngagementRow's heart uses.
+  const { consumeLongPress, handlers: longPress } = useLongPressReaction(() =>
+    setPickerOpen(true)
+  );
 
   /** The heart pill's live rect — the origin of the reward animation. */
   const heartRect = () => btnRef.current?.getBoundingClientRect() ?? null;
@@ -112,38 +183,12 @@ export function ReactionButton({
     };
   }, [pickerOpen]);
 
-  // POINTER-based long-press detection — one code path for mouse, pen
-  // and touch, so the founder's "long click" works on desktop and the
-  // original touch-and-hold keeps working on phones. (This used to gate
-  // on `touchstart`, which is why a mouse-hold never opened the picker.)
-  function cancelLongPress() {
-    if (longPressTimer.current) {
-      clearTimeout(longPressTimer.current);
-      longPressTimer.current = null;
-    }
-  }
-
-  function onPointerDown(e: React.PointerEvent) {
-    // Primary button only — a right-click/middle-click hold must not
-    // arm the picker (right-click also opens the context menu we
-    // preventDefault below).
-    if (e.button !== 0) return;
-    fireLongPress.current = false;
-    cancelLongPress();
-    longPressTimer.current = setTimeout(() => {
-      longPressTimer.current = null;
-      fireLongPress.current = true;
-      setPickerOpen(true);
-    }, LONG_PRESS_MS);
-  }
-
   function handleClick(e: React.MouseEvent) {
     // Suppress the click that follows the long-press release. Browsers
     // synthesize a click on pointerup (and after touchend) even when the
     // long-press timer already fired — without this, the picker would
     // open and immediately race a click that toggles the heart.
-    if (fireLongPress.current) {
-      fireLongPress.current = false;
+    if (consumeLongPress()) {
       e.preventDefault();
       return;
     }
@@ -160,11 +205,7 @@ export function ReactionButton({
         ref={btnRef}
         type="button"
         onClick={handleClick}
-        onPointerDown={onPointerDown}
-        onPointerUp={cancelLongPress}
-        onPointerLeave={cancelLongPress}
-        onPointerCancel={cancelLongPress}
-        onContextMenu={(e) => e.preventDefault()}
+        {...longPress}
         aria-label={liked ? "Remove reaction" : "Like"}
         className={cn(
           "flex items-center gap-1.5 text-sm transition group select-none",

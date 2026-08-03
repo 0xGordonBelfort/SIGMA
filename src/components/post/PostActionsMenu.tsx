@@ -21,6 +21,8 @@ import {
   X,
   Check,
   Loader2,
+  Bookmark,
+  BookmarkCheck,
 } from "lucide-react";
 
 const EDIT_WINDOW_MS = 10 * 60 * 1000;
@@ -39,6 +41,14 @@ interface PostActionsMenuProps {
   replyAudience?: ReplyAudience;
   contentDisclosure?: ContentDisclosure;
   promotionalLabel?: boolean;
+  /** BOOKMARK — moved off the engagement row into this menu (founder,
+   *  2026-08-03). The parent still owns the toggle + its optimistic
+   *  state and count; the menu only renders the item and calls back.
+   *  Omit `onToggleBookmark` and the item disappears entirely, so
+   *  surfaces that never had a bookmark affordance are unchanged. */
+  bookmarked?: boolean;
+  bookmarkCount?: number;
+  onToggleBookmark?: () => void;
   /** Called after a successful delete so the parent can remove the row. */
   onDeleted?: () => void;
   /** Fired after a successful moderation patch (pin/unpin, highlight,
@@ -161,6 +171,34 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
 
       {open && !submenu && !editing && (
         <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm">
+          {/* Bookmark — first item: it's the only action here every
+              viewer (not just the author) uses on every post. Keeps the
+              amber active treatment the row's toggle had. */}
+          {props.onToggleBookmark && (
+            <MenuItem
+              icon={
+                props.bookmarked ? (
+                  <BookmarkCheck
+                    size={14}
+                    fill="currentColor"
+                    className="text-amber-400"
+                  />
+                ) : (
+                  <Bookmark size={14} />
+                )
+              }
+              label={props.bookmarked ? "Remove bookmark" : "Bookmark"}
+              hint={
+                props.bookmarkCount && props.bookmarkCount > 0
+                  ? String(props.bookmarkCount)
+                  : undefined
+              }
+              onClick={() => {
+                setOpen(false);
+                props.onToggleBookmark?.();
+              }}
+            />
+          )}
           {isAuthor && editAvailable && (
             <MenuItem
               icon={<Pencil size={14} />}
