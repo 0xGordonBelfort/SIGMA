@@ -6,14 +6,22 @@
 // Both surfaces read the SAME localStorage store (useCustomOverlays), so an
 // overlay saved here shows up in the room with no backend round-trip.
 //
-// Upload reuses the existing /api/upload/stream-bg image endpoint (returns a
-// hosted publicUrl), so we persist only a small URL — never image bytes.
+// VECTOR FIRST. SVG is the headline format: it has no pixel grid, so the same
+// file is sharp on the 486 × 288 panel and again when fullscreen scales it
+// ~3.4×. Raster (PNG / JPG / WebP) is still accepted so overlays saved before
+// this keep working — the 2× export advice exists for those, and only those.
+//
+// Upload posts to /api/upload/overlay (multipart "file" → { publicUrl, key,
+// size }), so we persist only a small URL — never image bytes.
 
 import { useRef, useState } from "react";
 import { ImagePlus, Info, Trash2, Loader2 } from "lucide-react";
 import {
   useCustomOverlays,
+  isVectorOverlayUrl,
+  overlayObjectFit,
   MAX_OVERLAYS,
+  OVERLAY_BASE_ASPECT,
   OVERLAY_RECOMMENDED,
 } from "@/lib/liveroom/useCustomOverlays";
 
@@ -37,13 +45,17 @@ export function CustomOverlaysField() {
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch("/api/upload/stream-bg", {
+      const res = await fetch("/api/upload/overlay", {
         method: "POST",
         body: form,
       });
       if (!res.ok) {
+        // The endpoint answers { error, message } on failure; `message` is the
+        // human-readable one, `error` the code.
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `Upload failed (HTTP ${res.status})`);
+        throw new Error(
+          data.message ?? data.error ?? `Upload failed (HTTP ${res.status})`
+        );
       }
       const { publicUrl } = await res.json();
       if (typeof publicUrl !== "string")
@@ -62,7 +74,7 @@ export function CustomOverlaysField() {
         <span className="text-sm font-semibold text-ink-100">
           Custom Overlays
         </span>
-        {/* Recommended dimensions — native tooltip on hover/focus. */}
+        {/* Recommended canvas + format — native tooltip on hover/focus. */}
         <span
           className="cursor-help text-ink-400 hover:text-ink-200"
           title={OVERLAY_RECOMMENDED.hint}
@@ -85,21 +97,21 @@ export function CustomOverlaysField() {
               key={ov.id}
               className="flex items-center gap-2.5 rounded-xl border border-ink-700 bg-ink-900/40 p-2"
             >
-              {/* The thumbnail must FIT like the room does, not crop. It used
-                  `object-cover`, so a host previewing their overlay here saw a
-                  cropped version and could not tell how it would actually be
-                  framed on the video screen. */}
-              <span className="h-10 w-16 shrink-0 overflow-hidden rounded-lg bg-ink-800 ring-1 ring-white/10">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={ov.url}
-                  alt=""
-                  className="h-full w-full object-contain"
-                />
-              </span>
+              <OverlayThumb url={ov.url} />
               <div className="min-w-0 flex-1">
-                <div className="mb-0.5 text-[11px] font-semibold text-ink-400">
-                  Preset {i + 1}
+                <div className="mb-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-ink-400">
+                  <span>Preset {i + 1}</span>
+                  {/* Vector presets are the ones that stay sharp in
+                      fullscreen — worth saying, since the file name isn't
+                      shown anywhere. */}
+                  {isVectorOverlayUrl(ov.url) && (
+                    <span
+                      className="rounded bg-green-400/10 px-1 py-px text-[9px] font-bold tracking-wide text-green-300"
+                      title="Vector — stays sharp at every size, including fullscreen"
+                    >
+                      SVG
+                    </span>
+                  )}
                 </div>
                 <input
                   value={ov.name}
@@ -125,7 +137,7 @@ export function CustomOverlaysField() {
       <input
         ref={inputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept={OVERLAY_RECOMMENDED.accept}
         onChange={handleFile}
         className="hidden"
       />
@@ -143,7 +155,7 @@ export function CustomOverlaysField() {
           <>All {MAX_OVERLAYS} preset slots filled</>
         ) : (
           <>
-            <ImagePlus size={15} /> Upload overlay image
+            <ImagePlus size={15} /> Upload overlay — SVG or image
           </>
         )}
       </button>
@@ -153,5 +165,34 @@ export function CustomOverlaysField() {
       </p>
       {error && <p className="mt-2 text-[11px] text-red-400">{error}</p>}
     </div>
+  );
+}
+
+/* Preset thumbnail — a SCALE MODEL of the room's video panel, not a decorative
+   crop. The box is 81 × 48, exactly the 27:16 base reference at 1/6 scale, and
+   it runs the SAME fit rule the renderer does. So it stays honest by
+   construction: a 27:16 overlay fills it edge-to-edge here exactly as it will
+   in the room, and an odd-shaped one letterboxes here exactly where the room
+   would letterbox it. (It was `object-contain` in a 64 × 40 box — a 1.6 shape
+   pretending to preview a 1.6875 one.) */
+function OverlayThumb({ url }: { url: string }) {
+  // Same fallback as the renderer: assume the documented authoring grid until
+  // the file reports its own size.
+  const [aspect, setAspect] = useState(OVERLAY_BASE_ASPECT);
+  const fit = overlayObjectFit(aspect, OVERLAY_BASE_ASPECT);
+  return (
+    <span className="h-12 w-[81px] shrink-0 overflow-hidden rounded-lg bg-ink-800 ring-1 ring-white/10">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={url}
+        alt=""
+        onLoad={(e) => {
+          const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+          if (w > 0 && h > 0) setAspect(w / h);
+        }}
+        className="h-full w-full"
+        style={{ objectFit: fit }}
+      />
+    </span>
   );
 }

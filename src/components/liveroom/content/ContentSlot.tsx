@@ -111,6 +111,12 @@ import { Sparkline } from "@/components/streams/Sparkline";
 // Host advertisement player — plays full-panel over the video board.
 import { AdPlayerOverlay, type AdPlaybackOptions } from "../ads/AdPlayerOverlay";
 import type { LiveAd } from "@/lib/liveroom/useLiveAds";
+// The overlay canvas contract + the fit rule (one source of truth, shared with
+// the upload UI and the bench fixtures).
+import {
+  OVERLAY_BASE_ASPECT,
+  overlayObjectFit,
+} from "@/lib/liveroom/useCustomOverlays";
 import type { DeckTarget } from "../decks/deckTarget";
 import { useLiveChat } from "../chat/liveChatStore";
 
@@ -317,6 +323,62 @@ export function ContentSlot({
       prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]
     );
 
+  /* ── Host's branded overlay: the aspect-aware fit ──────────────────────
+     The overlay must fill the panel 1:1 with no letterbox in the modal and
+     dock, and scale to fullscreen without letterboxing OR distorting. Both at
+     once is only possible if the CROP absorbs the difference, and only if the
+     crop lands on bleed instead of on content — which is what safeAreaPct
+     buys. So the fit is computed, not hardcoded: `cover` while the crop stays
+     inside the bleed budget, `contain` once it would start eating the safe
+     area. The full derivation lives with the rule in useCustomOverlays.
+     Both shapes are MEASURED rather than assumed: the box because fullscreen
+     is the viewer's screen, the asset because overlays saved before this
+     existed can be any shape and must keep rendering whole. */
+  const overlayActive = !!videoOverlayUrl && mode === "video";
+  // The asset's own shape, learned on load and KEYED TO ITS URL, so switching
+  // presets can never paint one overlay using another's aspect. Until it loads
+  // — and for a viewBox-only SVG that reports no intrinsic size — the
+  // documented 27:16 authoring grid is the right assumption.
+  const [overlayAsset, setOverlayAsset] = useState<{
+    url: string;
+    aspect: number;
+  } | null>(null);
+  const overlayAssetAspect =
+    overlayAsset && overlayAsset.url === videoOverlayUrl
+      ? overlayAsset.aspect
+      : OVERLAY_BASE_ASPECT;
+  // The BOX's shape: a locked 27:16 in the modal and dock, but the viewer's
+  // whole screen in fullscreen, so it has to be measured. Measure the IMG, not
+  // the panel — they differ by the panel's 1px border (the img is `inset-0`,
+  // i.e. the padding box: 484 × 286 inside a 486 × 288 panel), and the img's
+  // box is the one object-fit actually fills. It is also exactly the box the
+  // video underneath occupies, which is what "1:1 with the video frame" means.
+  const overlayImgRef = useRef<HTMLImageElement>(null);
+  const [overlayPanelAspect, setOverlayPanelAspect] =
+    useState(OVERLAY_BASE_ASPECT);
+  useEffect(() => {
+    const el = overlayImgRef.current;
+    // No overlay → no observer at all; nothing to keep in sync.
+    if (!overlayActive || !el) return;
+    const measure = () => {
+      const { width, height } = el.getBoundingClientRect();
+      if (width <= 0 || height <= 0) return; // hidden / not laid out yet
+      const next = width / height;
+      // Bail unless the SHAPE actually moved. A ResizeObserver fires on every
+      // pixel of a window drag; returning `prev` makes React skip the render,
+      // so a resize that keeps the aspect costs nothing.
+      setOverlayPanelAspect((prev) =>
+        Math.abs(prev - next) < 0.0005 ? prev : next
+      );
+    };
+    measure(); // immediately — don't wait for the observer's first callback
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [overlayActive, fullscreen]);
+  const overlayFit = overlayObjectFit(overlayAssetAspect, overlayPanelAspect);
+
   // Anchor the action sheet next to the 3-dot button (in panel coordinates,
   // so it isn't clipped by the card/carousel overflow). Opens up or down
   // depending on room.
@@ -432,23 +494,31 @@ export function ContentSlot({
             z-[5] keeps it above the camera feed but BELOW the LIVE badge +
             camera toggle (z-10) and every other control, so the host can always
             see and reach them. pointer-events-none so it never eats taps. */}
-        {/* object-CONTAIN, not cover. The panel is 27:16 here (486 × 288) but
-            fullscreen is the viewer's own screen aspect, so the target shape
-            is not constant. `cover` filled that varying box by CROPPING —
-            silently eating the edges of every overlay, worst on the widest
-            monitors — and `fill` would have stretched them. `contain` is the
-            only fit that is honest at every size: one upload scales from the
-            small modal panel to fullscreen with no distortion and nothing cut
-            off. At the recommended 27:16 it fills the modal panel exactly, so
-            the letterbox only appears in fullscreen, and only by the few
-            percent the viewer's screen differs. */}
+        {/* The fit is COMPUTED (see the block above the return), never
+            hardcoded: `cover` so a 27:16 overlay fills the 27:16 modal and
+            dock panel exactly 1:1 — contain and cover are the same thing at
+            equal aspects — and so fullscreen fills edge-to-edge with no
+            letterbox, dropping only bleed; `contain` on an extreme mismatch
+            where cover would cut into the safe area. Never `fill`: stretching
+            is distortion, which is exactly what this must not do.
+            SVG sources scale with no softening at any of those sizes because
+            the browser rasterises vector at the painted size × DPR. */}
         {videoOverlayUrl && mode === "video" && (
           <img
+            ref={overlayImgRef}
             src={videoOverlayUrl}
             alt=""
             aria-hidden
-            className="pointer-events-none absolute inset-0 z-[5] h-full w-full object-contain"
-            style={{ borderRadius: "inherit" }}
+            data-overlay-fit={overlayFit}
+            onLoad={(e) => {
+              const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+              // An SVG with only a viewBox reports 0 — keep the base-grid
+              // assumption rather than dividing by zero.
+              if (w > 0 && h > 0)
+                setOverlayAsset({ url: videoOverlayUrl, aspect: w / h });
+            }}
+            className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+            style={{ objectFit: overlayFit, borderRadius: "inherit" }}
           />
         )}
 

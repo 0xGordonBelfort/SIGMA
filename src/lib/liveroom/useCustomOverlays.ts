@@ -21,52 +21,131 @@ const STORAGE_KEY = "sigma:custom-overlays";
 /** Preset slots in the live-room Overlays menu (Preset 1..N). */
 export const MAX_OVERLAYS = 5;
 
-/** Recommended overlay canvas — MODAL-FIRST, 1:1 with the panel it lands on.
+/* ── The overlay canvas: VECTOR-FIRST, authored 1:1 with the panel ─────────
  *
- *  THE TARGET. The room's video panel is `width: 100%` of the locked 520px
- *  room shell with a FIXED 288px height (ContentSlot PANEL_HEIGHT_PX). It
- *  measures 486 × 288 CSS px in BOTH the dock and the modal — exactly 27:16
+ *  THE BASE REFERENCE. The room's video panel is `width: 100%` of the locked
+ *  520px room shell with a FIXED 288px height (ContentSlot PANEL_HEIGHT_PX).
+ *  It measures 486 × 288 CSS px in BOTH the dock and the modal — exactly 27:16
  *  (1.6875) — and because the shell width is locked, it never changes shape.
- *  The canvas is now that measurement verbatim, so an overlay is authored at
- *  the same coordinates it will be displayed at: 1px in the file is 1px on the
- *  panel, edge-to-edge, with no letterbox and no bleed. Nothing has to be
- *  scaled or reasoned about to know where a logo will land.
+ *  That measurement IS the recommendation, so an overlay is authored at the
+ *  coordinates it will be displayed at: 1 unit in the file is 1 CSS px on the
+ *  panel, edge-to-edge, no letterbox and no bleed.
  *
- *  (The previous 2160 × 1280 was the same 27:16 ratio and already fit the panel
- *  with zero letterbox — this change is about authoring at true size, not about
- *  correcting a fit.)
+ *  VECTOR FIRST. For an SVG the 486 × 288 is the VIEWBOX — the authoring grid,
+ *  not a pixel ceiling. Vector art has no pixel grid to lose, so the browser
+ *  rasterises it at whatever size it is painted at, times the device pixel
+ *  ratio: crisp at 486 wide in the dock, crisp at ~1672 wide in fullscreen,
+ *  crisp on a Retina panel at either. No raster export can do that — a PNG has
+ *  a fixed grid and fullscreen upscales it ~3.4×, which is exactly the
+ *  "softness" complaint. Hence SVG is the headline format and the retina
+ *  guidance below applies ONLY to raster.
  *
- *  WHY object-contain STAYS. The modal is a fixed 27:16, but FULLSCREEN fills
- *  the viewport, so its aspect is the viewer's screen — measured 1.675 on a
- *  1680 × 1000 desktop, 1.778 on a 16:9 monitor, wider on an ultrawide. No
- *  fixed image can fill a varying box edge-to-edge; `cover` would crop and
- *  `fill` would stretch. `contain` keeps the SAME upload correct at both
- *  sizes: exact in the modal, scaled up and centred in fullscreen, never
- *  distorted and never cut off.
- *
- *  SHARPNESS. 486 × 288 is 1× — pixel-exact on a standard display. Authoring a
- *  2× export (972 × 576) is the same canvas at the same aspect and stays
- *  pixel-perfect while looking crisper on a Retina panel and in fullscreen,
- *  where the art is scaled up ~3.4×. Stated in the hint rather than made the
- *  default, so the recommended number IS the panel's real size.
- *
- *  SAFE AREA: fullscreen letterboxes by a few percent on non-27:16 screens, so
- *  keep logos and text inside the middle ~90% and let decorative frame edges
- *  run to the bleed. */
+ *  RASTER STILL WORKS. PNG / JPG / WebP keep rendering unchanged — overlays
+ *  already saved must not break — and for those the 2× export (972 × 576) is
+ *  still the right advice.
+ */
+const BASE_WIDTH = 486;
+const BASE_HEIGHT = 288;
+
+/** The panel's aspect and the authoring grid's aspect: 27:16 = 1.6875 exactly. */
+export const OVERLAY_BASE_ASPECT = BASE_WIDTH / BASE_HEIGHT;
+
 export const OVERLAY_RECOMMENDED = {
-  width: 486,
-  height: 288,
+  /** Base reference canvas / SVG viewBox. 1 unit = 1 CSS px on the modal and
+   *  dock panel. Also the export size used by the bench fixtures. */
+  width: BASE_WIDTH,
+  height: BASE_HEIGHT,
+  aspect: OVERLAY_BASE_ASPECT,
   ratio: "27:16",
-  label: "486 × 288 px (27:16)",
-  hint: "Recommended: 486 × 288 px (27:16), transparent PNG — the exact size of the room's video screen, so it lands pixel-for-pixel edge-to-edge with no letterbox or bleed. Export at 2× (972 × 576) for a sharper result on Retina and fullscreen. The same file scales to fullscreen without stretching or cropping; keep logos and text inside the middle 90% so nothing is clipped on wider screens.",
-  /** A 2× export of the same canvas — identical aspect, pixel-perfect, but
-   *  sharper on high-DPR screens and when scaled up to fullscreen. */
-  retinaWidth: 972,
-  retinaHeight: 576,
+  label: "SVG on a 486 × 288 viewBox (27:16)",
+  /** The format that actually satisfies "sharp at every scale". */
+  preferredFormat: "svg",
+  /** `accept` for the upload input — SVG first, raster kept for compatibility.
+   *  `.svg` is listed alongside the MIME type because some OS file pickers
+   *  match on extension only. */
+  accept: "image/svg+xml,.svg,image/png,image/jpeg,image/webp",
+  hint: "Recommended: SVG drawn on a 486 × 288 (27:16) viewBox — vector has no pixel grid, so it stays sharp at the 486 × 288 modal and dock panel and again when fullscreen scales it ~3.4×. PNG, JPG and WebP still work; export those at 2× (972 × 576), since a raster overlay is the one that softens when it is blown up. At 27:16 the overlay fills the modal and dock panel edge-to-edge with no letterbox, and on a differently-shaped fullscreen it still fills edge-to-edge, cropping only the outer bleed — so keep logos and text inside the middle 90%.",
+  /** RASTER ONLY: a 2× export of the same canvas — identical aspect, but it
+   *  survives the fullscreen upscale. Meaningless for SVG. */
+  retinaWidth: BASE_WIDTH * 2,
+  retinaHeight: BASE_HEIGHT * 2,
   /** Fraction of the canvas guaranteed visible in every presentation. Anything
-   *  outside this is bleed and may letterbox away in fullscreen. */
+   *  outside this is BLEED: on a screen whose shape differs from 27:16 the
+   *  renderer fills edge-to-edge and the bleed is what gets cropped. */
   safeAreaPct: 90,
 } as const;
+
+/* ── The fit rule ─────────────────────────────────────────────────────────
+ *
+ *  A fixed-aspect asset cannot fill a varying-aspect box without letterboxing,
+ *  cropping, or stretching. Stretching is never acceptable (it is visible
+ *  distortion), so the choice is letterbox (`contain`) or crop (`cover`), and
+ *  it depends on HOW different the two shapes are:
+ *
+ *    • Same shape (modal 1.6875, dock 1.6875, and any screen that matches):
+ *      `contain` and `cover` are IDENTICAL — the asset fills exactly 1:1, zero
+ *      letterbox, zero crop. This is the common case and it is free.
+ *    • Moderately different (most real screens — 16:9 is 1.7778 vs 1.6875, a
+ *      5.1% crop; the measured 1680 × 1000 fullscreen is 1.675, a 0.7% crop):
+ *      `cover`, so it fills edge-to-edge with NO letterbox and the few percent
+ *      lost is bleed the safe area already told authors not to use.
+ *    • Wildly different (a 21:9 ultrawide at 2.333 would crop 27.7% of the
+ *      height with `cover` — that eats a whole lower third): `contain`.
+ *      A letterbox is honest; butchering the art is not.
+ *
+ *  THE THRESHOLD IS NOT A TASTE CALL — it is safeAreaPct. The safe area is the
+ *  centred middle 90%, so the outer 10% is declared-disposable bleed, split
+ *  5% per edge. `cover` crops symmetrically, so it stays inside the promise
+ *  exactly while the total cropped fraction is ≤ 10%. Past that it would start
+ *  eating content the author was told was safe, so it flips to `contain`.
+ *
+ *  For the 27:16 base that budget spans target aspects 1.519 → 1.875, which
+ *  covers 16:10 (1.6), the measured fullscreen (1.675), 27:16 (exact) and 16:9
+ *  (1.778) — i.e. essentially every laptop and monitor — and excludes only the
+ *  genuinely extreme shapes, which is the intent.
+ */
+
+export type OverlayFit = "cover" | "contain";
+
+/** Fraction of the asset `cover` may crop before the safe area is at risk. */
+export const OVERLAY_CROP_BUDGET = (100 - OVERLAY_RECOMMENDED.safeAreaPct) / 100;
+
+/** How much of the asset `cover` would crop, 0..1, filling a box of
+ *  `targetAspect` with art of `assetAspect`. The crop lands on ONE axis: the
+ *  height when the box is wider than the art, the width when it is taller. */
+export function overlayCropFraction(
+  assetAspect: number,
+  targetAspect: number
+): number {
+  if (!Number.isFinite(assetAspect) || !Number.isFinite(targetAspect)) return 0;
+  if (assetAspect <= 0 || targetAspect <= 0) return 0;
+  return 1 - Math.min(assetAspect, targetAspect) / Math.max(assetAspect, targetAspect);
+}
+
+/** The object-fit to paint an overlay with. `cover` (fills edge-to-edge, no
+ *  letterbox) while the crop stays within the bleed budget, `contain`
+ *  (letterboxed but whole) once it would not. Degenerate inputs — an image
+ *  that has not reported a size, a box with no height — score 0 crop and so
+ *  return `cover`, the correct answer for a compliant asset; a real mismatch
+ *  is caught on the next measurement, once the sizes are known. */
+export function overlayObjectFit(
+  assetAspect: number,
+  targetAspect: number
+): OverlayFit {
+  return overlayCropFraction(assetAspect, targetAspect) <= OVERLAY_CROP_BUDGET
+    ? "cover"
+    : "contain";
+}
+
+/** True for a vector overlay (hosted `.svg` or an inline SVG data URI). Used
+ *  to label presets and to skip raster-only advice — NOT to choose the fit,
+ *  which depends on shape, not format. */
+export function isVectorOverlayUrl(url: string): boolean {
+  const u = url.trim().toLowerCase();
+  if (u.startsWith("data:")) return u.startsWith("data:image/svg+xml");
+  // Ignore any query string / hash on a hosted asset.
+  return u.split(/[?#]/, 1)[0].endsWith(".svg");
+}
 
 export interface CustomOverlay {
   id: string;

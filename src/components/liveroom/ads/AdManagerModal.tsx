@@ -36,6 +36,16 @@ export function AdManagerModal({
     <div
       className="absolute inset-0 z-[60] overflow-hidden"
       aria-hidden={!open}
+      // inert (React 19) — same recipe as DecksDrawer:452. aria-hidden hides
+      // the closed sheet from the a11y tree and pointer-events:none blocks the
+      // MOUSE, but neither takes its controls out of the tab order: the sheet
+      // stays mounted, so an AUDIENCE member could Tab to "Disable ad" / "Play
+      // advertisement" / "Remove ad" and activate them with Enter — verified
+      // flipping a host's ad off that way. That breaks the standing rule that
+      // the audience never reaches a broadcast control. `inert` removes the
+      // whole subtree from focus, hit-testing and the a11y tree at once, so
+      // the gate no longer depends on the trigger alone being host-only.
+      inert={!open}
       style={{ pointerEvents: open ? "auto" : "none" }}
     >
       {/* Scrim. */}
