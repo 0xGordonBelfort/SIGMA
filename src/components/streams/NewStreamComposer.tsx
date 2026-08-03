@@ -100,6 +100,29 @@ const GREEN_GHOST_CLASS = cn(
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-2 focus-visible:ring-offset-ink-900"
 );
 
+/* ── The two utility toggles in the Schedule/Record row ──────────────────
+ * Schedule and Record are the same KIND of control — a compact on/off state
+ * chip — so they share one recipe rather than each carrying its own colour
+ * list. They had drifted: Record was already the app's green while Schedule
+ * still inverted to a WHITE fill when on, which made the row look like two
+ * unrelated widgets and put a white button in a product whose commit colour
+ * is green.
+ *
+ * ON is the standard green at 15% fill with a solid #22c55e hairline and a
+ * #4ade80 label — enough presence to read as engaged without a fill so heavy
+ * it competes with the "Go live" CTA below, which is the only SOLID green on
+ * the surface. OFF is the neutral both already used.
+ *
+ * No shadow/ring utility in the resting state, deliberately: that is what
+ * keeps computed boxShadow the literal string "none". A `shadow-none` class
+ * would instead compute to three transparent layers. rounded-lg (8px) on
+ * both, so they are rectangles with rounded corners, never pills. */
+const TOGGLE_BASE_CLASS =
+  "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition-colors";
+const TOGGLE_ON_CLASS = "border-[#22c55e] bg-[#22c55e]/15 text-[#4ade80]";
+const TOGGLE_OFF_CLASS =
+  "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white";
+
 /** Media mode every Live Space is created with.
  *
  *  The host-facing "Audio space / Video space" picker is gone: the Live
@@ -1142,14 +1165,20 @@ export function NewStreamPage() {
         <button
           type="button"
           onClick={cancelScheduleWheel}
-          className="h-9 flex-1 rounded-full border border-ink-600 text-sm font-semibold text-white transition hover:bg-ink-800"
+          className="h-9 flex-1 rounded-xl border border-ink-600 text-sm font-semibold text-white transition-colors hover:bg-ink-800"
         >
           Cancel
         </button>
         <button
           type="button"
           onClick={confirmSchedule}
-          className="inline-flex h-9 flex-[2] items-center justify-center gap-1.5 rounded-full bg-white text-sm font-bold text-ink-900 transition hover:bg-ink-200"
+          /* The wheel's commit. Solid green like the composer's own CTA —
+             it is the action that actually sets the slot — and rounded-xl
+             rather than a pill, so it matches the rest of the surface. */
+          className={cn(
+            "inline-flex h-9 flex-[2] items-center justify-center gap-1.5 text-sm",
+            GREEN_CTA_CLASS
+          )}
         >
           <Calendar size={14} /> Schedule
         </button>
@@ -1364,10 +1393,8 @@ export function NewStreamPage() {
                   openScheduleWheel(e);
                 }}
                 className={cn(
-                  "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition",
-                  mode === "SCHEDULE"
-                    ? "border-white bg-white text-ink-900"
-                    : "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white"
+                  TOGGLE_BASE_CLASS,
+                  mode === "SCHEDULE" ? TOGGLE_ON_CLASS : TOGGLE_OFF_CLASS
                 )}
               >
                 <Calendar size={12} />
@@ -1394,7 +1421,7 @@ export function NewStreamPage() {
                       : "Pick a scheduled date and time"
                   }
                   title={`Scheduled start, in your local timezone (${localTimeZone}). Followers see the local conversion automatically. Click to change.`}
-                  className="h-7 min-w-0 flex-1 truncate rounded-lg border border-ink-600 bg-ink-800 px-2 text-left text-[11.5px] font-semibold text-white transition hover:border-white/40 focus:border-white focus:outline-none"
+                  className="h-7 min-w-0 flex-1 truncate rounded-lg border border-ink-600 bg-ink-800 px-2 text-left text-[11.5px] font-semibold text-white transition-colors hover:border-[#22c55e]/60 focus:border-[#22c55e] focus:outline-none"
                 >
                   {scheduledLabel || "Pick a date and time"}
                 </button>
@@ -1439,16 +1466,9 @@ export function NewStreamPage() {
                 setRecordOption(recording ? "LIVE_ONLY" : "LIVE_AND_RECORD")
               }
               className={cn(
-                // No shadow/ring utility at all in the resting state — that is
-                // what keeps computed boxShadow the literal string "none" (a
-                // `shadow-none` class instead computes to three transparent
-                // layers). rounded-lg, and NEVER a white fill: ON is carried by
-                // the app's standard green, OFF by the same neutral the
-                // Schedule switch beside it uses.
-                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition-colors",
-                recording
-                  ? "border-[#22c55e] bg-[#22c55e]/15 text-[#4ade80]"
-                  : "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white"
+                TOGGLE_BASE_CLASS,
+                "gap-1.5",
+                recording ? TOGGLE_ON_CLASS : TOGGLE_OFF_CLASS
               )}
             >
               {/* The dot IS the state indicator — green and travelled right when
