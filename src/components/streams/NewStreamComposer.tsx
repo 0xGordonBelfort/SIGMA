@@ -36,6 +36,10 @@ import { loadStoredWallet } from "@/lib/wallet/connectWallet";
 import { CustomOverlaysField } from "@/components/liveroom/overlays/CustomOverlaysField";
 import { LiveAdsField } from "@/components/liveroom/ads/LiveAdsField";
 import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
+import {
+  TokenLinkField,
+  type LinkedToken,
+} from "@/components/streams/TokenLinkField";
 
 type RecordOption = "LIVE_ONLY" | "LIVE_AND_RECORD";
 type Mode = "NOW" | "SCHEDULE";
@@ -79,6 +83,22 @@ type Privacy =
   | "TOKEN_GATE"
   | "REFERRAL_ONLY"
   | "SUBSCRIBERS";
+
+/** Can this mint be sent as `tagMint`?
+ *
+ *  This MUST mirror the route's OPERATIVE guard, not its schema bound. The
+ *  zod field is the looser `z.string().min(32).max(64)`, but the handler then
+ *  runs `looksLikeMint` — base58, 32-44 — and SILENTLY DISCARDS anything that
+ *  fails it (src/app/api/streams/route.ts:21-23, 167-170), forcing the space
+ *  back to COMMUNITY. Checking only the schema bound let 45+ char fixture
+ *  mints through the client and straight into that silent drop: the host saw
+ *  a linked ticker and a green Creator badge, then got an untagged Community
+ *  space with no explanation. Same regex, one source of truth. */
+export const TAGGABLE_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export function isTaggableMint(mint: string | null | undefined): boolean {
+  return TAGGABLE_MINT_RE.test((mint ?? "").trim());
+}
 
 // Default scheduled time = tomorrow at 9 AM in the viewer's local zone.
 function defaultScheduleLocal(): { date: string; time: string } {
@@ -264,14 +284,12 @@ export function NewStreamPage() {
   // against the viewer's connected wallet (only the real creator gets
   // "Creator"). The token's @handle is tagged so the room surfaces under
   // that token's Live Spaces.
-  const [taggedToken, setTaggedToken] = useState<{
-    mint: string;
-    handle: string;
-    ticker: string;
-  } | null>(null);
-  const [creatorWalletParam, setCreatorWalletParam] = useState<string | null>(
-    null
-  );
+  //
+  // The launchpad "+" is no longer the ONLY way in: TokenLinkField lets any
+  // host link any token at any stage from inside the composer, and writes the
+  // same state. Everything downstream (the payload, the Trading View toggle)
+  // is indifferent to which path filled it.
+  const [taggedToken, setTaggedToken] = useState<LinkedToken | null>(null);
   const [spaceType, setSpaceType] = useState<"CREATOR" | "COMMUNITY">(
     "COMMUNITY"
   );
@@ -320,10 +338,45 @@ export function NewStreamPage() {
     const handle = sp.get("tagHandle");
     const ticker = sp.get("tagTicker");
     if (mint && handle && ticker) {
-      setTaggedToken({ mint, handle, ticker });
+      setTaggedToken({
+        mint,
+        handle,
+        ticker,
+        name: ticker,
+        imageUrl: null,
+        emoji: "",
+        phase: null,
+        // The launchpad passes the creator wallet in its own param; fold it
+        // into the token so the creator check has ONE source either way.
+        creatorWallet: sp.get("creatorWallet"),
+      });
       setTitle((t) => t || `$${ticker} Live Space`);
+      // The URL only carries mint/handle/ticker, which renders as a bare
+      // initial and a name that just repeats the ticker. Fill in the artwork,
+      // real name, phase (and the creator wallet, if the link omitted it) from
+      // the local board so an arrived-from-launchpad row is indistinguishable
+      // from a searched one. Lazy import: only the pre-fill path pays for it,
+      // and a miss simply leaves the URL values in place.
+      void import("@/components/launchpad/terminalData")
+        .then((m) => {
+          const entry = m.getTerminalEntryByMint(mint);
+          if (!entry) return;
+          const l = entry.launch;
+          setTaggedToken((prev) =>
+            prev && prev.mint === mint
+              ? {
+                  ...prev,
+                  name: l.name || prev.name,
+                  emoji: l.emoji || prev.emoji,
+                  imageUrl: l.logoUrl ?? l.imageUrl ?? prev.imageUrl,
+                  phase: l.phase ?? prev.phase,
+                  creatorWallet: prev.creatorWallet ?? l.creatorWallet ?? null,
+                }
+              : prev
+          );
+        })
+        .catch(() => {});
     }
-    setCreatorWalletParam(sp.get("creatorWallet"));
   }, []);
 
   // Every wallet the viewer controls, lowercased: the legacy external wallet
@@ -341,10 +394,40 @@ export function NewStreamPage() {
     );
   }, [myWallet, sigmaWallet.address]);
 
+  // The wallets the SERVER can actually see, and therefore the only ones the
+  // Creator preview may count. isAgentCreator compares creatorAddress against
+  // user.walletAddress and user.embeddedWalletAddress — it never learns about
+  // a wallet connected only in this browser (loadStoredWallet reads the
+  // `sigma:wallet` localStorage key). Including that one made the badge read
+  // "Creator" for a host the server would then quietly downgrade to COMMUNITY,
+  // with no explanation. myWallets above KEEPS the stored wallet because
+  // creator IDENTITY elsewhere (isCreatorViewer for the Terminal's Creator
+  // Live entry) is a looser, non-authoritative question.
+  const serverKnownWallets = useMemo(
+    () =>
+      new Set(
+        [myWallet, sigmaWallet.address]
+          .filter((w): w is string => !!w)
+          .map((w) => w.toLowerCase())
+      ),
+    [myWallet, sigmaWallet.address]
+  );
+
   // The viewer can pick "Creator Live" only if ANY of their wallets IS the
-  // token's creator wallet.
+  // token's creator wallet — the Privy-side half of the check the founder
+  // described. It mirrors the server's isAgentCreator (case-insensitive match
+  // of the launch's creatorAddress against the user's external + embedded
+  // wallets), and is ONLY a preview: POST /api/streams re-runs the real check
+  // against the TokenLaunch row before it will store spaceType = CREATOR.
+  //
+  // Read off the LINKED TOKEN only — never off a loose ?creatorWallet param.
+  // The pre-fill folds that param into the token it arrived with, so keeping a
+  // separate fallback would let the wallet from token A still authorize a
+  // Creator badge after the host unlinks it and searches token B.
+  const taggedCreatorWallet = taggedToken?.creatorWallet ?? null;
   const isCreatorViewer =
-    !!creatorWalletParam && myWallets.has(creatorWalletParam.toLowerCase());
+    !!taggedCreatorWallet &&
+    serverKnownWallets.has(taggedCreatorWallet.toLowerCase());
 
   // ── Where Super Chats land ────────────────────────────────────────────
   // The address the "My wallet" option actually pays out to. It is NOT just
@@ -372,11 +455,25 @@ export function NewStreamPage() {
     setWalletChoice(payoutWallet ? "MINE" : "CHARITY");
   }, [payoutWallet]);
 
-  // Pre-select Creator vs Community once the wallets are known.
+  // Assign the badge the moment a token is linked (and again once Privy's
+  // embedded wallet resolves): Creator when one of the viewer's wallets is the
+  // token's creator, Community otherwise.
+  //
+  // Keyed on the linked MINT so linking a different token always re-derives.
+  // The `touched` ref is what protects a DELIBERATE downgrade: isCreatorViewer
+  // flips false->true whenever the embedded wallet resolves, which is usually
+  // AFTER the row has rendered — without this, a creator who tapped their own
+  // Creator chip down to Community would be snapped back to Creator a moment
+  // later. Linking a new token clears it, because that is a new decision.
+  const taggedMint = taggedToken?.mint ?? null;
+  const spaceTypeTouched = useRef(false);
   useEffect(() => {
-    if (!creatorWalletParam) return;
-    setSpaceType(isCreatorViewer ? "CREATOR" : "COMMUNITY");
-  }, [creatorWalletParam, isCreatorViewer]);
+    spaceTypeTouched.current = false;
+  }, [taggedMint]);
+  useEffect(() => {
+    if (spaceTypeTouched.current) return;
+    setSpaceType(taggedMint && isCreatorViewer ? "CREATOR" : "COMMUNITY");
+  }, [taggedMint, isCreatorViewer]);
 
   // Upload state
   const [uploading, setUploading] = useState(false);
@@ -598,7 +695,14 @@ export function NewStreamPage() {
           ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
           // Live Spaces tagging — surface this room under the token's Live
           // Spaces. The server re-validates CREATOR against the connected wallet.
-          ...(taggedToken
+          //
+          // Length-gated on purpose: the route's schema is
+          // `tagMint: z.string().min(32).max(64)`, so a fixture-only synthetic
+          // mint (the screener mints some as "<ticker>sigmadex") would fail
+          // VALIDATION and 400 the whole create. The server already discards
+          // any tagMint that fails its own looksLikeMint guard, so omitting an
+          // untaggable mint loses nothing and keeps the space creatable.
+          ...(taggedToken && isTaggableMint(taggedToken.mint)
             ? {
                 spaceType,
                 tagMint: taggedToken.mint,
@@ -785,85 +889,6 @@ export function NewStreamPage() {
           />
         </div>
 
-        {/* ── Tagged token + Creator/Community (pre-filled from launchpad) ── */}
-        {taggedToken && (
-          <div className="rounded-2xl border border-ink-600 bg-ink-800/50 p-3.5">
-            <div className="flex items-center gap-2">
-              <Sparkles size={15} className="shrink-0 text-green-300" />
-              <div className="min-w-0">
-                <div className="truncate text-[14px] font-extrabold text-white">
-                  Live Space for ${taggedToken.ticker}
-                </div>
-                <div className="truncate text-[12px] text-ink-400">
-                  Tagged @{taggedToken.handle} · shows under this token&apos;s
-                  Live Spaces
-                </div>
-              </div>
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (isCreatorViewer) setSpaceType("CREATOR");
-                }}
-                disabled={!isCreatorViewer}
-                className={cn(
-                  "rounded-xl border px-3 py-2.5 text-left transition",
-                  spaceType === "CREATOR"
-                    ? "border-green-400/60 bg-green-500/15"
-                    : "border-ink-600 bg-ink-900/40 hover:border-ink-500",
-                  !isCreatorViewer && "cursor-not-allowed opacity-50"
-                )}
-              >
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={cn(
-                      "text-[13px] font-bold",
-                      spaceType === "CREATOR" ? "text-green-200" : "text-white"
-                    )}
-                  >
-                    Creator Live
-                  </span>
-                  {!isCreatorViewer && (
-                    <Lock size={12} className="text-ink-500" />
-                  )}
-                </div>
-                <div className="mt-0.5 text-[11px] text-ink-400">
-                  You&apos;re the token creator
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSpaceType("COMMUNITY")}
-                className={cn(
-                  "rounded-xl border px-3 py-2.5 text-left transition",
-                  spaceType === "COMMUNITY"
-                    ? "border-blue-400/60 bg-blue-500/15"
-                    : "border-ink-600 bg-ink-900/40 hover:border-ink-500"
-                )}
-              >
-                <div
-                  className={cn(
-                    "text-[13px] font-bold",
-                    spaceType === "COMMUNITY" ? "text-blue-200" : "text-white"
-                  )}
-                >
-                  Community
-                </div>
-                <div className="mt-0.5 text-[11px] text-ink-400">
-                  Anyone can host
-                </div>
-              </button>
-            </div>
-            {!isCreatorViewer && (
-              <p className="mt-2 text-[11px] text-ink-500">
-                Only ${taggedToken.ticker}&apos;s creator can start a Creator
-                Live — you&apos;re starting a Community space.
-              </p>
-            )}
-          </div>
-        )}
-
         {/* ── Title (required) ───────────────────────────────────── */}
         <div>
           <label className="text-sm text-ink-300 mb-1.5 block font-semibold">
@@ -897,26 +922,54 @@ export function NewStreamPage() {
           />
         </div>
 
-        {/* ── Recording (always visible) ─────────────────────────── */}
-        <div>
-          <label className="text-sm text-ink-300 mb-2 block font-semibold">
-            Recording
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            <RecordChoice
-              active={recordOption === "LIVE_ONLY"}
-              onClick={() => setRecordOption("LIVE_ONLY")}
-              icon={<Radio size={16} />}
-              title="Live Only"
-              subtitle="No recording is saved."
-            />
-            <RecordChoice
-              active={recordOption === "LIVE_AND_RECORD"}
-              onClick={() => setRecordOption("LIVE_AND_RECORD")}
-              icon={<Disc size={16} />}
-              title="Live + Record"
-              subtitle="Save replay to your profile."
-            />
+        {/* ── Link a ticker + Recording (two compact utility rows) ──
+            ONE stack child on purpose. The composer's scroll container in the
+            dock takeover fits the collapsed form EXACTLY (839px of content in
+            839px of box), so the ticker row has to be PAID FOR, not added:
+            the old Recording block was a stacked label + two 65px tiles (93px
+            total), and shrinking it to a single inline segmented row funds a
+            40px search row with height left over. Keeping both rows inside one
+            child also avoids a second 20px `space-y-5` gap.
+            Measured: 40 + 8 + 30 = 78px, replacing 93px. */}
+        <div className="space-y-2">
+          <TokenLinkField
+            value={taggedToken}
+            onChange={setTaggedToken}
+            isCreatorViewer={isCreatorViewer}
+            spaceType={spaceType}
+            onSpaceTypeChange={(next) => {
+              spaceTypeTouched.current = true;
+              setSpaceType(next);
+            }}
+          />
+
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1 truncate">
+              <span className="text-[12px] font-semibold text-ink-300">
+                Recording
+              </span>
+              <span className="ml-1.5 text-[11px] text-ink-500">
+                {recordOption === "LIVE_ONLY"
+                  ? "Nothing is saved"
+                  : "Replay saved to your profile"}
+              </span>
+            </div>
+            <div className="inline-flex shrink-0 items-center rounded-lg border border-ink-600 bg-ink-900/60 p-0.5">
+              <RecordChoice
+                active={recordOption === "LIVE_ONLY"}
+                onClick={() => setRecordOption("LIVE_ONLY")}
+                icon={<Radio size={12} />}
+                label="Live only"
+                title="Live only — no recording is saved."
+              />
+              <RecordChoice
+                active={recordOption === "LIVE_AND_RECORD"}
+                onClick={() => setRecordOption("LIVE_AND_RECORD")}
+                icon={<Disc size={12} />}
+                label="Live + Record"
+                title="Live + Record — the replay is saved to your profile."
+              />
+            </div>
           </div>
         </div>
 
@@ -1501,40 +1554,44 @@ export function NewStreamPage() {
   );
 }
 
+/* One half of the Live-only / Live+Record segmented toggle.
+ *
+ * Was a 65px two-line tile (icon + title + subtitle) in a 2-up grid; now a
+ * 24px pill so the whole Recording control is a single inline row. The
+ * subtitle copy it used to carry ("No recording is saved" / "Save replay to
+ * your profile") did not disappear — it moved to the live caption beside the
+ * "Recording" label, which states the CURRENT choice's consequence, plus the
+ * hover title here. Selection is shown by full inversion (white fill, dark
+ * text), so which one is on reads at a glance without the border cue the old
+ * tiles needed. */
 function RecordChoice({
   active,
   onClick,
   icon,
+  label,
   title,
-  subtitle,
 }: {
   active: boolean;
   onClick: () => void;
   icon: React.ReactNode;
+  label: string;
   title: string;
-  subtitle: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      title={title}
+      aria-pressed={active}
       className={cn(
-        "rounded-2xl border p-3 text-left transition",
+        "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] font-bold leading-none transition",
         active
-          ? "border-white bg-white/5"
-          : "border-ink-600 hover:bg-ink-800/40"
+          ? "bg-white text-ink-900"
+          : "text-ink-400 hover:bg-ink-800 hover:text-white"
       )}
     >
-      <div
-        className={cn(
-          "flex items-center gap-2 mb-1 text-sm font-bold",
-          active ? "text-white" : "text-ink-200"
-        )}
-      >
-        {icon}
-        {title}
-      </div>
-      <div className="text-xs text-ink-400 leading-tight">{subtitle}</div>
+      {icon}
+      {label}
     </button>
   );
 }
