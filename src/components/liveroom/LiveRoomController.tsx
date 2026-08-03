@@ -175,6 +175,22 @@ export function useLiveRoom(): LiveRoomContextValue {
   };
 }
 
+/** The controller ONLY when a LiveRoomProvider is really mounted above —
+ *  otherwise null.
+ *
+ *  `useLiveRoom()` deliberately hides that distinction behind a fallback whose
+ *  openRoom hard-navigates to the legacy /streams/[id] page, which is right for
+ *  a card that just wants "open this room, somehow". It is wrong for a caller
+ *  that has to CHOOSE between the v2 room and its own legacy navigation — the
+ *  Go Live composer, which must close its dock takeover and hand off to the
+ *  controller when there is one, and fall back to `router.replace` when there
+ *  isn't. Reading the context directly is the only way to see which world it is
+ *  in; `roomId === null` can't tell them apart (a mounted controller with no
+ *  room open reports exactly the same thing). */
+export function useOptionalLiveRoom(): LiveRoomContextValue | null {
+  return useContext(Ctx);
+}
+
 /** The persistent room mount + all three surfaces. Mounted once by AppShell. */
 export function LiveRoomHost({
   currentUser,

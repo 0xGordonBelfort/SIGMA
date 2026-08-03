@@ -1,31 +1,68 @@
 // Privy provider mounted at the app root.
 //
-// The Privy SDK itself lives in `PrivySdkHost.tsx`, loaded via
-// next/dynamic (ssr: false) so @privy-io/react-auth ships in its own
-// lazy chunk instead of the shared layout bundle. The rest of the
+// The Privy SDK itself lives in `PrivySdkHost.tsx`, imported lazily
+// (browser-only, from a mount effect) so @privy-io/react-auth ships in
+// its own chunk instead of the shared layout bundle. The rest of the
 // codebase consumes the embedded wallet through `useSigmaWallet`
 // (in `usePrivyWallet.ts`), which reads the snapshot context below.
 //
+// Why this file no longer uses next/dynamic
+// -----------------------------------------
+// `dynamic(() => import("./PrivySdkHost"), { ssr: false })` mounts the
+// host on first render, but it has two failure modes we hit for real:
+//
+//   1. If the chunk request fails or times out (the dev chunk is ~4.7 MB
+//      and a cold compile can blow past webpack's chunkLoadTimeout), the
+//      rejection propagates out of the dynamic component and lands in the
+//      nearest error boundary — observed in the console as
+//      `ChunkLoadError: Loading chunk _app-pages-browser_src_lib_privy_
+//      PrivySdkHost_tsx failed` reaching <NotFoundErrorBoundary>.
+//   2. There is no retry. One slow response and the SDK never mounts for
+//      the life of the page — the snapshot stays on SNAPSHOT_STUB and
+//      every wallet surface silently renders "not connected", which is
+//      indistinguishable to the user from "you have no wallet".
+//
+// So we do the import ourselves: eagerly on mount, with bounded retry +
+// backoff, swallowing the final failure instead of blowing up the tree,
+// and recording the outcome both on the context (`usePrivySdkStatus()`)
+// and on `window.__sigmaPrivy__` so a failure is *observable* rather
+// than silent.
+//
+// Why there is a session-backed address fallback
+// ----------------------------------------------
+// Sigma authenticates with Supabase, not with Privy. Nothing in the app
+// ever calls Privy's `login()` (grep: there is no `useLogin`, no
+// `login(`, no `useLoginWithEmail` anywhere in src/), so
+// `usePrivy().authenticated` is permanently false and Privy's
+// `embeddedWallets.createOnLogin` never fires. The SDK boots fine — it's
+// just never signed in. That is why the wallet used to need a manual
+// trigger: the only paths that produced anything were the user-initiated
+// connect/import actions.
+//
+// Until Privy is wired to the Supabase session (see the note at the
+// bottom of this file), the authoritative address for a signed-in user
+// is the one their profile row already holds — `embeddedWalletAddress`
+// (written at signup) falling back to `walletAddress`. We read it once
+// per page load from /api/me and publish it here, so `useSigmaWallet()`
+// resolves an address on mount with zero user interaction. It is a
+// DISPLAY address only: signing still goes through SigmaWalletBridge,
+// which only ever publishes a signer for a real Privy wallet object.
+//
 // Graceful degradation
 // --------------------
-// In a fully provisioned environment you'd run:
-//   1. `npm install @privy-io/react-auth`
-//   2. set NEXT_PUBLIC_PRIVY_APP_ID=cl…
-// and the real Privy SDK takes over. While NEXT_PUBLIC_PRIVY_APP_ID is
-// unset, this is a pure passthrough: children render directly, the
-// SDK chunk is never even fetched (the env var is inlined at build
-// time, so the dynamic import below is dead-code-eliminated), and the
-// hook returns a "not ready" snapshot. This keeps the build green and
-// lets the app run end-to-end (signups still complete, profile pages
-// still render — the wallet sections just show empty / "Set up
-// wallet" CTAs).
+// While NEXT_PUBLIC_PRIVY_APP_ID is unset this is a pure passthrough:
+// children render directly, the SDK chunk is never even fetched (the env
+// var is inlined at build time, so the `import()` below is
+// dead-code-eliminated along with the arrow that holds it), and the hook
+// returns a "not ready" snapshot.
 "use client";
 
-import dynamic from "next/dynamic";
 import {
   createContext,
   useContext,
+  useEffect,
   useState,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import type { Transaction } from "@solana/web3.js";
@@ -87,12 +124,237 @@ export function usePrivySnapshot(): PrivySnapshot {
   return useContext(PrivySnapshotContext);
 }
 
-// NEXT_PUBLIC_PRIVY_APP_ID is replaced with a literal at build time,
-// so when it's unset this whole branch — import() included — is
-// stripped from the client bundle.
-const PrivySdkHost = PRIVY_APP_ID
-  ? dynamic(() => import("./PrivySdkHost"), { ssr: false })
+/* ─────────────────────────── SDK chunk load ─────────────────────────── */
+
+/** Lifecycle of the lazy `PrivySdkHost` chunk.
+ *  • `disabled` — NEXT_PUBLIC_PRIVY_APP_ID unset; the chunk never loads.
+ *  • `loading`  — the import is in flight (including retries).
+ *  • `loaded`   — the host mounted; the real PrivyProvider is running.
+ *  • `failed`   — every attempt failed. Privy will never come up on this
+ *                 page; consumers should stop waiting on it. */
+export type PrivySdkStatus = "disabled" | "loading" | "loaded" | "failed";
+
+const PrivySdkStatusContext = createContext<PrivySdkStatus>("disabled");
+
+export function usePrivySdkStatus(): PrivySdkStatus {
+  return useContext(PrivySdkStatusContext);
+}
+
+type PrivySdkHostComponent = ComponentType<{
+  appId: string;
+  onSnapshot: (snapshot: PrivySnapshot) => void;
+}>;
+
+// Held behind the env-literal ternary so that with NEXT_PUBLIC_PRIVY_APP_ID
+// unset the whole arrow — `import()` included — is dead code and webpack
+// drops the chunk from the graph, exactly as the old `dynamic()` call did.
+const importPrivySdkHost = PRIVY_APP_ID
+  ? () => import("./PrivySdkHost")
   : null;
+
+const SDK_LOAD_MAX_ATTEMPTS = 4;
+const SDK_LOAD_BASE_DELAY_MS = 400;
+
+/**
+ * Import the SDK host, retrying a failed/timed-out chunk request with
+ * exponential backoff. webpack 5 clears its `installedChunks` entry and
+ * removes the failed <script> on error, so a plain re-`import()` really
+ * does re-request the chunk — no cache-busting query needed.
+ */
+async function loadPrivySdkHost(): Promise<{
+  component: PrivySdkHostComponent;
+  attempts: number;
+}> {
+  if (!importPrivySdkHost) throw new Error("Privy app id not configured");
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= SDK_LOAD_MAX_ATTEMPTS; attempt++) {
+    try {
+      const mod = await importPrivySdkHost();
+      return {
+        component: mod.default as unknown as PrivySdkHostComponent,
+        attempts: attempt,
+      };
+    } catch (err) {
+      lastError = err;
+      if (attempt === SDK_LOAD_MAX_ATTEMPTS) break;
+      const delay = SDK_LOAD_BASE_DELAY_MS * 2 ** (attempt - 1);
+      console.warn(
+        `[privy] SDK chunk load attempt ${attempt}/${SDK_LOAD_MAX_ATTEMPTS} failed; retrying in ${delay}ms`,
+        err
+      );
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(String(lastError ?? "unknown chunk load failure"));
+}
+
+/* ──────────────────── session-backed wallet address ─────────────────── */
+
+/** Where a resolved address came from. `privy` is a live SDK wallet (can
+ *  sign); `profile` is the signed-in user's stored address (display only). */
+export type SigmaAddressSource = "privy" | "profile";
+
+export type SigmaSessionWallet = {
+  /** `idle` before the first attempt, `no-session` when there's no
+   *  Supabase auth cookie to spend a request on, `loading` in flight,
+   *  `resolved` once /api/me answered (address may still be null),
+   *  `error` when the request itself failed. */
+  status: "idle" | "no-session" | "loading" | "resolved" | "error";
+  address: string | null;
+  /** `embedded` = the Privy address persisted at signup, `external` =
+   *  the legacy manually-linked wallet. */
+  field: "embedded" | "external" | null;
+};
+
+const SESSION_IDLE: SigmaSessionWallet = {
+  status: "idle",
+  address: null,
+  field: null,
+};
+
+// Module-level singleton: `useSigmaWallet()` is called from ~20 components,
+// and every one of them must NOT fire its own /api/me request.
+let sessionWallet: SigmaSessionWallet = SESSION_IDLE;
+let sessionWalletStarted = false;
+const sessionWalletSubscribers = new Set<
+  (next: SigmaSessionWallet) => void
+>();
+
+function setSessionWallet(next: SigmaSessionWallet) {
+  sessionWallet = next;
+  sessionWalletSubscribers.forEach((notify) => notify(next));
+  publishDiagnostics();
+}
+
+/**
+ * True when the browser is holding a Supabase session cookie.
+ * `@supabase/ssr` writes `sb-<ref>-auth-token` (chunked as `…auth-token.0`
+ * on large sessions) without httpOnly — this file's `createBrowserClient`
+ * has to read them too — so JS can see them. The `-code-verifier` cookie
+ * exists mid-OAuth without a session, hence the exclusion.
+ *
+ * This is only a gate to avoid firing a guaranteed-401 /api/me on public
+ * pages (landing, /login, /signup, the *-preview dev routes). A false
+ * negative costs nothing but the fallback; it never produces a wrong
+ * address.
+ */
+function hasSupabaseSessionCookie(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.cookie
+    .split(";")
+    .map((c) => c.trim().split("=")[0])
+    .some(
+      (name) =>
+        name.startsWith("sb-") &&
+        name.includes("auth-token") &&
+        !name.includes("code-verifier")
+    );
+}
+
+/** Kick the one-and-only /api/me read. Idempotent; safe to call from
+ *  every consumer's mount effect. */
+function ensureSessionWallet(): void {
+  if (sessionWalletStarted) return;
+  sessionWalletStarted = true;
+
+  if (!hasSupabaseSessionCookie()) {
+    setSessionWallet({ status: "no-session", address: null, field: null });
+    return;
+  }
+
+  setSessionWallet({ status: "loading", address: null, field: null });
+  fetch("/api/me", { cache: "no-store", credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      const user = (data as { user?: Record<string, unknown> } | null)?.user;
+      const embedded =
+        typeof user?.embeddedWalletAddress === "string" &&
+        user.embeddedWalletAddress
+          ? user.embeddedWalletAddress
+          : null;
+      const external =
+        typeof user?.walletAddress === "string" && user.walletAddress
+          ? user.walletAddress
+          : null;
+      const address = embedded ?? external;
+      setSessionWallet({
+        status: "resolved",
+        address,
+        field: embedded ? "embedded" : external ? "external" : null,
+      });
+    })
+    .catch((err) => {
+      console.warn(
+        "[privy] /api/me lookup for the stored wallet address failed",
+        err
+      );
+      setSessionWallet({ status: "error", address: null, field: null });
+    });
+}
+
+/**
+ * The signed-in user's stored wallet address, resolved once per page
+ * load. Read by `useSigmaWallet()`; exported so a debugging surface can
+ * see it directly.
+ */
+export function useSigmaSessionWallet(): SigmaSessionWallet {
+  const [state, setState] = useState<SigmaSessionWallet>(SESSION_IDLE);
+  useEffect(() => {
+    sessionWalletSubscribers.add(setState);
+    ensureSessionWallet();
+    // Catch up with anything that resolved before this component mounted.
+    setState(sessionWallet);
+    return () => {
+      sessionWalletSubscribers.delete(setState);
+    };
+  }, []);
+  return state;
+}
+
+/* ───────────────────────────── diagnostics ──────────────────────────── */
+
+type PrivyDiagnostics = {
+  appIdConfigured: boolean;
+  sdkStatus: PrivySdkStatus;
+  sdkAttempts: number;
+  sdkLoadMs: number | null;
+  sdkError: string | null;
+  privyReady: boolean;
+  privyAuthenticated: boolean;
+  privyWalletCount: number;
+  sessionStatus: SigmaSessionWallet["status"];
+  sessionAddress: string | null;
+};
+
+const diagnostics: PrivyDiagnostics = {
+  appIdConfigured: !!PRIVY_APP_ID,
+  sdkStatus: PRIVY_APP_ID ? "loading" : "disabled",
+  sdkAttempts: 0,
+  sdkLoadMs: null,
+  sdkError: null,
+  privyReady: false,
+  privyAuthenticated: false,
+  privyWalletCount: 0,
+  sessionStatus: "idle",
+  sessionAddress: null,
+};
+
+/** Mirror the whole wallet-bootstrap state onto `window.__sigmaPrivy__`.
+ *  This exists so "the wallet didn't come up" is answerable from a
+ *  console one-liner instead of guesswork — the previous failure mode was
+ *  completely silent. */
+function publishDiagnostics() {
+  if (typeof window === "undefined") return;
+  diagnostics.sessionStatus = sessionWallet.status;
+  diagnostics.sessionAddress = sessionWallet.address;
+  (window as unknown as Record<string, unknown>).__sigmaPrivy__ = {
+    ...diagnostics,
+  };
+}
+
+/* ─────────────────────────────── provider ───────────────────────────── */
 
 /**
  * App-root Privy provider. Wraps `<body>` in `src/app/layout.tsx`.
@@ -104,24 +366,113 @@ const PrivySdkHost = PRIVY_APP_ID
  */
 export function PrivyAppProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<PrivySnapshot>(SNAPSHOT_STUB);
+  const [SdkHost, setSdkHost] = useState<PrivySdkHostComponent | null>(null);
+  const [sdkStatus, setSdkStatus] = useState<PrivySdkStatus>(
+    PRIVY_APP_ID ? "loading" : "disabled"
+  );
 
-  if (!PRIVY_APP_ID || !PrivySdkHost) {
+  // Eager, browser-only, retrying import of the SDK host. Runs on the
+  // provider's first commit — i.e. on page mount, before any user
+  // interaction — and never on the server (effects don't run there, so
+  // this keeps the old `ssr: false` guarantee).
+  useEffect(() => {
+    if (!PRIVY_APP_ID || !importPrivySdkHost) {
+      publishDiagnostics();
+      return;
+    }
+    let cancelled = false;
+    const startedAt =
+      typeof performance !== "undefined" ? performance.now() : 0;
+    loadPrivySdkHost()
+      .then(({ component, attempts }) => {
+        if (cancelled) return;
+        diagnostics.sdkStatus = "loaded";
+        diagnostics.sdkAttempts = attempts;
+        diagnostics.sdkLoadMs =
+          typeof performance !== "undefined"
+            ? Math.round(performance.now() - startedAt)
+            : null;
+        publishDiagnostics();
+        // Functional form: setState treats a bare function as an updater.
+        setSdkHost(() => component);
+        setSdkStatus("loaded");
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        diagnostics.sdkStatus = "failed";
+        diagnostics.sdkAttempts = SDK_LOAD_MAX_ATTEMPTS;
+        diagnostics.sdkError =
+          err instanceof Error ? err.message : String(err);
+        publishDiagnostics();
+        console.error(
+          `[privy] SDK host chunk failed to load after ${SDK_LOAD_MAX_ATTEMPTS} attempts. ` +
+            "The Sigma Wallet will fall back to the signed-in profile address and " +
+            "cannot sign transactions on this page. See window.__sigmaPrivy__.",
+          err
+        );
+        setSdkStatus("failed");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Start the stored-address lookup at the root too, so the address is in
+  // flight from page mount rather than from whenever the first wallet
+  // consumer happens to render.
+  useEffect(() => {
+    ensureSessionWallet();
+  }, []);
+
+  // Mirror SDK state into the diagnostics object.
+  useEffect(() => {
+    diagnostics.privyReady = snapshot.ready;
+    diagnostics.privyAuthenticated = snapshot.authenticated;
+    diagnostics.privyWalletCount = snapshot.wallets.length;
+    publishDiagnostics();
+  }, [snapshot]);
+
+  if (!PRIVY_APP_ID) {
     return (
-      <PrivyMountedContext.Provider value={false}>
-        {children}
-      </PrivyMountedContext.Provider>
+      <PrivySdkStatusContext.Provider value="disabled">
+        <PrivyMountedContext.Provider value={false}>
+          {children}
+        </PrivyMountedContext.Provider>
+      </PrivySdkStatusContext.Provider>
     );
   }
 
   return (
-    <PrivyMountedContext.Provider value={true}>
-      <PrivySnapshotContext.Provider value={snapshot}>
-        {/* Sibling, not wrapper: children never wait on the SDK chunk.
-            The host mounts the real PrivyProvider around a publisher
-            that mirrors SDK state into the snapshot context above. */}
-        <PrivySdkHost appId={PRIVY_APP_ID} onSnapshot={setSnapshot} />
-        {children}
-      </PrivySnapshotContext.Provider>
-    </PrivyMountedContext.Provider>
+    <PrivySdkStatusContext.Provider value={sdkStatus}>
+      <PrivyMountedContext.Provider value={true}>
+        <PrivySnapshotContext.Provider value={snapshot}>
+          {/* Sibling, not wrapper: children never wait on the SDK chunk.
+              The host mounts the real PrivyProvider around a publisher
+              that mirrors SDK state into the snapshot context above. */}
+          {SdkHost ? (
+            <SdkHost appId={PRIVY_APP_ID} onSnapshot={setSnapshot} />
+          ) : null}
+          {children}
+        </PrivySnapshotContext.Provider>
+      </PrivyMountedContext.Provider>
+    </PrivySdkStatusContext.Provider>
   );
 }
+
+// ── The real fix, which needs work outside this file ──────────────────
+// To make Privy itself authenticate on mount (and therefore actually
+// provision + expose a signable embedded wallet with no user action), it
+// has to be handed the existing Supabase session instead of running its
+// own login. That is Privy's `customAuth` config:
+//
+//   customAuth: {
+//     enabled: true,
+//     isLoading: <supabase session still loading>,
+//     getCustomAccessToken: async () =>
+//       (await supabase.auth.getSession()).data.session?.access_token,
+//   }
+//
+// It cannot be switched on from the client alone: the Privy dashboard for
+// app id NEXT_PUBLIC_PRIVY_APP_ID must first be configured with Supabase's
+// JWKS endpoint + issuer, or every token is rejected and the SDK ends up
+// worse off than it is today. Deliberately NOT enabled here.

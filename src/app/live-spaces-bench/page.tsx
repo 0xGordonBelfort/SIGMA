@@ -24,6 +24,17 @@
 // prop for it. With NEXT_PUBLIC_DEMO_MODE=0 the stage renders empty here.
 // That is the room's real empty state, not a bench bug — flipping the founder's
 // one env var populates it.
+//
+// OVERLAYS. Everything overlay-shaped IS drivable from here:
+//   · linked ⇄ not-linked runs through the room's `tokenState` prop, so the
+//     token top bar / bonding + ATH bar / chart can be reviewed in the EMBEDDED
+//     mount (the shape the dock and modal use) for every viewer role;
+//   · the branded overlay Presets are filled from the rail's Overlay bench,
+//     which writes the same localStorage store the create-a-space form writes;
+//   · an inbound Super Chat (→ the overlay banner) fires from the rail.
+// None of that grants a viewer anything: applying an overlay is still the
+// host-gated in-room ⋯ → Overlays menu, and every gate in gatingMatrix.ts is
+// unchanged.
 
 import { notFound } from "next/navigation";
 import { Orbitron } from "next/font/google";
@@ -44,7 +55,7 @@ const tickerFont = Orbitron({
 });
 
 export const metadata = {
-  title: "Live Spaces — Design & Role-Gating Bench",
+  title: "Live Spaces — Design, Overlay & Role-Gating Bench",
 };
 
 export default async function LiveSpacesBenchPage() {

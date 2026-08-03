@@ -279,12 +279,30 @@ export type PreviewCurrentUser = {
   badges: UserBadge[];
 };
 
+/** The room's linked-token dimension, as a value a SURFACE can supply.
+ *  "none" = a plain content-creator room; "bonding" = linked to a token still
+ *  on its bonding curve; "graduated" = linked to a graduated token (ATH bar).
+ *  Mirrors exactly the three states the room's own standalone review bar sets. */
+export type LiveRoomTokenState = "none" | "bonding" | "graduated";
+
+/** Resolve a token state to the room's preview token. Kept module-local so the
+ *  fixtures stay private — a surface names a STATE, never a token object. */
+function tokenForState(
+  state: LiveRoomTokenState | undefined
+): FakeSigmaLaunch | null {
+  if (state === "bonding") return BONDING_PREVIEW_TOKEN;
+  if (state === "graduated") return GRADUATED_PREVIEW_TOKEN;
+  return null;
+}
+
 export function NewLiveRoomPreview({
   currentUser = null,
   embedded = false,
   roomId = null,
   roomMeta = null,
   paused = false,
+  tokenState,
+  superChatPing,
   onMinimize,
   onClose,
 }: {
@@ -303,6 +321,28 @@ export function NewLiveRoomPreview({
    *  (speaker rotator, incoming Super Chats) stop and the heavy Sigma app-share
    *  iframe detaches — so a backgrounded room isn't burning the main thread. */
   paused?: boolean;
+  /** OPTIONAL surface-supplied linked-token state — the prop seam for the one
+   *  room dimension that used to be reachable ONLY from the room's own
+   *  standalone review bar (so an EMBEDDED mount could never be token-linked).
+   *
+   *  Omitted (the default, and what every app caller does today) → the room
+   *  starts unlinked and nothing below runs: behaviour is byte-identical to
+   *  before this prop existed. Supplied → the room's linked-token state seeds
+   *  from it and re-syncs whenever the surface changes it.
+   *
+   *  This is ROOM CONTENT, not a permission. It says what the room is linked
+   *  to, exactly like `roomMeta` says who is hosting — it grants the viewer
+   *  nothing. Linking (Decks → + → Link Token) stays `canLinkToken={isHost}`
+   *  and un-linking (⋯ → Remove Token) stays `isCreator`-gated, so an audience
+   *  member still cannot change it from inside the room. */
+  tokenState?: LiveRoomTokenState;
+  /** OPTIONAL dev/bench seam: bump this number to fire ONE incoming Super Chat
+   *  (the same event the standalone review bar's "Incoming SC →" button fires,
+   *  and the same one DEMO_MODE fires on a timer). It exists so an EMBEDDED
+   *  mount — where that review bar is suppressed — can still drive the Super
+   *  Chat overlay banner on demand. Omitted → never fires. Purely additive:
+   *  it triggers an inbound-content animation, never a control or a grant. */
+  superChatPing?: number;
   /** When mounted inside the app (modal / dock / bubble surfaces via
    *  LiveRoomHost) rather than the standalone /liveroom-v2-preview page:
    *  hides the dev-only Host/Audience/token preview toggle bar and lets the
@@ -460,11 +500,26 @@ export function NewLiveRoomPreview({
   // creator room; linking one "upgrades" it to a token creator room and flips
   // the top bar to the token identity + bonding curve (or the ATH bar once
   // graduated). Starts unlinked so the upgrade flow is demoable.
+  // Seeded from the OPTIONAL `tokenState` prop — undefined resolves to null,
+  // i.e. exactly the `useState(null)` this was before the prop existed.
   const [attachedToken, setAttachedToken] = useState<FakeSigmaLaunch | null>(
-    null
+    () => tokenForState(tokenState)
   );
   // Preview: graduate the token → the bonding curve swaps to the ATH bar.
-  const [graduated, setGraduated] = useState(false);
+  const [graduated, setGraduated] = useState(tokenState === "graduated");
+  // Follow the surface when IT changes the link state (the bench's No token /
+  // Bonding curve / Graduated switch). Guarded two ways so no existing caller
+  // is touched: it early-returns when the prop is absent, and it skips the
+  // mount pass (the state above already carries the seed), so the room's own
+  // in-room Link / Remove Token actions are never fought over by this effect.
+  const tokenStateRef = useRef(tokenState);
+  useEffect(() => {
+    if (tokenState === undefined) return;
+    if (tokenStateRef.current === tokenState) return;
+    tokenStateRef.current = tokenState;
+    setAttachedToken(tokenForState(tokenState));
+    setGraduated(tokenState === "graduated");
+  }, [tokenState]);
   // Preview: who tagged the token → the badge next to the ticker.
   const [taggedBy, setTaggedBy] = useState<"creator" | "team" | "community">(
     "creator"
@@ -544,6 +599,16 @@ export function NewLiveRoomPreview({
 
   const fireIncomingRef = useRef(fireIncomingSuperChat);
   fireIncomingRef.current = fireIncomingSuperChat;
+  // Dev/bench seam: a CHANGE in `superChatPing` fires one incoming Super Chat.
+  // The ref starts at the incoming value, so mounting with a ping already set
+  // fires nothing — only a later bump does.
+  const superChatPingRef = useRef(superChatPing);
+  useEffect(() => {
+    if (superChatPing === undefined) return;
+    if (superChatPingRef.current === superChatPing) return;
+    superChatPingRef.current = superChatPing;
+    fireIncomingRef.current();
+  }, [superChatPing]);
   useEffect(() => {
     if (paused) return;
     // Invented Super Chats from invented senders, fired into every real room
