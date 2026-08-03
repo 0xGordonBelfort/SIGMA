@@ -94,24 +94,30 @@ export function toQuotedLaunch(
   };
 }
 
-/** Round 22 — the handle row's far-right contract glyphs, following the
- *  r16 board convention: ONE launch-contract icon (goldenHour > bigRed >
- *  tokenizedAgent > cashback precedence — the rarer/louder programs win)
- *  plus the USDC PAIR marker alongside (it's a pair flag, not a launch
- *  type). Compact 13px bare glyphs in the board's tone colors + glow.
- *  NOTE: rendering EVERY applicable launch icon (not just the winner)
- *  is a one-line change — swap the precedence pick for a filter. */
+/** Round 22 — the contract glyph slot, following the r16 board convention
+ *  (TerminalTokenRow tier 3 renders the identical pair): ONE launch-contract
+ *  icon (goldenHour > bigRed > tokenizedAgent > cashback precedence — the
+ *  rarer/louder programs win) plus the USDC PAIR marker alongside (it's a
+ *  pair flag, not a launch type). Compact 13px bare glyphs in the board's
+ *  tone colors + glow.
+ *
+ *  FOUNDER RULE 2026-08-03 — "on wider cue cards for tokens or callouts,
+ *  show only one smart-contract icon in the top right; add a second icon
+ *  only if paired with USDC — leave blank for Solana." So the cap is TWO
+ *  glyphs, everywhere, and it is enforced HERE rather than per call site:
+ *  slot 1 = the winning launch contract, slot 2 = the USDC pair marker and
+ *  nothing else. A SOL-paired token leaves slot 2 empty on purpose — there
+ *  is deliberately no ◎ SOL logo (that badge belongs to the DexScreener
+ *  dense grid, which is a different, denser surface).
+ *  The wide/timeline card previously passed an `all` flag here and rendered
+ *  up to 4 contract icons + USDC (MEASURED on /preview?view=foryou: $WIF 3,
+ *  $FWOG 3, $MICHI 2); that flag is gone so the rule cannot be re-opted out
+ *  of by a future call site. */
 export function CueFeatureGlyphs({
   features,
-  all = false,
   size = 13,
 }: {
   features?: TokenCueCardVM["features"];
-  /** false (default, locked r16 grid convention) → only the highest-precedence
-   *  launch-contract icon. true (timeline card) → EVERY contract the token
-   *  actually carries: Big Red, Golden Hour, agentic, cashback. The USDC pair
-   *  marker always renders alongside when present. */
-  all?: boolean;
   /** Icon px size (default 13; the DEX-panel row passes 16 to match its ⋮). */
   size?: number;
 }) {
@@ -129,7 +135,9 @@ export function CueFeatureGlyphs({
     glow: string;
     icon: ReactNode;
   }[];
-  const shown = all ? contracts : contracts.slice(0, 1);
+  // Slot 1 only — the precedence winner. `contracts` order IS the r16
+  // precedence, so slice(0,1) is the pick.
+  const shown = contracts.slice(0, 1);
   if (shown.length === 0 && !features.pairUsdc) return null;
   return (
     <span
@@ -632,13 +640,17 @@ export function CreatorTokenCueCard({
               />
             </div>
 
-            {/* RIGHT column — the smart-contract symbols sit in the card's
+            {/* RIGHT column — the smart-contract symbol sits in the card's
                 TOP-right corner; the bond-% LCD is pushed (mt-auto) to the
-                BOTTOM-right corner, anchoring the column at both ends. */}
+                BOTTOM-right corner, anchoring the column at both ends.
+                Founder rule 2026-08-03: ONE contract icon here, plus the
+                USDC pair marker when (and only when) the pair is USDC —
+                a SOL pair leaves the second slot blank. The cap lives in
+                CueFeatureGlyphs; this call site just asks for the glyphs. */}
             {!artOverlays &&
               (!hideGlyphs || (!hideBond && !vm.graduated)) && (
               <div className="flex shrink-0 flex-col items-end">
-                {!hideGlyphs && <CueFeatureGlyphs features={vm.features} all />}
+                {!hideGlyphs && <CueFeatureGlyphs features={vm.features} />}
                 {!hideBond && !vm.graduated && (
                   <div className="mt-auto">
                     <CueBondLCD

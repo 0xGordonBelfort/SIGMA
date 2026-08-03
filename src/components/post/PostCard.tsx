@@ -5,9 +5,8 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { memo, useRef, useState } from "react";
 import {
-  Bookmark,
-  BookmarkCheck,
   Heart,
+  Megaphone,
   MessageCircle,
   Headphones,
   Play,
@@ -326,6 +325,14 @@ export const PostCard = memo(function PostCard({
    * and re-reacting the same row. Animating either one would promise a
    * diamond the engine will never pay.
    */
+  /** The author's @handle rect, measured at press time. Handed to the
+   *  Q-card's MarketEngagementRow so ITS heart sends the creator diamond
+   *  to the same place this card's own heart does. Returns null when the
+   *  byline was replaced by the callout header (no handle span) — the
+   *  bus then simply skips the creator leg. */
+  const getCreatorRect = () =>
+    creatorRef.current?.getBoundingClientRect() ?? null;
+
   function fireHeartReward(heartRect: DOMRect | null | undefined) {
     if (!rewards || !heartRect) return;
     rewards.rewardFromHeart({
@@ -709,11 +716,13 @@ export const PostCard = memo(function PostCard({
                   <MarketEngagementRow
                     market={launchToPredictionShape(quotedLaunch)}
                     onReply={() => router.push(`/posts/${post.id}`)}
+                    getCreatorRect={getCreatorRect}
                   />
                 ) : quotedMarket ? (
                   <MarketEngagementRow
                     market={quotedMarket}
                     onReply={() => router.push(`/posts/${post.id}`)}
+                    getCreatorRect={getCreatorRect}
                   />
                 ) : null}
               </div>
@@ -792,28 +801,15 @@ export const PostCard = memo(function PostCard({
             />
           )}
 
-          {/* Engagement bar — Comments / Repost / Like / Bookmark, plus the
-              3-dot post-actions menu pinned to the bottom-right. Token /
-              prediction-market Q-cards skip this entirely — their
-              engagement bar is the MarketEngagementRow rendered with the
-              cue card above. */}
+          {/* Engagement bar — founder-locked slot order (2026-08-03):
+              heart · repost · comment · callout · ◆ diamonds · ⋮.
+              Bookmark is NOT a slot any more; it lives inside the ⋮
+              post-actions menu. Token / prediction-market Q-cards skip
+              this entirely — their engagement bar is the
+              MarketEngagementRow rendered with the cue card above. */}
           {!isQcard && (
             <div className="mt-3 flex items-center justify-between gap-2 text-ink-400">
               <div className="flex items-center justify-between text-ink-400 max-w-md flex-1">
-                <ActionButton
-                  icon={<MessageCircle size={16} />}
-                  count={initialCounts.comments}
-                  hoverClass="hover:text-blue-400"
-                  label="Reply"
-                  href={`/posts/${post.id}`}
-                />
-                <RepostMenu
-                  reposted={reposted}
-                  count={repostCount}
-                  onRepost={toggleRepost}
-                  onQuote={() => handleQuoteRequest(post)}
-                  onReact={() => setReactSource(reactionSourceFromPost(post))}
-                />
                 {/* Long-PRESS (mouse hold or touch hold) opens the emoji
                     picker; single-tap = ❤️ everywhere. The component owns
                     its own picker overlay and hands back the heart pill's
@@ -825,21 +821,38 @@ export const PostCard = memo(function PostCard({
                   onSetReaction={(e, rect) => void setReaction(e, rect)}
                   onClear={() => void clearReaction()}
                 />
-                <ActionButton
-                  icon={
-                    bookmarked ? (
-                      <BookmarkCheck size={16} fill="currentColor" />
-                    ) : (
-                      <Bookmark size={16} />
-                    )
-                  }
-                  count={bookmarkCount}
-                  active={bookmarked}
-                  activeClass="text-white"
-                  hoverClass="hover:text-white"
-                  onClick={toggleBookmark}
-                  label={bookmarked ? "Remove bookmark" : "Bookmark"}
+                <RepostMenu
+                  reposted={reposted}
+                  count={repostCount}
+                  onRepost={toggleRepost}
+                  onQuote={() => handleQuoteRequest(post)}
+                  onReact={() => setReactSource(reactionSourceFromPost(post))}
                 />
+                <ActionButton
+                  icon={<MessageCircle size={16} />}
+                  count={initialCounts.comments}
+                  hoverClass="hover:text-blue-400"
+                  label="Reply"
+                  href={`/posts/${post.id}`}
+                />
+                {/* 📣 Callout — RENDERED on every post so the six-slot
+                    rhythm never breaks, but INERT on a regular post: a
+                    call is a claim about a token's market cap, and this
+                    post has no token subject to call. Token / market
+                    Q-cards get the live 📣 from MarketEngagementRow
+                    instead (this bar doesn't render for them at all). */}
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  aria-label="Call"
+                  title="Callouts are only available on token posts"
+                  className="inline-flex items-center gap-1.5 text-sm text-ink-600 cursor-not-allowed"
+                >
+                  <span className="h-8 w-8 rounded-full inline-flex items-center justify-center">
+                    <Megaphone size={16} />
+                  </span>
+                </button>
               </div>
               {/* ◆ diamond counter — earned diamonds for this post, on the
                   bottom row right before the ⋮ menu; a fresh heart mints one
@@ -868,6 +881,12 @@ export const PostCard = memo(function PostCard({
                   replyAudience={post.replyAudience}
                   contentDisclosure={post.contentDisclosure}
                   promotionalLabel={post.promotionalLabel}
+                  // Bookmark moved OUT of the engagement row and into
+                  // this menu (founder, 2026-08-03). Same toggle, same
+                  // amber active state, same count — new home.
+                  bookmarked={bookmarked}
+                  bookmarkCount={bookmarkCount}
+                  onToggleBookmark={toggleBookmark}
                   onDeleted={
                     onDeleted ? () => onDeleted(post.id) : undefined
                   }
