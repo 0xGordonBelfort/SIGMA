@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import {
   Bookmark,
   BookmarkCheck,
@@ -33,6 +33,7 @@ import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
 import { PostActionsMenu } from "@/components/post/PostActionsMenu";
 import { ReactionButton, ReactionSummary } from "@/components/post/ReactionButton";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import {
   HostCameraPreview,
   useInViewport,
@@ -298,6 +299,43 @@ export const PostCard = memo(function PostCard({
     : 0;
   const diamondCount = baseDiamonds + (liked ? 1 : 0);
 
+  // ── DIAMOND REWARD ANIMATION ────────────────────────────────────────
+  // The app-wide heart reward (heart flutters up, the ◆ chip explodes,
+  // one diamond flies to the viewer's footer PTS counter, one flies to
+  // the post AUTHOR) — the exact same bus every other surface uses
+  // (BountyCard, CreatorTokenCard, LiveCardReactions, …). It is NULL
+  // outside a DiamondRewardsProvider, so every call below is optional-
+  // chained: a surface that doesn't mount the bus simply gets no FX
+  // instead of a crash.
+  const rewards = useDiamondRewards();
+  /** The ◆ chip in the engagement row — origin of the explosion. */
+  const diamondChipRef = useRef<HTMLSpanElement>(null);
+  /** The author's @handle in the byline — the reward's second
+   *  destination (the creator's diamond). */
+  const creatorRef = useRef<HTMLSpanElement>(null);
+
+  /**
+   * Fire the reward — ONLY on a genuine no-react → reacted transition.
+   *
+   * This is the single most important correctness rule on this card.
+   * The points engine (src/lib/points.ts) is DERIVED: the liker earns
+   * from `like.count({ where: { userId } })` and the author earns from
+   * the likes-RECEIVED aggregate. Both read the SAME single Like row,
+   * and POST /api/posts/[id]/like UPSERTS one row per (user, post).
+   * So swapping ❤️ → 🔥 mints nothing new, and neither does un-reacting
+   * and re-reacting the same row. Animating either one would promise a
+   * diamond the engine will never pay.
+   */
+  function fireHeartReward(heartRect: DOMRect | null | undefined) {
+    if (!rewards || !heartRect) return;
+    rewards.rewardFromHeart({
+      heartRect,
+      diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
+      creatorRect: creatorRef.current?.getBoundingClientRect() ?? null,
+      amount: 1,
+    });
+  }
+
   async function toggleBookmark() {
     const next = !bookmarked;
     setBookmarked(next);
@@ -341,13 +379,25 @@ export const PostCard = memo(function PostCard({
   // /api/posts/p_fy_1/like, which 404s, so hearts/bookmarks/reposts landed
   // optimistically and then rolled back — the original "hearts don't work"
   // symptom, on any demo build.
+  // THIRD shape, found while wiring the like reward: the DEMO PERSONA
+  // posts (src/lib/profile-demo.ts → "demo-profile-…", plus the
+  // "demo-callout-…" / "demo-qcard-…" / "demo-market-…" siblings) render
+  // on the PROFILE timeline — the exact surface the reward work had to
+  // cover — and they have no Post row either. They were still POSTing to
+  // /api/posts/demo-profile-…/like, which answers 404 (401 on the
+  // unauthenticated /preview), so the heart lit up and then bounced
+  // straight back: "hearts don't work on my profile", third variant.
+  // Real Post ids are Prisma cuids, so no genuine row can collide with
+  // these prefixes.
   const isFixturePost =
-    post.id.startsWith("__fake_") || post.id.startsWith("p_fy_");
+    post.id.startsWith("__fake_") ||
+    post.id.startsWith("p_fy_") ||
+    post.id.startsWith("demo-");
 
   /** Set the viewer's reaction to `next` — replaces the current emoji
    *  if any. The total like count only changes when going from no-react
    *  to react (or react to no-react via clearReaction). */
-  async function setReaction(next: string) {
+  async function setReaction(next: string, heartRect?: DOMRect | null) {
     const wasLiked = liked;
     const prev = reactionEmoji;
     // Optimistic
@@ -355,6 +405,12 @@ export const PostCard = memo(function PostCard({
     setReactionEmoji(next);
     if (!wasLiked) setLikeCount((c) => c + 1);
     adjustReactionRow(prev, next);
+    // Reward fires on the ADD only (see fireHeartReward). An emoji SWAP
+    // on an already-liked post lands here too — `wasLiked` is what keeps
+    // it from minting a second diamond. Fired optimistically, before the
+    // round-trip, so the animation is instant rather than waiting on the
+    // network (the same order every other reward surface uses).
+    if (!wasLiked) fireHeartReward(heartRect);
     if (isFixturePost) return; // no DB row to write against
     try {
       const res = await fetch(`/api/posts/${post.id}/like`, {
@@ -520,7 +576,11 @@ export const PostCard = memo(function PostCard({
               {post.author.badges && post.author.badges.length > 0 && (
                 <BadgeRow badges={post.author.badges} size={14} />
               )}
-              <span className="text-ink-400">@{post.author.username}</span>
+              {/* The author's handle IS the reward's creator target —
+                  one diamond flies here on a like (creatorRect). */}
+              <span ref={creatorRef} className="text-ink-400">
+                @{post.author.username}
+              </span>
               <span className="text-ink-400">·</span>
               <span className="text-ink-400">
                 {formatRelative(post.createdAt)}
@@ -754,14 +814,15 @@ export const PostCard = memo(function PostCard({
                   onQuote={() => handleQuoteRequest(post)}
                   onReact={() => setReactSource(reactionSourceFromPost(post))}
                 />
-                {/* Long-press picker on mobile, single-tap = ❤️ everywhere.
-                    Component owns its own emoji-picker overlay; we feed
-                    it the optimistic state + handlers. */}
+                {/* Long-PRESS (mouse hold or touch hold) opens the emoji
+                    picker; single-tap = ❤️ everywhere. The component owns
+                    its own picker overlay and hands back the heart pill's
+                    rect so the reward animation can launch from it. */}
                 <ReactionButton
                   liked={liked}
                   reactionEmoji={reactionEmoji}
                   count={likeCount}
-                  onSetReaction={(e) => void setReaction(e)}
+                  onSetReaction={(e, rect) => void setReaction(e, rect)}
                   onClear={() => void clearReaction()}
                 />
                 <ActionButton
@@ -784,6 +845,7 @@ export const PostCard = memo(function PostCard({
                   bottom row right before the ⋮ menu; a fresh heart mints one
                   (count pops). */}
               <span
+                ref={diamondChipRef}
                 className="inline-flex shrink-0 items-center gap-1 text-[13px] font-bold text-green-300"
                 title={`${diamondCount} diamonds earned`}
               >
