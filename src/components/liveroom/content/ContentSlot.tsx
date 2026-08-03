@@ -432,12 +432,22 @@ export function ContentSlot({
             z-[5] keeps it above the camera feed but BELOW the LIVE badge +
             camera toggle (z-10) and every other control, so the host can always
             see and reach them. pointer-events-none so it never eats taps. */}
+        {/* object-CONTAIN, not cover. The panel is 27:16 here (486 × 288) but
+            fullscreen is the viewer's own screen aspect, so the target shape
+            is not constant. `cover` filled that varying box by CROPPING —
+            silently eating the edges of every overlay, worst on the widest
+            monitors — and `fill` would have stretched them. `contain` is the
+            only fit that is honest at every size: one upload scales from the
+            small modal panel to fullscreen with no distortion and nothing cut
+            off. At the recommended 27:16 it fills the modal panel exactly, so
+            the letterbox only appears in fullscreen, and only by the few
+            percent the viewer's screen differs. */}
         {videoOverlayUrl && mode === "video" && (
           <img
             src={videoOverlayUrl}
             alt=""
             aria-hidden
-            className="pointer-events-none absolute inset-0 z-[5] h-full w-full object-cover"
+            className="pointer-events-none absolute inset-0 z-[5] h-full w-full object-contain"
             style={{ borderRadius: "inherit" }}
           />
         )}

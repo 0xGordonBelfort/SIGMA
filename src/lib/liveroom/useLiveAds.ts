@@ -47,7 +47,12 @@ export interface LiveAdConfig {
 }
 
 export const DEFAULT_AD_CONFIG: LiveAdConfig = {
-  skippable: true,
+  // Ads are UNSKIPPABLE by default. A host who has gone to the trouble of
+  // uploading a spot almost always wants it watched; the previous default
+  // quietly handed every viewer a Skip button five seconds in. Hosts who
+  // prefer the softer behaviour turn the toggle on, which is a deliberate
+  // choice rather than the silent one.
+  skippable: false,
   skipAfterSec: 5,
 };
 /** Bounds for the "Skip after N seconds" field.

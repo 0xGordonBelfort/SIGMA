@@ -85,12 +85,16 @@ export function CustomOverlaysField() {
               key={ov.id}
               className="flex items-center gap-2.5 rounded-xl border border-ink-700 bg-ink-900/40 p-2"
             >
+              {/* The thumbnail must FIT like the room does, not crop. It used
+                  `object-cover`, so a host previewing their overlay here saw a
+                  cropped version and could not tell how it would actually be
+                  framed on the video screen. */}
               <span className="h-10 w-16 shrink-0 overflow-hidden rounded-lg bg-ink-800 ring-1 ring-white/10">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={ov.url}
                   alt=""
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-contain"
                 />
               </span>
               <div className="min-w-0 flex-1">
