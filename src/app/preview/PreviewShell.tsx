@@ -53,6 +53,78 @@ function parseView(raw: string | null): PreviewView {
   return VIEWS.some((v) => v.key === raw) ? (raw as PreviewView) : DEFAULT_VIEW;
 }
 
+/* ── Go Live surface override (dev only, and dev only by construction) ──
+ *
+ * Go Live follows the platform rule: populate the Docking Station when the
+ * orb is there, fall back to its OWN MODAL when it is not. Reviewing the
+ * second half used to mean dragging the window under 1440px — at which point
+ * the dock, the carousel and the fixed-pane layout all change too, so you
+ * were never comparing like with like.
+ *
+ * `?goLive=dock` / `?goLive=modal` forces the branch at any width. The reader
+ * lives in TopBarContext (readForcedGoLiveSurface) behind a
+ * `NODE_ENV !== "development"` guard that folds to `return null` in a
+ * production build; these buttons only write the query string, and the route
+ * that hosts them 404s outside `next dev` anyway. Production behaviour stays
+ * exactly "dock if available, else modal".
+ */
+const GO_LIVE_FORCES = [
+  { key: "", label: "Auto" },
+  { key: "dock", label: "Dock" },
+  { key: "modal", label: "Modal" },
+] as const;
+
+type GoLiveForce = (typeof GO_LIVE_FORCES)[number]["key"];
+
+function parseGoLiveForce(raw: string | null): GoLiveForce {
+  return raw === "dock" || raw === "modal" ? raw : "";
+}
+
+/** DEV affordance — dashed amber, the same grammar as the Spaces bench's
+ *  ReviewBar, so it can never be mistaken for production chrome. */
+function GoLiveForceSwitch({
+  value,
+  onSelect,
+}: {
+  value: GoLiveForce;
+  onSelect: (v: GoLiveForce) => void;
+}) {
+  return (
+    <div
+      // Parked directly under the view switcher (which ends at y=48) rather
+      // than beside it: that seat was measured to clear the search field on
+      // the left and the Σ / Live Spaces / GO LIVE cluster on the right, and
+      // covering the Go Live button is the one thing this control must not
+      // do — it is the button the reviewer has to click.
+      className="fixed top-[52px] left-[calc(50%+2.5rem)] z-[400] inline-flex -translate-x-1/2 items-center gap-1 rounded-lg border border-dashed border-amber-400/45 bg-ink-900/95 p-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] backdrop-blur-sm"
+    >
+      <span className="px-1.5 text-[9px] font-extrabold uppercase tracking-[0.16em] text-amber-300/80">
+        Go Live
+      </span>
+      {GO_LIVE_FORCES.map((f) => {
+        const active = f.key === value;
+        return (
+          <button
+            key={f.key || "auto"}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onSelect(f.key)}
+            className={cn(
+              "h-6 rounded-md px-2 text-[10px] font-extrabold uppercase tracking-wide transition-colors",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300",
+              active
+                ? "bg-amber-400/15 text-amber-300"
+                : "text-ink-400 hover:bg-white/[0.06] hover:text-white"
+            )}
+          >
+            {f.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 // Fixture columns for the rail — supplied DIRECTLY (see page.tsx), never via
 // the global NEXT_PUBLIC_DEMO_MODE flag. Deterministic, so SSR and hydration
 // produce the identical rail.
@@ -584,20 +656,46 @@ export function PreviewShell({
   const router = useRouter();
   const params = useSearchParams();
   const view = parseView(params.get("view"));
+  const goLiveForce = parseGoLiveForce(params.get("goLive"));
+
+  /** One place that builds the route, so switching views can never drop the
+   *  Go Live override (and vice versa). */
+  const go = useCallback(
+    (nextView: PreviewView, nextForce: GoLiveForce) => {
+      const qs = nextForce
+        ? `?view=${nextView}&goLive=${nextForce}`
+        : `?view=${nextView}`;
+      // scroll:false — swapping views must not yank the page to the top (the
+      // fixed-pane shells own their own scroll regions).
+      router.push(`/preview${qs}`, { scroll: false });
+    },
+    [router]
+  );
 
   const select = useCallback(
     (next: PreviewView) => {
       if (next === view) return;
-      // scroll:false — swapping views must not yank the page to the top (the
-      // fixed-pane shells own their own scroll regions).
-      router.push(`/preview?view=${next}`, { scroll: false });
+      go(next, goLiveForce);
     },
-    [router, view]
+    [go, view, goLiveForce]
+  );
+
+  const selectForce = useCallback(
+    (next: GoLiveForce) => {
+      if (next === goLiveForce) return;
+      go(view, next);
+    },
+    [go, view, goLiveForce]
   );
 
   return (
     <>
       <PreviewSwitcher view={view} onSelect={select} />
+      {/* Only where a top bar (and therefore a Go Live button) exists — the
+          Spaces bench is a bare fixture page with no shell chrome. */}
+      {view !== "spaces" && (
+        <GoLiveForceSwitch value={goLiveForce} onSelect={selectForce} />
+      )}
       {/* key= forces a clean unmount/remount between views so no two AppShell
           trees ever overlap during the transition. */}
       {view === "profile" ? (

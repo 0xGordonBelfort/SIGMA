@@ -59,8 +59,18 @@ import { createClient } from "@/lib/supabase/client";
 import { Input } from "@/components/ui/Input";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { Button } from "@/components/ui/Button";
-import { SigmaMark } from "@/components/ui/SigmaMark";
 import { LandingShell } from "@/components/landing/LandingShell";
+// Same brand kit /login wears — the landing's hollow lockup, bracketed panel,
+// mono section label, green CTA. Shared so the two auth screens can't drift.
+import {
+  AuthLockup,
+  AuthHeading,
+  AuthPanel,
+  AuthLabel,
+  AuthError,
+  AUTH_CTA_CLASS,
+  AUTH_FIELD_CLASS,
+} from "../_components/AuthBrand";
 import { Loader2 } from "lucide-react";
 import { isMobileAppPlatform } from "@/lib/pricing";
 import { usePlatform } from "@/lib/usePlatform";
@@ -191,15 +201,13 @@ function SignupInner() {
     // "Create account" button is visually continuous rather than a jarring
     // drop onto an unbranded form.
     <LandingShell stageMaxWidth="440px">
-      <div className="w-full max-w-sm">
-        {/* Big Sigma mark above the heading. The tight `mb-2` (and the
-            `mt-0` on the heading inside AccountStep) makes the mark
-            and the wordmark "Sigma" read as one connected unit
-            rather than two stacked elements with breathing room
-            between them. Roughly 2x the previous size. */}
-        <Link href="/" className="block mb-2 mx-auto w-fit" aria-label="Sigma">
-          <SigmaMark size={112} />
-        </Link>
+      <div className="w-full max-w-[400px]">
+        {/* The landing's HOLLOW lockup ("Sigma" + a transparent Σ square) in
+            place of the old solid-black 112px SigmaMark: on the grid backdrop
+            the filled mark punched a black hole through the brand, and the
+            wordmark it carries is the same one the landing header shows. Still
+            the link home it always was. */}
+        <AuthLockup className="mx-auto" />
 
         {step === "account" ? (
           <AccountStep
@@ -253,11 +261,11 @@ function OAuthDivider() {
   if (!ENABLED_PROVIDERS.size) return null;
   return (
     <div className="my-4 flex items-center gap-3" aria-hidden="true">
-      <span className="h-px flex-1 bg-ink-700" />
-      <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
+      <span className="h-px flex-1 bg-[#4ade80]/20" />
+      <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#9aa6b2]">
         or
       </span>
-      <span className="h-px flex-1 bg-ink-700" />
+      <span className="h-px flex-1 bg-[#4ade80]/20" />
     </div>
   );
 }
@@ -356,16 +364,13 @@ function AccountStep({
 }) {
   return (
     <>
-      {/* Heading sits flush under the Sigma mark above (parent applies
-          mb-2 on the mark + we use mb-8 on this block for breathing
-          room before the form). The wordmark "Sigma" intentionally
-          uses the same extrabold weight as the mark's silhouette so
-          the two read as one logo lockup. */}
-      <div className="text-center mb-8 space-y-1.5">
-        <h1 className="text-4xl font-extrabold tracking-tight leading-none">
-          Sigma
-        </h1>
-        <p className="text-sm text-ink-400">
+      {/* Heading in the landing's display voice (black weight, uppercase,
+          green terminal dot) instead of the old plain bold wordmark — the
+          lockup above already carries "Sigma", so this line now says what the
+          screen is FOR. Tagline copy is unchanged. */}
+      <div className="mb-[18px] mt-[22px] space-y-2.5 text-center">
+        <AuthHeading>Create account</AuthHeading>
+        <p className="text-[14px] font-light leading-[1.5] text-[#9aa6b2]">
           Free to join • created for creators, by creators.
         </p>
         {/* Native iOS / Android wrapper users get a short reassurance
@@ -373,73 +378,87 @@ function AccountStep({
             don't render this. Two short lines so it doesn't crowd the
             form below. */}
         {showMobileUpsell && (
-          <p className="text-[11px] text-ink-500 leading-relaxed pt-1 max-w-xs mx-auto">
+          <p className="mx-auto max-w-xs pt-1 text-[11px] leading-relaxed text-[#8B98A5]">
             Signing up is{" "}
-            <span className="text-white font-semibold">completely free</span>.
+            <span className="font-semibold text-[#86efac]">completely free</span>.
             <br />
             Sigma Membership is an{" "}
-            <span className="text-white font-semibold">optional</span> badge you
+            <span className="font-semibold text-white">optional</span> badge you
             can add later.
           </p>
         )}
       </div>
 
-      {/* ── Social sign-up ──────────────────────────────────────────
-          These were removed at one point because they were DECORATIVE —
-          a provider logo that just opened the password form. They are
-          wired to real supabase.auth.signInWithOAuth now, so they either
-          complete a genuine OAuth round-trip or surface the provider
-          error. They do not pretend. */}
-      {/* Both render nothing when no provider is enabled, so the email form
-          stands alone rather than sitting under an orphaned "or" rule. */}
-      <OAuthButtons />
-      <OAuthDivider />
+      <AuthPanel label="JOIN TODAY">
+        {/* ── Social sign-up ──────────────────────────────────────────
+            These were removed at one point because they were DECORATIVE —
+            a provider logo that just opened the password form. They are
+            wired to real supabase.auth.signInWithOAuth now, so they either
+            complete a genuine OAuth round-trip or surface the provider
+            error. They do not pretend. */}
+        {/* Both render nothing when no provider is enabled, so the email form
+            stands alone rather than sitting under an orphaned "or" rule. */}
+        <OAuthButtons />
+        <OAuthDivider />
 
-      <form onSubmit={onSubmit} className="space-y-3">
-        <Input
-          type="email"
-          placeholder="Email"
-          autoComplete="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          required
-        />
-        <PasswordInput
-          placeholder="Password (8+ characters)"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          minLength={8}
-          autoComplete="new-password"
-          required
-        />
-        <PasswordInput
-          placeholder="Confirm password"
-          value={confirmPassword}
-          onChange={(e) => setConfirmPassword(e.target.value)}
-          minLength={8}
-          autoComplete="new-password"
-          required
-        />
+        <form onSubmit={onSubmit} className="space-y-[13px]">
+          <div>
+            <AuthLabel htmlFor="signup-email">Email</AuthLabel>
+            <Input
+              id="signup-email"
+              type="email"
+              placeholder="you@example.com"
+              autoComplete="email"
+              className={AUTH_FIELD_CLASS}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
 
-        <Button
-          type="submit"
-          disabled={loading}
-          className="w-full mt-2 inline-flex items-center justify-center gap-2"
-        >
-          {loading && <Loader2 size={16} className="animate-spin" />}
-          {loading ? "Creating account…" : "Create account"}
-        </Button>
-      </form>
+          <div>
+            <AuthLabel htmlFor="signup-password">Password</AuthLabel>
+            <PasswordInput
+              id="signup-password"
+              placeholder="8+ characters"
+              className={AUTH_FIELD_CLASS}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              minLength={8}
+              autoComplete="new-password"
+              required
+            />
+          </div>
 
-      {error && (
-        <p className="mt-4 text-red-400 text-sm text-center" role="alert">
-          {error}
-        </p>
-      )}
+          <div>
+            <AuthLabel htmlFor="signup-confirm">Confirm password</AuthLabel>
+            <PasswordInput
+              id="signup-confirm"
+              placeholder="Re-enter password"
+              className={AUTH_FIELD_CLASS}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              minLength={8}
+              autoComplete="new-password"
+              required
+            />
+          </div>
 
-      <p className="mt-8 text-center text-sm text-ink-400">
+          <Button type="submit" disabled={loading} className={AUTH_CTA_CLASS}>
+            {loading && <Loader2 size={16} className="animate-spin" />}
+            {loading ? "Creating account…" : "Create account"}
+          </Button>
+        </form>
+
+        {error && <AuthError>{error}</AuthError>}
+      </AuthPanel>
+
+      <p className="mt-[18px] text-center text-[13px] text-[#8B98A5]">
         Already on Sigma?{" "}
-        <Link href="/login" className="text-white underline">
+        <Link
+          href="/login"
+          className="font-bold text-[#86efac] underline decoration-[#86efac]/40 underline-offset-4 transition hover:text-[#bbf7d0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86efac] focus-visible:ring-offset-2 focus-visible:ring-offset-[#161618]"
+        >
           Sign in
         </Link>
       </p>
@@ -470,11 +489,13 @@ function ProfileStep({
 }) {
   return (
     <>
-      <div className="text-center mb-7 space-y-1.5">
-        <h1 className="text-3xl font-extrabold tracking-tight">
-          Set up your profile
-        </h1>
-        <p className="text-sm text-ink-400">
+      {/* Step 2 keeps its LAYOUT untouched — <ProfileSetupForm> is the shared
+          /onboarding component and is not ours to restyle — but the heading
+          and copy adopt the same brand voice as step 1 so the two screens
+          don't hand off from green-on-charcoal to gray-on-gray. */}
+      <div className="mb-[22px] mt-[22px] space-y-2.5 text-center">
+        <AuthHeading className="text-[26px]">Set up your profile</AuthHeading>
+        <p className="text-[14px] font-light leading-[1.5] text-[#9aa6b2]">
           Your @handle, picture, banner and bio — this is how people find you
           on Sigma.
         </p>

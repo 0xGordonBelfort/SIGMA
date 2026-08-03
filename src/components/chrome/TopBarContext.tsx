@@ -15,8 +15,10 @@
 //     an uncontrolled field whose Enter routes to /search?q= (the old
 //     CommunitiesTopBar behavior), ⭐ → the shared favorites store with
 //     the fixture+screener resolver (row click routes to the Terminal's
-//     ?v2= trade view), ⚡/wallet as-is, Live Spaces → /streams with the
-//     kit's mock badge, Go Live → /streams/new.
+//     ?v2= trade view), ⚡/wallet as-is, Live Spaces → the global
+//     LiveSpacesDrawer, Go Live → the Docking Station takeover where a
+//     dock column exists and its own modal everywhere else (never a
+//     navigation; /streams/new stays the deep link).
 //
 // NOTE (TwoToneTheme): the kit hardcodes its green-charcoal palette, so
 // it renders correctly with or without the theme. Round 27 closed the old
@@ -74,10 +76,10 @@ import {
  * and evaluated on every page load — whether or not the surface is ever
  * opened. Two of its click-opened surfaces are large:
  *
- *   • GoLiveDockView, which renders the REAL route component
- *     NewStreamPage — and with it MaxAvatar, usePrivyWallet,
- *     CustomOverlaysField and LiveAdsField. The entire stream-creation
- *     tree was sitting in the app-wide bundle.
+ *   • GoLiveDockView / GoLiveModalView — one module, both presentations —
+ *     which render the REAL route component NewStreamPage, and with it
+ *     MaxAvatar, usePrivyWallet, CustomOverlaysField and LiveAdsField. The
+ *     entire stream-creation tree was sitting in the app-wide bundle.
  *   • PurchaseDexBoostsModal, which pulls the boost board + the SOL
  *     oracle. (Still statically imported by LaunchpadPageLayout, which is
  *     correct — the Terminal opens it as a primary action. Splitting it
@@ -251,16 +253,49 @@ const goLiveTakeover = warmableLazy(
 );
 const GoLiveDockView = goLiveTakeover.Component;
 
-/** Warms the SAME chunk the mount above renders, so a hover or an idle tick
- *  makes the next click synchronous. */
-const preloadGoLiveChunk = goLiveTakeover.warm;
+/** The modal half of the same rule, from the SAME module — so one chunk
+ *  carries both presentations and neither branch can be the cold one. Two
+ *  warmableLazy handles because each caches its own resolved component;
+ *  `preloadGoLiveChunk` below warms them together. */
+const goLiveModal = warmableLazy(
+  () => import("@/components/dock/GoLiveDockView"),
+  (m) => m.GoLiveModalView,
+  () => <OverlayChunkSkeleton />
+);
+const GoLiveModalView = goLiveModal.Component;
 
-/** The route the no-dock branch navigates to. Stated once so the prefetch
- *  and the push can never drift apart. */
+/** Warms the SAME chunk both mounts above render, so a hover or an idle tick
+ *  makes the next click synchronous whichever branch it takes. */
+const preloadGoLiveChunk = (): void => {
+  goLiveTakeover.warm();
+  goLiveModal.warm();
+};
+
+/** The Go Live page. NOT the fallback any more — the fallback is a modal
+ *  (item 4: "loads into the docking station when available, otherwise falls
+ *  back to its own modal"). This route stays alive as the deep link, the
+ *  destination the schedule flow's /streams/<id>/edit hangs off, and the
+ *  escape hatch offered when the takeover chunk itself fails to download. */
 const GO_LIVE_ROUTE = "/streams/new";
 
-/** How long a warm counts for. Re-hovering inside this window is free. */
-const GO_LIVE_WARM_TTL_MS = 60_000;
+/** DEV-ONLY surface override, read live off the URL at click time.
+ *
+ *  `?goLive=modal` on any page forces the fallback presentation and
+ *  `?goLive=dock` forces the takeover, so BOTH can be reviewed at one window
+ *  size instead of resizing the browser under 1440px to see half of them.
+ *  Read at click time rather than held in state so a reviewer can edit the
+ *  query string and click again without a remount.
+ *
+ *  PRODUCTION IS UNTOUCHED. The NODE_ENV guard is the first statement and
+ *  compares against a literal, so bundlers fold this to `return null` in a
+ *  production build — the shipped rule stays purely "dock if available, else
+ *  modal", and no query string can change it. */
+function readForcedGoLiveSurface(): "dock" | "modal" | null {
+  if (process.env.NODE_ENV !== "development") return null;
+  if (typeof window === "undefined") return null;
+  const v = new URLSearchParams(window.location.search).get("goLive");
+  return v === "dock" || v === "modal" ? v : null;
+}
 
 /** How the delegated hover/focus listener recognises the Go Live control
  *  inside the shared SigmaTopBar kit. Its accessible name is the only
@@ -290,7 +325,7 @@ const PurchaseDexBoostsOverlay = boostOverlay.Component;
 /** Everything this header can open, warmed together once the page is idle.
  *  Exported so the shell can warm the header's surfaces from one call. */
 export const warmTopBarSurfaces = (): void => {
-  goLiveTakeover.warm();
+  preloadGoLiveChunk();
   boostInline.warm();
   boostOverlay.warm();
 };
@@ -396,84 +431,84 @@ export function ShellTopBar({
   const slots = ctx?.slots ?? null;
   const router = useRouter();
   const baseWatchlist = useBaseWatchlist();
-  // ── Item 12: Go Live is conditional on the orb ─────────────────────
-  // "Navigate if the orb is absent; populate the docking station if the orb
-  // is present." The orb (MaxShellOrb, AppShell:374) is what extends and
-  // retracts the dock column, and it is only meaningful where that column can
-  // exist — a dock route (or a page that registered pageDock) AND >=1440px,
-  // which is the same gate AppShell uses to mount the column at all. Below
-  // that width, or off a dock route, there is nothing to populate, so the old
-  // navigation is still the only correct answer.
+  // ── Item 12, completed by item 4: dock when the orb is there, MODAL
+  //    when it is not ────────────────────────────────────────────────
+  // The founder's rule in full: "loads into the docking station when
+  // available, otherwise falls back to its own modal." Item 12 built the
+  // first half and left the second as a NAVIGATION to /streams/new — which
+  // is the same "tears you off what you were doing" the dock takeover was
+  // added to remove, just relocated to the narrow layout. Both halves now go
+  // through useDockOrModal, the platform primitive Badges, the Diamond
+  // Leaderboard, Dex Boosts and Quick Buy already use: it owns the gate
+  // expression (>=1440px AND a dock route — AppShell's own condition, not a
+  // looser lookalike), extend-before-override, identity-guarded release,
+  // pathname cleanup and unmount cleanup, and it exposes `modalOpen` so the
+  // fallback needs no second piece of state next to the first.
   //
-  // The gate, the extend-before-override ordering and the route-change
-  // cleanup now live in useDockOrModal (they were duplicated here and in
-  // LeftSidebar, and had already drifted: this copy cleared ANY dock
-  // override on navigation, which quietly evicted whatever another surface
-  // — a trade ticket, Max — had docked. The hook clears only its own node,
-  // tracked by identity).
+  // `open()` picks the branch itself: dock when one exists, modal when not.
+  // The renderDock callback below is simply never invoked in the modal case
+  // — the fallback renders from `goLiveSurface.modalOpen` further down.
   const goLiveSurface = useDockOrModal();
+  const renderGoLiveDock = (close: () => void) => (
+    <TakeoverChunkBoundary
+      fallback={
+        <ChunkErrorPanel
+          label="Go Live"
+          onClose={close}
+          recoverLabel="Open the Go Live page"
+          onRecover={() => {
+            close();
+            router.push(GO_LIVE_ROUTE);
+          }}
+        />
+      }
+    >
+      <GoLiveDockView onClose={close} />
+    </TakeoverChunkBoundary>
+  );
   const goLive = () => {
-    if (!goLiveSurface.dockAvailable) {
-      router.push(GO_LIVE_ROUTE);
-      return;
+    // DEV ONLY, and inert in production (see readForcedGoLiveSurface).
+    const forced = readForcedGoLiveSurface();
+    if (forced) {
+      // close() FIRST, and this is not defensive noise. The mutual exclusion
+      // that keeps exactly one presentation alive lives inside open() —
+      // openModal() and openInDock() are the raw primitives and neither
+      // releases the other. Flipping the dev toggle does a router.push on the
+      // SAME pathname, so useDockOrModal's route-change cleanup never fires
+      // either. Without this, the obvious review flow (open one surface, flip
+      // the toggle, click again) mounted the modal AND the dock takeover at
+      // once: two NewStreamPage trees, two wallet hook sets, two forms that
+      // could each POST /api/streams. Verified in both directions before the
+      // fix. Production never reaches here.
+      goLiveSurface.close();
+      if (forced === "modal") {
+        goLiveSurface.openModal();
+        return;
+      }
+      if (forced === "dock" && goLiveSurface.dockAvailable) {
+        goLiveSurface.openInDock(renderGoLiveDock(goLiveSurface.close));
+        return;
+      }
     }
-    goLiveSurface.open((close) => (
-      <TakeoverChunkBoundary
-        fallback={
-          <ChunkErrorPanel
-            label="Go Live"
-            onClose={close}
-            recoverLabel="Open the Go Live page"
-            onRecover={() => {
-              close();
-              router.push(GO_LIVE_ROUTE);
-            }}
-          />
-        }
-      >
-        <GoLiveDockView onClose={close} />
-      </TakeoverChunkBoundary>
-    ));
+    goLiveSurface.open(renderGoLiveDock);
   };
   // ── Warming the Go Live click ──────────────────────────────────────
-  // The conditional above is unchanged (founder decision, item 12) — what
-  // changes is that BOTH of its branches are now warmed before the click,
-  // because each was paying a cold cost the user felt as lag:
+  // BOTH branches are now the same chunk, so there is one warm and no
+  // branch-specific bookkeeping. What used to be here was a `router.prefetch`
+  // for the no-dock case, back when that case was a page navigation; the
+  // fallback is a modal now, so the route payload is no longer on the click's
+  // critical path (the route survives as a deep link, and it is still the
+  // ChunkErrorPanel's escape hatch — neither is hover-triggered).
   //
-  //   • NAVIGATE branch (no dock: <1440px, or off a dock route) — a bare
-  //     router.push to a heavy auth-gated route with no prefetch of any
-  //     kind. This is the "severe lag" case. router.prefetch pulls the
-  //     route's payload and chunks while the pointer is still on the way
-  //     down. (Next only prefetches in production builds; in `next dev`
-  //     this call is a documented no-op, so it cannot be measured here.)
-  //   • DOCK branch — resolves the takeover chunk so the click renders the
-  //     composer in its own commit. Belt-and-braces only: the idle warm
-  //     below already does this a second or so after page load, so by the
-  //     time a hover happens this is normally a no-op.
-  //
-  // No TTL on the dock branch — warmableLazy caches the resolved module and
-  // returns immediately once warm, so calling it on every pointerover event
-  // (which re-fires as the cursor crosses the button's own <svg>) is free.
-  // The ROUTE prefetch does keep one: router.prefetch is a real network
-  // request, and re-arming after WARM_TTL_MS is long enough that repeated
-  // hovers are free and short enough that a tab left open for an hour is
-  // not acting on a stale prefetch.
+  // No TTL: warmableLazy caches the resolved module and returns immediately
+  // once warm, so firing this on every pointerover event (it re-fires as the
+  // cursor crosses the button's own <svg>) is free. The idle warm at shell
+  // level normally beats the hover to it anyway.
   //
   // Never on touch: there is no hover there — `pointerover` fires from the
   // tap itself, microseconds before the click it was supposed to precede,
   // so it would only add work to the critical path.
-  const warmedRouteAt = useRef(0);
-  const dockAvailable = goLiveSurface.dockAvailable;
-  const warmGoLive = useCallback(() => {
-    if (dockAvailable) {
-      preloadGoLiveChunk();
-      return;
-    }
-    const now = Date.now();
-    if (now - warmedRouteAt.current < GO_LIVE_WARM_TTL_MS) return;
-    warmedRouteAt.current = now;
-    router.prefetch(GO_LIVE_ROUTE);
-  }, [dockAvailable, router]);
+  const warmGoLive = useCallback(() => preloadGoLiveChunk(), []);
   // Delegated from the bar's wrapper rather than bound to the button:
   // SigmaTopBar is the shared kit and exposes no hover hook, and this file
   // does not own it. `pointerover` and `focusin` (React's onFocus) both
@@ -713,6 +748,42 @@ export function ShellTopBar({
           }
         >
           <PurchaseDexBoostsOverlay open onClose={boostSurface.close} />
+        </TakeoverChunkBoundary>
+      )}
+      {/* Go Live's MODAL fallback — the other half of the orb rule. Mounted
+          only while open, so the shared chunk is still fetched by the click
+          (or the idle warm), never by page load. The DOCKED branch renders
+          through setDockOverride into the column, not from here; exactly one
+          of the two can be live at a time (useDockOrModal clears a stale
+          modal before it docks). */}
+      {goLiveSurface.modalOpen && (
+        <TakeoverChunkBoundary
+          fallback={
+            // Fixed like the modal it stands in for — an in-flow fallback
+            // here would land inside the sticky bar and shove the header.
+            <div className="fixed inset-0 z-[120] flex items-center justify-center p-6">
+              <button
+                type="button"
+                aria-label="Close Go Live"
+                onClick={goLiveSurface.close}
+                className="absolute inset-0 cursor-default bg-black/70 backdrop-blur-sm"
+              />
+              <div className="relative w-full max-w-[420px]">
+                <ChunkErrorPanel
+                  label="Go Live"
+                  onClose={goLiveSurface.close}
+                  recoverLabel="Open the Go Live page"
+                  onRecover={() => {
+                    goLiveSurface.close();
+                    router.push(GO_LIVE_ROUTE);
+                  }}
+                  compact
+                />
+              </div>
+            </div>
+          }
+        >
+          <GoLiveModalView onClose={goLiveSurface.close} />
         </TakeoverChunkBoundary>
       )}
     </div>

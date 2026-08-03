@@ -111,7 +111,14 @@ export function roomToBubble(room: LiveSpaceRoom): LiveSpaceBubbleData {
   };
 }
 
-/** A small chip in the meta line — token ticker / creator tag. */
+/** A small chip in the meta line — token ticker / creator tag.
+ *
+ *  NOT a control. It renders inside the row's `pointer-events-none` text
+ *  column, so it is unclickable by construction — a STATUS chip, in the
+ *  same class as the listener count. The "actionable controls go green
+ *  rectangle" pass deliberately left it on the neutral white/6 + white/15
+ *  ring treatment: turning a label into a button costume would be a lie
+ *  about what the user can click. */
 function MetaChip({
   children,
   tone = "neutral",
@@ -475,14 +482,19 @@ export function LiveSpacesDrawer({
         entered ? "translate-y-0 opacity-100" : "-translate-y-2 opacity-0"
       )}
     >
-      {/* Header — X on the left, title centered, "+" (start a space) on the right. */}
+      {/* Header — X on the left, title centered, "+" (start a space) on the right.
+          Both are ACTIONABLE controls, so both wear the app-standard green
+          rectangle: bg-green-500 → green-400 on hover, BLACK glyph (green fill
+          needs dark ink), rounded-lg corners rather than a pill, and NO glow —
+          no shadow-*, no ring at rest. Only the focus-visible ring is a
+          box-shadow, and that appears on keyboard focus alone. */}
       <div className="shrink-0 border-b border-ink-700/70 px-3 pb-3 pt-3">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-ink-700/60 bg-ink-900/60 text-ink-300 transition hover:border-ink-600 hover:bg-ink-700 hover:text-white"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-green-500 text-black transition hover:bg-green-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-800"
           >
             <X size={15} />
           </button>
@@ -499,7 +511,7 @@ export function LiveSpacesDrawer({
             title={
               isGlobal ? "Start a Live Space" : "Start a Live Space for this token"
             }
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-ink-700/60 bg-ink-900/60 text-white transition hover:border-ink-600 hover:bg-ink-700"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-green-500 text-black transition hover:bg-green-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-800"
           >
             <Plus size={16} />
           </button>
