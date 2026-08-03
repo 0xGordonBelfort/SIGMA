@@ -922,7 +922,7 @@ export function NewStreamPage() {
           />
         </div>
 
-        {/* ── Link a ticker + Recording (two compact utility rows) ──
+        {/* ── Link a ticker + Schedule/Recording (two compact utility rows) ──
             ONE stack child on purpose. The composer's scroll container in the
             dock takeover fits the collapsed form EXACTLY (839px of content in
             839px of box), so the ticker row has to be PAID FOR, not added:
@@ -943,24 +943,96 @@ export function NewStreamPage() {
             }}
           />
 
+          {/* Schedule (left) + Live-only / Live+Record (right) — ONE 30px row.
+              Schedule was promoted out of Advanced and given the space the old
+              "Recording · Nothing is saved" caption held. Two rules govern the
+              shape:
+                • ZERO added height in either schedule state. The collapsed form
+                  fits its dock column with ~14px of slack, so the picker had to
+                  live INSIDE this row, not below it — hence ONE `datetime-local`
+                  (h-7 = 28px, under the row's 30px floor set by the segmented
+                  pills) instead of the old h-11 date + h-11 time + timezone
+                  paragraph, which was ~100px+ of new height.
+                • The standalone "Recording" label is gone too. It was ~75px of
+                  the ~254px left cell and the two pills already read "Live only"
+                  and "Live + Record", so it was near-redundant — that width is
+                  what lets the picker sit here without wrapping.
+              The caption's meaning is preserved on the pills' `title` tooltips
+              (which always stated the same consequence), and the timezone note
+              the old block carried moved onto the picker's own tooltip. */}
           <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1 truncate">
-              <span className="text-[12px] font-semibold text-ink-300">
-                Recording
-              </span>
-              <span className="ml-1.5 text-[11px] text-ink-500">
-                {recordOption === "LIVE_ONLY"
-                  ? "Nothing is saved"
-                  : "Replay saved to your profile"}
-              </span>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              {/* A real focusable button, not the old checkbox-in-a-label row:
+                  keyboard reachable via Tab, toggled with Enter/Space, and
+                  announced as a switch with its state. */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={mode === "SCHEDULE"}
+                aria-label="Schedule for later"
+                title={
+                  mode === "SCHEDULE"
+                    ? "Scheduled for later — click to go live immediately instead."
+                    : "Schedule for later — pick a future date and time instead of going live now."
+                }
+                onClick={() => setMode(mode === "SCHEDULE" ? "NOW" : "SCHEDULE")}
+                className={cn(
+                  "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-bold leading-none transition",
+                  mode === "SCHEDULE"
+                    ? "border-white bg-white text-ink-900"
+                    : "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white"
+                )}
+              >
+                <Calendar size={12} />
+                {mode === "NOW" && "Schedule"}
+              </button>
+
+              {mode === "SCHEDULE" && (
+                /* One control, not two: `datetime-local` yields
+                   "YYYY-MM-DDTHH:mm", which splits straight back into the
+                   existing scheduleDate / scheduleTime state, so the submit
+                   path (`new Date(`${scheduleDate}T${scheduleTime}`)`) and the
+                   SCHEDULE branch that routes to /streams/[id]/edit are
+                   untouched by this move. */
+                <input
+                  type="datetime-local"
+                  aria-label="Scheduled date and time"
+                  title={`Scheduled start, in your local timezone (${Intl.DateTimeFormat().resolvedOptions().timeZone}). Followers see the local conversion automatically.`}
+                  value={
+                    scheduleDate && scheduleTime
+                      ? `${scheduleDate}T${scheduleTime}`
+                      : ""
+                  }
+                  onChange={(e) => {
+                    const [nextDate, nextTime] = e.target.value.split("T");
+                    setScheduleDate(nextDate ?? "");
+                    // Some engines append :ss — the submit path and the state
+                    // both want HH:mm.
+                    setScheduleTime((nextTime ?? "").slice(0, 5));
+                  }}
+                  className="h-7 min-w-0 flex-1 rounded-lg border border-ink-600 bg-ink-800 px-1.5 text-[11.5px] text-white transition focus:border-white focus:outline-none"
+                />
+              )}
             </div>
-            <div className="inline-flex shrink-0 items-center rounded-lg border border-ink-600 bg-ink-900/60 p-0.5">
+            {/* role=group + aria-label is the ONLY thing standing in for the
+                deleted "Recording" heading, and it costs no pixels — which is
+                the point, since the row has exactly 0px of spare width (left
+                cell + gap + pills = 492 of 492). Visually the two pills are
+                self-describing; programmatically they had no group name at all
+                before this (the old <span>Recording</span> was never
+                aria-associated), so this is a net a11y gain rather than a
+                patch for the removal. */}
+            <div
+              role="group"
+              aria-label="Recording"
+              className="inline-flex shrink-0 items-center rounded-lg border border-ink-600 bg-ink-900/60 p-0.5"
+            >
               <RecordChoice
                 active={recordOption === "LIVE_ONLY"}
                 onClick={() => setRecordOption("LIVE_ONLY")}
                 icon={<Radio size={12} />}
                 label="Live only"
-                title="Live only — no recording is saved."
+                title="Live only — nothing is saved."
               />
               <RecordChoice
                 active={recordOption === "LIVE_AND_RECORD"}
@@ -975,7 +1047,7 @@ export function NewStreamPage() {
 
         {/* ── Advanced Options (collapsed) ────────────────────────
             Single header row toggles a single panel containing
-            schedule, super-chat wallet, privacy, and share-to-
+            overlays, ads, super-chat wallet, privacy, and share-to-
             timeline controls. Closed by default so the first-time
             host sees a 4-field form, not a wall of options. */}
         <div className="rounded-2xl border border-ink-600 overflow-hidden">
@@ -990,7 +1062,7 @@ export function NewStreamPage() {
                 Advanced options
               </div>
               <div className="text-xs text-ink-400">
-                Schedule, Super Chats, privacy, sharing.
+                Super Chats, privacy, sharing, overlays, ads.
               </div>
             </div>
             <ChevronDown
@@ -1012,61 +1084,8 @@ export function NewStreamPage() {
                      live room (⋯ → Advertisements + the green top-bar dot). */}
               <LiveAdsField />
 
-              {/* ── Schedule for later ──────────────────────────── */}
-              <div>
-                <label className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-ink-600 hover:bg-ink-800/40 transition cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={mode === "SCHEDULE"}
-                    onChange={(e) =>
-                      setMode(e.target.checked ? "SCHEDULE" : "NOW")
-                    }
-                    className="h-4 w-4 accent-white"
-                  />
-                  <Calendar size={14} className="text-ink-300" />
-                  <div className="flex-1 text-sm">
-                    <div className="text-white font-semibold">
-                      Schedule for later
-                    </div>
-                    <div className="text-xs text-ink-400">
-                      Pick a future date and time. Otherwise the space goes live
-                      immediately.
-                    </div>
-                  </div>
-                </label>
-
-                {mode === "SCHEDULE" && (
-                  <div className="grid grid-cols-2 gap-3 mt-3">
-                    <div>
-                      <label className="text-[11px] uppercase tracking-wider text-ink-400 font-bold mb-1.5 block">
-                        Date
-                      </label>
-                      <input
-                        type="date"
-                        value={scheduleDate}
-                        onChange={(e) => setScheduleDate(e.target.value)}
-                        className="h-11 w-full rounded-xl bg-ink-800 border border-ink-600 px-3 text-white focus:outline-none focus:border-white transition"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] uppercase tracking-wider text-ink-400 font-bold mb-1.5 block">
-                        Time
-                      </label>
-                      <input
-                        type="time"
-                        value={scheduleTime}
-                        onChange={(e) => setScheduleTime(e.target.value)}
-                        className="h-11 w-full rounded-xl bg-ink-800 border border-ink-600 px-3 text-white focus:outline-none focus:border-white transition"
-                      />
-                    </div>
-                    <p className="col-span-2 text-[11px] text-ink-400">
-                      Times are in your local timezone (
-                      {Intl.DateTimeFormat().resolvedOptions().timeZone}).
-                      Followers see the local conversion automatically.
-                    </p>
-                  </div>
-                )}
-              </div>
+              {/* Schedule used to sit here. It now lives inline beside the
+                  Live-only / Live+Record toggle above — see that row. */}
 
               {/* ── Super Chats ─────────────────────────────────── */}
               <div>
@@ -1559,11 +1578,12 @@ export function NewStreamPage() {
  * Was a 65px two-line tile (icon + title + subtitle) in a 2-up grid; now a
  * 24px pill so the whole Recording control is a single inline row. The
  * subtitle copy it used to carry ("No recording is saved" / "Save replay to
- * your profile") did not disappear — it moved to the live caption beside the
- * "Recording" label, which states the CURRENT choice's consequence, plus the
- * hover title here. Selection is shown by full inversion (white fill, dark
- * text), so which one is on reads at a glance without the border cue the old
- * tiles needed. */
+ * your profile") now lives ONLY in the hover `title` here: the caption that
+ * briefly held it beside a "Recording" label was removed to make room for the
+ * inline Schedule control, so these tooltips are the sole place the
+ * consequence is stated — keep them saying it. Selection is shown by full
+ * inversion (white fill, dark text), so which one is on reads at a glance
+ * without the border cue the old tiles needed. */
 function RecordChoice({
   active,
   onClick,
