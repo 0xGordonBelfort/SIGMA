@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev --turbo",
+    "dev:webpack": "next dev",
     "dev:review": "next dev -p 3051",
     "dev:server": "cd server && npm run dev",
     "dev:all": "concurrently \"npm:dev\" \"npm:dev:server\"",
@@ -12,6 +13,8 @@
     "start": "next start",
     "lint": "next lint",
     "clean": "rm -rf .next \".next/cache\" \".next/cache 2\" \".next/static 2\" \".next/types 2\" node_modules/.cache",
+    "clean:dist": "rm -rf .next node_modules/.cache",
+    "dist:size": "du -sh .next .next-* 2>/dev/null; du -sh .next-*/cache/webpack 2>/dev/null",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:seed": "prisma db seed",
