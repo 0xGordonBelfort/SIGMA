@@ -6,17 +6,27 @@
 // exist yet. Both surfaces that render them only flash the house toast.
 //
 // WHY IT IS SHARED. The channels appear in two places that must match visually:
-//   • the chat drawer's Requests panel — the four "OCV 1..4" buttons;
+//   • the chat drawer's Requests panel — the four "OCV 1..4" buttons, which are
+//     now the WHOLE Broadcast row (the old Camera / Screen Share / Split View
+//     source chips are gone) and only render when the host has switched Sigma
+//     overlays on in ⋯ → Overlays;
 //   • the room's ⋯ → Overlays page — Preset 1..4 rows.
 // Importing the SAME array in both means the pairing cannot drift: change a
 // colour here and both sides move together. Nothing derives a Tailwind class
 // by string concatenation (Tailwind only sees literals), so every class a
 // surface needs is spelled out below.
 //
-// PRESET 5 IS DELIBERATELY UNPAIRED. The Overlays page has MAX_OVERLAYS = 5
-// preset slots and there are 4 channels, so Preset 5 stays NEUTRAL (no colour,
-// no tag) — it is the host's own uploaded overlay slot, not a Sigma channel.
-// Colouring it would imply an "OCV 5" button that does not exist.
+// ONE CHANNEL PER PRESET, EXACTLY. The Overlays page has MAX_OVERLAYS = 4
+// preset slots and there are 4 channels, so every slot is paired and none is
+// left neutral. (It used to be 5 slots / 4 channels, with Preset 5 deliberately
+// unpaired; that asymmetry is gone — see useCustomOverlays for what happens to
+// a 5th overlay saved under the old cap.)
+//
+// THE BUTTON SURFACE IS NOT COLOURED. A drawer button is a BLACK GRADIENT with
+// a neutral hairline border; the channel colour appears on exactly two things —
+// the dot and the label text. So the record below carries `text` + `dot` (the
+// coloured parts) and `ring` (the Overlays row thumbnail), and no tinted
+// background or coloured border: those would put the colour on the surface.
 
 /** Tailwind's yellow-400 / green-400 / orange-400 / blue-400 — the same
  *  400-weight accents the room already uses (green-400 is the Overlays
@@ -32,15 +42,11 @@ export interface OcvChannel {
   colorName: string;
   /** The literal hex, so a reviewer can check the computed rgb() by eye. */
   hex: string;
-  /** Text colour class (button label + the Overlays row tag). */
+  /** Text colour class — the button label and the Overlays row tag. One of the
+   *  only two places the channel colour is allowed to land. */
   text: string;
-  /** Border class for the drawer button. */
-  border: string;
-  /** Tinted background for the drawer button. */
-  bg: string;
-  /** Hover background for the drawer button. */
-  hover: string;
-  /** Solid dot background — the shared visual anchor on BOTH surfaces. */
+  /** Solid dot background — the shared visual anchor on BOTH surfaces, and the
+   *  other allowed place for the colour. */
   dot: string;
   /** Ring around the Overlays row thumbnail. */
   ring: string;
@@ -54,9 +60,6 @@ export const OCV_CHANNELS: OcvChannel[] = [
     colorName: "yellow",
     hex: "#FACC15",
     text: "text-yellow-400",
-    border: "border-yellow-400/50",
-    bg: "bg-yellow-400/10",
-    hover: "hover:bg-yellow-400/20",
     dot: "bg-yellow-400",
     ring: "ring-yellow-400/60",
   },
@@ -67,9 +70,6 @@ export const OCV_CHANNELS: OcvChannel[] = [
     colorName: "green",
     hex: "#4ADE80",
     text: "text-green-400",
-    border: "border-green-400/50",
-    bg: "bg-green-400/10",
-    hover: "hover:bg-green-400/20",
     dot: "bg-green-400",
     ring: "ring-green-400/60",
   },
@@ -80,9 +80,6 @@ export const OCV_CHANNELS: OcvChannel[] = [
     colorName: "orange",
     hex: "#FB923C",
     text: "text-orange-400",
-    border: "border-orange-400/50",
-    bg: "bg-orange-400/10",
-    hover: "hover:bg-orange-400/20",
     dot: "bg-orange-400",
     ring: "ring-orange-400/60",
   },
@@ -93,16 +90,33 @@ export const OCV_CHANNELS: OcvChannel[] = [
     colorName: "blue",
     hex: "#60A5FA",
     text: "text-blue-400",
-    border: "border-blue-400/50",
-    bg: "bg-blue-400/10",
-    hover: "hover:bg-blue-400/20",
     dot: "bg-blue-400",
     ring: "ring-blue-400/60",
   },
 ];
 
-/** The channel paired with Overlays preset slot `i` (0-based), or null for a
- *  slot with no channel (Preset 5). */
+/** The black-gradient fill every OCV button shares.
+ *
+ *  NOT A NEW RECIPE — this is the room's existing "gradient black" fill, taken
+ *  verbatim from the video-stage name pills (VideoStageGrid), which is the one
+ *  place the room already defines a sleek black gradient. Reusing that string
+ *  means the OCV row reads as house chrome rather than a second visual
+ *  language, and a reviewer can diff the two literals. It is applied as an
+ *  inline `backgroundImage` (the same way VideoStageGrid and the drawer scrim
+ *  apply theirs) so the computed value is exactly this string. */
+export const OCV_SURFACE_GRADIENT =
+  "linear-gradient(155deg, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.88) 100%)";
+
+/** Everything about an OCV button that is NOT the channel colour: geometry,
+ *  type scale and a NEUTRAL hairline border (white/10 — the same hairline the
+ *  drawer's own section dividers use). Kept here beside the colours so the two
+ *  halves of the recipe cannot drift apart. */
+export const OCV_BUTTON_BASE =
+  "flex-1 min-w-0 h-8 px-2 rounded-md border border-white/10 text-[11px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition hover:border-white/25";
+
+/** The channel paired with Overlays preset slot `i` (0-based). Every slot is
+ *  paired now that there are four of each, but the null case is kept so a
+ *  future extra slot degrades to "no channel" instead of crashing. */
 export function ocvChannelForPreset(index: number): OcvChannel | null {
   return OCV_CHANNELS[index] ?? null;
 }

@@ -43,8 +43,6 @@ import {
   Plus,
   UserMinus,
   MoreVertical,
-  MonitorUp,
-  SquareSplitHorizontal,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 // House bottom-centre toast chip — the SAME helper every other unwired action
@@ -56,8 +54,14 @@ import { flashItemToast } from "@/components/launchpad/standardItemActions";
 // there are guaranteed to match.
 import {
   OCV_CHANNELS,
+  OCV_BUTTON_BASE,
+  OCV_SURFACE_GRADIENT,
   ocvScaffoldHint,
 } from "@/lib/liveroom/ocvChannels";
+// The host's "Sigma overlays" switch, set in the room's ⋯ → Overlays page.
+// Read straight from the store (the same way the ⋯ menu reads the host's saved
+// overlays) rather than threaded down as a prop — see the store's header.
+import { useSigmaOverlaysEnabled } from "@/lib/liveroom/useSigmaOverlays";
 import { DEMO_MODE } from "@/lib/demoMode";
 // The canonical demo cast — the same eight personas the feed, the leaderboard
 // and the live-space cards use. The room's seeded stage chat reads from here
@@ -1070,13 +1074,22 @@ export function StageChatTab({
 
 /* ── Requests tab (host / co-host only) ──────────────────────────────── */
 
-/* ── Broadcast scene controls — SCAFFOLD, UI ONLY ─────────────────────────
+/* ── Broadcast — the OCV channel row. SCAFFOLD, UI ONLY ───────────────────
  *
- * ⚠️ NOTHING HERE IS WIRED, ON PURPOSE. No camera switching, no scene change,
- * no overlay appears. Each button flashes the house bottom-centre toast chip
- * (flashItemToast) saying it is a preview, and changes NO room state. The
- * "Preview" pill in the section header says the same thing on the surface.
- * This exists so the shape of the control set can be reviewed and moved.
+ * ⚠️ NOTHING HERE IS WIRED, ON PURPOSE. No scene change, no overlay appears.
+ * Each button flashes the house bottom-centre toast chip (flashItemToast)
+ * saying so, and changes NO room state. The "Preview" pill in the section
+ * header says the same thing on the surface. This exists so the shape of the
+ * control set can be reviewed and moved.
+ *
+ * WHAT USED TO BE HERE. Three source chips — Camera / Screen Share / Split
+ * View — sat above the OCV row under a "Sources" sub-label. They are GONE
+ * (array, markup, icons and label), leaving the four OCV buttons as the whole
+ * of Broadcast. With only one row left, the "Sigma overlays" sub-label went
+ * too: it was there to stop the second row reading as four more sources, and
+ * with the sources gone it only separated the header from the buttons the
+ * founder asked to sit DIRECTLY under it. The section header now names the
+ * one thing in the section.
  *
  * PLACEMENT: the TOP of the Requests (raised-hand) panel — the host-only,
  * stage-management side of the drawer — above the Current Stage roster.
@@ -1088,33 +1101,12 @@ export function StageChatTab({
  * not merely aria-hidden / pointer-events:none, so there is no tab-order leak
  * of the kind a previous round shipped.
  */
-const BROADCAST_SCENES: {
-  id: string;
-  label: string;
-  Icon: typeof Video;
-  hint: string;
-}[] = [
-  {
-    id: "camera",
-    label: "Camera",
-    Icon: Video,
-    hint: "Camera scene — UI preview only, not wired yet.",
-  },
-  {
-    id: "screen",
-    label: "Screen Share",
-    Icon: MonitorUp,
-    hint: "Screen Share scene — UI preview only, not wired yet.",
-  },
-  {
-    id: "split",
-    label: "Split View",
-    Icon: SquareSplitHorizontal,
-    hint: "Split View scene — UI preview only, not wired yet.",
-  },
-];
-
 function BroadcastSceneStrip() {
+  // The host's switch, from the shared store the ⋯ → Overlays page writes.
+  // OFF by default — the buttons appear only once the host turns Sigma
+  // overlays on, which is the whole point of the gate.
+  const { enabled: sigmaOverlaysOn } = useSigmaOverlaysEnabled();
+
   return (
     <div className="px-3 pt-2 pb-2.5 border-b border-white/10">
       {/* Section label — same recipe as "Incoming Requests" below, plus an
@@ -1130,32 +1122,12 @@ function BroadcastSceneStrip() {
           Preview
         </span>
       </div>
-      {/* TWO AXES, TWO ROWS. The chips pick the SOURCE (what the camera is
-          pointed at); the OCV buttons pick a Sigma OVERLAY that goes over
-          whatever the source is. They are labelled because the second row
-          would otherwise read as four more sources. Same uppercase type
-          recipe as the "Broadcast" heading, one step smaller and dimmer. */}
-      <div className="pb-1 text-[9px] uppercase tracking-widest font-extrabold text-ink-500">
-        Sources
-      </div>
-      {/* Three equal chips — the drawer's own button recipe (the Decline
-          button's border/radius/type scale), no new accent or radius. */}
-      <div className="flex items-center gap-1.5">
-        {BROADCAST_SCENES.map(({ id, label, Icon, hint }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => flashItemToast(hint)}
-            title={hint}
-            className="flex-1 min-w-0 h-8 px-2 rounded-md border border-ink-600 bg-ink-800 text-ink-200 text-[11px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 hover:bg-ink-700 hover:text-white transition"
-          >
-            <Icon size={14} className="shrink-0" aria-hidden />
-            <span className="truncate">{label}</span>
-          </button>
-        ))}
-      </div>
 
       {/* ── Sigma overlay channels — OCV 1..4 ──────────────────────────────
+          GATED: rendered only when the host has switched Sigma overlays on in
+          ⋯ → Overlays. Off, the buttons are ABSENT — not hidden, not disabled
+          — so nothing is left in the DOM or the tab order.
+
           ⚠️ INERT BY CONSTRUCTION. Each button's onClick flashes the house
           toast and does nothing else: it sets no state, calls no prop, and
           this component takes no props at all, so there is no room state it
@@ -1164,36 +1136,39 @@ function BroadcastSceneStrip() {
 
           The colours come from OCV_CHANNELS, the SAME array the room's ⋯ →
           Overlays page reads for Presets 1–4 — so the dot beside "OCV 1" here
-          and the dot beside "Preset 1" there are literally the same value. */}
-      <div className="pt-2 pb-1 text-[9px] uppercase tracking-widest font-extrabold text-ink-500">
-        Sigma overlays
-      </div>
-      <div className="flex items-center gap-1.5">
-        {OCV_CHANNELS.map((ch) => (
-          <button
-            key={ch.id}
-            type="button"
-            onClick={() => flashItemToast(ocvScaffoldHint(ch))}
-            title={ocvScaffoldHint(ch)}
-            aria-label={ch.title}
-            className={cn(
-              // Identical geometry + type scale to the Sources chips above —
-              // only the accent differs, so the row reads as a sibling.
-              "flex-1 min-w-0 h-8 px-2 rounded-md border text-[11px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition",
-              ch.border,
-              ch.bg,
-              ch.text,
-              ch.hover
-            )}
-          >
-            <span
-              aria-hidden
-              className={cn("h-2 w-2 shrink-0 rounded-full", ch.dot)}
-            />
-            <span className="truncate">{ch.label}</span>
-          </button>
-        ))}
-      </div>
+          and the dot beside "Preset 1" there are literally the same value. The
+          SURFACE carries no colour at all: a black gradient (the room's own
+          "gradient black" fill) behind a neutral white/10 hairline, with the
+          channel colour on exactly two things, the dot and the label. */}
+      {sigmaOverlaysOn ? (
+        <div className="flex items-center gap-1.5">
+          {OCV_CHANNELS.map((ch) => (
+            <button
+              key={ch.id}
+              type="button"
+              onClick={() => flashItemToast(ocvScaffoldHint(ch))}
+              title={ocvScaffoldHint(ch)}
+              aria-label={ch.title}
+              style={{ backgroundImage: OCV_SURFACE_GRADIENT }}
+              className={cn(OCV_BUTTON_BASE, ch.text)}
+            >
+              <span
+                aria-hidden
+                className={cn("h-2 w-2 shrink-0 rounded-full", ch.dot)}
+              />
+              <span className="truncate">{ch.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        /* One dim line so the empty section is explained and the switch is
+           findable — the drawer's own muted-hint recipe, not a new one. It is
+           NOT a control and it disappears the moment the switch goes on, so
+           nothing ever sits between the header and the OCV row. */
+        <div className="text-[11px] text-ink-500 italic">
+          Sigma overlays are off — turn them on in ⋯ → Overlays.
+        </div>
+      )}
     </div>
   );
 }

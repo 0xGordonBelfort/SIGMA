@@ -534,7 +534,7 @@ function OverlayBench({
           Writes the same <Code>sigma:custom-overlays</Code> store a space&rsquo;s{" "}
           <b className="text-ink-200">Advanced → Custom Overlays</b> writes, which
           is what ⋯ &rarr; <b className="text-ink-200">Overlays</b> reads. With
-          the store empty all five Preset slots render <i>empty</i> and no
+          the store empty every Preset slot renders <i>empty</i> and no
           overlay can be applied at all — that was the real blocker to reviewing
           overlays here.
         </p>
@@ -591,9 +591,11 @@ function OverlayBench({
           <MiniBtn
             onClick={() => {
               const v = url.trim();
-              // Do NOT branch on add()'s return value: it resolves inside a
-              // setState updater, so React hands `null` back even on success.
-              // `isFull` is the honest "did this land" signal.
+              // add()'s return value IS trustworthy now — useCustomOverlays
+              // became ref-backed (commit()), so it no longer resolves inside a
+              // setState updater and no longer hands `null` back on success.
+              // Guarding on `isFull` first is still the cheaper check: it skips
+              // the call entirely once every slot is taken.
               if (!v || isFull) return;
               add(v);
               setUrl("");
