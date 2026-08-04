@@ -226,7 +226,25 @@ export function ReactionButton({
         <div
           role="menu"
           aria-label="Pick a reaction"
-          className="absolute z-30 -top-12 left-1/2 -translate-x-1/2 px-2 py-1.5 rounded-full border border-ink-500 bg-ink-800 shadow-2xl flex items-center gap-1 animate-sigma-fade-in"
+          // ANCHORED LEFT, NOT CENTERED. The row is 11 × 32px chips + 10 × 4px
+          // gaps + 16px padding ≈ 410px. `left-1/2 -translate-x-1/2` centred
+          // that on the heart — but the heart is the FIRST control in the
+          // engagement row, and the timeline column's scroll container starts
+          // ~56px to its left, so ~157px of picker rendered outside that
+          // `overflow: auto` box and the leading emoji were clipped away.
+          // `left-0` anchors the picker's left edge to the heart's, `-ml-2`
+          // cancels the px-2 padding so the FIRST emoji sits exactly above the
+          // heart icon (both 32px, so they stack pixel-flush), and the rest
+          // extend right into the row's empty space.
+          //
+          // ⚠️ THE ANIMATION IS PART OF THE POSITIONING. `animate-sigma-fade-in`
+          // hard-codes `transform: translate(-50%, 0)` with `forwards` fill
+          // (globals.css) because it was written for `left-1/2`-centred
+          // popovers — it OVERRIDES the utility classes, so dropping
+          // `-translate-x-1/2` alone left the picker exactly where it was.
+          // `animate-sigma-pop-in` is the translate-free variant that exists
+          // for precisely this case. Do not swap it back.
+          className="absolute z-30 -top-12 left-0 -ml-2 px-2 py-1.5 rounded-full border border-ink-500 bg-ink-800 shadow-2xl flex items-center gap-1 animate-sigma-pop-in"
         >
           {REACTION_EMOJIS.map((e) => (
             <button

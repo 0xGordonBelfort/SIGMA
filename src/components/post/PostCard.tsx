@@ -64,14 +64,10 @@ import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { formatRelative, cn } from "@/lib/utils";
-// Round 38 (item 2): LIVE stream shares render the ONE canonical space
-// card (info below art + the r37 ♥/◆/⋮ metric row) instead of the old
-// overlay-grammar variant — same component the dock module + feed's
-// space items mount, so every surface stays in lockstep.
-import {
-  LiveSpaceCard,
-  type LiveSpaceCardData,
-} from "@/components/feed/LiveSpacesGrid";
+// LIVE timeline shares open the v2 room through the SAME controller the
+// canonical LiveSpaceCard uses — the overlay card below is a Link for
+// new-tab semantics only; a plain click is intercepted into openRoom().
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 
 export interface LinkedStream {
   id: string;
@@ -1131,14 +1127,17 @@ function formatNumber(n: number): string {
 /**
  * Live-space card embedded inside a Post when post.streamId is set.
  *
- * Three states with three different shapes:
- *   • LIVE  — round 38 (item 2): the CANONICAL LiveSpaceCard (the one
- *             component the dock module + feed space items mount) —
- *             info below art + the r37 ♥/◆/⋮ metric row, joining the
- *             v2 room through LiveRoomController. (A hostless LIVE row
- *             — degenerate data — falls through to the big card.)
- *   • ENDED — same big card as LIVE so past spaces feel like part
- *             of the same visual family. Differences vs LIVE:
+ * Three states, but only TWO shapes:
+ *   • LIVE + ENDED — the SAME big 16:9 graphic-overlay card (founder
+ *             reference screenshot, 2026-08-03). Four elements painted
+ *             on the art: phase pill top-LEFT (glowing LIVE / quiet
+ *             ENDED), listener chip top-RIGHT (live count / "Tuned In"
+ *             total), the title CENTERED in the card (both axes), and
+ *             the host row (avatar · @handle · HOST) bottom-LEFT.
+ *             LIVE still joins the v2 room through LiveRoomController —
+ *             the Link href is new-tab semantics only; a plain click is
+ *             intercepted into openRoom() exactly like LiveSpaceCard.
+ *   • ENDED-only differences vs LIVE:
  *               - "Ended" badge replaces the LIVE pill (top-left)
  *               - Headphones + "Tuned In" + total count pill
  *                 replaces the live-listener pill (top-right)
@@ -1148,6 +1147,10 @@ function formatNumber(n: number): string {
  *                 .m3u8 manifest browsers can't play natively — it
  *                 must never be a navigation target), otherwise
  *                 links to the room page
+ *               - the blue Σ Clip button, bottom-RIGHT, on RECORDED
+ *                 ended spaces only (never on LIVE — `hasRecording`
+ *                 is the load-bearing gate now that LIVE renders
+ *                 this same branch)
  *   • SCHEDULED — keeps the tighter 200px layout (no listeners yet,
  *             no Join CTA, just title + reminder button + date).
  */
@@ -1170,38 +1173,28 @@ export function LiveSpaceCardOverlay({
   // HLS playlist, which a browser navigation would download as a raw
   // .m3u8 file instead of playing.
   const [replayOpen, setReplayOpen] = useState(false);
+  // The v2 room controller — the SAME join path the canonical
+  // LiveSpaceCard uses. Every (app) route (and the /preview harness)
+  // mounts LiveRoomProvider via AppShell; outside one the hook's own
+  // fallback hard-navigates to /streams/[id], which is exactly what
+  // this card's href did before.
+  const { openRoom } = useLiveRoom();
 
-  // Round 38 (item 2): the r37 audit's stale mount — LIVE shares in the
-  // timeline (feed embeds + profile sections) still rendered the pre-r32
-  // overlay grammar (info printed ON the art, no metric row, legacy
-  // /streams link). They now mount the ONE canonical LiveSpaceCard: info
-  // below art, ♥ first / ◆ second-to-last / vertical ⋮, and the join
-  // routed through the v2 LiveRoomController like every other card.
-  // ENDED keeps the big recording card below (in-app replay + Clip);
-  // SCHEDULED keeps its reminder layout — neither is a live space card.
-  if (isLive && primaryHost) {
-    const space: LiveSpaceCardData = {
-      id: stream.id,
-      title: stream.title,
-      // LinkedStream's richer view modes (STAGE/PODCAST/TRADE) are all
-      // camera-on rooms — the card's binary reads them as VIDEO.
-      mode:
-        stream.viewMode && stream.viewMode !== "AUDIO" ? "VIDEO" : "AUDIO",
-      backgroundUrl: stream.backgroundUrl,
-      startedAt: null,
-      creator: primaryHost,
-      hosts: stream.hosts,
-      listenerEstimate: stream.listenerCount ?? 0,
-      viewerHasReminder: stream.viewerHasReminder,
-    };
-    return (
-      <div className="mt-4">
-        {/* hideMetrics: the post engagement bar below this card already
-            carries ♥/◆ — the in-card row would double the pair (K1). */}
-        <LiveSpaceCard space={space} hideMetrics />
-      </div>
-    );
-  }
+  // 2026-08-03 (founder reference screenshot) — REVERSES round 38 item 2.
+  // R38 moved LIVE timeline shares onto the canonical LiveSpaceCard
+  // (info printed BELOW the art, no graphic overlay). The founder has now
+  // asked for the graphic-overlay card on LIVE **and** ENDED: "apply this
+  // exact graphic overlay style to both live and ended spaces". So there
+  // is no LIVE early return any more — LIVE falls through to the big card
+  // below, which keeps the two things r38 was actually buying:
+  //   • the v2 join path — `openRoom` above is called from the card's
+  //     onClick instead of letting the Link navigate to legacy /streams;
+  //   • the ♥/◆ de-duplication — this overlay card renders NO in-card
+  //     metric row at all, so the post engagement bar underneath stays
+  //     the only ♥/◆ pair (the d49be19 convention, satisfied by absence
+  //     rather than by `hideMetrics`).
+  // SCHEDULED keeps its own reminder layout — it is not a space card.
+
   // Always the room page — never the raw recordingUrl manifest. When a
   // recording exists the plain click is intercepted below to open the
   // ReplayModal; the href keeps sane new-tab/middle-click semantics.
@@ -1254,17 +1247,38 @@ export function LiveSpaceCardOverlay({
         // is gone. AUDIO mode keeps the meme/background graphic
         // untouched, which is the visual we want on past spaces too.
         viewMode={isEnded ? "AUDIO" : (stream.viewMode ?? "AUDIO")}
-        // Recorded spaces play in-app: a plain click opens ReplayModal
-        // instead of following the href. Modified clicks (cmd/ctrl/
-        // shift/alt) keep native new-tab semantics on the room page.
+        // Plain clicks never navigate:
+        //   • LIVE → joins the v2 room through LiveRoomController (the
+        //     canonical LiveSpaceCard's exact behaviour — this is what
+        //     the removed r38 early return was buying).
+        //   • ENDED + recorded → opens the in-app ReplayModal.
+        // Modified clicks (cmd/ctrl/shift/alt) keep native new-tab
+        // semantics on the room page for both.
         onClick={
-          hasRecording
+          isLive
             ? (e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
-                setReplayOpen(true);
+                openRoom(stream.id, {
+                  surface: "modal",
+                  meta: {
+                    title: stream.title,
+                    hostName:
+                      primaryHost?.displayName ?? primaryHost?.username,
+                    hostUsername: primaryHost?.username,
+                    hostUserId: primaryHost?.id,
+                    hostAvatarUrl: primaryHost?.avatarUrl,
+                    listenerCount,
+                  },
+                });
               }
-            : undefined
+            : hasRecording
+              ? (e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  setReplayOpen(true);
+                }
+              : undefined
         }
       >
         <div
@@ -1275,11 +1289,33 @@ export function LiveSpaceCardOverlay({
           }
         />
         <div className="relative h-full flex flex-col justify-between px-7 py-6">
-          {/* TOP — phase pill + title left; phase-aware listener
-              chip on the right. LIVE shows the glowing green pill +
-              live count + audience stack; ENDED shows a quieter
-              "Ended" pill + total "Tuned In" count (no audience
-              stack since those listeners are no longer present). */}
+          {/* TITLE — its own centered layer (founder reference), NOT a
+              sibling of the pill: absolutely positioned with SYMMETRIC
+              insets so its box centre is the CARD's centre on both axes
+              while the pills stay pinned top-left/top-right and the host
+              row bottom-left. The 76px vertical insets clear the pill
+              (~48px from the top) and the 44px host avatar (~68px from
+              the bottom), so a long title can never collide with either
+              — it clamps to two lines instead. `pointer-events-none`
+              keeps the whole layer transparent to the wrapping Link.
+              Both phases share the ENDED size treatment now that they
+              share the layout: text-xl on mobile, text-4xl at lg. */}
+          <div className="pointer-events-none absolute inset-x-7 top-[76px] bottom-[76px] flex items-center justify-center">
+            <h3
+              className={cn(
+                "text-white drop-shadow text-center leading-tight line-clamp-2",
+                "text-xl lg:text-4xl font-extrabold lg:leading-[1.1] tracking-tight"
+              )}
+            >
+              {stream.title}
+            </h3>
+          </div>
+
+          {/* TOP — phase pill left; phase-aware listener chip on the
+              right. LIVE shows the glowing green pill + live count +
+              audience stack; ENDED shows a quieter "Ended" pill +
+              total "Tuned In" count (no audience stack since those
+              listeners are no longer present). */}
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-3 min-w-0 flex-1">
               {isLive ? (
@@ -1308,24 +1344,6 @@ export function LiveSpaceCardOverlay({
                   ENDED
                 </span>
               )}
-              {/* Title — LIVE keeps the existing text-xl (20px) so the
-                  card chrome stays balanced with the listener pill /
-                  audience stack. ENDED jumps to text-4xl on desktop
-                  (~1.8× larger) so past spaces still read weightier
-                  than live ones in a mixed feed but don't dominate
-                  the column. Mobile keeps text-xl on both — the
-                  smaller viewport doesn't have room for the larger
-                  desktop treatment. */}
-              <h3
-                className={cn(
-                  "text-white drop-shadow leading-tight line-clamp-2",
-                  isLive
-                    ? "text-xl font-bold"
-                    : "text-xl lg:text-4xl font-extrabold lg:leading-[1.1] tracking-tight"
-                )}
-              >
-                {stream.title}
-              </h3>
             </div>
             <div className="shrink-0 flex items-center gap-2">
               {tunedInTotal !== null && (
@@ -1385,8 +1403,29 @@ export function LiveSpaceCardOverlay({
                     size={44}
                     className="ring-2 ring-black shrink-0"
                   />
-                  <span className="text-sm font-semibold text-white truncate">
-                    @{primaryHost.username}
+                  {/* NAME then HANDLE — the ask says "host avatar bottom-left
+                      with name and handle", and this row used to print the
+                      handle alone. Stacked rather than inline so the pair reads
+                      as one identity block against the art and stays legible at
+                      the card's narrow widths; the name is dropped entirely
+                      when the host has no displayName, leaving the original
+                      handle-only row rather than an empty line. */}
+                  <span className="flex min-w-0 flex-col leading-tight">
+                    {primaryHost.displayName && (
+                      <span className="truncate text-sm font-semibold text-white">
+                        {primaryHost.displayName}
+                      </span>
+                    )}
+                    <span
+                      className={cn(
+                        "truncate",
+                        primaryHost.displayName
+                          ? "text-xs text-ink-300"
+                          : "text-sm font-semibold text-white"
+                      )}
+                    >
+                      @{primaryHost.username}
+                    </span>
                   </span>
                   <span className="text-[10px] uppercase tracking-wider font-extrabold px-2 py-0.5 rounded-md bg-white/10 border border-white/30 text-white shrink-0">
                     Host
@@ -1395,8 +1434,20 @@ export function LiveSpaceCardOverlay({
               )}
             </div>
 
+            {/* `hasRecording` is `isEnded && recordingUrl` — LOAD-BEARING
+                now that LIVE renders this same branch: it is the ONLY
+                thing keeping the Σ clip button off live cards.
+                `variant="blue" compact` = the Σ glyph alone in a 32px
+                rounded square, no "Create Clip" label — the founder asked
+                for the logo symbol only. This is the SAME pair
+                /streams ReplayCard already passes (ReplayCard.tsx:129), so
+                the two recorded-space surfaces now render an identical
+                button. (ClipButton's `green` default is left alone, but
+                note it now has no call sites at all.) */}
             {hasRecording && (
               <ClipButton
+                variant="blue"
+                compact
                 space={{
                   id: stream.id,
                   title: stream.title,
