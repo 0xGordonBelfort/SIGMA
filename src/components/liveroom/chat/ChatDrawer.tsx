@@ -43,8 +43,14 @@ import {
   Plus,
   UserMinus,
   MoreVertical,
+  MonitorUp,
+  SquareSplitHorizontal,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+// House bottom-centre toast chip — the SAME helper every other unwired action
+// in the app uses. The broadcast scene strip below is a SCAFFOLD, so each
+// button says so out loud instead of silently doing nothing.
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import { DEMO_MODE } from "@/lib/demoMode";
 // The canonical demo cast — the same eight personas the feed, the leaderboard
 // and the live-space cards use. The room's seeded stage chat reads from here
@@ -1057,6 +1063,86 @@ export function StageChatTab({
 
 /* ── Requests tab (host / co-host only) ──────────────────────────────── */
 
+/* ── Broadcast scene controls — SCAFFOLD, UI ONLY ─────────────────────────
+ *
+ * ⚠️ NOTHING HERE IS WIRED, ON PURPOSE. No camera switching, no scene change,
+ * no overlay appears. Each button flashes the house bottom-centre toast chip
+ * (flashItemToast) saying it is a preview, and changes NO room state. The
+ * "Preview" pill in the section header says the same thing on the surface.
+ * This exists so the shape of the control set can be reviewed and moved.
+ *
+ * PLACEMENT: the TOP of the Requests (raised-hand) panel — the host-only,
+ * stage-management side of the drawer — above the Current Stage roster.
+ *
+ * AUDIENCE GATING BY CONSTRUCTION: <RequestsTab/> only ever renders inside
+ * `{tab === "requests" && isHost && …}`, the Requests tab button is itself
+ * `show: isHost`, and a role change force-redirects the tab back to "live".
+ * So for an audience member these nodes are NOT IN THE DOM AT ALL — they are
+ * not merely aria-hidden / pointer-events:none, so there is no tab-order leak
+ * of the kind a previous round shipped.
+ */
+const BROADCAST_SCENES: {
+  id: string;
+  label: string;
+  Icon: typeof Video;
+  hint: string;
+}[] = [
+  {
+    id: "camera",
+    label: "Camera",
+    Icon: Video,
+    hint: "Camera scene — UI preview only, not wired yet.",
+  },
+  {
+    id: "screen",
+    label: "Screen Share",
+    Icon: MonitorUp,
+    hint: "Screen Share scene — UI preview only, not wired yet.",
+  },
+  {
+    id: "split",
+    label: "Split View",
+    Icon: SquareSplitHorizontal,
+    hint: "Split View scene — UI preview only, not wired yet.",
+  },
+];
+
+function BroadcastSceneStrip() {
+  return (
+    <div className="px-3 pt-2 pb-2.5 border-b border-white/10">
+      {/* Section label — same recipe as "Incoming Requests" below, plus an
+          honest "Preview" pill (the house Off-state pill shape). */}
+      <div className="flex items-center justify-between pb-1.5">
+        <span className="text-[11px] uppercase tracking-widest font-extrabold text-ink-300">
+          Broadcast
+        </span>
+        <span
+          title="Scaffold — these controls are not wired yet."
+          className="inline-flex items-center justify-center h-5 px-2 rounded-full bg-ink-800 text-ink-400 border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider"
+        >
+          Preview
+        </span>
+      </div>
+      {/* Three equal chips — the drawer's own button recipe (the Decline
+          button's border/radius/type scale), no new accent or radius. */}
+      <div className="flex items-center gap-1.5">
+        {BROADCAST_SCENES.map(({ id, label, Icon, hint }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => flashItemToast(hint)}
+            title={hint}
+            className="flex-1 min-w-0 h-8 px-2 rounded-md border border-ink-600 bg-ink-800 text-ink-200 text-[11px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 hover:bg-ink-700 hover:text-white transition"
+          >
+            <Icon size={14} className="shrink-0" aria-hidden />
+            <span className="truncate">{label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function RequestsTab({
   requests,
   stage,
@@ -1089,6 +1175,9 @@ export function RequestsTab({
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto">
+      {/* ── Section 0 — Broadcast scene controls (SCAFFOLD, nothing wired) ── */}
+      <BroadcastSceneStrip />
+
       {/* ── Section 1 — Current Stage roster. Its "Current Stage" heading + the
           capacity counts now live on the drawer header's eyeline (see the
           requests-tab header block), so the roster starts here directly. ── */}
