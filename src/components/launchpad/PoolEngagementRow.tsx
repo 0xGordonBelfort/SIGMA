@@ -5,9 +5,9 @@
 //
 //   • ♥ — a PLAIN rose heart icon + count (the r-old bubble/chip plate is
 //     gone). Tap = once-per-hour heart, firing the app-standard reward
-//     sequence: a heart floats up, the diamond burst explodes, and one
-//     diamond FLIES to this row's ◆ counter (creatorRect target on the
-//     DiamondRewards bus) alongside the standard footer-PTS flight.
+//     sequence: a heart floats up, the diamond burst explodes FROM THE
+//     HEART, and one diamond FLIES to this row's ◆ counter (`diamondRect`
+//     on the DiamondRewards bus) alongside the standard footer-PTS flight.
 //   • ◆ — NEW: the pool's diamond metric, in the house borderless idiom
 //     (glowing DiamondGlyph + green count, sigma-count-pop on change).
 //     Diamonds = the pool's seed + every heart earned over the baseline
@@ -86,9 +86,12 @@ export function PoolEngagementRow({
     if (rect) {
       // Heart floats up + burst at the heart; one diamond flies to THIS
       // row's ◆ counter; the bus adds the standard footer-PTS flight.
+      // The ◆ counter is `diamondRect` — it used to ride in on `creatorRect`
+      // back when THAT was the bus's flight target; the point-of-action
+      // inversion made `diamondRect` the destination, so it moves here.
       rewards?.rewardFromHeart({
         heartRect: rect,
-        creatorRect: diamondRef.current?.getBoundingClientRect() ?? null,
+        diamondRect: diamondRef.current?.getBoundingClientRect() ?? null,
       });
     }
   };

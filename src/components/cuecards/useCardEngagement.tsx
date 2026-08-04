@@ -26,6 +26,7 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 // 1h window) — the ORIGINAL CueHoverBubble star implementation's rate
 // limit, also what the DEX screener rows' star uses today.
 import { onCooldown, stamp } from "@/components/launchpad/CueCardAvatar";
+import { CARD_STAR_EVENT } from "@/lib/launchpad/cardStarEvent";
 import type { HeartTapRects } from "./CueCardReactions";
 
 const HEART_COOLDOWN_MS = 60 * 60 * 1000;
@@ -319,6 +320,14 @@ export function useCardEngagement(items: EngagementBaseline[]) {
           diamonds: (prev[id]?.diamonds ?? base.diamonds) + 1,
         },
       }));
+      // Tell the ITEM'S engagement row (the ◆ the flying diamond below is
+      // actually aimed at on a timeline/Discover card, which is not this
+      // store's counter — see CARD_STAR_EVENT). Dispatched here, past the
+      // cooldown gate, so a star that minted nothing moves nothing. On grid
+      // surfaces no engagement row is listening and this is a no-op.
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(CARD_STAR_EVENT, { detail: id }));
+      }
       if (rects.heartRect) {
         rewards?.rewardFromHeart({
           heartRect: rects.heartRect,

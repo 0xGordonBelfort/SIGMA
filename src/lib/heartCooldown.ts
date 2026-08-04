@@ -69,6 +69,34 @@ export function heartRewardKey(
     : `sigma:heart:${kind}:${id}`;
 }
 
+/**
+ * THE key for a LIVE SPACE's heart window — one per space, shared by every
+ * surface that can heart it.
+ *
+ * ⚠️ IT IS DELIBERATELY UNPREFIXED (`sigma:heart:<spaceId>`, i.e. NOT
+ * heartRewardKey("market", id)). Live Spaces already had a window before the
+ * timeline row existed: the grid card, the top-bar drawer bubble and the
+ * Docking Station module all stamp the bare cue key via CueCardAvatar's
+ * onCooldown/stamp. When the Discover slot moved its metrics onto
+ * MarketEngagementRow (2026-08-04) that row keyed the SAME space under
+ * `sigma:heart:market:<spaceId>` instead, so localStorage held two independent
+ * windows and one space could pay the reward twice inside the hour. Converging
+ * on the pre-existing key (rather than migrating four surfaces onto a new one)
+ * keeps every already-stamped window valid.
+ *
+ * Space ids are opaque room ids (`ls_…`), so they cannot collide with the
+ * mints useCardEngagement stamps under the same unprefixed shape.
+ */
+export function spaceHeartKey(spaceId: string): string {
+  return `sigma:heart:${spaceId}`;
+}
+
+/** Cross-mount sync for a live-space heart: `detail` is the space id.
+ *  The grid / dock / drawer cards listen so a space hearted from the timeline
+ *  row instantly reads as hearted on the other mounts too, instead of only
+ *  after a reload. Purely presentational — the reward gate is the stamp. */
+export const SPACE_HEART_EVENT = "sigma:space-heart";
+
 /** True while a reward for `key` was already paid inside the window.
  *  SSR / disabled-storage / corrupt value → false ("no cooldown"), so a
  *  broken stamp can never silently withhold a reward forever. */

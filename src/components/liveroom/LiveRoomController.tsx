@@ -70,6 +70,20 @@ interface OpenOpts {
   /** "dock" when launched from the Docking Station; "modal" (default) elsewhere. */
   surface?: HomeSurface;
   meta?: LiveRoomMeta;
+  /** LAND WITH THE CHAT DRAWER OPEN (founder 2026-08-04).
+   *
+   *  A live space's REPLY SURFACE is the room's own Live Chat drawer — there
+   *  is no second comment thread for a space anywhere in the app, and
+   *  inventing one would be a fake. So the Discover space card's comment
+   *  button opens the room exactly the way its body click already does
+   *  (openRoom → LiveRoomController → NewLiveRoomPreview) and asks it to
+   *  arrive with the chat already pulled up.
+   *
+   *  This is an INTENT, not state: the provider turns it into a monotonically
+   *  increasing signal that the room reads ONCE (see `openChatSignal` below).
+   *  A plain open (card body / dock card / drawer row) resets it to 0, so a
+   *  room opened without the intent never inherits a stale one. */
+  openChat?: boolean;
 }
 
 interface LiveRoomContextValue {
@@ -77,6 +91,14 @@ interface LiveRoomContextValue {
   roomId: string | null;
   surface: LiveRoomSurface;
   meta: LiveRoomMeta | null;
+  /** "Open the chat drawer" intent, as a one-shot signal.
+   *
+   *  0 → no intent. Any non-zero value means the LAST openRoom() asked for
+   *  the chat; the value CHANGES on every such call so re-clicking comment on
+   *  the room that is already open re-fires it (the room instance is keyed on
+   *  roomId and does NOT remount in that case, so a boolean would be read
+   *  once and never again). Consumed by LiveRoomHost → NewLiveRoomPreview. */
+  openChatSignal: number;
   /** Open (or re-target) the single live room. */
   openRoom: (id: string, opts?: OpenOpts) => void;
   /** Collapse to the floating bubble (audio keeps playing). */
@@ -99,12 +121,19 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
   const [minimized, setMinimized] = useState(false);
   const [meta, setMeta] = useState<LiveRoomMeta | null>(null);
   const [dockSlotEl, setDockSlotEl] = useState<HTMLElement | null>(null);
+  // One-shot "land with chat open" signal — see OpenOpts.openChat.
+  const [openChatSignal, setOpenChatSignal] = useState(0);
 
   const openRoom = useCallback((id: string, opts?: OpenOpts) => {
     setRoomId(id);
     setHomeSurface(opts?.surface ?? "modal");
     setMeta(opts?.meta ?? null);
     setMinimized(false);
+    // Bump on intent, RESET otherwise. The reset is what keeps a plain join
+    // from inheriting the last comment-click's intent: without it, opening
+    // room A from its comment (signal 1) and then room B from its card body
+    // would mount B with a still-truthy signal and pop B's chat unasked.
+    setOpenChatSignal((n) => (opts?.openChat ? n + 1 : 0));
   }, []);
   const minimize = useCallback(() => setMinimized(true), []);
   const restore = useCallback(() => setMinimized(false), []);
@@ -130,6 +159,7 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
       roomId,
       surface,
       meta,
+      openChatSignal,
       openRoom,
       minimize,
       restore,
@@ -141,6 +171,7 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
       roomId,
       surface,
       meta,
+      openChatSignal,
       openRoom,
       minimize,
       restore,
@@ -163,7 +194,11 @@ export function useLiveRoom(): LiveRoomContextValue {
     roomId: null,
     surface: "modal",
     meta: null,
+    openChatSignal: 0,
     openRoom: (id) => {
+      // No controller above → the legacy standalone room. It has its own chat,
+      // so the openChat intent is satisfied by simply landing there; there is
+      // no drawer to pre-open on a page we don't control.
       if (typeof window !== "undefined")
         window.location.href = `/streams/${id}`;
     },
@@ -197,8 +232,16 @@ export function LiveRoomHost({
 }: {
   currentUser: PreviewCurrentUser | null;
 }) {
-  const { roomId, surface, meta, minimize, restore, close, dockSlotEl } =
-    useLiveRoom();
+  const {
+    roomId,
+    surface,
+    meta,
+    openChatSignal,
+    minimize,
+    restore,
+    close,
+    dockSlotEl,
+  } = useLiveRoom();
 
   // Measure the dock column so the "dock" surface sits exactly over it.
   const [dockRect, setDockRect] = useState<{
@@ -354,6 +397,7 @@ export function LiveRoomHost({
             embedded
             roomId={roomId}
             roomMeta={meta}
+            openChatSignal={openChatSignal}
             paused={surface === "minimized"}
             onMinimize={minimize}
             onClose={close}

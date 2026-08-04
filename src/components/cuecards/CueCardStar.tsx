@@ -17,6 +17,56 @@ import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import type { HeartTapRects } from "./CueCardReactions";
 
+/**
+ * Find the ◆ counter that belongs to THIS star's item when the card itself
+ * doesn't own one.
+ *
+ * Why this exists: since the point-of-action inversion (founder 2026-08-04)
+ * `diamondRect` is the DESTINATION of the star's first flying diamond, not
+ * the burst origin — so a missing rect no longer just relocates the burst,
+ * it silently DELETES a flight the founder asked for. Most hosts hand us a
+ * real `diamondRef`, but the TIMELINE layout of the cue cards deliberately
+ * renders no in-card ♥/◆ pair (the d49be19 de-dup convention: on timeline
+ * surfaces the metrics live ONLY in the engagement row underneath). On those
+ * surfaces the item's diamond counter is that row's ◆ — which is exactly the
+ * counter the founder means by "the token's diamond counter".
+ *
+ * The lookup reuses the house scoped-querySelector idiom (DecksDrawer already
+ * resolves a row's ◆ this way) against the engagement row's existing stable
+ * hook. It climbs from the star outward and takes the FIRST ancestor that
+ * contains a counter; if that ancestor contains MORE than one we have climbed
+ * past the item boundary into the feed list, so we abort rather than fly a
+ * diamond to a neighbouring post. No match → null → the flight is skipped,
+ * exactly as before.
+ *
+ * DEPTH (measured 2026-08-04, /preview?view=foryou "Creators" tab at
+ * 1680×1000): the "more than one → bail" rule is what actually finds the item
+ * boundary; MAX_CLIMB is only how far we are willing to look before giving up,
+ * and 8 was too short for real markup. On the Creators tab the star sits 9
+ * ancestors below its item wrapper — button › title row › text column › content
+ * row › card row › article › grid cell › grid › role=link card › ITEM — so the
+ * climb gave up one level early and returned null, dropping the flight to the
+ * token's ◆ that the founder asked for. 10 clears the deepest item shape in the
+ * app; the next level up (the list) always holds many counters, so the bail
+ * still stops it there. Raising the cap can only ADD resolutions — the loop
+ * returns at the FIRST ancestor that has a hit, so every surface that already
+ * resolved resolves identically.
+ */
+const MAX_CLIMB = 10;
+
+function findItemDiamondRect(trigger: HTMLElement): DOMRect | null {
+  let node: HTMLElement | null = trigger;
+  for (let depth = 0; node && depth < MAX_CLIMB; depth++) {
+    const hits = node.querySelectorAll<HTMLElement>(
+      '[data-testid="engagement-diamonds"]'
+    );
+    if (hits.length === 1) return hits[0].getBoundingClientRect();
+    if (hits.length > 1) return null; // climbed past the item — bail
+    node = node.parentElement;
+  }
+  return null;
+}
+
 export function CueCardStar({
   id,
   label,
@@ -58,7 +108,10 @@ export function CueCardStar({
     rects: HeartTapRects,
     creatorRect?: DOMRect | null
   ) => void;
-  /** The card's ◆ counter (burst flight target). */
+  /** The card's own ◆ counter — the DESTINATION of the star's first flying
+   *  diamond. When the host layout has no in-card counter (the timeline
+   *  cue cards), findItemDiamondRect falls back to the item's engagement-row
+   *  ◆ so the flight still lands somewhere real. */
   diamondRef?: React.RefObject<HTMLSpanElement | null>;
   /** The card art (creator-diamond flight target) — the corner-chip
    *  fallback kept for the surfaces that have no handle to aim at. */
@@ -83,7 +136,11 @@ export function CueCardStar({
             id,
             {
               heartRect: trigger.getBoundingClientRect(),
-              diamondRect: diamondRef?.current?.getBoundingClientRect() ?? null,
+              // DESTINATION of the star's first diamond (see
+              // findItemDiamondRect for why the fallback exists).
+              diamondRect:
+                diamondRef?.current?.getBoundingClientRect() ??
+                findItemDiamondRect(trigger),
             },
             (creatorRef?.current ?? artRef?.current)?.getBoundingClientRect() ??
               null

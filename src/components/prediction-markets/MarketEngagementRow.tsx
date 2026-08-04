@@ -73,7 +73,13 @@ import { createPortal } from "react-dom";
 import { subscribeMarketChannel } from "@/lib/prediction-markets/marketChannelBus";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
-import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
+import {
+  claimHeartReward,
+  heartRewardKey,
+  spaceHeartKey,
+  SPACE_HEART_EVENT,
+} from "@/lib/heartCooldown";
+import { CARD_STAR_EVENT } from "@/lib/launchpad/cardStarEvent";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
 import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
 import { postCallout } from "@/lib/launchpad/postCallout";
@@ -104,6 +110,34 @@ const TOGGLE_KINDS: ReadonlySet<EngagementKind> = new Set([
   "REPOST",
   "BOOKMARK",
 ] as const);
+
+/**
+ * Subjects that ride this row through an ADAPTER and have NO PredictionMarket
+ * row behind them, so `POST /api/prediction-markets/<slug>/engagement` would
+ * 404 and revert every ♥ / repost / bookmark the user makes.
+ *
+ *   • `t-…` — creator tokens (launchToPredictionShape). Pre-existing.
+ *   • `sp-…` — live spaces (spaceToEngagementSubject, LiveSpacesGrid).
+ *     Added 2026-08-04 when the Discover space slot moved its metrics off
+ *     the art and onto this row.
+ *
+ * For these the optimistic local state is KEPT instead of being rolled back —
+ * the same behaviour the grid cue cards get from useCardEngagement. The reward
+ * economy (the diamond flight, the PTS credit, the 60-minute cooldown) is real
+ * either way; it is the COUNTERS that are local until the corresponding
+ * endpoint lands. Any new adapter that fabricates a subject must add its prefix
+ * here rather than shipping a row whose writes silently 404.
+ */
+function isLocalOnlySubject(slug: string | undefined | null): boolean {
+  return !!slug && (slug.startsWith("t-") || slug.startsWith("sp-"));
+}
+
+/** True when this subject is a LIVE SPACE (spaceToEngagementSubject). Its
+ *  `id` is then the room id, which is what the space heart window, the space
+ *  share URL and the room opener are all keyed on. */
+function isSpaceSubject(slug: string | undefined | null): boolean {
+  return !!slug && slug.startsWith("sp-");
+}
 
 /**
  * PortalDropdown — the row's two ⋮/repost menus, lifted OUT of the feed's
@@ -286,6 +320,22 @@ export function MarketEngagementRow({
   // diamond, the cue-card economy).
   const [diamondBump, setDiamondBump] = useState(0);
   const diamondCount = seedDiamonds(market.id) + diamondBump;
+  // ── ★ STAR MINTS LAND HERE TOO ──────────────────────────────────────
+  // On a timeline / Discover cue card the star's flying diamond is aimed at
+  // THIS ◆ (findItemDiamondRect resolves the item's `engagement-diamonds`,
+  // because the timeline layout renders no in-card counter). Until this
+  // listener existed the number it landed on never moved — a "+1" popping
+  // over a frozen total. useCardEngagement.onStar dispatches only after its
+  // own 1h star cooldown has actually paid, so a gated star still moves
+  // nothing.
+  useEffect(() => {
+    const onCardStar = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== market.id) return;
+      setDiamondBump((b) => b + 1);
+    };
+    window.addEventListener(CARD_STAR_EVENT, onCardStar);
+    return () => window.removeEventListener(CARD_STAR_EVENT, onCardStar);
+  }, [market.id]);
   const repostBtnRef = useRef<HTMLDivElement>(null);
   // Both dropdowns are PORTALED to document.body (see PortalDropdown) so the
   // feed scroller's overflow can't clip them. They are therefore no longer
@@ -496,17 +546,27 @@ export function MarketEngagementRow({
         return next;
       });
     }
-    setCounts((prev) => ({
-      ...prev,
-      [countKey]: Math.max(0, prev[countKey] + optimisticDelta),
-    }));
+    // A REPLY on a LOCAL-ONLY subject paints NO count. Everywhere else in the
+    // app the comment counter moves when a reply is WRITTEN, not when the
+    // reply surface is opened; on a `t-`/`sp-` subject nothing is written at
+    // all (there is no row to write to), so bumping here would paint a reply
+    // that does not exist and will be gone on reload. That fake +1 was the
+    // whole measured symptom of the dead space-card comment button — the
+    // button now opens a real surface, and the number stays honest at 0.
+    // Every other kind keeps its optimistic local count: those ARE the
+    // card's own reaction state, which is what the grid cue cards show too.
+    const paintsCount = !(isLocalOnlySubject(market.slug) && kind === "REPLY");
+    if (paintsCount) {
+      setCounts((prev) => ({
+        ...prev,
+        [countKey]: Math.max(0, prev[countKey] + optimisticDelta),
+      }));
+    }
 
-    // Token cue cards ride this row through launchToPredictionShape with a
-    // `t-` slug — there IS no PredictionMarket row behind them, so the POST
-    // below would 404 and revert every ♥/repost/bookmark a beta user makes.
-    // Until the launch-heart API lands, keep the optimistic local state
-    // (the same behavior the grid cue cards get from useCardEngagement).
-    if (market.slug?.startsWith("t-")) {
+    // Adapted subjects (creator tokens `t-…`, live spaces `sp-…`) have no
+    // PredictionMarket row behind them — see isLocalOnlySubject. Keep the
+    // optimistic local state instead of POSTing into a 404.
+    if (isLocalOnlySubject(market.slug)) {
       setBusy(null);
       return true;
     }
@@ -586,7 +646,24 @@ export function MarketEngagementRow({
     // and re-hearting inside the hour must not replay the reward. The
     // HEART ITSELF still toggles and still POSTs — only the optimistic ◆
     // and the flyer/footer bonus are withheld.
-    const earns = claimHeartReward(heartRewardKey("market", market.id));
+    // ONE WINDOW PER SUBJECT. A live space is hearted from several surfaces
+    // (this row, the Live Spaces grid card, the drawer bubble, the dock
+    // module) and they must all read the SAME stamp, or the hour is only
+    // enforced per-surface and one space pays twice. The grid family stamps
+    // the unprefixed cue key, so a space subject uses spaceHeartKey; markets
+    // and tokens keep the namespaced key they have always used.
+    const spaceSubject = isSpaceSubject(market.slug);
+    const earns = claimHeartReward(
+      spaceSubject ? spaceHeartKey(market.id) : heartRewardKey("market", market.id)
+    );
+    if (spaceSubject && earns) {
+      // Tell the OTHER mounts of this space (grid / dock / drawer) so they
+      // paint as hearted immediately instead of only after a reload — the
+      // same event those cards already dispatch when hearted from their side.
+      window.dispatchEvent(
+        new CustomEvent(SPACE_HEART_EVENT, { detail: market.id })
+      );
+    }
     if (earns) {
       // Optimistic ◆ + FX so the animation is instant instead of waiting
       // on the round-trip (the order every other reward surface uses);
@@ -719,9 +796,16 @@ export function MarketEngagementRow({
     }
   }
   function buildShareUrl() {
-    return typeof window !== "undefined"
-      ? `${window.location.origin}/prediction-markets#${market.slug}`
-      : undefined;
+    if (typeof window === "undefined") return undefined;
+    const origin = window.location.origin;
+    // A LIVE SPACE is not on the prediction-markets board, so the default
+    // `#<slug>` anchor handed out `/prediction-markets#sp-<roomId>` — a URL
+    // that resolves to the board with a hash nothing on it answers to. Share
+    // the space's OWN route instead: /streams/<roomId> is the room's real
+    // permalink (the same link the live room's own ⋯ → Share Space copies,
+    // built from the same id).
+    if (isSpaceSubject(market.slug)) return `${origin}/streams/${market.id}`;
+    return `${origin}/prediction-markets#${market.slug}`;
   }
   function handleShareNative() {
     const url = buildShareUrl();

@@ -160,25 +160,32 @@ export function useLocalFavorites(): FavoritesApi {
 
   const toggle = useCallback(
     (mint: string) => {
-      let added = false;
+      // ⚠️ THE RETURN VALUE IS LOAD-BEARING: CueCardStar only fires the star
+      // reward (`if (added && onStar)`) when this says the mint was ADDED.
+      //
+      // The previous implementation declared `let added = false`, assigned it
+      // INSIDE the `setMints` updater, and returned it. That only works by
+      // accident: React runs a state updater synchronously during dispatch
+      // solely via its eager-state optimisation, which it skips whenever the
+      // fiber already has pending work. When it was skipped the updater ran
+      // later, during render — the favourite still toggled and aria-pressed
+      // still flipped, but `toggle` had already returned the initial `false`,
+      // so the star silently paid NOTHING: no sigma:star:<mint> stamp, no
+      // burst, no diamond flight. Measured residue of exactly that on
+      // /preview?view=foryou: $BONK present in sigma:dex-favorites with no
+      // sigma:star:BoNk… key beside the four tokens that did pay.
+      //
+      // localStorage is the source of truth (every write goes through
+      // writeStorage), and toggleFavoriteMint already reads → decides →
+      // writes → returns synchronously, cap refusal included. Delegate to it
+      // and mirror the result into local state, so the answer no longer
+      // depends on React's scheduling.
+      const added = toggleFavoriteMint(mint);
       setMints((prev) => {
-        const next = new Set(prev);
-        if (next.has(mint)) {
-          next.delete(mint);
-          added = false;
-        } else if (prev.size >= MAX_FAVORITES) {
-          // At the cap, writeStorage's slice(0, MAX_FAVORITES) silently
-          // dropped the new mint while the UI had already starred it and
-          // fired the diamond reward — so the star reverted on the next sync
-          // with no explanation. Refuse the add instead; `added` stays false,
-          // so callers don't award anything.
-          return prev;
-        } else {
-          next.add(mint);
-          added = true;
-        }
-        writeStorage(next);
-        return next;
+        const next = readStorage();
+        return prev.size === next.size && [...next].every((m) => prev.has(m))
+          ? prev
+          : next;
       });
       return added;
     },

@@ -20,9 +20,10 @@
 //                          diamonds earned this session.
 //   • `registerCounter`  — the footer registers its counter element so we
 //                          know the on-screen target to fly diamonds to.
-//   • `rewardFromHeart`  — the card calls this on a heart tap. It spawns
-//                          flying diamonds from the heart to (a) the
-//                          card's own diamond bubble and (b) the footer
+//   • `rewardFromHeart`  — the card calls this on a heart/star tap. The
+//                          burst AND both flyers ORIGINATE at the POINT OF
+//                          ACTION (the ♥/★ that was tapped); one flyer lands
+//                          on the card's own ◆ counter and one on the footer
 //                          counter, then bumps `bonus` + pops a "+N".
 //
 // The flying-diamond visual reuses the EXACT diamond design (DiamondGlyph)
@@ -103,19 +104,25 @@ interface DiamondRewardsValue {
 }
 
 /** The standard heart-reward animation, consistent across every surface
- *  (Q-card, callout popup, header, …):
- *   • a heart icon floats up from the Heart pill,
- *   • the Diamond pill explodes,
- *   • one diamond flies down to the user's footer PTS counter,
- *   • one diamond flies to the token/call creator. */
+ *  (Q-card, callout popup, header, …). EVERYTHING originates at the POINT
+ *  OF ACTION — the ♥/★ the user actually tapped:
+ *   • a heart (or star) icon floats up from that glyph,
+ *   • the diamond explosion erupts from BEHIND that same glyph,
+ *   • one diamond flies from it to the card's OWN ◆ counter,
+ *   • one diamond flies from it to the user's footer PTS counter. */
 export interface HeartReward {
-  /** Heart pill/button — the heart icon floats up from here. */
+  /** The ♥/★ button that was tapped — the POINT OF ACTION. The floating
+   *  glyph, the burst and BOTH flying diamonds all originate here. */
   heartRect: DOMRect;
-  /** Diamond pill — the explosion + the flying diamonds originate here.
-   *  Falls back to the heart pill when omitted. */
+  /** The card's own ◆ counter — DESTINATION of the first flying diamond
+   *  (the token/post's diamond total). Omit only on surfaces that have no
+   *  card-level ◆ counter; that flight is then skipped (the footer flight
+   *  still runs) rather than looping back onto the heart. */
   diamondRect?: DOMRect | null;
-  /** The token/call creator's avatar — one diamond flies here (the person
-   *  receiving the diamond). Skipped when omitted. */
+  /** The token/call creator's avatar/handle. Currently NOT a flight target —
+   *  the first diamond goes to the card's ◆ counter instead (founder call,
+   *  supersedes f4d9cae). The prop and every caller's plumbing are kept so a
+   *  future round can restore a creator-bound flight without re-wiring. */
   creatorRect?: DOMRect | null;
   /** Diamonds sent to each destination (default 1). */
   amount?: number;
@@ -268,12 +275,10 @@ export function DiamondRewardsProvider({
   const rewardFromHeart = useCallback(
     (reward: HeartReward) => {
       const amount = reward.amount ?? 1;
+      // THE POINT OF ACTION. The floating glyph, the burst and BOTH flying
+      // diamonds all originate at the ♥/★ the user actually tapped — nothing
+      // spawns at the ◆ pill any more, which is now a DESTINATION.
       const heartFrom = center(reward.heartRect);
-      // The diamond explosion + the flying diamonds originate from the
-      // Diamond pill (falling back to the heart when none is given).
-      const diamondFrom = reward.diamondRect
-        ? center(reward.diamondRect)
-        : heartFrom;
 
       // (0) A heart (or star) icon floats up + fades from the trigger.
       seq.current += 1;
@@ -287,8 +292,9 @@ export function DiamondRewardsProvider({
         HEART_FLOAT_MS + 120
       );
 
-      // (1) Diamond explosion fanning up + out from the Diamond pill.
-      const burstItems = buildBurst(diamondFrom, nextId);
+      // (1) Diamond explosion fanning up + out from BEHIND the tapped glyph.
+      //     (Paint order in the portal puts the burst under the ♥/★.)
+      const burstItems = buildBurst(heartFrom, nextId);
       setBurst((b) => [...b, ...burstItems]);
       const burstIds = new Set(burstItems.map((it) => it.id));
       const burstTtl =
@@ -298,34 +304,37 @@ export function DiamondRewardsProvider({
         burstTtl
       );
 
-      // (2) One diamond flies to the token/call creator (the recipient), and a
-      //     "+N" label pops at the creator as it lands — the FIRST of the two
-      //     reward labels (the retail user's pops at the PTS counter in step 3).
-      if (reward.creatorRect) {
-        const creatorTo = center(reward.creatorRect);
-        spawn(diamondFrom, creatorTo, amount, 0);
-        const arriveCreator = amount * FLY_STAGGER + FLY_DURATION;
+      // (2) One diamond flies from the tapped glyph to THIS CARD'S OWN ◆
+      //     counter (the token/post's diamond total), and a "+N" label pops
+      //     there as it lands — the FIRST of the two reward labels (the retail
+      //     user's pops at the PTS counter in step 3). Skipped, rather than
+      //     aimed back at the heart, when the surface has no ◆ counter.
+      if (reward.diamondRect) {
+        const diamondTo = center(reward.diamondRect);
+        spawn(heartFrom, diamondTo, amount, 0);
+        const arriveDiamond = amount * FLY_STAGGER + FLY_DURATION;
         window.setTimeout(() => {
           seq.current += 1;
           const popId = `pc${seq.current}`;
           setPops((p) => [
             ...p,
-            { id: popId, x: creatorTo.x, y: creatorTo.y - 4, amount },
+            { id: popId, x: diamondTo.x, y: diamondTo.y - 4, amount },
           ]);
           window.setTimeout(
             () => setPops((p) => p.filter((x) => x.id !== popId)),
             2400
           );
-        }, arriveCreator);
+        }, arriveDiamond);
       }
 
-      // (3) One diamond flies down to the user's footer PTS counter, then
-      //     credits the running balance + pops a "+N" once it lands.
+      // (3) One diamond flies from the tapped glyph down to the user's
+      //     bottom-left footer PTS counter, then credits the running balance
+      //     + pops a "+N" once it lands.
       const counterEl = pickVisibleCounter();
       if (counterEl) {
         const cRect = counterEl.getBoundingClientRect();
         const to = center(cRect);
-        spawn(diamondFrom, to, amount, 60);
+        spawn(heartFrom, to, amount, 60);
         const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;
         window.setTimeout(() => {
           setBonus((b) => b + amount);
@@ -366,12 +375,12 @@ export function DiamondRewardsProvider({
       {mounted &&
         createPortal(
           <div className="pointer-events-none fixed inset-0 z-[300] overflow-hidden">
-            {hearts.map((h) => (
-              <HeartFloatFx key={h.id} h={h} />
-            ))}
-            {flying.map((d) => (
-              <FlyingDiamondFx key={d.id} d={d} />
-            ))}
+            {/* PAINT ORDER IS LOAD-BEARING. The founder asked for the
+                explosion to come from BEHIND the heart, so the burst is
+                rendered FIRST (and pinned to z-index 0) while the floating
+                ♥/★ renders LAST (z-index 2) and sits on top of it. Flyers
+                ride between the two. Everything stays inside this z-[300]
+                portal — do not raise it above modals. */}
             {burst.map((b) => (
               <span
                 key={b.id}
@@ -379,6 +388,7 @@ export function DiamondRewardsProvider({
                 style={{
                   left: b.x,
                   top: b.y,
+                  zIndex: 0,
                   ["--tx" as string]: `${b.tx}px`,
                   ["--ty" as string]: `${b.ty}px`,
                   ["--rot" as string]: `${b.rot}deg`,
@@ -390,6 +400,12 @@ export function DiamondRewardsProvider({
               >
                 <DiamondGlyph size={b.size} glow={false} />
               </span>
+            ))}
+            {flying.map((d) => (
+              <FlyingDiamondFx key={d.id} d={d} />
+            ))}
+            {hearts.map((h) => (
+              <HeartFloatFx key={h.id} h={h} />
             ))}
             {pops.map((p) => (
               <div
@@ -437,6 +453,7 @@ function FlyingDiamondFx({ d }: { d: FlyingDiamond }) {
       style={{
         left: d.from.x,
         top: d.from.y,
+        zIndex: 1,
         transform: go
           ? `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.85) rotate(220deg)`
           : "translate(-50%, -50%) scale(1) rotate(0deg)",
@@ -475,6 +492,9 @@ function HeartFloatFx({ h }: { h: HeartFloat }) {
       style={{
         left: h.x,
         top: h.y,
+        // Above the burst — the explosion must read as coming from BEHIND
+        // the glyph the user tapped.
+        zIndex: 2,
         transform: go
           ? `translate(-50%, calc(-50% - ${HEART_FLOAT_RISE}px)) scale(1.25)`
           : "translate(-50%, -50%) scale(0.7)",
