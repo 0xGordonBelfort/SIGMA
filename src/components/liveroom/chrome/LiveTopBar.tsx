@@ -27,19 +27,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Bot,
-  Captions,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Frame,
   Gem,
   Headphones,
   Heart,
-  LayoutGrid,
   Megaphone,
+  MonitorPlay,
   MoreVertical,
   Pencil,
+  Trash2,
   Unlink,
   Video,
 } from "lucide-react";
@@ -63,6 +62,16 @@ import {
   useCustomOverlays,
   MAX_OVERLAYS,
 } from "@/lib/liveroom/useCustomOverlays";
+// Host's saved OBS browser-source scenes (localStorage — see the module header
+// for exactly which half of "pipe OBS into the room" is real).
+import {
+  useObsScenes,
+  MAX_OBS_SCENES,
+  MAX_OBS_NAME_LEN,
+} from "@/lib/liveroom/useObsScenes";
+// The four Sigma overlay channels' colours — the SAME array the chat drawer's
+// OCV 1..4 buttons use, so the two surfaces cannot drift.
+import { ocvChannelForPreset } from "@/lib/liveroom/ocvChannels";
 
 // ── Sizing constants (mirror MobileLiveLayout ~701–706) ──────────────
 const TOP_BAR_CHROME_PX = 56;
@@ -718,44 +727,11 @@ const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   { mode: "sigma", label: "Sigma" },
 ];
 
-/* ── Broadcast scene dressing — SCAFFOLD, UI ONLY ─────────────────────────
- *
- * ⚠️ NOTHING HERE IS WIRED, ON PURPOSE. These three ⋯ entries continue the
- * broadcast set that starts as the three chips at the top of the drawer's
- * Requests (raised-hand) panel — that strip carries the SOURCES (Camera /
- * Screen Share / Split View), these carry the DRESSING that goes over them.
- * Each one closes the menu and flashes the house bottom-centre toast saying
- * it is a preview; none of them changes room state, and each carries a
- * "Soon" tag so it reads as a placeholder in the list.
- *
- * They render inside the SAME `isHost` block as Advanced + Overlays, so an
- * audience member never gets these nodes in the DOM at all — no aria-hidden /
- * pointer-events trickery, hence no keyboard tab-order leak. */
-const BROADCAST_SCENE_ITEMS: {
-  id: string;
-  label: string;
-  Icon: typeof Video;
-  hint: string;
-}[] = [
-  {
-    id: "lowerthird",
-    label: "Lower Third",
-    Icon: Captions,
-    hint: "Lower Third overlay — UI preview only, not wired yet.",
-  },
-  {
-    id: "brandframe",
-    label: "Brand Frame",
-    Icon: Frame,
-    hint: "Brand Frame overlay — UI preview only, not wired yet.",
-  },
-  {
-    id: "guestlayout",
-    label: "Guest Layout",
-    Icon: LayoutGrid,
-    hint: "Guest Layout scene — UI preview only, not wired yet.",
-  },
-];
+/* ── The three "Soon" scene-dressing entries (Lower Third / Brand Frame /
+ * Guest Layout) were REMOVED here — array and render block both — and replaced
+ * by the single OBS Capture page below. The reasoning: a host who wants
+ * branded dressing already builds it in OBS, so one real "bring your OBS scene
+ * in" entry beats three placeholders that each promised a separate editor. */
 
 function LiveTitleRowMenu({
   isCreator,
@@ -815,10 +791,38 @@ function LiveTitleRowMenu({
   // Which "page" the menu shows. "advanced" REPLACES the main list with the
   // content-mode options in place (same box + position) instead of expanding
   // inline — navigating a page, not adding height.
-  const [view, setView] = useState<"main" | "advanced" | "overlays">("main");
+  const [view, setView] = useState<"main" | "advanced" | "overlays" | "obs">(
+    "main"
+  );
   // The host's saved overlay Presets (localStorage store shared with the
   // create-a-space Advanced → Custom Overlays section).
   const { overlays } = useCustomOverlays();
+  // The host's saved OBS browser-source scenes + which one is selected
+  // (localStorage, same discipline). See useObsScenes' header for the honest
+  // account of what selecting one does and does not do.
+  const obs = useObsScenes();
+  // OBS page form state — the pasted URL, its optional name, and the last
+  // validation error. Local to the menu; nothing here touches room state.
+  const [obsUrl, setObsUrl] = useState("");
+  const [obsName, setObsName] = useState("");
+  const [obsError, setObsError] = useState<string | null>(null);
+  // Inline rename of a saved scene (one row at a time).
+  const [obsRenamingId, setObsRenamingId] = useState<string | null>(null);
+  const [obsRenameDraft, setObsRenameDraft] = useState("");
+
+  const saveObsScene = () => {
+    const result = obs.add(obsUrl, obsName);
+    if ("error" in result) {
+      setObsError(result.error);
+      return;
+    }
+    setObsError(null);
+    setObsUrl("");
+    setObsName("");
+    flashItemToast(
+      `Saved “${result.scene.name}”. The URL is stored and selectable — the room's video feed is NOT switched to it yet.`
+    );
+  };
   // Max AI stays an inline accordion on the main page.
   const [maxAiOpen, setMaxAiOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
@@ -921,7 +925,12 @@ function LiveTitleRowMenu({
             // Stronger border so the panel reads clearly against any
             // background — 2px ring at white/25 plus a subtle inset
             // highlight to lift it off the page.
-            className="absolute right-0 top-full mt-1 z-50 min-w-[200px] rounded-xl border-2 border-white/25 bg-ink-800 backdrop-blur-md shadow-2xl py-1"
+            className={cn(
+              "absolute right-0 top-full mt-1 z-50 rounded-xl border-2 border-white/25 bg-ink-800 backdrop-blur-md shadow-2xl py-1",
+              // The OBS page carries a URL field, so it needs a fixed, wider
+              // box than the label-only pages. Same shell recipe otherwise.
+              view === "obs" ? "w-[288px]" : "min-w-[200px]"
+            )}
             style={{
               boxShadow:
                 "0 12px 28px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.05)",
@@ -1026,9 +1035,36 @@ function LiveTitleRowMenu({
                   )}
                 </button>
                 {/* Five Preset slots — a saved overlay fills each in order;
-                    empty slots read "empty" (add them in space settings). */}
+                    empty slots read "empty" (add them in space settings).
+
+                    COLOUR PAIRING: Presets 1–4 carry the colour of the OCV
+                    channel with the same number (yellow / green / orange /
+                    blue) — a dot + an "OCV n" tag + a matching thumbnail ring,
+                    so a host can eyeball which Overlays row a drawer button
+                    belongs to. The colours come from the SAME OCV_CHANNELS
+                    array the drawer buttons use, so they cannot drift. Preset 5
+                    stays neutral: there is no OCV 5 button to pair it with. */}
                 {Array.from({ length: MAX_OVERLAYS }).map((_, i) => {
                   const ov = overlays[i];
+                  const ch = ocvChannelForPreset(i);
+                  // The shared visual anchor — identical dot + label on both
+                  // surfaces. Rendered on filled AND empty rows, because the
+                  // pairing has to be readable before any overlay is loaded.
+                  const ocvTag = ch && (
+                    <span
+                      title={ch.title}
+                      className={cn(
+                        "ml-1.5 inline-flex shrink-0 items-center gap-1 align-middle text-[9px] font-bold uppercase tracking-wide",
+                        ch.text
+                      )}
+                    >
+                      <span
+                        aria-hidden
+                        className={cn("h-1.5 w-1.5 rounded-full", ch.dot)}
+                      />
+                      {ch.label}
+                    </span>
+                  );
                   if (!ov) {
                     return (
                       <div
@@ -1039,8 +1075,16 @@ function LiveTitleRowMenu({
                           "flex items-center gap-2.5"
                         )}
                       >
-                        <span className="h-7 w-10 shrink-0 rounded-md bg-ink-800/50 ring-1 ring-white/5" />
-                        <span className="flex-1">Preset {i + 1}</span>
+                        <span
+                          className={cn(
+                            "h-7 w-10 shrink-0 rounded-md bg-ink-800/50 ring-1",
+                            ch ? ch.ring : "ring-white/5"
+                          )}
+                        />
+                        <span className="flex-1">
+                          Preset {i + 1}
+                          {ocvTag}
+                        </span>
                         <span className="text-[10px] text-ink-600">empty</span>
                       </div>
                     );
@@ -1062,7 +1106,12 @@ function LiveTitleRowMenu({
                         "flex items-center gap-2.5"
                       )}
                     >
-                      <span className="h-7 w-10 shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-white/10">
+                      <span
+                        className={cn(
+                          "h-7 w-10 shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1",
+                          ch ? ch.ring : "ring-white/10"
+                        )}
+                      >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={ov.url}
@@ -1072,6 +1121,7 @@ function LiveTitleRowMenu({
                       </span>
                       <span className="flex-1 truncate">
                         Preset {i + 1}
+                        {ocvTag}
                         {ov.name && (
                           <span className="text-ink-500"> · {ov.name}</span>
                         )}
@@ -1091,6 +1141,260 @@ function LiveTitleRowMenu({
                     settings — they show up here as Presets.
                   </div>
                 )}
+              </>
+            ) : view === "obs" ? (
+              /* OBS CAPTURE PAGE — the same in-place page swap as Advanced and
+                 Overlays (back header, then the page's own body). A host who
+                 already runs OBS pastes their scene's browser source URL here,
+                 names it, keeps several, and selects which one is armed.
+
+                 ⚠️ HONEST SCOPE — the on-screen note says the same thing.
+                 Validate / save / name / list / select / remove are all REAL
+                 and persist across reloads (localStorage, see useObsScenes).
+                 The media-ingest step — actually pulling that URL and
+                 publishing it as the room's video track — does not exist in
+                 this repo, so selecting a scene records the host's intent and
+                 the video panel is unchanged. */
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setView("main")}
+                  className={cn(
+                    itemBase,
+                    itemEnabled,
+                    "flex items-center gap-2"
+                  )}
+                >
+                  <ChevronLeft size={15} className="text-ink-300 shrink-0" />
+                  <span className="flex-1 font-bold">OBS Capture</span>
+                </button>
+                <div
+                  className="my-1 mx-2 h-px bg-white/10"
+                  role="separator"
+                  aria-hidden
+                />
+                <p className="px-3 pb-1.5 text-[11px] leading-snug text-ink-500">
+                  Pipe a pre-built OBS scene — cameras, cuts, your own overlays
+                  — in as the room&apos;s primary feed.{" "}
+                  <span className="text-amber-300">
+                    Scenes save and select here, but the ingest that swaps the
+                    room&apos;s video is not connected yet.
+                  </span>
+                </p>
+
+                {/* Not capturing — clears the selection. Mirrors the Overlays
+                    page's "No overlay" row exactly. */}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={!obs.activeId}
+                  onClick={() => {
+                    obs.select(null);
+                    flashItemToast(
+                      "OBS Capture off — the room keeps its current video source."
+                    );
+                  }}
+                  className={cn(
+                    itemBase,
+                    itemEnabled,
+                    "flex items-center gap-2.5"
+                  )}
+                >
+                  <span className="h-7 w-10 shrink-0 rounded-md bg-ink-800/60 ring-1 ring-white/5 flex items-center justify-center text-[10px] text-ink-500">
+                    Off
+                  </span>
+                  <span className="flex-1">Not capturing</span>
+                  {!obs.activeId && (
+                    <Check size={15} className="text-green-400 shrink-0" />
+                  )}
+                </button>
+
+                {/* Saved scenes — select / rename / remove. A row is a DIV with
+                    sibling buttons, never a button inside a button (that pair
+                    is a hydration error). */}
+                {obs.scenes.map((scene) => {
+                  const active = obs.activeId === scene.id;
+                  const renaming = obsRenamingId === scene.id;
+                  let sceneHost = scene.url;
+                  try {
+                    sceneHost = new URL(scene.url).host;
+                  } catch {
+                    /* stored URLs are validated on write and on read — this is
+                       belt and braces so a row can never throw */
+                  }
+                  return (
+                    <div
+                      key={scene.id}
+                      className="flex items-center gap-0.5 pr-1.5"
+                    >
+                      {renaming ? (
+                        <input
+                          autoFocus
+                          value={obsRenameDraft}
+                          onChange={(e) => setObsRenameDraft(e.target.value)}
+                          onBlur={() => {
+                            obs.rename(scene.id, obsRenameDraft);
+                            setObsRenamingId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === "Escape") {
+                              e.preventDefault();
+                              if (e.key === "Enter") {
+                                obs.rename(scene.id, obsRenameDraft);
+                              }
+                              setObsRenamingId(null);
+                            }
+                          }}
+                          aria-label={`Rename ${scene.name}`}
+                          maxLength={MAX_OBS_NAME_LEN}
+                          className="mx-3 my-1 h-8 flex-1 min-w-0 rounded-lg border border-ink-700 bg-ink-950 px-2 text-[13px] text-white placeholder:text-ink-500 transition focus:border-green-400/60 focus:outline-none"
+                        />
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            title={scene.url}
+                            onClick={() => {
+                              obs.select(scene.id);
+                              flashItemToast(
+                                `“${scene.name}” selected as the OBS source. Saved and remembered — the room's video feed is NOT switched to it yet.`
+                              );
+                            }}
+                            className={cn(
+                              itemBase,
+                              itemEnabled,
+                              "flex min-w-0 flex-1 items-center gap-2.5"
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "flex h-7 w-10 shrink-0 items-center justify-center rounded-md bg-ink-950 ring-1",
+                                active
+                                  ? "ring-green-400/50 text-green-300"
+                                  : "ring-white/10 text-ink-400"
+                              )}
+                            >
+                              <MonitorPlay size={14} aria-hidden />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate">
+                                {scene.name}
+                              </span>
+                              <span className="block truncate text-[10px] font-medium text-ink-500">
+                                {sceneHost}
+                              </span>
+                            </span>
+                            {active && (
+                              <Check
+                                size={15}
+                                className="text-green-400 shrink-0"
+                              />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setObsRenameDraft(scene.name);
+                              setObsRenamingId(scene.id);
+                            }}
+                            aria-label={`Rename ${scene.name}`}
+                            title="Rename"
+                            className="shrink-0 rounded-lg p-1.5 text-ink-400 transition hover:bg-ink-700 hover:text-white"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => obs.remove(scene.id)}
+                            aria-label={`Remove ${scene.name}`}
+                            title="Remove"
+                            className="shrink-0 rounded-lg p-1.5 text-ink-400 transition hover:bg-ink-700 hover:text-red-300"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+
+                <div
+                  className="my-1 mx-2 h-px bg-white/10"
+                  role="separator"
+                  aria-hidden
+                />
+
+                {/* Add a scene — paste, optionally name, save. */}
+                <div className="px-3 pt-0.5 pb-1">
+                  <input
+                    value={obsUrl}
+                    onChange={(e) => {
+                      setObsUrl(e.target.value);
+                      if (obsError) setObsError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        saveObsScene();
+                      }
+                    }}
+                    type="url"
+                    inputMode="url"
+                    placeholder="Browser source URL — https://…"
+                    aria-label="OBS browser source URL"
+                    aria-invalid={!!obsError}
+                    disabled={obs.isFull}
+                    className="h-9 w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 text-[13px] text-white placeholder:text-ink-500 transition focus:border-green-400/60 focus:outline-none disabled:opacity-50"
+                  />
+                  <input
+                    value={obsName}
+                    onChange={(e) => setObsName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        saveObsScene();
+                      }
+                    }}
+                    placeholder="Scene name (optional)"
+                    aria-label="OBS scene name"
+                    maxLength={MAX_OBS_NAME_LEN}
+                    disabled={obs.isFull}
+                    className="mt-1.5 h-9 w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 text-[13px] text-white placeholder:text-ink-500 transition focus:border-green-400/60 focus:outline-none disabled:opacity-50"
+                  />
+                  {obsError && (
+                    <p
+                      role="alert"
+                      className="mt-1.5 text-[11px] leading-snug text-rose-300"
+                    >
+                      {obsError}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={saveObsScene}
+                    disabled={obs.isFull}
+                    className="mt-1.5 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-ink-600 px-3 py-2 text-[13px] font-semibold text-ink-200 transition hover:border-green-400/60 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {obs.isFull ? (
+                      <>All {MAX_OBS_SCENES} scene slots used</>
+                    ) : (
+                      <>
+                        <MonitorPlay size={15} /> Save scene
+                      </>
+                    )}
+                  </button>
+                  <p className="mt-1.5 text-[11px] leading-snug text-ink-500">
+                    In OBS: right-click your scene →{" "}
+                    <span className="text-ink-300">
+                      Copy browser source URL
+                    </span>
+                    , or paste any hosted overlay page. Keep up to{" "}
+                    {MAX_OBS_SCENES} and switch between them here.
+                  </p>
+                </div>
               </>
             ) : (
               <>
@@ -1195,39 +1499,39 @@ function LiveTitleRowMenu({
                       />
                     </button>
 
-                    {/* Scene dressing — SCAFFOLD (see BROADCAST_SCENE_ITEMS).
-                        Same isHost gate as Advanced / Overlays above; each
-                        item only flashes the house toast. Nothing is wired. */}
-                    {BROADCAST_SCENE_ITEMS.map(({ id, label, Icon, hint }) => (
-                      <button
-                        key={id}
-                        type="button"
-                        role="menuitem"
-                        title={hint}
-                        onClick={() => {
-                          setOpen(false);
-                          flashItemToast(hint);
-                        }}
-                        className={cn(
-                          itemBase,
-                          itemEnabled,
-                          "flex items-center gap-2"
-                        )}
-                      >
-                        <Icon
-                          size={15}
-                          className="text-ink-300 shrink-0"
-                          aria-hidden
-                        />
-                        <span className="flex-1">{label}</span>
-                        <span
-                          aria-hidden
-                          className="text-[10px] uppercase tracking-wider text-ink-500 font-bold"
-                        >
-                          Soon
+                    {/* OBS Capture — navigates to the OBS PAGE (paste / name /
+                    keep / select a browser-source URL) with the same in-place
+                    page swap as Advanced and Overlays. Same isHost gate, so an
+                    audience member never gets the URL field in the DOM. The
+                    selected scene's name rides on the row so the host can see
+                    what is armed without opening the page. */}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      onClick={() => setView("obs")}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <MonitorPlay
+                        size={15}
+                        className="text-ink-300 shrink-0"
+                      />
+                      <span className="flex-1">OBS Capture</span>
+                      {obs.activeScene && (
+                        <span className="max-w-[84px] truncate text-[11px] text-ink-500">
+                          {obs.activeScene.name}
                         </span>
-                      </button>
-                    ))}
+                      )}
+                      <ChevronRight
+                        size={14}
+                        className="text-ink-400 shrink-0"
+                        aria-hidden
+                      />
+                    </button>
                   </>
                 )}
 
