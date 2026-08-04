@@ -27,13 +27,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Bot,
+  Captions,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Frame,
   Gem,
   Headphones,
   Heart,
+  LayoutGrid,
   Megaphone,
   MoreVertical,
   Pencil,
@@ -41,6 +44,9 @@ import {
   Video,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+// House bottom-centre toast chip — the SAME helper every other unwired action
+// in the app uses. The scene items below are a SCAFFOLD and say so on click.
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 // Canonical org badges — the SAME gold VerifiedCheck + amber Δ shown on
 // profiles / feeds / speaker tiles (BadgeRow drives them off a badges array).
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -712,6 +718,45 @@ const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   { mode: "sigma", label: "Sigma" },
 ];
 
+/* ── Broadcast scene dressing — SCAFFOLD, UI ONLY ─────────────────────────
+ *
+ * ⚠️ NOTHING HERE IS WIRED, ON PURPOSE. These three ⋯ entries continue the
+ * broadcast set that starts as the three chips at the top of the drawer's
+ * Requests (raised-hand) panel — that strip carries the SOURCES (Camera /
+ * Screen Share / Split View), these carry the DRESSING that goes over them.
+ * Each one closes the menu and flashes the house bottom-centre toast saying
+ * it is a preview; none of them changes room state, and each carries a
+ * "Soon" tag so it reads as a placeholder in the list.
+ *
+ * They render inside the SAME `isHost` block as Advanced + Overlays, so an
+ * audience member never gets these nodes in the DOM at all — no aria-hidden /
+ * pointer-events trickery, hence no keyboard tab-order leak. */
+const BROADCAST_SCENE_ITEMS: {
+  id: string;
+  label: string;
+  Icon: typeof Video;
+  hint: string;
+}[] = [
+  {
+    id: "lowerthird",
+    label: "Lower Third",
+    Icon: Captions,
+    hint: "Lower Third overlay — UI preview only, not wired yet.",
+  },
+  {
+    id: "brandframe",
+    label: "Brand Frame",
+    Icon: Frame,
+    hint: "Brand Frame overlay — UI preview only, not wired yet.",
+  },
+  {
+    id: "guestlayout",
+    label: "Guest Layout",
+    Icon: LayoutGrid,
+    hint: "Guest Layout scene — UI preview only, not wired yet.",
+  },
+];
+
 function LiveTitleRowMenu({
   isCreator,
   isHost,
@@ -1149,6 +1194,40 @@ function LiveTitleRowMenu({
                         aria-hidden
                       />
                     </button>
+
+                    {/* Scene dressing — SCAFFOLD (see BROADCAST_SCENE_ITEMS).
+                        Same isHost gate as Advanced / Overlays above; each
+                        item only flashes the house toast. Nothing is wired. */}
+                    {BROADCAST_SCENE_ITEMS.map(({ id, label, Icon, hint }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="menuitem"
+                        title={hint}
+                        onClick={() => {
+                          setOpen(false);
+                          flashItemToast(hint);
+                        }}
+                        className={cn(
+                          itemBase,
+                          itemEnabled,
+                          "flex items-center gap-2"
+                        )}
+                      >
+                        <Icon
+                          size={15}
+                          className="text-ink-300 shrink-0"
+                          aria-hidden
+                        />
+                        <span className="flex-1">{label}</span>
+                        <span
+                          aria-hidden
+                          className="text-[10px] uppercase tracking-wider text-ink-500 font-bold"
+                        >
+                          Soon
+                        </span>
+                      </button>
+                    ))}
                   </>
                 )}
 
