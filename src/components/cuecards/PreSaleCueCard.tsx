@@ -77,6 +77,9 @@ export function PreSaleCueCard({
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
   const artWrapRef = useRef<HTMLDivElement>(null);
+  // The creator's @handle — the star reward's creator-diamond target
+  // (founder 2026-08-03).
+  const handleRef = useRef<HTMLElement | null>(null);
   const href = tokenHref(vm.mint);
   const open = onOpen
     ? (e: { preventDefault(): void; stopPropagation(): void }) => {
@@ -141,8 +144,23 @@ export function PreSaleCueCard({
 
           {/* content column */}
           <div className="flex min-w-0 flex-1 flex-col">
-            <div className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white">
-              {vm.name}
+            {/* TITLE ROW — founder 2026-08-03: the watchlist ★ sits
+                IMMEDIATELY AFTER the title on the timeline cards, visible at
+                rest (no hover reveal). Same grammar as the token + market
+                horizontal cards. */}
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white">
+                {vm.name}
+              </div>
+              <CueCardStar
+                inline
+                id={vm.mint}
+                label={`$${vm.ticker}`}
+                onStar={onStar}
+                diamondRef={diamondChipRef}
+                creatorRef={handleRef}
+                artRef={artWrapRef}
+              />
             </div>
             <div className="mt-0.5 flex items-center justify-between gap-2 text-[12px] font-medium text-ink-400">
               <span className="min-w-0 truncate">${vm.ticker}</span>
@@ -174,6 +192,7 @@ export function PreSaleCueCard({
             >
               <CreatorRow
                 ref={pfpRef}
+                handleRef={handleRef}
                 creator={vm.creator}
                 onDemoProfile={onDemoProfile}
                 truncateHandle={10}

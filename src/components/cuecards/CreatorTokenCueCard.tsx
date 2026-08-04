@@ -377,6 +377,10 @@ export function CreatorTokenCueCard({
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
   const artWrapRef = useRef<HTMLDivElement>(null);
+  // The creator's @handle — the star reward's creator-diamond target
+  // (founder 2026-08-03). Null while `hideCreator` is on, in which case
+  // CueCardStar falls back to the art.
+  const handleRef = useRef<HTMLElement | null>(null);
   const href = tokenHref(vm.mint);
   const open = onOpen
     ? (e: { preventDefault(): void; stopPropagation(): void }) => {
@@ -516,13 +520,33 @@ export function CreatorTokenCueCard({
                 prominent && "justify-center"
               )}
             >
-              <div
-                className={cn(
-                  "min-w-0 truncate font-bold leading-[1.25] tracking-[-0.01em] text-white",
-                  prominent ? "text-[21px]" : "text-[15px]"
+              {/* TITLE ROW — founder 2026-08-03: the watchlist ★ sits
+                  IMMEDIATELY AFTER the title on the timeline cards, visible
+                  at rest (no hover reveal). The title keeps its own
+                  intrinsic width so nothing can land between the two; the
+                  star is the next sibling. Suppressed under `artOverlays`
+                  (the Live Room DEX row already carries a corner ★ on the
+                  art — one star per card). */}
+              <div className="flex min-w-0 items-center gap-1.5">
+                <div
+                  className={cn(
+                    "min-w-0 truncate font-bold leading-[1.25] tracking-[-0.01em] text-white",
+                    prominent ? "text-[21px]" : "text-[15px]"
+                  )}
+                >
+                  {vm.name}
+                </div>
+                {!artOverlays && (
+                  <CueCardStar
+                    inline
+                    id={vm.mint}
+                    label={`$${vm.ticker}`}
+                    onStar={onStar}
+                    diamondRef={diamondChipRef}
+                    creatorRef={handleRef}
+                    artRef={artWrapRef}
+                  />
                 )}
-              >
-                {vm.name}
               </div>
               {/* ONE eyeline: $ticker · 24h change · launch age (gap-3 = 12px
                   between each). The 24h Δ is a PLAIN metric — no chip/pill,
@@ -592,6 +616,7 @@ export function CreatorTokenCueCard({
                 >
                   <CreatorRow
                     ref={pfpRef}
+                    handleRef={handleRef}
                     creator={vm.creator}
                     onDemoProfile={onDemoProfile}
                     truncateHandle={10}

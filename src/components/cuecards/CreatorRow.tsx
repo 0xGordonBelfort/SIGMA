@@ -84,6 +84,12 @@ export const CreatorRow = forwardRef<
     /** Inline slot rendered immediately AFTER the @handle, on the same
      *  eyeline (e.g. the timeline card's low-opacity "creator" badge). */
     afterHandle?: ReactNode;
+    /** The @HANDLE element itself (founder 2026-08-03: the star reward's
+     *  creator diamond flies to the handle, not to the avatar or the card
+     *  art). Separate from the forwarded pfp ref — that one is the ♥
+     *  reward's long-standing avatar target and must not change. Both
+     *  identity branches (real link / demo button) fill it. */
+    handleRef?: React.RefObject<HTMLElement | null>;
   }
 >(function CreatorRow(
   {
@@ -95,6 +101,7 @@ export const CreatorRow = forwardRef<
     pfpClassName,
     handleClassName,
     afterHandle,
+    handleRef,
   },
   pfpRef
 ) {
@@ -134,7 +141,11 @@ export const CreatorRow = forwardRef<
           >
             {pfpBox}
           </Link>
-          <Link href={`/profile/${creator.handle}`} className={handleClass}>
+          <Link
+            ref={handleRef as React.Ref<HTMLAnchorElement> | undefined}
+            href={`/profile/${creator.handle}`}
+            className={handleClass}
+          >
             @{shownHandle}
           </Link>
           {afterHandle}
@@ -157,6 +168,7 @@ export const CreatorRow = forwardRef<
             {pfpBox}
           </button>
           <button
+            ref={handleRef as React.Ref<HTMLButtonElement> | undefined}
             type="button"
             onClick={(e) => {
               e.preventDefault();
