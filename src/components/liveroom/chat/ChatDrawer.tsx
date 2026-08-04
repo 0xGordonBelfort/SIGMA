@@ -51,6 +51,13 @@ import { cn } from "@/lib/utils";
 // in the app uses. The broadcast scene strip below is a SCAFFOLD, so each
 // button says so out loud instead of silently doing nothing.
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
+// The four Sigma overlay channels' labels + colours — the SAME array the
+// room's ⋯ → Overlays page reads, so the OCV buttons here and the Preset rows
+// there are guaranteed to match.
+import {
+  OCV_CHANNELS,
+  ocvScaffoldHint,
+} from "@/lib/liveroom/ocvChannels";
 import { DEMO_MODE } from "@/lib/demoMode";
 // The canonical demo cast — the same eight personas the feed, the leaderboard
 // and the live-space cards use. The room's seeded stage chat reads from here
@@ -1123,6 +1130,14 @@ function BroadcastSceneStrip() {
           Preview
         </span>
       </div>
+      {/* TWO AXES, TWO ROWS. The chips pick the SOURCE (what the camera is
+          pointed at); the OCV buttons pick a Sigma OVERLAY that goes over
+          whatever the source is. They are labelled because the second row
+          would otherwise read as four more sources. Same uppercase type
+          recipe as the "Broadcast" heading, one step smaller and dimmer. */}
+      <div className="pb-1 text-[9px] uppercase tracking-widest font-extrabold text-ink-500">
+        Sources
+      </div>
       {/* Three equal chips — the drawer's own button recipe (the Decline
           button's border/radius/type scale), no new accent or radius. */}
       <div className="flex items-center gap-1.5">
@@ -1136,6 +1151,46 @@ function BroadcastSceneStrip() {
           >
             <Icon size={14} className="shrink-0" aria-hidden />
             <span className="truncate">{label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* ── Sigma overlay channels — OCV 1..4 ──────────────────────────────
+          ⚠️ INERT BY CONSTRUCTION. Each button's onClick flashes the house
+          toast and does nothing else: it sets no state, calls no prop, and
+          this component takes no props at all, so there is no room state it
+          could reach. The four Sigma-designed overlays these will map to do
+          not exist yet.
+
+          The colours come from OCV_CHANNELS, the SAME array the room's ⋯ →
+          Overlays page reads for Presets 1–4 — so the dot beside "OCV 1" here
+          and the dot beside "Preset 1" there are literally the same value. */}
+      <div className="pt-2 pb-1 text-[9px] uppercase tracking-widest font-extrabold text-ink-500">
+        Sigma overlays
+      </div>
+      <div className="flex items-center gap-1.5">
+        {OCV_CHANNELS.map((ch) => (
+          <button
+            key={ch.id}
+            type="button"
+            onClick={() => flashItemToast(ocvScaffoldHint(ch))}
+            title={ocvScaffoldHint(ch)}
+            aria-label={ch.title}
+            className={cn(
+              // Identical geometry + type scale to the Sources chips above —
+              // only the accent differs, so the row reads as a sibling.
+              "flex-1 min-w-0 h-8 px-2 rounded-md border text-[11px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition",
+              ch.border,
+              ch.bg,
+              ch.text,
+              ch.hover
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn("h-2 w-2 shrink-0 rounded-full", ch.dot)}
+            />
+            <span className="truncate">{ch.label}</span>
           </button>
         ))}
       </div>
