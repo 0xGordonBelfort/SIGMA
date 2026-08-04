@@ -124,7 +124,11 @@ export function CommentThread({
       ) : (
         <div>
           {comments.map((c) => (
-            <PostCard key={c.id} post={c} />
+            // viewerUserId is what namespaces the 60-minute heart-reward
+            // cooldown key (sigma:heart:post:<viewerId>:<postId>). Every other
+            // PostCard mount threads it; without it replies fell back to the
+            // UNSCOPED key, so two accounts in one browser shared one window.
+            <PostCard key={c.id} post={c} viewerUserId={currentUser?.id} />
           ))}
         </div>
       )}

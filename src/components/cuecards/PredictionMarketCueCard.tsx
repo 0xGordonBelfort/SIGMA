@@ -353,8 +353,10 @@ export function PredictionMarketCueCard({
         />
       )}
 
-      {/* metrics row — ◆ left · ♥ right */}
+      {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right
+          (founder, 2026-08-03). The timeline layout renders no row. */}
       <CueCardReactions
+        order="heart-first"
         id={vm.id}
         hearts={hearts}
         diamonds={diamonds}

@@ -10,8 +10,10 @@
 //   2. creator row — square-rounded avatar + @handle + badges (a Δ only ever
 //      renders beside a gold check);
 //   3. mint row — progress bar (minted/supply · price caption) + Mint button;
-//   4. corners row — ◆ diamond count bottom-left, ♥ hearts bottom-right
-//      (the cue-card ◆-left/♥-right grammar).
+//   4. corners row — ♥ hearts bottom-left, ◆ diamond count bottom-right
+//      (the cue-card grammar, SWAPPED from the original ◆-left/♥-right by
+//      founder instruction; the ♥ is reordered with `order-first` so the
+//      reward refs stay on their original nodes).
 // Hearting fires the app-wide DiamondRewards bus: one heart floats up, the
 // diamond metric explodes, one diamond flies to the left-nav PTS counter and
 // one to the creator's avatar.
@@ -222,7 +224,7 @@ export function CollectionCard({
           )}
         </div>
 
-        {/* 4 — corners: ◆ diamonds bottom-left, ♥ hearts bottom-right.
+        {/* 4 — corners: ♥ hearts bottom-left, ◆ diamonds bottom-right.
             Metrics are HOVER-ONLY on the landing carousels (space reserved,
             opacity swap — no layout shift; focus keeps them reachable). */}
         <div className="mt-2.5 flex items-center justify-between gap-2 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
@@ -250,7 +252,12 @@ export function CollectionCard({
             onClick={onHeart}
             title="Heart this collection — you and the creator each earn a diamond. Once per hour."
             aria-label={`Heart ${c.name}`}
-            className="relative inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-rose-300 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:scale-110 hover:text-rose-200 active:scale-90"
+            // order-first = ♥ bottom-LEFT, ◆ bottom-RIGHT (the founder's swap
+            // of the old ◆-left/♥-right cue-card grammar). Reordering via
+            // `order` rather than moving the JSX keeps heartBtnRef /
+            // diamondChipRef on their original nodes, so the DiamondRewards
+            // flyers still launch from the ♥ and land on the ◆.
+            className="relative order-first inline-flex items-center gap-1.5 text-[14px] font-extrabold tabular-nums text-rose-300 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:scale-110 hover:text-rose-200 active:scale-90"
           >
             <Heart size={15} fill="currentColor" strokeWidth={0} />
             <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>

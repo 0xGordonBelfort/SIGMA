@@ -140,7 +140,10 @@ export function TrendingDiamondCard({
           onClick={onHeart}
           title="Heart this diamond — once per hour"
           aria-label={`Heart ${d.name}`}
-          className="relative inline-flex items-center gap-1 font-mono text-[12px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
+          // order-first = ♥ LEFT, ◆ RIGHT (the founder's swap). Reordered via
+          // `order` so heartBtnRef / diamondChipRef stay on their original
+          // nodes and the reward flyers still fly ♥ → ◆.
+          className="relative order-first inline-flex items-center gap-1 font-mono text-[12px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
         >
           <Heart size={12} fill="currentColor" strokeWidth={0} />
           <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>

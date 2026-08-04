@@ -586,7 +586,12 @@ export function CreatorTokenTimelineList({
             {/* ◆/♥ + ⋮ — the timeline layout renders neither, so the host
                 supplies the cue-card system's own pair. The ♥ rides the
                 lifted useCardEngagement store, so a tap POSTs the CueHeart
-                ledger and survives a tab switch / reload. */}
+                ledger and survives a tab switch / reload.
+                ORDER: this row deliberately keeps the DEFAULT ◆ left · ♥
+                right. The 2026-08-03 ♥-left/◆-right flip is scoped to
+                SQUARE cue cards and CAROUSEL cards; this is a horizontal
+                timeline conveyor row whose strip also carries the 📣 Call
+                button, so it stays on the original grammar. */}
             <div className="mt-1.5 flex items-center gap-2.5 px-3">
               <CueCardReactions
                 id={vm.mint}

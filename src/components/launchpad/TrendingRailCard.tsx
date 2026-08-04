@@ -14,8 +14,9 @@
 //     top-right (LIVE / Σ boosts) — these fade OUT on hover while the
 //     detail overlay fades IN (the Communities trending-tile reveal
 //     pattern): a stat-chip row with the rest of the metrics.
-//   • Round 8: a locked-grammar reactions row BELOW the graphic (◆
-//     diamonds left · ♥ hearts right — the real CueCardReactions +
+//   • Round 8: a locked-grammar reactions row BELOW the graphic (♥ hearts
+//     bottom-left · ◆ diamonds bottom-right since 2026-08-03, the founder's
+//     carousel-card order — the real CueCardReactions +
 //     lifted useCardEngagement state from the rails, riding the
 //     DiamondRewards bus), and a resting-visible ★ watchlist chip in the
 //     graphic's bottom-right corner wired to the SAME useLocalFavorites
@@ -302,11 +303,13 @@ export function TrendingRailCard({
       </button>
       </div>
 
-      {/* ── Locked reactions row — ◆ diamonds left · ♥ hearts right,
-          OUTSIDE the graphic (cue-card grammar). The heart is the REAL
-          engagement tap: DiamondRewards FX + 1h sigma:heart:<mint>
-          cooldown via the rail's useCardEngagement. ── */}
+      {/* ── Reactions row — CAROUSEL card: ♥ hearts bottom-left · ◆
+          diamonds bottom-right (founder, 2026-08-03), OUTSIDE the graphic
+          (cue-card grammar). The heart is the REAL engagement tap:
+          DiamondRewards FX + 1h sigma:heart:<mint> cooldown via the rail's
+          useCardEngagement. ── */}
       <CueCardReactions
+        order="heart-first"
         id={launch.mint}
         hearts={hearts}
         diamonds={diamonds}

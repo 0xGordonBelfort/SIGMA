@@ -65,6 +65,7 @@ import { createPortal } from "react-dom";
 import { subscribeMarketChannel } from "@/lib/prediction-markets/marketChannelBus";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
+import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
 import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
 import { postCallout } from "@/lib/launchpad/postCallout";
@@ -437,7 +438,11 @@ export function MarketEngagementRow({
   /**
    * Apply a reaction. Three distinct paths, and only ONE of them mints:
    *
-   *   • not hearted → hearted   : POST the toggle, bump ◆, FIRE the reward
+   *   • not hearted → hearted   : POST the toggle; bump ◆ + FIRE the
+   *                                reward ONLY if the 60-minute
+   *                                sigma:heart window is open (a re-heart
+   *                                inside the hour still toggles, it just
+   *                                doesn't pay twice)
    *   • hearted → different emoji: display-only swap. No POST (the toggle
    *                                endpoint would UN-heart), no ◆, no FX.
    *   • hearted → un-hearted     : POST the toggle, give back the ◆ this
@@ -451,17 +456,29 @@ export function MarketEngagementRow({
       return;
     }
     setReactionEmoji(emoji);
-    // Optimistic ◆ + FX so the animation is instant instead of waiting on
-    // the round-trip (the order every other reward surface uses); both
-    // roll back together if the POST is rejected, so a failed heart can
-    // never leave a phantom ◆ behind.
-    setDiamondBump((b) => b + 1);
-    mintedRef.current = true;
-    fireHeartReward();
+    // 60-MINUTE COOLDOWN (founder, 2026-08-03) — the app-standard
+    // sigma:heart:<…> window. The server side is already idempotent (one
+    // MarketEngagement row per user+subject+kind, symmetric counter
+    // increment/decrement, points DERIVED from the rows), so un-hearting
+    // and re-hearting inside the hour must not replay the reward. The
+    // HEART ITSELF still toggles and still POSTs — only the optimistic ◆
+    // and the flyer/footer bonus are withheld.
+    const earns = claimHeartReward(heartRewardKey("market", market.id));
+    if (earns) {
+      // Optimistic ◆ + FX so the animation is instant instead of waiting
+      // on the round-trip (the order every other reward surface uses);
+      // both roll back together if the POST is rejected, so a failed heart
+      // can never leave a phantom ◆ behind.
+      setDiamondBump((b) => b + 1);
+      mintedRef.current = true;
+      fireHeartReward();
+    }
     void postEngagement("HEART").then((ok) => {
       if (ok) return;
-      mintedRef.current = false;
-      setDiamondBump((b) => Math.max(0, b - 1));
+      if (earns) {
+        mintedRef.current = false;
+        setDiamondBump((b) => Math.max(0, b - 1));
+      }
       setReactionEmoji(null);
     });
   }

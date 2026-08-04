@@ -1,7 +1,17 @@
 "use client";
 
-// CueCardReactions — the locked metrics row on a cue card:
-// ◆ diamonds far LEFT · ♥ hearts far RIGHT (V15 grammar).
+// CueCardReactions — the locked metrics row on a cue card.
+//
+// ORDER (2026-08-03, founder): SQUARE cue cards and CAROUSEL/rail cards now
+// read ♥ hearts bottom-LEFT · ◆ diamonds bottom-RIGHT — a deliberate change
+// to the original V15 ◆-left/♥-right grammar, made for those two surfaces
+// ONLY. Every other host keeps ◆ left · ♥ right, which is why this is an
+// explicit `order` prop defaulting to "diamond-first" rather than a global
+// flip: the timeline conveyor row (CreatorTokenTimelineList, where the row
+// sits in a strip beside the 📣 Call button) is NOT a square card and was
+// left alone. Quick-Trade surfaces don't mount this row at all — their
+// heart lives in TerminalTokenRow — so nothing there is repainted.
+//
 // Counts + cooldown state are LIFTED to the page view (one tap updates
 // every card showing the same asset). The FX rides the app-wide
 // DiamondRewards bus via the parent's onHeart handler — this component
@@ -27,6 +37,7 @@ export function CueCardReactions({
   onHeart,
   className,
   diamondRef,
+  order = "diamond-first",
 }: {
   /** Asset id for the cooldown convention (mint / market id). */
   id: string;
@@ -39,6 +50,18 @@ export function CueCardReactions({
    *  rail card's ★ chip, round 17) can aim its burst at the SAME diamond
    *  counter. Omitted → internal ref, behavior unchanged. */
   diamondRef?: React.RefObject<HTMLSpanElement | null>;
+  /** Which chip owns the LEFT edge of the `justify-between` row.
+   *   • "diamond-first" (DEFAULT) — ◆ left · ♥ right. The original V15
+   *     grammar; every host that is not a square cue card or a carousel
+   *     card keeps this, unchanged.
+   *   • "heart-first" — ♥ bottom-left · ◆ bottom-right. Opt-in, passed by
+   *     the square cue cards (CreatorTokenCueCard / PreSaleCueCard /
+   *     PredictionMarketCueCard, grid layout) and the rail/carousel card
+   *     (TrendingRailCard). Spacing, sizes, colours, refs and behaviour
+   *     are identical either way — only the DOM order changes, so the
+   *     HeartTapRects the reward bus aims with stay attached to the same
+   *     nodes. */
+  order?: "diamond-first" | "heart-first";
 }) {
   const heartBtnRef = useRef<HTMLButtonElement>(null);
   const internalDiamondRef = useRef<HTMLSpanElement>(null);
@@ -54,46 +77,61 @@ export function CueCardReactions({
     });
   };
 
-  return (
-    <div className={cn("flex items-center justify-between gap-2", className)}>
-      {/* Diamonds — far left */}
-      <span
-        ref={diamondChipRef}
-        className="inline-flex items-center gap-[5px] text-[12px] font-bold tabular-nums text-green-300"
-        title={`${diamonds.toLocaleString()} diamonds`}
-      >
-        <DiamondGlyph size={13} className="shrink-0" />
-        <span key={diamonds} className="sigma-count-pop">
-          {formatCount(diamonds)}
-        </span>
+  // Both chips are built ONCE and only their order in the row changes, so
+  // the refs (and therefore the rects the DiamondRewards bus flies to and
+  // from) always point at the same live nodes.
+  const diamondChip = (
+    <span
+      ref={diamondChipRef}
+      className="inline-flex items-center gap-[5px] text-[12px] font-bold tabular-nums text-green-300"
+      title={`${diamonds.toLocaleString()} diamonds`}
+    >
+      <DiamondGlyph size={13} className="shrink-0" />
+      <span key={diamonds} className="sigma-count-pop">
+        {formatCount(diamonds)}
       </span>
+    </span>
+  );
 
-      {/* Hearts — far right */}
-      <button
-        type="button"
-        ref={heartBtnRef}
-        onClick={tap}
-        aria-pressed={hearted}
-        aria-label="Heart to earn a diamond"
-        title={`${hearts.toLocaleString()} hearts · tap to earn a diamond`}
+  const heartButton = (
+    <button
+      type="button"
+      ref={heartBtnRef}
+      onClick={tap}
+      aria-pressed={hearted}
+      aria-label="Heart to earn a diamond"
+      title={`${hearts.toLocaleString()} hearts · tap to earn a diamond`}
+      className={cn(
+        "pointer-events-auto inline-flex items-center gap-[5px] rounded p-0.5 text-[12px] font-bold tabular-nums transition-transform duration-150 hover:scale-105 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/70",
+        hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
+      )}
+    >
+      <Heart
+        size={12}
+        fill="currentColor"
+        strokeWidth={0}
         className={cn(
-          "pointer-events-auto inline-flex items-center gap-[5px] rounded p-0.5 text-[12px] font-bold tabular-nums transition-transform duration-150 hover:scale-105 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/70",
-          hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
+          "shrink-0 transition-transform duration-150",
+          hearted && "scale-110"
         )}
-      >
-        <Heart
-          size={12}
-          fill="currentColor"
-          strokeWidth={0}
-          className={cn(
-            "shrink-0 transition-transform duration-150",
-            hearted && "scale-110"
-          )}
-        />
-        <span key={hearts} className="sigma-count-pop">
-          {formatCount(hearts)}
-        </span>
-      </button>
+      />
+      <span key={hearts} className="sigma-count-pop">
+        {formatCount(hearts)}
+      </span>
+    </button>
+  );
+
+  const heartFirst = order === "heart-first";
+
+  return (
+    <div
+      className={cn("flex items-center justify-between gap-2", className)}
+      data-cue-reactions-order={order}
+    >
+      {/* heart-first → ♥ bottom-left · ◆ bottom-right (square cue cards +
+          carousel/rail cards). Otherwise the original ◆ left · ♥ right. */}
+      {heartFirst ? heartButton : diamondChip}
+      {heartFirst ? diamondChip : heartButton}
     </div>
   );
 }

@@ -88,7 +88,12 @@ export function TrendingCueCard({
             onClick={onHeart}
             title="Heart this collection — once per hour"
             aria-label={`Heart ${c.name}`}
-            className="relative inline-flex items-center gap-1 font-mono text-[11px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
+            // order-first = ♥ LEFT, ◆ RIGHT (the founder's swap). Only the
+            // heart is reordered, so the price (ml-auto) and the kebab keep
+            // their positions on the right; and because the JSX did not move,
+            // heartBtnRef / diamondChipRef stay on their original nodes and the
+            // reward flyers still fly ♥ → ◆.
+            className="relative order-first inline-flex items-center gap-1 font-mono text-[11px] font-extrabold tabular-nums text-rose-300 transition-transform hover:scale-110 active:scale-90"
           >
             <Heart size={11} fill="currentColor" strokeWidth={0} />
             <span key={hearts} className="sigma-count-pop inline-block">{formatCompactAmount(hearts)}</span>

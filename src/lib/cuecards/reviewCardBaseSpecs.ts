@@ -106,7 +106,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
     hoverStates:
       "Whole-card hover-lift; ⋮ menu lazy-arms on click; ★ toggles local favorite; heart tap fires reward FX (needs DiamondRewardsProvider for the flying-diamond animation, otherwise count-only).",
     metricPlacement:
-      "Pump.fun-minimal grammar: ◆ diamonds LEFT, ♥ hearts RIGHT (CueCardReactions row); ⋮ menu + ★ star as art overlays.",
+      "Pump.fun-minimal grammar: ♥ hearts bottom-LEFT, ◆ diamonds bottom-RIGHT (CueCardReactions row, order=\"heart-first\" — founder change 2026-08-03, superseding the original V15 ◆-left/♥-right on square cue cards + carousel cards); ⋮ menu + ★ star as art overlays.",
   },
   {
     id: "presale-cue-card",
@@ -122,7 +122,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
       "$TICKER bold; 'raised / target SOL RAISED' label; fill-% shown on the LCD (round(raisedSol/targetSol*100)) — blue LCD tint, not a bonding curve.",
     colors: "Hue-driven art; blue fill-% LCD; green matrix chrome.",
     hoverStates: "Hover-lift; ⋮ lazy-arm menu; ★ favorite toggle; heart reward FX.",
-    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; ⋮ menu overlay; ★ star bottom-right.",
+    metricPlacement: "♥ hearts bottom-LEFT, ◆ diamonds bottom-RIGHT (CueCardReactions order=\"heart-first\", founder 2026-08-03); ⋮ menu overlay; ★ star bottom-right.",
   },
   {
     id: "presale-timeline-embed",
@@ -137,7 +137,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
       "$ANCR bold; 'Anchor Harbor' title 15px; '312 / 500 SOL RAISED' 17px extrabold tabular-nums; 62% on the blue 7-seg LCD (CueBondLCD, LCD_BLUE); @harbormaster small.",
     colors: "hue 160 'rings' motif art; blue fill-% LCD (LCD_BLUE) + blue GLOW; PRESALE pill blue dot; green matrix chrome.",
     hoverStates: "Hover-lift; ⋮ lazy-arm menu (share/quote-post the presale); ★ favorite toggle; heart reward FX (DiamondRewardsProvider).",
-    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT (CueCardReactions); PRESALE pill top-right; ★ star bottom-right; ⋮ menu on the title row.",
+    metricPlacement: "♥ hearts bottom-LEFT, ◆ diamonds bottom-RIGHT (CueCardReactions, order=\"heart-first\" — founder change 2026-08-03); PRESALE pill top-right; ★ star bottom-right; ⋮ menu on the title row.",
     note: "The presale from the user's screenshot (For You post by @earlybird sharing the Anchor Harbor presale). IMPORTANT render-path finding: the timeline does NOT currently mount this seven-seg PreSaleCueCard — a *shared launch* in a post renders through PostCard→LaunchCueCard `compact` (full-bleed art + blue Presale pill + a linear raise progress bar, NO 7-seg LCD; see post-embed-token / discovery-token-bubble), and DiscoveryCard has token/market/space kinds only (no presale branch). This exact PreSaleCueCard grammar is what the Launchpad Pre-Sales grid / Sigma Terminal Pre-Sales tab / Docking Station Presales module render (see presale-cue-card). Catalogued here — distinct from presale-cue-card (which uses FAKE_SIGMA_LAUNCHES[3]) — because the user's screenshot pins the ANCR seed to a TIMELINE post surface. Mounted with a hand-built PresaleCueCardVM (ANCR seed values from lib/cuecards/seeds.ts).",
   },
   {
@@ -155,7 +155,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
       "Cool market cast (hue ~215); LCD blue when YES leads, orange when NO leads; winning-side tint on odds.",
     hoverStates:
       "Hover-lift; YES/NO tap → onBet if provided else TODO toast; ⋮ menu lazy-arm (Quote-Post skipped for markets); NO pill hover reveals its price.",
-    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT; ⋮ menu overlay; ★ star overlay; YES/NO buttons below.",
+    metricPlacement: "♥ hearts bottom-LEFT, ◆ diamonds bottom-RIGHT (CueCardReactions order=\"heart-first\", founder 2026-08-03); ⋮ menu overlay; ★ star overlay; YES/NO buttons below.",
   },
   {
     id: "trending-rail-card",
@@ -171,7 +171,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
       "Per-rail rank accent (rankClass, e.g. amber for Dex Boost); hover border (hoverBorderClass); focus ring green-400/70; stat tone green/rose/amber.",
     hoverStates:
       "Hover reveals stat chips + border highlight; ★ favorite (useLocalFavorites, key sigma:dex-favorites); heart tap reward FX via caller's bus.",
-    metricPlacement: "◆ diamonds LEFT, ♥ hearts RIGHT in the reactions row; rank top-left; chip top-right.",
+    metricPlacement: "♥ hearts bottom-LEFT, ◆ diamonds bottom-RIGHT in the reactions row (CueCardReactions order=\"heart-first\", founder 2026-08-03 — carousel/rail cards flip with the square cue cards); rank top-left; chip top-right.",
   },
   {
     id: "terminal-token-row-board",
