@@ -866,6 +866,12 @@ export const PostCard = memo(function PostCard({
                   (count pops). */}
               <span
                 ref={diamondChipRef}
+                // Same stable hook MarketEngagementRow's ◆ carries: it is how
+                // a cue card embedded in this post (whose timeline layout owns
+                // no in-card ◆) resolves "the item's diamond counter" as the
+                // destination for its star's flying diamond — see
+                // findItemDiamondRect in CueCardStar. Presentation unchanged.
+                data-testid="engagement-diamonds"
                 className="inline-flex shrink-0 items-center gap-1 text-[13px] font-bold text-green-300"
                 title={`${diamondCount} diamonds earned`}
               >

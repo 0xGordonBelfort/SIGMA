@@ -83,6 +83,17 @@ export function CueCardReactions({
   const diamondChip = (
     <span
       ref={diamondChipRef}
+      // The app-wide "this item's ◆ counter" hook. CueCardStar's
+      // findItemDiamondRect resolves the star's diamond-flight DESTINATION by
+      // climbing to the nearest ancestor containing exactly one of these, and
+      // it is the ONLY consumer — so this is an attribute, not a style: zero
+      // visual change, same nodes, same refs. Without it a star on any surface
+      // whose card has no in-card ◆ (the timeline cue cards, whose ◆ is
+      // supplied by the HOST beside the card — the For You "Creators" tab) had
+      // no rect to fly to and silently dropped the token-counter diamond,
+      // delivering one flight where the founder asked for two. Same fix, same
+      // reason, as PostCard's and MarketEngagementRow's ◆.
+      data-testid="engagement-diamonds"
       className="inline-flex items-center gap-[5px] text-[12px] font-bold tabular-nums text-green-300"
       title={`${diamonds.toLocaleString()} diamonds`}
     >

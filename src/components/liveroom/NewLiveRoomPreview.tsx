@@ -300,6 +300,7 @@ export function NewLiveRoomPreview({
   embedded = false,
   roomId = null,
   roomMeta = null,
+  openChatSignal = 0,
   paused = false,
   tokenState,
   superChatPing,
@@ -316,6 +317,21 @@ export function NewLiveRoomPreview({
    *  identity or the preview's hardcoded title. Joined rooms (meta without
    *  viewerIsHost) run as AUDIENCE: every host/moderation control is hidden. */
   roomMeta?: LiveRoomMeta | null;
+  /** "Land with the Live Chat drawer open" — the one-shot signal from
+   *  LiveRoomController.openRoom({ openChat: true }), which the Discover live
+   *  space card's COMMENT button fires (a space's reply surface IS this
+   *  drawer; there is no second comment thread for a space).
+   *
+   *  0 / omitted → nothing happens, which is every existing call site. Any
+   *  CHANGE to a non-zero value pulls the chat drawer up once. It is a
+   *  changing number rather than a boolean because the room instance is keyed
+   *  on roomId and does NOT remount when comment is clicked on the room that
+   *  is already open — a boolean would be read once and then be stale.
+   *
+   *  It opens a drawer the viewer could open themselves from the action bar;
+   *  it grants nothing. Host/moderation controls inside the drawer stay
+   *  gated by `isHost` exactly as before. */
+  openChatSignal?: number;
   /** The room is mounted but PARKED (minimized to the floating bubble). It
    *  stays rendered so audio survives, but all the preview's fake-data timers
    *  (speaker rotator, incoming Super Chats) stop and the heavy Sigma app-share
@@ -634,6 +650,16 @@ export function NewLiveRoomPreview({
   // Bottom Decks drawer (DEX / Swap / Creator Tokens / Pre-Sales / Predictions),
   // opened by the far-right action-bar button.
   const [decksOpen, setDecksOpen] = useState(false);
+  // "Opened FROM a comment button" — pull the Live Chat drawer up, once, per
+  // signal change (see the openChatSignal prop). Guarded on non-zero so the
+  // default (0) never touches the drawers: every existing surface behaves
+  // byte-identically. Decks closes because the two bottom drawers share the
+  // same slot — the same thing openDeckAt does in the other direction.
+  useEffect(() => {
+    if (!openChatSignal) return;
+    setDecksOpen(false);
+    setChatDrawerOpen(true);
+  }, [openChatSignal]);
   // Fullscreen / theater mode — the room frame fills the viewport and the video
   // board expands to fill it. Overlays (Fast Chat + pinned bubbles) reflow
   // because they are positioned as fractions of the board.

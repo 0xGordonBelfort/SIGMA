@@ -26,8 +26,9 @@
 // trending module. The Live grid lives on /streams + the dock.)
 //
 // Keyboard- and swipe-friendly across all three tabs.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import {
   Coins,
   Compass,
@@ -39,7 +40,12 @@ import {
 } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
-import { LiveSpaceCard, type LiveSpaceCardData } from "./LiveSpacesGrid";
+import {
+  LiveSpaceCard,
+  spaceToEngagementSubject,
+  useOpenSpaceRoom,
+  type LiveSpaceCardData,
+} from "./LiveSpacesGrid";
 import { CreatorTokenTimelineList } from "./CreatorTokenTimelineList";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -58,6 +64,32 @@ import {
   type LivePredictionCardData,
 } from "@/components/prediction-markets/LivePredictionCard";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
+// ── THE DISCOVER CARDS' REPLY SURFACES ───────────────────────────────
+// A Discover card is NOT a post — there is no /posts/[id] thread behind it,
+// which is why its comment used to be hidden (token / market) or dead
+// (space). Each subject DOES have exactly one real chat, and it lives inside
+// that subject's own detail surface:
+//   • token  → LaunchDetailModal, whose right column IS TokenChatHoldersPanel
+//   • market → ExpandedMarketModal, whose bottom IS MarketChatNewsPanel
+//   • space  → the v2 live room's Live Chat drawer (via useOpenSpaceRoom)
+// Both modals are the REAL live components (no re-implementation) and are
+// loaded on demand — they are large, and a timeline must not pay for a
+// surface most sessions never open. Same lazy treatment StreamsView already
+// gives LaunchDetailModal.
+const LaunchDetailModal = dynamic(
+  () =>
+    import("@/components/launchpad/LaunchDetailModal").then(
+      (m) => m.LaunchDetailModal
+    ),
+  { ssr: false }
+);
+const ExpandedMarketModal = dynamic(
+  () =>
+    import("@/components/prediction-markets/ExpandedMarketModal").then(
+      (m) => m.ExpandedMarketModal
+    ),
+  { ssr: false }
+);
 import {
   FAKE_SIGMA_LAUNCHES,
   type FakeSigmaLaunch,
@@ -837,6 +869,22 @@ export function DiscoveryCard({
   item: Exclude<FeedItem, { kind: "post" }>;
 }) {
   const router = useRouter();
+  // The live-space slot's engagement subject. Memoised on the space id so the
+  // row below the card keeps ONE stable subject across re-renders (its
+  // hydrate / realtime / viewport effects key off `market.slug`). Computed
+  // unconditionally — hooks can't live inside the branch below.
+  const spaceSubject = useMemo(
+    () => (item.kind === "space" ? spaceToEngagementSubject(item.space) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [item.kind, item.kind === "space" ? item.space : null]
+  );
+  // The SAME room-open path the space card's body click uses — reused, not
+  // re-invented, so comment lands in the room the card actually points at.
+  const openSpaceRoom = useOpenSpaceRoom();
+  // Comment → the subject's own chat, which lives inside its detail surface
+  // (see the LaunchDetailModal / ExpandedMarketModal note at the imports).
+  // One flag: only one branch of this card can be rendered at a time.
+  const [chatOpen, setChatOpen] = useState(false);
   return (
     <div className="border-b border-ink-600 px-4 py-3">
       <div className="mb-2 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-ink-400">
@@ -869,11 +917,26 @@ export function DiscoveryCard({
             <TimelineLaunchCard launch={item.launch} />
           </div>
           <div className="mt-1 px-3">
+            {/* COMMENT — SURFACED (was `hideReply`). The founder's rule is
+                that a comment either works or isn't drawn; this one works:
+                it opens the token's detail modal, whose right column is the
+                REAL TokenChatHoldersPanel (message list + composer), i.e.
+                the only place a creator token is discussed. The COUNT stays
+                at 0 on purpose — a `t-` subject persists nothing, and
+                painting a reply that was never written is the exact lie
+                this pass removed from the space card. */}
             <MarketEngagementRow
               market={launchToPredictionShape(item.launch)}
-              hideReply
+              onReply={() => setChatOpen(true)}
             />
           </div>
+          {chatOpen && (
+            <LaunchDetailModal
+              open
+              launch={item.launch}
+              onClose={() => setChatOpen(false)}
+            />
+          )}
         </>
       ) : item.kind === "market" ? (
         <>
@@ -881,11 +944,64 @@ export function DiscoveryCard({
             <TimelineMarketCard market={item.market} />
           </div>
           <div className="mt-1 px-3">
-            <MarketEngagementRow market={item.market} hideReply />
+            {/* COMMENT — SURFACED (was `hideReply`). Opens the market's
+                expanded modal, whose bottom section is the REAL
+                MarketChatNewsPanel (chat + news, with a composer and
+                per-message replies). Unlike the token and space subjects
+                this one is a genuine PredictionMarket row, so its REPLY
+                engagement and its count are PERSISTED by
+                POST /api/prediction-markets/<slug>/engagement. */}
+            <MarketEngagementRow
+              market={item.market}
+              onReply={() => setChatOpen(true)}
+            />
           </div>
+          {chatOpen && (
+            <ExpandedMarketModal
+              market={item.market}
+              onClose={() => setChatOpen(false)}
+            />
+          )}
         </>
       ) : (
-        <LiveSpaceCard space={item.space} />
+        // ── LIVE SPACE ── Founder 2026-08-04, revised the same day.
+        // Round 1 gave this slot the `overlay` shape (the LiveSpaceCardOverlay
+        // grammar its token/market siblings above already use) and painted the
+        // ♥/◆/⋮ plate onto the art. The revision: the ART carries ONLY creator
+        // info, title and the tuned-in count — the engagement metrics belong
+        // BELOW the card, in the normal timeline sequence.
+        //
+        // So this branch is now structurally IDENTICAL to the two above it:
+        // cue card, then <MarketEngagementRow/> underneath in the same
+        // `mt-1 px-3` band — ♥ · repost · comment · 📣 · ◆ · ⋮, the locked
+        // order. `hideMetrics` is the seam that strips the on-art plate; the
+        // live grid, the dock module and the launchpad drawer stay on the
+        // DEFAULT below-the-art shape and are untouched.
+        //
+        // COMMENT = THE LIVE ROOM'S CHAT DRAWER (founder, 2026-08-04).
+        // The row shows the full six here. Its comment used to paint a +1
+        // and open nothing — a dead button with a fake count, because
+        // FeedTabs passed no `onReply` and the `sp-` guard swallowed the
+        // POST. It now opens the SAME v2 room the card body opens (one
+        // shared `useOpenSpaceRoom`, so the room can never disagree with
+        // the card about which space it is), asking it to land with the
+        // Live Chat drawer up. That drawer IS a space's reply surface —
+        // there is no second comment thread for a space, and inventing one
+        // would be the fake this task exists to delete. The count stays 0
+        // (see spaceToEngagementSubject: `sp-` persists nothing).
+        <>
+          <LiveSpaceCard space={item.space} layout="overlay" hideMetrics />
+          {spaceSubject && (
+            <div className="mt-1 px-3">
+              <MarketEngagementRow
+                market={spaceSubject}
+                onReply={() =>
+                  openSpaceRoom(item.space, { openChat: true })
+                }
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
   );
