@@ -19,9 +19,14 @@
 //   │ [text input]            [send]  │  ← composer
 //   └─────────────────────────────────┘
 //
-// [Σ] is `<MaxAvatar />` — Max's square-rounded Σ mark. Item 14
-// discarded the canvas particle orb that used to sit here and in the
-// message rows; every Max surface wears the mark now.
+// [Σ] in the header is the glowing particle ORB (`<MaxOrb />`) — the
+// same visual the Docking Station orb and the room's MaxCoHostTile
+// wear. Item 14 had swapped it for the flat Σ mark; the founder
+// reverted that for the live surfaces, and this drawer opens from the
+// room's Max tile, so it follows the tile. The per-MESSAGE avatars in
+// the chat rows below deliberately stay `<MaxAvatar />`: each orb owns
+// a <canvas> + rAF loop, so one per reply would put N live loops in a
+// scrolling thread — the exact cost item 14 called out.
 //
 // Why a drawer instead of the full MaxAIModal:
 //   The MaxAIModal is a fullscreen overlay — designed for the
@@ -41,9 +46,9 @@
 //   • Suggestion chips ("How does Sigma work?" / "Pin a ticker"
 //     / etc.) above the empty composer. Quick to add once we
 //     decide which suggestions belong in-room.
-//   • A speaking indicator while Max talks. `<MaxAvatar />` takes a
-//     `talking` prop — we'd flip it on around the speakText
-//     callbacks. ~10 minutes to wire.
+//   • A speaking indicator while Max talks. Both `<MaxOrb />` and
+//     `<MaxAvatar />` take a `talking` prop — we'd flip it on around
+//     the speakText callbacks. ~10 minutes to wire.
 //
 // Conversation logic mirrors MaxAIModal — fetch /api/max/chat
 // with { message, history, spaceContext }, render reply, optionally
@@ -65,6 +70,7 @@ import {
   X,
 } from "lucide-react";
 import { MaxAvatar } from "@/components/max/MaxAvatar";
+import { MaxOrb } from "@/components/max/MaxOrb";
 import { MaxIdentityName } from "@/components/max/MaxIdentityName";
 import { speakText, cancelSpeech } from "@/components/max/maxVoice";
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
@@ -519,11 +525,11 @@ export function MaxCoPilotDrawer({
         {/* Header — Max's mark + "MAX AI" label on the left, voice
             toggle + close X on the right.
 
-            Item 14 replaced the canvas particle orb here with
-            `<MaxAvatar />` (the square-rounded green Σ). The 40px
-            size is kept: it was chosen because the orb read as a
-            fuzzy blob below that, and it happens to be the right
-            weight for the row regardless. */}
+            The canvas particle orb is BACK here (founder revert of
+            item 14 for the live surfaces). 40px is the original size:
+            below that the orb reads as a fuzzy blob. The per-message
+            avatars further down deliberately stay `<MaxAvatar />` —
+            see the note at the message rows. */}
         <div className="shrink-0 flex items-center justify-between px-4 pb-2">
           <div
             className={cn(
@@ -537,11 +543,30 @@ export function MaxCoPilotDrawer({
             )}
             style={{ transitionDuration: `${CHAT_FADE_IN_MS}ms` }}
           >
-            {/* The brightness/saturate/contrast filter that used to
-                wrap this existed solely to rescue the orb canvas's
-                dim partial-alpha trail pixels. A vector Σ has no
-                trail — filtering it would only crush the green. */}
-            <MaxAvatar size={40} glow breathing />
+            {/* THE ORB — restored with the co-host tile (founder revert
+                of item 14 for the live surfaces). This drawer opens
+                FROM the room's Max tile, so a Σ mark here beside an orb
+                there would split Max's identity mid-flow.
+
+                Filter tuning is the original: the orb's trail leaves
+                dim partial-alpha pixels behind the bright particle
+                head, and an aggressive brightness boost amplifies those
+                dim grays disproportionately, so the orb reads
+                washed-out. Pull brightness back (1.55 → 1.25) and push
+                saturation hard (1.55 → 2.4) so remaining grayish trail
+                pixels get pulled toward green; the contrast bump
+                deepens the dark space between trails so the bright head
+                still pops. This is why it differs from the cohost
+                tile's filter — do not unify them. */}
+            <span
+              className="inline-flex items-center justify-center shrink-0"
+              aria-hidden
+              style={{
+                filter: "brightness(1.25) saturate(2.4) contrast(1.25)",
+              }}
+            >
+              <MaxOrb size={40} glow breathing />
+            </span>
 
             <MaxIdentityName className="text-[14px] font-extrabold text-white leading-tight" />
           </div>
