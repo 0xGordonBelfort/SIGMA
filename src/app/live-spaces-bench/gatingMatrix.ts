@@ -105,7 +105,7 @@ export const GATE_ROWS: GateRow[] = [
     source: "LiveTopBar.tsx:1101",
     grants: HOST_ONLY,
     intent: ["host", "cohost"],
-    note: "The five Preset slots read the SHARED localStorage store (useCustomOverlays) that a space's Advanced → Custom Overlays writes. The bench's Overlay Presets editor fills that same store — it never sets the active overlay itself, so this menu stays the only way to apply one.",
+    note: "The four Preset slots read the SHARED localStorage store (useCustomOverlays) that a space's Advanced → Custom Overlays writes. The bench's Overlay Presets editor fills that same store — it never sets the active overlay itself, so this menu stays the only way to apply one.",
   },
   {
     control: "Branded overlay VISIBLE over the video",

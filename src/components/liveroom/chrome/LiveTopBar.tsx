@@ -22,7 +22,7 @@
 // The AudioVideoToggle is intentionally DROPPED from the band — the
 // ContentSlot below the bar replaces its role.
 
-import { forwardRef, useRef, useState } from "react";
+import { forwardRef, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -72,6 +72,9 @@ import {
 // The four Sigma overlay channels' colours — the SAME array the chat drawer's
 // OCV 1..4 buttons use, so the two surfaces cannot drift.
 import { ocvChannelForPreset } from "@/lib/liveroom/ocvChannels";
+// The host's "Sigma overlays" switch — set here, read by the chat drawer's
+// Broadcast section to decide whether the OCV 1..4 buttons exist at all.
+import { useSigmaOverlaysEnabled } from "@/lib/liveroom/useSigmaOverlays";
 
 // ── Sizing constants (mirror MobileLiveLayout ~701–706) ──────────────
 const TOP_BAR_CHROME_PX = 56;
@@ -797,6 +800,9 @@ function LiveTitleRowMenu({
   // The host's saved overlay Presets (localStorage store shared with the
   // create-a-space Advanced → Custom Overlays section).
   const { overlays } = useCustomOverlays();
+  // The Sigma-overlays master switch (localStorage, shared with the chat
+  // drawer's Broadcast section). OFF by default.
+  const sigmaOverlays = useSigmaOverlaysEnabled();
   // The host's saved OBS browser-source scenes + which one is selected
   // (localStorage, same discipline). See useObsScenes' header for the honest
   // account of what selecting one does and does not do.
@@ -823,6 +829,15 @@ function LiveTitleRowMenu({
       `Saved “${result.scene.name}”. The URL is stored and selectable — the room's video feed is NOT switched to it yet.`
     );
   };
+  // ⚠️ AUDIENCE GATING. Advanced / Overlays / OBS are host-only pages: their
+  // entry rows live inside the `isHost &&` block and `view` resets to "main"
+  // every time the menu opens. This closes the one remaining seam — losing
+  // host while a page is already open — by snapping back to the main list, so
+  // a demoted user cannot be left holding broadcast controls.
+  useEffect(() => {
+    if (!isHost) setView("main");
+  }, [isHost]);
+
   // Max AI stays an inline accordion on the main page.
   const [maxAiOpen, setMaxAiOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
@@ -988,10 +1003,11 @@ function LiveTitleRowMenu({
               </>
             ) : view === "overlays" ? (
               /* OVERLAYS PAGE — same in-place page swap as Advanced. Back
-                 header + five Preset slots filled from the host's saved custom
-                 overlays (preloaded in a space's Advanced → Custom Overlays).
-                 Picking a Preset activates that branded image over the video;
-                 "No overlay" clears it. */
+                 header, the Sigma-overlays master switch, then FOUR Preset
+                 slots filled from the host's saved custom overlays (preloaded
+                 in a space's Advanced → Custom Overlays). Picking a Preset
+                 activates that branded image over the video; "No overlay"
+                 clears it. */
               <>
                 <button
                   type="button"
@@ -1011,6 +1027,66 @@ function LiveTitleRowMenu({
                   role="separator"
                   aria-hidden
                 />
+                {/* ── Sigma overlays — the master switch ────────────────────
+                    Turning this ON is what makes the OCV 1..4 buttons exist in
+                    the chat drawer's Requests → BROADCAST section; OFF, they
+                    are not rendered at all. It is FIRST on the page and uses
+                    the room's existing menu-toggle recipe (menuitemcheckbox +
+                    the On/Off pill from the Max AI toggles), so it is the
+                    first thing a host meets here and needs no new grammar.
+
+                    HOST-ONLY, twice over: this whole page is only reachable
+                    from the `isHost` block on the main page, and the row
+                    itself is gated again below — belt and braces, since it
+                    controls what the audience-facing broadcast can show. */}
+                {isHost && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={sigmaOverlays.enabled}
+                      onClick={() => {
+                        const next = sigmaOverlays.toggle();
+                        flashItemToast(
+                          next
+                            ? "Sigma overlays on — OCV 1–4 now show in the chat drawer's Broadcast section. The channels are placeholders; no overlay is switched yet."
+                            : "Sigma overlays off — the OCV 1–4 buttons are hidden."
+                        );
+                      }}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <span className="flex-1">Sigma overlays</span>
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "inline-flex items-center justify-center h-5 min-w-[34px] px-2 rounded-full text-[10px] font-extrabold uppercase tracking-wider transition",
+                          sigmaOverlays.enabled
+                            ? "bg-green-500/20 text-green-300 border border-green-500/40"
+                            : "bg-ink-800 text-ink-400 border border-ink-700"
+                        )}
+                      >
+                        {sigmaOverlays.enabled ? "On" : "Off"}
+                      </span>
+                    </button>
+                    <p className="px-3 pb-1.5 text-[11px] leading-snug text-ink-500">
+                      Shows the OCV 1–4 channel buttons in the chat
+                      drawer&apos;s Broadcast section.{" "}
+                      <span className="text-amber-300">
+                        The channels are placeholders — switching one does not
+                        change the video yet.
+                      </span>
+                    </p>
+                    <div
+                      className="my-1 mx-2 h-px bg-white/10"
+                      role="separator"
+                      aria-hidden
+                    />
+                  </>
+                )}
                 {/* No overlay — clears the active Preset. */}
                 <button
                   type="button"
@@ -1034,16 +1110,18 @@ function LiveTitleRowMenu({
                     <Check size={15} className="text-green-400 shrink-0" />
                   )}
                 </button>
-                {/* Five Preset slots — a saved overlay fills each in order;
+                {/* FOUR Preset slots — a saved overlay fills each in order;
                     empty slots read "empty" (add them in space settings).
 
-                    COLOUR PAIRING: Presets 1–4 carry the colour of the OCV
+                    COLOUR PAIRING: every Preset carries the colour of the OCV
                     channel with the same number (yellow / green / orange /
                     blue) — a dot + an "OCV n" tag + a matching thumbnail ring,
                     so a host can eyeball which Overlays row a drawer button
                     belongs to. The colours come from the SAME OCV_CHANNELS
-                    array the drawer buttons use, so they cannot drift. Preset 5
-                    stays neutral: there is no OCV 5 button to pair it with. */}
+                    array the drawer buttons use, so they cannot drift. Four
+                    slots, four channels, no leftover: the old unpaired Preset 5
+                    is gone. An overlay saved under that old cap is NOT deleted
+                    — it simply has no row here; see useCustomOverlays. */}
                 {Array.from({ length: MAX_OVERLAYS }).map((_, i) => {
                   const ov = overlays[i];
                   const ch = ocvChannelForPreset(i);
@@ -1476,8 +1554,9 @@ function LiveTitleRowMenu({
                       />
                     </button>
 
-                    {/* Overlays — navigates to the Overlays PAGE (five overlay
-                    options) with the same in-place page swap as Advanced. Uses
+                    {/* Overlays — navigates to the Overlays PAGE (the Sigma
+                    overlays switch + four Preset slots) with the same in-place
+                    page swap as Advanced. Uses
                     the same Video icon as the Advanced Video menu. */}
                     <button
                       type="button"

@@ -11,15 +11,35 @@
 // table later (this hook's public API stays identical, the swap is contained).
 //
 // Storage key: "sigma:custom-overlays". Value: JSON array of {id,name,url}.
-// Capped at MAX_OVERLAYS (= the number of preset slots) so the localStorage
-// budget stays tiny — we store only the hosted image URL, never the bytes.
+// New saves are capped at MAX_OVERLAYS (= the number of preset slots) so the
+// localStorage budget stays tiny — we store only the hosted image URL, never
+// the bytes.
+//
+// ⚠️ THE CAP DROPPED FROM 5 TO 4 (the Overlays menu now shows exactly four
+// slots, one per OCV channel). READING NO LONGER TRUNCATES. It used to
+// `.slice(0, MAX_OVERLAYS)` on the way in, which would have SILENTLY DELETED a
+// 5th overlay saved under the old cap the first time anything wrote back. So:
+//   • READ keeps every valid entry (bounded only by STORAGE_HARD_CAP);
+//   • ADD refuses past MAX_OVERLAYS, so nothing can create a 5th from here on;
+//   • the room's Overlays menu renders MAX_OVERLAYS slots, so a legacy 5th is
+//     not selectable — but it is still listed, nameable and DELETABLE in the
+//     create-a-space form's Advanced → Custom Overlays list, which maps the
+//     whole array. Invisible in one place, recoverable in the other, destroyed
+//     nowhere.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 const STORAGE_KEY = "sigma:custom-overlays";
 
-/** Preset slots in the live-room Overlays menu (Preset 1..N). */
-export const MAX_OVERLAYS = 5;
+/** Preset slots in the live-room Overlays menu (Preset 1..N), and the ceiling
+ *  on NEW saves. One per OCV channel. */
+export const MAX_OVERLAYS = 4;
+
+/** Absolute ceiling on what may sit in storage, whatever put it there. Higher
+ *  than MAX_OVERLAYS purely so entries saved under an older, larger cap
+ *  survive; it exists to bound a hand-written or legacy value, never to trim a
+ *  host's data down to the current cap. */
+const STORAGE_HARD_CAP = 12;
 
 /* ── The overlay canvas: VECTOR-FIRST, authored 1:1 with the panel ─────────
  *
@@ -176,7 +196,9 @@ function readStorage(): CustomOverlay[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isOverlay).slice(0, MAX_OVERLAYS);
+    // NOT sliced to MAX_OVERLAYS — see the cap note in the header. Anything
+    // already saved comes back whole.
+    return parsed.filter(isOverlay).slice(0, STORAGE_HARD_CAP);
   } catch {
     return [];
   }
@@ -187,7 +209,10 @@ function writeStorage(list: CustomOverlay[]): void {
   try {
     window.localStorage.setItem(
       STORAGE_KEY,
-      JSON.stringify(list.slice(0, MAX_OVERLAYS))
+      // Write back exactly what the caller holds (bounded by the hard cap).
+      // Slicing to MAX_OVERLAYS here is what would delete a legacy 5th on the
+      // next unrelated rename.
+      JSON.stringify(list.slice(0, STORAGE_HARD_CAP))
     );
     // Microtask (not synchronous) so other mounted instances re-render on the
     // next tick rather than mid-handler — avoids the "update a component while
@@ -211,7 +236,9 @@ function newId(): string {
 }
 
 export interface CustomOverlaysApi {
-  /** The host's saved overlays (≤ MAX_OVERLAYS), oldest first. */
+  /** The host's saved overlays, oldest first. Normally ≤ MAX_OVERLAYS; may be
+   *  longer if entries were saved under an older, larger cap — reading never
+   *  discards those (see the header). */
   overlays: CustomOverlay[];
   /** True when every preset slot is filled. */
   isFull: boolean;
@@ -233,9 +260,32 @@ export function useCustomOverlays(): CustomOverlaysApi {
     readStorage()
   );
 
+  /* ⚠️ WHY A REF AND NOT `setState(prev => …)` — the same bug useObsScenes
+   * documents at length. `add` RETURNS the overlay it created, and computing
+   * that inside a setState updater is wrong: React only runs an updater
+   * eagerly when the fibre has no work queued, so straight after any other
+   * state change the updater is DEFERRED to render and the caller reads back
+   * `null` for an overlay that was in fact saved. (It also meant writeStorage
+   * ran inside the updater — i.e. during render, twice under StrictMode.)
+   *
+   * So the ref is the synchronous source of truth for every WRITE: mutators
+   * read `ref.current`, compute the next list, persist it, update the ref, and
+   * hand the same value to setState purely to trigger a re-render. */
+  const ref = useRef<CustomOverlay[]>(overlays);
+
+  const commit = useCallback((next: CustomOverlay[]) => {
+    ref.current = next;
+    writeStorage(next);
+    setOverlays(next);
+  }, []);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const refresh = () => setOverlays(readStorage());
+    const refresh = () => {
+      const fresh = readStorage();
+      ref.current = fresh;
+      setOverlays(fresh);
+    };
     window.addEventListener("storage", refresh);
     window.addEventListener(SYNC_EVENT, refresh);
     return () => {
@@ -246,46 +296,41 @@ export function useCustomOverlays(): CustomOverlaysApi {
 
   const add = useCallback(
     (url: string, name?: string): CustomOverlay | null => {
-      let created: CustomOverlay | null = null;
-      setOverlays((prev) => {
-        if (prev.length >= MAX_OVERLAYS) return prev;
-        // Store only a real custom name — NOT a slot-index auto-name. The slot
-        // label "Preset N" is derived from the live index wherever it's shown,
-        // so it stays correct after a middle overlay is removed (no drift).
-        created = { id: newId(), name: (name ?? "").trim(), url };
-        const next = [...prev, created];
-        writeStorage(next);
-        return next;
-      });
+      const prev = ref.current;
+      if (prev.length >= MAX_OVERLAYS) return null;
+      // Store only a real custom name — NOT a slot-index auto-name. The slot
+      // label "Preset N" is derived from the live index wherever it's shown,
+      // so it stays correct after a middle overlay is removed (no drift).
+      const created: CustomOverlay = {
+        id: newId(),
+        name: (name ?? "").trim(),
+        url,
+      };
+      commit([...prev, created]);
       return created;
     },
-    []
+    [commit]
   );
 
-  const remove = useCallback((id: string) => {
-    setOverlays((prev) => {
-      const next = prev.filter((o) => o.id !== id);
-      writeStorage(next);
-      return next;
-    });
-  }, []);
+  const remove = useCallback(
+    (id: string) => {
+      commit(ref.current.filter((o) => o.id !== id));
+    },
+    [commit]
+  );
 
-  const rename = useCallback((id: string, name: string) => {
-    // Store the raw value (may be empty while the host edits) — the live-room
-    // menu falls back to the slot label "Preset N" for display.
-    setOverlays((prev) => {
-      const next = prev.map((o) => (o.id === id ? { ...o, name } : o));
-      writeStorage(next);
-      return next;
-    });
-  }, []);
+  const rename = useCallback(
+    (id: string, name: string) => {
+      // Store the raw value (may be empty while the host edits) — the live-room
+      // menu falls back to the slot label "Preset N" for display.
+      commit(ref.current.map((o) => (o.id === id ? { ...o, name } : o)));
+    },
+    [commit]
+  );
 
   const clear = useCallback(() => {
-    setOverlays(() => {
-      writeStorage([]);
-      return [];
-    });
-  }, []);
+    commit([]);
+  }, [commit]);
 
   return {
     overlays,
