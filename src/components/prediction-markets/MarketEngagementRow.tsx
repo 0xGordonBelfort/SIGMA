@@ -41,7 +41,15 @@
 //     the existing computePointsForUser() aggregator (no separate
 //     write; row-count × constant pattern).
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Bookmark,
   Copy,
@@ -96,6 +104,111 @@ const TOGGLE_KINDS: ReadonlySet<EngagementKind> = new Set([
   "REPOST",
   "BOOKMARK",
 ] as const);
+
+/**
+ * PortalDropdown — the row's two ⋮/repost menus, lifted OUT of the feed's
+ * scroll container.
+ *
+ * WHY (measured 2026-08-03, /preview?view=foryou at 1680×1000). Both menus
+ * used to render inline as `absolute z-50 bottom-full right-0`. The For You
+ * and Profile timelines scroll inside `[data-testid="feed-scroll-region"]`
+ * (position:relative, overflow-y:auto, z-index:auto), whose clip box starts
+ * BELOW the trending carousel. With the row near the top of the scroller the
+ * upward-opening menu measured 154px tall with 147px of it above the clip box:
+ * `document.elementFromPoint` over the menu's own rect returned the CAROUSEL's
+ * art span, not the menu. That is overflow clipping, NOT z-order — the
+ * carousel's z-index is `auto` and the menu's was 50, so raising the number
+ * could never have helped; the pixels simply were not painted.
+ *
+ * The house escape hatch is the one ItemActionsMenu already uses for exactly
+ * this reason: portal to document.body and position:fixed, at the menu tier
+ * z-[210] — above page chrome, still UNDER the reward flyer (z-[300]) and the
+ * modals (z-[320]). Anchor tracking follows the neighbouring
+ * EmojiReactionPopover (recompute on resize + capture-phase scroll) so the
+ * menu stays glued to its trigger while the feed scrolls instead of closing.
+ *
+ * Dismissal stays with the caller's existing pointerdown/Escape effect — the
+ * portal node is passed back through `menuRef` so that effect can tell
+ * "inside the menu" from "outside".
+ */
+function PortalDropdown({
+  anchorRef,
+  menuRef,
+  ariaLabel,
+  widthClass,
+  children,
+}: {
+  /** The trigger wrapper the menu hangs off. */
+  anchorRef: React.RefObject<HTMLElement | null>;
+  /** Filled with the portaled menu node (outside-tap discrimination). */
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  ariaLabel: string;
+  widthClass: string;
+  children: ReactNode;
+}) {
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+
+  const recompute = useCallback(() => {
+    const anchor = anchorRef.current;
+    const menu = menuRef.current;
+    if (!anchor || !menu) return;
+    const a = anchor.getBoundingClientRect();
+    const m = menu.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // Same geometry the inline `bottom-full right-0 mb-1.5` produced:
+    // above the trigger, right edges aligned. Flip below when there is no
+    // room above, then clamp inside the viewport.
+    let top = a.top - m.height - 6;
+    if (top < 8) {
+      const below = a.bottom + 6;
+      top =
+        below + m.height <= vh - 8
+          ? below
+          : Math.max(8, vh - m.height - 8);
+    }
+    const left = Math.max(8, Math.min(a.right - m.width, vw - m.width - 8));
+    setPos((p) => (p && p.top === top && p.left === left ? p : { top, left }));
+  }, [anchorRef, menuRef]);
+
+  useLayoutEffect(() => {
+    recompute();
+  }, [recompute]);
+
+  useEffect(() => {
+    const onChange = () => recompute();
+    window.addEventListener("resize", onChange);
+    window.addEventListener("scroll", onChange, true);
+    return () => {
+      window.removeEventListener("resize", onChange);
+      window.removeEventListener("scroll", onChange, true);
+    };
+  }, [recompute]);
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={ariaLabel}
+      style={{
+        position: "fixed",
+        top: pos ? pos.top : 0,
+        left: pos ? pos.left : 0,
+        // Never flash at (0,0) before the first measure.
+        visibility: pos ? "visible" : "hidden",
+      }}
+      className={cn(
+        "z-[210] rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in",
+        widthClass
+      )}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
 
 export interface MarketEngagementRowProps {
   /** A prediction market, OR a creator token adapted through
@@ -174,6 +287,14 @@ export function MarketEngagementRow({
   const [diamondBump, setDiamondBump] = useState(0);
   const diamondCount = seedDiamonds(market.id) + diamondBump;
   const repostBtnRef = useRef<HTMLDivElement>(null);
+  // Both dropdowns are PORTALED to document.body (see PortalDropdown) so the
+  // feed scroller's overflow can't clip them. They are therefore no longer
+  // inside their trigger wrappers in the DOM, and the outside-tap listener
+  // below has to be told about them explicitly — without these refs the
+  // pointerdown that lands ON a menu item would read as "outside", close the
+  // menu, and the click would never reach the item.
+  const repostMenuRef = useRef<HTMLDivElement>(null);
+  const shareMenuRef = useRef<HTMLDivElement>(null);
 
   // ── DIAMOND REWARD ANIMATION ────────────────────────────────────────
   // The app-wide heart reward (heart flutters off the ♥, the ◆ chip
@@ -326,14 +447,16 @@ export function MarketEngagementRow({
       if (
         repostMenuOpen &&
         repostBtnRef.current &&
-        !repostBtnRef.current.contains(target)
+        !repostBtnRef.current.contains(target) &&
+        !repostMenuRef.current?.contains(target)
       ) {
         setRepostMenuOpen(false);
       }
       if (
         shareMenuOpen &&
         shareBtnRef.current &&
-        !shareBtnRef.current.contains(target)
+        !shareBtnRef.current.contains(target) &&
+        !shareMenuRef.current?.contains(target)
       ) {
         setShareMenuOpen(false);
       }
@@ -727,10 +850,11 @@ export function MarketEngagementRow({
             compact={compact}
           />
           {repostMenuOpen && (
-            <div
-              role="menu"
-              aria-label="Repost options"
-              className="absolute z-50 bottom-full right-0 mb-1.5 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+            <PortalDropdown
+              anchorRef={repostBtnRef}
+              menuRef={repostMenuRef}
+              ariaLabel="Repost options"
+              widthClass="w-44"
             >
               <button
                 type="button"
@@ -768,7 +892,7 @@ export function MarketEngagementRow({
                 <PictureInPicture2 size={14} />
                 React
               </button>
-            </div>
+            </PortalDropdown>
           )}
         </div>
 
@@ -868,10 +992,11 @@ export function MarketEngagementRow({
             compact={compact}
           />
           {shareMenuOpen && (
-            <div
-              role="menu"
-              aria-label="More options"
-              className="absolute z-50 bottom-full right-0 mb-1.5 w-48 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+            <PortalDropdown
+              anchorRef={shareBtnRef}
+              menuRef={shareMenuRef}
+              ariaLabel="More options"
+              widthClass="w-48"
             >
               {/* Bookmark — moved here from the row (the row's 4th
                   slot is now the Call button). Toggles the bookmark
@@ -931,7 +1056,7 @@ export function MarketEngagementRow({
                 <Copy size={14} />
                 Send via DM
               </button>
-            </div>
+            </PortalDropdown>
           )}
         </div>
       </div>

@@ -90,6 +90,10 @@ export function PredictionMarketCueCard({
   const pfpRef = useRef<HTMLSpanElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
   const artWrapRef = useRef<HTMLDivElement>(null);
+  // The creator's @handle — the star reward's creator-diamond target
+  // (founder 2026-08-03). Markets may have no creator at all; the art
+  // stands in then.
+  const handleRef = useRef<HTMLElement | null>(null);
   // Round 18 hardening: derive the winner from THE SAME price pair the
   // card displays (yesPriceUsd/noPriceUsd) instead of trusting the VM's
   // separately-computed winningSide. Number, color, glow, hover prices
@@ -153,9 +157,24 @@ export function PredictionMarketCueCard({
 
           {/* content column */}
           <div className="flex min-w-0 flex-1 flex-col">
-            <h3 className="min-w-0 text-[14px] font-bold leading-[1.25] tracking-[-0.01em] text-white [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden">
-              {vm.question}
-            </h3>
+            {/* TITLE ROW — founder 2026-08-03: the watchlist ★ sits
+                IMMEDIATELY AFTER the title, visible at rest. `items-start`
+                keeps it on the question's FIRST line when the clamp runs to
+                two (the same alignment the grid card's title/⋮ row uses). */}
+            <div className="flex min-w-0 items-start gap-1.5">
+              <h3 className="min-w-0 text-[14px] font-bold leading-[1.25] tracking-[-0.01em] text-white [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] overflow-hidden">
+                {vm.question}
+              </h3>
+              <CueCardStar
+                inline
+                id={vm.id}
+                label={`the "${vm.question.slice(0, 40)}" market`}
+                onStar={onStar}
+                diamondRef={diamondChipRef}
+                creatorRef={handleRef}
+                artRef={artWrapRef}
+              />
+            </div>
             <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-ink-400">
               <span className="min-w-0 truncate">
                 {vm.category} · {formatUsdCompact(vm.volumeUsd)} vol · ends{" "}
@@ -210,6 +229,7 @@ export function PredictionMarketCueCard({
               >
                 <CreatorRow
                   ref={pfpRef}
+                  handleRef={handleRef}
                   creator={vm.creator}
                   onDemoProfile={onDemoProfile}
                   truncateHandle={10}
