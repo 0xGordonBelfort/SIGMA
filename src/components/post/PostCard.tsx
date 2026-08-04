@@ -63,6 +63,7 @@ import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngag
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 import { formatRelative, cn } from "@/lib/utils";
 // LIVE timeline shares open the v2 room through the SAME controller the
 // canonical LiveSpaceCard uses — the overlay card below is a Link for
@@ -331,6 +332,15 @@ export const PostCard = memo(function PostCard({
 
   function fireHeartReward(heartRect: DOMRect | null | undefined) {
     if (!rewards || !heartRect) return;
+    // 60-MINUTE COOLDOWN (founder, 2026-08-03) — the app-standard
+    // sigma:heart:<…> window, claimed only after the guards above so a tap
+    // that could not animate anyway never burns it. The LIKE is untouched:
+    // the optimistic state, the emoji chips and the POST all still run.
+    // Only the flyer + the footer PTS bonus are withheld, which is exactly
+    // the drift the derived points engine never pays for (see the doc
+    // comment on setReaction and src/lib/heartCooldown.ts).
+    if (!claimHeartReward(heartRewardKey("post", post.id, viewerUserId)))
+      return;
     rewards.rewardFromHeart({
       heartRect,
       diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
@@ -410,7 +420,8 @@ export const PostCard = memo(function PostCard({
     adjustReactionRow(prev, next);
     // Reward fires on the ADD only (see fireHeartReward). An emoji SWAP
     // on an already-liked post lands here too — `wasLiked` is what keeps
-    // it from minting a second diamond. Fired optimistically, before the
+    // it from minting a second diamond, and the 60-minute cooldown inside
+    // fireHeartReward covers the unlike → re-like case. Fired optimistically, before the
     // round-trip, so the animation is instant rather than waiting on the
     // network (the same order every other reward surface uses).
     if (!wasLiked) fireHeartReward(heartRect);

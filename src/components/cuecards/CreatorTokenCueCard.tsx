@@ -784,8 +784,11 @@ export function CreatorTokenCueCard({
         trailing={<CueFeatureGlyphs features={vm.features} />}
       />
 
-      {/* metrics row — ◆ left · ♥ right */}
+      {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right
+          (founder, 2026-08-03). The timeline layout above renders no row
+          at all, so this order applies to the square grid card only. */}
       <CueCardReactions
+        order="heart-first"
         id={vm.mint}
         hearts={hearts}
         diamonds={diamonds}

@@ -298,8 +298,10 @@ export function PreSaleCueCard({
         className="mt-[9px]"
       />
 
-      {/* metrics row — ◆ left · ♥ right */}
+      {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right
+          (founder, 2026-08-03). The timeline layout renders no row. */}
       <CueCardReactions
+        order="heart-first"
         id={vm.mint}
         hearts={hearts}
         diamonds={diamonds}
