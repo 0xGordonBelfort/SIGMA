@@ -1001,6 +1001,7 @@ export function NewLiveRoomPreview({
       // came back in those two modes.
       contentMode === "camshare" ||
       contentMode === "camsharefull" ||
+      contentMode === "camsharedual" ||
       contentMode === "quadcam";
     if (paused || !showsVideoGrid) return;
     const iv = setInterval(() => {

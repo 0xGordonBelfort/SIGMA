@@ -52,6 +52,11 @@ import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { CamAvatar } from "../stage/CamAvatar";
 import type { ViewMode } from "@/components/stream/ViewModeSelector";
 import type { ContentMode } from "../content/ContentSlot";
+// Hover/focus schematic preview for the Advanced camera-layout rows.
+import {
+  ContentModePreviewCard,
+  CONTENT_MODE_PREVIEW_ID,
+} from "./ContentModePreview";
 // Real old-room bonding-curve bubble (glowing green pill + shimmer +
 // "69K" target pulse + milestone diamond bursts). Reused verbatim.
 import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
@@ -732,6 +737,9 @@ const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   // treatment (edge-to-edge, no rings/frames), so the label leads with
   // "Full-Bleed" and states the split.
   { mode: "camsharefull", label: "Full-Bleed Cam + Share (30/70)" },
+  // The three-way sibling of the entry above — same full-bleed treatment, a
+  // host on BOTH sides of the share. The label states the split, same grammar.
+  { mode: "camsharedual", label: "Dual Host + Screen Share (25/50/25)" },
   { mode: "quadcam", label: "Four Mid-Shot Grid" },
   { mode: "screenshare", label: "Screen Share" },
   { mode: "sigma", label: "Sigma" },
@@ -844,6 +852,23 @@ function LiveTitleRowMenu({
   useEffect(() => {
     if (!isHost) setView("main");
   }, [isHost]);
+
+  // ── Advanced camera-layout hover preview ──────────────────────────────
+  // Which layout row is hovered/focused, plus the row's viewport rect for the
+  // portalled card to anchor against. NOT CSS :hover — React handlers, so the
+  // same state drives pointer hover AND keyboard focus with one code path.
+  // Rendering it as state (rather than an always-mounted opacity-0 tooltip) is
+  // what keeps its layout contribution at exactly zero.
+  const [modePreview, setModePreview] = useState<{
+    mode: ContentMode;
+    label: string;
+    rect: DOMRect;
+  } | null>(null);
+  // Drop the card whenever the menu closes or leaves the Advanced page — the
+  // rows unmount without firing mouseleave/blur in those transitions.
+  useEffect(() => {
+    setModePreview(null);
+  }, [view, open]);
 
   // Max AI stays an inline accordion on the main page.
   const [maxAiOpen, setMaxAiOpen] = useState(false);
@@ -984,20 +1009,44 @@ function LiveTitleRowMenu({
                 />
                 {CONTENT_MODE_ITEMS.map(({ mode, label }) => {
                   const active = contentMode === mode;
+                  const previewed = modePreview?.mode === mode;
+                  // Hover AND focus open the schematic preview (these rows are
+                  // Tab-reachable), and both close it the same way. Nothing new
+                  // is focusable: the handlers hang off the EXISTING buttons,
+                  // and this whole page is inside the `isHost &&` block, so
+                  // audience gating is still satisfied by construction.
+                  const show = (el: HTMLButtonElement) =>
+                    setModePreview({
+                      mode,
+                      label,
+                      rect: el.getBoundingClientRect(),
+                    });
+                  const hide = () =>
+                    setModePreview((p) => (p?.mode === mode ? null : p));
                   return (
                     <button
                       key={mode}
                       type="button"
                       role="menuitemradio"
                       aria-checked={active}
+                      aria-describedby={
+                        previewed ? CONTENT_MODE_PREVIEW_ID : undefined
+                      }
                       onClick={() => {
                         setOpen(false);
                         onPickContentMode(mode);
                       }}
+                      onMouseEnter={(e) => show(e.currentTarget)}
+                      onMouseLeave={hide}
+                      onFocus={(e) => show(e.currentTarget)}
+                      onBlur={hide}
                       className={cn(
                         itemBase,
                         itemEnabled,
-                        "flex items-center gap-2"
+                        "flex items-center gap-2",
+                        // Keyboard focus gets the SAME tint the mouse already
+                        // gets from itemEnabled's hover: — no new value.
+                        previewed && "bg-ink-800"
                       )}
                     >
                       <span className="flex-1">{label}</span>
@@ -1007,6 +1056,17 @@ function LiveTitleRowMenu({
                     </button>
                   );
                 })}
+                {/* The preview card — portalled to <body>, position:fixed,
+                    mounted ONLY while a row is hovered/focused, so it adds
+                    nothing to this menu's layout or scrollWidth. */}
+                {modePreview && (
+                  <ContentModePreviewCard
+                    key={modePreview.mode}
+                    mode={modePreview.mode}
+                    label={modePreview.label}
+                    anchor={modePreview.rect}
+                  />
+                )}
               </>
             ) : view === "overlays" ? (
               /* OVERLAYS PAGE — same in-place page swap as Advanced. Back
