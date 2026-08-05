@@ -101,6 +101,7 @@ export function BondingCurveBar({
   fillStyle,
   compactBurst = false,
   sparkler = false,
+  milestoneBursts = true,
   loop = false,
   driftTopRight = false,
   portalBursts = false,
@@ -141,6 +142,18 @@ export function BondingCurveBar({
   /** Add bright green sparks running across the fill toward the leading
    *  edge (on top of the shimmer sweep) for a sparkler look. */
   sparkler?: boolean;
+  /** Fire the milestone celebrations (the "+N 💎" chips and their rising
+   *  diamonds) when the value crosses a milestone. ON by default, so every
+   *  existing caller is untouched.
+   *
+   *  Set false for a bar that is NOT a bonding climb. The live room's ATH bar
+   *  is the case that needed it: it reuses this component purely for the
+   *  sparkler + fill, and the controlled reveal ramps 0 → the real %, which
+   *  "fires each milestone it genuinely passes on the way". On a bonding bar
+   *  that is the point; on an ATH bar it popped "+50" / "+100" reward chips
+   *  for crossing ATH thresholds that pay nothing. Silencing the burst is the
+   *  honest option — the alternative was minting a reward nobody asked for. */
+  milestoneBursts?: boolean;
   /** Restart the climb after graduation so the sparkler + milestone
    *  diamonds keep firing (for demos / previews). */
   loop?: boolean;
@@ -433,6 +446,7 @@ export function BondingCurveBar({
           rising diamonds. Otherwise keep the in-place z-30 layer (unchanged for
           the live room / other consumers). */}
       {!paused &&
+        milestoneBursts &&
         bursts.length > 0 &&
         (portalBursts && burstRect
           ? createPortal(

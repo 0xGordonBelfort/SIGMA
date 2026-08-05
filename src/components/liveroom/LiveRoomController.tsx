@@ -360,8 +360,14 @@ export function LiveRoomHost({
       <div className={wrapCls} style={wrapStyle}>
         <div className="shrink-0 h-9 flex items-center gap-1.5 px-2 rounded-t-2xl border border-b-0 border-ink-700 bg-ink-950/95 backdrop-blur">
           <Radio size={13} className="text-green-400 shrink-0" />
+          {/* STATIC product label, never the room title (founder 2026-08-05).
+              This strip is the DOCKING STATION's chrome, not the room's header:
+              the room's own LiveTopBar renders the title directly below, so
+              binding meta?.title here printed it twice, one line apart. The
+              title has exactly one home — inside the room — and this bar says
+              what the surface is instead. Do NOT re-add a meta fallback. */}
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/85 truncate">
-            {meta?.title ?? "Live Room"}
+            Sigma Live Spaces
           </span>
           <div className="ml-auto flex items-center gap-1 shrink-0">
             {/* X = minimize to the floating bubble (audio keeps playing). */}
