@@ -2132,10 +2132,22 @@ function formatCompactUsd(n: number) {
 }
 
 /* ── ATH bar (post-graduation) ────────────────────────────────────────
- * Mirrors the launchpad AthBar: resolveAth() derives the all-time-high
- * (explicit athUsd, else a deterministic fallback), the fill shows progress
- * toward it, and the right readout is the ATH value + "ATH". Styled to match
- * the thin bonding bar so the swap on graduation is seamless. */
+ * resolveAth() derives the all-time-high (explicit athUsd, else a
+ * deterministic fallback), the fill shows progress toward it, and the right
+ * readout is the ATH value + "ATH".
+ *
+ * ⚠️ ITS STYLING HAS EXACTLY ONE SOURCE: the NEW trade room's BondingBar in
+ * mode="ath" (components/launchpad/tradeViewV2/BondingBar.tsx). The founder
+ * retired the old expanded trading page — TokenTradingView and its
+ * `sigma-ath-spark` / `sigma-ath-tip` CSS are bypassed and must NOT be
+ * treated as a reference for anything here, however similar they look.
+ *
+ * Which is why this renders the SAME <BondingCurveBar/> the bonding state
+ * two hundred lines up already renders, with the new room's ATH fill
+ * gradient, rather than a hand-rolled div. The sparkler, shimmer, leading
+ * edge and emitter all come from that shared component, so the live room and
+ * the trade room cannot drift apart — and the swap on graduation is now a
+ * change of colour and readout, not a change of component. */
 
 function resolveAth(token: FakeSigmaLaunch): number {
   // Floor an explicit ATH at the current price — an all-time high can never
@@ -2164,20 +2176,47 @@ function LiveAthBar({ token }: { token: FakeSigmaLaunch }) {
       : token.marketCapUsd;
   return (
     <div className="flex items-center gap-2.5">
-      <div className="relative flex-1 min-w-0 h-2.5 rounded-full overflow-hidden bg-[#363a42]">
-        <div
-          className="absolute inset-y-0 left-0 rounded-full transition-all duration-500"
-          style={{
-            width: `${athPct}%`,
+      <div className="relative flex-1 min-w-0">
+        <BondingCurveBar
+          seed={token.mint}
+          metrics={null}
+          // CONTROLLED at the real % of ATH. The trade room's ATH bar pins
+          // itself to 100 because a graduated token has finished the CURVE —
+          // its bar answers a different question. This one answers "how close
+          // to the all-time high are we", which is live information, so it
+          // keeps tracking rather than sitting full.
+          progress={athPct}
+          sparkler
+          // BOTH of these, and the pair is load-bearing — the trade room's ATH
+          // mode passes exactly the same pair. `showPercent` swaps the bar's
+          // right-hand marker from the bonding-curve "69K" GRADUATION TARGET to
+          // a percentage, and `hidden` then collapses that percentage because
+          // the ATH value below is the readout. Passing only the class (as the
+          // first cut did) leaves showPercent false, so the marker stays the
+          // 69K target — and a graduated token's ATH bar sat there advertising
+          // a graduation goal it had already passed.
+          showPercent
+          percentClassName="hidden"
+          // No "+N 💎" chips here. The controlled reveal ramps 0 → the real %
+          // and fires every milestone on the way; on the bonding bar those are
+          // real payouts credited to the counter, but this bar has no payout
+          // wired and never did, so they would have been reward chips that pay
+          // nothing. See the prop's doc in BondingCurveBar.
+          milestoneBursts={false}
+          // Geometry deliberately unchanged from the green bar this replaces:
+          // the bonding and ATH bars must occupy the identical box or the top
+          // row jumps on graduation (see the h-5 container above).
+          barClassName="rounded-full h-2.5 border-transparent bg-[#363a42]"
+          // The one value copied from the new trade room's ATH mode.
+          fillStyle={{
             background:
-              "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
-            boxShadow: "0 0 8px rgba(74,222,128,0.5)",
+              "linear-gradient(90deg, #a16207 0%, #eab308 55%, #fde047 100%)",
           }}
         />
       </div>
       <span
-        className="shrink-0 w-20 text-left text-[13px] leading-none tabular-nums text-green-300"
-        style={{ textShadow: "0 0 6px rgba(74,222,128,0.5)" }}
+        className="shrink-0 w-20 text-left text-[13px] leading-none tabular-nums text-yellow-200"
+        style={{ textShadow: "0 0 6px rgba(234,179,8,0.55)" }}
         title={`All-time high — ${formatCompactUsd(athMcap)}`}
       >
         {/* Pump.fun style: "ATH" first (taller + bolder), then the value. */}
