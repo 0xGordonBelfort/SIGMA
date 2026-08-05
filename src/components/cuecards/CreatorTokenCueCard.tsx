@@ -366,10 +366,25 @@ export function CreatorTokenCueCard({
    *  on the RIGHT, reactions spanning the bottom) — the reposted-in-timeline
    *  layout. Reuses every primitive; only the arrangement changes. */
   layout?: "grid" | "timeline";
-  /** TIMELINE-only chrome overrides (defaults keep the approved post-embed
-   *  layout untouched). The Live Room DEX-panel row hides the in-card creator
-   *  row, contract glyphs and bond LCD — it renders those itself, in the row —
-   *  and nudges the middle chart rightward via a smaller right margin. */
+  /** Chrome overrides (defaults keep BOTH approved layouts untouched — every
+   *  existing call site passes none of these, so nothing on screen moves).
+   *  The Live Room DEX-panel row hides the in-card creator row, contract
+   *  glyphs and bond LCD — it renders those itself, in the row — and nudges
+   *  the middle chart rightward via a smaller right margin.
+   *
+   *  `hideCreator` and `hideBond` are honoured by the GRID layout too as of
+   *  2026-08-05, for the For You Creators grid. That surface renders REAL
+   *  launches, and both suppressions are honesty guards it already computed
+   *  for the timeline rows:
+   *    • hideCreator — a launch with no Sigma account has no profile to open,
+   *      and the adapter marks such a creator `isReal: false`, which turns
+   *      CreatorRow into a button that toasts "is a demo creator" about a
+   *      real launch. Drawing nothing is the honest state.
+   *    • hideBond — outside DEMO_MODE an unbacked bond % is the adapter's
+   *      seeded invention, so the LCD is hidden rather than printing fiction.
+   *  `hideGlyphs` and `chartMarginRight` remain TIMELINE-only: the grid card
+   *  carries its glyphs inside CreatorRow's trailing slot and draws no
+   *  middle chart at all. */
   hideCreator?: boolean;
   hideGlyphs?: boolean;
   hideBond?: boolean;
@@ -798,7 +813,10 @@ export function CreatorTokenCueCard({
             MC
           </span>
         </div>
-        {!vm.graduated && (
+        {/* `hideBond` (default false → unchanged for every existing caller):
+            a caller with no REAL curve data suppresses the LCD rather than
+            let the adapter's seeded stand-in read as a measured fill. */}
+        {!hideBond && !vm.graduated && (
           <CueBondLCD
             value={`${vm.bondPct}%`}
             color={LCD_GREEN}
@@ -811,15 +829,20 @@ export function CreatorTokenCueCard({
 
       {/* creator row — round 22: handle capped at ~10 chars; the r16
           launch-contract icon (goldenHour > bigRed > tokenizedAgent >
-          cashback precedence) + the USDC pair marker sit FAR RIGHT. */}
-      <CreatorRow
-        ref={pfpRef}
-        creator={vm.creator}
-        onDemoProfile={onDemoProfile}
-        className="mt-[9px]"
-        truncateHandle={10}
-        trailing={<CueFeatureGlyphs features={vm.features} />}
-      />
+          cashback precedence) + the USDC pair marker sit FAR RIGHT.
+          `hideCreator` (default false → unchanged for every existing caller)
+          drops the row entirely when the launch has no resolvable identity —
+          absence is honest, a "demo creator" toast on a real launch is not. */}
+      {!hideCreator && (
+        <CreatorRow
+          ref={pfpRef}
+          creator={vm.creator}
+          onDemoProfile={onDemoProfile}
+          className="mt-[9px]"
+          truncateHandle={10}
+          trailing={<CueFeatureGlyphs features={vm.features} />}
+        />
+      )}
 
       {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right
           (founder, 2026-08-03). The timeline layout above renders no row

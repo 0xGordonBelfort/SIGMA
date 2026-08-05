@@ -27,24 +27,51 @@
 // is already minimized, and when there is no LiveRoomProvider above at all
 // (useOptionalLiveRoom returns null on surfaces that never mount one, e.g.
 // standalone preview routes).
+//
+// ── IT ALSO ANSWERS A QUESTION (2026-08-05) ───────────────────────────────
+// The return value is not decoration: the For You Creators grid BRANCHES on
+// it. Tapping a creator cue card there either populates the Docking Station
+// with the semi-expanded trade ticket, or — when a live room is already
+// occupying that column — routes straight to the full trading view. Those are
+// the same two states this hook already had to distinguish in order to decide
+// whether to minimize, so it reports them rather than making every caller
+// re-derive them from useOptionalLiveRoom():
+//
+//   TRUE  — there WAS a room on a real surface (dock or modal) and we just
+//           collapsed it to the bubble. Read it as "the dock column is spoken
+//           for; do not try to put anything else in it."
+//   FALSE — no provider, no room, or the room is ALREADY a floating bubble.
+//           Read it as "the dock column is free."
+//
+// Note the deliberate asymmetry: an already-minimized room returns FALSE even
+// though a room exists. A bubble does not occupy the dock column, so the semi
+// view can take it — and there is nothing to hand off, which is what this hook
+// is named after.
 
 import { useCallback } from "react";
 import { useOptionalLiveRoom } from "./LiveRoomController";
 
 /**
  * Returns a function to call immediately BEFORE navigating away to a page that
- * has no Docking Station column. Collapses a live room to its floating bubble
- * so it survives the navigation instead of re-hosting itself as a modal over
- * the destination.
+ * has no Docking Station column — or before claiming the dock column for
+ * something else. Collapses a live room to its floating bubble so it survives
+ * the navigation instead of re-hosting itself as a modal over the destination.
+ *
+ * @returns `true` when a room was actually occupying a surface and has just
+ *          been handed off to the bubble; `false` when there was nothing to
+ *          hand off (no room, or it was already minimized).
  */
-export function useHandOffLiveRoom(): () => void {
+export function useHandOffLiveRoom(): () => boolean {
   const room = useOptionalLiveRoom();
   return useCallback(() => {
     // No provider on this surface, or nothing playing → nothing to hand off.
-    if (!room?.roomId) return;
+    if (!room?.roomId) return false;
     // Already a bubble. Calling minimize() again is harmless, but returning
-    // early keeps this honest about being a no-op in the common case.
-    if (room.surface === "minimized") return;
+    // early keeps this honest about being a no-op in the common case — and
+    // FALSE is the correct answer for the branching callers: a bubble is not
+    // sitting in the dock column, so the column is still available.
+    if (room.surface === "minimized") return false;
     room.minimize();
+    return true;
   }, [room]);
 }
