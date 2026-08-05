@@ -19,6 +19,7 @@ import { Video, VideoOff } from "lucide-react";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { CamAvatar } from "./CamAvatar";
+import { useSpeakerBubbles } from "@/lib/liveroom/useSpeakerBubbles";
 import { cn } from "@/lib/utils";
 
 export type VideoParticipant = {
@@ -133,6 +134,22 @@ function VideoStageTile({
   } = participant;
   const isLg = chipSize === "lg";
   const isXs = chipSize === "xs";
+  // "Show Speaker Bubbles" (⋯ → main page, host-only). OFF → the @handle bubble
+  // and its lower-third scrim are not rendered at all. Read here rather than
+  // threaded as a prop because this tile is the ONE place the bubble is drawn,
+  // for all 13 content modes — a prop would have to be plumbed through
+  // ContentSlot, ChartSurface, FacecamArea and four streamer layouts to reach
+  // the same node. Same reasoning (and the same localStorage two-channel sync)
+  // as useSigmaOverlays, which the ⋯ menu writes and the chat drawer reads.
+  const { enabled: bubblesEnabled, hydrated: bubblesHydrated } =
+    useSpeakerBubbles();
+  // `hydrated` guards an SSR FLASH, not the gate itself. The preference lives in
+  // localStorage, so the server always renders the default-ON branch: a host who
+  // turned bubbles OFF got them painted on every hard load until hydration swept
+  // them away. Waiting for hydration costs nothing when they are ON — the bubble
+  // starts at opacity 0 and only reveals when `speaking` goes true, which is a
+  // client-driven signal that cannot fire before hydration anyway.
+  const showBubbles = bubblesEnabled && bubblesHydrated;
   // Local tile only (onToggleCamera is passed): tapping the top-left slash
   // button while the camera is OFF opens a small "turn on your camera?" prompt
   // (the mock stand-in for the browser's camera-permission ask) before the live
@@ -285,58 +302,75 @@ function VideoStageTile({
         </div>
       )}
 
-      {/* Lower-third scrim — a subtle bottom fade so the bubbles read over any
-          camera frame. Fades in/out WITH the labels, so an idle tile shows
-          clean, unobstructed video. */}
-      <div
-        className={cn(
-          "absolute inset-x-0 bottom-0 pointer-events-none z-10",
-          fade
-        )}
-        aria-hidden
-        style={{
-          height: isLg ? 92 : isXs ? 46 : 58,
-          background:
-            "linear-gradient(0deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.10) 60%, rgba(0,0,0,0) 100%)",
-        }}
-      />
-
-      {/* @handle bubble — bottom-left, the ONLY label over the video. Compact
-          borderless black-gradient pill: @handle + Delta / gold-check badges.
-          Width-capped + truncated so a long handle stays tidy on a narrow tile. */}
-      <div
-        className={cn(
-          "absolute z-20 pointer-events-none rounded-lg",
-          isLg
-            ? "bottom-3 left-3 px-2 py-1"
-            : isXs
-              ? // Streamer Mode 4's small boxes: lowered ~4px + tighter padding.
-                "bottom-1 left-1.5 px-1 py-[1px]"
-              : "bottom-2 left-2 px-1.5 py-0.5",
-          fade
-        )}
-        style={{ ...bubbleBg, maxWidth: "64%" }}
-      >
-        <div className="flex items-center gap-1 min-w-0">
-          <span
+      {/* ── SPEAKER BUBBLE ────────────────────────────────────────────────
+          Gated by "Show Speaker Bubbles" (⋯ → main page, host-only). OFF →
+          NEITHER node is rendered: no zero-opacity leftovers, nothing in the
+          accessibility tree, nothing for a capture to composite. ON → exactly
+          the previous behaviour, byte for byte — the reveal-on-`speaking` /
+          fade-after-4s effect above is untouched, so flipping the switch back
+          on restores the live fade mid-cycle rather than restarting it.
+          `data-speaker-bubble` is the stable hook the gate is verified with. */}
+      {showBubbles && (
+        <>
+          {/* Lower-third scrim — a subtle bottom fade so the bubbles read over
+              any camera frame. Fades in/out WITH the labels, so an idle tile
+              shows clean, unobstructed video. It exists ONLY to keep the bubble
+              legible, so it leaves with the bubble: left behind on its own it
+              would be an unexplained dark band pulsing at the bottom of a tile
+              that has no label. */}
+          <div
+            data-speaker-bubble="scrim"
             className={cn(
-              "font-bold text-white tracking-tight leading-none shrink-0",
-              isLg ? "text-[13px]" : isXs ? "text-[10px]" : "text-[11px]"
+              "absolute inset-x-0 bottom-0 pointer-events-none z-10",
+              fade
             )}
+            aria-hidden
+            style={{
+              height: isLg ? 92 : isXs ? 46 : 58,
+              background:
+                "linear-gradient(0deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.10) 60%, rgba(0,0,0,0) 100%)",
+            }}
+          />
+
+          {/* @handle bubble — bottom-left, the ONLY label over the video. Compact
+              borderless black-gradient pill: @handle + Delta / gold-check badges.
+              Width-capped + truncated so a long handle stays tidy on a narrow tile. */}
+          <div
+            data-speaker-bubble="chip"
+            className={cn(
+              "absolute z-20 pointer-events-none rounded-lg",
+              isLg
+                ? "bottom-3 left-3 px-2 py-1"
+                : isXs
+                  ? // Streamer Mode 4's small boxes: lowered ~4px + tighter padding.
+                    "bottom-1 left-1.5 px-1 py-[1px]"
+                  : "bottom-2 left-2 px-1.5 py-0.5",
+              fade
+            )}
+            style={{ ...bubbleBg, maxWidth: "64%" }}
           >
-            @{truncateHandle(host.username)}
-          </span>
-          {host.badges && host.badges.length > 0 && (
-            <span className="shrink-0">
-              <BadgeRow
-                badges={host.badges}
-                size={isLg ? 14 : isXs ? 11 : 12}
-                max={2}
-              />
-            </span>
-          )}
-        </div>
-      </div>
+            <div className="flex items-center gap-1 min-w-0">
+              <span
+                className={cn(
+                  "font-bold text-white tracking-tight leading-none shrink-0",
+                  isLg ? "text-[13px]" : isXs ? "text-[10px]" : "text-[11px]"
+                )}
+              >
+                @{truncateHandle(host.username)}
+              </span>
+              {host.badges && host.badges.length > 0 && (
+                <span className="shrink-0">
+                  <BadgeRow
+                    badges={host.badges}
+                    size={isLg ? 14 : isXs ? 11 : 12}
+                    max={2}
+                  />
+                </span>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

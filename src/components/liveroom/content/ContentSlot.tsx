@@ -107,6 +107,9 @@ import {
   SuperChatSlideIn,
   type IncomingSuperChat,
 } from "../money/SuperChatSlideIn";
+// The host's "Super Chat Screen Slides" switch — written by the ⋯ menu's Max AI
+// section, read here. Suppresses the SLIDE ONLY, never the Super Chat.
+import { useSuperChatSlides } from "@/lib/liveroom/useSuperChatSlides";
 // The app-standard static green line chart (same one on the cue cards / Decks
 // drawer) — used for the pinned token/chart bubbles.
 import { Sparkline } from "@/components/streams/Sparkline";
@@ -339,6 +342,22 @@ export function ContentSlot({
       ];
     });
   };
+  /* ── "Super Chat Screen Slides" (⋯ → Max AI, host-only) ────────────────
+     OFF suppresses the SLIDE ONLY. `incomingSuperChat` is deliberately left
+     alone: the parent still fires it, still files it into the drawer's Super
+     Chats pager, still reads it aloud, still awards diamonds. Nothing about the
+     Super Chat is swallowed — only the 52px bar that flies across the video.
+
+     `slideActive` (not the raw prop) is what the rest of the panel reacts to,
+     because two things currently get out of the SLIDE's way: the Video + Chart
+     tile chrome (`superChatActive`) and the draggable overlay bubbles
+     (`hidden`). With slides off there is no bar to make room for, so making
+     them duck anyway would leave the room visibly reacting to an animation that
+     never plays. The typewriter overlay keeps its own independent claim on both
+     — it is a separate Max AI toggle and this switch must not touch it. */
+  const { enabled: superChatSlides } = useSuperChatSlides();
+  const slideActive = superChatSlides && !!incomingSuperChat;
+
   // Ids removed from the pagers via the ⋮ menu's Unpin action.
   const [dismissed, setDismissed] = useState<string[]>([]);
   // Charts pinned (by ticker) via the chart's pin dot → shown in the drawer's
@@ -546,7 +565,7 @@ export function ContentSlot({
             hostCameraOn={hostCameraOn}
             pinnedCharts={pinnedCharts}
             onToggleChartPin={canPin ? toggleChartPin : undefined}
-            superChatActive={!!incomingSuperChat || !!overlaySuperChat}
+            superChatActive={slideActive || !!overlaySuperChat}
           />
         </div>
 
@@ -598,7 +617,7 @@ export function ContentSlot({
               data={ov}
               panelRef={panelRef}
               scale={fullscreen ? 1.3 : 1}
-              hidden={!!incomingSuperChat || !!overlaySuperChat}
+              hidden={slideActive || !!overlaySuperChat}
               onMove={(x, y) =>
                 setOverlays((prev) =>
                   prev.map((o) => (o.key === ov.key ? { ...o, x, y } : o))
@@ -712,7 +731,11 @@ export function ContentSlot({
             two treatments never stack on top of each other at the same spot —
             "Show as Overlay" replaces the slide-in for that chat. Its Σ logo
             manually reads the chat aloud with Max AI. */}
-        {!drawerOpen && !overlaySuperChat && (
+        {/* …and suppressed entirely while "Super Chat Screen Slides" is OFF.
+            NOT MOUNTED — no zero-opacity bar, no aria-live announcement. The
+            Super Chat itself is untouched: it still lands in the drawer pager,
+            still reads aloud, still awards. */}
+        {!drawerOpen && !overlaySuperChat && superChatSlides && (
           <SuperChatSlideIn
             sc={incomingSuperChat ?? null}
             onRead={onReadSuperChat}
