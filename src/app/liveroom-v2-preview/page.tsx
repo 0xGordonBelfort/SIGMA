@@ -8,6 +8,7 @@ import {
   NewLiveRoomPreview,
   type PreviewCurrentUser,
 } from "@/components/liveroom/NewLiveRoomPreview";
+import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
 import { Orbitron } from "next/font/google";
@@ -61,7 +62,23 @@ export default async function LiveRoomV2PreviewPage() {
       className={`${tickerFont.variable} min-h-screen w-full flex items-center justify-center py-8 px-4`}
       style={{ background: "#0b0b0b" }}
     >
-      <NewLiveRoomPreview currentUser={currentUser} />
+      {/* DiamondRewardsProvider — WITHOUT this the sandbox silently swallows
+          every reward. useDiamondRewards() returns null outside a provider and
+          each caller no-ops by design, so a heart tap in here produced no
+          burst, no flyers and no floating ♥ — while the identical code worked
+          in the real room, which gets the provider from AppShell. That made the
+          drawer hearts look broken on the one route used to review them.
+
+          NOTE ON THE SECOND DIAMOND: the bus flies one diamond to whichever
+          element registered itself as the PTS counter (AppShell's footer). This
+          sandbox has no footer, so `pickVisibleCounter()` finds nothing and the
+          bus SKIPS that leg — deliberately, and gracefully. What renders here is
+          the ♥ flutter, the burst at the tap point, and the diamond flying to
+          the card's own ◆. To see the full two-flight version, open the room
+          inside the app shell (/preview?view=foryou → Live Spaces → join). */}
+      <DiamondRewardsProvider>
+        <NewLiveRoomPreview currentUser={currentUser} />
+      </DiamondRewardsProvider>
     </main>
   );
 }
