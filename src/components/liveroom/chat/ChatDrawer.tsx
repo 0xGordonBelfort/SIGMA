@@ -62,6 +62,9 @@ import {
 // Read straight from the store (the same way the ⋯ menu reads the host's saved
 // overlays) rather than threaded down as a prop — see the store's header.
 import { useSigmaOverlaysEnabled } from "@/lib/liveroom/useSigmaOverlays";
+// The voice layer's silence gate. This drawer owns the PRIVATE axis — see the
+// effect in StageChatTab for why it is pushed rather than read.
+import { setVoiceGate } from "@/components/max/maxVoice";
 import { DEMO_MODE } from "@/lib/demoMode";
 // The canonical demo cast — the same eight personas the feed, the leaderboard
 // and the live-space cards use. The room's seeded stage chat reads from here
@@ -713,6 +716,22 @@ export function StageChatTab({
   // (stage-only, rendered blue, Max stays silent).
   const [visibility, setVisibility] = useState<"public" | "private">("public");
   const [visMenuOpen, setVisMenuOpen] = useState(false);
+
+  // ⚠️ PUSH THE AUTHORITATIVE PRIVATE STATE INTO THE VOICE LAYER.
+  // This control is the source of truth for "Max stays silent", but until now
+  // it only decided whether the CHAT rendered a reply — the voice layer had no
+  // idea it existed, so the Super Chat read-aloud path kept talking straight
+  // through private mode. `setVoiceGate` is the one place that answers "may Max
+  // speak?", and flipping to private cancels anything mid-utterance.
+  //
+  // On unmount we clear OUR axis rather than blanket-unsilencing: leaving
+  // privateMode stuck true would mute Max everywhere once this drawer closed.
+  useEffect(() => {
+    setVoiceGate({ privateMode: visibility === "private" });
+  }, [visibility]);
+  useEffect(() => {
+    return () => setVoiceGate({ privateMode: false });
+  }, []);
   // Mic = Max speech-to-speech. Real STT/TTS lives in the room (useStageVoice
   // + speakText); the preview toggles a listening state so the flow reads.
   const [listening, setListening] = useState(false);

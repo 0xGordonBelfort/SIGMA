@@ -77,6 +77,7 @@ import {
   cancelSpeech,
   prewarmSpeech,
   speakText,
+  setVoiceGate,
 } from "@/components/max/maxVoice";
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
@@ -262,6 +263,25 @@ export function MaxStageChatDrawer({
   // gives hosts + cohosts a private back-channel inside the
   // shared stage chat without triggering Max.
   const [privateMode, setPrivateMode] = useState<boolean>(false);
+
+  // ⚠️ THIS DRAWER IS THE SUPER-CHAT READ-ALOUD PATH (see the speakText call
+  // below). Both of its switches are authoritative for "may Max talk?", and
+  // NEITHER reached the voice layer: `voiceOn` only decided whether this
+  // component chose to call speakText for a NEW reply, and `privateMode` only
+  // told the SERVER to skip the LLM. So an utterance already in flight kept
+  // playing, and any other entry point into speakText ignored both. That is the
+  // shape of the "Max would not shut up" incident.
+  //
+  // Pushing them into the gate makes flipping either one cut him off mid-word
+  // (setVoiceGate cancels on the transition into silence).
+  useEffect(() => {
+    setVoiceGate({ muted: !voiceOn, privateMode });
+  }, [voiceOn, privateMode]);
+  // Clear OUR axes on unmount so closing this drawer cannot leave Max
+  // permanently silent everywhere else.
+  useEffect(() => {
+    return () => setVoiceGate({ muted: false, privateMode: false });
+  }, []);
   // Pin keeps the drawer open against user-driven dismiss gestures
   // (backdrop click + Escape). The parent's own forced-close path
   // (parent setMaxChatOpen(false)) is NOT gated — pin is about
