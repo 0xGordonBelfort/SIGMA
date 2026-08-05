@@ -75,7 +75,10 @@ import {
 import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
 import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
-import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import {
+  useCardEngagement,
+  type EngagementBaseline,
+} from "@/components/cuecards/useCardEngagement";
 // Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
 // triggers the same purchase execution flow as /diamonds.
@@ -1735,37 +1738,125 @@ function CueAvatar({ name, hue }: { name: string; hue: number }) {
 // DiamondRewards bus) to the drawer bubbles it reuses.
 export const DeckHeartContext = createContext<(() => void) | null>(null);
 
+/* ── Card-tab engagement scope ────────────────────────────────────────────
+ *
+ * The four CARD tabs (Liquidity Pools · Creator Tokens · Pre-Sales ·
+ * Predictions) used to run their ♥ off a LOCAL `bump` counter plus a bare
+ * `DeckHeartContext` call: the number moved and the room floated an emoji,
+ * but nothing ever reached the app-wide DiamondRewards bus — no burst, no
+ * flying diamonds, no PTS credit. This context carries the REAL
+ * `useCardEngagement` store (the same one the DEX rows list and every
+ * sibling cue-card grid ride) down to `CueStats`, so a tap in the drawer
+ * behaves EXACTLY like a tap on a cue card anywhere else in the app:
+ *
+ *   • the app-standard 1h `sigma:heart:<id>` cooldown + its toast,
+ *   • the CueHeart ledger (POST /api/cue-hearts, 401 → local-optimistic),
+ *   • `rewards.rewardFromHeart` → heart flutters up from the tapped ♥, the
+ *     burst erupts there, one diamond flies to THAT card's own ◆ counter and
+ *     one to the footer PTS counter (which increments).
+ *
+ * `null` (no scope) keeps the old local-bump behaviour, so the exported
+ * TokenCard / PredictionCard / PoolCard still work when mounted standalone
+ * (the cue-card review catalog, the dock's Live Tokens module).
+ */
+type DeckCardEngagement = ReturnType<typeof useCardEngagement>;
+const DeckCardEngagementContext = createContext<DeckCardEngagement | null>(
+  null
+);
+
+/** Mounts one engagement store for a card tab and provides it to every
+ *  CueStats below. Rendered INSIDE each panel so it re-mounts on tab change
+ *  and re-hydrates the localStorage cooldown + the ledger totals — a heart
+ *  sent on the DEX rows tab is therefore already "spent" when you come back
+ *  to Creator Tokens. Renders no DOM of its own (the toast is a portal), so
+ *  panel layout is untouched. */
+function CardEngagementScope({
+  items,
+  children,
+}: {
+  items: EngagementBaseline[];
+  children: ReactNode;
+}) {
+  const eng = useCardEngagement(items);
+  return (
+    <DeckCardEngagementContext.Provider value={eng}>
+      {children}
+      {eng.toastPortal}
+    </DeckCardEngagementContext.Provider>
+  );
+}
+
 // The ◆ (diamonds) / ♥ (hearts) engagement row that closes every cue card. The
-// ♥ is INTERACTIVE: tapping it bumps this card's heart AND diamond counts (the
-// +1 diamond goes to the creator), pops the heart, and fires the room's
-// floating-heart animation via DeckHeartContext.
-function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
-  const onHeart = useContext(DeckHeartContext);
+// ♥ is INTERACTIVE: tapping it runs the app-standard heart reward — the heart
+// flutters up from the ♥ itself, the diamond burst erupts there, one diamond
+// flies to THIS card's ◆ counter (bumping it) and one to the user's PTS
+// counter — plus the room's floating ❤️ over the video via DeckHeartContext.
+//
+// Rect scoping: the ◆ we hand the bus is found by climbing to THIS row's own
+// `[data-cue-stats]` wrapper and querying inside it. The ♥ and the ◆ are
+// siblings under that wrapper, so card A's heart can never resolve card B's
+// ◆ — no ancestor walk, no "more than one match" ambiguity to guard against.
+function CueStats({
+  id,
+  hearts,
+  diamonds,
+}: {
+  /** Engagement subject key — token MINT, market id, or pool id. Drives the
+   *  shared store, the 1h cooldown stamp and the CueHeart ledger row. */
+  id: string;
+  hearts: number;
+  diamonds: number;
+}) {
+  const onRoomHeart = useContext(DeckHeartContext);
+  const eng = useContext(DeckCardEngagementContext);
   const [bump, setBump] = useState(0);
   const [pop, setPop] = useState(false);
-  const tap = (e: ReactMouseEvent) => {
+  // With a scope the counts come from the shared store (baseline + ledger +
+  // this session's taps); without one we fall back to the old local bump.
+  const heartCount = eng ? eng.heartsOf(id, hearts) : hearts + bump;
+  const diamondCount = eng ? eng.diamondsOf(id, diamonds) : diamonds + bump;
+  const tap = (e: ReactMouseEvent<HTMLButtonElement>) => {
     e.stopPropagation(); // don't open the card's detail view
-    setBump((b) => b + 1);
+    if (eng) {
+      // On cooldown the store only toasts — don't pop the ♥ or float a room
+      // heart, which would imply a heart that was never sent.
+      if (eng.isHearted(id)) {
+        eng.onHeart(id, { heartRect: null, diamondRect: null });
+        return;
+      }
+      const row = e.currentTarget.closest("[data-cue-stats]");
+      const dEl = row?.querySelector("[data-cue-diamond]") ?? null;
+      eng.onHeart(id, {
+        heartRect: e.currentTarget.getBoundingClientRect(),
+        diamondRect: dEl?.getBoundingClientRect() ?? null,
+      });
+    } else {
+      setBump((b) => b + 1);
+    }
     setPop(true);
-    onHeart?.(); // float a heart up + creator earns their diamond
+    onRoomHeart?.(); // ❤️ floats up over the room's video
     window.setTimeout(() => setPop(false), 260);
   };
   return (
-    <div className="mt-1 flex items-center justify-between gap-1.5 leading-none">
+    <div
+      data-cue-stats
+      className="mt-1 flex items-center justify-between gap-1.5 leading-none"
+    >
       <span
+        data-cue-diamond
         className="inline-flex items-center gap-1 text-[11px] font-bold text-green-300"
-        title={`${fmtCount(diamonds + bump)} diamonds`}
+        title={`${fmtCount(diamondCount)} diamonds`}
       >
         <Gem size={11} />
-        <span key={diamonds + bump} className="sigma-count-pop tabular-nums">
-          {fmtCount(diamonds + bump)}
+        <span key={diamondCount} className="sigma-count-pop tabular-nums">
+          {fmtCount(diamondCount)}
         </span>
       </span>
       <button
         type="button"
         onClick={tap}
         aria-label="Send a heart"
-        title={`${fmtCount(hearts + bump)} hearts — tap to send one`}
+        title={`${fmtCount(heartCount)} hearts — tap to send one`}
         className={cn(
           "inline-flex items-center gap-1 text-[11px] font-bold text-rose-300 transition active:scale-90 hover:text-rose-200",
           pop && "scale-110"
@@ -1779,8 +1870,8 @@ function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
             pop && "scale-125"
           )}
         />
-        <span key={hearts + bump} className="sigma-count-pop tabular-nums">
-          {fmtCount(hearts + bump)}
+        <span key={heartCount} className="sigma-count-pop tabular-nums">
+          {fmtCount(heartCount)}
         </span>
       </button>
     </div>
@@ -1818,6 +1909,15 @@ const heartsFor = (l: FakeSigmaLaunch) =>
   Math.max(24, Math.round(l.marketCapUsd / 2600));
 const diamondsFor = (l: FakeSigmaLaunch) =>
   Math.max(8, Math.round(l.volumeUsd24h / 1400));
+// Same idea for markets + pools, hoisted out of the cards so each panel can
+// build the ENGAGEMENT BASELINE (id + hearts + diamonds) it hands the shared
+// store from exactly the numbers its cards render.
+const marketHeartsFor = (m: DeckMarket) =>
+  Math.max(24, Math.round(m.volumeUsd / 90));
+const marketDiamondsFor = (m: DeckMarket) =>
+  Math.max(8, Math.round(m.volumeUsd / 420));
+const poolDiamondsFor = (p: DeckPool) =>
+  Math.max(6, Math.round(p.volume24hUsd / 2200));
 
 // The ⋯ trigger, rendered on every card. Reports its rect so the shared menu
 // anchors next to it.
@@ -2110,10 +2210,14 @@ export function DexPanel({
                   aria-label={`Heart $${vm.ticker} — earn a diamond`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    // The diamond explosion originates from the ◆ counter
-                    // (bottom-left art overlay) and one "+1" flies to the token
-                    // art (the creator) — both located via scoped data-attrs so
-                    // the FX targets their real on-screen (scaled) positions.
+                    // The burst + both flyers originate at the ♥ that was
+                    // tapped; one diamond lands on this row's own ◆ counter
+                    // (the bottom-left art overlay) and one on the footer PTS
+                    // counter (041d584 inverted the bus — creatorRect is still
+                    // accepted but is no longer a flight target). Both rects
+                    // are located via SCOPED data-attrs inside THIS row so the
+                    // FX target its real on-screen (scaled) positions and can
+                    // never resolve a neighbouring row's.
                     const row = e.currentTarget.closest("[data-dex-row]");
                     const dEl = row?.querySelector("[data-cue-diamond]");
                     const aEl = row?.querySelector("[data-cue-art]");
@@ -2184,38 +2288,51 @@ function CardGridPanel({
       t.name.toLowerCase().includes(q)
   );
   const rows = chunk2(shown);
+  // Baseline off the UNFILTERED list so typing in search never changes the
+  // store's id set (which would re-fire the ledger hydration mid-keystroke).
+  const engagementBaseline = useMemo<EngagementBaseline[]>(
+    () =>
+      launches.map((l) => ({
+        id: l.mint,
+        hearts: heartsFor(l),
+        diamonds: diamondsFor(l),
+      })),
+    [launches]
+  );
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      {/* Vertical snap scrolling — each gesture lands on a whole pair of cards
-          (snap-always = scroll-snap-stop, scroll-pt matches the top pad so the
-          first row aligns cleanly; no half-cards left resting at the top). The
-          per-panel search row moved to the header, freeing this vertical space
-          so the cards get a comfortable cushion above + below. */}
-      <div className={DECK_CARD_SCROLLER}>
-        {rows.map((pair, i) => (
-          <div
-            key={i}
-            className={DECK_CARD_ROW}
-            style={{ maxWidth: DECK_CARD_ROW_FIT }}
-          >
-            {pair.map((l) => (
-              <TokenCard
-                key={l.mint}
-                launch={l}
-                tone={tone}
-                onOpen={onOpen}
-                onMenu={onMenu}
-              />
-            ))}
-          </div>
-        ))}
-        {shown.length === 0 && (
-          <div className="pt-8 text-center text-[12px] text-ink-500">
-            Nothing here yet.
-          </div>
-        )}
+    <CardEngagementScope items={engagementBaseline}>
+      <div className="flex-1 min-h-0 flex flex-col">
+        {/* Vertical snap scrolling — each gesture lands on a whole pair of
+            cards (snap-always = scroll-snap-stop, scroll-pt matches the top
+            pad so the first row aligns cleanly; no half-cards left resting at
+            the top). The per-panel search row moved to the header, freeing
+            this vertical space so the cards get a comfortable cushion. */}
+        <div className={DECK_CARD_SCROLLER}>
+          {rows.map((pair, i) => (
+            <div
+              key={i}
+              className={DECK_CARD_ROW}
+              style={{ maxWidth: DECK_CARD_ROW_FIT }}
+            >
+              {pair.map((l) => (
+                <TokenCard
+                  key={l.mint}
+                  launch={l}
+                  tone={tone}
+                  onOpen={onOpen}
+                  onMenu={onMenu}
+                />
+              ))}
+            </div>
+          ))}
+          {shown.length === 0 && (
+            <div className="pt-8 text-center text-[12px] text-ink-500">
+              Nothing here yet.
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </CardEngagementScope>
   );
 }
 
@@ -2328,7 +2445,11 @@ export function TokenCard({
           @{launch.creator}
         </span>
       </div>
-      <CueStats hearts={heartsFor(launch)} diamonds={diamondsFor(launch)} />
+      <CueStats
+        id={launch.mint}
+        hearts={heartsFor(launch)}
+        diamonds={diamondsFor(launch)}
+      />
     </div>
   );
 }
@@ -2343,25 +2464,36 @@ function PredictionsPanel({
   onMenu: (rect: DOMRect) => void;
 }) {
   const rows = chunk2(MARKETS);
+  const engagementBaseline = useMemo<EngagementBaseline[]>(
+    () =>
+      MARKETS.map((m) => ({
+        id: m.id,
+        hearts: marketHeartsFor(m),
+        diamonds: marketDiamondsFor(m),
+      })),
+    []
+  );
   return (
-    <div className={DECK_CARD_SCROLLER}>
-      {rows.map((pair, i) => (
-        <div
-          key={i}
-          className={DECK_CARD_ROW}
-          style={{ maxWidth: DECK_CARD_ROW_FIT }}
-        >
-          {pair.map((m) => (
-            <PredictionCard
-              key={m.id}
-              market={m}
-              onOpen={onOpen}
-              onMenu={onMenu}
-            />
-          ))}
-        </div>
-      ))}
-    </div>
+    <CardEngagementScope items={engagementBaseline}>
+      <div className={DECK_CARD_SCROLLER}>
+        {rows.map((pair, i) => (
+          <div
+            key={i}
+            className={DECK_CARD_ROW}
+            style={{ maxWidth: DECK_CARD_ROW_FIT }}
+          >
+            {pair.map((m) => (
+              <PredictionCard
+                key={m.id}
+                market={m}
+                onOpen={onOpen}
+                onMenu={onMenu}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </CardEngagementScope>
   );
 }
 
@@ -2531,8 +2663,9 @@ export function PredictionCard({
         />
       </div>
       <CueStats
-        hearts={Math.max(24, Math.round(market.volumeUsd / 90))}
-        diamonds={Math.max(8, Math.round(market.volumeUsd / 420))}
+        id={market.id}
+        hearts={marketHeartsFor(market)}
+        diamonds={marketDiamondsFor(market)}
       />
     </div>
   );
@@ -2559,27 +2692,38 @@ function LiquidityPanel({
       p.quote.toLowerCase().includes(q)
   );
   const rows = chunk2(shown);
+  const engagementBaseline = useMemo<EngagementBaseline[]>(
+    () =>
+      POOLS.map((p) => ({
+        id: p.id,
+        hearts: heartsFor(p.launch),
+        diamonds: poolDiamondsFor(p),
+      })),
+    []
+  );
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      <div className={DECK_CARD_SCROLLER}>
-        {rows.map((pair, i) => (
-          <div
-            key={i}
-            className={DECK_CARD_ROW}
-            style={{ maxWidth: DECK_CARD_ROW_FIT }}
-          >
-            {pair.map((p) => (
-              <PoolCard key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
-            ))}
-          </div>
-        ))}
-        {shown.length === 0 && (
-          <div className="pt-8 text-center text-[12px] text-ink-500">
-            No pools found.
-          </div>
-        )}
+    <CardEngagementScope items={engagementBaseline}>
+      <div className="flex-1 min-h-0 flex flex-col">
+        <div className={DECK_CARD_SCROLLER}>
+          {rows.map((pair, i) => (
+            <div
+              key={i}
+              className={DECK_CARD_ROW}
+              style={{ maxWidth: DECK_CARD_ROW_FIT }}
+            >
+              {pair.map((p) => (
+                <PoolCard key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
+              ))}
+            </div>
+          ))}
+          {shown.length === 0 && (
+            <div className="pt-8 text-center text-[12px] text-ink-500">
+              No pools found.
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </CardEngagementScope>
   );
 }
 
@@ -2650,8 +2794,9 @@ export function PoolCard({
         </span>
       </div>
       <CueStats
+        id={pool.id}
         hearts={heartsFor(launch)}
-        diamonds={Math.max(6, Math.round(pool.volume24hUsd / 2200))}
+        diamonds={poolDiamondsFor(pool)}
       />
     </div>
   );
