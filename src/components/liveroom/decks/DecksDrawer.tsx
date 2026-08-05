@@ -2933,11 +2933,20 @@ function AddLiquidityView({
             made.
           </p>
         )}
+        {/* APP-STANDARD GREEN CTA, NO GLOW. This was the file's only teal
+            button — bg-teal-400 with a 16px teal boxShadow — while every other
+            actionable CTA in the drawer uses the house
+            `bg-green-500 text-black hover:bg-green-400` recipe (see the pool
+            row's Add-Liquidity chip and the detail view's Trade → Swap).
+            Geometry (w-full h-12 rounded-2xl) is unchanged, so only the colour
+            and the glow move.
+            NOTE: the Trade → Swap CTA below still carries its own
+            `0 0 16px` glow — flagged for the founder rather than restyled here,
+            since he named this button specifically. */}
         <button
           type="button"
           onClick={() => setNotLive(true)}
-          className="w-full h-12 rounded-2xl bg-teal-400 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-teal-300 active:scale-[0.99] transition"
-          style={{ boxShadow: "0 0 16px rgba(45,212,191,0.4)" }}
+          className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-green-400 active:scale-[0.99] transition"
         >
           <Droplet size={15} fill="currentColor" />
           Add Liquidity
