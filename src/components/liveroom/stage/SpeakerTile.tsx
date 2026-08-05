@@ -103,19 +103,32 @@ export function SpeakerTile({
           "relative w-full aspect-square rounded-xl overflow-hidden bg-ink-900 cursor-pointer",
           // Audio-mode tile chrome. The green ring + glow is the SOLE
           // "speaking" signal — it shows ONLY when the person is UNMUTED
-          // (micOn). Muted speakers, listeners, and a muted host all get the
-          // same quiet white hairline; there is no role-based glow anymore.
+          // (micOn), whatever their role. A muted host looks exactly like a
+          // muted listener, because on this stage the only thing worth
+          // signalling is who can currently be heard.
           //   • Hand raised → soft amber ring (asking to speak; takes
           //     priority so a raised hand still reads even if unmuted).
           //   • Unmuted (micOn) → green ring + green glow = "speaking".
-          //   • Everyone else → subtle white hairline, no glow.
+          //   • Muted → NOTHING. No ring, no glow, no hairline.
+          //
+          // The bare avatar for muted is deliberate (founder 2026-08-05).
+          // There used to be a `ring-1 ring-white/15` hairline here, which is
+          // what a muted host still showed: a visible border, just a quieter
+          // one. "No glow and no border" means the tile carries no ring at
+          // all, so the green genuinely means "this person is live".
+          //
+          // ⚠️ THE AMBER RAISED-HAND RING SURVIVES ON PURPOSE. A listener with
+          // their hand up is muted by definition, so a literal "muted → no
+          // border" would erase the only cue that anyone is asking to speak,
+          // and hosts moderate off it. It is amber, not the green speaking
+          // ring, so it is not the border this change is about.
           // Other modes (role undefined) keep the original green-or-ink ring.
           role !== undefined
             ? raisedHand
               ? "ring-1 ring-amber-300/70"
               : micOn === true
                 ? "ring-2 ring-green-500/70"
-                : "ring-1 ring-white/15"
+                : ""
             : greenBorder
               ? "ring-2 ring-green-500"
               : "ring-1 ring-ink-700"
@@ -133,8 +146,18 @@ export function SpeakerTile({
                 }
               : micOn === true
                 ? {
+                    // ⚠️ THE FIRST LAYER *IS* THE BORDER, and it has to be
+                    // written here. An inline `boxShadow` REPLACES Tailwind's
+                    // ring composite (`ring-*` is itself a box-shadow), so the
+                    // `ring-2 ring-green-500/70` on the className above was
+                    // being silently dropped: measured live, an unmuted tile
+                    // computed to the two glow layers and nothing else — glow,
+                    // no border. Replicating the ring as layer one restores it
+                    // with the same green (green-500 at 70%, 2px), so "green
+                    // border and glow" is now literally what renders.
+                    // ContentSlot's STAGE_GREEN_RING documents this same trap.
                     boxShadow:
-                      "0 0 8px rgba(74, 222, 128, 0.45), 0 0 16px rgba(74, 222, 128, 0.22)",
+                      "0 0 0 2px rgba(34, 197, 94, 0.7), 0 0 8px rgba(74, 222, 128, 0.45), 0 0 16px rgba(74, 222, 128, 0.22)",
                   }
                 : undefined
             : undefined

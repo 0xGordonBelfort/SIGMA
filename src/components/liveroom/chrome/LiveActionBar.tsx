@@ -84,6 +84,23 @@ const SPAM_TITLE: Record<SpamMode, string> = {
   float: "Float — emojis flutter up off the profiles. Tap to turn off",
 };
 
+/* ── The bar's ACTIVE look ────────────────────────────────────────────
+ * Founder 2026-08-05: tapping a bottom-bar button must NOT flip it white.
+ * It keeps its resting ink body and gains a green outline plus a subtle glow.
+ *
+ * One token, used by all four side buttons (chat + mic on the left, plus +
+ * decks on the right), because the previous white was written out three
+ * separate times and they would drift apart again otherwise. The glow is
+ * deliberately softer than the centre Σ's (0.35 alpha at 10px against Σ's
+ * 0.75 at 12px) — these are secondary controls and should not compete with
+ * the one button the bar is built around.
+ *
+ * NOT applied to the muted-mic state, which stays RED. Red is not a white
+ * highlight, it is the room telling a host nobody can hear them, and it is
+ * the one signal in this bar that has to survive a glance. */
+const BAR_ACTIVE =
+  "bg-ink-800 text-white border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.35)]";
+
 /* ── Action bar (in-room) ─────────────────────────────────────────── */
 
 export function LiveActionBar({
@@ -256,7 +273,7 @@ export function LiveActionBar({
               "h-9 w-9 rounded-full inline-flex items-center justify-center transition border",
               isHost
                 ? micOn
-                  ? "bg-white text-black border-white"
+                  ? BAR_ACTIVE
                   : "bg-red-500 text-white border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.5)]"
                 : // Listeners "request to join" — never the muted-mic
                   // slash. A pending request lights the button green
@@ -393,7 +410,7 @@ function RoundIconButton({
         "rounded-full inline-flex items-center justify-center transition border",
         dim,
         active
-          ? "bg-white text-black border-white"
+          ? BAR_ACTIVE
           : "bg-ink-800 text-ink-200 border-ink-600 hover:bg-ink-700",
         disabled && "opacity-40 cursor-not-allowed"
       )}
@@ -455,8 +472,15 @@ function PlusMenuButton({
         title="More"
         aria-expanded={phase !== "closed"}
         className={cn(
-          "rounded-full inline-flex items-center justify-center transition border bg-ink-800 border-ink-600 hover:bg-ink-700",
-          dim
+          "rounded-full inline-flex items-center justify-center transition border",
+          dim,
+          // Open → the same green outline + glow its three siblings use, so
+          // tapping Plus gives the same feedback as tapping Chat, Mic or
+          // Decks. It had none at all before: the popover appeared and the
+          // button that opened it stayed inert.
+          phase !== "closed"
+            ? BAR_ACTIVE
+            : "bg-ink-800 border-ink-600 hover:bg-ink-700"
         )}
       >
         <Plus size={16} className="text-white" />
