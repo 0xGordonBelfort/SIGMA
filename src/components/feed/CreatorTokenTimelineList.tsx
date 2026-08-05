@@ -127,6 +127,7 @@ import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
 import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
 import { CueCardMenu } from "@/components/cuecards/CueCardMenu";
+import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import { shortenWalletAddress } from "@/lib/wallet/connectWallet";
 import type { TokenCueCardVM } from "@/lib/cuecards/types";
 
@@ -217,6 +218,11 @@ export function CreatorTokenTimelineList({
   className,
 }: CreatorTokenTimelineListProps) {
   const router = useRouter();
+  // Tapping a token leaves For You for the expanded trading view, which has no
+  // Docking Station column — so a docked live room would re-host itself as a
+  // MODAL over the trading view. Hand it off to the floating bubble first: the
+  // room stays mounted and audible, it just gets out of the way. See the hook.
+  const handOffLiveRoom = useHandOffLiveRoom();
   const [rows, setRows] = useState<TimelineLaunch[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -443,8 +449,14 @@ export function CreatorTokenTimelineList({
         creatorWallet,
         creatorWalletShort,
       }) => {
-        const open = () =>
-          onOpenToken ? onOpenToken(vm.mint) : router.push(tokenHref(vm.mint));
+        const open = () => {
+          // Before the route change, not after: minimizing first means the
+          // room never renders its modal surface on the destination, so there
+          // is no flash of a sheet over the trading view.
+          handOffLiveRoom();
+          if (onOpenToken) onOpenToken(vm.mint);
+          else router.push(tokenHref(vm.mint));
+        };
         return (
           <div
             key={vm.mint}

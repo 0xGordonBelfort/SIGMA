@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import {
   LiveSpaceCard,
   spaceToEngagementSubject,
@@ -869,6 +870,10 @@ export function DiscoveryCard({
   item: Exclude<FeedItem, { kind: "post" }>;
 }) {
   const router = useRouter();
+  // Same hand-off as the creator-token timeline: the expanded trading view has
+  // no Docking Station column, so a docked live room would re-host itself as a
+  // modal over it. Collapse it to the bubble first — it keeps playing.
+  const handOffLiveRoom = useHandOffLiveRoom();
   // The live-space slot's engagement subject. Memoised on the space id so the
   // row below the card keeps ONE stable subject across re-renders (its
   // hydrate / realtime / viewport effects key off `market.slug`). Computed
@@ -898,10 +903,13 @@ export function DiscoveryCard({
             aria-label={`Open ${item.launch.ticker} on the launchpad`}
             // Same navigation wrapper PostCard's quoted Q-card uses —
             // the timeline cue card renders no internal navigation, so
-            // the wrapper owns the click. tokenHref = the shared V2
-            // trade-view builder (real route on live data, in-page
-            // ?v2= on the mock seam).
-            onClick={() => router.push(tokenHref(item.launch.mint))}
+            // the wrapper owns the click. tokenHref = the shared builder
+            // for the new expanded trading view; there is no longer a
+            // legacy in-page ?v2= branch behind it.
+            onClick={() => {
+              handOffLiveRoom();
+              router.push(tokenHref(item.launch.mint));
+            }}
             onKeyDown={(e) => {
               // Only act on Enter pressed ON the wrapper itself —
               // inner controls (the cue card's star button) stop
@@ -909,6 +917,7 @@ export function DiscoveryCard({
               // here, and acting on it would toggle the favorite
               // AND navigate in the same keypress.
               if (e.key === "Enter" && e.target === e.currentTarget) {
+                handOffLiveRoom();
                 router.push(tokenHref(item.launch.mint));
               }
             }}
