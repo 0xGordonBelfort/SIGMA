@@ -122,7 +122,7 @@ function rgbFor(phase: Phase, result: VaultOutcome | null): string {
 // would get a square halo); the radial glow div behind carries the tier aura instead.
 // Muted + playsInline + autoPlay + loop is the app's canonical recipe for reliable in-page
 // autoplay (iOS Safari + Chrome).
-function TierRevealVideo({ tier }: { tier: DiamondTier }) {
+function TierRevealVideo({ tier, gem = 96, width = "w-40" }: { tier: DiamondTier; gem?: number; width?: string }) {
   const [failed, setFailed] = useState(false);
   const [ready, setReady] = useState(false);
   const ref = useRef<HTMLVideoElement>(null);
@@ -143,7 +143,7 @@ function TierRevealVideo({ tier }: { tier: DiamondTier }) {
   }, []);
 
   if (failed || !base) {
-    return <Gem size={96} strokeWidth={1.25} fill="none" />;
+    return <Gem size={gem} strokeWidth={1.25} fill="none" />;
   }
   return (
     // Keep the placeholder diamond painted until the video can render a frame, so the
@@ -152,7 +152,7 @@ function TierRevealVideo({ tier }: { tier: DiamondTier }) {
     <span className="relative inline-flex items-center justify-center">
       {!ready && (
         <span aria-hidden className="absolute inset-0 grid place-items-center">
-          <Gem size={96} strokeWidth={1.25} fill="none" />
+          <Gem size={gem} strokeWidth={1.25} fill="none" />
         </span>
       )}
       <video
@@ -173,7 +173,7 @@ function TierRevealVideo({ tier }: { tier: DiamondTier }) {
           WebkitMaskImage: "radial-gradient(circle at 50% 50%, #000 74%, transparent 100%)",
           maskImage: "radial-gradient(circle at 50% 50%, #000 74%, transparent 100%)",
         }}
-        className={`block w-40 object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
+        className={`block ${width} object-contain transition-opacity duration-300 ${ready ? "opacity-100" : "opacity-0"}`}
       >
         <source src={`${base}.mp4`} type="video/mp4" />
         <source src={`${base}.webm`} type="video/webm" />
@@ -224,6 +224,12 @@ const RESULT_BTN =
   "inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
 const RESULT_ICON_BTN =
   "inline-flex h-11 w-11 items-center justify-center rounded-full bg-ink-800 text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+// Compact (in-panel) twins of the two result-action button styles — identical
+// tokens, one size down so the same four actions fit a ~518px drawer row.
+const RESULT_BTN_SM =
+  "inline-flex h-9 items-center gap-1.5 rounded-xl bg-ink-800 px-3 text-[12px] font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+const RESULT_ICON_BTN_SM =
+  "inline-flex h-9 w-9 items-center justify-center rounded-full bg-ink-800 text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
 
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
@@ -238,6 +244,8 @@ export function DiamondVault({
   onScan,
   onResult,
   onSell,
+  compact = false,
+  balanceKnown = true,
 }: {
   balance: number;
   /** Green Diamonds THIS viewer pays for one scan. The scan-in price is TIERED by badge
@@ -254,7 +262,24 @@ export function DiamondVault({
   onResult: (outcome: VaultOutcome) => void;
   /** Open the List modal pre-selected to the just-won tier. */
   onSell: (tier: DiamondTier) => void;
+  /** COMPACT (in-panel) rendering — the SAME chamber, scan flow, reveal, error panel
+   *  and result actions, sized for a narrow host like the Live Room's DEX drawer
+   *  (~518×332). It drops only the two desktop side bubbles (Rarity Table / Recent
+   *  Reveals) and neutralises every `lg:` upscale, which is viewport- not
+   *  container-based and would otherwise fire at full size inside a 518px panel.
+   *  Default false → /diamonds renders exactly as before. */
+  compact?: boolean;
+  /** False when the host surface could not read the viewer's Green balance at all
+   *  (e.g. a signed-out preview where /api/me answers 401). The activate button then
+   *  stays enabled and does NOT claim "Insufficient Green Diamonds" — a balance we
+   *  don't know must not be rendered as a balance of zero. The scan is still fully
+   *  server-authoritative: an unaffordable/unauthorised attempt comes back as the
+   *  endpoint's own rejection and lands in this component's real error panel. */
+  balanceKnown?: boolean;
 }) {
+  // Compact drops the `lg:`/`xl:` responsive upscales (viewport-based, so they would
+  // otherwise all fire inside a narrow panel on a wide screen).
+  const wide = (cls: string) => (compact ? "" : cls);
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<VaultOutcome | null>(null);
   const [reveals, setReveals] = useState<Reveal[]>(() => (DEMO_MODE ? SEED_REVEALS : []));
@@ -299,7 +324,10 @@ export function DiamondVault({
   // The whole locked window: the animation PLUS the post-beam wait for a slow on-chain
   // award ("finalizing"). The activate button stays disabled across all of it.
   const busy = scanning || phase === "finalizing";
-  const canActivate = phase === "idle" && balance >= cost;
+  // Only a KNOWN balance can block activation. When it is unknown the server is the
+  // gate (it re-checks the balance inside the debit transaction anyway).
+  const tooPoor = balanceKnown && balance < cost;
+  const canActivate = phase === "idle" && !tooPoor;
   // Beam length + the total progress-bar duration are SNAPSHOT at activate() (refs),
   // not derived live from reducedMotion — so toggling the OS setting mid-scan can't
   // re-arm the beam timer or restart the "continuous" bar. Next scan picks up the
@@ -479,8 +507,8 @@ export function DiamondVault({
   // pre-selected to what the user just revealed.
   const wonTier: DiamondTier | null = result !== null && result !== "nothing" ? result : null;
 
-  // ── LEFT bubble: Rarity Table ──
-  const rarityBubble = (
+  // ── LEFT bubble: Rarity Table ── (desktop-only; not built at all in compact)
+  const rarityBubble = compact ? null : (
     <aside className={`hidden flex-col ${BUBBLE} lg:flex`}>
       <PanelTitle>Rarity Table</PanelTitle>
       <div className="mt-3 flex items-center justify-between px-1 font-mono text-[9px] uppercase tracking-[0.18em] text-ink-500">
@@ -573,8 +601,8 @@ export function DiamondVault({
     </aside>
   );
 
-  // ── RIGHT bubble: Recent Reveals ──
-  const recentBubble = (
+  // ── RIGHT bubble: Recent Reveals ── (desktop-only; not built at all in compact)
+  const recentBubble = compact ? null : (
     <aside className={`hidden flex-col ${BUBBLE} lg:flex`}>
       <PanelTitle>Recent Reveals</PanelTitle>
       <div className="mt-3 flex flex-col gap-1.5">
@@ -635,9 +663,9 @@ export function DiamondVault({
 
   // ── CENTER bubble: the scanning chamber (largest + most prominent) ──
   const chamberBubble = (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className={`flex min-w-0 flex-col ${compact ? "h-full gap-2" : "gap-3"}`}>
       <div
-        className={`relative flex flex-1 flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${CARD_HOVER}`}
+        className={`relative flex flex-1 ${compact ? "min-h-0" : ""} flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${compact ? "" : CARD_HOVER}`}
         style={{ boxShadow: "0 0 0 1px rgba(74,222,128,0.06), inset 0 0 120px rgba(0,0,0,0.5)" }}
       >
         {/* depth grid — radially masked so it fades toward the edges (reads as a
@@ -678,7 +706,11 @@ export function DiamondVault({
         <span aria-hidden className="absolute bottom-2.5 right-2.5 h-4 w-4 border-b-2 border-r-2 border-green-400/60" />
 
         {/* HUD top bar */}
-        <div className="relative flex items-center justify-between border-b border-green-400/15 px-[26px] py-3.5 font-mono text-[10px] uppercase tracking-[0.2em] text-green-300/80">
+        <div
+          className={`relative flex items-center justify-between border-b border-green-400/15 font-mono uppercase tracking-[0.2em] text-green-300/80 ${
+            compact ? "px-3 py-2 text-[9px]" : "px-[26px] py-3.5 text-[10px]"
+          }`}
+        >
           <span className="inline-flex items-center gap-1.5">
             <ScanLine size={12} className={scanning ? "animate-pulse" : ""} />
             Scan Chamber
@@ -696,10 +728,16 @@ export function DiamondVault({
         </div>
 
         {/* scan stage (large + dominant) */}
-        <div className="relative min-h-[380px] overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1 [--vault-beam-travel:370px] lg:[--vault-beam-travel:560px]">
+        <div
+          className={
+            compact
+              ? "relative min-h-[150px] flex-1 overflow-hidden [--vault-beam-travel:200px]"
+              : "relative min-h-[380px] overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1 [--vault-beam-travel:370px] lg:[--vault-beam-travel:560px]"
+          }
+        >
           {/* measurement rails (desktop) — ticks flicker in sequence while scanning,
               as if reading live values off the specimen. */}
-          <div aria-hidden className="absolute inset-y-12 left-5 hidden flex-col justify-between lg:flex">
+          <div aria-hidden className={`absolute inset-y-12 left-5 hidden flex-col justify-between ${wide("lg:flex")}`}>
             {RAIL_TICKS.map((i) => (
               <span
                 key={i}
@@ -708,7 +746,7 @@ export function DiamondVault({
               />
             ))}
           </div>
-          <div aria-hidden className="absolute inset-y-12 right-5 hidden flex-col items-end justify-between lg:flex">
+          <div aria-hidden className={`absolute inset-y-12 right-5 hidden flex-col items-end justify-between ${wide("lg:flex")}`}>
             {RAIL_TICKS.map((i) => (
               <span
                 key={i}
@@ -725,7 +763,7 @@ export function DiamondVault({
             <div aria-hidden className="pointer-events-none absolute inset-0 grid place-items-center">
               <div
                 key={`rays-${result}`}
-                className="animate-vault-rays h-[440px] w-[440px]"
+                className={`animate-vault-rays ${compact ? "h-[230px] w-[230px]" : "h-[440px] w-[440px]"}`}
                 style={{
                   background: `repeating-conic-gradient(from 0deg at 50% 50%, rgba(${activeRgb},0.5) 0deg, rgba(${activeRgb},0) 7deg 20deg)`,
                   maskImage: "radial-gradient(circle, transparent 16%, #000 30%, transparent 70%)",
@@ -741,7 +779,7 @@ export function DiamondVault({
                 locks onto the specimen, releasing at reveal. */}
             <div
               aria-hidden
-              className="absolute left-1/2 top-1/2 hidden h-56 w-56 lg:block xl:h-72 xl:w-72"
+              className={`absolute left-1/2 top-1/2 hidden h-56 w-56 ${wide("lg:block xl:h-72 xl:w-72")}`}
               style={{
                 transform: `translate(-50%,-50%) scale(${scanning ? 0.9 : 1})`,
                 transition: "transform 600ms cubic-bezier(0.2,0.8,0.2,1)",
@@ -768,12 +806,12 @@ export function DiamondVault({
             </div>
 
             <div
-              className="relative grid place-items-center transition-[transform,opacity] duration-500 lg:scale-[1.55]"
+              className={`relative grid place-items-center transition-[transform,opacity] duration-500 ${wide("lg:scale-[1.55]")}`}
               style={{ opacity: scanning && phase !== "beam" ? 0.16 : 1 }}
             >
               <div
                 aria-hidden
-                className="absolute h-36 w-36 rounded-full blur-2xl"
+                className={`absolute rounded-full blur-2xl ${compact ? "h-24 w-24" : "h-36 w-36"}`}
                 style={{ background: `radial-gradient(circle, rgba(${activeRgb},${isWin ? 0.55 : 0.22}), transparent 70%)` }}
               />
               <span
@@ -794,9 +832,13 @@ export function DiamondVault({
                 {/* Win → the won tier's animated NFT video; otherwise (idle/scan,
                     "nothing", or reduced motion) the hollow placeholder diamond. */}
                 {phase === "result" && result && result !== "nothing" && !reducedMotion ? (
-                  <TierRevealVideo tier={result} />
+                  <TierRevealVideo
+                    tier={result}
+                    gem={compact ? 58 : 96}
+                    width={compact ? "w-24" : "w-40"}
+                  />
                 ) : (
-                  <Gem size={96} strokeWidth={1.25} fill="none" />
+                  <Gem size={compact ? 58 : 96} strokeWidth={1.25} fill="none" />
                 )}
               </span>
             </div>
@@ -819,7 +861,7 @@ export function DiamondVault({
               window WITHOUT waiting on the server — the outcome reveals later, at beam-end.
               aria-hidden — the outcome is announced via the live region. */}
           {(phase === "typing" || phase === "linesOut") && (
-            <ScanConsole outcome={result ?? "nothing"} phase={phase} onTypingDone={() => setPhase("linesOut")} />
+            <ScanConsole outcome={result ?? "nothing"} phase={phase} compact={compact} onTypingDone={() => setPhase("linesOut")} />
           )}
 
           {/* reveal flash */}
@@ -840,13 +882,13 @@ export function DiamondVault({
               {result !== "nothing" ? (
                 <div
                   key={`shock-${result}`}
-                  className="animate-vault-shockwave h-44 w-44 rounded-full"
+                  className={`animate-vault-shockwave rounded-full ${compact ? "h-28 w-28" : "h-44 w-44"}`}
                   style={{ border: `2px solid rgba(${activeRgb},0.85)`, boxShadow: `0 0 26px 5px rgba(${activeRgb},0.45)` }}
                 />
               ) : (
                 <div
                   key="deenergize"
-                  className="animate-vault-deenergize h-40 w-40 rounded-full"
+                  className={`animate-vault-deenergize rounded-full ${compact ? "h-24 w-24" : "h-40 w-40"}`}
                   style={{ border: `2px solid rgba(${activeRgb},0.6)` }}
                 />
               )}
@@ -859,7 +901,10 @@ export function DiamondVault({
             <div className="absolute inset-x-0 top-4 flex justify-center px-4 text-center">
               {result === "nothing" ? (
                 <div className="animate-vault-reveal flex flex-col items-center gap-1">
-                  <div className="text-2xl font-extrabold uppercase tracking-wide lg:text-4xl" style={{ color: `rgb(${activeRgb})` }}>
+                  <div
+                    className={`font-extrabold uppercase tracking-wide ${compact ? "text-xl" : "text-2xl lg:text-4xl"}`}
+                    style={{ color: `rgb(${activeRgb})` }}
+                  >
                     No Anomaly
                   </div>
                   <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
@@ -871,13 +916,13 @@ export function DiamondVault({
                   {/* big glowing tier name (the full "<Tier> Diamond") — sized to fit one line
                       on a wide chamber and wrap gracefully (band-safe) on a narrow one. */}
                   <div
-                    className="text-2xl font-black uppercase leading-none tracking-wide lg:text-4xl"
+                    className={`font-black uppercase leading-none tracking-wide ${compact ? "text-xl" : "text-2xl lg:text-4xl"}`}
                     style={{ color: `rgb(${activeRgb})`, textShadow: `0 0 32px rgba(${activeRgb},0.8), 0 0 12px rgba(${activeRgb},0.55)` }}
                   >
                     {TIERS[result].label}
                   </div>
                   <div
-                    className="text-base font-extrabold uppercase tracking-[0.42em] lg:text-xl"
+                    className={`font-extrabold uppercase tracking-[0.42em] ${compact ? "text-[13px]" : "text-base lg:text-xl"}`}
                     style={{ color: `rgb(${activeRgb})`, opacity: 0.88 }}
                   >
                     Secured!
@@ -911,7 +956,9 @@ export function DiamondVault({
           {phase === "error" && (
             <div className="absolute inset-x-0 top-4 flex justify-center px-4 text-center">
               <div className="animate-vault-reveal flex flex-col items-center gap-1">
-                <div className="text-xl font-extrabold uppercase tracking-wide text-amber-300 lg:text-3xl">
+                <div
+                  className={`font-extrabold uppercase tracking-wide text-amber-300 ${compact ? "text-base" : "text-xl lg:text-3xl"}`}
+                >
                   Scan Interrupted
                 </div>
                 <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-400">
@@ -930,6 +977,7 @@ export function DiamondVault({
               phase={phase}
               pct={result ? VAULT_VERDICTS[result].pct : SCANNING_PCT}
               rgb={activeRgb}
+              compact={compact}
             />
           )}
         </div>
@@ -951,7 +999,7 @@ export function DiamondVault({
         </div>
 
         {/* footer: status + progress + controls */}
-        <div className="relative border-t border-green-400/15 px-4 py-3.5">
+        <div className={`relative shrink-0 border-t border-green-400/15 ${compact ? "px-3 py-2.5" : "px-4 py-3.5"}`}>
           <div className="font-mono">
             {scanning ? (
               <div className="flex flex-col gap-2">
@@ -996,55 +1044,57 @@ export function DiamondVault({
           </div>
 
           {/* controls — normal-size pill buttons, centred (not full-width) */}
-          <div className="mt-3 flex flex-wrap justify-center gap-3">
+          <div className={`flex flex-wrap justify-center ${compact ? "mt-2 gap-2" : "mt-3 gap-3"}`}>
             {phase === "result" ? (
               <>
                 {/* Scan Again — circular redo icon only */}
-                <button type="button" onClick={reset} aria-label="Scan again" title="Scan again" className={RESULT_ICON_BTN}>
-                  <RotateCcw size={18} />
+                <button type="button" onClick={reset} aria-label="Scan again" title="Scan again" className={compact ? RESULT_ICON_BTN_SM : RESULT_ICON_BTN}>
+                  <RotateCcw size={compact ? 15 : 18} />
                 </button>
                 {/* + List (win only) — same style as the header "+ List" button; passes the
                     won tier so the modal opens pre-selected to it */}
                 {wonTier && (
-                  <button type="button" onClick={() => onSell(wonTier)} className={RESULT_BTN}>
-                    <Plus size={16} />
+                  <button type="button" onClick={() => onSell(wonTier)} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
+                    <Plus size={compact ? 14 : 16} />
                     List
                   </button>
                 )}
-                <button type="button" onClick={onShare} className={RESULT_BTN}>
-                  <Share2 size={15} />
+                <button type="button" onClick={onShare} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
+                  <Share2 size={compact ? 13 : 15} />
                   Share
                 </button>
-                <button type="button" onClick={() => setPostOpen(true)} className={RESULT_BTN}>
-                  <PenSquare size={15} />
+                <button type="button" onClick={() => setPostOpen(true)} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
+                  <PenSquare size={compact ? 13 : 15} />
                   Post
                 </button>
               </>
             ) : phase === "error" ? (
               // The scan failed (or the award couldn't be delivered). The Green was already
               // restored optimistically, so "Try again" just returns to idle for a fresh run.
-              <button type="button" onClick={reset} className={RESULT_BTN}>
-                <RotateCcw size={16} />
+              <button type="button" onClick={reset} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
+                <RotateCcw size={compact ? 14 : 16} />
                 Try again
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setConfirmOpen(true)}
-                disabled={busy || balance < cost}
+                disabled={busy || tooPoor}
                 aria-label={
-                  !busy && balance >= cost
+                  !busy && !tooPoor
                     ? `Activate scanner — costs ${cost.toLocaleString()} Green Diamonds`
                     : undefined
                 }
-                className={`group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 px-6 text-[14px] font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${BTN_HOVER}`}
+                className={`group inline-flex items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${
+                  compact ? "h-9 px-4 text-[12px]" : "h-11 px-6 text-[14px]"
+                } ${BTN_HOVER}`}
               >
-                <Gem size={15} className="shrink-0" />
+                <Gem size={compact ? 13 : 15} className="shrink-0" />
                 {phase === "finalizing" ? (
                   "Finalizing…"
                 ) : scanning ? (
                   "Scanning…"
-                ) : balance < cost ? (
+                ) : tooPoor ? (
                   "Insufficient Green Diamonds"
                 ) : (
                   // Normal: "Obtain Generational Wealth"; hover/focus: "Activate Scanner = {cost}".
@@ -1064,8 +1114,14 @@ export function DiamondVault({
         </div>
       </div>
 
-      {/* mobile-only odds line (desktop uses the Rarity Table bubble) */}
-      <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] font-medium text-ink-500 lg:hidden">
+      {/* Odds + price line — shown wherever the Rarity Table bubble ISN'T: on mobile,
+          and in compact (which has no side bubbles at all), so the published odds and
+          the tiered price are never hidden from the scanner. */}
+      <div
+        className={`flex shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1.5 font-medium text-ink-500 ${
+          compact ? "text-[10px]" : "text-[11px] lg:hidden"
+        }`}
+      >
         <span>
           Each scan costs {cost.toLocaleString()} Green
           {costTierLabel ? <span className="text-ink-600"> · {costTierLabel}</span> : null}
@@ -1084,11 +1140,17 @@ export function DiamondVault({
 
   return (
     <>
-      <div className="grid items-stretch gap-4 lg:grid-cols-[380px_minmax(0,1fr)_400px]">
-        {rarityBubble}
-        {chamberBubble}
-        {recentBubble}
-      </div>
+      {/* Compact hosts (the Live Room DEX drawer) get the chamber ALONE, filling
+          whatever height they give it; /diamonds keeps the three-bubble grid. */}
+      {compact ? (
+        chamberBubble
+      ) : (
+        <div className="grid items-stretch gap-4 lg:grid-cols-[380px_minmax(0,1fr)_400px]">
+          {rarityBubble}
+          {chamberBubble}
+          {recentBubble}
+        </div>
+      )}
       <PostModal
         open={postOpen}
         onClose={() => setPostOpen(false)}
@@ -1128,7 +1190,7 @@ export function DiamondVault({
         open={confirmOpen}
         cost={cost}
         costTierLabel={costTierLabel}
-        balance={balance}
+        balance={balanceKnown ? balance : null}
         onConfirm={() => {
           setConfirmOpen(false);
           activate();
@@ -1261,7 +1323,9 @@ function VaultScanConfirmModal({
   /** The server-resolved, badge-tiered price for THIS viewer. */
   cost: number;
   costTierLabel?: string;
-  balance: number;
+  /** null = the host surface could not read the viewer's balance. The "balance after
+   *  scan" row then reads "—" rather than inventing a before/after pair. */
+  balance: number | null;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -1280,7 +1344,7 @@ function VaultScanConfirmModal({
   }, [open, onClose]);
 
   if (!open) return null;
-  const after = balance - cost;
+  const after = balance === null ? null : balance - cost;
 
   return createPortal(
     <div
@@ -1323,9 +1387,16 @@ function VaultScanConfirmModal({
           <div className="mt-4 flex items-center justify-between rounded-xl bg-ink-800/60 px-4 py-3 text-[12px] ring-1 ring-inset ring-white/5">
             <span className="text-ink-400">Balance after scan</span>
             <span className="inline-flex items-center gap-1.5 font-bold tabular-nums text-white">
-              <span className="text-ink-500 line-through">{balance.toLocaleString()}</span>
-              <span className="text-green-300">→</span>
-              <span>{after.toLocaleString()}</span>
+              {balance === null || after === null ? (
+                // Balance unknown on this surface — say so instead of showing "0 → 0".
+                <span className="text-ink-400">Unknown</span>
+              ) : (
+                <>
+                  <span className="text-ink-500 line-through">{balance.toLocaleString()}</span>
+                  <span className="text-green-300">→</span>
+                  <span>{after.toLocaleString()}</span>
+                </>
+              )}
               <Gem size={13} className="text-green-300" />
             </span>
           </div>
@@ -1365,10 +1436,13 @@ function VaultScanConfirmModal({
 function ScanConsole({
   outcome,
   phase,
+  compact = false,
   onTypingDone,
 }: {
   outcome: VaultOutcome;
   phase: "typing" | "linesOut";
+  /** In-panel host — tighter padding and a shorter reserved bottom band. */
+  compact?: boolean;
   onTypingDone: () => void;
 }) {
   const [elapsed, setElapsed] = useState(0);
@@ -1406,7 +1480,9 @@ function ScanConsole({
   return (
     <div
       aria-hidden
-      className={`absolute inset-x-0 top-0 bottom-24 z-10 flex flex-col px-5 py-4 lg:px-9 lg:py-6 ${phase === "linesOut" ? "animate-sigma-fade-out" : ""}`}
+      className={`absolute inset-x-0 top-0 z-10 flex flex-col ${
+        compact ? "bottom-[74px] px-4 py-2.5" : "bottom-24 px-5 py-4 lg:px-9 lg:py-6"
+      } ${phase === "linesOut" ? "animate-sigma-fade-out" : ""}`}
     >
       <div className="mb-2 flex items-center justify-between font-mono text-[9px] uppercase tracking-[0.2em] text-green-300/55">
         <span className="inline-flex items-center gap-1.5">
@@ -1418,7 +1494,12 @@ function ScanConsole({
         </span>
       </div>
       {/* scroller pinned to the bottom on overflow; lines flow top-down */}
-      <div ref={logRef} className="flex-1 overflow-hidden font-mono text-[11px] leading-[1.55] max-[360px]:text-[10px] lg:text-[12.5px]">
+      <div
+        ref={logRef}
+        className={`flex-1 overflow-hidden font-mono leading-[1.55] ${
+          compact ? "text-[10px]" : "text-[11px] max-[360px]:text-[10px] lg:text-[12.5px]"
+        }`}
+      >
         <div className="flex flex-col gap-[3px]">
           {SCAN_LINES.slice(0, visibleCount).map((text, i) => {
             const typing = phase === "typing" && i === pos.line && !pos.done;
@@ -1443,7 +1524,18 @@ function ScanConsole({
 // own elapsed timer) so its ~30ms ticks don't re-render the whole Vault, and time-driven
 // (performance.now) so it stays accurate under background-tab throttling. A premium bar:
 // gradient fill + glow + glassy top highlight + a glowing scan-head + a shimmer sweep.
-function HoldPotentialMeter({ phase, pct, rgb }: { phase: Phase; pct: number; rgb: string }) {
+function HoldPotentialMeter({
+  phase,
+  pct,
+  rgb,
+  compact = false,
+}: {
+  phase: Phase;
+  pct: number;
+  rgb: string;
+  /** In-panel host — sits tighter to the chamber floor, no `lg:` upscale. */
+  compact?: boolean;
+}) {
   const [elapsed, setElapsed] = useState(0);
   const startRef = useRef(0);
 
@@ -1466,14 +1558,18 @@ function HoldPotentialMeter({ phase, pct, rgb }: { phase: Phase; pct: number; rg
   const dampened = rgb === MUTED; // the locked "No Anomaly" (non-win) state — drop the celebratory white flourishes
 
   return (
-    <div className="absolute inset-x-0 bottom-5 z-20 mx-auto flex w-full max-w-[340px] flex-col gap-1.5 px-6">
+    <div
+      className={`absolute inset-x-0 z-20 mx-auto flex w-full max-w-[340px] flex-col px-6 ${
+        compact ? "bottom-2 gap-1" : "bottom-5 gap-1.5"
+      }`}
+    >
       <div className="text-center font-mono text-[9.5px] uppercase tracking-[0.22em] text-ink-400">
         {complete ? "✓ Max AI Analysis Complete" : "Max AI · Scanning…"}
       </div>
       <div className="flex items-baseline justify-between">
         <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-300">Hold Potential</span>
         <span
-          className="font-mono text-[15px] font-extrabold tabular-nums lg:text-[17px]"
+          className={`font-mono font-extrabold tabular-nums ${compact ? "text-[13px]" : "text-[15px] lg:text-[17px]"}`}
           style={{ color: `rgb(${rgb})`, textShadow: `0 0 14px rgba(${rgb},0.7)` }}
         >
           {current}%

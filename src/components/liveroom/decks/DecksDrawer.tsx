@@ -20,6 +20,7 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -89,6 +90,14 @@ import {
   useDiamondAccount,
 } from "@/components/diamonds/DiamondAccountProvider";
 import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
+// The Vault — the REAL scanner, mounted compactly in this drawer. Same component
+// /diamonds mounts, same wiring hook, same server-authoritative endpoint. No local
+// outcome, no demo branch: see DeckVaultPanel at the bottom of this file.
+import { DiamondVault } from "@/components/diamonds/DiamondVault";
+import { DiamondListModal } from "@/components/diamonds/DiamondListModal";
+import { DiamondExplosion } from "@/components/diamonds/DiamondExplosion";
+import { useVaultScan } from "@/components/diamonds/useVaultScan";
+import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -327,6 +336,15 @@ export function DecksDrawer({
   const [createPredictionOpen, setCreatePredictionOpen] = useState(false);
   const [linkView, setLinkView] = useState(false);
   const [diamondsView, setDiamondsView] = useState(false);
+  // The Vault, opened by the VAULT button that takes the search field's vacated
+  // slot in the diamonds view. Only reachable from there (it is cleared with every
+  // other sub-view), so the header can never show it out of context.
+  const [vaultView, setVaultView] = useState(false);
+  // True only while a scan POST is in flight. The scan spends real Green
+  // Diamonds and delivers a real cNFT ~10s before the reveal finishes, so both
+  // ways OUT of the Vault lock for that window — otherwise a stray tap charges
+  // the user and throws the result away. See DeckVaultPanel's guardedScan.
+  const [vaultBusy, setVaultBusy] = useState(false);
   // Reset the + overlays / sub-views when the drawer closes so nothing reappears
   // over the deck on reopen (the drawer stays mounted; only `open` toggles).
   useEffect(() => {
@@ -337,6 +355,7 @@ export function DecksDrawer({
       setPlusMenuOpen(false);
       setLinkView(false);
       setDiamondsView(false);
+      setVaultView(false);
       setDetail(null);
       setQuery("");
       setCardMenu(null);
@@ -351,6 +370,7 @@ export function DecksDrawer({
     if (!target) return;
     setLinkView(false);
     setDiamondsView(false);
+    setVaultView(false);
     setQuery("");
     setDetail(null);
     const findTok = (tk?: string) =>
@@ -410,6 +430,13 @@ export function DecksDrawer({
       tab === "creator" ||
       tab === "presales" ||
       tab === "liquidity");
+  // The VAULT button fills the SAME slot the search field vacates, and only in the
+  // diamonds view — the one place `showSearch` is false because of `diamondsView`.
+  // NOTE what this deliberately does NOT depend on: hearting a cue card, opening a
+  // card's ⋯ menu, a toast, or any other card action. Those live in `cardMenu` /
+  // `toast` / the cards' own engagement state and touch neither `showSearch` nor
+  // this flag, so the search field stays put through all of them.
+  const showVaultButton = diamondsView && !detail && !linkView;
   // Short + clean so it never gets clipped in the dense header search field.
   const searchPlaceholder = "Search";
 
@@ -577,6 +604,7 @@ export function DecksDrawer({
                       setDetail(null);
                       setLinkView(false);
                       setDiamondsView(false);
+                      setVaultView(false);
                       setTab(t.id);
                       setQuery("");
                     }}
@@ -598,11 +626,16 @@ export function DecksDrawer({
               <button
                 type="button"
                 onClick={() => {
+                  if (vaultBusy) return; // scan in flight — see vaultBusy
                   setDetail(null);
                   setLinkView(false);
                   setDiamondsView(true);
+                  // ◆ always lands on the diamond LIST — it is also how you get
+                  // back out of the Vault.
+                  setVaultView(false);
                   setQuery("");
                 }}
+                disabled={vaultBusy}
                 aria-label="Diamond Marketplace"
                 aria-pressed={diamondsView}
                 title="Diamond Marketplace"
@@ -628,6 +661,34 @@ export function DecksDrawer({
                   />
                 </div>
               )}
+              {/* VAULT — takes the search field's exact slot (the same flex-1
+                  remainder to the RIGHT of the ◆ diamond icon), and ONLY in the
+                  diamonds view, where the search field is hidden. Same 38px height,
+                  so the left-packed icon row cannot shift either way. Toggles the
+                  real in-drawer Vault; ◆ also takes you back to the list. */}
+              {showVaultButton && (
+                <div className="flex-1 min-w-0 pl-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (vaultBusy) return; // scan in flight — see vaultBusy
+                      setVaultView((v) => !v);
+                    }}
+                    disabled={vaultBusy}
+                    aria-pressed={vaultView}
+                    title="The Vault — spend Green Diamonds to scan for a collectible"
+                    className={cn(
+                      "h-[38px] w-full rounded-lg inline-flex items-center justify-center gap-1.5 border text-[12px] font-extrabold uppercase tracking-[0.18em] transition",
+                      vaultView
+                        ? "bg-green-500 text-black border-green-400"
+                        : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                    )}
+                  >
+                    <Gem size={15} className="shrink-0" />
+                    Vault
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -651,10 +712,15 @@ export function DecksDrawer({
                 }}
               />
             ) : diamondsView ? (
-              // Diamond cards used to wire the ⋮ items to a fake "Posted /
-              // Sent via DM / Pinned" success toast with no action behind it —
-              // now they share the honest not-available fallback below.
-              <DiamondsPanel onMenu={(rect) => openCardMenuAt(rect)} />
+              vaultView ? (
+                // The REAL Vault, compact — not a room-local copy. See DeckVaultPanel.
+                <DeckVaultPanel onBusyChange={setVaultBusy} />
+              ) : (
+                // Diamond cards used to wire the ⋮ items to a fake "Posted /
+                // Sent via DM / Pinned" success toast with no action behind it —
+                // now they share the honest not-available fallback below.
+                <DiamondsPanel onMenu={(rect) => openCardMenuAt(rect)} />
+              )
             ) : tab === "dex" ? (
               <DexPanel
                 query={query}
@@ -3276,6 +3342,92 @@ function DiamondsPanel({
     >
       <DiamondsMarket onMenu={onMenu} />
     </DiamondAccountProvider>
+  );
+}
+
+/* ── The Vault (in-drawer) — the REAL scanner ──────────────────────────────
+   Opened by the VAULT button that takes the search field's vacated slot.
+
+   This is NOT a second vault. It mounts the SAME <DiamondVault/> component the
+   /diamonds "The Vault" tab mounts, wired by the SAME useVaultScan hook — one
+   copy of the scan fetch, the optimistic debit + restore, the server-quoted
+   price/tier and the error copy. Pressing ACTIVATE therefore issues the real
+   POST /api/diamonds/vault/scan: server-side RNG, a real Green Diamond debit,
+   the dispenser hot wallet and signature-confirmed cNFT delivery. Nothing here
+   can decide an outcome, and there is no demo/preview branch — if the request
+   fails (signed out in the no-auth preview, no wallet, rate limited…) the scan
+   promise REJECTS and DiamondVault shows its own "Scan Interrupted" panel. A
+   reveal the server did not authorise is impossible by construction.
+
+   After a win, DiamondVault's own result screen renders — the tier reveal plus
+   Scan again / List / Share / Post, exactly as on /diamonds. List opens the
+   real DiamondListModal pre-selected to the won tier (both portal to
+   document.body, so neither is clipped by the drawer).
+
+   BALANCE: read from the existing GET /api/me (useWalletMe). A 401 leaves it
+   UNKNOWN — `balanceKnown={false}` — so the scanner never renders a balance it
+   cannot see as zero, and the endpoint stays the only gate. */
+function DeckVaultPanel({
+  onBusyChange,
+}: {
+  /** Fired true for the whole life of a scan request. The header uses it to
+   *  lock the VAULT and ◆ toggles — see the guard where they render. */
+  onBusyChange: (busy: boolean) => void;
+}) {
+  // `true`: the panel only mounts once the user has tapped VAULT, so the one
+  // lazy /api/me read is already gated by that.
+  const me = useWalletMe(true);
+  const vault = useVaultScan();
+  const { setBalance, scan } = vault;
+  // Seed the balance once /api/me answers. Signed out → `me` stays null and the
+  // balance stays unknown.
+  useEffect(() => {
+    if (me) setBalance(me.greenDiamonds);
+  }, [me, setBalance]);
+
+  // ⚠️ MONEY-ADJACENT GUARD. The scan POST spends real Green Diamonds and
+  // delivers a real cNFT; the reveal animation runs for ~10s AFTER the request
+  // is already in flight. Leaving VAULT / ◆ live during that window let a tap
+  // unmount this panel mid-scan — the user is charged and the NFT is delivered,
+  // but the reveal is discarded and they never learn they won. So the scan
+  // reports its in-flight window upward and the toggles lock for its duration.
+  const guardedScan = useCallback(
+    async (nonce: string) => {
+      onBusyChange(true);
+      try {
+        return await scan(nonce);
+      } finally {
+        onBusyChange(false);
+      }
+    },
+    [scan, onBusyChange]
+  );
+  // Never strand the lock if the panel unmounts some other way.
+  useEffect(() => () => onBusyChange(false), [onBusyChange]);
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col px-3 pt-1.5 pb-2">
+      <DiamondVault
+        compact
+        balance={vault.balance ?? 0}
+        balanceKnown={vault.balance !== null}
+        cost={vault.cost}
+        costTierLabel={vault.costTierLabel}
+        onScan={guardedScan}
+        onResult={vault.handleResult}
+        onSell={vault.openList}
+      />
+      <DiamondListModal
+        open={vault.listOpen}
+        defaultTier={vault.listTier}
+        onClose={vault.closeList}
+      />
+      <DiamondExplosion
+        trigger={vault.burst.trigger}
+        colorRgb={vault.burst.colorRgb}
+        intensity={vault.burst.intensity}
+      />
+    </div>
   );
 }
 
