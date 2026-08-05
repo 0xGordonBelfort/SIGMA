@@ -96,9 +96,11 @@ import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { DiamondVault } from "@/components/diamonds/DiamondVault";
 import { DiamondListModal } from "@/components/diamonds/DiamondListModal";
 import { DiamondExplosion } from "@/components/diamonds/DiamondExplosion";
+import { usePathname } from "next/navigation";
 import { useVaultScan } from "@/components/diamonds/useVaultScan";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
-import { TIERS, serialTag } from "@/lib/diamonds/tiers";
+import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
+import type { VaultOutcome } from "@/lib/diamonds/vault";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
 import type { DeckTarget } from "./deckTarget";
@@ -3367,6 +3369,41 @@ function DiamondsPanel({
    BALANCE: read from the existing GET /api/me (useWalletMe). A 401 leaves it
    UNKNOWN — `balanceKnown={false}` — so the scanner never renders a balance it
    cannot see as zero, and the endpoint stays the only gate. */
+/* ⚠️ DEV-ONLY SIMULATION SEAM — read this before touching it.
+
+   The win result screen (tier reveal + List / Share / Post) is unreachable in a
+   dev preview: it needs an authenticated session AND a real Green Diamond spend
+   against server RNG. So a developer can arm a clearly-labelled DEV control and
+   have THIS function stand in for the scan.
+
+   It is the ONE place the fake lives. It does not POST, so:
+     • no /api/diamonds/vault/scan request goes out,
+     • no Green Diamonds are debited (the optimistic debit lives inside
+       useVaultScan.scan, which is never entered),
+     • nothing is awarded — `assetId: null` is the honest answer, and no
+       fabricated id that could be mistaken for a real on-chain asset.
+   DiamondVault then runs its REAL beam → finalize → reveal → result path
+   unmodified, which is the whole point: what you see is the production UI.
+
+   This is NOT the "fake win animation" the founder banned — that rule protects
+   real users from a win the server never authorised. This is dev-gated twice
+   (NODE_ENV + an explicit prop only this panel passes) and is labelled DEV on
+   screen, so no user can ever meet it. */
+const DEV_SIM_DEFAULT_TIER: DiamondTier = "gold";
+
+/** The ONE route the dev Simulate-Win control may appear on. The founder asked
+ *  for the live-room preview route specifically; this room also mounts through
+ *  LiveRoomController app-wide and on /live-spaces-bench, so NODE_ENV and the
+ *  opt-in prop alone were not enough to satisfy that. Matched exactly — a
+ *  prefix match would also arm any future /liveroom-v2-preview-* route. */
+const DEV_SIM_ROUTE = "/liveroom-v2-preview";
+
+async function simulatedVaultScan(
+  tier: DiamondTier
+): Promise<{ outcome: VaultOutcome; assetId: string | null }> {
+  return { outcome: tier, assetId: null };
+}
+
 function DeckVaultPanel({
   onBusyChange,
 }: {
@@ -3379,6 +3416,19 @@ function DeckVaultPanel({
   const me = useWalletMe(true);
   const vault = useVaultScan();
   const { setBalance, scan } = vault;
+  // DEV-ONLY simulation state (see simulatedVaultScan above). In a production
+  // build the control never renders and this stays false forever.
+  const [simArmed, setSimArmed] = useState(false);
+  const [simTier, setSimTier] = useState<DiamondTier>(DEV_SIM_DEFAULT_TIER);
+  // ⚠️ THIRD GUARD — THE ROUTE. NODE_ENV + the opt-in prop keep this out of
+  // production and off /diamonds, but they do NOT satisfy "only appear on the
+  // preview route": LiveRoomController mounts this room app-wide, so in a dev
+  // build the control also surfaced on /live-spaces-bench and inside the real
+  // app's room. The founder asked for the preview route specifically, so the
+  // route is checked too. Deliberately NOT a hostname/port check — a dev build
+  // served anywhere would leak it.
+  const pathname = usePathname();
+  const onPreviewRoute = pathname === DEV_SIM_ROUTE;
   // Seed the balance once /api/me answers. Signed out → `me` stays null and the
   // balance stays unknown.
   useEffect(() => {
@@ -3393,6 +3443,17 @@ function DeckVaultPanel({
   // reports its in-flight window upward and the toggles lock for its duration.
   const guardedScan = useCallback(
     async (nonce: string) => {
+      // DEV-ONLY: armed simulation short-circuits BEFORE the real scan — no POST,
+      // no debit, no award. The real path below is untouched. Both gates must
+      // hold: a production build strips the NODE_ENV branch, and `simArmed` can
+      // only ever be true if the dev control (also NODE_ENV-gated) was clicked.
+      if (
+        process.env.NODE_ENV !== "production" &&
+        onPreviewRoute &&
+        simArmed
+      ) {
+        return simulatedVaultScan(simTier);
+      }
       onBusyChange(true);
       try {
         return await scan(nonce);
@@ -3400,7 +3461,7 @@ function DeckVaultPanel({
         onBusyChange(false);
       }
     },
-    [scan, onBusyChange]
+    [scan, onBusyChange, simArmed, simTier, onPreviewRoute]
   );
   // Never strand the lock if the panel unmounts some other way.
   useEffect(() => () => onBusyChange(false), [onBusyChange]);
@@ -3416,6 +3477,19 @@ function DeckVaultPanel({
         onScan={guardedScan}
         onResult={vault.handleResult}
         onSell={vault.openList}
+        // DEV-ONLY. The opt-in half of the double gate — this is the ONLY mount
+        // in the app that passes it, so /diamonds (DiamondsView) cannot show the
+        // control even in development.
+        devSimulateWin={
+          process.env.NODE_ENV !== "production" && onPreviewRoute
+            ? {
+                armed: simArmed,
+                onArmedChange: setSimArmed,
+                tier: simTier,
+                onTierChange: setSimTier,
+              }
+            : undefined
+        }
       />
       <DiamondListModal
         open={vault.listOpen}
