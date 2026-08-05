@@ -10,8 +10,8 @@
 // metrics row ◆ diamonds LEFT · ♥ hearts RIGHT. Graduated tokens hide
 // the LCD.
 //
-// Card navigation → the app's real token destination: the launch trade
-// view at /launchpad?token=<mint> (same push LaunchpadPageLayout uses).
+// Card navigation → the app's real token destination: the new expanded
+// trading view at /trade-view-v2/<mint>. See `tokenHref` below.
 
 import { useRef, type ReactNode } from "react";
 import Link from "next/link";
@@ -23,7 +23,6 @@ import {
   Target,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { isLiveTerminal } from "@/lib/terminal/source";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -41,14 +40,27 @@ import { CueAgeStamp } from "./CueAgeStamp";
 import { CreatorRow } from "./CreatorRow";
 import { CreatorProfileHoverBubble } from "./CreatorProfileHoverBubble";
 
-// Round 28 (user): the V2 trade view is the DEFAULT token destination —
-// live DB mints go to the real mint-keyed route; mock/fixture mints open
-// the Terminal's in-page ?v2= view (the resolver covers them; the route
-// would 404 on rows that don't exist).
+// THE ONE TOKEN DESTINATION: the new redesigned expanded trading view, keyed
+// by mint. No legacy branch (founder 2026-08-05: "Do not use any legacy or old
+// trading view").
+//
+// This used to fork on `isLiveTerminal` and send everything to the Terminal's
+// in-page `?v2=` view whenever the terminal data source was mock. That flag
+// describes the TERMINAL's data source, not whether a given mint is real — so
+// on a mock-source build it also swallowed the For You feed, whose rows come
+// straight out of GET /api/launchpad/newest (real TokenLaunch rows). Tapping a
+// creator token there landed on the old view even though the mint resolves
+// perfectly on the new route.
+//
+// ⚠️ /trade-view-v2/[mint] 404s on a mint with no TokenLaunch row — that is its
+// stated honesty contract, not a bug to route around. Every caller of this
+// helper holds a row that came from the database (the feed, the creator-token
+// timeline, a quoted launch on a post, the market quote composer), so the 404
+// is unreachable from product surfaces. A dev fixture route that renders
+// invented mints is the one place it can bite, and a 404 there is the honest
+// answer rather than a silent fallback to a view we no longer ship.
 export const tokenHref = (mint: string) =>
-  isLiveTerminal
-    ? `/trade-view-v2/${encodeURIComponent(mint)}`
-    : `/launchpad?tab=dex&v2=${mint}`;
+  `/trade-view-v2/${encodeURIComponent(mint)}`;
 
 // LOCKED LCD colors (V15): green fill for live curves, blue for pre-sales.
 export const LCD_GREEN = "rgba(74,222,128,.62)";
