@@ -484,12 +484,22 @@ export function NewStreamPage() {
     };
   }, [wheelOpen]);
 
-  // Super Chats — defaults to enabled with USDC routed to the host's
-  // saved personal wallet. Charity flow opts into a custom address.
+  // Super Chats — defaults to enabled with USDC routed to the host's own
+  // wallet. Charity is strictly OPT-IN: nothing in this component may move
+  // the picker to CHARITY on the host's behalf, because that would route
+  // their Super Chat revenue to a cause they never chose.
   const [superChatsEnabled, setSuperChatsEnabled] = useState(true);
   const [walletChoice, setWalletChoice] = useState<WalletChoice>("MINE");
   const [charityWallet, setCharityWallet] = useState("");
+  // The two wallet columns on the User row, kept SEPARATE rather than
+  // collapsed at the fetch. `myWallet` is the legacy external column
+  // (User.walletAddress — the one a host pastes in Settings);
+  // `myEmbeddedWallet` is the Privy-provisioned Solana wallet
+  // (User.embeddedWalletAddress). They answer different questions further
+  // down — payout preference is ordered, creator identity is a union — so
+  // merging them here would throw away the ordering.
   const [myWallet, setMyWallet] = useState<string | null>(null);
+  const [myEmbeddedWallet, setMyEmbeddedWallet] = useState<string | null>(null);
 
   // Privacy — single radio group. Token Gate exposes its sub-config
   // (chain picker + mint/min-amount inputs) below the radio row when
@@ -579,20 +589,28 @@ export function NewStreamPage() {
   const [shareQuote, setShareQuote] = useState("");
   const [sharingPost, setSharingPost] = useState(false);
 
-  // Pull the viewer's saved Solana wallet so we can offer "Send to my
-  // wallet" as the default option in the Super Chats picker. The rest of the
-  // row is kept too: the live room's meta wants the host's handle / display
-  // name / avatar, and this is the one request that already has them — the
-  // alternative was a second /api/me at submit time, on the critical path
-  // between "created" and "opened".
+  // Pull the viewer's wallets so "My wallet" in the Super Chats picker is a
+  // real, resolved address from the FIRST render that has data. GET /api/me
+  // returns the whole User row, so BOTH wallet columns are already in this
+  // response body — walletAddress (the legacy external one) and
+  // embeddedWalletAddress (the Privy-provisioned Solana wallet). Reading only
+  // the first was the bug: a host whose only wallet is the embedded one had
+  // no known payout address until the Privy SDK lazily booted (later, and
+  // sometimes never), and the picker drew its "no wallet" states in the
+  // meantime. Taking both costs NO extra request and no API change.
+  //
+  // The rest of the row is kept too: the live room's meta wants the host's
+  // handle / display name / avatar, and this is the one request that already
+  // has them — the alternative was a second /api/me at submit time, on the
+  // critical path between "created" and "opened".
   const [me, setMe] = useState<MeSummary | null>(null);
   useEffect(() => {
     fetch("/api/me", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         const u = data?.user;
-        const w = u?.walletAddress ?? null;
-        setMyWallet(w);
+        setMyWallet(u?.walletAddress ?? null);
+        setMyEmbeddedWallet(u?.embeddedWalletAddress ?? null);
         if (u?.id && u?.username) {
           setMe({
             id: String(u.id),
@@ -655,37 +673,46 @@ export function NewStreamPage() {
   }, []);
 
   // Every wallet the viewer controls, lowercased: the legacy external wallet
-  // (myWallet), the embedded Privy "Sigma Wallet", and any connected external
-  // wallet. Previously ONLY the legacy wallet was compared, so a creator whose
-  // token is tied to their auto-generated Privy wallet was wrongly locked out of
-  // "Creator Live" (mirrors the server's isAgentCreator, which checks both).
+  // (myWallet), the embedded Privy "Sigma Wallet" from BOTH the /api/me row
+  // (myEmbeddedWallet, known immediately) and the live SDK (sigmaWallet, which
+  // resolves later and can carry a wallet the row hasn't recorded yet — so
+  // both are listed rather than one standing in for the other), and any
+  // connected external wallet. Previously ONLY the legacy wallet was compared,
+  // so a creator whose token is tied to their auto-generated Privy wallet was
+  // wrongly locked out of "Creator Live" (mirrors the server's isAgentCreator,
+  // which checks both columns).
   const sigmaWallet = useSigmaWallet();
   const myWallets = useMemo(() => {
     const stored = loadStoredWallet()?.address ?? null;
     return new Set(
-      [myWallet, sigmaWallet.address, stored]
+      [myWallet, myEmbeddedWallet, sigmaWallet.address, stored]
         .filter((w): w is string => !!w)
         .map((w) => w.toLowerCase())
     );
-  }, [myWallet, sigmaWallet.address]);
+  }, [myWallet, myEmbeddedWallet, sigmaWallet.address]);
 
   // The wallets the SERVER can actually see, and therefore the only ones the
-  // Creator preview may count. isAgentCreator compares creatorAddress against
-  // user.walletAddress and user.embeddedWalletAddress — it never learns about
+  // Creator preview may count. isAgentCreator (src/lib/launchpad/agent.ts)
+  // matches launch.createdById first, then compares launch.creatorAddress
+  // case-insensitively against user.walletAddress AND
+  // user.embeddedWalletAddress — so this set is exactly those two columns.
+  // myEmbeddedWallet IS user.embeddedWalletAddress, read straight off the
+  // /api/me row; including it makes the client agree with the server instead
+  // of diverging while the Privy SDK is still booting. It never learns about
   // a wallet connected only in this browser (loadStoredWallet reads the
-  // `sigma:wallet` localStorage key). Including that one made the badge read
-  // "Creator" for a host the server would then quietly downgrade to COMMUNITY,
-  // with no explanation. myWallets above KEEPS the stored wallet because
-  // creator IDENTITY elsewhere (isCreatorViewer for the Terminal's Creator
-  // Live entry) is a looser, non-authoritative question.
+  // `sigma:wallet` localStorage key), so that one stays out: including it
+  // made the badge read "Creator" for a host the server would then quietly
+  // downgrade to COMMUNITY, with no explanation. myWallets above KEEPS the
+  // stored wallet because creator IDENTITY elsewhere (isCreatorViewer for the
+  // Terminal's Creator Live entry) is a looser, non-authoritative question.
   const serverKnownWallets = useMemo(
     () =>
       new Set(
-        [myWallet, sigmaWallet.address]
+        [myWallet, myEmbeddedWallet, sigmaWallet.address]
           .filter((w): w is string => !!w)
           .map((w) => w.toLowerCase())
       ),
-    [myWallet, sigmaWallet.address]
+    [myWallet, myEmbeddedWallet, sigmaWallet.address]
   );
 
   // The viewer can pick "Creator Live" only if ANY of their wallets IS the
@@ -705,30 +732,46 @@ export function NewStreamPage() {
     serverKnownWallets.has(taggedCreatorWallet.toLowerCase());
 
   // ── Where Super Chats land ────────────────────────────────────────────
-  // The address the "My wallet" option actually pays out to. It is NOT just
-  // the legacy /api/me walletAddress: a creator whose only wallet is the
-  // Privy-provisioned embedded one (Sigma Wallet) has that column empty, and
-  // keying off it alone silently defaulted them to CHARITY — i.e. their Super
-  // Chat revenue was routed to a cause they never chose. Prefer the saved
-  // address, fall back to the embedded wallet, then to a connected external
-  // one; the same three sources myWallets above already trusts for creator
-  // identity, so the two can no longer disagree.
+  // The address the "My wallet" option displays, in preference order:
+  //   1. the embedded Privy wallet off the /api/me row
+  //      (User.embeddedWalletAddress) — known immediately, no SDK wait,
+  //   2. the saved external wallet (User.walletAddress) — the legacy column,
+  //   3. the live Privy SDK address, for a wallet provisioned this session
+  //      and not yet written to the row,
+  //   4. a wallet connected only in this browser.
+  // The first two arrive in the request that already fires on mount, so for
+  // any host with a wallet on file the address is resolved on first paint.
+  //
+  // ⚠️ THE FIRST TWO ARE IN THIS ORDER BECAUSE THE SERVER PAYS OUT IN THIS
+  // ORDER, and this row is the only place the app tells a host where their
+  // money is going. referralCore.payoutWallet() takes "the first VALID of
+  // [embedded, legacy]" and calls the embedded Sigma Wallet the one "where all
+  // earnings land"; the super-chat receive path (api/streams/[id]/super-chats)
+  // and its confirm route both resolve the creator leg through exactly that
+  // function, as do referral and creator-subs payouts. Showing the legacy
+  // column first — which this did until an adversarial pass caught it — meant
+  // a host with BOTH columns populated read one address here while the USDC
+  // landed in the other. If the server's house rule ever changes, change this
+  // with it.
+  //
+  // This value is DISPLAY ONLY. It does not gate anything: "My wallet" is
+  // always selectable, and picking it sends a null override so the server
+  // resolves the destination itself at receive time. That matters because the
+  // old code keyed the whole picker off this one string and silently defaulted
+  // an unresolved host to CHARITY — routing their Super Chat revenue to a
+  // cause they never chose.
   const payoutWallet =
-    myWallet ?? sigmaWallet.address ?? loadStoredWallet()?.address ?? null;
+    myEmbeddedWallet ??
+    myWallet ??
+    sigmaWallet.address ??
+    loadStoredWallet()?.address ??
+    null;
 
-  // Whether the user has actually touched the picker. Once they have, their
-  // choice is theirs — the default below must never move under them.
-  const walletChoiceTouched = useRef(false);
-
-  // Default the picker REACTIVELY rather than inside the /api/me callback.
-  // Privy resolves asynchronously and usually LATER than /api/me, so the old
-  // one-shot flip ran while the embedded wallet was still unknown and could
-  // never be revisited once it arrived. This re-evaluates when the address
-  // does, and leaves a touched picker alone.
-  useEffect(() => {
-    if (walletChoiceTouched.current) return;
-    setWalletChoice(payoutWallet ? "MINE" : "CHARITY");
-  }, [payoutWallet]);
+  // (There is deliberately no "has the user touched the picker yet" ref here.
+  //  There used to be, to stop an auto-default from moving the host's choice
+  //  under them — but nothing auto-selects any more, so the ref had no reader
+  //  left and only looked like a guard. If a default is ever reintroduced,
+  //  bring the ref back WITH the effect that reads it, not before.)
 
   // Assign the badge the moment a token is linked (and again once Privy's
   // embedded wallet resolves): Creator when one of the viewer's wallets is the
@@ -910,21 +953,21 @@ export function NewStreamPage() {
     // Resolve Super Chats wallet.
     //   • MINE — leave the override null so the API falls back to
     //     the creator's saved walletAddress at receive time.
-    //   • CHARITY — send the explicit address as both the Super
-    //     Chats override AND the room's charity wallet (so the
-    //     host info dropdown shows it as a tipping target too).
+    //   • CHARITY with an address — send it as both the Super Chats
+    //     override AND the room's charity wallet (so the host info
+    //     dropdown shows it as a tipping target too).
+    //   • CHARITY left BLANK — identical to MINE: both fields stay null,
+    //     i.e. "no override". The charity address is optional, so a blank
+    //     one is a valid answer, never an error and never a blocked
+    //     submit. Trimmed first, so whitespace counts as blank.
     let superChatReceiverWallet: string | null = null;
     let charityWalletAddress: string | null = null;
     if (superChatsEnabled && walletChoice === "CHARITY") {
       const trimmed = charityWallet.trim();
-      if (!trimmed) {
-        setError(
-          "Paste the charity wallet address, or switch to your personal wallet."
-        );
-        return;
+      if (trimmed) {
+        superChatReceiverWallet = trimmed;
+        charityWalletAddress = trimmed;
       }
-      superChatReceiverWallet = trimmed;
-      charityWalletAddress = trimmed;
     }
 
     // Privacy → API field mapping.
@@ -1562,23 +1605,29 @@ export function NewStreamPage() {
                       <Wallet size={12} /> Receive Super Chats at
                     </div>
 
-                    {/* Option 1 — your saved personal Solana wallet */}
+                    {/* Option 1 — the host's own wallet. The DEFAULT, and
+                        never disabled. It used to be gated on `payoutWallet`
+                        being resolved, which locked out exactly the hosts who
+                        needed it most (a Privy-only creator, or anyone read
+                        before the SDK booted) and pushed them into CHARITY.
+                        Selecting it sends a null override, so the server
+                        resolves the destination itself at receive time
+                        (payoutWallet: embedded Sigma Wallet first, legacy
+                        external second) — an unresolved address here is a
+                        display gap, not an error. */}
                     <label
                       className={cn(
                         "flex items-center gap-3 px-3 py-2.5 rounded-xl border transition cursor-pointer",
                         walletChoice === "MINE"
                           ? "border-white bg-ink-800/60"
-                          : "border-ink-600 hover:bg-ink-800/40",
-                        !payoutWallet && "opacity-60 cursor-not-allowed"
+                          : "border-ink-600 hover:bg-ink-800/40"
                       )}
                     >
                       <input
                         type="radio"
                         name="superChatWallet"
                         checked={walletChoice === "MINE"}
-                        disabled={!payoutWallet}
                         onChange={() => {
-                          walletChoiceTouched.current = true;
                           setWalletChoice("MINE");
                         }}
                         className="h-4 w-4 accent-white"
@@ -1591,15 +1640,22 @@ export function NewStreamPage() {
                             {payoutWallet.slice(0, 6)}…{payoutWallet.slice(-6)}
                           </div>
                         ) : (
+                          /* Quiet, and NOT a problem statement — no "missing",
+                             no Settings link to chase, and no spinner (a
+                             spinner in this slot reads as broken for the whole
+                             time Privy takes to resolve).
+
+                             It also must not ASSERT a destination. "Your Sigma
+                             wallet" was the first attempt and it is a claim we
+                             cannot back: if the host has neither wallet column
+                             set, the receive path falls all the way through
+                             payoutWallet() to SOLANA_TREASURY_ADDRESS, so the
+                             creator leg of every tip would go to the platform
+                             under a line promising it went to them. This copy
+                             names the MECHANISM instead, which is true in every
+                             case — resolved, still resolving, or absent. */
                           <div className="text-[11px] text-ink-400">
-                            No Solana wallet on file —{" "}
-                            <a
-                              href="/settings"
-                              className="underline hover:text-white"
-                            >
-                              add one in Settings
-                            </a>
-                            .
+                            Paid to your Sigma wallet on file
                           </div>
                         )}
                       </div>
@@ -1619,7 +1675,6 @@ export function NewStreamPage() {
                         name="superChatWallet"
                         checked={walletChoice === "CHARITY"}
                         onChange={() => {
-                          walletChoiceTouched.current = true;
                           setWalletChoice("CHARITY");
                         }}
                         className="h-4 w-4 accent-white"
@@ -1629,18 +1684,42 @@ export function NewStreamPage() {
                         <div className="text-sm font-semibold">
                           Charity wallet
                         </div>
+                        {/* Phrased as an invitation, not a promise. The old
+                            copy ("Send all Super Chats to a cause you're
+                            raising for") became false the moment the address
+                            was allowed to be blank — which is now the default
+                            state of this option — because blank routes every
+                            tip straight back to the host. */}
                         <div className="text-[11px] text-ink-400">
-                          Send all Super Chats to a cause you're raising for.
+                          Add an address to send Super Chats to a cause instead.
                         </div>
                       </div>
                     </label>
+                    {/* The charity address is OPTIONAL — same treatment as
+                        Background image and Description above, because it is
+                        the same kind of field. Blank means "no override": the
+                        submit path sends null for both wallet fields and Super
+                        Chats keep going to the host, so the form never blocks
+                        on this input and the placeholder never demands one. */}
                     {walletChoice === "CHARITY" && (
-                      <Input
-                        placeholder="Solana address (Base58)"
-                        value={charityWallet}
-                        onChange={(e) => setCharityWallet(e.target.value)}
-                        className="font-mono text-xs"
-                      />
+                      <div>
+                        <label className="text-sm text-ink-300 mb-1.5 block font-semibold">
+                          Charity address
+                          <span className="ml-1.5 text-[11px] uppercase tracking-wider text-ink-500 font-bold">
+                            Optional
+                          </span>
+                        </label>
+                        <Input
+                          placeholder="Paste a Solana address, or leave blank"
+                          value={charityWallet}
+                          onChange={(e) => setCharityWallet(e.target.value)}
+                          className="font-mono text-xs"
+                        />
+                        <div className="mt-1.5 text-[11px] text-ink-400">
+                          Leave this blank and Super Chats keep going to your
+                          own wallet.
+                        </div>
+                      </div>
                     )}
                   </div>
                 )}
