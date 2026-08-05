@@ -10,13 +10,14 @@
 // component, deliberately NOT a second list component:
 //
 //   layout="grid"     (DEFAULT — what the Creators tab renders)
-//                     CUE_GRID_CLASS + CreatorTokenCueCard in its default
-//                     square form, one tile per card, exactly the arrangement
-//                     CreatorTokensView / TerminalQCardGrid use.
+//                     CUE_GRID_2COL_CLASS + CreatorTokenCueCard in its default
+//                     square form, TWO tiles per row, on TerminalQCardGrid's
+//                     own tile chrome (founder: match the Trenches Creators
+//                     tab exactly).
 //   layout="timeline" The previous wide horizontal rows. Retained behind the
 //                     prop rather than deleted so the earlier grammar is one
-//                     prop away. Both layouts carry 📣 — the grid renders it
-//                     in its own strip under each tile.
+//                     prop away. Only the timeline carries 📣; the Terminal
+//                     grid has no Call trigger, so neither does this one.
 //
 // EVERYTHING ELSE IS SHARED, which is the whole point of doing this as a
 // layout switch: one fetch of /api/launchpad/newest, one poll, one lifted
@@ -44,9 +45,8 @@
 //     (art square left, content column right) for the timeline rows. Every
 //     knob used here (layout / hideCreator / hideBond / chartMarginRight)
 //     already exists on it.
-//   • CUE_GRID_CLASS — the LOCKED responsive cue grid
-//     (auto-fill minmax(200px,1fr), 16px column / 26px row gaps), imported
-//     from PageChrome rather than re-typed.
+//   • CUE_GRID_2COL_CLASS — the cue grid pinned to two columns, same 16px
+//     column / 26px row gaps as every other cue grid, from PageChrome.
 //   • useDockOrModal — the extracted ORB-TO-DOCK dance (gate on the exact
 //     expression AppShell mounts the column with, extend BEFORE setting the
 //     override, identity-guarded release on unmount/navigation). This list
@@ -173,7 +173,7 @@ import {
   tokenHref,
 } from "@/components/cuecards/CreatorTokenCueCard";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
-import { CUE_GRID_CLASS } from "@/components/cuecards/PageChrome";
+import { CUE_GRID_2COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
 import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
@@ -212,20 +212,27 @@ type TimelineLaunch = FakeSigmaLaunch & {
 /** Scoped chrome for THIS list only (no globals.css edit). The reduced-motion
  *  block is the no-animation guard every animated surface in this repo
  *  carries; the FLIP itself is guarded in JS (see the header note). */
-// `.ctl-card` = a TIMELINE row (bordered bubble). `.ctl-tile` = a GRID tile:
-// no plate, no border — the RAISE is the whole hover cue, which is the locked
-// square-grid behaviour TerminalQCardGrid ships (its cards run hoverLift=false
-// so the tile and the card can't double-translate). Values copied from that
-// grid's wrapper (-6px ≈ Tailwind's -translate-y-1.5) rather than re-invented.
+// `.ctl-card` = a TIMELINE row (bordered bubble).
+//
+// `.ctl-tile` = a GRID tile, and it now carries NO look of its own. The tile's
+// hover/selected raise moved onto TerminalQCardGrid's exact Tailwind classes so
+// this grid is byte-identical to the Terminal's, which is what the founder
+// asked for; a `.ctl-tile` transform rule alongside them would just fight the
+// utility classes.
+//
+// ⚠️ THE ONE RULE KEPT IS THE REDUCED-MOTION SUPPRESSION, and it is the single
+// thing here the Terminal grid does NOT have. Its tiles animate their raise
+// unconditionally. Matching that literally would have meant silently deleting
+// a motion accommodation from a surface that already had one — invisible to
+// everyone except the users who set the preference, and a regression for them.
+// It changes no layout, no spacing and no tap behaviour, so the "match exactly"
+// instruction is untouched by it.
 const SCOPED_CSS = `
 .ctl-card{transition:border-color 200ms ease-out,transform 200ms ease-out}
 .ctl-card:hover{border-color:rgba(255,255,255,.22);transform:translateY(-2px)}
-.ctl-tile{transition:transform 200ms ease-out}
-.ctl-tile:hover{transform:translateY(-6px)}
-.ctl-tile:active{transform:scale(.99)}
 @media (prefers-reduced-motion:reduce){
-.ctl-card,.ctl-tile{transition:none}
-.ctl-card:hover,.ctl-tile:hover,.ctl-tile:active{transform:none}
+.ctl-card,.ctl-tile{transition:none!important}
+.ctl-card:hover,.ctl-tile:hover,.ctl-tile:active{transform:none!important}
 }
 `;
 
@@ -494,6 +501,16 @@ export function CreatorTokenTimelineList({
     [onOpenToken, router]
   );
 
+  /** The mint whose ticket is currently in the dock. Drives the SELECTED tile
+   *  raise, matching the Terminal grid, where the tile whose ticket you are
+   *  looking at stays lifted so you can see which card the dock belongs to. */
+  const [dockedMint, setDockedMint] = useState<string | null>(null);
+  // Releasing the dock (the frame's ✕, or unmount) must drop the raise too —
+  // otherwise a tile stays lifted pointing at a ticket that is no longer there.
+  useEffect(() => {
+    if (!dockAvailable) setDockedMint(null);
+  }, [dockAvailable]);
+
   /** Put this launch's semi-expanded ticket in the Docking Station column. */
   const dockSemiView = useCallback(
     (launch: TimelineLaunch) => {
@@ -509,6 +526,7 @@ export function CreatorTokenTimelineList({
       // both setState calls land in one React batch, so the column never
       // paints empty in between.
       releaseDock();
+      setDockedMint(launch.mint);
       openInDock(
         // ⚠️ WRAPPED IN DockTakeoverFrame, WHICH THE TERMINAL DOES NOT DO —
         // and the difference is the whole point. AppShell CSS-hides the entire
@@ -521,7 +539,10 @@ export function CreatorTokenTimelineList({
         // only retracts the column. The frame is the documented "chrome every
         // dock takeover wears": a label and an exit ✕. `close` has a stable
         // identity precisely so it can be captured inside the docked node.
-        <DockTakeoverFrame label="Creator token" onClose={releaseDock}>
+        <DockTakeoverFrame label="Creator token" onClose={() => {
+            releaseDock();
+            setDockedMint(null);
+          }}>
           <DockTokenSemiView
             token={token}
             // Tokens only on this tab. DockTokenSemiView still self-detects a
@@ -651,7 +672,11 @@ export function CreatorTokenTimelineList({
            and two ⋮ menus. It still rides the SAME lifted useCardEngagement
            store: the counts and the ♥ POST are handed to the card as props,
            so there is exactly one engagement source for the list. */
-        <div className={CUE_GRID_CLASS} data-testid="creator-token-grid">
+        <div
+          className={cn("py-3", CUE_GRID_2COL_CLASS)}
+          data-testid="creator-token-grid"
+          data-cols="2"
+        >
           {items.map(({ vm, launch, hideBond, creatorMode }) => (
             <div
               key={vm.mint}
@@ -678,7 +703,16 @@ export function CreatorTokenTimelineList({
                   openToken(launch);
                 }
               }}
-              className="ctl-tile block w-full cursor-pointer rounded-2xl p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
+              // Byte-for-byte the Terminal tile's own classes
+              // (TerminalQCardGrid): no hover plate, the RAISE is the whole
+              // hover/selected cue, and the selected tile stays raised while
+              // its ticket is the one in the dock.
+              className={cn(
+                "ctl-tile w-full block rounded-2xl p-2 transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70",
+                vm.mint === dockedMint
+                  ? "-translate-y-1.5"
+                  : "hover:-translate-y-1.5"
+              )}
             >
               <CreatorTokenCueCard
                 vm={vm}
@@ -705,21 +739,13 @@ export function CreatorTokenTimelineList({
                   creatorMode !== "profile" && creatorMode !== "demo"
                 }
               />
-              {/* 📣 Call — the one control the square card has no slot for
-                  (its bottom row is the card's own ♥/◆ pair and its ⋮ lives
-                  in the title row). Kept rather than dropped: it is the only
-                  genuinely-writing control this surface ever had, and the
-                  founder asked for a layout change, not a feature removal.
-                  Right-aligned under the card so it reads as an extension of
-                  the ◆ corner. It stops propagation, so tapping it opens the
-                  composer WITHOUT also opening the token. */}
-              <div className="mt-1.5 flex justify-end px-0.5">
-                <CallTrigger
-                  ticker={vm.ticker}
-                  cooldownMs={callCooldown}
-                  onCall={() => setCallLaunch(launch)}
-                />
-              </div>
+              {/* NO 📣 strip here. An earlier pass added one under each tile
+                  to preserve the surface's only writing control, and flagged
+                  it as needing a design call — the founder made it: this tab
+                  must match the Terminal's Creators tab EXACTLY, and that grid
+                  carries no Call trigger. A tile is the card and nothing else.
+                  (CallTrigger still serves the timeline layout, which has a
+                  host strip to put it in.) */}
             </div>
           ))}
         </div>
