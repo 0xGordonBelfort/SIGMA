@@ -37,6 +37,7 @@ import {
   Megaphone,
   MonitorPlay,
   MoreVertical,
+  Tag,
   Pencil,
   Trash2,
   Unlink,
@@ -81,6 +82,11 @@ import { ocvChannelForPreset } from "@/lib/liveroom/ocvChannels";
 // The host's "Sigma overlays" switch — set here, read by the chat drawer's
 // Broadcast section to decide whether the OCV 1..4 buttons exist at all.
 import { useSigmaOverlaysEnabled } from "@/lib/liveroom/useSigmaOverlays";
+// The two room-render switches this menu owns. Same store recipe as above
+// (lazy init + ref-backed synchronous mutators + two-channel sync), both ON by
+// default because ON is the room's existing behaviour in each case.
+import { useSpeakerBubbles } from "@/lib/liveroom/useSpeakerBubbles";
+import { useSuperChatSlides } from "@/lib/liveroom/useSuperChatSlides";
 
 // ── Sizing constants (mirror MobileLiveLayout ~701–706) ──────────────
 const TOP_BAR_CHROME_PX = 56;
@@ -818,6 +824,13 @@ function LiveTitleRowMenu({
   // The Sigma-overlays master switch (localStorage, shared with the chat
   // drawer's Broadcast section). OFF by default.
   const sigmaOverlays = useSigmaOverlaysEnabled();
+  // "Show Speaker Bubbles" — the @handle + affiliate-badge bubbles on the camera
+  // tiles (localStorage, read directly by VideoStageGrid). ON by default: ON is
+  // the room's existing behaviour, so OFF has to be the deliberate act.
+  const speakerBubbles = useSpeakerBubbles();
+  // "Super Chat Screen Slides" — the slide-across notification only, NOT Super
+  // Chats (localStorage, read directly by ContentSlot). ON by default.
+  const superChatSlides = useSuperChatSlides();
   // The host's saved OBS browser-source scenes + which one is selected
   // (localStorage, same discipline). See useObsScenes' header for the honest
   // account of what selecting one does and does not do.
@@ -934,13 +947,15 @@ function LiveTitleRowMenu({
   const itemDisabled = "text-ink-500 cursor-not-allowed";
 
   // Max AI section — HOST-ONLY (acting host via isCreator); a handed-off
-  // ex-host (co-host) no longer manages Max. Shows if any child would render.
-  const showMaxAiSection =
-    isCreator &&
-    (!!toggleReadAloud ||
-      !!toggleShowOverlay ||
-      !!onToggleCoPilot ||
-      (!!onOpenMaxLoreEditor && !!coPilotEnabled));
+  // ex-host (co-host) no longer manages Max. It used to also require that at
+  // least one child would render, since every child was prop-driven and the
+  // section would otherwise be an empty accordion. "Super Chat Screen Slides"
+  // is backed by a localStorage store rather than a prop, so it ALWAYS renders
+  // — the section now has a child unconditionally, and the extra clause would
+  // only serve to hide the founder's new switch in a room that happens not to
+  // pass the Read Aloud / Overlay / Co-Pilot callbacks. `isCreator` alone is
+  // the honest gate.
+  const showMaxAiSection = isCreator;
 
   return (
     <div className="relative shrink-0 mt-0.5">
@@ -1678,6 +1693,66 @@ function LiveTitleRowMenu({
                         aria-hidden
                       />
                     </button>
+
+                    {/* ── Show Speaker Bubbles ──────────────────────────────
+                        The @handle + affiliate-badge bubbles on the camera
+                        tiles. OFF hides them COMPLETELY — VideoStageGrid stops
+                        rendering the chip and its lower-third scrim, in every
+                        cam layout (video, videochart, Streamer 1–4, camshare,
+                        camsharefull, camsharedual, quadcam), because that one
+                        tile is the only place they are drawn. ON restores
+                        today's behaviour exactly: reveal on speech, fade 4s
+                        after silence — the fade logic itself is never touched.
+
+                        HOST-ONLY, and inside the SAME `isHost` block as
+                        Advanced / Overlays / OBS: what is burned over the video
+                        feed is a production choice, not a viewer preference, so
+                        it follows its neighbours. An audience member never gets
+                        the row in the DOM — nothing to `inert`.
+
+                        A direct toggle among page-navigation rows, so it sits
+                        after them behind a separator rather than being mistaken
+                        for a fourth sub-page. Uses the room's standard
+                        menuitemcheckbox + On/Off pill recipe (the same one as
+                        Sigma overlays and the Max AI toggles) and keeps the menu
+                        OPEN, so a host can flip it and watch the tiles change. */}
+                    <div
+                      className="my-1 mx-2 h-px bg-white/10"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={speakerBubbles.enabled}
+                      onClick={() => {
+                        const next = speakerBubbles.toggle();
+                        flashItemToast(
+                          next
+                            ? "Speaker bubbles on — the @handle and badge bubble shows while someone is speaking, then fades."
+                            : "Speaker bubbles off — no @handle or badge bubbles on any camera tile."
+                        );
+                      }}
+                      className={cn(
+                        itemBase,
+                        itemEnabled,
+                        "flex items-center gap-2"
+                      )}
+                    >
+                      <Tag size={15} className="text-ink-300 shrink-0" />
+                      <span className="flex-1">Show Speaker Bubbles</span>
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "inline-flex items-center justify-center h-5 min-w-[34px] px-2 rounded-full text-[10px] font-extrabold uppercase tracking-wider transition",
+                          speakerBubbles.enabled
+                            ? "bg-green-500/20 text-green-300 border border-green-500/40"
+                            : "bg-ink-800 text-ink-400 border border-ink-700"
+                        )}
+                      >
+                        {speakerBubbles.enabled ? "On" : "Off"}
+                      </span>
+                    </button>
                   </>
                 )}
 
@@ -1801,6 +1876,57 @@ function LiveTitleRowMenu({
                             </span>
                           </button>
                         )}
+
+                        {/* ── Super Chat Screen Slides ──────────────────────
+                            ⚠️ THIS DOES NOT DISABLE SUPER CHATS. OFF suppresses
+                            ONE thing: SuperChatSlideIn, the 52px green bar that
+                            slides across the top of the video. The Super Chat
+                            still arrives, still awards, still files into the
+                            content drawer's Super Chats pager, still reads
+                            aloud, and still types out if "Show Super Chats as
+                            Overlay" (the row above) is on — that is a separate
+                            switch and this one must not touch it. The composer,
+                            the sender's diamond celebration and the expanded
+                            modal are all untouched too.
+
+                            Sits inside the Max AI section per the ask, which is
+                            already gated on `isCreator`, so it inherits that
+                            host-only gate. Keeps the menu open like its two
+                            siblings, so a host can flip it and watch the next
+                            Super Chat land. */}
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={superChatSlides.enabled}
+                          onClick={() => {
+                            const next = superChatSlides.toggle();
+                            flashItemToast(
+                              next
+                                ? "Super Chat screen slides on — incoming Super Chats slide across the video again."
+                                : "Super Chat screen slides off — Super Chats still arrive and file into the drawer; only the on-screen slide is hidden."
+                            );
+                          }}
+                          className={cn(
+                            subItemBase,
+                            itemEnabled,
+                            "flex items-center gap-2"
+                          )}
+                        >
+                          <span className="flex-1">
+                            Super Chat Screen Slides
+                          </span>
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "inline-flex items-center justify-center h-5 min-w-[34px] px-2 rounded-full text-[10px] font-extrabold uppercase tracking-wider transition",
+                              superChatSlides.enabled
+                                ? "bg-green-500/20 text-green-300 border border-green-500/40"
+                                : "bg-ink-800 text-ink-400 border border-ink-700"
+                            )}
+                          >
+                            {superChatSlides.enabled ? "On" : "Off"}
+                          </span>
+                        </button>
 
                         {/* Max AI Co-Pilot — host-only toggle (keeps menu open). */}
                         {onToggleCoPilot && isCreator && (
