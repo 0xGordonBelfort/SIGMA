@@ -138,6 +138,11 @@ export type ContentMode =
   // camera 30% left, screen share 70% right, edge to edge. No borders, no
   // rings, no inset, no gap, no underlay: the two surfaces ARE the panel.
   | "camsharefull"
+  // Dual Host + Screen Share (25/50/25): the same full-bleed treatment as
+  // `camsharefull`, but three ways — a mid-shot host on the left 25%, the
+  // screen share as the 50% hero in the middle, a second mid-shot host on the
+  // right 25%. Edge to edge: no borders, no rings, no inset, no gaps.
+  | "camsharedual"
   // Four Mid-Shot Grid: four EQUAL green-bordered cam boxes in one horizontal
   // row across the center, over a rippled dot-matrix underlay.
   | "quadcam"
@@ -293,6 +298,7 @@ export function ContentSlot({
     mode === "streamer4" ||
     mode === "camshare" ||
     mode === "camsharefull" ||
+    mode === "camsharedual" ||
     mode === "quadcam";
   // The open 3-dot menu (with the position to anchor it next to the tapped
   // button), and the bubble currently pinned over the video.
@@ -487,6 +493,14 @@ export function ContentSlot({
         )}
         {mode === "camsharefull" && (
           <FullBleedCamShareLayout
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+            adOptions={adOptions}
+          />
+        )}
+        {mode === "camsharedual" && (
+          <DualHostShareLayout
             participants={videoParticipants}
             ad={activeAd}
             onAdEnded={onAdEnded}
@@ -4917,6 +4931,100 @@ function FullBleedCamShareLayout({
             <PlainScreenShareLayout />
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// Dual Host + Screen Share (25/50/25) — the THIRTEENTH content mode, and the
+// three-way sibling of `camsharefull` directly above. Same full-bleed contract,
+// nothing new invented: a mid-shot host on the LEFT 25%, the screen share as
+// the 50% hero in the MIDDLE, a second mid-shot host on the RIGHT 25%. The
+// three panes meet on two seams with NO gap, NO inset, NO rounded corners, NO
+// ring and NO border on any of them, and there is no underlay — with all three
+// bleeding to the edges there is no frame left for one to show through.
+//
+// Every surface is an EXISTING one, per the reuse rule: the two host panes are
+// <FacecamArea/> → <VideoStageGrid/> (the one camera surface every streamer
+// mode draws) and the middle is <PlainScreenShareLayout/> — literally the
+// component the plain `screenshare` mode renders, NOT a second share surface.
+// `orientation="portrait"` matches the narrow columns: a 2nd cam inside one
+// pane stacks UNDER the 1st instead of being squeezed side by side.
+//
+// ALLOCATION — one array, no second source and no re-filter. The panes slice
+// the room's single `videoParticipants` (NewLiveRoomPreview.videoGridParticipants:
+// host first, then everyone with video on, capped at 4) by INDEX:
+//   • 0 participants → both panes show FacecamArea's "Facecam" placeholder, so
+//     the 25/50/25 split still reads before anyone is on camera.
+//   • 1 → participant 1 fills the LEFT pane; the RIGHT stays "Facecam".
+//   • 2 → participant 1 LEFT, participant 2 RIGHT — the named case.
+//   • 3+ → participant 1 LEFT and the TAIL (slice(1)) in the RIGHT pane, where
+//     the portrait grid stacks them (2 → top/bottom, 3 → big + two, capped at
+//     4 by VideoStageGrid). Nobody is silently dropped — exactly the tail idiom
+//     Streamer Mode 4 and the Four Mid-Shot Grid already use for their last
+//     slot.
+//
+// Ads follow the streamer-mode contract (this mode is in `isStreamerMode`, so
+// the panel-level overlay is suppressed): the ad fills the frame at z-0 behind
+// the cameras and the share pane steps aside, so the room sees the commercial
+// while both hosts stay visible reacting to it.
+function DualHostShareLayout({
+  participants,
+  ad,
+  onAdEnded,
+  adOptions,
+}: {
+  participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
+}) {
+  const left = participants?.slice(0, 1);
+  const right = participants?.slice(1);
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ background: INK_900 }}
+    >
+      {ad && (
+        <AdPlayerOverlay
+          key={ad.id}
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+          skipInset
+          {...adOptions}
+        />
+      )}
+      {/* No gap / no padding on the row, and no radius / ring / border on any
+          child — that IS the full-bleed brief. */}
+      <div className="absolute inset-0 z-10 flex">
+        {/* LEFT — host 1, 25% of the content width, flush to the left edge. */}
+        <div
+          className="relative h-full shrink-0 overflow-hidden"
+          style={{ width: "25%" }}
+        >
+          <FacecamArea participants={left} orientation="portrait" compact />
+        </div>
+        {/* MIDDLE — the screen-share hero, 50%. Hidden while an ad plays behind
+            (same rule as camshare / camsharefull), so the ad shows through the
+            middle while both host panes stay live. `flex-1` would give it the
+            leftover width either way; the explicit 50% keeps the ratio exact
+            and independent of whether the right pane is rendered. */}
+        {!ad && (
+          <div
+            className="relative h-full shrink-0 overflow-hidden"
+            style={{ width: "50%" }}
+          >
+            <PlainScreenShareLayout />
+          </div>
+        )}
+        {/* RIGHT — host 2 (plus the tail), the remaining 25%, flush to the
+            right edge. min-w-0 + flex-1 so it always closes the row exactly,
+            with or without the middle pane. */}
+        <div className="relative h-full min-w-0 flex-1 overflow-hidden">
+          <FacecamArea participants={right} orientation="portrait" compact />
+        </div>
       </div>
     </div>
   );
