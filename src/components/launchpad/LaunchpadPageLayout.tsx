@@ -105,8 +105,11 @@ import {
   type TopBarSlots,
 } from "@/components/chrome/TopBarContext";
 import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
-import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
-import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
+// The TerminalEntry → Tv2TokenData mapper used to be DEFINED here (see the
+// note in ./entryToTv2Token for why it moved). It is re-exported below so
+// every existing `import { entryToTv2Token } from ".../LaunchpadPageLayout"`
+// keeps resolving unchanged — the move must be invisible to callers.
+import { entryToTv2Token } from "./entryToTv2Token";
 import { buildDexRows } from "./dexScreenerData";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import {
@@ -166,55 +169,13 @@ export type LaunchpadTab =
 
 const BOARD_TABS: readonly LaunchpadTab[] = ["trending", "dex", "multidex"];
 
-/** TerminalEntry → Tv2TokenData (round 15). The V2 view's context wants
- *  the serialized-launch shape + creator; our board entries carry the
- *  fixture twin of that shape, so real fields map across directly and the
- *  gaps (creator socials/avatars, ad media, description) fall back to the
- *  TV2_DEMO_TOKEN fixture — the same source the /trade-view-v2 design
- *  sandbox renders. Honest-null fields stay null so the view hides them. */
-export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
-  const l = entry.launch;
-  const d = TV2_DEMO_TOKEN;
-  return {
-    ...d,
-    launch: {
-      ...d.launch,
-      mint: l.mint,
-      ticker: l.ticker,
-      name: l.name,
-      emoji: l.emoji,
-      imageUrl: l.logoUrl ?? l.imageUrl ?? null,
-      bannerUrl: l.bannerUrl ?? null,
-      tagline: l.tagline,
-      creator: l.creator,
-      kind: l.kind,
-      phase: l.phase,
-      priceUsd: l.priceUsd,
-      change24h: l.change24h,
-      marketCapUsd: l.marketCapUsd,
-      volumeUsd24h: l.volumeUsd24h,
-      athUsd: null,
-      diamondReward: null,
-      heartCount: null,
-      holders: l.holders,
-      raisedSol: l.raisedSol,
-      graduationSol: l.graduationSol,
-      chartSeries: l.chartSeries,
-      launchedAt: l.launchedAt,
-      socials: l.socials,
-    },
-    creator: {
-      ...d.creator,
-      wallet: l.creatorWallet ?? l.creator,
-      handle: l.creator,
-      displayName: l.creator,
-      avatarUrl: l.imageUrl ?? null,
-    },
-    description: null,
-    communityMembers: null,
-    raisedSol: l.raisedSol,
-  };
-}
+/** BACK-COMPAT RE-EXPORT. `entryToTv2Token` now lives in its own module
+ *  (./entryToTv2Token) so callers outside the Terminal — the For You feed's
+ *  Creators grid, which docks the semi-expanded trade ticket — can use the
+ *  mapper without pulling this ~1900-line page (and its Solana graph) into
+ *  their bundle. Existing importers of this path are untouched by the move;
+ *  new ones should import the module directly. */
+export { entryToTv2Token };
 
 function isBoardTab(t: LaunchpadTab): t is "trending" | "dex" | "multidex" {
   return BOARD_TABS.includes(t);

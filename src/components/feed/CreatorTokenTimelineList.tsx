@@ -3,11 +3,61 @@
 // CreatorTokenTimelineList — the NEWEST-FIRST creator-token conveyor for the
 // For You page's third tab (the surface that replaces the Clips grid).
 //
+// ── TWO LAYOUTS, ONE LIST (2026-08-05, founder) ───────────────────────────
+// The founder replaced the wide bubble rows on the Creators tab with the
+// SQUARE cue-card grid — the same grid the Terminal's Creator tab and the
+// standalone Creator Tokens page render. That is a LAYOUT prop on this
+// component, deliberately NOT a second list component:
+//
+//   layout="grid"     (DEFAULT — what the Creators tab renders)
+//                     CUE_GRID_CLASS + CreatorTokenCueCard in its default
+//                     square form, one tile per card, exactly the arrangement
+//                     CreatorTokensView / TerminalQCardGrid use.
+//   layout="timeline" The previous wide horizontal rows. Retained behind the
+//                     prop rather than deleted so the earlier grammar is one
+//                     prop away. Both layouts carry 📣 — the grid renders it
+//                     in its own strip under each tile.
+//
+// EVERYTHING ELSE IS SHARED, which is the whole point of doing this as a
+// layout switch: one fetch of /api/launchpad/newest, one poll, one lifted
+// useCardEngagement store (one batched /api/cue-hearts), one useGridFlip
+// conveyor, one empty state, one error+Retry, one callout composer. A
+// parallel "CreatorTokenGridList" would have had to re-grow all of it, and
+// the two copies would drift the first time either was touched.
+//
+// ── THE TAP, AND WHY IT BRANCHES ──────────────────────────────────────────
+// In GRID mode a tap does NOT unconditionally navigate. The founder's rule:
+//   • No live room in the Docking Station → the tap POPULATES the dock with
+//     the semi-expanded trade ticket (DockTokenSemiView). Staying on For You
+//     is the point — you can skim the feed with a live chart + trade panel
+//     parked beside it. The ticket's ⤢ Expand is the second click.
+//   • A live room IS in the dock → the dock column is spoken for, so the tap
+//     MINIMIZES the room to its floating bubble (never closes it — the space
+//     keeps running) and routes straight to the full expanded trading view.
+// Both halves of that condition are answered by useHandOffLiveRoom(), which
+// returns true only when it actually had a room to hand off. Below 1440px
+// (no dock column exists at all) the tap routes, same as it always did.
+//
 // WHAT IT REUSES (nothing here is a re-implementation):
-//   • CreatorTokenCueCard, layout="timeline" — the canonical creator-token
-//     cue card in its existing horizontal variant (art square left, content
-//     column right). No new prop was added to it; every knob used here
-//     (layout / hideBond / chartMarginRight) already exists.
+//   • CreatorTokenCueCard — the canonical creator-token cue card, in its
+//     DEFAULT square form for the grid and its existing horizontal variant
+//     (art square left, content column right) for the timeline rows. Every
+//     knob used here (layout / hideCreator / hideBond / chartMarginRight)
+//     already exists on it.
+//   • CUE_GRID_CLASS — the LOCKED responsive cue grid
+//     (auto-fill minmax(200px,1fr), 16px column / 26px row gaps), imported
+//     from PageChrome rather than re-typed.
+//   • useDockOrModal — the extracted ORB-TO-DOCK dance (gate on the exact
+//     expression AppShell mounts the column with, extend BEFORE setting the
+//     override, identity-guarded release on unmount/navigation). This list
+//     uses its `openInDock` / `close` escape hatches directly instead of
+//     `open()`, because the no-dock fallback here is a ROUTE CHANGE, not a
+//     floating modal — a semi-expanded dock ticket has no meaning off a
+//     dock surface.
+//   • DockTokenSemiView + entryToTv2Token + terminalEntryFromLaunch — the
+//     Terminal's own recipe for the in-dock ticket, unchanged. The mapper
+//     was lifted out of LaunchpadPageLayout for this call site (see
+//     components/launchpad/entryToTv2Token.ts).
 //   • useCardEngagement — ONE lifted heart/diamond store for the whole list
 //     (one batched GET /api/cue-hearts, one toast portal), the same way
 //     TerminalQCardGrid and CreatorTokensView wire their grids. Per-card
@@ -123,10 +173,18 @@ import {
   tokenHref,
 } from "@/components/cuecards/CreatorTokenCueCard";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
+import { CUE_GRID_CLASS } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
 import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
 import { CueCardMenu } from "@/components/cuecards/CueCardMenu";
+import { DockTakeoverFrame, useDockOrModal } from "@/components/dock/useDockOrModal";
+import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+// NOT from LaunchpadPageLayout (which re-exports it): importing the mapper
+// from the Terminal page module would drag the whole Terminal — board,
+// screener, create flow, @solana/web3.js — into the For You feed's bundle.
+import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import { shortenWalletAddress } from "@/lib/wallet/connectWallet";
 import type { TokenCueCardVM } from "@/lib/cuecards/types";
@@ -154,12 +212,20 @@ type TimelineLaunch = FakeSigmaLaunch & {
 /** Scoped chrome for THIS list only (no globals.css edit). The reduced-motion
  *  block is the no-animation guard every animated surface in this repo
  *  carries; the FLIP itself is guarded in JS (see the header note). */
+// `.ctl-card` = a TIMELINE row (bordered bubble). `.ctl-tile` = a GRID tile:
+// no plate, no border — the RAISE is the whole hover cue, which is the locked
+// square-grid behaviour TerminalQCardGrid ships (its cards run hoverLift=false
+// so the tile and the card can't double-translate). Values copied from that
+// grid's wrapper (-6px ≈ Tailwind's -translate-y-1.5) rather than re-invented.
 const SCOPED_CSS = `
 .ctl-card{transition:border-color 200ms ease-out,transform 200ms ease-out}
 .ctl-card:hover{border-color:rgba(255,255,255,.22);transform:translateY(-2px)}
+.ctl-tile{transition:transform 200ms ease-out}
+.ctl-tile:hover{transform:translateY(-6px)}
+.ctl-tile:active{transform:scale(.99)}
 @media (prefers-reduced-motion:reduce){
-.ctl-card{transition:none}
-.ctl-card:hover{transform:none}
+.ctl-card,.ctl-tile{transition:none}
+.ctl-card:hover,.ctl-tile:hover,.ctl-tile:active{transform:none}
 }
 `;
 
@@ -205,7 +271,15 @@ export interface CreatorTokenTimelineListProps {
    *  therefore what fires the conveyor). 0 disables polling. Default 30000.
    *  Paused while the tab is hidden; refetches on re-show. */
   pollMs?: number;
-  /** Override the row click (default: router.push(tokenHref(mint))). */
+  /** "grid" (DEFAULT, founder 2026-08-05) — the LOCKED square cue-card grid,
+   *  the layout the Creators tab now renders. "timeline" — the previous wide
+   *  horizontal rows. See the TWO LAYOUTS note at the top of this file.
+   *  Grid is the default on purpose: a bare `<CreatorTokenTimelineList />`
+   *  must never silently resurrect the layout the founder replaced. */
+  layout?: "grid" | "timeline";
+  /** Override the card tap entirely. When supplied it wins over BOTH the
+   *  dock-population branch and the default navigation — a caller that
+   *  states where a tap goes owns the whole decision. */
   onOpenToken?: (mint: string) => void;
   /** Extra classes on the list wrapper. */
   className?: string;
@@ -214,15 +288,28 @@ export interface CreatorTokenTimelineListProps {
 export function CreatorTokenTimelineList({
   limit = 30,
   pollMs = 30_000,
+  layout = "grid",
   onOpenToken,
   className,
 }: CreatorTokenTimelineListProps) {
+  const isGrid = layout === "grid";
   const router = useRouter();
-  // Tapping a token leaves For You for the expanded trading view, which has no
-  // Docking Station column — so a docked live room would re-host itself as a
-  // MODAL over the trading view. Hand it off to the floating bubble first: the
-  // room stays mounted and audible, it just gets out of the way. See the hook.
+  // TWO JOBS, one call (see the hook — it now returns a boolean):
+  //  1. Tapping a token can leave For You for the expanded trading view, which
+  //     has no Docking Station column — so a docked live room would re-host
+  //     itself as a MODAL over the trading view. Handing it off to the
+  //     floating bubble first keeps it mounted and audible, just out of the
+  //     way. NEVER close(): the space must keep running.
+  //  2. Its return value IS the founder's branch condition. `true` means a
+  //     room really was occupying a surface (so the dock column is not ours
+  //     to take, and the tap routes to the full trading view); `false` means
+  //     the column is free for the semi-expanded ticket.
   const handOffLiveRoom = useHandOffLiveRoom();
+  // The dock gate + the extend-before-override dance + the identity-guarded
+  // release on navigation/unmount. `open()` is deliberately unused: its
+  // no-dock fallback is a floating modal, and this surface's no-dock fallback
+  // is a route change.
+  const { dockAvailable, openInDock, close: releaseDock } = useDockOrModal();
   const [rows, setRows] = useState<TimelineLaunch[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -386,6 +473,102 @@ export function CreatorTokenTimelineList({
   // attached, so it has nothing to animate.
   const registerFlip = useGridFlip(items.map(({ vm }) => vm.mint));
 
+  // ── THE TAP ──────────────────────────────────────────────────────────
+  // Three destinations, decided in this order (see the header note):
+  //   1. onOpenToken — a caller that states where a tap goes owns it wholly.
+  //   2. the FULL trading view — because a live room was occupying the dock
+  //      (we just handed it off to the bubble) or because there is no dock
+  //      column here at all (< 1440px, or an off-dock route).
+  //   3. the SEMI-EXPANDED ticket in the Docking Station — the default on
+  //      the Creators grid, and the only branch that does NOT navigate.
+  // Timeline rows always take (1)/(2): the wide row predates the dock rule
+  // and the founder scoped the new behaviour to the square grid.
+
+  /** Leave For You for the new redesigned trading page. tokenHref is the
+   *  shared builder — `/trade-view-v2/<mint>`, no legacy ?v2= branch. */
+  const routeToToken = useCallback(
+    (mint: string) => {
+      if (onOpenToken) onOpenToken(mint);
+      else router.push(tokenHref(mint));
+    },
+    [onOpenToken, router]
+  );
+
+  /** Put this launch's semi-expanded ticket in the Docking Station column. */
+  const dockSemiView = useCallback(
+    (launch: TimelineLaunch) => {
+      // The Terminal's own two-step mapping, reused verbatim: launch →
+      // TerminalEntry → Tv2TokenData. Nothing about the ticket is forked for
+      // the feed; it is the same component the Terminal's Creators tab docks.
+      const token = entryToTv2Token(terminalEntryFromLaunch(launch));
+      // RELEASE FIRST — this is load-bearing, not defensive. openInDock
+      // deliberately no-ops when the override is already OURS (re-setting it
+      // would throw away a live panel's internal state, e.g. a half-typed
+      // trade amount), so a bare call would leave card A's ticket on screen
+      // when card B is tapped. Dropping our claim first makes the swap real;
+      // both setState calls land in one React batch, so the column never
+      // paints empty in between.
+      releaseDock();
+      openInDock(
+        // ⚠️ WRAPPED IN DockTakeoverFrame, WHICH THE TERMINAL DOES NOT DO —
+        // and the difference is the whole point. AppShell CSS-hides the entire
+        // <DockStation/> module stack while an override is set. On the Terminal
+        // that costs nothing: those tabs call setPageDock(true), so the dock
+        // exists ONLY to host this ticket. On For You the dock is the user's
+        // OWN customised stack (Live Tokens / Trending / Clips / …), so an
+        // un-dismissable ticket evicts it with no way back short of leaving the
+        // tab — tapping the same card again does not toggle it off, and the orb
+        // only retracts the column. The frame is the documented "chrome every
+        // dock takeover wears": a label and an exit ✕. `close` has a stable
+        // identity precisely so it can be captured inside the docked node.
+        <DockTakeoverFrame label="Creator token" onClose={releaseDock}>
+          <DockTokenSemiView
+            token={token}
+            // Tokens only on this tab. DockTokenSemiView still self-detects a
+            // `phase === "presale"` row, so this flag can't contradict the data.
+            presale={false}
+            onExpand={() => {
+              // The ⤢ second click. It routes; there is deliberately no
+              // handOffLiveRoom() here. A room CANNOT be occupying the dock at
+              // this moment — this ticket is in that column, and AppShell hides
+              // the dock shell outright while a room holds it — so the only
+              // reachable states are "no room" and "room already a bubble",
+              // both of which the hook answers with a no-op. An earlier draft
+              // called it anyway and claimed to cover a room opened after the
+              // ticket was docked; that was doubly wrong, since this element is
+              // a snapshot and would have captured a stale callback.
+              routeToToken(launch.mint);
+            }}
+          />
+        </DockTakeoverFrame>
+      );
+    },
+    [openInDock, releaseDock, routeToToken]
+  );
+
+  const openToken = useCallback(
+    (launch: TimelineLaunch) => {
+      // Hand off BEFORE anything else. On the routing branch that matters for
+      // presentation (minimizing first means the room never renders its modal
+      // surface on the destination, so there is no flash of a sheet over the
+      // trading view); on the dock branch its RETURN VALUE is the decision.
+      const roomHandedOff = handOffLiveRoom();
+      if (isGrid && !roomHandedOff && dockAvailable && !onOpenToken) {
+        dockSemiView(launch);
+        return;
+      }
+      routeToToken(launch.mint);
+    },
+    [
+      dockAvailable,
+      dockSemiView,
+      handOffLiveRoom,
+      isGrid,
+      onOpenToken,
+      routeToToken,
+    ]
+  );
+
   // ── 📣 Call ──────────────────────────────────────────────────────────
   // ONE composer for the whole list. `callLaunch` is both the open flag and
   // the subject, so there is no window where a stale token is on screen.
@@ -431,7 +614,18 @@ export function CreatorTokenTimelineList({
   const empty = loaded && !failed && rows.length === 0;
 
   return (
-    <div className={cn("-mx-4", className)} data-testid="creator-token-timeline">
+    <div
+      className={cn(
+        // TIMELINE bleeds to the column edges — its rows carry their own
+        // px-4, matching the PostCard column it sits among. GRID does the
+        // opposite: it INHERITS the feed column's px-4 gutter so the tiles
+        // line up with every other card on the page, so no -mx-4 here.
+        isGrid ? "pt-3" : "-mx-4",
+        className
+      )}
+      data-testid="creator-token-timeline"
+      data-layout={layout}
+    >
       <style>{SCOPED_CSS}</style>
 
       {empty && (
@@ -441,23 +635,105 @@ export function CreatorTokenTimelineList({
         </div>
       )}
 
-      {items.map(({
-        vm,
-        launch,
-        hideBond,
-        creatorMode,
-        creatorWallet,
-        creatorWalletShort,
-      }) => {
-        const open = () => {
-          // Before the route change, not after: minimizing first means the
-          // room never renders its modal surface on the destination, so there
-          // is no flash of a sheet over the trading view.
-          handOffLiveRoom();
-          if (onOpenToken) onOpenToken(vm.mint);
-          else router.push(tokenHref(vm.mint));
-        };
-        return (
+      {isGrid ? (
+        /* ── SQUARE CUE-CARD GRID (founder 2026-08-05) ────────────────────
+           CUE_GRID_CLASS + the cue card in its DEFAULT (square) form — the
+           locked arrangement CreatorTokensView and TerminalQCardGrid render.
+           The tile wrapper is TerminalQCardGrid's, reused: a role="button"
+           <div> (never a <button>, which would nest the card's own ★/♥/⋮
+           interactives) so a tap ANYWHERE on the tile opens the token, plus
+           the FLIP ref and the raise-on-hover that is the grid's only hover
+           cue.
+           ENGAGEMENT DE-DUP: the square card renders its OWN CueCardReactions
+           (♥ left · ◆ right) and its own ⋮ CueCardMenu internally — unlike
+           the timeline layout, which renders neither. So this branch must NOT
+           render the host strip below, or every tile would show two ♥/◆ pairs
+           and two ⋮ menus. It still rides the SAME lifted useCardEngagement
+           store: the counts and the ♥ POST are handed to the card as props,
+           so there is exactly one engagement source for the list. */
+        <div className={CUE_GRID_CLASS} data-testid="creator-token-grid">
+          {items.map(({ vm, launch, hideBond, creatorMode }) => (
+            <div
+              key={vm.mint}
+              ref={reduceMotion ? undefined : registerFlip(vm.mint)}
+              data-mint={vm.mint}
+              role="button"
+              tabIndex={0}
+              aria-label={`Open ${vm.name} ($${vm.ticker})`}
+              onClick={(e) => {
+                // CueCardMenu portals its composer / DM / React-Studio
+                // modals to <body>; their clicks bubble through the REACT
+                // tree to this wrapper. Only open when the click actually
+                // landed inside the tile's own DOM.
+                if (!e.currentTarget.contains(e.target as Node)) return;
+                openToken(launch);
+              }}
+              onKeyDown={(e) => {
+                // Only when the TILE itself is focused — not a nested
+                // control or a portaled modal (preventDefault here would
+                // swallow Space/newlines typed into the composer).
+                if (e.target !== e.currentTarget) return;
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  openToken(launch);
+                }
+              }}
+              className="ctl-tile block w-full cursor-pointer rounded-2xl p-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70"
+            >
+              <CreatorTokenCueCard
+                vm={vm}
+                hearts={heartsOf(vm.mint, vm.hearts)}
+                diamonds={diamondsOf(vm.mint, vm.diamonds)}
+                hearted={isHearted(vm.mint)}
+                onHeart={onHeart}
+                onStar={onStar}
+                onDemoProfile={onDemoProfile}
+                onToast={showToast}
+                // The card's thumb + title become buttons on this handler
+                // instead of <Link>s, so they take the SAME branch the tile
+                // does — a stray Link would navigate past the dock rule.
+                onOpen={() => openToken(launch)}
+                // The tile owns the raise; two translates would compound.
+                hoverLift={false}
+                hideBond={hideBond}
+                // Identical rule to the timeline rows: only a resolvable
+                // identity may use the card's own creator row. A wallet-only
+                // or absent creator draws nothing rather than let the
+                // adapter's isReal:false turn a REAL launch's creator into a
+                // button that toasts "is a demo creator".
+                hideCreator={
+                  creatorMode !== "profile" && creatorMode !== "demo"
+                }
+              />
+              {/* 📣 Call — the one control the square card has no slot for
+                  (its bottom row is the card's own ♥/◆ pair and its ⋮ lives
+                  in the title row). Kept rather than dropped: it is the only
+                  genuinely-writing control this surface ever had, and the
+                  founder asked for a layout change, not a feature removal.
+                  Right-aligned under the card so it reads as an extension of
+                  the ◆ corner. It stops propagation, so tapping it opens the
+                  composer WITHOUT also opening the token. */}
+              <div className="mt-1.5 flex justify-end px-0.5">
+                <CallTrigger
+                  ticker={vm.ticker}
+                  cooldownMs={callCooldown}
+                  onCall={() => setCallLaunch(launch)}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        items.map(({
+          vm,
+          launch,
+          hideBond,
+          creatorMode,
+          creatorWallet,
+          creatorWalletShort,
+        }) => {
+          const open = () => openToken(launch);
+          return (
           <div
             key={vm.mint}
             ref={reduceMotion ? undefined : registerFlip(vm.mint)}
@@ -613,36 +889,14 @@ export function CreatorTokenTimelineList({
                 onHeart={onHeart}
                 className="min-w-0 flex-1"
               />
-              {/* 📣 Call — opens the quote screen; NOTHING is recorded until
-                  the user submits a thesis from it. On cooldown it is a
-                  disabled countdown, so the 6h global limit is visible
-                  before the composer, not discovered at POST. This row sits
-                  OUTSIDE the role="link" card wrapper, so it is a plain
-                  sibling button, not a nested interactive. */}
-              {callCooldown > 0 ? (
-                <span
-                  aria-label={`Call on cooldown — ${formatCalloutCooldown(
-                    callCooldown
-                  )} left`}
-                  title={`On cooldown — you can call again in ${formatCalloutCooldown(
-                    callCooldown
-                  )}`}
-                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[7px] bg-white/[0.03] px-1.5 text-[10px] font-bold tabular-nums text-ink-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]"
-                >
-                  <Megaphone size={12} />
-                  {formatCalloutCooldown(callCooldown)}
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setCallLaunch(launch)}
-                  aria-label={`Call $${vm.ticker}`}
-                  title={`Call $${vm.ticker}`}
-                  className={CALL_TRIGGER_CLASS}
-                >
-                  <Megaphone size={14} />
-                </button>
-              )}
+              {/* 📣 Call — see CallTrigger. This row sits OUTSIDE the
+                  role="link" card wrapper, so it is a plain sibling button,
+                  not a nested interactive. */}
+              <CallTrigger
+                ticker={vm.ticker}
+                cooldownMs={callCooldown}
+                onCall={() => setCallLaunch(launch)}
+              />
               <CueCardMenu
                 label={vm.name}
                 displayName={`$${vm.ticker}`}
@@ -657,8 +911,9 @@ export function CreatorTokenTimelineList({
               />
             </div>
           </div>
-        );
-      })}
+          );
+        })
+      )}
 
       {failed && !loading && (
         // Same failed-state grammar as the feed's FeedLoadError (that one
@@ -708,6 +963,62 @@ export function CreatorTokenTimelineList({
 
       {toastPortal}
     </div>
+  );
+}
+
+/** 📣 Call trigger — ONE definition, both layouts.
+ *
+ *  It opens the quote screen; NOTHING is recorded until the user submits a
+ *  thesis from it. On cooldown it is a disabled COUNTDOWN, not a button that
+ *  fails at POST time — the 6h global limit is visible before the composer.
+ *
+ *  stopPropagation is unconditional. In the timeline row the strip lives
+ *  outside the card's click wrapper so it changes nothing there; in the grid
+ *  it is the whole reason a tap on 📣 opens the composer instead of also
+ *  opening the token underneath it. */
+function CallTrigger({
+  ticker,
+  cooldownMs,
+  onCall,
+}: {
+  ticker: string;
+  cooldownMs: number;
+  onCall: () => void;
+}) {
+  if (cooldownMs > 0) {
+    return (
+      <span
+        aria-label={`Call on cooldown — ${formatCalloutCooldown(
+          cooldownMs
+        )} left`}
+        title={`On cooldown — you can call again in ${formatCalloutCooldown(
+          cooldownMs
+        )}`}
+        // The cooldown chip swallows the click too. It is inert as a control,
+        // but inside a grid tile it still sits in the tile's own DOM, so
+        // without this a tap on the countdown fell through to the wrapper and
+        // docked the token — the one thing the user was NOT reaching for.
+        onClick={(e) => e.stopPropagation()}
+        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[7px] bg-white/[0.03] px-1.5 text-[10px] font-bold tabular-nums text-ink-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]"
+      >
+        <Megaphone size={12} />
+        {formatCalloutCooldown(cooldownMs)}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onCall();
+      }}
+      aria-label={`Call $${ticker}`}
+      title={`Call $${ticker}`}
+      className={CALL_TRIGGER_CLASS}
+    >
+      <Megaphone size={14} />
+    </button>
   );
 }
 

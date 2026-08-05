@@ -748,13 +748,24 @@ export function FeedTabs({
       >
       {tab === "creators" ? (
         // ── CREATORS TAB ──
-        // The newest-first creator-token conveyor. It brings its own
-        // `-mx-4` bleed + per-row px-4 (identical to the PostCard column
-        // below), so do NOT wrap it in another -mx-4. It also owns its
-        // fetch/poll, its honest empty state (DEMO_MODE is off — no
-        // launches means it SAYS so), its error+Retry and its footer, so
-        // no sentinel is rendered on this tab.
-        <CreatorTokenTimelineList />
+        // The newest-first creator-token conveyor, on the SQUARE cue-card
+        // grid (founder 2026-08-05 — it replaced the wide bubble rows).
+        // `layout="grid"` is also the component's default; it is stated
+        // here so the founder's decision is legible at the tab rather than
+        // buried in a default value.
+        //
+        // The grid INHERITS this column's px-4 gutter (unlike the timeline
+        // rows, which bled edge-to-edge with their own per-row px-4), so
+        // there is nothing to cancel here either way — do NOT wrap it.
+        // It still owns its fetch/poll, its honest empty state, its
+        // error+Retry and its footer, so no sentinel is rendered on this tab.
+        //
+        // TAPPING A CARD DOES NOT ALWAYS NAVIGATE from here: with the
+        // Docking Station free it populates the dock with the semi-expanded
+        // trade ticket; with a live room occupying the dock it minimizes the
+        // room (never closes it) and routes to the full trading view. That
+        // branch lives in the list — see its header note.
+        <CreatorTokenTimelineList layout="grid" />
       ) : (
         // ── FOR YOU + FOLLOWING ──
         // Both tabs render the standard X-style PostCard column on
@@ -870,9 +881,15 @@ export function DiscoveryCard({
   item: Exclude<FeedItem, { kind: "post" }>;
 }) {
   const router = useRouter();
-  // Same hand-off as the creator-token timeline: the expanded trading view has
-  // no Docking Station column, so a docked live room would re-host itself as a
+  // Same hand-off as the creator-token list: the expanded trading view has no
+  // Docking Station column, so a docked live room would re-host itself as a
   // modal over it. Collapse it to the bubble first — it keeps playing.
+  //
+  // ITS BOOLEAN RETURN IS DELIBERATELY IGNORED HERE. On the Creators GRID that
+  // value decides between docking the semi-expanded ticket and routing to the
+  // full trading view; a Discovery card is not that grid. It is a single
+  // injected suggestion inside the For You timeline, and its contract is
+  // "tapping this opens the token" — so it always routes, exactly as before.
   const handOffLiveRoom = useHandOffLiveRoom();
   // The live-space slot's engagement subject. Memoised on the space id so the
   // row below the card keeps ONE stable subject across re-renders (its
