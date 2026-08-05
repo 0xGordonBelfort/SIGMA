@@ -609,87 +609,6 @@ function useVaultDensity(enabled: boolean) {
 
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
-/* ── DEV-ONLY: the "Simulate Win" control ──────────────────────────────────
-   A developer-facing review tool, NOT product UI. It exists because the win
-   result screen is otherwise unreachable without an authenticated session and a
-   real Green Diamond spend against server RNG.
-
-   Contract: this file only DRAWS the control. Arming it changes nothing in the
-   scan flow here — the host swaps its own `onScan` for a local resolver, so the
-   beam → finalize → reveal → result path this component runs is the real one.
-
-   Containment (belt AND braces):
-     1. `process.env.NODE_ENV !== "production"` wraps the render, so bundlers
-        strip it entirely from a production build;
-     2. it only draws when a host passes `devSimulateWin` — today ONLY the Live
-        Room DEX drawer's DeckVaultPanel does. DiamondsView (/diamonds) does not.
-
-   Deliberately non-brand (dashed fuchsia + a black-on-fuchsia "DEV" chip) so no
-   screenshot of it can be mistaken for a real vault control. */
-export interface DevSimulateWin {
-  /** Armed → the host's onScan returns a simulated outcome instead of POSTing. */
-  armed: boolean;
-  onArmedChange: (next: boolean) => void;
-  /** Which REAL tier (from TIER_LIST) the simulation will reveal. */
-  tier: DiamondTier;
-  onTierChange: (tier: DiamondTier) => void;
-}
-
-function DevSimulateWinBar({ armed, onArmedChange, tier, onTierChange }: DevSimulateWin) {
-  return (
-    <div
-      data-testid="dev-simulate-win"
-      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border border-dashed border-fuchsia-400/70 bg-ink-950/95 px-2 py-1.5 shadow-[0_-6px_18px_-6px_rgba(0,0,0,0.9)]"
-    >
-      <span className="inline-flex min-w-0 items-center gap-1.5">
-        <span className="rounded bg-fuchsia-400 px-1 py-px font-mono text-[9px] font-black uppercase leading-[1.4] tracking-[0.12em] text-black">
-          Dev
-        </span>
-        <span className="truncate font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-fuchsia-200">
-          Simulate Win (dev only)
-        </span>
-      </span>
-      <span className="inline-flex items-center gap-1">
-        {TIER_LIST.map((t) => (
-          <button
-            key={t.tier}
-            type="button"
-            onClick={() => onTierChange(t.tier)}
-            aria-pressed={tier === t.tier}
-            title={`Simulate a ${t.label}`}
-            className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wide transition ${
-              tier === t.tier
-                ? "bg-fuchsia-400/25 text-fuchsia-100 ring-1 ring-inset ring-fuchsia-300/60"
-                : "text-fuchsia-300/60 hover:text-fuchsia-200"
-            }`}
-          >
-            {t.short}
-          </button>
-        ))}
-        <button
-          type="button"
-          role="switch"
-          aria-checked={armed}
-          onClick={() => onArmedChange(!armed)}
-          title="Dev only — bypasses the real scan (no diamonds spent, no server call)"
-          className={`ml-0.5 rounded px-1.5 py-0.5 font-mono text-[9px] font-black uppercase tracking-[0.1em] transition ${
-            armed
-              ? "bg-fuchsia-400 text-black"
-              : "bg-black/40 text-fuchsia-300 ring-1 ring-inset ring-fuchsia-400/50 hover:text-fuchsia-100"
-          }`}
-        >
-          {armed ? "Armed" : "Off"}
-        </button>
-      </span>
-      {armed ? (
-        <span className="w-full font-mono text-[9px] uppercase tracking-[0.08em] text-fuchsia-300/70">
-          Simulated — no diamonds spent, no server call, nothing awarded
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
 // The three-dot DiamondActionsMenu + its item lists (REVEAL_MENU_ITEMS = Post / Repost /
 // Send via DM; SHARE_MENU_ITEMS = Post / Quote Post / React / Send via DM) live in
 // ./DiamondActionsMenu, shared with the Marketplace listing cards.
@@ -703,7 +622,6 @@ export function DiamondVault({
   onSell,
   compact = false,
   balanceKnown = true,
-  devSimulateWin,
 }: {
   balance: number;
   /** Green Diamonds THIS viewer pays for one scan. The scan-in price is TIERED by badge
@@ -734,22 +652,6 @@ export function DiamondVault({
    *  server-authoritative: an unaffordable/unauthorised attempt comes back as the
    *  endpoint's own rejection and lands in this component's real error panel. */
   balanceKnown?: boolean;
-  /** ⚠️ DEV-ONLY REVIEW TOOL — the "Simulate Win (dev only)" strip.
-   *
-   *  The win result screen cannot otherwise be seen without signing in AND spending
-   *  real Green Diamonds on a real server roll, so this renders an unmistakably
-   *  labelled DEV control that lets a developer arm a simulated outcome.
-   *
-   *  IT DOES NOT SIMULATE ANYTHING HERE. This component only draws the control and
-   *  reports the toggle back; the actual bypass lives in the HOST's `onScan`
-   *  (see DecksDrawer → DeckVaultPanel → simulatedVaultScan), so the reveal path
-   *  below — beam, finalize, reveal, result — stays byte-identical to production.
-   *
-   *  DOUBLE-GATED: it renders only when `process.env.NODE_ENV !== "production"`
-   *  (so it is dead-code-eliminated out of a production bundle) AND only when a
-   *  host explicitly passes this prop. /diamonds (DiamondsView) never passes it,
-   *  so the control cannot appear there even in development. */
-  devSimulateWin?: DevSimulateWin;
 }) {
   // Compact drops the `lg:`/`xl:` responsive upscales (viewport-based, so they would
   // otherwise all fire inside a narrow panel on a wide screen).
@@ -805,9 +707,6 @@ export function DiamondVault({
   // button) where the idle label — which has always had this wrapper — ellipsises.
   // Compact-only so /diamonds keeps the exact text node it renders today.
   const ctaLabel = (text: string) => (compact ? <span className="min-w-0 truncate">{text}</span> : text);
-  // DEV-ONLY control gate. BOTH must hold: a non-production build (statically
-  // eliminated otherwise) AND a host that opted in by passing the prop.
-  const showDevSim = process.env.NODE_ENV !== "production" && !!devSimulateWin;
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<VaultOutcome | null>(null);
   const [reveals, setReveals] = useState<Reveal[]>(() => (DEMO_MODE ? SEED_REVEALS : []));
@@ -1222,7 +1121,7 @@ export function DiamondVault({
   // COMPACT ONLY. /diamonds hands this component a stretched grid cell hundreds of px
   // tall and must not gain a min-height it never had.
   const chamberBubble = (
-    <div className={`flex min-w-0 flex-col ${showDevSim ? "relative" : ""} ${compact ? "h-full min-h-[91px] gap-2" : "gap-3"}`}>
+    <div className={`flex min-w-0 flex-col ${compact ? "h-full min-h-[91px] gap-2" : "gap-3"}`}>
       <div
         ref={chamberRef}
         // The measured tier, published to the DOM so a reviewer (or a browser
@@ -1793,23 +1692,6 @@ export function DiamondVault({
           </span>
         ))}
       </div>
-
-      {/* DEV-ONLY review control. Two independent gates: the NODE_ENV check (so it
-          cannot exist in a production bundle) AND the opt-in prop (so it cannot
-          appear on a surface that doesn't ask for it, /diamonds included).
-
-          ABSOLUTELY POSITIONED ON PURPOSE. An abspos child of a flex container is
-          out-of-flow — it is not a flex item, so it adds neither height nor a `gap`
-          slot. That matters here: the compact chamber has only ~11px of vertical
-          slack before its own overflow-hidden clips the result action row, so an
-          in-flow dev strip would push the four result pills out of sight and make
-          this very review lie about the production layout. As an overlay it changes
-          nothing the reviewer is looking at. */}
-      {showDevSim && devSimulateWin ? (
-        <div className="absolute inset-x-0 bottom-0 z-30">
-          <DevSimulateWinBar {...devSimulateWin} />
-        </div>
-      ) : null}
     </div>
   );
 
