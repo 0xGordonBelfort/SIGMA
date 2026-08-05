@@ -1000,6 +1000,7 @@ export function NewLiveRoomPreview({
       // too — without them the tiles' @handle bubbles faded after 4s and never
       // came back in those two modes.
       contentMode === "camshare" ||
+      contentMode === "camsharefull" ||
       contentMode === "quadcam";
     if (paused || !showsVideoGrid) return;
     const iv = setInterval(() => {

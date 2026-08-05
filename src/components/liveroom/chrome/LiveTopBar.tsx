@@ -728,6 +728,10 @@ const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   { mode: "streamer3", label: "Streamer Mode 3" },
   { mode: "streamer4", label: "Streamer Mode 4" },
   { mode: "camshare", label: "Camera + Screen Share" },
+  // Deliberately NOT a near-name of the entry above: same two surfaces, opposite
+  // treatment (edge-to-edge, no rings/frames), so the label leads with
+  // "Full-Bleed" and states the split.
+  { mode: "camsharefull", label: "Full-Bleed Cam + Share (30/70)" },
   { mode: "quadcam", label: "Four Mid-Shot Grid" },
   { mode: "screenshare", label: "Screen Share" },
   { mode: "sigma", label: "Sigma" },

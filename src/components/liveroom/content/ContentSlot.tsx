@@ -134,6 +134,10 @@ export type ContentMode =
   // Sigma border) beside a LARGE screen share — broadcast proportions, with a
   // pixel world-swirl underlay behind the whole frame.
   | "camshare"
+  // Full-Bleed Cam + Share (30/70): the OPPOSITE treatment to `camshare` —
+  // camera 30% left, screen share 70% right, edge to edge. No borders, no
+  // rings, no inset, no gap, no underlay: the two surfaces ARE the panel.
+  | "camsharefull"
   // Four Mid-Shot Grid: four EQUAL green-bordered cam boxes in one horizontal
   // row across the center, over a rippled dot-matrix underlay.
   | "quadcam"
@@ -288,6 +292,7 @@ export function ContentSlot({
     mode === "streamer3" ||
     mode === "streamer4" ||
     mode === "camshare" ||
+    mode === "camsharefull" ||
     mode === "quadcam";
   // The open 3-dot menu (with the position to anchor it next to the tapped
   // button), and the bubble currently pinned over the video.
@@ -480,6 +485,14 @@ export function ContentSlot({
             adOptions={adOptions}
           />
         )}
+        {mode === "camsharefull" && (
+          <FullBleedCamShareLayout
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+            adOptions={adOptions}
+          />
+        )}
         {mode === "quadcam" && (
           <QuadCamRowLayout
             participants={videoParticipants}
@@ -511,6 +524,10 @@ export function ContentSlot({
             chart={chart}
             overlay={mode === "videochart"}
             active={mode === "chart" || mode === "videochart"}
+            // THE SAME array Video mode renders — not a second source and not a
+            // re-filter — so Video and Video + Chart show exactly the same
+            // cameras, in the same order, at the same moment.
+            videoParticipants={videoParticipants}
             videoHost={videoHost}
             hostCameraOn={hostCameraOn}
             pinnedCharts={pinnedCharts}
@@ -4828,6 +4845,83 @@ function CamShareLayout({
   );
 }
 
+// Full-Bleed Cam + Share (30/70) — the TWELFTH content mode, and deliberately
+// the OPPOSITE treatment to `camshare` above, which keeps its green Sigma
+// rings, its inset frame and its swirl underlay (all founder-approved; nothing
+// here touches it).
+//
+// This one is edge to edge: the camera takes the LEFT 30% of the content width
+// and the screen share the RIGHT 70%, the two panes meeting on a single seam
+// with NO gap, NO inset from the panel, NO rounded corners, NO ring and NO
+// border on either side. There is no underlay either — with both panes bleeding
+// to the edges there is no frame left for one to show through.
+//
+// Both surfaces are the EXISTING ones, per the reuse rule: the camera side is
+// <FacecamArea/> → <VideoStageGrid/> (the single streamer/camshare camera
+// surface, fed the room's one `videoParticipants` array, so it populates with
+// hosts / co-hosts / speakers identically and shows the "Facecam" placeholder
+// when nobody is on camera), and the share side is <PlainScreenShareLayout/> —
+// literally the component the plain `screenshare` mode renders, not a second
+// share surface. `orientation="portrait"` matches camshare's narrow column: a
+// 2nd cam stacks UNDER the 1st in the 30% column instead of being squeezed
+// side by side.
+//
+// Ads follow the streamer-mode contract (this mode is in `isStreamerMode`, so
+// the panel-level overlay is suppressed): the ad fills the frame at z-0 behind
+// the cameras and the share pane steps aside, so the room sees the commercial
+// while the hosts stay visible reacting to it.
+function FullBleedCamShareLayout({
+  participants,
+  ad,
+  onAdEnded,
+  adOptions,
+}: {
+  participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
+}) {
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ background: INK_900 }}
+    >
+      {ad && (
+        <AdPlayerOverlay
+          key={ad.id}
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+          skipInset
+          {...adOptions}
+        />
+      )}
+      {/* No gap / no padding on the row, and no radius / ring / border on
+          either child — that IS the full-bleed brief. */}
+      <div className="absolute inset-0 z-10 flex">
+        {/* LEFT — camera, 30% of the content width, flush to the left edge. */}
+        <div
+          className="relative h-full shrink-0 overflow-hidden"
+          style={{ width: "30%" }}
+        >
+          <FacecamArea
+            participants={participants}
+            orientation="portrait"
+            compact
+          />
+        </div>
+        {/* RIGHT — screen share, the remaining 70%, flush to the right edge.
+            Hidden while an ad plays behind (same rule as camshare). */}
+        {!ad && (
+          <div className="relative h-full min-w-0 flex-1 overflow-hidden">
+            <PlainScreenShareLayout />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // THE mid-shot cam row — one horizontal band of EQUAL green-ringed frames
 // centred in the panel. Shared by the Four Mid-Shot Grid (4 frames) and
 // Streamer Mode 4 (3 frames), which is what makes the founder's "matching the
@@ -5042,6 +5136,7 @@ export function ChartSurface({
   chart,
   overlay,
   active = true,
+  videoParticipants,
   videoHost,
   hostCameraOn = false,
   pinnedCharts = [],
@@ -5070,7 +5165,14 @@ export function ChartSurface({
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
    *  the ticker input is a hide artifact — not a user commit. */
   active?: boolean;
-  /** Host identity for the video shown behind the Video + Chart overlay. */
+  /** Everyone on camera — the room's ONE `videoGridParticipants` array, handed
+   *  down untouched from ContentSlot. Video + Chart draws its video-behind
+   *  layer from THIS, so the mode is multi-cam exactly like Video mode is
+   *  (1/2/3/4 splits, capped at 4, CamAvatar PFP when a camera is off). Empty →
+   *  the single-host <VideoPanel/> fallback below, same as Video mode. */
+  videoParticipants?: VideoParticipant[];
+  /** Host identity for the video shown behind the Video + Chart overlay — the
+   *  EMPTY-state fallback only, now that the grid handles the populated case. */
   videoHost?: { username: string; avatarUrl: string | null };
   hostCameraOn?: boolean;
   /** Tickers currently pinned to the drawer (drives the pin-dot color). */
@@ -5188,8 +5290,38 @@ export function ChartSurface({
       // In Video + Chart the VideoPanel covers this, so the video shows through.
       style={{ background: "#1d1d22" }}
     >
-      {/* Video behind (Video + Chart mode only). */}
-      {overlay && <VideoPanel host={videoHost} cameraOn={hostCameraOn} />}
+      {/* Video behind (Video + Chart mode only) — the SAME ternary Video mode
+          uses, so this layer is multi-cam: the room's `videoParticipants` feed
+          <VideoStageGrid/> (1 → full bleed, 2 → split, 3 → big + two stacked,
+          4 → 2×2, capped at 4, CamAvatar profile picture for anyone whose
+          camera is off), and only an EMPTY array degrades to the single-host
+          <VideoPanel/>. It was that VideoPanel — which takes ONE `host` — that
+          made this mode structurally single-cam.
+          Stacking is untouched: this is the FIRST child of the isolate/#1d1d22
+          container and every sibling below (readability scrim, chart canvas,
+          control bar) is `absolute inset-0` later in DOM order, so the chart
+          still paints over the cameras. */}
+      {/* Video behind the chart (Video + Chart only).
+          `isolate` IS LOAD-BEARING, not decoration. VideoStageGrid's tiles carry
+          their own chrome — a lower-third scrim at z-10 and the @handle bubble at
+          z-20 — and neither the grid (absolute, z auto) nor `.group/vtile`
+          (relative, z auto) creates a stacking context. Without isolation those
+          z-indices resolve against THIS surface's `isolate` context, i.e. the same
+          one the chart paints in, so the handle bubbles floated ON TOP of the
+          candles. One handle was tolerable when this layer was a single
+          VideoPanel; at three or four tiles it is a row of blurred pills across
+          the chart. Isolating the wrapper keeps every tile z-index local to the
+          video layer, so the scrim, the chart canvas and the z-[110] control bar
+          all still paint above it. */}
+      {overlay && (
+        <div className="absolute inset-0 isolate">
+          {videoParticipants && videoParticipants.length > 0 ? (
+            <VideoStageGrid participants={videoParticipants} />
+          ) : (
+            <VideoPanel host={videoHost} cameraOn={hostCameraOn} />
+          )}
+        </div>
+      )}
 
       {/* Readability scrim — Video + Chart ONLY. A very subtle, low-opacity
           black gradient that sits BETWEEN the video and the chart data so the
