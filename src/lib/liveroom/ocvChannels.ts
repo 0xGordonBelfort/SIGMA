@@ -97,13 +97,19 @@ export const OCV_CHANNELS: OcvChannel[] = [
 
 /** The black-gradient fill every OCV button shares.
  *
- *  NOT A NEW RECIPE — this is the room's existing "gradient black" fill, taken
- *  verbatim from the video-stage name pills (VideoStageGrid), which is the one
- *  place the room already defines a sleek black gradient. Reusing that string
- *  means the OCV row reads as house chrome rather than a second visual
- *  language, and a reviewer can diff the two literals. It is applied as an
- *  inline `backgroundImage` (the same way VideoStageGrid and the drawer scrim
- *  apply theirs) so the computed value is exactly this string. */
+ *  NOT A NEW RECIPE — this originated as the room's "gradient black" fill,
+ *  copied from the video-stage name pills (VideoStageGrid) so the OCV row would
+ *  read as house chrome rather than a second visual language. It is applied as
+ *  an inline `backgroundImage` (the same way VideoStageGrid and the drawer scrim
+ *  apply theirs) so the computed value is exactly this string.
+ *
+ *  ⚠️ THE TWO LITERALS HAVE SINCE DIVERGED, DELIBERATELY. The founder asked for
+ *  the video-stage HANDLE BUBBLES to drop 30% in alpha so faces read through
+ *  them (VideoStageGrid is now 0.41 → 0.62). These BUTTONS sit on the drawer's
+ *  flat panel, not over a face — there is nothing to see through, and dimming
+ *  them would only wash out the channel colour they exist to carry. So this
+ *  keeps the ORIGINAL 0.58 → 0.88 on purpose. Do not "resync" the two strings:
+ *  they answer to different backgrounds now. */
 export const OCV_SURFACE_GRADIENT =
   "linear-gradient(155deg, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.88) 100%)";
 

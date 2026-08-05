@@ -17,10 +17,10 @@
 // map, so `trackRef` is always undefined and tiles fall back to the
 // avatar / initials branch. No LiveKit connection is needed.
 
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { VideoTrack } from "@livekit/components-react";
 import { BadgeRow } from "@/components/org/BadgeIcon";
+import { CamAvatar } from "./CamAvatar";
 import { cn } from "@/lib/utils";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 
@@ -140,23 +140,23 @@ export function SpeakerTile({
             : undefined
         }
       >
+        {/* No camera track (the preview NEVER has one, and in the real room
+            any camera-off participant is the same case) → <CamAvatar/>: the
+            profile picture, with the first-initial layer permanently beneath
+            it so a null / blank / dead avatarUrl can't leave the tile empty or
+            broken. Same fallback contract as the video stage tiles. */}
         {trackRef ? (
           <VideoTrack
             trackRef={trackRef}
             className="w-full h-full object-cover"
           />
-        ) : host.avatarUrl ? (
-          <Image
-            src={host.avatarUrl}
-            alt={host.username}
-            fill
-            sizes="(max-width: 640px) 22vw, (max-width: 1024px) 14vw, 10vw"
-            className="object-cover"
-          />
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center bg-ink-700 text-white font-bold text-xl">
-            {host.username.slice(0, 1).toUpperCase()}
-          </div>
+          <CamAvatar
+            src={host.avatarUrl}
+            name={host.username}
+            fallbackClassName="bg-ink-700"
+            initialClassName="text-xl"
+          />
         )}
         {/* Raised-hand emoji — top-right corner of the PFP. Sits a
             few px inside the tile so the fingers (which point up &

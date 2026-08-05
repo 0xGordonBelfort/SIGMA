@@ -14,11 +14,11 @@
 // back the moment `speaking` goes true again. (Role labels already live under
 // each speaker tile's avatar, so they're deliberately NOT duplicated here.)
 
-import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import { Video, VideoOff } from "lucide-react";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import { BadgeRow } from "@/components/org/BadgeIcon";
+import { CamAvatar } from "./CamAvatar";
 import { cn } from "@/lib/utils";
 
 export type VideoParticipant = {
@@ -170,9 +170,16 @@ function VideoStageTile({
   );
   // Sleek, borderless "gradient black" fill — no hard edge, just a soft dark
   // gradient + blur, the way X Spaces styles its video name tags.
+  //
+  // Per the founder: 30% MORE SEE-THROUGH. Each stop's alpha is the previous
+  // value × 0.7 (a 30% REDUCTION of the alpha, not "alpha = 0.3"):
+  //   0.58 → 0.41   ·   0.88 → 0.62
+  // The blur, the drop shadow and the lower-third scrim behind the bubble are
+  // deliberately UNCHANGED — they are what keep the @handle and the badges
+  // readable over a bright frame now that the fill carries less of the load.
   const bubbleBg = {
     background:
-      "linear-gradient(155deg, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.88) 100%)",
+      "linear-gradient(155deg, rgba(0,0,0,0.41) 0%, rgba(0,0,0,0.62) 100%)",
     backdropFilter: "blur(8px)",
     WebkitBackdropFilter: "blur(8px)",
     boxShadow: "0 1px 6px rgba(0,0,0,0.35)",
@@ -180,47 +187,23 @@ function VideoStageTile({
 
   return (
     <div className="group/vtile relative w-full h-full overflow-hidden bg-ink-900">
-      {cameraOn ? (
-        // Camera ON — the live feed. The preview has no real track, so the
-        // avatar fills the tile (object-cover) as the "video".
-        host.avatarUrl ? (
-          <Image
-            src={host.avatarUrl}
-            alt={host.username}
-            fill
-            sizes={isLg ? "520px" : "260px"}
-            className="object-cover opacity-95 pointer-events-none"
-          />
-        ) : (
-          <div className="absolute inset-0 flex items-center justify-center bg-ink-800 pointer-events-none">
-            <span className="text-white font-bold text-2xl">
-              {host.username.slice(0, 1).toUpperCase()}
-            </span>
-          </div>
-        )
-      ) : // Camera OFF — the profile picture FILLS the whole tile (dimmed a
-      // touch so it reads as "camera off, showing your photo"); the slash icon
-      // marks the state. They stay on stage; only the live feed is gone.
-      host.avatarUrl ? (
-        <Image
-          src={host.avatarUrl}
-          alt={host.username}
-          fill
-          sizes={isLg ? "520px" : "260px"}
-          className="object-cover opacity-70 pointer-events-none"
-        />
-      ) : (
-        <div className="absolute inset-0 flex items-center justify-center bg-ink-800 pointer-events-none">
-          <span
-            className={cn(
-              "text-white font-bold",
-              isLg ? "text-4xl" : "text-2xl"
-            )}
-          >
-            {host.username.slice(0, 1).toUpperCase()}
-          </span>
-        </div>
-      )}
+      {/* Camera ON  → the live feed. The preview has no real track, so the
+          avatar fills the tile (object-cover) as the "video".
+          Camera OFF → the profile picture FILLS the whole tile (dimmed a touch
+          so it reads as "camera off, showing your photo"); the slash icon marks
+          the state. They stay on stage; only the live feed is gone.
+          Either way it is <CamAvatar/>, so a null / blank / dead avatarUrl can
+          never leave this slot empty or showing a broken-image glyph — the
+          first-initial layer is always underneath.
+          The dimming goes through `dim` (an ink-900 scrim ABOVE the photo), NOT
+          `opacity` on the photo: a translucent photo let that first-initial
+          layer ghost through the picture until hydration finished. */}
+      <CamAvatar
+        src={host.avatarUrl}
+        name={host.username}
+        dim={cameraOn ? 0.05 : 0.3}
+        initialClassName={cn(!cameraOn && isLg ? "text-4xl" : "text-2xl")}
+      />
 
       {/* Camera toggle — small compact button, top-left. Rendered ONLY on the
           local user's OWN tile (the parent passes onToggleCamera for that tile

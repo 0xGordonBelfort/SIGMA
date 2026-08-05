@@ -1464,8 +1464,22 @@ function StageIcon({
           </span>
         )}
       </button>
-      {/* Hover tooltip — instant, above the icon. */}
-      <span className="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/90 px-2 py-1 text-[10px] font-semibold text-white opacity-0 shadow-lg transition group-hover:opacity-100 z-50">
+      {/* Hover tooltip — instant, above the icon.
+          RIGHT-ALIGNED (right-0), not centred. This is what used to put a
+          horizontal scrollbar under the Current Stage roster: the tooltip is
+          ALWAYS in the DOM (only `opacity-0`), it is `whitespace-nowrap`, and a
+          centred one on the last icon in the row — which sits 12px from the
+          drawer's right edge — stuck ~30px past it. Absolutely-positioned boxes
+          still count toward an ancestor's scrollable overflow, so the Requests
+          panel measured scrollWidth 548 vs clientWidth 518 and, because
+          `overflow-y:auto` forces overflow-x from `visible` to `auto`, grew a
+          horizontal scrollbar that also ate 6px of the panel's height.
+          Anchoring the tooltips to their button's RIGHT edge keeps every one of
+          the five controls exactly where it was, fully visible and unclipped,
+          and lets the widest label ("Speaker — tap to remove from stage",
+          ~190px) grow LEFTWARDS into the row's own empty name space instead of
+          off the edge. No overflow:hidden, nothing clipped. */}
+      <span className="pointer-events-none absolute bottom-full right-0 mb-1.5 whitespace-nowrap rounded-md bg-black/90 px-2 py-1 text-[10px] font-semibold text-white opacity-0 shadow-lg transition group-hover:opacity-100 z-50">
         {label}
       </span>
     </span>

@@ -994,7 +994,13 @@ export function NewLiveRoomPreview({
       contentMode === "streamer" ||
       contentMode === "streamer2" ||
       contentMode === "streamer3" ||
-      contentMode === "streamer4";
+      contentMode === "streamer4" ||
+      // Camera + Screen Share and Four Mid-Shot Grid draw the SAME
+      // <VideoStageGrid/> tiles (via FacecamArea), so they need the rotator
+      // too — without them the tiles' @handle bubbles faded after 4s and never
+      // came back in those two modes.
+      contentMode === "camshare" ||
+      contentMode === "quadcam";
     if (paused || !showsVideoGrid) return;
     const iv = setInterval(() => {
       i = (i + 1) % ids.length;

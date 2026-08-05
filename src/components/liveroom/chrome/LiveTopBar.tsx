@@ -49,6 +49,7 @@ import { flashItemToast } from "@/components/launchpad/standardItemActions";
 // Canonical org badges — the SAME gold VerifiedCheck + amber Δ shown on
 // profiles / feeds / speaker tiles (BadgeRow drives them off a badges array).
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { CamAvatar } from "../stage/CamAvatar";
 import type { ViewMode } from "@/components/stream/ViewModeSelector";
 import type { ContentMode } from "../content/ContentSlot";
 // Real old-room bonding-curve bubble (glowing green pill + shimmer +
@@ -536,7 +537,6 @@ function HostIdentity({
     badges?: UserBadge[];
   };
 }) {
-  const initial = (host.displayName ?? host.username).slice(0, 1).toUpperCase();
   return (
     <>
       {/* Square rounded avatar — IDENTICAL style + size to TokenAvatar (32px,
@@ -547,21 +547,18 @@ function HostIdentity({
         href={`/profile/${host.username}`}
         aria-label={`@${host.username} — view profile`}
         title={`@${host.username}`}
-        className="shrink-0 -my-[6px] overflow-hidden bg-ink-800 border border-white/15 inline-flex items-center justify-center hover:border-white/40 transition"
+        className="relative shrink-0 -my-[6px] overflow-hidden bg-ink-800 border border-white/15 inline-flex items-center justify-center hover:border-white/40 transition"
         style={{ width: 32, height: 32, borderRadius: 9 }}
       >
-        {host.avatarUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={host.avatarUrl}
-            alt={host.username}
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          <span className="text-white font-bold" style={{ fontSize: 15 }}>
-            {initial}
-          </span>
-        )}
+        {/* Same fallback contract as the face-cam slots: the initial layer is
+            always mounted underneath, so a null / blank / dead avatarUrl shows
+            the letter instead of a broken-image glyph. */}
+        <CamAvatar
+          src={host.avatarUrl}
+          name={host.displayName ?? host.username}
+          fallbackClassName="bg-transparent"
+          initialStyle={{ fontSize: 15 }}
+        />
       </Link>
       {/* @handle + the CANONICAL org badges (gold VerifiedCheck + amber Δ),
           driven off the host's badges array via BadgeRow — exactly the same
@@ -715,9 +712,13 @@ const DiamondCount = forwardRef<HTMLSpanElement, { n: number }>(
 // Pinned / Super Chat now live in the pull-down drawer, so the "Show in
 // room" group is the video/chart layouts plus the Streamer Mode layouts
 // (1 = PiP corner cam, 2 = bottom cam strip, 3 = split cams|share, 4 = three
-// cam boxes over a glowing world map), Plain Screen Share (full share, no cams),
-// and Sigma (screen-share the live app itself). Every streamer facecam area
-// supports up to 4 speakers.
+// mid-shot cam frames in a centred row over a glowing world map — the same
+// <MidShotCamRow/> the Four Mid-Shot Grid uses), Camera + Screen Share (small mid-shot
+// cam left, hero share right, pixel world-swirl underlay), Four Mid-Shot Grid
+// (four equal green-ringed cam boxes in a centred row over a ripple pattern),
+// Plain Screen Share (full share, no cams), and Sigma (screen-share the live
+// app itself). Every facecam area supports up to 4 speakers and is fed the one
+// `videoParticipants` array, so they all populate together.
 const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   { mode: "video", label: "Video" },
   { mode: "chart", label: "Chart" },
@@ -726,6 +727,8 @@ const CONTENT_MODE_ITEMS: { mode: ContentMode; label: string }[] = [
   { mode: "streamer2", label: "Streamer Mode 2" },
   { mode: "streamer3", label: "Streamer Mode 3" },
   { mode: "streamer4", label: "Streamer Mode 4" },
+  { mode: "camshare", label: "Camera + Screen Share" },
+  { mode: "quadcam", label: "Four Mid-Shot Grid" },
   { mode: "screenshare", label: "Screen Share" },
   { mode: "sigma", label: "Sigma" },
 ];

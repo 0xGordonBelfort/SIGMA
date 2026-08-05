@@ -94,6 +94,8 @@ import {
 // The 1/2/3/4 video layout — rendered in Video mode once the host accepts
 // participants for video from the Requests tab.
 import { VideoStageGrid, type VideoParticipant } from "../stage/VideoStageGrid";
+// Shared camera-off fallback — one contract for every face slot in the room.
+import { CamAvatar } from "../stage/CamAvatar";
 // Full token universe (DEX + Launchpad) for the chart's ticker search typeahead.
 import {
   FAKE_SIGMA_LAUNCHES,
@@ -128,6 +130,13 @@ export type ContentMode =
   | "streamer2"
   | "streamer3"
   | "streamer4"
+  // Camera + Screen Share: one SMALL mid-shot cam pane on the left (green
+  // Sigma border) beside a LARGE screen share — broadcast proportions, with a
+  // pixel world-swirl underlay behind the whole frame.
+  | "camshare"
+  // Four Mid-Shot Grid: four EQUAL green-bordered cam boxes in one horizontal
+  // row across the center, over a rippled dot-matrix underlay.
+  | "quadcam"
   | "screenshare"
   | "sigma";
 
@@ -269,11 +278,17 @@ export function ContentSlot({
   const panelRef = useRef<HTMLDivElement>(null);
   // Streamer Modes render the ad behind their own facecams, so the full-panel
   // ad overlay is suppressed for them (see the AdPlayerOverlay render below).
+  // Camera + Screen Share and the Four Mid-Shot Grid follow the SAME contract
+  // — they mount their own AdPlayerOverlay at z-0, under the cam boxes — so
+  // they belong in this set too, or the ad would paint twice (once behind the
+  // cams, once over the whole panel).
   const isStreamerMode =
     mode === "streamer" ||
     mode === "streamer2" ||
     mode === "streamer3" ||
-    mode === "streamer4";
+    mode === "streamer4" ||
+    mode === "camshare" ||
+    mode === "quadcam";
   // The open 3-dot menu (with the position to anchor it next to the tapped
   // button), and the bubble currently pinned over the video.
   const [cardMenu, setCardMenu] = useState<{
@@ -451,6 +466,22 @@ export function ContentSlot({
         )}
         {mode === "streamer4" && (
           <StreamerLayout4
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+            adOptions={adOptions}
+          />
+        )}
+        {mode === "camshare" && (
+          <CamShareLayout
+            participants={videoParticipants}
+            ad={activeAd}
+            onAdEnded={onAdEnded}
+            adOptions={adOptions}
+          />
+        )}
+        {mode === "quadcam" && (
+          <QuadCamRowLayout
             participants={videoParticipants}
             ad={activeAd}
             onAdEnded={onAdEnded}
@@ -4079,24 +4110,22 @@ function VideoPanel({
       className="group/vpanel relative h-full w-full overflow-hidden"
       style={{ background: INK_900 }}
     >
-      {host?.avatarUrl ? (
+      {host ? (
         // Host PFP = the default placeholder; stands in for the live feed when
-        // the camera is on (the preview has no real camera).
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
+        // the camera is on (the preview has no real camera). <CamAvatar/> keeps
+        // the first-initial layer permanently underneath, so a null / blank /
+        // dead avatarUrl degrades to the initial instead of the broken-image
+        // glyph the raw <img> used to show.
+        <CamAvatar
           src={host.avatarUrl}
-          alt={host.username}
-          className={cn(
-            "absolute inset-0 h-full w-full object-cover transition",
-            cameraOn ? "opacity-100" : "opacity-90"
-          )}
+          name={host.username}
+          // Camera-off dimming rides the `dim` scrim (drawn ABOVE the photo),
+          // never `opacity` on the photo — a translucent photo let the
+          // first-initial fallback beneath it ghost through the picture.
+          dim={cameraOn ? 0 : 0.1}
+          initialClassName="font-black"
+          initialStyle={{ fontSize: 64 }}
         />
-      ) : host ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-ink-800">
-          <span className="text-white font-black" style={{ fontSize: 64 }}>
-            {host.username.slice(0, 1).toUpperCase()}
-          </span>
-        </div>
       ) : (
         // Fallback (no host provided, e.g. the video-behind-chart layer).
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
@@ -4466,37 +4495,22 @@ const WorldMapBackdrop = memo(function WorldMapBackdrop() {
   );
 });
 
-// One floating cam box for Streamer Mode 4 — green-glowing border over the
-// world map. Shows a single participant (or the Facecam placeholder if empty).
-function NewsCamBox({
-  participants,
-  className,
-  style,
-}: {
-  participants?: VideoParticipant[];
-  className?: string;
-  style?: CSSProperties;
-}) {
-  return (
-    <div
-      className={cn("absolute z-10 overflow-hidden rounded-lg", className)}
-      style={{
-        border: "1.5px solid rgba(74,222,128,0.45)",
-        boxShadow:
-          "0 0 14px rgba(74,222,128,0.22), inset 0 0 0 1px rgba(0,0,0,0.35)",
-        ...style,
-      }}
-    >
-      <FacecamArea participants={participants} compact />
-    </div>
-  );
-}
-
-// Streamer Mode 4: THREE video boxes — one upper/middle, one bottom-left, one
-// bottom-right — floating over a dark glowing world-map backdrop (green + gray,
-// newsroom style). Each box holds one on-camera speaker (falls back to the
-// Facecam placeholder). Like the other streamer modes, an ad plays BEHIND the
-// boxes so the hosts stay visible reacting to it.
+// Streamer Mode 4: THREE mid-shot cam frames in ONE horizontal row across the
+// centre of a dark glowing world-map backdrop (green + gray, newsroom style).
+//
+// It used to float the three boxes at upper-middle / bottom-left / bottom-right
+// on fixed 196×112 rects. The founder killed that arrangement for one concrete
+// reason: the Super Chat ticker lands at top:8 and is 52px tall, and the upper
+// box started at top:12 — so an incoming Super Chat sat straight across the top
+// speaker's face. The row is centred instead, which puts every frame clear of
+// the ticker band with no per-mode special-casing.
+//
+// The row is <MidShotCamRow/>, the SAME component the Four Mid-Shot Grid uses,
+// so "matching the style of the four mid-shot grid" is structural rather than
+// copied numbers: equal `flex:1 1 0` frames, the canonical stage-green ring,
+// and the identical height / gap / inset. Only the backdrop and the frame count
+// tell the two modes apart. Like every streamer mode, an ad plays BEHIND the
+// frames so the hosts stay visible reacting to it.
 function StreamerLayout4({
   participants,
   ad,
@@ -4524,31 +4538,369 @@ function StreamerLayout4({
           {...adOptions}
         />
       )}
-      {/* Upper / middle */}
-      <NewsCamBox
-        participants={participants?.slice(0, 1)}
-        style={{
-          top: 12,
-          left: "50%",
-          transform: "translateX(-50%)",
-          width: 196,
-          height: 112,
-        }}
+      {/* Left · middle · right. The LAST frame takes the tail (slice(2)) so a
+          4th on-camera speaker still appears (FacecamArea grids up to 4)
+          instead of being silently dropped — the same idiom the Four Mid-Shot
+          Grid uses for its 4th slot. */}
+      <MidShotCamRow
+        slots={[
+          participants?.slice(0, 1),
+          participants?.slice(1, 2),
+          participants?.slice(2),
+        ]}
       />
-      {/* Bottom-left */}
-      <NewsCamBox
-        participants={participants?.slice(1, 2)}
-        className="bottom-2 left-2"
-        style={{ width: 196, height: 112 }}
-      />
-      {/* Bottom-right — holds the 3rd speaker AND any overflow (slice(2)), so a
-          4th on-camera speaker still appears (FacecamArea grids up to 4) instead
-          of being silently dropped. */}
-      <NewsCamBox
-        participants={participants?.slice(2)}
-        className="bottom-2 right-2"
-        style={{ width: 196, height: 112 }}
-      />
+    </div>
+  );
+}
+
+/* ── Camera + Screen Share · Four Mid-Shot Grid ───────────────────────────
+ * Two broadcast layouts that reuse the EXACT same camera surface as every
+ * streamer mode — <FacecamArea/> → <VideoStageGrid/>, fed the room's single
+ * `videoParticipants` array (NewLiveRoomPreview.videoGridParticipants: the
+ * host plus every stage participant with video accepted, each carrying its own
+ * cameraOn / speaking / onToggleCamera). Nothing here filters or invents
+ * participants, so both layouts auto-populate with hosts, co-hosts and
+ * speakers exactly like Video mode and Streamer Modes 1-4 do.
+ */
+
+// The room's canonical "on stage" green — the SpacesTile / MaxCoHostTile pair
+// of `ring-2 ring-green-500/70` (= a 2px rgba(34,197,94,0.7) ring, green-500 at
+// 70%) plus this two-layer halo. NOTE the ring layer is replicated as the first
+// box-shadow layer on purpose: an inline `boxShadow` REPLACES Tailwind's ring
+// composite (`ring-*` is itself a box-shadow), so writing the glow inline would
+// otherwise silently drop the ring. Same green, one property.
+const STAGE_GREEN_RING =
+  "0 0 0 2px rgba(34, 197, 94, 0.7), 0 0 8px rgba(74, 222, 128, 0.45), 0 0 16px rgba(74, 222, 128, 0.22)";
+
+// Pixel "world swirl" geometry for the Camera + Screen Share underlay —
+// computed ONCE at module load (pure + deterministic, same discipline as
+// WORLD_MAP above, so the ~900-cell spiral loop never re-runs on a render).
+// A logarithmic spiral of grid-snapped squares: the pixelated sibling of the
+// dotted world map, in the same Sigma green + gray scheme.
+const PIXEL_SWIRL = (() => {
+  const W = 480;
+  const H = 288;
+  const CELL = 8; // square size — the "pixelated" grain
+  const CX = W * 0.5;
+  const CY = H * 0.5;
+  const ARMS = 5;
+  const STEPS = 220;
+  const seen = new Set<string>();
+  const cells: { x: number; y: number; o: number; green: boolean }[] = [];
+  for (let a = 0; a < ARMS; a++) {
+    const phase = (a / ARMS) * Math.PI * 2;
+    for (let s = 0; s < STEPS; s++) {
+      const t = s / STEPS;
+      const r = 8 + 230 * t * t; // slow core, fast outer sweep
+      const th = phase + t * Math.PI * 2.7;
+      // Wobble breaks the arm into a nebula instead of a clean wire.
+      const wob = Math.sin(t * 19 + phase * 3) * 7;
+      // Elliptical squash so the swirl reads right in a wide 5:3 panel.
+      const gx = Math.round((CX + r * Math.cos(th) * 1.08 + wob) / CELL) * CELL;
+      const gy =
+        Math.round((CY + r * Math.sin(th) * 0.6 + wob * 0.5) / CELL) * CELL;
+      if (gx < -CELL || gy < -CELL || gx > W || gy > H) continue;
+      const key = `${gx},${gy}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cells.push({ x: gx, y: gy, o: 0.46 - 0.36 * t, green: t < 0.62 });
+    }
+  }
+  return { W, H, CELL, cells };
+})();
+
+// Camera + Screen Share underlay: a deep gradient wash + the pixel swirl.
+// memo(): props-free and its output never changes, so it renders once and is
+// skipped on every subsequent ContentSlot re-render (overlay drags, Super Chat
+// slides, chat ticks). Pure CSS/SVG — no network asset, no rAF loop.
+const SwirlBackdrop = memo(function SwirlBackdrop() {
+  const { W, H, CELL, cells } = PIXEL_SWIRL;
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="xMidYMid slice"
+      className="absolute inset-0 h-full w-full"
+      aria-hidden
+    >
+      <defs>
+        <linearGradient id="sw-wash" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#0a0f0d" />
+          <stop offset="52%" stopColor="#101417" />
+          <stop offset="100%" stopColor="#0b0e12" />
+        </linearGradient>
+        <radialGradient id="sw-core" cx="50%" cy="50%" r="58%">
+          <stop offset="0%" stopColor="rgba(74,222,128,0.26)" />
+          <stop offset="40%" stopColor="rgba(56,189,248,0.07)" />
+          <stop offset="100%" stopColor="rgba(0,0,0,0)" />
+        </radialGradient>
+      </defs>
+      <rect x="0" y="0" width={W} height={H} fill="url(#sw-wash)" />
+      <rect x="0" y="0" width={W} height={H} fill="url(#sw-core)" />
+      <g>
+        {cells.map((c, i) => (
+          <rect
+            key={i}
+            x={c.x}
+            y={c.y}
+            width={CELL - 1.4}
+            height={CELL - 1.4}
+            rx={1}
+            fill={
+              c.green
+                ? `rgba(74,222,128,${c.o.toFixed(3)})`
+                : `rgba(125,146,160,${(c.o * 0.85).toFixed(3)})`
+            }
+          />
+        ))}
+      </g>
+    </svg>
+  );
+});
+
+// Rippled dot-matrix geometry for the Four Mid-Shot Grid underlay — computed
+// ONCE at module load, same as WORLD_MAP / PIXEL_SWIRL. A concentric standing
+// wave over a regular grid: dots swell and thin in rings, which reads as a
+// modern broadcast backdrop and stays a sibling of the world map's dot field
+// rather than a foreign style.
+const RIPPLE_FIELD = (() => {
+  const W = 480;
+  const H = 288;
+  const STEP = 12;
+  const dots: { x: number; y: number; r: number; green: boolean }[] = [];
+  for (let y = STEP / 2; y < H; y += STEP) {
+    for (let x = STEP / 2; x < W; x += STEP) {
+      const dx = (x - W / 2) / W;
+      const dy = (y - H / 2) / H;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      const wave = 0.5 + 0.5 * Math.sin(d * 27 - 1.1);
+      const r = 0.55 + 2.15 * wave * (1 - Math.min(d * 1.15, 1));
+      if (r <= 0.32) continue;
+      dots.push({
+        x,
+        y,
+        r: Math.round(r * 100) / 100,
+        green: wave > 0.6 && d < 0.44,
+      });
+    }
+  }
+  return { W, H, STEP, dots };
+})();
+
+// Four Mid-Shot Grid underlay: gradient wash + a 45° hairline lattice + the
+// ripple dot field. memo() for the same reason as the other two backdrops.
+const RippleBackdrop = memo(function RippleBackdrop() {
+  const { W, H, dots } = RIPPLE_FIELD;
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="xMidYMid slice"
+      className="absolute inset-0 h-full w-full"
+      aria-hidden
+    >
+      <defs>
+        <linearGradient id="rp-wash" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#0d1114" />
+          <stop offset="100%" stopColor="#080a0c" />
+        </linearGradient>
+        <linearGradient id="rp-band" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="rgba(74,222,128,0.00)" />
+          <stop offset="50%" stopColor="rgba(74,222,128,0.13)" />
+          <stop offset="100%" stopColor="rgba(74,222,128,0.00)" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width={W} height={H} fill="url(#rp-wash)" />
+      {/* 45° hairline lattice */}
+      <g stroke="rgba(139,152,165,0.075)" strokeWidth="0.5">
+        {Array.from({ length: 33 }, (_, i) => (
+          <line
+            key={`d${i}`}
+            x1={i * 24 - H}
+            y1="0"
+            x2={i * 24}
+            y2={H}
+          />
+        ))}
+      </g>
+      {/* centre band — puts the light exactly where the cam row sits */}
+      <rect x="0" y={H * 0.24} width={W} height={H * 0.52} fill="url(#rp-band)" />
+      <g>
+        {dots.map((d, i) => (
+          <circle
+            key={i}
+            cx={d.x}
+            cy={d.y}
+            r={d.r}
+            fill={
+              d.green ? "rgba(74,222,128,0.5)" : "rgba(125,146,160,0.28)"
+            }
+          />
+        ))}
+      </g>
+    </svg>
+  );
+});
+
+// The SHARED surface of the two Camera + Screen Share panes — the whole point
+// of the fix, so it is ONE object both panes spread:
+//   • height   — identical for the cam and the share (the reference has the
+//                webcam pane and the shared screen ending on the same lines,
+//                top and bottom). 72% leaves the frame visible above/below,
+//                which is where — and the ONLY place where — the swirl pattern
+//                is meant to read. Only the WIDTHS differ (cam minor, share
+//                hero).
+//   • boxShadow — the room's one on-stage green (STAGE_GREEN_RING), same value
+//                on both, so neither pane has a border the other lacks. No
+//                second green, no white hairline.
+//   • background — OPAQUE INK_900. This is the underlay fix: the share pane
+//                used to be rgba(36,36,41,0.82), i.e. 18% see-through, so the
+//                SwirlBackdrop showed straight through the "screen". The
+//                backdrop belongs to the outer frame only; both panes are
+//                solid surfaces sitting ON it.
+const CAMSHARE_PANE = {
+  height: "72%",
+  background: INK_900,
+  boxShadow: STAGE_GREEN_RING,
+} as const;
+
+// Camera + Screen Share: the broadcast proportion from the reference — a SMALL
+// portrait mid-shot camera pane on the LEFT (the minor pane, ~30% of the row)
+// beside the screen share as the HERO on the RIGHT, BOTH the same height and
+// both wearing the same green Sigma stage ring. The pixel world-swirl sits
+// behind them in the outer frame and does NOT show through either pane (see
+// CAMSHARE_PANE). Widths are percentages, not fixed px, so the same proportion
+// survives the fullscreen expand. The cam pane runs `orientation="portrait"`,
+// so a 2nd cam stacks under the 1st inside the narrow column instead of
+// squeezing side by side; 3 and 4 fall back to the grid's own splits. While an
+// ad plays it fills the frame BEHIND the cams (z-0) exactly like the streamer
+// modes, and the share box steps aside so the commercial is what the room sees.
+function CamShareLayout({
+  participants,
+  ad,
+  onAdEnded,
+  adOptions,
+}: {
+  participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
+}) {
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ background: INK_900 }}
+    >
+      <SwirlBackdrop />
+      {ad && (
+        <AdPlayerOverlay
+          key={ad.id}
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+          skipInset
+          {...adOptions}
+        />
+      )}
+      <div className="absolute inset-0 z-10 flex items-center gap-2.5 px-3">
+        {/* LEFT — the MINOR camera pane. */}
+        <div
+          className="relative shrink-0 overflow-hidden rounded-lg"
+          style={{ ...CAMSHARE_PANE, width: "30%" }}
+        >
+          <FacecamArea
+            participants={participants}
+            orientation="portrait"
+            compact
+          />
+        </div>
+        {/* RIGHT — the HERO screen share. Same ScreenShareMain element the
+            plain Screen Share mode uses, so there is only ever ONE share
+            surface in the room. Hidden while an ad plays behind. */}
+        {!ad && (
+          <div
+            className="relative flex-1 min-w-0 overflow-hidden rounded-lg"
+            style={CAMSHARE_PANE}
+          >
+            <ScreenShareMain />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// THE mid-shot cam row — one horizontal band of EQUAL green-ringed frames
+// centred in the panel. Shared by the Four Mid-Shot Grid (4 frames) and
+// Streamer Mode 4 (3 frames), which is what makes the founder's "matching the
+// style of the four mid-shot grid" literally true instead of a look-alike: the
+// frames, their ring, their height, the gap and the inset all come from here,
+// so the two modes can never drift apart.
+//
+// The frames are FIXED, not participant-driven (`flex: 1 1 0` each, so they are
+// always equal width) and fill left-to-right as people turn their cameras on.
+// An unfilled slot shows FacecamArea's "Facecam" placeholder, which is what
+// makes the row read as an n-way broadcast split even before anyone is live.
+// The WHO is still decided entirely upstream by `videoGridParticipants`.
+//
+// `height: 56%` centred is also the ticker-clearance rule: the Super Chat
+// slide-in occupies the top 60px of the panel, and centring a 56%-tall row
+// keeps the frames' top edge below that band at every panel height the room
+// uses, including fullscreen (the taller the panel, the bigger the margin).
+function MidShotCamRow({ slots }: { slots: (VideoParticipant[] | undefined)[] }) {
+  return (
+    <div className="absolute inset-0 z-10 flex items-center justify-center gap-1.5 px-2.5">
+      {slots.map((slot, i) => (
+        <div
+          key={i}
+          className="relative min-w-0 overflow-hidden rounded-lg"
+          style={{
+            flex: "1 1 0",
+            height: "56%",
+            boxShadow: STAGE_GREEN_RING,
+          }}
+        >
+          <FacecamArea participants={slot} compact />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Four Mid-Shot Grid: FOUR equal green-ringed mid-shot frames in ONE horizontal
+// row across the center of the frame, over the ripple pattern. Slot n takes
+// participant n, and the last slot takes the tail (slice(3)) so a 5th
+// on-camera speaker still lands somewhere instead of being silently dropped —
+// the same index-slice idiom Streamer Mode 4 uses for its three frames.
+function QuadCamRowLayout({
+  participants,
+  ad,
+  onAdEnded,
+  adOptions,
+}: {
+  participants?: VideoParticipant[];
+  ad?: LiveAd | null;
+  onAdEnded?: () => void;
+  adOptions?: AdPlaybackOptions;
+}) {
+  const slots = [0, 1, 2, 3].map((i) =>
+    i === 3 ? participants?.slice(3) : participants?.slice(i, i + 1)
+  );
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden"
+      style={{ background: INK_900 }}
+    >
+      <RippleBackdrop />
+      {ad && (
+        <AdPlayerOverlay
+          key={ad.id}
+          ad={ad}
+          onEnded={() => onAdEnded?.()}
+          zClassName="z-0"
+          skipInset
+          {...adOptions}
+        />
+      )}
+      <MidShotCamRow slots={slots} />
     </div>
   );
 }
