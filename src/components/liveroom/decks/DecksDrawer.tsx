@@ -2940,9 +2940,8 @@ function AddLiquidityView({
             row's Add-Liquidity chip and the detail view's Trade → Swap).
             Geometry (w-full h-12 rounded-2xl) is unchanged, so only the colour
             and the glow move.
-            NOTE: the Trade → Swap CTA below still carries its own
-            `0 0 16px` glow — flagged for the founder rather than restyled here,
-            since he named this button specifically. */}
+            The Trade → Swap CTA below has since been de-glowed to match, so the
+            two now read as the same species of button. */}
         <button
           type="button"
           onClick={() => setNotLive(true)}
@@ -3109,12 +3108,12 @@ function DetailView({
               ? "bg-sky-500 text-black hover:bg-sky-400"
               : "bg-green-500 text-black hover:bg-green-400"
           )}
-          style={{
-            boxShadow:
-              tone === "blue"
-                ? "0 0 16px rgba(56,189,248,0.4)"
-                : "0 0 16px rgba(74,222,128,0.4)",
-          }}
+          // NO glow. The app standard for an actionable CTA is a flat solid fill
+          // (the Add Liquidity button next door is bg-green-500 / rounded-2xl /
+          // black label with no box-shadow); the coloured halo this used to carry
+          // was the only thing making it look like a different species of button.
+          // The TONE SPLIT stays — sky-500 for blue, green-500 for green — and so
+          // does the geometry; only the shadow went.
         >
           {isToken ? `Buy $${subject.launch.ticker}` : "Trade"}
         </button>
