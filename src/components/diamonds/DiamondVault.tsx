@@ -230,6 +230,382 @@ const RESULT_BTN_SM =
   "inline-flex h-9 items-center gap-1.5 rounded-xl bg-ink-800 px-3 text-[12px] font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
 const RESULT_ICON_BTN_SM =
   "inline-flex h-9 w-9 items-center justify-center rounded-full bg-ink-800 text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+// One size below the SM twins, for the `tight` and `mini` densities below. Same
+// tokens again — a drawer that is running out of room should look like the same
+// button family shrunk, never like a different control.
+const RESULT_BTN_XS =
+  "inline-flex h-8 min-w-0 items-center gap-1 rounded-lg bg-ink-800 px-2.5 text-[11px] font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+const RESULT_ICON_BTN_XS =
+  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink-800 text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+
+/* ── COMPACT DENSITY ────────────────────────────────────────────────────────
+   WHY THIS EXISTS. The compact chamber cannot grow. Its height is handed down by
+   the host panel (the Live Room DEX drawer's DeckVaultPanel, a `flex-1 min-h-0`
+   column), so the same component is handed a ~342px box on a tall window and a
+   ~222px box on an ordinary 900px-tall laptop. The footer — the ONLY interactive
+   part of the chamber (redo / List / Share / Post, or the activate CTA) — wants
+   93.5px mid-scan (81.5 at rest), the HUD bar wants 30.5px, and the scan stage used
+   to refuse to go below `min-h-[150px]`. 30.5 + 150 + 93.5 = 274px of demand
+   against a 220px box, and because the stage would not yield, the whole 54px
+   overflow landed on the shrink-0 footer, which the chamber's own `overflow-hidden`
+   then cut off. The founder's laptop showed a Vault with no buttons at all.
+
+   Two independent fixes are needed and both live here:
+     · VERTICAL — the stage gets `min-h-0` so the flex algorithm can take space
+       back from it, and the HUD gets `min-h-0` so it can yield after the stage
+       (and, past VAULT_HUD_MIN_H, `hidden` so it stops yielding a sliver).
+       The footer keeps `shrink-0` and is therefore last in line, always.
+     · HORIZONTAL — the four result pills measure ~274px plus gaps, which stops
+       fitting on one line at about a 300px-wide chamber. Below that they either
+       wrap (now harmless, because the stage absorbs the extra line) or, at the
+       narrowest tier, collapse to icon-only circles.
+
+   …and a third, which the first two do not cover: the footer must not CHANGE SIZE
+   between phases. A footer that is 45px at rest and 49px mid-scan turns any
+   chamber inside that 4px band into an intermittent clip — fine when you look at
+   it, broken while it works. `floatBar` takes the mini progress bar out of flow so
+   the mini footer measures 45px in every phase; see the token and the footer.
+
+   THE TWO AXES STAY SEPARATE, and that separation is load-bearing. Dropping a
+   button's LABEL buys width, never height: the labelled pill and the icon circle
+   are both `h-8`, so a short-but-wide chamber that hid its labels would pay the
+   full legibility cost for exactly 0px of vertical relief. So the TIER below
+   (padding, status line, stacking, control size — the things that actually buy
+   height) is chosen from height OR width, while `iconOnly` — the labels, the HUD's
+   "STATUS: " prefix and the abbreviated CTA copy — is chosen from WIDTH ALONE.
+   `iconOnly` therefore implies `mini` (width < 280 forces that tier) but `mini`
+   does NOT imply `iconOnly`: a 494 × 164 drawer runs mini spacing with all four
+   labels intact, which is what it has the room for.
+
+   The tiers are read off the CHAMBER'S OWN border box, never the viewport: the
+   drawer is a fixed-width panel inside a resizable host, so one 1440px screen can
+   hand this component a 296px box or a 518px box. A media query cannot tell those
+   apart; a ResizeObserver on the chamber can.
+
+   THE ARITHMETIC. Every number below is MEASURED in the live drawer (Chrome, at
+   the drawer's real 494px chamber width), not derived on paper, and it is measured
+   in the TALLEST PHASE — which is SCANNING / FINALIZING, not result. An earlier
+   version of this table was taken from the result screen alone and therefore
+   under-counted every tier: the scan adds the progress bar plus the stack gap, and
+   the two branches render an identical three-node stack, so "scanning" and
+   "finalizing" are the same height.
+
+     footer, by phase (idle = error = result; scanning = finalizing):
+       tier    at rest   scanning   delta
+       roomy      81.5       93.5    +12  (gap-2 8px + h-1 bar 4px)
+       tight        66         76    +10  (gap-1.5 6px + h-1 bar 4px)
+       mini         45         45     +0  ← `floatBar`: the bar left the flow
+
+     chrome = HUD + footer, worst case (chamber content box = border box − 2px of
+     border; the stage gets whatever chrome leaves):
+
+       tier   HUD    footer(max)  chrome   worst box in tier      stage left
+       roomy  30.5          93.5   124.0   260 × 340 (smallest)   134.0  ✓
+       tight  26.5          76.0   102.5   190 × 280 (smallest)    85.5  ✓
+       mini   22.5          45.0    67.5   189 × 280 (TOP of it)  119.5  ✓
+       mini    hidden       45.0    45.0    47 × 280 (hard floor)    0.0  ✓
+
+     Read the mini rows as a pair. Unlike the other two, mini has no lower bound of
+     its own — it runs all the way down to the hard floor — so its worst case is
+     split: the third row is the TOP of the tier (189, the last height before tight
+     takes over) and the fourth is the bottom, where the HUD has gone and only the
+     footer is left. Everything between them is covered by both.
+
+   footer = 1px border + padding + status line + row margin + a 36/32/32px row
+            (+ the in-flow bar and its stack gap while scanning, except at mini);
+   HUD    = 1px border + padding + a ~13.5px 9px-mono line, and BELOW
+            VAULT_HUD_MIN_H (70px of chamber) it is `hidden` outright, which is the
+            last row above.
+
+   Those footer numbers do NOT move with `iconOnly`: at `tight` and `mini` the
+   labelled pill and the icon circle are the same `h-8`, so the row is 32px either
+   way. The whole 66 → 45 saving is `pad` (13 → 9), `hideStatus` (15 → 0) and `row`
+   (mt-1.5 → mt-1). That is the proof that labels belong on the width axis.
+
+   THE HARD FLOOR: the footer never shrinks, so the smallest chamber that can show
+   it whole is 45 + 2 = 47px (HUD hidden, stage 0) — and, because of `floatBar`,
+   that is now true in EVERY phase rather than only at rest. 47px is about a fifth
+   of the box the founder's laptop was clipping at. It is enforced, not merely
+   hoped for: `min-h-[47px]` on the chamber and `min-h-[91px]` on the compact
+   wrapper (47 + the 8px gap + the 36px odds strip), with DeckVaultPanel scrolling
+   below that — see the chamberBubble comment.
+
+   `roomy` reproduces today's compact spacing, type scale and control sizes exactly,
+   so anything at or above 260 × 340 LOOKS exactly as it shipped. It is not
+   byte-for-byte the old markup, and the difference is deliberate: the compact tree
+   also carries `min-h-0` on the HUD, `min-h-0` (replacing `min-h-[150px]`) on the
+   stage, `min-h-[47px]` on the chamber and `max-w-full min-w-0` on the CTA. All
+   four are inert at roomy sizes — they are the guards that let the SMALL tiers
+   exist, and roomy carries them only so the three tiers stay one code path. */
+type VaultDensity = "roomy" | "tight" | "mini";
+
+type VaultDensityTokens = {
+  /** HUD top-bar box. `min-h-0` is the load-bearing token: a flex item defaults to
+   *  `min-height:auto`, which pins the bar at its content height and pushes the
+   *  overflow down onto the footer instead of absorbing it. */
+  hud: string;
+  /** Scan-beam sweep length. It was tuned for a 150px stage; a stage that has
+   *  surrendered half its height should not sweep twice its own length. */
+  beam: string;
+  /** Footer box padding. */
+  pad: string;
+  /** Footer status-line type scale. */
+  status: string;
+  /** `mini` drops the status LINE from the visual footer (it stays in the DOM as
+   *  sr-only). It is the only thing down there nobody can click, so it is the
+   *  right thing to spend before the actions start losing their labels. */
+  hideStatus: boolean;
+  /** Gap inside the scanning / finalizing "label + progress bar" stack. */
+  stack: string;
+  /** `mini` takes the scan progress bar OUT OF FLOW: instead of an in-flow `h-1`
+   *  bar under the status line it becomes a hairline pinned along the footer's own
+   *  top border. That is what makes the mini footer measure the SAME in every
+   *  phase — see the `progressTrack` helper and the footer comment below. */
+  floatBar: boolean;
+  /** Controls row: top margin + gap between the pills. */
+  row: string;
+  /** The labelled action pill for this tier (icon + word). */
+  btn: string;
+  /** The circular icon-only action for this tier. Always used for redo (which has
+   *  never had a label) and, once the chamber is too NARROW for words, for every
+   *  action. Note it is the same height as `btn` at every tier — swapping to it is
+   *  a width decision, never a height one. */
+  iconBtn: string;
+  /** The idle activate CTA box (the widest thing in the footer). */
+  cta: string;
+  /** lucide sizes for the LABELLED pills. The `roomy` row is exactly what ships. */
+  ico: { list: number; share: number; post: number; err: number; cta: number };
+  /** lucide size inside a circular action, which has no label to sit beside and can
+   *  therefore carry a slightly larger glyph. */
+  icoCircle: number;
+};
+
+const VAULT_DENSITY: Record<VaultDensity, VaultDensityTokens> = {
+  roomy: {
+    // `min-h-0` is inert here (roomy always has slack) but keeps the three tiers
+    // reading as one family; no `overflow-hidden`, which would clip the status
+    // dot's glow and change a look this tier is required to reproduce exactly.
+    hud: "min-h-0 px-3 py-2 text-[9px]",
+    beam: "[--vault-beam-travel:200px]",
+    pad: "px-3 py-2.5",
+    status: "text-[11px]",
+    hideStatus: false,
+    stack: "gap-2",
+    floatBar: false,
+    row: "mt-2 gap-2",
+    btn: RESULT_BTN_SM,
+    iconBtn: RESULT_ICON_BTN_SM,
+    cta: "h-9 px-4 text-[12px]",
+    ico: { list: 14, share: 13, post: 13, err: 14, cta: 13 },
+    icoCircle: 15,
+  },
+  tight: {
+    hud: "min-h-0 overflow-hidden px-2.5 py-1.5 text-[9px]",
+    beam: "[--vault-beam-travel:150px]",
+    pad: "px-2.5 py-1.5",
+    status: "text-[10px]",
+    hideStatus: false,
+    stack: "gap-1.5",
+    floatBar: false,
+    row: "mt-1.5 gap-1.5",
+    btn: RESULT_BTN_XS,
+    iconBtn: RESULT_ICON_BTN_XS,
+    cta: "h-8 px-3 text-[11px]",
+    ico: { list: 13, share: 12, post: 12, err: 13, cta: 12 },
+    icoCircle: 14,
+  },
+  mini: {
+    hud: "min-h-0 overflow-hidden px-2 py-1 text-[9px]",
+    beam: "[--vault-beam-travel:110px]",
+    pad: "px-2 py-1",
+    status: "text-[10px]",
+    hideStatus: true,
+    stack: "gap-1",
+    // THE PHASE-INVARIANCE TOKEN. At this tier the status line is already sr-only,
+    // so the in-flow `h-1` progress bar was the entire difference between a 45px
+    // idle/result footer and a 49px scanning/finalizing one — and that 4px was
+    // enough to push the footer 2.6px past a 56.4px chamber. Out of flow it costs
+    // nothing and the footer stops changing size when a scan starts.
+    floatBar: true,
+    row: "mt-1 gap-1",
+    // Same pill class as `tight`: this tier is reached by a SHORT chamber as often
+    // as by a narrow one, and a short-but-wide chamber keeps its labels. The circle
+    // swap is `iconOnly`'s job (width only), not the tier's.
+    btn: RESULT_BTN_XS,
+    iconBtn: RESULT_ICON_BTN_XS,
+    cta: "h-8 px-2.5 text-[10px]",
+    ico: { list: 13, share: 12, post: 12, err: 13, cta: 12 },
+    icoCircle: 15,
+  },
+};
+
+/** What the chamber measurement decides. Two fields because there are two axes and
+ *  they are NOT the same question — see the WHY block above. */
+type VaultMetrics = {
+  /** Spacing + control SIZE. Height OR width: height because the host starves it,
+   *  width because a chamber that cannot fit the row on one line needs the smaller
+   *  pill before it needs anything else. */
+  tier: VaultDensity;
+  /** Labels off (actions become circles, the HUD drops its "STATUS: " prefix, the
+   *  CTA abbreviates). WIDTH ONLY — a label costs horizontal room and nothing else,
+   *  so height must never be allowed to spend one. */
+  iconOnly: boolean;
+  /** The HUD bar is `display:none`, not merely squeezed. HEIGHT ONLY — see
+   *  VAULT_HUD_MIN_H: below that the flex algorithm has already drained the stage
+   *  to zero and is eating into the HUD itself, so it can only render as a clipped
+   *  sliver of a 9px mono line. A sliver is noise, not information. */
+  hudHidden: boolean;
+};
+
+// Thresholds, in chamber BORDER-box px. (Heights quoted against the TALLEST phase,
+// scanning/finalizing — see the table above.)
+//   tier.mini   height < 190 — a 76px footer + 26.5px HUD stops leaving a usable
+//                              stage (188 − 102.5 = 85.5 and falling)
+//            OR width  < 280 — the labelled `tight` row (219.3px + 18px of gaps =
+//                              237.3) stops clearing the content box
+//   tier.tight  height < 260 — the 124px roomy chrome stops leaving a usable stage
+//            OR width  < 340 — the roomy row (274.5px + gaps) stops fitting one line
+//   iconOnly    width  < 280 — the same point the labelled row runs out of width,
+//                              and the ONLY thing that drops labels. Because the
+//                              tier already goes mini at that width, `iconOnly`
+//                              always implies `mini`; the converse is deliberately
+//                              false (short-but-wide keeps its words).
+const VAULT_ICON_ONLY_MAX_W = 280;
+
+/* The chamber height below which the HUD bar is hidden outright.
+   MEASURED ARITHMETIC, not a round number. Inside the chamber only three things
+   have height, and by the time we are this small two of them are already fixed:
+     · the chamber's own border        2px  (1px top + 1px bottom)
+     · the footer (mini, shrink-0)    45px  — and, since `floatBar`, 45px in EVERY
+                                             phase, so this threshold is phase-proof
+     · the stage (`flex-1 min-h-0`)    0px  — it is the only grower, so it is
+                                             already fully drained at these sizes
+   which leaves the HUD exactly `height − 47` px. Its own natural height at mini
+   MEASURES 22.5px (1px border-b + `py-1` 8px + a ~13.5px 9px-mono line), so:
+
+       47 + 22.5 = 69.5  →  70   (the next whole pixel; rounding UP is the safe
+                                  direction — it hides half a pixel early rather
+                                  than showing a bar half a pixel short)
+
+   Verified both sides: at a 70px chamber the HUD measures its full 22.5 and the
+   stage keeps 0.5; at 68 the HUD is `display:none` and the stage gets all 21.
+   Below the threshold the bar is not "smaller", it is CROPPED —
+   at the founder's measured 56.4px chamber it came out 9.4px tall (= 56.4 − 47) with
+   its own text sliced through the middle. Nothing is lost by hiding it: it carries
+   only "SCAN CHAMBER" and "STATUS: <phase>", and the phase is also in the footer's
+   status line (sr-only at mini, so still in the a11y tree in every phase, idle
+   included) and in the role="status" live region above the footer.
+   Height-only, deliberately: a NARROW chamber can still show a legible HUD. */
+const VAULT_HUD_MIN_H = 70;
+
+function vaultDensityFor(width: number, height: number): VaultDensity {
+  if (height < 190 || width < VAULT_ICON_ONLY_MAX_W) return "mini";
+  if (height < 260 || width < 340) return "tight";
+  return "roomy";
+}
+
+function vaultMetricsFor(width: number, height: number): VaultMetrics {
+  return {
+    tier: vaultDensityFor(width, height),
+    iconOnly: width < VAULT_ICON_ONLY_MAX_W,
+    // Implies `mini` for free (70 < 190), which is why the mini token set is the
+    // only one that ever has to cope with a missing HUD.
+    hudHidden: height < VAULT_HUD_MIN_H,
+  };
+}
+
+/** Measures the compact chamber and picks its density tier + label mode.
+ *
+ *  A CALLBACK REF, NOT A LAYOUT EFFECT — and that is load-bearing, not taste. The
+ *  first cut of this hook parked a `useRef` on the chamber and wired the observer
+ *  up in a `useLayoutEffect`; measured live in the DEX drawer, the effect ran with
+ *  `chamberRef.current` still null, hit its own guard, returned no cleanup, and the
+ *  tier stayed frozen at "roomy" while the chamber sat at 222px. A callback ref
+ *  cannot lose that race by construction: React hands it the element at the exact
+ *  moment the node attaches (and null the moment it detaches), so the observer is
+ *  wired to whatever chamber is actually in the document. It also survives the
+ *  chamber being remounted — the drawer swapping panels, a Fast Refresh remount —
+ *  without any dependency bookkeeping.
+ *
+ *  Still measured BEFORE PAINT: ref callbacks run in the commit phase, alongside
+ *  layout effects and ahead of the browser's paint, so a narrow drawer never
+ *  flashes the roomy layout on its way to mini.
+ *
+ *  The callback identity is stabilised with `useCallback` — an inline ref would be
+ *  a new function every render, so React would detach/reattach (and rebuild the
+ *  observer) on every single state change, including the ones this hook causes.
+ *
+ *  SSR + hydration: the tier starts at "roomy" — today's look — on the server AND on
+ *  the client's first render, so the markup (`data-vault-density` included) matches
+ *  on hydrate. Ref callbacks never run during renderToString, so there is nothing
+ *  to warn about and nothing to mismatch.
+ *
+ *  NO FEEDBACK LOOP. We observe the CHAMBER, whose width and height are both imposed
+ *  by its parent (a `flex-1 min-h-0` column in DeckVaultPanel / a stretched grid cell
+ *  on /diamonds). Everything a density change touches — HUD padding, stage
+ *  min-height, footer padding, pill sizes — lives INSIDE that box and is absorbed by
+ *  the stage's `flex-1 min-h-0`. Re-styling the footer therefore cannot resize the
+ *  observed element, so the observer cannot re-trigger itself and "ResizeObserver
+ *  loop completed with undelivered notifications" cannot occur. The `prev === next`
+ *  guard covers the other half of it: dragging the drawer within one tier commits no
+ *  state at all. */
+function useVaultDensity(enabled: boolean) {
+  const [metrics, setMetrics] = useState<VaultMetrics>({ tier: "roomy", iconOnly: false, hudHidden: false });
+  const observerRef = useRef<ResizeObserver | null>(null);
+
+  const chamberRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+      // Non-compact hosts opt out entirely: no observer, no measurement, no state
+      // churn — /diamonds must render exactly as it did before this existed. (The
+      // ref is still attached there; attaching a ref changes no rendered markup.)
+      if (!el || !enabled || typeof ResizeObserver === "undefined") return;
+
+      const apply = (width: number, height: number) => {
+        // A 0×0 box means the drawer is closed / display:none. Committing that would
+        // slam the tier to "mini" and make the next open visibly pop back up, so we
+        // keep the last real reading instead.
+        if (width <= 0 || height <= 0) return;
+        const next = vaultMetricsFor(width, height);
+        // Field-wise compare, not identity: `vaultMetricsFor` allocates a fresh
+        // object every measurement, so an identity check would commit on every
+        // observer callback and re-render the chamber for nothing.
+        setMetrics((prev) =>
+          prev.tier === next.tier && prev.iconOnly === next.iconOnly && prev.hudHidden === next.hudHidden ? prev : next
+        );
+      };
+
+      const first = el.getBoundingClientRect();
+      apply(first.width, first.height);
+
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        // borderBoxSize is the same box the thresholds were measured against;
+        // contentRect would read 2px short of it (the chamber's own border). Older
+        // Safari only ships contentRect, hence the rect fallback.
+        const box = entry.borderBoxSize?.[0];
+        if (box) apply(box.inlineSize, box.blockSize);
+        else {
+          const r = entry.target.getBoundingClientRect();
+          apply(r.width, r.height);
+        }
+      });
+      ro.observe(el);
+      observerRef.current = ro;
+    },
+    [enabled]
+  );
+
+  // Belt and braces: React already calls the ref with null on unmount, which
+  // disconnects above. This only matters if a future React drops that call in
+  // favour of ref cleanup functions — an observer outliving its element is exactly
+  // the kind of leak nobody notices.
+  useEffect(() => () => observerRef.current?.disconnect(), []);
+
+  return { chamberRef, density: metrics.tier, narrowActions: metrics.iconOnly, hudHidden: metrics.hudHidden };
+}
 
 const BUBBLE = `rounded-2xl border border-green-400/15 bg-gradient-to-b from-ink-800/70 to-ink-900 p-4 ${CARD_HOVER}`;
 
@@ -378,6 +754,57 @@ export function DiamondVault({
   // Compact drops the `lg:`/`xl:` responsive upscales (viewport-based, so they would
   // otherwise all fire inside a narrow panel on a wide screen).
   const wide = (cls: string) => (compact ? "" : cls);
+  // Compact only: measure the chamber and pick a density (see VAULT_DENSITY above).
+  // Inert when compact is false — no observer is created and `density` never leaves
+  // "roomy", which is exactly today's token set, so /diamonds is untouched.
+  const { chamberRef, density, narrowActions, hudHidden } = useVaultDensity(compact);
+  const den = VAULT_DENSITY[compact ? density : "roomy"];
+  // WIDTH-driven, deliberately independent of the tier: hiding a label buys
+  // horizontal room and exactly 0px of height (the labelled pill and the circle are
+  // both `h-8`), so a short-but-wide chamber must keep its words.
+  const iconOnly = compact && narrowActions;
+  // The class every result action wears. Circles only once the words are gone.
+  const actionBtn = iconOnly ? den.iconBtn : den.btn;
+  // A bare circle has no label beside it, so it carries the larger glyph.
+  const actionIco = (labelled: number) => (iconOnly ? den.icoCircle : labelled);
+  // Without a visible label each action has to carry its own — the same
+  // aria-label + title pattern the redo button has always used. Spreads to nothing
+  // whenever the labels are on screen, and in non-compact.
+  const iconOnlyLabel = (label: string): { "aria-label"?: string; title?: string } =>
+    iconOnly ? { "aria-label": label, title: label } : {};
+  // The footer's mono status line. Identical output to before at every tier except
+  // `mini`, where it goes sr-only: the words are already announced by the
+  // role="status" live region above, so nothing is lost but the pixels.
+  const statusLine = (extra: string) =>
+    compact ? `${den.hideStatus ? "sr-only " : ""}${den.status} ${extra}` : `text-[11px] ${extra}`;
+  // The HUD is GONE (display:none), not squeezed, below VAULT_HUD_MIN_H — a
+  // height-only call, and compact-only (`hudHidden` never leaves false otherwise).
+  const hideHud = compact && hudHidden;
+  // The scan progress bar's TRACK. Roomy / tight keep the in-flow `h-1` bar under
+  // the status line, exactly as it ships. At `mini` it goes ABSOLUTE — a 2px
+  // hairline pinned across the top of the footer's own padding box (the footer is
+  // `relative`), so it occupies no flow height and the footer measures the same
+  // 45px in EVERY phase: idle, typing, linesOut, beam, finalizing, error, result.
+  // The BAR ITSELF is untouched by this — same element, same `sigma-vault-progress`
+  // / `sigma-bond-shimmer` animation, same `scanTotalMs` — so it animates
+  // identically; only its container leaves the flex column.
+  const floatBar = compact && den.floatBar;
+  const progressTrack = (bar: ReactNode) => (
+    <div
+      className={
+        floatBar
+          ? "pointer-events-none absolute inset-x-0 top-0 h-[2px] overflow-hidden bg-green-400/10"
+          : "h-1 w-full overflow-hidden rounded-full bg-green-400/10"
+      }
+    >
+      {bar}
+    </div>
+  );
+  // The CTA's non-idle copy. These are bare text nodes in the markup, and the CTA
+  // is `min-w-0` in compact, so below ~137px they WRAPPED (two lines inside an h-8
+  // button) where the idle label — which has always had this wrapper — ellipsises.
+  // Compact-only so /diamonds keeps the exact text node it renders today.
+  const ctaLabel = (text: string) => (compact ? <span className="min-w-0 truncate">{text}</span> : text);
   // DEV-ONLY control gate. BOTH must hold: a non-production build (statically
   // eliminated otherwise) AND a host that opted in by passing the prop.
   const showDevSim = process.env.NODE_ENV !== "production" && !!devSimulateWin;
@@ -763,10 +1190,63 @@ export function DiamondVault({
   );
 
   // ── CENTER bubble: the scanning chamber (largest + most prominent) ──
+  //
+  // COMPACT CARRIES A HARD FLOOR (`min-h-[91px]`), and it is a floor on the WRAPPER,
+  // not on the chamber — because the wrapper is what the host actually squeezes.
+  // Below a ~700px-tall window the whole DEX drawer collapses (measured at 1280×640:
+  // drawer root 102.8px → vault panel 40.8 → this wrapper 26.8), and `h-full` obeyed
+  // that all the way down: the chamber was crushed to 2px while its shrink-0 footer
+  // stayed 45px, so the footer hung 53px past the chamber's overflow-hidden edge and
+  // every control in the Vault vanished. No amount of in-chamber flex tuning fixes
+  // that — there is simply nothing left to distribute — so the wrapper refuses to go
+  // below the vault's genuinely irreducible height and lets the host scroll instead
+  // (DeckVaultPanel is `overflow-y-auto overscroll-contain` for exactly this).
+  //
+  // THE ARITHMETIC — everything collapsible collapsed, measured post-fix:
+  //     footer, mini, shrink-0 ................. 45   (all phases now, see `floatBar`)
+  //   + chamber border (1px top + 1px bottom) ..  2
+  //   + stage (`flex-1 min-h-0`) ...............  0   (drained first, by design)
+  //   + HUD ....................................  0   (hidden below VAULT_HUD_MIN_H)
+  //   ------------------------------------------------
+  //   = chamber ................................ 47
+  //   + wrapper `gap-2` ........................  8
+  //   + odds/price strip (`shrink-0`, measured) . 36
+  //   ------------------------------------------------
+  //   = 91px  → `min-h-[91px]`
+  //
+  // At that exact height the Vault is still WHOLE: the scan CTA (or all four result
+  // actions) is on screen and clickable, and the published odds + price are still
+  // readable. Only the chamber's scenery — the specimen, the beam, the HUD — is gone,
+  // which is the honest thing to drop first.
+  //
+  // COMPACT ONLY. /diamonds hands this component a stretched grid cell hundreds of px
+  // tall and must not gain a min-height it never had.
   const chamberBubble = (
-    <div className={`flex min-w-0 flex-col ${showDevSim ? "relative" : ""} ${compact ? "h-full gap-2" : "gap-3"}`}>
+    <div className={`flex min-w-0 flex-col ${showDevSim ? "relative" : ""} ${compact ? "h-full min-h-[91px] gap-2" : "gap-3"}`}>
       <div
-        className={`relative flex flex-1 ${compact ? "min-h-0" : ""} flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${compact ? "" : CARD_HOVER}`}
+        ref={chamberRef}
+        // The measured tier, published to the DOM so a reviewer (or a browser
+        // check) can read which density is live without inferring it from pixels.
+        // Compact only — /diamonds emits no attribute at all.
+        data-vault-density={compact ? density : undefined}
+        // The label mode is a SEPARATE axis from the tier, so it gets its own
+        // attribute — otherwise "mini" alone would be read as "labels are gone",
+        // which is exactly the conflation this pair exists to prevent.
+        data-vault-actions={compact ? (narrowActions ? "icon" : "label") : undefined}
+        // COMPACT: `min-h-[47px]`, which REPLACES (and subsumes) the `min-h-0` this
+        // element used to carry — an explicit min-height already defeats a flex item's
+        // automatic `min-height:auto`, so the chamber still shrinks freely from 340px
+        // down to 47, it just stops one pixel before it would start eating its own
+        // footer. 47 = the 45px mini footer + the chamber's own 2px border, with the
+        // stage and the HUD both already at 0.
+        //   WHY BOTH THIS AND THE WRAPPER'S 91px: the wrapper floor is the whole
+        // vault's floor and has to include the odds strip, which is 36px at the
+        // drawer's real 494px chamber but WRAPS TO 57px once the chamber is ~274px
+        // wide. A single width-blind constant on the wrapper therefore leaves the
+        // chamber 26px at that width and clips the footer by 21px (measured). This
+        // floor is width-independent, so the footer survives at ANY size and the
+        // surplus simply overflows into DeckVaultPanel's scroll.
+        className={`relative flex flex-1 ${compact ? "min-h-[47px]" : ""} flex-col overflow-hidden rounded-2xl border border-green-400/30 bg-ink-950 ${compact ? "" : CARD_HOVER}`}
         style={{ boxShadow: "0 0 0 1px rgba(74,222,128,0.06), inset 0 0 120px rgba(0,0,0,0.5)" }}
       >
         {/* depth grid — radially masked so it fades toward the edges (reads as a
@@ -806,17 +1286,28 @@ export function DiamondVault({
         <span aria-hidden className="absolute bottom-2.5 left-2.5 h-4 w-4 border-b-2 border-l-2 border-green-400/60" />
         <span aria-hidden className="absolute bottom-2.5 right-2.5 h-4 w-4 border-b-2 border-r-2 border-green-400/60" />
 
-        {/* HUD top bar */}
+        {/* HUD top bar — SECOND in line to surrender height (the stage goes first,
+            the footer never). `min-h-0` in the compact tokens is what lets it: without
+            it a flex item's automatic minimum size pins the bar at its content height
+            and the deficit falls through to the shrink-0 footer instead.
+
+            …and BELOW VAULT_HUD_MIN_H it stops yielding and starts DISAPPEARING:
+            `hidden` (display:none) removes it from the flex flow entirely rather than
+            leaving the 9.4px crop-through-the-middle of a 23px bar that a 56.4px
+            chamber produced. Tailwind emits `.hidden` after `.flex`, so the class order
+            in the string is irrelevant — display:none wins either way. */}
         <div
           className={`relative flex items-center justify-between border-b border-green-400/15 font-mono uppercase tracking-[0.2em] text-green-300/80 ${
-            compact ? "px-3 py-2 text-[9px]" : "px-[26px] py-3.5 text-[10px]"
+            compact ? `${hideHud ? "hidden " : ""}${den.hud}` : "px-[26px] py-3.5 text-[10px]"
           }`}
         >
-          <span className="inline-flex items-center gap-1.5">
-            <ScanLine size={12} className={scanning ? "animate-pulse" : ""} />
-            Scan Chamber
+          <span className={`inline-flex items-center gap-1.5${compact ? " min-w-0" : ""}`}>
+            <ScanLine size={12} className={`${scanning ? "animate-pulse" : ""}${compact ? " shrink-0" : ""}`} />
+            {/* Compact wraps the label so it can ellipsis rather than shove the
+                status readout off the bar; non-compact keeps the bare text node. */}
+            {compact ? <span className="truncate">Scan Chamber</span> : "Scan Chamber"}
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className={`inline-flex items-center gap-1.5${compact ? " shrink-0" : ""}`}>
             {scanning && (
               <span
                 aria-hidden
@@ -824,15 +1315,40 @@ export function DiamondVault({
                 style={{ boxShadow: "0 0 8px 1px rgba(74,222,128,0.9)" }}
               />
             )}
-            {phase === "idle" ? "STATUS: READY" : scanning ? "STATUS: SCANNING" : "STATUS: COMPLETE"}
+            {/* A NARROW chamber drops the "STATUS: " prefix — the state word is the
+                payload and the prefix is 8 characters of a bar that is only ~180px
+                wide there. Keyed off width, not the tier: on a short-but-wide bar the
+                prefix costs nothing, so it stays. */}
+            {iconOnly
+              ? phase === "idle"
+                ? "READY"
+                : scanning
+                  ? "SCANNING"
+                  : "COMPLETE"
+              : phase === "idle"
+                ? "STATUS: READY"
+                : scanning
+                  ? "STATUS: SCANNING"
+                  : "STATUS: COMPLETE"}
           </span>
         </div>
 
-        {/* scan stage (large + dominant) */}
+        {/* scan stage (large + dominant)
+            COMPACT: `min-h-0` replaces the old `min-h-[150px]` floor, and it is the
+            single most important character in this file. `flex-1` is `1 1 0%`, so the
+            stage's hypothetical size is 0 and it is the ONLY item that grows — it
+            therefore swallows every pixel of slack (it still renders 150px+ whenever
+            the chamber has room, i.e. the roomy look is unchanged) and, when the
+            chamber shrinks, it is the first and only thing that gives space back.
+            The old floor overrode that: below a 263px chamber the stage stopped
+            shrinking and the overflow was dumped onto the shrink-0 footer, straight
+            past the chamber's overflow-hidden edge. Ordering falls out of the flex
+            algorithm for free: stage (basis 0) drains to zero first, then the HUD
+            (basis auto, shrinkable) yields, and the footer — shrink-0 — never does. */}
         <div
           className={
             compact
-              ? "relative min-h-[150px] flex-1 overflow-hidden [--vault-beam-travel:200px]"
+              ? `relative min-h-0 flex-1 overflow-hidden ${den.beam}`
               : "relative min-h-[380px] overflow-hidden lg:h-auto lg:min-h-0 lg:flex-1 [--vault-beam-travel:370px] lg:[--vault-beam-travel:560px]"
           }
         >
@@ -1099,16 +1615,25 @@ export function DiamondVault({
                   : ""}
         </div>
 
-        {/* footer: status + progress + controls */}
-        <div className={`relative shrink-0 border-t border-green-400/15 ${compact ? "px-3 py-2.5" : "px-4 py-3.5"}`}>
+        {/* footer: status + progress + controls
+            LAST IN LINE FOR SPACE, ON PURPOSE. It keeps `shrink-0` so the flex
+            algorithm can never take a pixel from it; what changes with density is how
+            much it ASKS for — 81.5 → 66 → 45px at rest, 93.5 → 76 → 45 mid-scan (the
+            in-flow progress bar, which mini floats out of the flow; see VAULT_DENSITY
+            and the chrome table up top, which is derived from the mid-scan column
+            because that is the one that has to fit). Every phase renders
+            through here — idle CTA, scanning bar, finalizing shimmer, error, result —
+            so each branch below is density-aware, not just the result row. */}
+        <div className={`relative shrink-0 border-t border-green-400/15 ${compact ? den.pad : "px-4 py-3.5"}`}>
           <div className="font-mono">
             {scanning ? (
-              <div className="flex flex-col gap-2">
-                <div className="text-[11px] tracking-wide text-green-300">
+              <div className={`flex flex-col ${compact ? den.stack : "gap-2"}`}>
+                <div className={statusLine("tracking-wide text-green-300")}>
                   {phase === "beam" ? "» CALIBRATING RESONANCE BEAM" : "» RUNNING DEEP SCAN"}
                 </div>
-                {/* one smooth bar that fills continuously across the whole scan */}
-                <div className="h-1 w-full overflow-hidden rounded-full bg-green-400/10">
+                {/* one smooth bar that fills continuously across the whole scan
+                    (at `mini` the same bar, in a track that has left the flow) */}
+                {progressTrack(
                   <div
                     className="h-full w-full rounded-full"
                     style={{
@@ -1118,63 +1643,68 @@ export function DiamondVault({
                       animation: `sigma-vault-progress ${scanTotalMs}ms linear forwards`,
                     }}
                   />
-                </div>
+                )}
               </div>
             ) : phase === "finalizing" ? (
-              <div className="flex flex-col gap-2">
-                <div className="text-[11px] tracking-wide text-green-300">» FINALIZING — DELIVERING SPECIMEN</div>
+              <div className={`flex flex-col ${compact ? den.stack : "gap-2"}`}>
+                <div className={statusLine("tracking-wide text-green-300")}>» FINALIZING — DELIVERING SPECIMEN</div>
                 {/* indeterminate shimmer — the on-chain delivery has no fixed duration */}
-                <div className="h-1 w-full overflow-hidden rounded-full bg-green-400/10">
+                {progressTrack(
                   <div
                     className="sigma-bond-shimmer h-full w-1/3 rounded-full"
                     style={{ background: `rgb(${GREEN})`, boxShadow: `0 0 8px rgba(${GREEN},0.6)` }}
                   />
-                </div>
+                )}
               </div>
             ) : phase === "error" ? (
-              <div className="text-[11px] tracking-wide text-amber-300/80">» SCAN INTERRUPTED — DIAMONDS REFUNDED</div>
+              <div className={statusLine("tracking-wide text-amber-300/80")}>» SCAN INTERRUPTED — DIAMONDS REFUNDED</div>
             ) : phase === "result" ? (
-              <div className="text-[11px] tracking-wide text-green-300/70">
+              <div className={statusLine("tracking-wide text-green-300/70")}>
                 {result === "nothing" ? "» SCAN COMPLETE — NO MATCH" : "» SCAN COMPLETE — SPECIMEN SECURED"}
               </div>
             ) : (
-              <div className="text-[11px] tracking-[0.18em] text-green-300/50">
+              <div className={statusLine("tracking-[0.18em] text-green-300/50")}>
                 ◇ INSERT {cost.toLocaleString()} GREEN DIAMONDS TO BEGIN SCAN
               </div>
             )}
           </div>
 
-          {/* controls — normal-size pill buttons, centred (not full-width) */}
-          <div className={`flex flex-wrap justify-center ${compact ? "mt-2 gap-2" : "mt-3 gap-3"}`}>
+          {/* controls — normal-size pill buttons, centred (not full-width).
+              `flex-wrap` stays: a two-line row is now ABSORBED (the stage hands back the
+              extra ~40px) instead of being clipped, so wrapping is a graceful degradation
+              rather than a bug. Below a 280px chamber the icon-only circles — 4 × 32px +
+              3 × 4px gaps = 140px — make wrapping unnecessary down to a ~158px chamber;
+              above it the labelled XS row (237.3px) still clears the content box. */}
+          <div className={`flex flex-wrap justify-center ${compact ? den.row : "mt-3 gap-3"}`}>
             {phase === "result" ? (
               <>
                 {/* Scan Again — circular redo icon only */}
-                <button type="button" onClick={reset} aria-label="Scan again" title="Scan again" className={compact ? RESULT_ICON_BTN_SM : RESULT_ICON_BTN}>
-                  <RotateCcw size={compact ? 15 : 18} />
+                <button type="button" onClick={reset} aria-label="Scan again" title="Scan again" className={compact ? den.iconBtn : RESULT_ICON_BTN}>
+                  <RotateCcw size={compact ? den.icoCircle : 18} />
                 </button>
                 {/* + List (win only) — same style as the header "+ List" button; passes the
                     won tier so the modal opens pre-selected to it */}
                 {wonTier && (
-                  <button type="button" onClick={() => onSell(wonTier)} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
-                    <Plus size={compact ? 14 : 16} />
-                    List
+                  <button type="button" onClick={() => onSell(wonTier)} {...iconOnlyLabel("List")} className={compact ? actionBtn : RESULT_BTN}>
+                    <Plus size={compact ? actionIco(den.ico.list) : 16} />
+                    {iconOnly ? null : "List"}
                   </button>
                 )}
-                <button type="button" onClick={onShare} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
-                  <Share2 size={compact ? 13 : 15} />
-                  Share
+                <button type="button" onClick={onShare} {...iconOnlyLabel("Share")} className={compact ? actionBtn : RESULT_BTN}>
+                  <Share2 size={compact ? actionIco(den.ico.share) : 15} />
+                  {iconOnly ? null : "Share"}
                 </button>
-                <button type="button" onClick={() => setPostOpen(true)} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
-                  <PenSquare size={compact ? 13 : 15} />
-                  Post
+                <button type="button" onClick={() => setPostOpen(true)} {...iconOnlyLabel("Post")} className={compact ? actionBtn : RESULT_BTN}>
+                  <PenSquare size={compact ? actionIco(den.ico.post) : 15} />
+                  {iconOnly ? null : "Post"}
                 </button>
               </>
             ) : phase === "error" ? (
               // The scan failed (or the award couldn't be delivered). The Green was already
               // restored optimistically, so "Try again" just returns to idle for a fresh run.
-              <button type="button" onClick={reset} className={compact ? RESULT_BTN_SM : RESULT_BTN}>
-                <RotateCcw size={compact ? 14 : 16} />
-                Try again
+              <button type="button" onClick={reset} {...iconOnlyLabel("Try again")} className={compact ? actionBtn : RESULT_BTN}>
+                <RotateCcw size={compact ? actionIco(den.ico.err) : 16} />
+                {iconOnly ? null : "Try again"}
               </button>
             ) : (
               <button
@@ -1184,27 +1714,54 @@ export function DiamondVault({
                 aria-label={
                   !busy && !tooPoor
                     ? `Activate scanner — costs ${cost.toLocaleString()} Green Diamonds`
+                    : iconOnly && tooPoor
+                      ? "Insufficient Green Diamonds"
+                      : undefined
+                }
+                // The abbreviated narrow copy still says the whole thing on hover/AT.
+                // BOTH narrow states need this, not just the poor one: at `iconOnly` the
+                // funded label is "Activate = 5,000" inside a `truncate`, so a mouse user
+                // on a squeezed footer reads "Activate = 5,00…" and a title is the only
+                // way back to the number. AT users already had the aria-label above.
+                title={
+                  iconOnly
+                    ? tooPoor
+                      ? "Insufficient Green Diamonds"
+                      : `Activate scanner — costs ${cost.toLocaleString()} Green Diamonds`
                     : undefined
                 }
+                // `max-w-full min-w-0` in compact is the clip guard: this CTA is the widest
+                // thing the footer ever renders, so at the narrow tiers it must be allowed
+                // to bound itself to the footer and ellipsis rather than run off the edge.
                 className={`group inline-flex items-center justify-center gap-2 rounded-xl border border-green-400/40 bg-green-400/15 font-extrabold uppercase tracking-wide text-green-200 enabled:hover:bg-green-400/25 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 ${
-                  compact ? "h-9 px-4 text-[12px]" : "h-11 px-6 text-[14px]"
+                  compact ? `max-w-full min-w-0 ${den.cta}` : "h-11 px-6 text-[14px]"
                 } ${BTN_HOVER}`}
               >
-                <Gem size={compact ? 13 : 15} className="shrink-0" />
+                <Gem size={compact ? den.ico.cta : 15} className="shrink-0" />
                 {phase === "finalizing" ? (
-                  "Finalizing…"
+                  ctaLabel("Finalizing…")
                 ) : scanning ? (
-                  "Scanning…"
+                  ctaLabel("Scanning…")
                 ) : tooPoor ? (
-                  "Insufficient Green Diamonds"
+                  iconOnly ? (
+                    ctaLabel("Insufficient")
+                  ) : (
+                    ctaLabel("Insufficient Green Diamonds")
+                  )
+                ) : iconOnly ? (
+                  // NARROW: the two-layer hover swap is wider than the entire footer here
+                  // (25 uppercase characters against a ~180px content box), so the button
+                  // simply states its price outright on one short line instead. A short
+                  // but wide chamber has the room and keeps the full copy.
+                  <span className="min-w-0 truncate">Activate = {cost.toLocaleString()}</span>
                 ) : (
                   // Normal: "Obtain Generational Wealth"; hover/focus: "Activate Scanner = {cost}".
                   // Both texts share one grid cell so the button keeps a stable width when they swap.
-                  <span className="grid whitespace-nowrap text-center">
-                    <span className="col-start-1 row-start-1 transition-opacity duration-150 group-hover:opacity-0 group-focus:opacity-0">
+                  <span className={`grid whitespace-nowrap text-center${compact ? " min-w-0" : ""}`}>
+                    <span className={`col-start-1 row-start-1 transition-opacity duration-150 group-hover:opacity-0 group-focus:opacity-0${compact ? " truncate" : ""}`}>
                       Obtain Generational Wealth
                     </span>
-                    <span className="col-start-1 row-start-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100">
+                    <span className={`col-start-1 row-start-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus:opacity-100${compact ? " truncate" : ""}`}>
                       Activate Scanner = {cost.toLocaleString()}
                     </span>
                   </span>

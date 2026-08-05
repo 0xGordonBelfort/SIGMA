@@ -3467,7 +3467,22 @@ function DeckVaultPanel({
   useEffect(() => () => onBusyChange(false), [onBusyChange]);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col px-3 pt-1.5 pb-2">
+    // SCROLL, NEVER CLIP. DiamondVault's compact wrapper carries a hard floor
+    // (`min-h-[91px]` — footer 45 + chamber border 2 + gap 8 + odds strip 36), the
+    // height below which the Vault cannot shed anything else without losing a
+    // control. This panel is `flex-1 min-h-0` inside a drawer that DOES go shorter
+    // than that: on a <700px-tall window the whole drawer collapses (measured at
+    // 1280×640: drawer root 102.8px, this panel 40.8px) and every view inside it is
+    // squeezed the same way — a room-layout problem, not a Vault one. Without an
+    // overflow rule the deficit lands on the vault's shrink-0 footer and the
+    // chamber's own `overflow-hidden` deletes it, buttons and all. With it the panel
+    // simply scrolls and every control stays reachable.
+    //   · `overflow-y-auto` — no scrollbar at or above the floor (at 1280×720 the
+    //     panel is 114.4px against 91 + 14px of padding = 105, so scrollHeight ===
+    //     clientHeight and nothing changes visually).
+    //   · `overscroll-contain` — a scroll that reaches this panel's end must not
+    //     chain out to the drawer / the room behind it.
+    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain px-3 pt-1.5 pb-2">
       <DiamondVault
         compact
         balance={vault.balance ?? 0}
