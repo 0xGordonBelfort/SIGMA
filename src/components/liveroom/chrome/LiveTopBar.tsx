@@ -63,6 +63,9 @@ import {
 import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { TopBarRewardFx } from "./TopBarRewardFx";
+// The voice layer's silence gate. This menu owns the MUTED axis via the
+// "Read Super Chats Aloud" switch — see the effect below for why it is pushed.
+import { setVoiceGate } from "@/components/max/maxVoice";
 // Host's preloaded overlay Presets (localStorage — the SAME store the
 // create-a-space Advanced → Custom Overlays section writes to).
 import {
@@ -885,6 +888,26 @@ function LiveTitleRowMenu({
 
   // Max AI stays an inline accordion on the main page.
   const [maxAiOpen, setMaxAiOpen] = useState(false);
+
+  // ⚠️ PUSH "READ SUPER CHATS ALOUD" INTO THE VOICE LAYER.
+  // This switch is the authoritative answer to "may Max read super chats out
+  // loud?", but it only ever gated whether the READ-ALOUD FEATURE fired — the
+  // voice module itself had no idea it existed. So turning it off did not stop
+  // an utterance already in flight, and any other path into speakText ignored
+  // it entirely. That is how Max ended up reading super chats for 45 minutes
+  // with no way to shut him up.
+  //
+  // `setVoiceGate` cancels in-flight speech on the transition into silence, so
+  // flipping this OFF now cuts him off mid-sentence instead of at the end of
+  // the queue.
+  //
+  // Guarded on `typeof === "boolean"`: a room that does not own this switch
+  // (toggleReadAloud undefined) must not be forced into either state.
+  useEffect(() => {
+    if (typeof readAloudEnabled !== "boolean") return;
+    setVoiceGate({ muted: !readAloudEnabled });
+  }, [readAloudEnabled]);
+
   const [shareCopied, setShareCopied] = useState(false);
   // Local mute-all state — flips between "Mute" and "Unmute" so a
   // single menu item replaces the previous pair.
