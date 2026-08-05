@@ -239,6 +239,39 @@ function chunk2<T>(arr: T[]): T[][] {
   return out;
 }
 
+/* ── The 2-up cue-card grid geometry, shared by EVERY card tab (Liquidity
+      Pools · Creator Tokens · Pre-Sales · Predictions) ────────────────────
+
+   One definition, not four copies — the four tabs must snap identically.
+
+   The scroller carries NO vertical padding on purpose: each row is `h-full`,
+   so a row is exactly the scroller's content height and every snap position
+   is an exact multiple of it. Padding here would shrink `h-full` below the
+   viewport and let the next row peek.
+
+   The row's max-width caps the PAIR's width, which is what caps the square
+   art (art = card width = (row width − gap) / 2) and therefore the card's
+   total height. The drawer only owns the room's speaker band (~332px of
+   scroller), and a full-bleed square would alone be 239px — leaving too
+   little for the title/metric/creator/♥◆ stack, which is why the ♥/◆ row
+   used to be clipped by `content-center`. Capping the pair keeps the art
+   SQUARE and the cards side by side; they just don't run edge to edge.
+
+   Two layers, on purpose:
+     • `max-w-[452px]` (class) — the measured cap for today's band: art 221px
+       + the tallest card stack (Predictions, 99px) = 320px inside 332px.
+     • DECK_CARD_ROW_FIT (inline, wins when supported) — the same cap, but
+       re-derived from the band's ACTUAL height via container-query units, so
+       a shorter speaker band shrinks the art instead of clipping the ♥/◆ row
+       again. At today's 332px the min() picks 452px, i.e. it is a no-op; it
+       only bites when the band is shorter. If `cqh` is unsupported the value
+       is invalid, the inline style is dropped, and the class cap applies. */
+const DECK_CARD_ROW_FIT = "min(452px, calc((100cqh - 105px) * 2 + 10px))";
+const DECK_CARD_SCROLLER =
+  "flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3 [container-type:size]";
+const DECK_CARD_ROW =
+  "mx-auto grid h-full w-full max-w-[452px] snap-start snap-always grid-cols-2 content-center gap-x-2.5";
+
 /* ── A tapped subject (drives the in-drawer detail view). ─────────────── */
 
 type Subject =
@@ -475,12 +508,12 @@ export function DecksDrawer({
           {/* Header — grab handle strip, then the single tab row spanning the
             width: + (Create / Link Token popup) · the six content tabs · ◆
             (Diamond Marketplace). The + is FIRST, the ◆ is LAST. */}
-          <div className="relative shrink-0 px-2.5 pt-2 pb-2">
+          <div className="relative shrink-0 px-2.5 pt-1.5 pb-1.5">
             <button
               type="button"
               onClick={onClose}
               aria-label="Close decks"
-              className="mx-auto mb-2 block py-0.5 cursor-pointer"
+              className="mx-auto mb-1 block py-0.5 cursor-pointer"
             >
               <span className="block h-1 w-10 rounded-full bg-white/35" />
             </button>
@@ -1718,7 +1751,7 @@ function CueStats({ hearts, diamonds }: { hearts: number; diamonds: number }) {
     window.setTimeout(() => setPop(false), 260);
   };
   return (
-    <div className="mt-[7px] flex items-center justify-between gap-1.5">
+    <div className="mt-1 flex items-center justify-between gap-1.5 leading-none">
       <span
         className="inline-flex items-center gap-1 text-[11px] font-bold text-green-300"
         title={`${fmtCount(diamonds + bump)} diamonds`}
@@ -1765,7 +1798,7 @@ function InlineMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
         e.stopPropagation();
         onMenu(e.currentTarget.getBoundingClientRect());
       }}
-      className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-white/[0.03] text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
+      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-md bg-white/[0.03] text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
       style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,.1)" }}
     >
       <MoreVertical size={13} />
@@ -2158,11 +2191,12 @@ function CardGridPanel({
           first row aligns cleanly; no half-cards left resting at the top). The
           per-panel search row moved to the header, freeing this vertical space
           so the cards get a comfortable cushion above + below. */}
-      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3">
+      <div className={DECK_CARD_SCROLLER}>
         {rows.map((pair, i) => (
           <div
             key={i}
-            className="grid h-full snap-start snap-always grid-cols-2 content-center gap-x-2.5"
+            className={DECK_CARD_ROW}
+            style={{ maxWidth: DECK_CARD_ROW_FIT }}
           >
             {pair.map((l) => (
               <TokenCard
@@ -2248,7 +2282,7 @@ export function TokenCard({
       </div>
 
       {/* Title · ⋮ */}
-      <div className="mt-[7px] flex min-w-0 items-center gap-1.5">
+      <div className="mt-[5px] flex min-w-0 items-center gap-1.5">
         <span
           className={cn(
             "min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors",
@@ -2262,13 +2296,13 @@ export function TokenCard({
         <InlineMenuButton onMenu={onMenu} />
       </div>
       {/* $ticker */}
-      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+      <div className="truncate text-[10.5px] font-medium leading-tight text-ink-400">
         ${launch.ticker}
       </div>
       {/* Hero metric on the LEFT — MC (creator) or SOL raised (presale) — with
           the bonding-% LCD right-aligned on the SAME eyeline (moved off the art,
           matching the creator-token cue card). */}
-      <div className="mt-1 flex items-center justify-between gap-2">
+      <div className="mt-0.5 flex items-center justify-between gap-2 leading-none">
         {isPresale ? (
           <div className="min-w-0 text-[14px] font-extrabold tabular-nums text-white">
             {Math.round(launch.raisedSol ?? 0)} /{" "}
@@ -2288,7 +2322,7 @@ export function TokenCard({
         <CueLcd value={`${pct}%`} accent={isPresale ? "blue" : "green"} inline />
       </div>
       {/* Creator chip */}
-      <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+      <div className="mt-1 flex min-w-0 items-center gap-1.5">
         <CueAvatar name={launch.creator} hue={hue} />
         <span className="min-w-0 truncate text-[10.5px] font-semibold text-ink-300">
           @{launch.creator}
@@ -2310,11 +2344,12 @@ function PredictionsPanel({
 }) {
   const rows = chunk2(MARKETS);
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 pt-2 pb-4">
+    <div className={DECK_CARD_SCROLLER}>
       {rows.map((pair, i) => (
         <div
           key={i}
-          className="grid snap-start snap-always grid-cols-2 gap-x-2.5 pb-3.5"
+          className={DECK_CARD_ROW}
+          style={{ maxWidth: DECK_CARD_ROW_FIT }}
         >
           {pair.map((m) => (
             <PredictionCard
@@ -2362,7 +2397,7 @@ function OutcomeButton({
       onClick={onClick}
       aria-label={`${label} — ${pct}, ${price}`}
       className={cn(
-        "group/oc relative flex w-full items-center justify-center rounded-lg border px-2.5 py-2 transition active:scale-[0.98]",
+        "group/oc relative flex w-full items-center justify-center rounded-lg border px-2.5 py-1.5 leading-none transition active:scale-[0.98]",
         c
       )}
     >
@@ -2447,9 +2482,13 @@ export function PredictionCard({
 
       {/* Question · ⋮ — hovering the question reveals a tooltip with the FULL
           (un-clamped) question plus the odds split & resolution facts. */}
-      <div className="mt-[7px] flex min-w-0 items-start gap-1.5">
+      <div className="mt-[5px] flex min-w-0 items-start gap-1.5">
         <div className="group/q relative min-w-0 flex-1">
-          <span className="block text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
+          {/* NO `block` here: `line-clamp-2` needs display:-webkit-box, and a
+              `block` alongside it silently won the display cascade — the
+              question was free to run to 3–4 lines and push the ♥/◆ row out
+              of the band. The clamp is what makes this card's height bounded. */}
+          <span className="text-[12.5px] font-bold leading-[1.3] text-white line-clamp-2 transition-colors group-hover:text-green-300">
             {market.question}
           </span>
           <div className="pointer-events-none absolute left-0 right-0 top-full z-30 mt-1 hidden group-hover/q:block">
@@ -2468,14 +2507,14 @@ export function PredictionCard({
         <InlineMenuButton onMenu={onMenu} />
       </div>
       {/* Meta — category · volume · closes. */}
-      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+      <div className="truncate text-[10.5px] font-medium leading-tight text-ink-400">
         {market.category} · {fmtCompactUsd(market.volumeUsd)} · ends{" "}
         {market.closesIn}
       </div>
       {/* Two clean colour-matched YES / NO outcomes (blue Yes / orange No);
           each reveals its probability + price on hover. Pinned to the bottom so
           paired cards line up. */}
-      <div className="mt-auto grid grid-cols-2 gap-1.5 pt-2">
+      <div className="mt-auto grid grid-cols-2 gap-1.5 pt-1.5">
         <OutcomeButton
           label="Yes"
           pct={`${market.yesPct}%`}
@@ -2522,11 +2561,12 @@ function LiquidityPanel({
   const rows = chunk2(shown);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3">
+      <div className={DECK_CARD_SCROLLER}>
         {rows.map((pair, i) => (
           <div
             key={i}
-            className="grid h-full snap-start snap-always grid-cols-2 content-center gap-x-2.5"
+            className={DECK_CARD_ROW}
+            style={{ maxWidth: DECK_CARD_ROW_FIT }}
           >
             {pair.map((p) => (
               <PoolCard key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
@@ -2588,22 +2628,22 @@ export function PoolCard({
       </div>
 
       {/* Pair · ⋮ */}
-      <div className="mt-[7px] flex min-w-0 items-center gap-1.5">
+      <div className="mt-[5px] flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors group-hover:text-sky-300">
           ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
         </span>
         <InlineMenuButton onMenu={onMenu} />
       </div>
-      <div className="mt-px truncate text-[10.5px] font-medium text-ink-400">
+      <div className="truncate text-[10.5px] font-medium leading-tight text-ink-400">
         {pool.feePct}% fee · APR {pool.aprPct}%
       </div>
-      <div className="mt-1 text-[14px] font-extrabold tabular-nums text-white">
+      <div className="mt-0.5 text-[14px] font-extrabold leading-none tabular-nums text-white">
         {fmtCompactUsd(pool.tvlUsd)}
         <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
           TVL
         </span>
       </div>
-      <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+      <div className="mt-1 flex min-w-0 items-center gap-1.5">
         <CueAvatar name={launch.creator} hue={hue} />
         <span className="min-w-0 truncate text-[10.5px] font-semibold text-ink-300">
           @{launch.creator}
