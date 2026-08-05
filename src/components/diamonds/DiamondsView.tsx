@@ -23,6 +23,11 @@ import { useDiamondAccount } from "./DiamondAccountProvider";
 import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
+// The SHARED Vault wiring (scan fetch + optimistic debit/restore + server-quoted
+// price + List/burst plumbing). Extracted from this file so the Live Room's DEX
+// drawer mounts the SAME DiamondVault against the SAME endpoint contract — there
+// is exactly one copy of the money-adjacent code.
+import { useVaultScan } from "./useVaultScan";
 import { AuctionsView } from "@/components/auctions/AuctionsView";
 import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
 import { MyListings } from "./MyListings";
@@ -34,36 +39,9 @@ import {
 } from "./DiamondBrowseToolbar";
 import { formatCount } from "@/lib/streams/format";
 import { formatSol } from "@/lib/diamonds/format";
-import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
-import {
-  VAULT_COST_MAX,
-  VAULT_COST_TIER_LABEL,
-  type VaultCostTier,
-  type VaultOutcome,
-} from "@/lib/diamonds/vault";
+import { TIERS } from "@/lib/diamonds/tiers";
+import { VAULT_COST_MAX, type VaultCostTier } from "@/lib/diamonds/vault";
 import type { DiamondMarketData, DiamondBundleVM } from "@/lib/diamonds/types";
-
-const GREEN_RGB = "74,222,128";
-
-// Friendly copy per known scan-endpoint error CODE. The Vault's error panel
-// renders these verbatim (suffixed with "· your diamonds are safe"), so keep
-// them short scanner-voice lines — never a raw code like NO_WALLET.
-const SCAN_ERROR_COPY: Record<string, string> = {
-  UNAUTHORIZED: "Your session expired — sign in again to scan",
-  NO_WALLET: "Link a wallet first so the Vault can deliver your collectible",
-  INSUFFICIENT_DIAMONDS: "Not enough Green Diamonds — your balance may have just changed",
-  VAULT_NOT_CONFIGURED: "The Vault is offline right now — try again later",
-  SCAN_FAILED: "The scan couldn't complete — try again",
-  NONCE_CONFLICT: "That scan was already submitted — start a fresh scan",
-};
-
-// Celebration burst per Vault outcome (null = no burst).
-const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | null> = {
-  gold: { color: TIERS.gold.rgb, intensity: 1.9 },
-  blue: { color: TIERS.blue.rgb, intensity: 1.5 },
-  green: { color: TIERS.green.rgb, intensity: 1.2 },
-  nothing: null,
-};
 
 export function DiamondsView({
   data,
@@ -101,37 +79,26 @@ export function DiamondsView({
   /** The persistent header-row search — filters the active tab's content
    *  (Collections landing, Diamonds browse grid, Auctions board). */
   const [globalSearch, setGlobalSearch] = useState("");
-  // Green Diamond balance — debited per scan.
-  const [balance, setBalance] = useState(data.balance);
-  // The scan-in price shown in the Vault. SEEDED from the server-resolved prop and then kept
-  // honest by the server: every scan response carries the amount actually charged (`cost`), and
-  // an INSUFFICIENT_DIAMONDS rejection carries what was `required`. If the viewer's badge
-  // changed since this page rendered, the next server answer corrects the quote — the UI can
-  // drift stale but it is never allowed to keep advertising a price the server won't honour.
-  const [scanCost, setScanCost] = useState(vaultCost);
-  const [scanTier, setScanTier] = useState<VaultCostTier>(vaultCostTier);
   // SOL balance + owned set live in the shared account (the diamonds layout provider),
   // so a buy here and a buy on the listing-detail page settle against the same wallet.
   const { solBalance, walletConnected, balanceLoading, spendFor, isOwned, addOwned, buy } =
     useDiamondAccount();
+  // The shared Vault wiring: Green balance (debited per scan), the server-quoted
+  // price/tier, the real POST /api/diamonds/vault/scan, the List modal state and the
+  // celebration burst. The price is SEEDED from the server-resolved prop and then kept
+  // honest by the server: every scan response carries the amount actually charged
+  // (`cost`), and an INSUFFICIENT_DIAMONDS rejection carries what was `required`.
+  const vault = useVaultScan({
+    initialBalance: data.balance,
+    initialCost: vaultCost,
+    initialTier: vaultCostTier,
+    onDelivered: addOwned,
+  });
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
-  const [listOpen, setListOpen] = useState(false);
-  // Tier the List modal opens pre-selected to (a Vault win) — null = header List, pick fresh.
-  const [listTier, setListTier] = useState<DiamondTier | null>(null);
   // Browse controls (front-end only): tier filter, seller search, sort order.
   const [tierFilter, setTierFilter] = useState<TierFilter>("all");
   const [sellerQuery, setSellerQuery] = useState("");
   const [sort, setSort] = useState<DiamondSort>("rarity");
-  // One explosion instance, driven by an ever-incrementing trigger + a colour/size.
-  const [burst, setBurst] = useState(0);
-  const [burstColor, setBurstColor] = useState(GREEN_RGB);
-  const [burstIntensity, setBurstIntensity] = useState(1);
-
-  const fireBurst = (color: string, intensity: number) => {
-    setBurstColor(color);
-    setBurstIntensity(intensity);
-    setBurst((n) => n + 1);
-  };
 
   // Browse pipeline: tier filter → seller search → global search → sort. Each stage
   // returns a fresh array (filter/spread), so the final .sort() never mutates
@@ -193,78 +160,8 @@ export function DiamondsView({
   const onBuyConfirm = async () => {
     if (!buyTarget) return;
     await buy(buyTarget); // demo debit, or real on-chain settlement (throws on failure → modal surfaces it)
-    fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // confirmed → acquisition celebration
+    vault.fireBurst(TIERS[buyTarget.tier].rgb, 1.3); // confirmed → acquisition celebration
     // Keep buyTarget set: the modal flips to its success state, then closes via onClose.
-  };
-
-  // Server-authoritative scan: POST to the Vault endpoint, which debits Green, rolls the
-  // outcome, and (on a win) delivers a real cNFT to the viewer's wallet. Optimistic local
-  // debit for snappy feedback; reconcile to the server's authoritative balance, restore on
-  // error. On a delivered win, mark the awarded cNFT owned so it reads as theirs at once.
-  const onScan = async (
-    nonce: string
-  ): Promise<{ outcome: VaultOutcome; assetId: string | null }> => {
-    // Snapshot the quoted price for this one scan, so debit and restore always agree even if a
-    // server answer re-tiers `scanCost` mid-flight. The server's `newBalance` is authoritative
-    // either way — this is only the optimistic display.
-    const spend = scanCost;
-    setBalance((b) => Math.max(0, b - spend));
-    let restored = false;
-    const restore = () => {
-      if (!restored) {
-        restored = true;
-        setBalance((b) => b + spend);
-      }
-    };
-    try {
-      const r = await fetch("/api/diamonds/vault/scan", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ nonce }),
-      });
-      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-      // Adopt the server's price whenever it states one — on success (`cost`, what it charged)
-      // or on an INSUFFICIENT_DIAMONDS rejection (`required`, what it would have charged). This
-      // is the only writer of the displayed price other than the server-rendered prop.
-      const quoted = typeof j.cost === "number" ? j.cost : typeof j.required === "number" ? j.required : null;
-      if (quoted !== null) setScanCost(quoted);
-      if (typeof j.tier === "string" && j.tier in VAULT_COST_TIER_LABEL) {
-        setScanTier(j.tier as VaultCostTier);
-      }
-      if (!r.ok) {
-        restore();
-        // Surface a friendly line, never a raw error CODE. The scan
-        // endpoint's 429 returns `{ error: "RATE_LIMITED" }` (no human
-        // copy), so translate that to a scanner-voice message; every other
-        // known code maps through SCAN_ERROR_COPY, and unknown failures
-        // fall back to a generic line (never the raw server string). This
-        // message renders in the Vault's error panel.
-        if (r.status === 429) {
-          throw new Error(
-            "The Vault needs a moment — you're scanning too fast. Try again shortly."
-          );
-        }
-        const code = typeof j.error === "string" ? j.error : "";
-        throw new Error(SCAN_ERROR_COPY[code] ?? "Scan failed");
-      }
-      if (typeof j.newBalance === "number") setBalance(j.newBalance);
-      // A refunded win (out of stock / transfer failed) delivered nothing → treat as a miss.
-      const delivered =
-        j.outcome !== "nothing" && typeof j.assetId === "string" && !j.refunded;
-      if (delivered) addOwned(j.assetId as string);
-      return {
-        outcome: (j.refunded ? "nothing" : j.outcome) as VaultOutcome,
-        assetId: delivered ? (j.assetId as string) : null,
-      };
-    } catch (e) {
-      restore();
-      throw e;
-    }
-  };
-
-  const onScanResult = (outcome: VaultOutcome) => {
-    const b = WIN_BURST[outcome];
-    if (b) fireBurst(b.color, b.intensity);
   };
 
   return (
@@ -293,10 +190,7 @@ export function DiamondsView({
         )}
         <button
           type="button"
-          onClick={() => {
-            setListTier(null); // fresh pick, no pre-selection
-            setListOpen(true);
-          }}
+          onClick={() => vault.openList(null)} // fresh pick, no pre-selection
           title="List a collectible for sale"
           className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
         >
@@ -400,15 +294,13 @@ export function DiamondsView({
         <div className="space-y-5">
           <DiamondLeaderboard />
           <DiamondVault
-            balance={balance}
-            cost={scanCost}
-            costTierLabel={VAULT_COST_TIER_LABEL[scanTier]}
-            onScan={onScan}
-            onResult={onScanResult}
-            onSell={(tier) => {
-              setListTier(tier); // Vault win → open the modal pre-selected to the won tier
-              setListOpen(true);
-            }}
+            balance={vault.balance ?? 0}
+            cost={vault.cost}
+            costTierLabel={vault.costTierLabel}
+            onScan={vault.scan}
+            onResult={vault.handleResult}
+            // Vault win → open the modal pre-selected to the won tier
+            onSell={vault.openList}
           />
         </div>
       )}
@@ -428,11 +320,15 @@ export function DiamondsView({
       {/* List flow: header "List" button (no pre-select) + a Vault win's "List on Market"
           (pre-selected to the won tier via listTier). */}
       <DiamondListModal
-        open={listOpen}
-        defaultTier={listTier}
-        onClose={() => setListOpen(false)}
+        open={vault.listOpen}
+        defaultTier={vault.listTier}
+        onClose={vault.closeList}
       />
-      <DiamondExplosion trigger={burst} colorRgb={burstColor} intensity={burstIntensity} />
+      <DiamondExplosion
+        trigger={vault.burst.trigger}
+        colorRgb={vault.burst.colorRgb}
+        intensity={vault.burst.intensity}
+      />
     </div>
   );
 }
