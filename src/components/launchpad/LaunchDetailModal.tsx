@@ -139,6 +139,7 @@ import {
   PinnedTokenCard,
 } from "./PinnedItemsBar";
 import { AgentDashboardModal } from "./AgentDashboardModal";
+import { PresaleProgressRing } from "./PresaleProgressRing";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 // Clip editor — the V2 Clip Studio (drop-in prop superset of the legacy
@@ -1910,76 +1911,13 @@ function PresaleHeroBlock({ launch }: { launch: FakeSigmaLaunch }) {
   );
 }
 
-/** Circular progress ring for the Presale modal header.
- *  • 100×100 SVG with an ink-800 background track and a blue
- *    progress arc that sweeps clockwise from the top.
- *  • Center holds the big WHITE percentage (text-[22px]) with a
- *    blue glow text-shadow so it pops against the dark modal
- *    chrome while still tracking the presale color story.
- *  • A small "of N SOL" caption sits directly below the ring
- *    so the absolute target stays legible at a glance. */
-function PresaleProgressRing({ pct, target }: { pct: number; target: number }) {
-  // Sized 88 (was 100, ~12% smaller) per the right-column
-  // density rebalance — the center percentage also reads in
-  // white now (was blue) so the number pops against the dark
-  // modal chrome more clearly.
-  const size = 88;
-  const strokeWidth = 8;
-  const r = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * r;
-  const dashOffset = circumference * (1 - pct / 100);
-  return (
-    <div className="shrink-0 flex flex-col items-center gap-1">
-      <div
-        className="relative"
-        style={{ width: size, height: size }}
-        aria-label={`Presale curve ${pct.toFixed(0)}% filled`}
-      >
-        <svg
-          viewBox={`0 0 ${size} ${size}`}
-          className="absolute inset-0 -rotate-90"
-        >
-          {/* Track */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(26,26,32)"
-            strokeWidth={strokeWidth}
-          />
-          {/* Progress arc */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(59,130,246)"
-            strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={dashOffset}
-            style={{
-              transition: "stroke-dashoffset 500ms ease-out",
-              filter: "drop-shadow(0 0 8px rgba(59,130,246,0.55))",
-            }}
-          />
-        </svg>
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span
-            className="text-[22px] font-extrabold tabular-nums text-white leading-none"
-            style={{ textShadow: "0 0 12px rgba(59,130,246,0.7)" }}
-          >
-            {pct.toFixed(0)}%
-          </span>
-        </div>
-      </div>
-      <span className="text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
-        of {target} SOL
-      </span>
-    </div>
-  );
-}
+// NOTE — the ring itself now lives in ./PresaleProgressRing (imported
+// above). It was duplicated verbatim in SharedLaunchRightRail and needed a
+// third consumer (the Docking Station's semi-expanded pre-sale view), so it
+// was lifted into its own module. The defaults of that component ARE this
+// modal's numbers — size 88 / stroke 8 / 8px arc glow / 22px centre type
+// with a 12px @0.7 blue text-shadow — so `<PresaleProgressRing pct target />`
+// above renders exactly what the inline copy rendered.
 
 /** Inline financial readout for the compact header — replaces
  *  the prior PresaleHeroBlock / LiveHeroBlock that lived on a

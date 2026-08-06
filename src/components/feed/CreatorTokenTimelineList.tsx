@@ -10,8 +10,8 @@
 // component, deliberately NOT a second list component:
 //
 //   layout="grid"     (DEFAULT — what the Creators tab renders)
-//                     CUE_GRID_2COL_CLASS + CreatorTokenCueCard in its default
-//                     square form, TWO tiles per row, on TerminalQCardGrid's
+//                     CUE_GRID_3COL_CLASS + CreatorTokenCueCard in its default
+//                     square form, THREE tiles per row, on TerminalQCardGrid's
 //                     own tile chrome (founder: match the Trenches Creators
 //                     tab exactly).
 //   layout="timeline" The previous wide horizontal rows. Retained behind the
@@ -45,7 +45,7 @@
 //     (art square left, content column right) for the timeline rows. Every
 //     knob used here (layout / hideCreator / hideBond / chartMarginRight)
 //     already exists on it.
-//   • CUE_GRID_2COL_CLASS — the cue grid pinned to two columns, same 16px
+//   • CUE_GRID_3COL_CLASS — the cue grid pinned to three columns, same 16px
 //     column / 26px row gaps as every other cue grid, from PageChrome.
 //   • useDockOrModal — the extracted ORB-TO-DOCK dance (gate on the exact
 //     expression AppShell mounts the column with, extend BEFORE setting the
@@ -173,7 +173,7 @@ import {
   tokenHref,
 } from "@/components/cuecards/CreatorTokenCueCard";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
-import { CUE_GRID_2COL_CLASS } from "@/components/cuecards/PageChrome";
+import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
 import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
@@ -673,7 +673,7 @@ export function CreatorTokenTimelineList({
            store: the counts and the ♥ POST are handed to the card as props,
            so there is exactly one engagement source for the list. */
         <div
-          className={cn("py-3", CUE_GRID_2COL_CLASS)}
+          className={cn("py-3", CUE_GRID_3COL_CLASS)}
           data-testid="creator-token-grid"
           data-cols="2"
         >
