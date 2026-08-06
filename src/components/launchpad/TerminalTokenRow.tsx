@@ -1612,7 +1612,8 @@ export function Popover({
   // there isn't room below (and there's more room above), flip the popover
   // UPWARD. The flip is applied via inline style so it overrides the caller's
   // `top` class while leaving the horizontal (left-0 / right-0) alignment
-  // untouched.
+  // untouched. Round 42 adds a horizontal viewport CLAMP alongside it —
+  // see the long note inside `evaluate`.
   const [flip, setFlip] = useState(false);
   useEffect(() => {
     const el = ref.current;
@@ -1624,6 +1625,75 @@ export function Popover({
       const spaceBelow = window.innerHeight - r.bottom;
       const spaceAbove = r.top;
       setFlip(spaceBelow < h + 14 && spaceAbove > spaceBelow);
+
+      // ── Round 42: the HORIZONTAL twin of the flip above. ────────────
+      // Every caller aligns the card to one edge of its trigger (left-0
+      // or right-0) and fixes a width (w-52 = 208px). That is fine in the
+      // middle of a page, but the Docking Station put these rows 500px
+      // from the RIGHT EDGE of the window: measured on the dock's market
+      // icon row at a 1680px viewport, the last tile's card spanned
+      // x 1528→1736 against a dock that stops clipping at 1659, so ~77px
+      // of a 208px card — well over a third of every line of its copy —
+      // was simply not painted, with no horizontal scroll to reach it.
+      // The founder asked for "proper hover states"; a card whose text is
+      // cut off by the edge of its own container is not one.
+      //
+      // The fix is a pure DELTA, so it composes with whatever alignment
+      // the caller already set (every call site uses left-0 or right-0).
+      // It uses the standalone `translate` property rather than
+      // `transform`, because `transform` is what carries the scale-95 →
+      // scale-100 reveal animation and writing it inline would kill that
+      // animation dead.
+      //
+      // ⚠️ The delta is computed from LAYOUT (offsetParent + offsetLeft +
+      // offsetWidth), never from getBoundingClientRect. Two reasons, both
+      // of which produced a WRONG clamp when this was rect-based:
+      //   • the card sits at scale-95 until it is revealed, so its rect is
+      //     5% narrow and would under-report the overflow;
+      //   • `transition-all` animates `translate` itself, so clearing the
+      //     shift and re-measuring in the same tick returns the STILL-
+      //     ANIMATING old position — measured live, that made the second
+      //     hover of a clamped tile compute a 0 delta and snap the card
+      //     back off-screen, alternating on every hover.
+      // offsetLeft/offsetWidth are untransformed layout values, so this
+      // reads the same natural position on every hover and is idempotent.
+      const w = el.offsetWidth;
+      const op = el.offsetParent as HTMLElement | null;
+      if (w > 0) {
+        const natLeft =
+          (op ? op.getBoundingClientRect().left + op.clientLeft : 0) +
+          el.offsetLeft;
+        const natRight = natLeft + w;
+
+        // The bound is NOT the window — it is the innermost box that
+        // actually clips this card, intersected all the way up. Measured
+        // in the dock: the window ends at 1680 but the dock's own scroll
+        // container (overflow-y:auto, which clips BOTH axes) ends at 1659,
+        // and a card clamped only to the window still had its last 8px
+        // eaten. Any ancestor with a non-visible overflow is a scissor;
+        // the viewport is just the outermost one.
+        let boundL = 0;
+        let boundR = window.innerWidth;
+        for (let a = el.parentElement; a; a = a.parentElement) {
+          const cs = getComputedStyle(a);
+          if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+            const ab = a.getBoundingClientRect();
+            // clientLeft/clientWidth = the PADDING box minus any scrollbar,
+            // which is exactly what the clip rectangle is.
+            const l = ab.left + a.clientLeft;
+            boundL = Math.max(boundL, l);
+            boundR = Math.min(boundR, l + a.clientWidth);
+          }
+        }
+
+        const M = 8; // breathing room against whichever edge wins
+        let dx = 0;
+        if (natRight > boundR - M) dx = boundR - M - natRight;
+        // A card wider than its clip box can't satisfy both edges; pin the
+        // LEFT one so the copy starts where it can be read.
+        if (natLeft + dx < boundL + M) dx = boundL + M - natLeft;
+        el.style.translate = dx ? `${Math.round(dx)}px` : "";
+      }
     };
     trigger.addEventListener("mouseenter", evaluate);
     return () => trigger.removeEventListener("mouseenter", evaluate);

@@ -54,11 +54,33 @@ export const CUE_GRID_CLASS =
 export const CUE_GRID_5COL_CLASS =
   "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 min-[1100px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[60px]";
 
-/** Round 29 (ws3): the 4-per-row variant used while the right rail is slid
- *  OUT — the cards keep their 5-col size instead of shrinking to share the
- *  narrower column with the rail. Same gaps/cushion as the 5-col class. */
-export const CUE_GRID_4COL_CLASS =
-  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 min-[1100px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px]";
+/** The DOCK-OPEN variant of the Terminal cue grid (round 42; replaces
+ *  round 29/35's flat CUE_GRID_4COL_CLASS, which had no consumers left).
+ *
+ *  The founder asked for THREE tiers, not two: "three cards wide when the
+ *  docking station is open on smaller screens, four cards wide when open
+ *  on wide screens, and five cards wide when the docking station is
+ *  closed." Five is CUE_GRID_5COL_CLASS above; this class carries BOTH of
+ *  the dock-open tiers, because the 3→4 step is a pure function of
+ *  viewport width and belongs in a media query rather than in React
+ *  state — a window drag across the threshold then reflows with zero
+ *  re-renders.
+ *
+ *  ⚠️ `min-[1850px]` is the same number as DOCK_GRID_4COL_MIN_PX in
+ *  components/dock/DockUxContext.tsx, which is where the measurement
+ *  justifying it is written down, and which the grids use to keep their
+ *  `data-cols` test hook honest. It is duplicated here as a LITERAL
+ *  because Tailwind's JIT scans source text and cannot resolve an
+ *  imported constant. Change one, change the other.
+ *
+ *  Summary of that measurement: the board column is `viewport − 877`
+ *  with the dock extended, so four tracks measure (viewport − 1045)/4 —
+ *  98.75px at 1440 and 158.75px at 1680, against the 200px minimum track
+ *  the locked CUE_GRID_CLASS declares. 1850 is the first width where four
+ *  tracks clear 200px. Same gaps and the same px-[60px] cushion as its
+ *  siblings, so only the column count differs. */
+export const CUE_GRID_DOCK_OPEN_CLASS =
+  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 min-[1850px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px]";
 
 /** The 3-per-row variant, for the For You feed's Creators tab (founder
  *  2026-08-05: match the Terminal's Creators tab; 2026-08-06: three to a row,

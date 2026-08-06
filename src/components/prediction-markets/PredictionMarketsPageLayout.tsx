@@ -27,7 +27,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Search, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
-import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import {
+  useDockGridFourCol,
+  useDockUx,
+  useWideDesktop,
+} from "@/components/dock/DockUxContext";
 import { DockMarketSemiView } from "@/components/dock/DockSemiExpanded";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
@@ -45,7 +49,7 @@ import { cn } from "@/lib/utils";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
 import {
-  CUE_GRID_4COL_CLASS,
+  CUE_GRID_DOCK_OPEN_CLASS,
   CUE_GRID_5COL_CLASS,
 } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
@@ -208,6 +212,13 @@ export function PredictionMarketsPageLayout({
     pageDock,
   } = useDockUx();
   const wideDesktop = useWideDesktop();
+  // Round 42: the dock-open grid is 3-up below DOCK_GRID_4COL_MIN_PX and
+  // 4-up at/above it. The visual step lives in CUE_GRID_DOCK_OPEN_CLASS's
+  // own media query; this boolean exists only to keep `data-cols` honest
+  // (CSS cannot write an attribute). Same treatment as the Creators /
+  // Pre-Sales grids — the founder asked for the tiers on the cue card
+  // grids plural, and this embed is one of them.
+  const dockFourCol = useDockGridFourCol();
   const dockSemiMarket =
     wide && dockSemiId
       ? markets.find((m) => m.id === dockSemiId) ?? null
@@ -391,10 +402,16 @@ export function PredictionMarketsPageLayout({
       {/* Card grid */}
       <div
         data-testid="predictions-cue-grid"
+        // Round 42: three tiers, not two — dock open + narrow = 3, dock
+        // open + wide = 4, dock closed = 5. The 3/4 half is a media query
+        // inside the class, so `dockFourCol` is here purely to mirror it
+        // into this test hook.
         data-cols={
           cardLayout === "grid" && wide
             ? pageDock && dockExtended && wideDesktop
-              ? "4"
+              ? dockFourCol
+                ? "4"
+                : "3"
               : "5"
             : undefined
         }
@@ -403,13 +420,14 @@ export function PredictionMarketsPageLayout({
           // Grid mode: the standalone page keeps the LOCKED auto-fill cue
           // grid (it adapts to the max-w-[640px] column); the Terminal
           // embed caps at exactly 5 per row (round-7 review — auto-fill
-          // flowed ~7 across the wide column) — 4 while the DOCK column is
-          // open (round 35; was the r29 rail-driven drop), so cards keep
-          // their size.
+          // flowed ~7 across the wide column) and narrows while the DOCK
+          // column is open (round 35; was the r29 rail-driven drop) so
+          // cards keep their size — round 42 makes that dock-open state
+          // 3-up under 1850px and 4-up at or above it.
           cardLayout === "grid"
             ? wide
               ? pageDock && dockExtended && wideDesktop
-                ? CUE_GRID_4COL_CLASS
+                ? CUE_GRID_DOCK_OPEN_CLASS
                 : CUE_GRID_5COL_CLASS
               : "grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4 gap-y-[26px]"
             : "space-y-3"
