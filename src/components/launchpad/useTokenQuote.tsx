@@ -57,7 +57,17 @@ export function useTokenQuote() {
     );
   }
 
-  async function repost(launch: FakeSigmaLaunch) {
+  /** @returns true ONLY when the post was actually created.
+   *
+   *  It used to return void, which was fine while every caller just fired it
+   *  and let the toast do the talking. The dock's engagement bar has a
+   *  PERSISTENT state — the ⇄ turns green and its tooltip reads "Reposted $X
+   *  to your timeline" — and with no return value it flipped that state on
+   *  failure too: a signed-out user got the honest "Sign in to repost." toast
+   *  AND a green button claiming the repost had happened. Returning the
+   *  outcome is what lets a caller with persistent state stay honest; callers
+   *  that only wanted the toast can keep ignoring it. */
+  async function repost(launch: FakeSigmaLaunch): Promise<boolean> {
     // This used to ignore BOTH the response status and any thrown error, so a
     // 401 (signed out) or a 5xx produced no post and NO feedback — the user
     // saw the menu close and believed they had reposted. Confirm or explain.
@@ -77,12 +87,14 @@ export function useTokenQuote() {
             ? "Sign in to repost."
             : "Couldn't repost — try again."
         );
-        return;
+        return false;
       }
       flashItemToast(`Reposted $${launch.ticker}`);
+      return true;
     } catch {
       flashItemToast("Couldn't repost — check your connection.");
     }
+    return false;
   }
 
   const composer = mounted ? (

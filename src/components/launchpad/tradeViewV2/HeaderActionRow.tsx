@@ -81,7 +81,33 @@ export function HeaderGridIcon({
     "inline-flex h-8 items-center justify-center transition",
     plain
       ? cn("gap-1 px-1", plainToneCls)
-      : cn("rounded-lg ring-1 ring-inset", wide ? "w-16 gap-1" : "w-8", toneCls)
+      : cn(
+          "rounded-lg ring-1 ring-inset",
+          // ── THE METRIC TILE'S CUSHION (2026-08-06, founder) ───────────
+          // Founder, on the dock's Predictions header: "remove the volume
+          // symbol or add cushion inside the metric border." Measured on
+          // that tile: a FIXED w-16 (64px) ring with ZERO horizontal
+          // padding holding "$604.2K" — icon 14 + gap 4 + a ~46px string =
+          // exactly 64, so scrollWidth === clientWidth === 64. It was not
+          // overflowing; the glyphs were simply flush against the ring on
+          // both sides, which is what reads as broken.
+          //
+          // The fix is padding + a MINIMUM width instead of a fixed one:
+          // px-2 gives a real 8px cushion each side, and min-w-[64px] keeps
+          // every short-value tile ("117d", "84%") on the same 64px module
+          // it has today so the row's rhythm is unchanged. A long value now
+          // grows its tile instead of touching the border.
+          //
+          // Blast radius is the DOCK ONLY, deliberately: this branch is the
+          // NON-plain `wide` tile, and HeaderActionRow's own two `wide`
+          // tiles (♥ / ◆) are both `plain`, so they take the branch above.
+          // The only consumers of non-plain+wide in the repo are
+          // DockSemiExpanded's metric tiles (Volume / Liquidity / Closes /
+          // Pre-sale fill / Bonding curve) — every one of which had the
+          // same squeeze waiting for a long enough number.
+          wide ? "min-w-[64px] gap-1 px-2" : "w-8",
+          toneCls
+        )
   );
   const inner = (
     <>
@@ -126,7 +152,12 @@ export function HeaderGridIcon({
         aria-hidden
         className="pointer-events-none absolute right-0 top-full z-40 h-3 w-52 group-hover/feat:pointer-events-auto"
       />
-      <Popover className="left-0 top-[calc(100%+8px)] w-52 p-3">
+      {/* clampOnMount: these tiles sit in a row against a container edge
+          (the dock's 494px column, the trading header's card), and a
+          RESTING opacity-0 card that pokes past that edge makes the
+          container grow a scrollbar before anyone hovers anything. See the
+          prop's note on Popover for the measurement. */}
+      <Popover clampOnMount className="left-0 top-[calc(100%+8px)] w-52 p-3">
         <div className="flex items-center gap-2">
           <span
             className={pop.fg}

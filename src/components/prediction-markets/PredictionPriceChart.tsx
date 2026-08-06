@@ -117,6 +117,31 @@ export interface PredictionPriceChartProps {
    *  byte-identical to before. Do NOT pass it on a surface that has no
    *  other price readout — the legend is that surface's only key. */
   dense?: boolean;
+  /** 2026-08-06 — FILL THE HOST BOX instead of drawing at a fixed height.
+   *
+   *  Founder: "use all available real estate in these modals." The dock's
+   *  semi-expanded market view is now a fixed-height flex column
+   *  (min(884px, 100vh − 118px)) with this chart as the one flexible
+   *  child, so its available height is whatever the dock's size leaves —
+   *  measured at 190px on a 1680×1000 screen and 84px more than the old
+   *  fixed canvas even on a 1440×900 one. A fixed 90px viewBox in that box
+   *  letterboxes: `viewBox` + the default `preserveAspectRatio` scales the
+   *  drawing uniformly and centres it, so the extra height would have been
+   *  dead margin, not chart.
+   *
+   *  `fill` measures the host with a ResizeObserver — BOTH axes, where
+   *  `tall` measures width only — and sets the viewBox to the real pixel
+   *  box. viewBox units then equal CSS pixels, so the axis type, the line
+   *  weights and the markers all stay at their natural size and nothing is
+   *  stretched. (`preserveAspectRatio="none"` would have been the one-line
+   *  version of this and is deliberately NOT used: it scales the Y axis
+   *  independently, which distorts every stroke and every glyph.)
+   *
+   *  It also turns the card into a flex column so the canvas can be the
+   *  flex-1 child; the header and legend stay their natural height.
+   *  Default false → the rail / expanded-modal / MarketViewV2 mounts are
+   *  byte-identical to before. */
+  fill?: boolean;
 }
 
 export function PredictionPriceChart({
@@ -125,6 +150,7 @@ export function PredictionPriceChart({
   activity = [],
   tall = false,
   dense = false,
+  fill = false,
 }: PredictionPriceChartProps) {
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const [data, setData] = useState<ChartResponse | null>(null);
@@ -159,13 +185,19 @@ export function PredictionPriceChart({
     <div
       className={cn(
         "rounded-xl border border-ink-700 bg-ink-950/60",
-        dense ? "p-2" : "p-3"
+        dense ? "p-2" : "p-3",
+        // `fill` — a flex column so the canvas can take the remaining
+        // height. min-h-0 is required, not cosmetic: without it this card
+        // is itself a flex item whose min-height defaults to its content,
+        // and it would refuse to shrink below the canvas's own size.
+        fill && "flex h-full min-h-0 flex-col"
       )}
     >
       <div
         className={cn(
           "flex items-center justify-between gap-2",
-          dense ? "mb-1.5" : "mb-2"
+          dense ? "mb-1.5" : "mb-2",
+          fill && "shrink-0"
         )}
       >
         <h3 className="text-[11px] uppercase font-extrabold tracking-wider text-white/85">
@@ -199,6 +231,7 @@ export function PredictionPriceChart({
         fallbackOutcomes={fallbackOutcomes}
         activity={activity}
         tall={tall}
+        fill={fill}
       />
 
       {/* Legend — outcome label + color swatch + current price.
@@ -212,7 +245,12 @@ export function PredictionPriceChart({
           with no key anywhere on the surface. An adversarial pass caught that;
           the length check is the whole fix. */}
       {(!dense || fallbackOutcomes.length > 2) && (
-        <div className="mt-2 flex items-center justify-start gap-3 flex-wrap text-[10px]">
+        <div
+          className={cn(
+            "mt-2 flex items-center justify-start gap-3 flex-wrap text-[10px]",
+            fill && "shrink-0"
+          )}
+        >
           {fallbackOutcomes.slice(0, OUTCOME_COLORS.length).map((o, i) => (
             <span
               key={o.id}
@@ -260,34 +298,48 @@ function ChartCanvas({
   fallbackOutcomes,
   activity,
   tall,
+  fill,
 }: {
   loading: boolean;
   series: ChartSeries[];
   fallbackOutcomes: PredictionPriceChartProps["fallbackOutcomes"];
   activity: ActivityMarker[];
   tall: boolean;
+  fill: boolean;
 }) {
   const spec = tall ? TALL : COMPACT;
   // Tall mode: the viewBox width tracks the container's real pixel
   // width so the plot fills the card exactly (aspect matches the
   // element → no letterbox, no stretch). Compact keeps the fixed 320.
+  // FILL mode measures BOTH axes for the same reason in two dimensions —
+  // its host is a flex-1 box whose height is decided by the dock, not by
+  // this component.
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const [measuredW, setMeasuredW] = useState(0);
+  const [measured, setMeasured] = useState({ w: 0, h: 0 });
+  const measuredMode = tall || fill;
   useEffect(() => {
-    if (!tall) return;
+    if (!measuredMode) return;
     const el = hostRef.current;
     if (!el) return;
-    const measure = () => setMeasuredW(el.clientWidth);
+    const measure = () =>
+      setMeasured((prev) =>
+        prev.w === el.clientWidth && prev.h === el.clientHeight
+          ? prev // identity-stable: a no-op resize must not re-render
+          : { w: el.clientWidth, h: el.clientHeight }
+      );
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [tall]);
+  }, [measuredMode]);
   // Floor only guards the pre-measure first frame — it must sit BELOW any
   // real column width (the 1280 two-column mount measures ~403px) or the
   // canvas letterboxes exactly like the bug this mode replaces.
-  const VIEW_W = tall ? Math.max(measuredW, 320) : 320;
-  const VIEW_H = spec.viewH;
+  const VIEW_W = measuredMode ? Math.max(measured.w, 320) : 320;
+  // Same argument on the vertical: the floor is the compact canvas the
+  // dock used to draw, so the first frame (pre-measure) is never SMALLER
+  // than what shipped before.
+  const VIEW_H = fill ? Math.max(measured.h, spec.viewH) : spec.viewH;
   const PADDING = spec.padding;
   const PLOT_W = VIEW_W - PADDING.left - PADDING.right;
   const PLOT_H = VIEW_H - PADDING.top - PADDING.bottom;
@@ -370,7 +422,10 @@ function ChartCanvas({
       <div
         ref={hostRef}
         className={cn(
-          spec.heightClass,
+          // FILL takes its height from the flex row it sits in, so it must
+          // NOT also carry the fixed height class — the two would fight and
+          // the class would win.
+          fill ? "min-h-0 flex-1" : spec.heightClass,
           "flex items-center justify-center text-ink-400"
         )}
       >
@@ -380,10 +435,10 @@ function ChartCanvas({
   }
 
   return (
-    <div ref={hostRef}>
+    <div ref={hostRef} className={cn(fill && "min-h-0 flex-1")}>
     <svg
       viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-      className={cn("block w-full", spec.heightClass)}
+      className={cn("block w-full", fill ? "h-full" : spec.heightClass)}
       role="img"
       aria-label="Prediction market price chart"
     >
