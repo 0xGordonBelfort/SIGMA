@@ -60,8 +60,8 @@
 // So this pass rebuilds only those two:
 //   1. DockHeroHeader — a real header GRAPHIC (banner band + overlapping
 //      art tile + kicker chip) in place of the 44px-art identity strip,
-//      with the icon row fused onto its base. The Creators/token path
-//      still renders DockIdentityStrip, untouched.
+//      with the icon row fused onto its base. (Round 41 left the
+//      Creators/token path on the old strip; round 42 below moved it.)
 //   2. The pre-sale raise readout is now the SHARED PresaleProgressRing
 //      (extracted from LaunchDetailModal + SharedLaunchRightRail, which
 //      each carried a private copy) in the pre-sale blue, sized up for
@@ -76,6 +76,28 @@
 //      already handed. Nothing is derived to fill space — fields with no
 //      honest source (a pre-sale's price / mcap / 24h volume are all
 //      literally 0 pre-launch) are omitted, not invented.
+//
+// ── Round 42 — avatar paint order · link tiles · token parity ─────────
+// Founder note: "fix the z-index on the avatar in the Predictions
+// semi-expanded modal so it renders above other elements. Add the full
+// creator icon row with website, smart contract, and related links, each
+// with proper hover states. Apply the same header graphic, icon set, and
+// hover treatment to the Token trading modal in the docking station."
+//
+// Three changes, all in this file:
+//   1. The hero's art tile is `relative z-10`. It rides -mt-6 into the
+//      band, the band is POSITIONED (relative) and the tile was STATIC,
+//      and CSS paints positioned siblings over static ones regardless of
+//      DOM order — so the band's scrim was covering the avatar's top 24px
+//      on all three surfaces. See the long note at the call site.
+//   2. DockMarketActionRow grew the LINK tiles it never had (market page
+//      / creator / on-chain escrow contract). It carried stats only.
+//      A prediction market has NO socials bag, so there is deliberately
+//      no X / Telegram / external-website tile — see that component.
+//   3. The Creators/token branch now renders DockHeroHeader with
+//      DockTokenActionRow (HeaderActionRow's FULL tile set — the token
+//      can honestly offer Creator Rewards + Liquidity, which the pre-sale
+//      cannot). DockIdentityStrip lost its last consumer and was deleted.
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
@@ -85,12 +107,17 @@ import {
   Droplet,
   Flame,
   Globe,
+  // Round 42: the creator-token row carries HeaderActionRow's full tile
+  // set, which includes Creator Rewards — the one icon the pre-sale row
+  // legitimately had to drop (no fee stream before launch).
+  HandCoins,
   Heart,
   Link2,
   Maximize2,
   Send,
   Star,
   TrendingUp,
+  UserRound,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useTradePresets } from "@/lib/launchpad/tradePresets";
@@ -107,6 +134,9 @@ import {
   type ChartUi,
 } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import { useTv2Series } from "@/components/launchpad/tradeViewV2/useTv2Series";
+// The canonical serialized launch shape — the type DockLaunchLinkTiles
+// takes so the pre-sale and token rows provably read the SAME row.
+import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import type { Tv2CalloutRow } from "@/components/launchpad/tradeViewV2/useTv2Tables";
 // The expanded trading page's icon primitive + its hover card. Exported
 // (additively) from their own modules so the dock shares the SAME tiles
@@ -250,65 +280,20 @@ function ExpandButton({ onExpand }: { onExpand: () => void }) {
   );
 }
 
-/** Slim identity strip — art + kicker + title + subtitle + ⤢. Replaces
- *  the v2 "identity bubble", whose metrics grid now lives fused to the
- *  chart card below (price header + stat strip). */
-function DockIdentityStrip({
-  art,
-  kicker,
-  title,
-  sub,
-  /** Clamp long titles to two lines instead of truncating (prediction
-   *  questions are sentences — a one-line truncate hid the subject). */
-  twoLineTitle = false,
-  onExpand,
-}: {
-  art: React.ReactNode;
-  kicker: string;
-  title: string;
-  sub?: React.ReactNode;
-  twoLineTitle?: boolean;
-  onExpand: () => void;
-}) {
-  return (
-    <div className={cn(CARD, "flex items-center gap-2.5 p-2.5")}>
-      {art}
-      <div className="min-w-0 flex-1">
-        <div className="text-[9px] font-extrabold uppercase tracking-[0.16em] text-ink-500">
-          {kicker}
-        </div>
-        <div
-          className={cn(
-            "text-[14px] font-extrabold leading-tight text-white",
-            twoLineTitle ? "line-clamp-2" : "truncate"
-          )}
-          title={title}
-        >
-          {title}
-        </div>
-        {sub && (
-          <div className="mt-0.5 truncate text-[11px] leading-tight text-ink-400">
-            {sub}
-          </div>
-        )}
-      </div>
-      <ExpandButton onExpand={onExpand} />
-    </div>
-  );
-}
-
 /* ── Round 41: the HEADER GRAPHIC ───────────────────────────────────
-   DockIdentityStrip above is a 69px row with a 44px art square — fine
-   for the Creators token (which then hands the eye a 200px chart), but
-   on a pre-sale or a market it was the ONLY graphic in the whole view,
-   which is why both surfaces read as thin. DockHeroHeader is the
+   This replaced DockIdentityStrip — a 69px row with a 44px art square
+   that, on a pre-sale or a market, was the ONLY graphic in the whole
+   view, which is why both surfaces read as thin. DockHeroHeader is the
    "larger header graphic": a media band, an art tile that overlaps it,
    the kicker as a tinted chip ON the band, and the HeaderGridIcon row
    fused to the card's base so the header is one object rather than a
    strip plus a floating row.
 
-   It is a NEW component, not a modification of DockIdentityStrip —
-   the Creators path keeps rendering the strip byte-for-byte. */
+   ROUND 42: the strip is GONE. Round 41 kept it alive purely for the
+   Creators/token branch, which that round's scope excluded; now that the
+   token branch renders this hero too, the strip had zero call sites, so
+   it was deleted rather than left as dead code. Every dock semi view —
+   token, pre-sale, market — is this one component. */
 
 /** Tone palettes for the hero band. Pre-sale = the app-wide pre-sale
  *  blue (rgb 59,130,246 — the same hue the progress ring burns).
@@ -324,6 +309,16 @@ const HERO_TONES = {
     band: "linear-gradient(135deg, rgba(96,165,250,0.32) 0%, rgba(129,140,248,0.16) 45%, rgba(251,146,60,0.14) 100%)",
     chip: "border-sky-400/40 bg-sky-500/15 text-sky-200",
     ring: "ring-sky-400/35",
+  },
+  // Round 42: the LIVE creator token, in the app's terminal green — the
+  // same hue the Σ eyebrow, the bonding-curve fill and every "up" price
+  // already burn. A live token is deliberately NOT pre-sale blue: the two
+  // surfaces sit one tab apart in the Terminal and the band colour is the
+  // fastest way to tell which one is docked.
+  token: {
+    band: "linear-gradient(135deg, rgba(34,197,94,0.30) 0%, rgba(74,222,128,0.14) 55%, rgba(21,24,21,0) 100%)",
+    chip: "border-green-400/40 bg-green-500/15 text-green-200",
+    ring: "ring-green-400/35",
   },
 } as const;
 
@@ -428,7 +423,22 @@ function DockHeroHeader({
           two read as one graphic, the pattern the full detail surfaces
           use for their hero. */}
       <div className="flex items-start gap-2.5 px-3 pb-2">
-        <div className={cn("-mt-6 shrink-0 rounded-2xl ring-2", t.ring)}>
+        {/* `relative z-10` is REQUIRED, not decorative. The tile is pulled
+            -mt-6 (24px) into the 64px band above it, so its top quarter
+            physically overlaps the band — and the band is a POSITIONED
+            element (`relative`, because its scrim/chip/⤢ are absolutely
+            placed inside it) while this wrapper was `position: static`.
+            CSS paints positioned siblings above non-positioned ones
+            REGARDLESS of DOM order, so the band's `from-[#151815]` scrim
+            painted straight over the overlapping 24px of the avatar.
+            Measured before the fix on the Predictions hero (1680×1000):
+            avatar box y 130..186, band bottom y 154, and
+            document.elementFromPoint 6px inside the avatar's top returned
+            the scrim div — the avatar was NOT the topmost paint there.
+            Giving the wrapper its own position + z-index puts it back on
+            top. Fixed here on the SHARED hero, so the pre-sale, market and
+            (round 42) creator-token headers are all corrected at once. */}
+        <div className={cn("relative z-10 -mt-6 shrink-0 rounded-2xl ring-2", t.ring)}>
           {art}
         </div>
         <div className="min-w-0 flex-1 pt-1">
@@ -464,7 +474,7 @@ function DockHeroHeader({
   );
 }
 
-/** ♥ + ◆ pair for the pre-sale icon row.
+/** ♥ + ◆ pair for the pre-sale AND creator-token icon rows.
  *
  *  Lifted from HeaderActionRow's own heart/diamond behaviour rather than
  *  re-invented: the heart fires the app's REAL DiamondRewards bus (float
@@ -473,8 +483,17 @@ function DockHeroHeader({
  *  no per-mint heart or diamond aggregate is indexed — serializeForCard
  *  pins heartCount/diamondReward to null — and inventing one here would
  *  reintroduce exactly the fake five-figure counts that were removed from
- *  the expanded view. */
-function DockPresaleHeartPair() {
+ *  the expanded view.
+ *
+ *  Round 42: `subject` ("pre-sale" | "token") is the ONLY thing that
+ *  differs between the two rows, and it only reaches the hover copy — the
+ *  behaviour is byte-identical, so the token branch shares this component
+ *  instead of getting a second copy that would drift. */
+function DockHeartDiamondPair({
+  subject,
+}: {
+  subject: "pre-sale" | "token";
+}) {
   const rewards = useDiamondRewards();
   const [hearted, setHearted] = useState(false);
   const [sessionDiamonds, setSessionDiamonds] = useState(0);
@@ -493,7 +512,7 @@ function DockPresaleHeartPair() {
         wide
         tone="rose"
         label="Likes"
-        desc="Like this pre-sale — sends a Diamond to you and the creator."
+        desc={`Like this ${subject} — sends a Diamond to you and the creator.`}
         count={hearted ? "1" : undefined}
         icon={<Heart size={15} fill="currentColor" />}
         onClick={(e) => {
@@ -516,7 +535,7 @@ function DockPresaleHeartPair() {
         wide
         tone="green"
         label="Diamond rewards"
-        desc="Diamond reward points earned from engagement on this pre-sale."
+        desc={`Diamond reward points earned from engagement on this ${subject}.`}
         count={sessionDiamonds > 0 ? String(sessionDiamonds) : undefined}
         icon={<DiamondGlyph size={15} />}
       />
@@ -524,46 +543,36 @@ function DockPresaleHeartPair() {
   );
 }
 
-/** Pre-sale icon row — HeaderActionRow's tile set, minus the two entries
- *  a pre-sale cannot honestly offer, plus the two it can.
+/** The LAUNCH LINK TILES — Telegram · Website · X · Contract.
  *
- *  DROPPED: "Liquidity" (there is no pool until the curve graduates —
- *  offering "add liquidity and earn a share of trading fees" on a token
- *  that has never traded is a lie) and "Creator Rewards" (the fee stream
- *  those rewards come from doesn't start until launch).
- *  ADDED: the curve-fill tile (the pre-sale's headline number, in the
- *  blue tone) and Contract → Solscan, which is the one external link a
- *  pre-sale always has. */
-function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
-  const l = token.launch;
-  const socials = l.socials ?? {};
-  const raised = token.raisedSol ?? l.raisedSol;
-  const pct =
-    raised != null && l.graduationSol > 0
-      ? Math.max(0, Math.min(100, (raised / l.graduationSol) * 100))
-      : null;
+ *  Round 42: extracted out of DockPresaleActionRow so the creator-token
+ *  row renders the IDENTICAL tiles (same order, same icons, same URL
+ *  normalisation, same Popover) instead of a second hand-written copy.
+ *  Both rows read the same `launch.socials` bag, so a divergence here
+ *  would be a bug in one of them by definition.
+ *
+ *  Every social tile is conditional: `socials` is a free-form JSON bag on
+ *  TokenLaunch and creators routinely fill none of it, so a tile with no
+ *  href must not render (a dead Globe that goes to "https://undefined" is
+ *  worse than no Globe). The CONTRACT tile is unconditional because a
+ *  launch row always has a mint — it is the one external link every
+ *  launch, pre-sale or live, genuinely has. */
+function DockLaunchLinkTiles({
+  launch,
+  /** Only reaches the Telegram hover copy. */
+  subject,
+}: {
+  launch: LaunchCardData;
+  subject: "pre-sale" | "token";
+}) {
+  const socials = launch.socials ?? {};
   return (
-    <div
-      className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
-      data-testid="dock-semi-presale-icons"
-    >
-      <HeaderGridIcon
-        tone="neutral"
-        label="Alerts"
-        desc="Get raise & launch alerts for this pre-sale."
-        icon={<Bell size={15} />}
-      />
-      <HeaderGridIcon
-        tone="neutral"
-        label="Watchlist"
-        desc="Add this pre-sale to your watchlist."
-        icon={<Star size={15} />}
-      />
+    <>
       {socials.telegram && (
         <HeaderGridIcon
           tone="neutral"
           label="Telegram"
-          desc="Join the Telegram community for this pre-sale."
+          desc={`Join the Telegram community for this ${subject}.`}
           href={
             /^https?:\/\//i.test(socials.telegram)
               ? socials.telegram
@@ -601,10 +610,49 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
       <HeaderGridIcon
         tone="neutral"
         label="Contract"
-        desc={l.mint}
-        href={`https://solscan.io/token/${l.mint}`}
+        desc={launch.mint}
+        href={`https://solscan.io/token/${launch.mint}`}
         icon={<Link2 size={15} />}
       />
+    </>
+  );
+}
+
+/** Pre-sale icon row — HeaderActionRow's tile set, minus the two entries
+ *  a pre-sale cannot honestly offer, plus the two it can.
+ *
+ *  DROPPED: "Liquidity" (there is no pool until the curve graduates —
+ *  offering "add liquidity and earn a share of trading fees" on a token
+ *  that has never traded is a lie) and "Creator Rewards" (the fee stream
+ *  those rewards come from doesn't start until launch).
+ *  ADDED: the curve-fill tile (the pre-sale's headline number, in the
+ *  blue tone) and Contract → Solscan, which is the one external link a
+ *  pre-sale always has. */
+function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
+  const l = token.launch;
+  const raised = token.raisedSol ?? l.raisedSol;
+  const pct =
+    raised != null && l.graduationSol > 0
+      ? Math.max(0, Math.min(100, (raised / l.graduationSol) * 100))
+      : null;
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
+      data-testid="dock-semi-presale-icons"
+    >
+      <HeaderGridIcon
+        tone="neutral"
+        label="Alerts"
+        desc="Get raise & launch alerts for this pre-sale."
+        icon={<Bell size={15} />}
+      />
+      <HeaderGridIcon
+        tone="neutral"
+        label="Watchlist"
+        desc="Add this pre-sale to your watchlist."
+        icon={<Star size={15} />}
+      />
+      <DockLaunchLinkTiles launch={l} subject="pre-sale" />
       {pct != null && (
         <HeaderGridIcon
           wide
@@ -615,16 +663,107 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
           icon={<Flame size={14} />}
         />
       )}
-      <DockPresaleHeartPair />
+      <DockHeartDiamondPair subject="pre-sale" />
     </div>
   );
 }
 
-/** Prediction icon row — the same HeaderGridIcon tiles, carrying the
- *  market's REAL bundled figures (volume / liquidity / deadline /
- *  diamond reward). Each one hides when its field is null, which is the
- *  /open serializer's honesty contract: liquidityUsdc and diamondReward
- *  are nullable columns, not zeros. */
+/** Creator-token icon row — round 42.
+ *
+ *  The founder's ask was that the token modal get "the same header
+ *  graphic, icon set and hover treatment". The token's honest link set is
+ *  RICHER than a pre-sale's, so this is HeaderActionRow's full tile list
+ *  (the expanded trading page's own row) rather than the pre-sale subset:
+ *  the two entries a pre-sale had to drop are both legitimate here —
+ *  Creator Rewards (the fee stream is live once the token trades) and
+ *  Liquidity (there is a pool). Order matches HeaderActionRow exactly:
+ *    Alerts · Watchlist · Telegram · Website · X · Contract ·
+ *    Creator Rewards · Liquidity · ♥ · ◆
+ *  with Contract slotted after the socials, matching where the pre-sale
+ *  row already puts it, so the two dock rows read as one system.
+ *
+ *  Both Creator Rewards and Liquidity are ACTION tiles in HeaderActionRow
+ *  — no onClick, no href, hover copy only — and they stay that way here.
+ *  Wiring them to real flows is out of this round's scope, and inventing a
+ *  destination would be worse than the honest tooltip. */
+function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
+  const l = token.launch;
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
+      data-testid="dock-semi-token-icons"
+    >
+      <HeaderGridIcon
+        tone="neutral"
+        label="Alerts"
+        desc="Get price & activity alerts for this token."
+        icon={<Bell size={15} />}
+      />
+      <HeaderGridIcon
+        tone="neutral"
+        label="Watchlist"
+        desc="Add this token to your watchlist."
+        icon={<Star size={15} />}
+      />
+      <DockLaunchLinkTiles launch={l} subject="token" />
+      <HeaderGridIcon
+        tone="green"
+        label="Creator Rewards"
+        desc="Smart-contract creator rewards earned from this token's activity."
+        icon={<HandCoins size={15} />}
+      />
+      <HeaderGridIcon
+        tone="blue"
+        label="Liquidity"
+        desc="Add liquidity to the pool and earn a share of trading fees."
+        icon={<Droplet size={16} fill="currentColor" strokeWidth={1.5} />}
+      />
+      <DockHeartDiamondPair subject="token" />
+    </div>
+  );
+}
+
+/** Prediction icon row — the same HeaderGridIcon tiles the pre-sale and
+ *  token rows use, carrying the market's REAL bundled figures (volume /
+ *  liquidity / deadline / diamond reward). Each one hides when its field
+ *  is null, which is the /open serializer's honesty contract:
+ *  liquidityUsdc and diamondReward are nullable columns, not zeros.
+ *
+ *  ── Round 42: the LINK tiles ────────────────────────────────────────
+ *  The founder asked for "the full creator icon row with website, smart
+ *  contract, and related links". Until now this row carried STATS only,
+ *  so a docked market had no way out to anything.
+ *
+ *  What it can honestly carry is decided entirely by
+ *  LivePredictionCardData, which is a different payload from a launch's:
+ *    • Market page  — `slug`. Every market has one; the page is where the
+ *      long-form `description` (resolution criteria, context, sources)
+ *      lives. This is the market's "website" — the Globe is pointed at
+ *      the real destination rather than at nothing.
+ *    • Contract     — `escrowAddress`, the per-market on-chain escrow
+ *      PDA. Schema comment: "On-chain escrow (Solscan-verifiable)". This
+ *      IS the smart contract, and it is `String?` — legacy AMM markets
+ *      never got one — so the tile hides when it is null.
+ *    • Creator      — `createdBy`, the REAL market author bundled into
+ *      /open. Links to their Sigma profile. Optional on the payload
+ *      (sources that don't carry it hand us null), so it hides too.
+ *
+ *  What it deliberately does NOT carry, and why, so nobody re-adds it:
+ *  there is NO external website / X / Telegram for a prediction market.
+ *  PredictionMarket has no socials JSON and no website column — those
+ *  three tiles on the pre-sale/token rows read `launch.socials`, which
+ *  has no analogue here. Inventing hrefs for them would put three dead
+ *  links on every market, so the row carries the three real ones instead.
+ *
+ *  `slug` and `createdBy` are INTERNAL routes; HeaderGridIcon renders
+ *  every `href` as a target=_blank anchor. That is intentional here: the
+ *  dock is a persistent side column and the founder's whole point is that
+ *  it does NOT navigate the page under you — opening these in a new tab
+ *  keeps the docked market docked.
+ *
+ *  The market link is the ANCHOR form `/prediction-markets#<slug>`, which
+ *  is the only permalink this app actually has — see the note at the tile
+ *  itself. An earlier draft used `/prediction-markets/<slug>`, which 404s. */
 function DockMarketActionRow({
   market,
   closesIn,
@@ -654,6 +793,43 @@ function DockMarketActionRow({
         desc="Add this market to your watchlist."
         icon={<Star size={15} />}
       />
+      {/* ── Links. Same slot in the row the launch rows put theirs in
+          (straight after Alerts/Watchlist, before the metric tiles), so
+          the three dock headers share one grammar. ── */}
+      {/* ⚠️ THE HASH, NOT A PATH SEGMENT. `/prediction-markets/<slug>` does
+          not exist — the (app) route group has a single
+          prediction-markets/page.tsx and no [slug] directory, so that URL is
+          a 404 on every market. The app's canonical market permalink is the
+          anchor form, and four other consumers already build it that way:
+          ExpandedMarketModal, MarketQuoteComposer, MarketEngagementRow and
+          PredictionMarketCueCard. `slug` is non-optional on the payload, so
+          there is deliberately no guard here — unlike its two neighbours
+          below, this tile always renders. */}
+      <HeaderGridIcon
+        tone="neutral"
+        label="Market page"
+        desc="Open the full market page — resolution criteria, sources and the complete order history."
+        href={`/prediction-markets#${market.slug}`}
+        icon={<Globe size={15} />}
+      />
+      {market.createdBy && (
+        <HeaderGridIcon
+          tone="neutral"
+          label="Creator"
+          desc={`@${market.createdBy.username} created this market.`}
+          href={`/profile/${market.createdBy.username}`}
+          icon={<UserRound size={15} />}
+        />
+      )}
+      {market.escrowAddress && (
+        <HeaderGridIcon
+          tone="neutral"
+          label="Contract"
+          desc={market.escrowAddress}
+          href={`https://solscan.io/account/${market.escrowAddress}`}
+          icon={<Link2 size={15} />}
+        />
+      )}
       {Number.isFinite(volume) && volume > 0 && (
         <HeaderGridIcon
           wide
@@ -1088,8 +1264,7 @@ export function DockTokenSemiView({
   // A pre-sale has no trade history to chart — treat the tab's flag and
   // the row's own phase as equivalent signals.
   const isPresale = presale || l.phase === "presale";
-  // Identity line is shared by both branches; only the CHROME differs
-  // (the pre-sale gets the round-41 hero, the token keeps the strip).
+  // Identity line is shared by both branches.
   const identitySub = (
     <>
       ${l.ticker}
@@ -1097,68 +1272,64 @@ export function DockTokenSemiView({
       <span className="text-ink-500">@{l.creator}</span>
     </>
   );
+  // ── Round 42: ONE hero for BOTH branches. ─────────────────────────
+  // Round 41 gave the hero to the pre-sale only, because that round was
+  // scoped to Pre-Sales + Predictions and the founder had not asked for
+  // the token surface yet. That scope is now lifted ("apply the same
+  // header graphic, icon set and hover treatment to the Token trading
+  // modal"), so the token gets the identical component — not a look-alike
+  // — and the 44px DockIdentityStrip it used to render is DELETED rather
+  // than left behind as dead code (it had exactly one call site: this
+  // branch).
+  //
+  // The art is hoisted because it is now byte-identical for both: the
+  // strip's 44px rounded-xl tile was sized for a 69px row and would have
+  // looked lost against the 64px band, so the token adopts the hero's
+  // 56px rounded-2xl tile. The RING around it comes from the tone table,
+  // which is why the tile itself no longer carries its own border.
+  const heroArt = l.imageUrl ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={l.imageUrl}
+      alt=""
+      aria-hidden
+      className="block h-14 w-14 rounded-2xl bg-ink-900 object-cover"
+    />
+  ) : (
+    <span
+      aria-hidden
+      className="flex h-14 w-14 items-center justify-center rounded-2xl bg-ink-900 text-[26px]"
+    >
+      {l.emoji}
+    </span>
+  );
   return (
     <Tv2TokenProvider value={token}>
-      {/* identity strip → price/chart card → trade band → the V2 ticket */}
+      {/* hero header → price/chart card → trade band → the V2 ticket */}
       <div className="flex flex-col gap-2.5" data-testid="dock-semi-token">
-        {isPresale ? (
-          // ── PRE-SALE: hero graphic + icon row (round 41). ──
-          <DockHeroHeader
-            tone="presale"
-            banner={l.bannerUrl}
-            art={
-              l.imageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={l.imageUrl}
-                  alt=""
-                  aria-hidden
-                  className="block h-14 w-14 rounded-2xl bg-ink-900 object-cover"
-                />
-              ) : (
-                <span
-                  aria-hidden
-                  className="flex h-14 w-14 items-center justify-center rounded-2xl bg-ink-900 text-[26px]"
-                >
-                  {l.emoji}
-                </span>
-              )
-            }
-            kicker="Pre-Sale"
-            kickerIcon={<Flame size={10} />}
-            title={l.name}
-            sub={identitySub}
-            blurb={l.tagline}
-            actions={<DockPresaleActionRow token={token} />}
-            onExpand={onExpand}
-          />
-        ) : (
-          // ── CREATOR TOKEN: untouched by round 41. ──
-          <DockIdentityStrip
-            art={
-              l.imageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={l.imageUrl}
-                  alt=""
-                  aria-hidden
-                  className="h-11 w-11 shrink-0 rounded-xl border border-white/10 bg-ink-900 object-cover"
-                />
-              ) : (
-                <span
-                  aria-hidden
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-ink-900 text-[22px]"
-                >
-                  {l.emoji}
-                </span>
-              )
-            }
-            kicker="Creator Token"
-            title={l.name}
-            sub={identitySub}
-            onExpand={onExpand}
-          />
-        )}
+        <DockHeroHeader
+          // Green band for a live token, blue for a pre-sale — the two
+          // sit one Terminal tab apart, so the band colour is the fastest
+          // read of which one is docked.
+          tone={isPresale ? "presale" : "token"}
+          banner={l.bannerUrl}
+          art={heroArt}
+          kicker={isPresale ? "Pre-Sale" : "Creator Token"}
+          kickerIcon={isPresale ? <Flame size={10} /> : <TrendingUp size={10} />}
+          title={l.name}
+          sub={identitySub}
+          // The tagline is the launch's own one-liner; it is honest for a
+          // live token too, and the hero clamps it to two lines.
+          blurb={l.tagline}
+          actions={
+            isPresale ? (
+              <DockPresaleActionRow token={token} />
+            ) : (
+              <DockTokenActionRow token={token} />
+            )
+          }
+          onExpand={onExpand}
+        />
 
         {isPresale ? (
           <>

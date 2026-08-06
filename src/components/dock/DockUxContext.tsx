@@ -119,3 +119,58 @@ export function useWideDesktop(): boolean {
   }, []);
   return wide;
 }
+
+/** Round 42 — the SECOND cue-grid breakpoint: while the dock is OPEN the
+ *  Terminal grids run 3 per row below this width and 4 at or above it.
+ *  (Dock CLOSED is always 5; that step needs no width gate because the
+ *  full-width column can carry 5 everywhere the Terminal renders.)
+ *
+ *  ── Why 1850, measured ───────────────────────────────────────────────
+ *  The board column is everything the left nav (288px) and the dock
+ *  (520px + gutters) leave behind. Measured live on
+ *  /trenches-preview → Creators with the dock extended, the grid element
+ *  is exactly `viewport − 877` wide at every width sampled (563px @1440,
+ *  803px @1680, 1043px @1920). The grid carries px-[60px] and a 16px
+ *  column gap, so:
+ *      4-col track = (viewport − 1045) / 4
+ *      3-col track = (viewport − 1029) / 3
+ *  Sampled 4-col tracks: 98.75px @1440, 158.75px @1680, 218.75px @1920.
+ *  98.75px is the founder's complaint in one number — the cue card's own
+ *  LOCKED grammar (CUE_GRID_CLASS) declares a 200px minimum track, so a
+ *  1440px screen with the dock open was rendering cards at HALF their
+ *  designed floor.
+ *
+ *  Solving `(viewport − 1045) / 4 ≥ 200` gives viewport ≥ 1845, rounded
+ *  up to 1850 (track = 201.25px — the first width where four cards are
+ *  still legal-size). Below it three cards are always the wider tile:
+ *  137px @1440, 217px @1680, 254px @1792, 273px @1849 — and from ~1584
+ *  up they clear 184.6px, which is what the ALREADY-SHIPPED dock-closed
+ *  5-col layout yields at the dock's own minimum viewport (1440), i.e.
+ *  the narrowest card width already accepted in production.
+ *
+ *  ⚠️ This number is duplicated as the literal `min-[1850px]:` inside
+ *  CUE_GRID_DOCK_OPEN_CLASS (PageChrome.tsx). It has to be: Tailwind's
+ *  JIT scans source text and cannot see a template literal. Change one,
+ *  change the other. */
+export const DOCK_GRID_4COL_MIN_PX = 1850;
+
+/** Whether the dock-open cue grid is currently showing FOUR columns
+ *  rather than three.
+ *
+ *  The visual step is done in CSS (one class, one media query) so that
+ *  dragging a window across the threshold reflows instantly with no
+ *  React work. This hook exists ONLY so the grids' `data-cols` test hook
+ *  can report the truth — an attribute cannot be set by a media query.
+ *  Like useWideDesktop it starts false on the server and on the first
+ *  client render, then settles in the mount effect. */
+export function useDockGridFourCol(): boolean {
+  const [four, setFour] = useState(false);
+  useEffect(() => {
+    const mql = window.matchMedia(`(min-width: ${DOCK_GRID_4COL_MIN_PX}px)`);
+    setFour(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setFour(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return four;
+}

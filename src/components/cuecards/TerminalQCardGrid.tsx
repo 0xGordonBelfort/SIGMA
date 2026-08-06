@@ -21,8 +21,12 @@
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
-import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
-import { CUE_GRID_4COL_CLASS, CUE_GRID_5COL_CLASS } from "./PageChrome";
+import {
+  useDockGridFourCol,
+  useDockUx,
+  useWideDesktop,
+} from "@/components/dock/DockUxContext";
+import { CUE_GRID_DOCK_OPEN_CLASS, CUE_GRID_5COL_CLASS } from "./PageChrome";
 import { CreatorTokenCueCard } from "./CreatorTokenCueCard";
 import { PreSaleCueCard } from "./PreSaleCueCard";
 import { useCardEngagement } from "./useCardEngagement";
@@ -68,24 +72,37 @@ export function TerminalQCardGrid({
   // Round 19 — pump.fun-style conveyor FLIP: insertions slide into slot
   // 1 while every other card shifts one slot; drops animate the shift.
   const registerFlip = useGridFlip(vms.map((v) => v.mint));
-  // Round 35 (item 4): the DOCK drives the 5→4 column drop now (the r29
-  // slide-out rail is gone from these tabs) — 4/row while the dock column
-  // is present (pageDock, ≥1440px) AND extended; 5/row when retracted.
+  // Round 35 (item 4): the DOCK drives the column drop (the r29 slide-out
+  // rail is gone from these tabs) — the narrower grid while the dock
+  // column is present (pageDock, ≥1440px) AND extended; 5/row when
+  // retracted.
   const { dockExtended, pageDock } = useDockUx();
   const wideDesktop = useWideDesktop();
   const dockNarrows = pageDock && dockExtended && wideDesktop;
+  // Round 42: dock-open is now TWO tiers, 3 or 4, stepped by a media
+  // query INSIDE CUE_GRID_DOCK_OPEN_CLASS — so the component still keeps
+  // a single boolean and a window drag across the threshold costs no
+  // re-render. This hook reads the same breakpoint purely so `data-cols`
+  // below stays truthful; an attribute cannot be set from CSS.
+  const dockFourCol = useDockGridFourCol();
 
   return (
     <>
       {/* 5-per-row cap (round 7): the Terminal's full-width column let the
           locked auto-fill grid flow ~7 across — capped column template,
           cards themselves untouched. Round 35: while the dock column is
-          OPEN the grid drops to 4/row so cards keep their size (the r29
-          rail-driven drop, re-driven by dockExtended). */}
+          OPEN the grid narrows so cards keep their size. Round 42: that
+          dock-open state is 3/row below 1850px and 4/row at or above it
+          (see DOCK_GRID_4COL_MIN_PX for the measurement) — at 1440 the
+          old flat 4/row was rendering 98.75px tracks against the locked
+          card grammar's 200px minimum. */}
       <div
-        className={cn("py-3", dockNarrows ? CUE_GRID_4COL_CLASS : CUE_GRID_5COL_CLASS)}
+        className={cn(
+          "py-3",
+          dockNarrows ? CUE_GRID_DOCK_OPEN_CLASS : CUE_GRID_5COL_CLASS
+        )}
         data-testid="terminal-cue-grid"
-        data-cols={dockNarrows ? "4" : "5"}
+        data-cols={dockNarrows ? (dockFourCol ? "4" : "3") : "5"}
       >
         {vms.map((vm, i) => {
           const launch = launches[i];
