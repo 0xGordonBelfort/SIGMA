@@ -37,6 +37,7 @@ import { TokenChatHoldersPanel } from "./TokenChatHoldersPanel";
 import { SimpleSwapPanel } from "./SimpleSwapPanel";
 import { TIMEFRAME_TABS } from "./LaunchMiniChart";
 import { bondingCurvePct } from "./CreatorTokenCard";
+import { PresaleProgressRing } from "./PresaleProgressRing";
 import { TRADE_FEE_LABEL } from "@/lib/launchpad/fees";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
@@ -524,63 +525,27 @@ function PresaleFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
 /** Small circular presale-progress ring used by the right
  *  rail's PresaleFinancialBlock. White center percentage so the
  *  number pops against the rail's dark plate; blue arc tracks
- *  the rest of the presale color story. */
+ *  the rest of the presale color story.
+ *
+ *  The ring MOVED to ./PresaleProgressRing — it was a verbatim
+ *  copy of LaunchDetailModal's and a third surface (the Docking
+ *  Station's semi-expanded pre-sale view) needed it. This thin
+ *  wrapper stays so the rail's own call site reads unchanged, and
+ *  it passes the four values the rail differed on (80 / 7 / 6px
+ *  arc glow / 20px centre type with a 10px @0.55 shadow) so the
+ *  rail paints exactly what it painted before. */
 function PresaleRingRail({ pct, target }: { pct: number; target: number }) {
-  const size = 80;
-  const strokeWidth = 7;
-  const r = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * r;
-  const dashOffset = circumference * (1 - pct / 100);
   return (
-    <div className="shrink-0 flex flex-col items-center gap-1">
-      <div
-        className="relative"
-        style={{ width: size, height: size }}
-        aria-label={`Presale curve ${pct.toFixed(0)}% filled`}
-      >
-        <svg
-          viewBox={`0 0 ${size} ${size}`}
-          className="absolute inset-0 -rotate-90"
-        >
-          {/* Track */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(26,26,32)"
-            strokeWidth={strokeWidth}
-          />
-          {/* Progress arc */}
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="rgb(59,130,246)"
-            strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={dashOffset}
-            style={{
-              transition: "stroke-dashoffset 500ms ease-out",
-              filter: "drop-shadow(0 0 6px rgba(59,130,246,0.55))",
-            }}
-          />
-        </svg>
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span
-            className="text-[20px] font-extrabold tabular-nums text-white leading-none"
-            style={{ textShadow: "0 0 10px rgba(59,130,246,0.55)" }}
-          >
-            {pct.toFixed(0)}%
-          </span>
-        </div>
-      </div>
-      <span className="text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
-        of {target} SOL
-      </span>
-    </div>
+    <PresaleProgressRing
+      pct={pct}
+      target={target}
+      size={80}
+      strokeWidth={7}
+      glowBlur={6}
+      valueSize={20}
+      valueGlowBlur={10}
+      valueGlowAlpha={0.55}
+    />
   );
 }
 

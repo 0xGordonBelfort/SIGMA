@@ -32,7 +32,14 @@ function fmtCompact(n: number): string {
 }
 
 /* ── HeaderGridIcon (verbatim from TokenTradingView) ────────────────────────── */
-function HeaderGridIcon({
+//
+// EXPORTED (additive, round 41). The Docking Station's semi-expanded
+// Pre-Sale + Prediction views needed this exact icon primitive — same 32px
+// ring-inset tile, same tone table, same `Popover` hover card — and copying
+// it a THIRD time would have guaranteed the three drift apart. Nothing about
+// the component or this file's own rendering changed; the keyword `export`
+// is the whole diff. Consumers outside this module import it from here.
+export function HeaderGridIcon({
   icon,
   label,
   desc,

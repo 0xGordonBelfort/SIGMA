@@ -60,14 +60,14 @@ export const CUE_GRID_5COL_CLASS =
 export const CUE_GRID_4COL_CLASS =
   "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 min-[1100px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px]";
 
-/** The 2-per-row variant, for the For You feed's Creators tab (founder
- *  2026-08-05: that tab must match the Terminal's Creators tab, two cards to
- *  a row). Identical gaps to every class above — 16px column, 26px row — so
- *  the grammar is the same one; only the column count is pinned.
+/** The 3-per-row variant, for the For You feed's Creators tab (founder
+ *  2026-08-05: match the Terminal's Creators tab; 2026-08-06: three to a row,
+ *  up from two). Identical gaps to every class above — 16px column, 26px row —
+ *  so the grammar is the same one; only the column count is pinned.
  *
  *  NO px-[60px] cushion, deliberately. That padding exists to pull cards
  *  toward the centre of the Terminal's FULL-WIDTH column; the feed column is
  *  already narrow and padded by the timeline, so 120px of extra inset there
- *  would squeeze two cards to roughly the width of the Terminal's five. */
-export const CUE_GRID_2COL_CLASS =
-  "grid grid-cols-2 gap-x-4 gap-y-[26px]";
+ *  would squeeze three cards to well under the Terminal's own card width. */
+export const CUE_GRID_3COL_CLASS =
+  "grid grid-cols-3 gap-x-4 gap-y-[26px]";
