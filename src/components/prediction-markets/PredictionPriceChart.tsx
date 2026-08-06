@@ -97,6 +97,26 @@ export interface PredictionPriceChartProps {
    *  type) for MarketViewV2's wide chart card. Default stays the
    *  compact 320×90 rail/modal canvas. */
   tall?: boolean;
+  /** Round 43 — DISPLAY-ONLY chrome trim for the Docking Station's
+   *  semi-expanded market view, where the whole column has to fit inside
+   *  776px on a 1440×900 Mac without scrolling.
+   *
+   *  It changes exactly two things and NO data: the card padding drops
+   *  p-3 → p-2, and the OUTCOME LEGEND is suppressed FOR BINARY MARKETS.
+   *  The legend is suppressed rather than shrunk because on that surface it
+   *  is a pure duplicate — the dock renders the same "Yes 19% / No 81%"
+   *  pair at 20px in its own odds card 8px above this one, so the 10px copy
+   *  said nothing new for 23px of height.
+   *
+   *  ⚠️ A market with MORE THAN TWO outcomes keeps its legend even under
+   *  `dense`. The dock's odds card only ever draws two chips, but the canvas
+   *  draws a line per outcome, so suppressing it there would leave
+   *  unlabelled lines with no key on the surface at all.
+   *
+   *  Default false, so the rail / expanded-modal / MarketViewV2 mounts are
+   *  byte-identical to before. Do NOT pass it on a surface that has no
+   *  other price readout — the legend is that surface's only key. */
+  dense?: boolean;
 }
 
 export function PredictionPriceChart({
@@ -104,6 +124,7 @@ export function PredictionPriceChart({
   fallbackOutcomes,
   activity = [],
   tall = false,
+  dense = false,
 }: PredictionPriceChartProps) {
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const [data, setData] = useState<ChartResponse | null>(null);
@@ -135,8 +156,18 @@ export function PredictionPriceChart({
   }, [slug, timeframe]);
 
   return (
-    <div className="rounded-xl border border-ink-700 bg-ink-950/60 p-3">
-      <div className="flex items-center justify-between mb-2 gap-2">
+    <div
+      className={cn(
+        "rounded-xl border border-ink-700 bg-ink-950/60",
+        dense ? "p-2" : "p-3"
+      )}
+    >
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2",
+          dense ? "mb-1.5" : "mb-2"
+        )}
+      >
         <h3 className="text-[11px] uppercase font-extrabold tracking-wider text-white/85">
           Price chart
         </h3>
@@ -171,22 +202,32 @@ export function PredictionPriceChart({
       />
 
       {/* Legend — outcome label + color swatch + current price.
-          Mirrors the chart line colors. */}
-      <div className="mt-2 flex items-center justify-start gap-3 flex-wrap text-[10px]">
-        {fallbackOutcomes.slice(0, OUTCOME_COLORS.length).map((o, i) => (
-          <span
-            key={o.id}
-            className="inline-flex items-center gap-1 text-ink-300"
-          >
+          Mirrors the chart line colors.
+          ⚠️ Suppressed under `dense` ONLY FOR A BINARY MARKET. The dense host
+          (the dock) renders its own YES/NO pair larger a few px above, so on a
+          two-outcome market the legend is a pure duplicate. It is NOT a
+          duplicate on a MULTI_OUTCOME market: the dock's odds card only ever
+          draws two chips (outcomes[0]/[1]) while ChartCanvas draws a line per
+          outcome, so hiding it there would leave up to four UNLABELLED lines
+          with no key anywhere on the surface. An adversarial pass caught that;
+          the length check is the whole fix. */}
+      {(!dense || fallbackOutcomes.length > 2) && (
+        <div className="mt-2 flex items-center justify-start gap-3 flex-wrap text-[10px]">
+          {fallbackOutcomes.slice(0, OUTCOME_COLORS.length).map((o, i) => (
             <span
-              className="inline-block h-1.5 w-3 rounded-sm"
-              style={{ backgroundColor: OUTCOME_COLORS[i] }}
-            />
-            <span className="font-bold text-white">{o.label}</span>
-            <span className="tabular-nums">{pct(o.currentPrice)}%</span>
-          </span>
-        ))}
-      </div>
+              key={o.id}
+              className="inline-flex items-center gap-1 text-ink-300"
+            >
+              <span
+                className="inline-block h-1.5 w-3 rounded-sm"
+                style={{ backgroundColor: OUTCOME_COLORS[i] }}
+              />
+              <span className="font-bold text-white">{o.label}</span>
+              <span className="tabular-nums">{pct(o.currentPrice)}%</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
