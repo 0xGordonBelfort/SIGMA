@@ -29,7 +29,7 @@
 //     wallet + followers), 𝕏 (social/contract links), T10 pill (holder
 //     breakdown). Smaller stats expose a title tooltip.
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
@@ -1601,9 +1601,36 @@ function FastBuyButton({
 export function Popover({
   className,
   children,
+  clampOnMount = false,
 }: {
   className?: string;
   children: React.ReactNode;
+  /** Run the placement clamp ONCE ON MOUNT as well as on hover.
+   *
+   *  ── 2026-08-06, and it fixes a real, measured scrollbar ──────────────
+   *  These cards are `absolute` but they are NOT display:none while hidden
+   *  — they are opacity-0, so they occupy a box and they COUNT TOWARD AN
+   *  ANCESTOR'S scrollWidth even when nobody is hovering. Inside the
+   *  Docking Station that box lands past the shell's content edge:
+   *  measured on the dock's creator-token icon row at 1680×1000, exactly
+   *  one element exceeded the shell's content-right (1652) — a resting
+   *  popover at 1661.8. The shell is `overflow-y-auto` (which makes BOTH
+   *  axes scrollable), so it grew a horizontal scrollbar; the scrollbar
+   *  took 6px off its clientHeight; and the semi view, which is sized to
+   *  that box, then overflowed VERTICALLY by exactly those 6px. A hover
+   *  card nobody was hovering was making the dock scroll.
+   *
+   *  The clamp that fixes it is the one already written below — it finds
+   *  the innermost clipping ancestor and translates the card inside it,
+   *  handling BOTH edges (a card near the left edge is pushed right). All
+   *  that was missing is running it before the first hover.
+   *
+   *  OPT-IN, deliberately. Every popover doing this on mount would mean a
+   *  read/write layout pass per card, and the DEX screener renders
+   *  hundreds. Only HeaderGridIcon passes it — the ~10-tile rows on the
+   *  expanded trading header and in the dock, which are the rows that sit
+   *  against a container edge in the first place. */
+  clampOnMount?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Smart vertical placement: popovers open DOWNWARD by default (the caller's
@@ -1615,11 +1642,15 @@ export function Popover({
   // untouched. Round 42 adds a horizontal viewport CLAMP alongside it —
   // see the long note inside `evaluate`.
   const [flip, setFlip] = useState(false);
-  useEffect(() => {
+  // `evaluate` is hoisted out of the listener effect (2026-08-06) so the
+  // mount/render clamp below can call the SAME function the hover path
+  // calls. Stable identity — it reads only the ref and the window, so the
+  // listener effect still attaches exactly once.
+  const evaluate = useCallback(() => {
     const el = ref.current;
     const trigger = el?.parentElement;
     if (!el || !trigger) return;
-    const evaluate = () => {
+    {
       const r = trigger.getBoundingClientRect();
       const h = el.offsetHeight || 0;
       const spaceBelow = window.innerHeight - r.bottom;
@@ -1674,7 +1705,12 @@ export function Popover({
         // the viewport is just the outermost one.
         let boundL = 0;
         let boundR = window.innerWidth;
-        for (let a = el.parentElement; a; a = a.parentElement) {
+        // Explicitly nullable: with the guard now in the SAME scope as this
+        // loop (the body used to sit in a nested closure), TS narrows
+        // `el.parentElement` to non-null from the `!trigger` check above and
+        // would then reject the walk up to <html>, whose parentElement IS
+        // null. The annotation restates the DOM's own type.
+        for (let a: HTMLElement | null = el.parentElement; a; a = a.parentElement) {
           const cs = getComputedStyle(a);
           if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
             const ab = a.getBoundingClientRect();
@@ -1694,10 +1730,35 @@ export function Popover({
         if (natLeft + dx < boundL + M) dx = boundL + M - natLeft;
         el.style.translate = dx ? `${Math.round(dx)}px` : "";
       }
-    };
+    }
+  }, []);
+  useEffect(() => {
+    const trigger = ref.current?.parentElement;
+    if (!trigger) return;
     trigger.addEventListener("mouseenter", evaluate);
     return () => trigger.removeEventListener("mouseenter", evaluate);
-  }, []);
+  }, [evaluate]);
+  // The resting clamp (opt-in — see the prop). NO DEPENDENCY ARRAY, and
+  // that is the point: it has to re-run on every render, not just on mount.
+  //
+  // Measured: the dock keeps ONE icon row mounted and swaps the docked
+  // asset's data through it, so these popovers are re-rendered in new
+  // positions without ever unmounting. A mount-only clamp left a stale
+  // `translate` behind — on the Creators tab, card 6 ("Goatseus Maximus")
+  // held a persistent 10px horizontal overflow on the shell, and a pre-sale
+  // held 4px, because each had been clamped for the PREVIOUS asset's tile
+  // layout. Re-running after every render costs one read/write pass on ~10
+  // popovers and cannot loop: `setFlip` is called with the same value on a
+  // settled layout and React bails out of an identical state write, while
+  // the translate write is a DOM mutation that produces no re-render.
+  //
+  // Synchronous inside the effect rather than behind a rAF: effects run
+  // after the DOM is committed so the geometry is already real, and a rAF
+  // would never fire while the tab is backgrounded — which is exactly when
+  // a stale resting position would leave the scrollbar in place.
+  useEffect(() => {
+    if (clampOnMount) evaluate();
+  });
   return (
     <div
       ref={ref}

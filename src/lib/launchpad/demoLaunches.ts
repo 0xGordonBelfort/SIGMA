@@ -228,7 +228,36 @@ export function demoRowToLaunch(row: DemoMarketRow): FakeSigmaLaunch {
     volumeUsd24h: row.volumeUsd24h,
     athUsd: row.athUsd,
     holders: row.holders,
-    raisedSol: null,
+    // THE DEMO COHORT'S CURVE POSITION. This was `null`, which left every
+    // demo creator token with no raise at all — and that is a fixture gap,
+    // not honesty: a LIVE fair launch sits on a bonding curve by definition,
+    // and this same object already carries a fabricated price, market cap,
+    // 24h volume, holder count and ATH. The null was simply the one field
+    // nobody had filled in.
+    //
+    // It matters now because the dock's token header reads `raisedSol` for
+    // its bonding-curve tile (founder 2026-08-06). That tile correctly
+    // refuses to invent a number, so with the fixture empty the feature was
+    // dark on every row of the Creators tab — implemented but unobservable.
+    //
+    // The value is THIS TABLE'S OWN `bondingPct`, which every row already
+    // declares ("Bonding-curve fill 0–100"), converted into SOL against the
+    // same 116 target on the next line. Deliberately NOT seededBondingPct(mint)
+    // — that hash would have produced a second, different curve figure for the
+    // same ticker, which is exactly the contradiction class this file's header
+    // exists to stamp out ("$POPCAT was a $412M token on the board and a $77M
+    // token on the DEX tab"). One table, one number.
+    //
+    // Graduated rows stay null: they have finished the curve, and the dock's
+    // tile hides on them by design.
+    //
+    // ⚠️ DEMO-ONLY. Every export in this file returns [] unless DEMO_MODE and
+    // a live query with rows wins over it, so nothing here can reach a real
+    // token.
+    raisedSol:
+      row.bucket === "graduated"
+        ? null
+        : Math.round((row.bondingPct / 100) * 116 * 100) / 100,
     graduationSol: 116,
     chartSeries: [],
     launchedAt: new Date(MOUNT_NOW - row.ageMin * 60_000).toISOString(),
