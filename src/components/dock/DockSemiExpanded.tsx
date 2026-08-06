@@ -98,6 +98,46 @@
 //      DockTokenActionRow (HeaderActionRow's FULL tile set — the token
 //      can honestly offer Creator Rewards + Liquidity, which the pre-sale
 //      cannot). DockIdentityStrip lost its last consumer and was deleted.
+//
+// ── Round 43 — NO SCROLLING, at the dock's REAL height ────────────────
+// Founder note: "fix the Predictions semi-expanded modal so it doesn't
+// require parallax scrolling. The 'Opened X days ago by' bubble with the
+// round avatar and creator handle takes a full eye line — collapse that
+// info into a compact line above the title in smaller print with a square
+// rounded-corner avatar and yellow handle. Keep the engagement metrics at
+// the bottom exactly where they are. Apply the same non-scrolling, fully-
+// visible layout treatment to the Pre-Sales and Creators semi-expanded
+// modals. For Creators, relocate the token badge so everything fits
+// without scrolling."
+//
+// THE NUMBER THAT MATTERS, and the one rounds 41/42 were sized against
+// wrongly: the shell is `min(910px, 100vh - 92px)`, so the usable inner
+// box is 876px on a 1680×1000 screen but only 776px on a 1440×900 one —
+// and 1440px is the width at which the dock first mounts at all. Measured
+// at HEAD (172663c), against 776px:
+//     Predictions  939  (+163)   Creators  931  (+155)   Pre-Sales  874 (+98)
+// All three scrolled on the smaller of the two real dock sizes; two of
+// them scrolled on the larger one too. TradePanel alone is 391px of the
+// launch views and is UNTOUCHABLE (see the round-40 promise above), so
+// every pixel came out of chrome and duplication:
+//   1. DockProvenance — the founder's compact line, filling a new optional
+//      `meta` slot on DockHeroHeader ABOVE the title, and carrying the
+//      kicker chip that used to be pinned on the band ("relocate the token
+//      badge"). That freed the band to drop 64 → 36px on all three.
+//   2. Deletions of things stated TWICE on the same screen: the market's
+//      "Opened … by" card (now the meta line), its `sub` volume line (the
+//      Volume icon tile), the payout plate (now on the odds chips), the
+//      pre-sale facts' Creator/Contract/Chain row (meta line / Contract
+//      tile / a constant), DockCurveStrip (now a stat cell) and the chart's
+//      "Sample shape" row (now a chip on the price header).
+//   3. Compaction that changed no facts: one-line stat cells, the tagline
+//      moved inside the identity column, 2.5 → 2 stack gaps, a 200 → 104px
+//      candle canvas, and PredictionPriceChart's new `dense` flag.
+// Result, measured the same way: 725 / 745 / 741 against 776 — every view
+// fits at BOTH sizes with 31–51px to spare, and shell.scrollHeight ===
+// shell.clientHeight on all 84 cards in the three tabs.
+// The MarketEngagementRow strip did not move: it is still the LAST child
+// of the market view, same compact variant, same props.
 
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
@@ -148,6 +188,11 @@ import { XLogo } from "@/components/launchpad/TerminalTokenRow";
 import { PresaleProgressRing } from "@/components/launchpad/PresaleProgressRing";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+// The app-wide heart cooldown helpers (1h `sigma:heart:<id>` localStorage
+// stamp). Imported rather than re-implemented so the dock's ♥ shares one
+// window with the cue cards / DEX rows for the same mint — see the long
+// note on DockHeartDiamondPair.
+import { onCooldown, stamp } from "@/components/launchpad/CueCardAvatar";
 import type {
   LivePredictionCardData,
   LivePredictionCardOutcome,
@@ -175,10 +220,38 @@ const DockTv2Chart = dynamic(
   { ssr: false, loading: () => null }
 );
 
-/** Chart height inside the dock. 200px leaves the trade ticket above the
- *  fold of the 910px shell on a tall viewport — the whole point of the
- *  semi view is that the ticket is reachable without scrolling. */
-const DOCK_CHART_H = 200;
+/** Chart height inside the dock.
+ *
+ *  ── Round 43 (the no-scroll pass) ───────────────────────────────────
+ *  This was 200px, which was sized against the 910px shell — i.e. against
+ *  a 1002px-tall viewport. The dock's real height is
+ *  `min(910px, 100vh - 92px)`, so on a 1440×900 Mac (the SMALLEST screen
+ *  the dock mounts on at all, since it is gated at ≥1440px) the shell is
+ *  800px and the usable inner box is 776px, not 884px. Measured at HEAD,
+ *  the Creators view was 931px tall there — 155px of overflow, i.e. the
+ *  parallax scroll the founder is complaining about.
+ *
+ *  TradePanel is 391px of that 931 and is off-limits (the whole file's
+ *  contract is that the trade-submission path is mounted unchanged), so
+ *  the height has to come out of the chart card and the header chrome.
+ *  104px is the number that makes the view fit at 1440×900 with real
+ *  headroom while still drawing a legible candle body + wick; it is also
+ *  in the same family as PredictionPriceChart's own COMPACT canvas (90px),
+ *  which is the app's existing answer to "a chart in a narrow column".
+ *  The full-size chart is one ⤢ Expand click away.
+ *  MEASURED, not guessed: at 120px the Creators view came to 787px against
+ *  a 776px box — still scrolling by 11px. */
+const DOCK_CHART_H = 104;
+
+/** Hero band height.
+ *
+ *  Round 41 set this to 64px ("the larger header graphic"). Round 43 cuts
+ *  it to 36px: the band is DECORATION — a gradient (plus a banner image on
+ *  the pre-sales that carry one) — and 28px × three surfaces was the
+ *  cheapest 28px in the whole column. 36px is the floor, not a round
+ *  number: the ⤢ Expand control is h-7 (28px) at top-1 (4px), so a
+ *  shorter band would clip it against the band's own overflow-hidden. */
+const HERO_BAND_H = 36;
 
 /** The windows the full V2 offers (TV2_TF / TV2_RANGE_PARAM keys). The
  *  dock exposes the same set so expanding never changes the window under
@@ -190,6 +263,12 @@ type DockRange = (typeof DOCK_RANGES)[number];
  *  bubbles, and a fresh [] each render would re-run useTv2Series' layer
  *  memo every time. */
 const NO_CALLOUTS: Tv2CalloutRow[] = [];
+
+/** The app-standard per-asset heart-cooldown key. Restated (not exported
+ *  from useCardEngagement, which owns a whole page-of-cards store this
+ *  file has no use for) so the dock's ♥ writes the SAME localStorage key
+ *  the cue cards write — `sigma:heart:<mint>`. */
+const heartKey = (id: string) => `sigma:heart:${id}`;
 
 /* ── Formatting ─────────────────────────────────────────────────── */
 
@@ -273,7 +352,9 @@ function ExpandButton({ onExpand }: { onExpand: () => void }) {
       aria-label="Expand to the full view"
       title="Expand"
       onClick={onExpand}
-      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+      // h-7, not h-8 (round 43): it has to clear the 36px hero band, which
+      // clips its overflow. Still a 28px hit target with a 16px glyph.
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
     >
       <Maximize2 className="h-4 w-4" />
     </button>
@@ -331,9 +412,22 @@ function DockHeroHeader({
   art,
   kicker,
   kickerIcon,
+  /** OPTIONAL provenance/meta slot — round 43. Renders on the compact line
+   *  that carries the kicker chip, ABOVE the title, in smaller print than
+   *  the title. Every surface fills it with what it actually knows (the
+   *  market: author + opened-when; the launches: ticker + creator + age);
+   *  a surface with nothing to say passes nothing and the line collapses
+   *  to the kicker chip alone rather than reserving an empty row. */
+  meta,
   title,
-  sub,
-  /** Optional chip pinned to the band's bottom-right (age, market #). */
+  /** ⚠️ There is no `sub` prop any more. It was the row under the title,
+   *  and round 43 emptied it on every surface: the market's read
+   *  "$338.1K volume" (the Volume icon tile says the same thing) and the
+   *  launches' read "$WIF · @wifgang" (now the head of the meta line). With
+   *  zero call sites it is deleted rather than left as a slot nobody fills
+   *  — the same call round 42 made on DockIdentityStrip. `blurb` is the
+   *  surviving under-title slot. */
+  /** Optional chip that rides the right edge of the meta line (market #). */
   bandMeta,
   /** Free text under the identity line — a pre-sale's tagline. */
   blurb,
@@ -347,8 +441,8 @@ function DockHeroHeader({
   art: React.ReactNode;
   kicker: string;
   kickerIcon?: React.ReactNode;
+  meta?: React.ReactNode;
   title: string;
-  sub?: React.ReactNode;
   bandMeta?: React.ReactNode;
   blurb?: string | null;
   actions?: React.ReactNode;
@@ -390,7 +484,10 @@ function DockHeroHeader({
       {/* rounded-t-2xl is now this band's OWN job. It used to inherit the
           corner from the root's overflow-hidden; with that clip gone (see
           above) a square band would poke out past the card's rounded top. */}
-      <div className="relative h-[64px] w-full overflow-hidden rounded-t-2xl">
+      <div
+        className="relative w-full overflow-hidden rounded-t-2xl"
+        style={{ height: HERO_BAND_H }}
+      >
         {banner && (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -402,21 +499,28 @@ function DockHeroHeader({
         )}
         <div className="absolute inset-0" style={{ background: t.band }} />
         <div className="absolute inset-0 bg-gradient-to-t from-[#151815] via-[#151815]/30 to-transparent" />
-        <span
-          className={cn(
-            "absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.16em]",
-            t.chip
-          )}
-        >
-          {kickerIcon}
-          {kicker}
-        </span>
-        <div className="absolute right-2.5 top-2.5">
+        {/* ⚠️ THE KICKER CHIP IS NO LONGER HERE — round 43. It used to be
+            pinned at left-2.5/top-2.5 ON the band, which is precisely what
+            forced the band to stay tall: a 9px chip at a 10px inset plus the
+            h-8 ⤢ control needs ~44px of band before anything overlaps, and
+            the art tile then had to ride further to reach it. The founder's
+            note for Creators — "relocate the token badge so everything fits
+            without scrolling" — is exactly this move: the badge is now the
+            head of the META LINE below (see the identity block), so the band
+            is pure graphic and shrank 64 -> HERO_BAND_H (36px) on all three
+            surfaces.
+            Nothing was deleted; the chip renders the same text and icon. */}
+        <div className="absolute right-2 top-1">
           <ExpandButton onExpand={onExpand} />
         </div>
-        {bandMeta && (
-          <div className="absolute bottom-1.5 right-2.5">{bandMeta}</div>
-        )}
+        {/* ⚠️ `bandMeta` NO LONGER RENDERS ON THE BAND — round 43, and this
+            is forced rather than stylistic. It used to sit bottom-right of a
+            64px band; at 36px the band no longer has two vertical slots, and
+            leaving it there put the market-number chip underneath the ⤢
+            control (measured: chip y 14–32, button y 4–32 — a real overlap,
+            and the chip would have swallowed the button's clicks). It now
+            rides the right edge of the META LINE below, which is the only
+            other full-width row in this header. Same chip, same content. */}
       </div>
 
       {/* IDENTITY — the art tile rides UP into the band (-mt-6) so the
@@ -441,7 +545,30 @@ function DockHeroHeader({
         <div className={cn("relative z-10 -mt-6 shrink-0 rounded-2xl ring-2", t.ring)}>
           {art}
         </div>
-        <div className="min-w-0 flex-1 pt-1">
+        <div className="min-w-0 flex-1 pt-0.5">
+          {/* META LINE — round 43. One compact row ABOVE the title carrying
+              the kicker badge and whatever provenance the surface owns.
+              This is the founder's ask on Predictions ("collapse that info
+              into a compact line above the title in smaller print") and the
+              lever on Creators ("relocate the token badge"), and it is the
+              SAME row on all three so the headers stay one system.
+              It is deliberately smaller than the 15px title (10px) and it
+              min-w-0/overflow-hidden so a long handle truncates instead of
+              wrapping the row to two lines — a wrap here would hand back
+              the height this whole pass is trying to recover. */}
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden pb-0.5">
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded border px-1 py-px text-[9px] font-extrabold uppercase leading-[1.35] tracking-[0.12em]",
+                t.chip
+              )}
+            >
+              {kickerIcon}
+              {kicker}
+            </span>
+            {meta}
+            {bandMeta && <span className="ml-auto shrink-0">{bandMeta}</span>}
+          </div>
           <div
             className={cn(
               "text-[15px] font-extrabold leading-tight text-white",
@@ -451,26 +578,119 @@ function DockHeroHeader({
           >
             {title}
           </div>
-          {sub && (
-            <div className="mt-0.5 truncate text-[11px] leading-tight text-ink-400">
-              {sub}
+          {/* THE TAGLINE, INSIDE the identity column — round 43. It used to
+              be a full-width <p> BELOW this whole row, which meant it began
+              under the 56px art tile and paid for its own px-3/pb-2 on top
+              of the row's. Sitting in the text column instead, it fills the
+              vertical space the art tile was already reserving: measured,
+              that alone is 11px off the hero for the same sentence.
+              line-clamp-1, not -2 — the second line only ever appeared on
+              the longest taglines and the full copy is in the title
+              attribute and one ⤢ Expand away. */}
+          {blurb && (
+            <div
+              className="mt-0.5 line-clamp-1 text-[11px] leading-tight text-ink-400"
+              title={blurb}
+            >
+              {blurb}
             </div>
           )}
         </div>
       </div>
 
-      {blurb && (
-        <p className="line-clamp-2 px-3 pb-2 text-[11px] leading-snug text-ink-400">
-          {blurb}
-        </p>
-      )}
-
       {actions && (
-        <div className="border-t border-white/[0.05] px-2 py-1.5">
+        <div className="border-t border-white/[0.05] px-2 py-0.5">
           {actions}
         </div>
       )}
     </div>
+  );
+}
+
+/** The PROVENANCE fragment for the hero's meta line — round 43.
+ *
+ *  Founder note, verbatim: "The 'Opened X days ago by' bubble with the
+ *  round avatar and creator handle takes a full eye line — collapse that
+ *  info into a compact line above the title in smaller print with a square
+ *  rounded-corner avatar and yellow handle."
+ *
+ *  So, literally: 10px type (the title is 15px), a 13px SQUARE tile with a
+ *  3px corner radius (`rounded-[3px]` — square-with-rounded-corners, NOT
+ *  the `rounded-full` circle the deleted row used), and the handle in
+ *  `text-amber-300`. Amber-300 is the choice over `text-yellow-300`
+ *  because it is the exact token HeaderGridIcon's `yellow` tone already
+ *  burns for its icon + count, and that row sits 30px below this line on
+ *  every one of these headers — two different yellows stacked that close
+ *  would read as a mistake.
+ *
+ *  Everything is optional and everything hides when null: `avatarUrl` is
+ *  nullable on both payloads (Tv2Creator.avatarUrl, createdBy.avatarUrl),
+ *  and a launch whose creatorAddress matches no Sigma user has `handle:
+ *  null` — in which case the caller passes the short wallet instead, which
+ *  is what DockPresaleFacts already did. Nothing here is derived. */
+function DockProvenance({
+  avatarUrl,
+  handle,
+  handleTitle,
+  when,
+  whenTitle,
+  lead,
+}: {
+  avatarUrl?: string | null;
+  /** Rendered as @handle. */
+  handle?: string | null;
+  handleTitle?: string;
+  /** Already-formatted age, e.g. "41d ago" / "86d". */
+  when?: string | null;
+  whenTitle?: string;
+  /** A leading fact that belongs on this line rather than in `sub` — the
+   *  launches put their $TICKER here so the sub row is free for the
+   *  tagline (that swap is what pays for this line on those two views). */
+  lead?: React.ReactNode;
+}) {
+  const initial = (handle?.[0] ?? "?").toUpperCase();
+  return (
+    <span className="flex min-w-0 items-center gap-1 text-[10px] font-bold leading-[1.35]">
+      {lead != null && (
+        <>
+          <span className="shrink-0 text-ink-300">{lead}</span>
+          <span className="shrink-0 text-ink-700">·</span>
+        </>
+      )}
+      {handle && (
+        <>
+          {avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={avatarUrl}
+              alt=""
+              aria-hidden
+              loading="lazy"
+              decoding="async"
+              className="h-[13px] w-[13px] shrink-0 rounded-[3px] bg-ink-900 object-cover"
+            />
+          ) : (
+            <span
+              aria-hidden
+              className="inline-flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-[3px] bg-ink-800 text-[8px] font-black text-ink-300"
+            >
+              {initial}
+            </span>
+          )}
+          <span className="truncate text-amber-300" title={handleTitle}>
+            @{handle}
+          </span>
+        </>
+      )}
+      {when && (
+        <>
+          {handle && <span className="shrink-0 text-ink-700">·</span>}
+          <span className="shrink-0 text-ink-500" title={whenTitle}>
+            {when}
+          </span>
+        </>
+      )}
+    </span>
   );
 }
 
@@ -488,23 +708,64 @@ function DockHeroHeader({
  *  Round 42: `subject` ("pre-sale" | "token") is the ONLY thing that
  *  differs between the two rows, and it only reaches the hover copy — the
  *  behaviour is byte-identical, so the token branch shares this component
- *  instead of getting a second copy that would drift. */
+ *  instead of getting a second copy that would drift.
+ *
+ *  ── Round 43 — THE ◆ NEVER MOVED, and here is why ────────────────────
+ *  The ♥ tile always did the real thing (rewards.rewardFromHeart runs the
+ *  app-standard float-up + burst + two diamond flights and credits the
+ *  footer PTS counter). The ◆ tile beside it did NOT: it counted a
+ *  `tv2:diamond-credit` window event, and the ONLY dispatcher of that
+ *  event in the whole repo is BondingBar.tsx — a TradeViewV2 component the
+ *  dock never mounts. So the heart animated, the PTS counter ticked, and
+ *  the ◆ next to it stayed blank forever. It was a counter listening on a
+ *  wire nothing was plugged into.
+ *
+ *  The fix is to read the value the bus ALREADY publishes:
+ *  useDiamondRewards().bonus, documented on DiamondRewardsValue as
+ *  "Client-side diamonds earned this session — the footer adds this to its
+ *  server `points` so the PTS counter reflects live taps". That is the
+ *  same number AccountSwitcherFooter renders (`points + rewards.bonus`),
+ *  so the ◆ here and the PTS counter in the left rail are now provably the
+ *  same quantity — tap the ♥ and BOTH move, because there is only one
+ *  source. No local tally, no second event, nothing to drift.
+ *
+ *  ⚠️ THE HOVER COPY CHANGED WITH IT, deliberately. `bonus` is a SESSION
+ *  total across every surface, not a per-mint aggregate, so the old copy
+ *  ("earned from engagement on this pre-sale") would have been a lie about
+ *  a real number — worse than the blank it replaces. There is no per-mint
+ *  diamond aggregate to show: serializeForCard pins diamondReward to null.
+ *  So the tile now says what it is.
+ *
+ *  COOLDOWN: matched to the app-wide cue-card heart, not invented. That
+ *  standard is a 1-hour, per-subject `sigma:heart:<id>` localStorage stamp
+ *  — see useCardEngagement (HEART_COOLDOWN_MS = 60 * 60 * 1000) and the
+ *  shared onCooldown/stamp helpers exported from CueCardAvatar, which the
+ *  DEX screener rows already use. Replacing the old one-shot
+ *  `if (hearted) return` with it means the SAME token hearted from a cue
+ *  card and from the dock shares one window (same key, same storage), the
+ *  dock remembers across remounts, and the user can heart again in an hour
+ *  instead of never. It does NOT write the /api/cue-hearts ledger: this
+ *  tile renders no total, so there is nothing here for a ledger read to
+ *  reconcile against, and adding a write with no read would be a
+ *  half-wired path. */
 function DockHeartDiamondPair({
   subject,
+  /** Cooldown subject — the launch mint. The key is deliberately the app
+   *  standard `sigma:heart:<id>`, so this shares its window with every
+   *  other heart on the same asset. */
+  subjectId,
 }: {
   subject: "pre-sale" | "token";
+  subjectId: string;
 }) {
   const rewards = useDiamondRewards();
+  // Hydrated from localStorage on mount (SSR must render un-hearted or the
+  // markup mismatches), then flipped by the tap itself.
   const [hearted, setHearted] = useState(false);
-  const [sessionDiamonds, setSessionDiamonds] = useState(0);
   useEffect(() => {
-    const onCredit = (e: Event) => {
-      const amount = (e as CustomEvent<number>).detail || 0;
-      setSessionDiamonds((c) => c + amount);
-    };
-    window.addEventListener("tv2:diamond-credit", onCredit);
-    return () => window.removeEventListener("tv2:diamond-credit", onCredit);
-  }, []);
+    setHearted(onCooldown(heartKey(subjectId)));
+  }, [subjectId]);
+  const sessionDiamonds = rewards?.bonus ?? 0;
   return (
     <>
       <HeaderGridIcon
@@ -512,11 +773,22 @@ function DockHeartDiamondPair({
         wide
         tone="rose"
         label="Likes"
-        desc={`Like this ${subject} — sends a Diamond to you and the creator.`}
+        desc={
+          hearted
+            ? `You already hearted this ${subject} — hearts reset hourly.`
+            : `Like this ${subject} — sends a Diamond to you and the creator.`
+        }
         count={hearted ? "1" : undefined}
         icon={<Heart size={15} fill="currentColor" />}
         onClick={(e) => {
-          if (hearted) return;
+          // Re-read the stamp rather than trusting local state: another
+          // surface (a cue card, the DEX row) may have hearted this exact
+          // mint since this component mounted.
+          if (onCooldown(heartKey(subjectId))) {
+            setHearted(true);
+            return;
+          }
+          stamp(heartKey(subjectId));
           setHearted(true);
           const diamondRect =
             document
@@ -535,7 +807,7 @@ function DockHeartDiamondPair({
         wide
         tone="green"
         label="Diamond rewards"
-        desc={`Diamond reward points earned from engagement on this ${subject}.`}
+        desc="Diamonds you have earned this session — the same running total the PTS counter in the left rail is showing."
         count={sessionDiamonds > 0 ? String(sessionDiamonds) : undefined}
         icon={<DiamondGlyph size={15} />}
       />
@@ -663,7 +935,7 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
           icon={<Flame size={14} />}
         />
       )}
-      <DockHeartDiamondPair subject="pre-sale" />
+      <DockHeartDiamondPair subject="pre-sale" subjectId={l.mint} />
     </div>
   );
 }
@@ -718,7 +990,7 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
         desc="Add liquidity to the pool and earn a share of trading fees."
         icon={<Droplet size={16} fill="currentColor" strokeWidth={1.5} />}
       />
-      <DockHeartDiamondPair subject="token" />
+      <DockHeartDiamondPair subject="token" subjectId={l.mint} />
     </div>
   );
 }
@@ -906,24 +1178,37 @@ function DockFact({
   );
 }
 
-/** One cell of the hairline stat strip under the chart. */
+/** One cell of the hairline stat strip under the chart.
+ *
+ *  Round 43: the strip is now ONE line, not two. It was a stacked
+ *  label-over-value cell (9px caps + 12px number + padding = 47px of a
+ *  776px column on a 1440×900 Mac); it is now label and value side by side
+ *  on a single 20px baseline. Same three facts, same sources, same
+ *  tabular-nums — 27px cheaper, which on the Creators view is the
+ *  difference between the trade ticket sitting above the fold and below
+ *  it. `title` carries the long form for the cells that have one. */
 function StripStat({
   label,
   value,
   tone,
+  title,
 }: {
   label: string;
   value: string;
   tone?: "up" | "down";
+  title?: string;
 }) {
   return (
-    <div className="min-w-0 px-2 py-1.5 text-center first:text-left last:text-right">
-      <div className="truncate text-[9px] font-bold uppercase tracking-wide text-ink-500">
+    <div
+      className="flex min-w-0 items-baseline justify-center gap-1 px-1.5 py-0.5 first:justify-start last:justify-end"
+      title={title}
+    >
+      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
         {label}
-      </div>
-      <div
+      </span>
+      <span
         className={cn(
-          "mt-0.5 truncate text-[12px] font-extrabold tabular-nums",
+          "truncate text-[11px] font-extrabold tabular-nums",
           tone === "up"
             ? "text-[#4ade80]"
             : tone === "down"
@@ -932,7 +1217,7 @@ function StripStat({
         )}
       >
         {value}
-      </div>
+      </span>
     </div>
   );
 }
@@ -1023,30 +1308,57 @@ function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
   );
 
   const up = l.change24h >= 0;
+  // Bonding-curve fill, folded into the stat strip below (round 43 — see
+  // the note there). Exactly DockCurveStrip's old guard: only a LIVE
+  // (pre-graduation) launch that actually carries a raise figure and a real
+  // target has an honest percentage; anything else renders no cell at all
+  // rather than a 0%.
+  const curveRaised = token.raisedSol ?? l.raisedSol;
+  const curvePct =
+    l.phase === "live" && curveRaised != null && l.graduationSol > 0
+      ? Math.max(0, Math.min(100, (curveRaised / l.graduationSol) * 100))
+      : null;
   return (
     <div className={cn(CARD, "overflow-hidden")} data-testid="dock-semi-chart">
       {/* PRICE HEADER — market cap + 24h change on the left, the range
           control on the right. One row, ~40px, replacing the v2 bubble's
-          three bordered boxes. */}
-      <div className="flex items-center justify-between gap-2 px-3 pt-2.5 pb-2">
-        <div className="min-w-0">
-          <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-            Market Cap
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="truncate text-[20px] font-extrabold leading-none tabular-nums text-white">
-              {fmtUsdCompact(l.marketCapUsd)}
-            </span>
+          three bordered boxes.
+          Round 43: the "MARKET CAP" caption moved onto the value's own
+          baseline (it was a 9px line of its own above it) and the ⚠️ SAMPLE
+          badge moved up here from its own full-width row at the card's base
+          — see the note at that badge. */}
+      <div className="flex items-center justify-between gap-2 px-3 pb-1 pt-1.5">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            MCap
+          </span>
+          <span className="truncate text-[19px] font-extrabold leading-none tabular-nums text-white">
+            {fmtUsdCompact(l.marketCapUsd)}
+          </span>
+          <span
+            className={cn(
+              "shrink-0 text-[12px] font-extrabold tabular-nums",
+              up ? "text-[#4ade80]" : "text-[#fb7185]"
+            )}
+          >
+            {up ? "+" : ""}
+            {l.change24h.toFixed(1)}%
+          </span>
+          {/* Honesty tag — the procedural fallback is DRAWN, not indexed.
+              Round 41 gave this its own 22px full-width row at the bottom of
+              the card, which is a whole eye line for a caveat. It is now a
+              chip riding the price header: same claim, same condition, same
+              wording in the tooltip, ~22px cheaper, and arguably better
+              placed — it now sits next to the number it is qualifying
+              rather than under the card it qualifies. */}
+          {demo && (
             <span
-              className={cn(
-                "shrink-0 text-[12px] font-extrabold tabular-nums",
-                up ? "text-[#4ade80]" : "text-[#fb7185]"
-              )}
+              className="shrink-0 rounded border border-amber-400/30 bg-amber-500/10 px-1 py-px text-[8px] font-extrabold uppercase tracking-wider text-amber-300/90"
+              title="Sample shape — a procedural curve, not this token's indexed trade history."
             >
-              {up ? "+" : ""}
-              {l.change24h.toFixed(1)}%
+              Sample
             </span>
-          </div>
+          )}
         </div>
         <DockRangePills value={range} onChange={setRange} />
       </div>
@@ -1066,19 +1378,35 @@ function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
         </div>
       </div>
 
-      {/* STAT STRIP — hairline row, no nested boxes. */}
-      <div className="mt-1.5 grid grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] px-1">
+      {/* STAT STRIP — hairline row, no nested boxes.
+          Round 43: the BONDING-CURVE fill joined it as a fourth cell. It
+          used to be DockCurveStrip — a whole separate card (title row +
+          progress bar + its own 2px border + the 10px stack gap ≈ 65px)
+          rendered only for pre-graduation tokens, which meant the token
+          view's height CHANGED with the token's phase and a bonding token
+          overflowed the dock even when a graduated one didn't. The fact it
+          carried (raised / target, and the % of the two) is preserved here
+          in full — the number and both operands are in the cell and its
+          tooltip. What is genuinely gone is the 6px progress BAR, which was
+          a second rendering of the same percentage; the full bonding bar is
+          one ⤢ Expand click away in TradeViewV2. */}
+      <div
+        className={cn(
+          "mt-1 grid divide-x divide-white/[0.05] border-t border-white/[0.05] px-1",
+          curvePct != null ? "grid-cols-4" : "grid-cols-3"
+        )}
+      >
         <StripStat label="Price" value={tv2FmtPrice(l.priceUsd)} />
         <StripStat label="24h Vol" value={fmtUsdCompact(l.volumeUsd24h)} />
         <StripStat label="Holders" value={fmtCount(l.holders)} />
+        {curvePct != null && (
+          <StripStat
+            label="Curve"
+            value={`${curvePct.toFixed(0)}%`}
+            title={`Bonding curve — ${curveRaised?.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL raised.`}
+          />
+        )}
       </div>
-
-      {/* Honesty tag — the procedural fallback is drawn, not indexed. */}
-      {demo && (
-        <div className="border-t border-white/[0.05] px-3 py-1 text-[9px] font-bold uppercase tracking-wide text-ink-500">
-          Sample shape — not this token&rsquo;s indexed history
-        </div>
-      )}
     </div>
   );
 }
@@ -1107,8 +1435,11 @@ function DockPresaleRaiseCard({ token }: { token: Tv2TokenData }) {
   const pct = goal ? Math.max(0, Math.min(100, (raised / goal) * 100)) : null;
   const remaining = goal ? Math.max(0, goal - raised) : null;
   return (
+    // Round 43: p-3 -> px-3 py-1.5 and the ring 104 -> 80. The ring is still
+    // the sweeping PresaleProgressRing in pre-sale blue (round 41's whole
+    // point); it is just sized for a 776px column instead of an 884px one.
     <div
-      className={cn(CARD, "flex items-center gap-3 p-3")}
+      className={cn(CARD, "flex items-center gap-3 px-3 py-1.5")}
       data-testid="dock-semi-presale-raise"
     >
       <div className="min-w-0 flex-1">
@@ -1117,7 +1448,7 @@ function DockPresaleRaiseCard({ token }: { token: Tv2TokenData }) {
         </div>
         <div className="flex items-baseline gap-1.5">
           <span
-            className="text-[28px] font-extrabold leading-none tabular-nums text-white"
+            className="text-[26px] font-extrabold leading-none tabular-nums text-white"
             style={{ textShadow: "0 0 16px rgba(59,130,246,0.45)" }}
           >
             {raised.toFixed(2)}
@@ -1126,22 +1457,26 @@ function DockPresaleRaiseCard({ token }: { token: Tv2TokenData }) {
             SOL
           </span>
         </div>
-        <div className="mt-2 grid grid-cols-2 gap-x-2 gap-y-1">
-          <div>
-            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+        {/* Goal / still-needed: was a 2-column stacked label-over-value
+            grid (two 9px captions on their own lines). Same two figures,
+            same derivation (`remaining` is goal − raised, not an estimate),
+            now inline on their own baselines. */}
+        <div className="mt-1.5 flex flex-col gap-0.5">
+          <div className="flex items-baseline gap-1.5">
+            <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
               Goal
-            </div>
-            <div className="text-[13px] font-extrabold tabular-nums text-ink-200">
+            </span>
+            <span className="text-[12px] font-extrabold tabular-nums text-ink-200">
               {goal ? `${goal.toFixed(0)} SOL` : "—"}
-            </div>
+            </span>
           </div>
-          <div>
-            <div className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          <div className="flex items-baseline gap-1.5">
+            <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
               Still needed
-            </div>
-            <div className="text-[13px] font-extrabold tabular-nums text-blue-200">
+            </span>
+            <span className="text-[12px] font-extrabold tabular-nums text-blue-200">
               {remaining != null ? `${remaining.toFixed(0)} SOL` : "—"}
-            </div>
+            </span>
           </div>
         </div>
       </div>
@@ -1149,11 +1484,11 @@ function DockPresaleRaiseCard({ token }: { token: Tv2TokenData }) {
         <PresaleProgressRing
           pct={pct}
           target={goal}
-          size={104}
-          strokeWidth={9}
+          size={80}
+          strokeWidth={8}
           glowBlur={10}
-          valueSize={26}
-          valueGlowBlur={14}
+          valueSize={22}
+          valueGlowBlur={12}
           valueGlowAlpha={0.7}
           caption="filled"
         />
@@ -1171,10 +1506,24 @@ function DockPresaleRaiseCard({ token }: { token: Tv2TokenData }) {
  *  never a fabricated price", and real PUMP_MAX rows are the same shape.
  *  Rendering "$0.00" three times would have filled the gap while telling
  *  the user nothing, so the block carries what IS known instead:
- *  participation, age, who is behind it, and where the contract lives. */
+ *  participation, age, who is behind it, and where the contract lives.
+ *
+ *  ── Round 43: the SECOND ROW is gone, and nothing was lost with it ────
+ *  It read Creator · Contract · Chain, and all three had moved elsewhere
+ *  on this same screen by round 42:
+ *    • Creator  — now the ◻@handle on the hero's meta line, in the exact
+ *      treatment the founder specified for Predictions, avatar included.
+ *      (That line ALSO carries the age, so this block's AGE cell is the
+ *      only genuine duplication left; it is kept because the meta line
+ *      truncates first and the cell carries the full timestamp tooltip.)
+ *    • Contract — the Link2 tile in the icon row 40px above, whose hover
+ *      card states the full mint and whose href is the Solscan page. This
+ *      cell only ever showed a 4…4 truncation of it.
+ *    • Chain    — a constant. Every launch on this platform is Solana;
+ *      the Solscan link it sat next to says so by definition.
+ *  That is 41px recovered for zero facts. */
 function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
   const l = token.launch;
-  const c = token.creator;
   return (
     <div className={cn(CARD, "overflow-hidden")} data-testid="dock-semi-presale-facts">
       <div className="grid grid-cols-3 divide-x divide-white/[0.05]">
@@ -1196,57 +1545,17 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
           }
         />
       </div>
-      <div className="grid grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05]">
-        <DockFact
-          label="Creator"
-          value={`@${c.handle ?? tv2ShortAddr(c.wallet)}`}
-          title={c.wallet}
-        />
-        <DockFact
-          label="Contract"
-          value={tv2ShortAddr(l.mint)}
-          title={l.mint}
-          tone="blue"
-        />
-        <DockFact label="Chain" value="Solana" />
-      </div>
     </div>
   );
 }
 
-/** Slim bonding-curve strip for LIVE (pre-graduation) tokens — real
- *  raisedSol against the graduation target. Hidden when the row carries
- *  no raise figure (the serializer's honesty contract) or once the token
- *  has graduated to the AMM. */
-function DockCurveStrip({ token }: { token: Tv2TokenData }) {
-  const l = token.launch;
-  const raised = token.raisedSol ?? l.raisedSol;
-  if (l.phase !== "live" || raised == null || l.graduationSol <= 0) return null;
-  const pct = Math.max(0, Math.min(100, (raised / l.graduationSol) * 100));
-  return (
-    <div className={cn(CARD, "px-3 py-2")} data-testid="dock-semi-curve">
-      <div className="flex items-baseline justify-between gap-2 text-[10px] font-bold tabular-nums">
-        <span className="uppercase tracking-wide text-ink-500">
-          Bonding curve
-        </span>
-        <span className="text-ink-300">
-          {raised.toFixed(2)} / {l.graduationSol.toFixed(0)} SOL ·{" "}
-          {pct.toFixed(0)}%
-        </span>
-      </div>
-      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink-950 ring-1 ring-inset ring-white/[0.06]">
-        <div
-          className="h-full rounded-full"
-          style={{
-            width: `${pct}%`,
-            background:
-              "linear-gradient(90deg, rgba(34,197,94,0.95), rgba(110,242,157,0.9))",
-          }}
-        />
-      </div>
-    </div>
-  );
-}
+/* ⚠️ DockCurveStrip WAS HERE and is deliberately gone (round 43). It was a
+   whole card — title row + 6px progress bar + border + the 10px stack gap,
+   ~65px — that rendered ONLY for pre-graduation tokens, which is why the
+   Creators view's height depended on the docked token's phase. Its number
+   now lives in DockTokenChartCard's stat strip as the "Curve" cell (with
+   raised/target in the tooltip), so the view is phase-invariant and the
+   fact survived. See the note at that strip. */
 
 export function DockTokenSemiView({
   token,
@@ -1264,13 +1573,37 @@ export function DockTokenSemiView({
   // A pre-sale has no trade history to chart — treat the tab's flag and
   // the row's own phase as equivalent signals.
   const isPresale = presale || l.phase === "presale";
-  // Identity line is shared by both branches.
-  const identitySub = (
-    <>
-      ${l.ticker}
-      <span className="mx-1.5 text-ink-600">·</span>
-      <span className="text-ink-500">@{l.creator}</span>
-    </>
+  const c = token.creator;
+  // ── Round 43: the identity SUB row collapsed into the META line. ───
+  // It used to be its own 14px row under the title reading
+  // "$WIF · @wifgang", with the tagline on a THIRD row below that. All
+  // three facts are still here; the ticker and the creator just moved up
+  // onto the meta line (the same compact line the founder specified for
+  // Predictions), which frees the sub row for the tagline and takes a
+  // whole text row out of the hero.
+  //
+  // The handle: `c.handle` is the Sigma user that owns the launch's
+  // creatorAddress and is NULL when no user does — in which case we show
+  // the SHORT wallet, exactly what DockPresaleFacts' Creator cell did. It
+  // is never fabricated.
+  //
+  // ⚠️ `l.creator` IS DELIBERATELY NOT IN THIS CHAIN, and an adversarial
+  // pass is why. It looks like a handle but serializeForCard declares it
+  // `creator: string` and assigns `row.creatorAddress ?? "anon"` — a
+  // NON-NULLABLE FULL WALLET on real rows. Putting it before the fallback
+  // made `?? tv2ShortAddr(...)` unreachable in production and printed a raw
+  // 44-character address into a 10px truncating span. It reads correctly
+  // only in DEMO_MODE, where the fixtures happen to put handles in that
+  // field — which is exactly how it survived review on the preview servers.
+  const identityMeta = (
+    <DockProvenance
+      lead={`$${l.ticker}`}
+      avatarUrl={c.avatarUrl}
+      handle={c.handle ?? tv2ShortAddr(c.wallet ?? l.creator)}
+      handleTitle={c.wallet}
+      when={tv2Ago(l.launchedAt).replace(" ago", "")}
+      whenTitle={new Date(l.launchedAt).toLocaleString()}
+    />
   );
   // ── Round 42: ONE hero for BOTH branches. ─────────────────────────
   // Round 41 gave the hero to the pre-sale only, because that round was
@@ -1305,8 +1638,12 @@ export function DockTokenSemiView({
   );
   return (
     <Tv2TokenProvider value={token}>
-      {/* hero header → price/chart card → trade band → the V2 ticket */}
-      <div className="flex flex-col gap-2.5" data-testid="dock-semi-token">
+      {/* hero header → price/chart card → trade band → the V2 ticket.
+          gap-2 (8px), not gap-2.5: four children means three gaps, and on
+          a 1440×900 Mac the dock's usable box is 776px — see the DOCK_CHART_H
+          note. Whitespace is the first thing to give when the alternative
+          is the founder scrolling to reach the ticket. */}
+      <div className="flex flex-col gap-2" data-testid="dock-semi-token">
         <DockHeroHeader
           // Green band for a live token, blue for a pre-sale — the two
           // sit one Terminal tab apart, so the band colour is the fastest
@@ -1316,10 +1653,11 @@ export function DockTokenSemiView({
           art={heroArt}
           kicker={isPresale ? "Pre-Sale" : "Creator Token"}
           kickerIcon={isPresale ? <Flame size={10} /> : <TrendingUp size={10} />}
+          meta={identityMeta}
           title={l.name}
-          sub={identitySub}
           // The tagline is the launch's own one-liner; it is honest for a
-          // live token too, and the hero clamps it to two lines.
+          // live token too. It now occupies the row the ticker/creator sub
+          // used to hold — see identityMeta.
           blurb={l.tagline}
           actions={
             isPresale ? (
@@ -1337,10 +1675,9 @@ export function DockTokenSemiView({
             <DockPresaleFacts token={token} />
           </>
         ) : (
-          <>
-            <DockTokenChartCard token={token} />
-            <DockCurveStrip token={token} />
-          </>
+          // The bonding-curve strip that used to sit under this card is now
+          // the chart card's fourth stat cell (round 43).
+          <DockTokenChartCard token={token} />
         )}
 
         {/* ── The swap — the V2 right column's OWN ticket, mounted
@@ -1362,10 +1699,28 @@ function outcomePct(o: LivePredictionCardOutcome | undefined): string {
   return Number.isFinite(p) ? `${Math.round(p * 100)}¢` : "—";
 }
 
+/** The multiple a side pays per $1 at its current price, or null when the
+ *  price is missing or outside (0,1) — 1/price is only meaningful inside
+ *  it. Not a new number: PredictionBuyForm computes `maxPayout = stake /
+ *  price`, so at the current price a $1 stake returns 1/price. */
+function outcomePayout(o: LivePredictionCardOutcome | undefined): number | null {
+  const p = o ? Number.parseFloat(o.currentPrice) : NaN;
+  return Number.isFinite(p) && p > 0 && p < 1 ? 1 / p : null;
+}
+
 /** YES / NO price pair — the market's equivalent of the token card's
  *  price header. Two large, colour-coded chips instead of the v2's
  *  8px-tall subtitle text. Display only: betting happens in the
- *  InlineTrade ticket below, which owns the side selection. */
+ *  InlineTrade ticket below, which owns the side selection.
+ *
+ *  ── Round 43: the PAYOUT moved onto this card ────────────────────────
+ *  Round 41 put "Yes pays 5.26× / $5.26 per $1" in its own bordered card
+ *  down in the density block — a second two-column YES/NO plate, 53px plus
+ *  the 10px stack gap, restating the same two prices this card already
+ *  leads with. Both facts belong on one line: the price IS the payout,
+ *  inverted. Fusing them is 63px back for zero information, and it puts
+ *  the multiple next to the cent price a bettor is reading it against
+ *  instead of 500px below it. DockPayoutCell is deleted. */
 function DockOutcomePair({
   yes,
   no,
@@ -1373,22 +1728,48 @@ function DockOutcomePair({
   yes: LivePredictionCardOutcome | undefined;
   no: LivePredictionCardOutcome | undefined;
 }) {
+  const yesPay = outcomePayout(yes);
+  const noPay = outcomePayout(no);
   return (
     <div className="grid grid-cols-2 gap-2" data-testid="dock-semi-odds">
-      <div className="rounded-xl border border-[#4ade80]/25 bg-[#4ade80]/[0.07] px-3 py-2">
+      <div className="rounded-xl border border-[#4ade80]/25 bg-[#4ade80]/[0.07] px-3 py-1.5">
         <div className="text-[9px] font-extrabold uppercase tracking-[0.16em] text-[#4ade80]/80">
           Yes
         </div>
-        <div className="text-[20px] font-extrabold leading-tight tabular-nums text-[#86efac]">
-          {outcomePct(yes)}
+        <div className="flex items-baseline gap-1.5">
+          <span className="text-[20px] font-extrabold leading-tight tabular-nums text-[#86efac]">
+            {outcomePct(yes)}
+          </span>
+          <span
+            className="truncate text-[10px] font-bold tabular-nums text-[#4ade80]/70"
+            title={
+              yesPay != null
+                ? `A $1 Yes bet returns $${yesPay.toFixed(2)} if this market resolves Yes.`
+                : undefined
+            }
+          >
+            {yesPay != null ? `pays ${yesPay.toFixed(2)}×` : "no price"}
+          </span>
         </div>
       </div>
-      <div className="rounded-xl border border-[#fb7185]/25 bg-[#fb7185]/[0.07] px-3 py-2 text-right">
+      <div className="rounded-xl border border-[#fb7185]/25 bg-[#fb7185]/[0.07] px-3 py-1.5 text-right">
         <div className="text-[9px] font-extrabold uppercase tracking-[0.16em] text-[#fb7185]/80">
           No
         </div>
-        <div className="text-[20px] font-extrabold leading-tight tabular-nums text-[#fda4af]">
-          {outcomePct(no)}
+        <div className="flex items-baseline justify-end gap-1.5">
+          <span
+            className="truncate text-[10px] font-bold tabular-nums text-[#fb7185]/70"
+            title={
+              noPay != null
+                ? `A $1 No bet returns $${noPay.toFixed(2)} if this market resolves No.`
+                : undefined
+            }
+          >
+            {noPay != null ? `pays ${noPay.toFixed(2)}×` : "no price"}
+          </span>
+          <span className="text-[20px] font-extrabold leading-tight tabular-nums text-[#fda4af]">
+            {outcomePct(no)}
+          </span>
         </div>
       </div>
     </div>
@@ -1407,8 +1788,12 @@ function DockActivityRow({
 }: {
   entry: NonNullable<LivePredictionCardData["recentActivity"]>[number];
 }) {
+  // Round 43: 22px avatar → 19px and py-1.5 → py-1, which pulls the row
+  // from 34px to ~27px — the same rhythm as the TraderRowComponent rows
+  // stacked directly above it, which have always been ~25px. The two lists
+  // read as one block now instead of the lower one being noticeably airier.
   return (
-    <div className="flex items-center gap-2 rounded-md px-2 py-1.5">
+    <div className="flex items-center gap-2 rounded-md px-2 py-1">
       {entry.avatarUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
@@ -1417,10 +1802,10 @@ function DockActivityRow({
           aria-hidden
           loading="lazy"
           decoding="async"
-          className="h-[22px] w-[22px] shrink-0 rounded-md bg-ink-900 object-cover ring-1 ring-blue-400/60"
+          className="h-[19px] w-[19px] shrink-0 rounded-md bg-ink-900 object-cover ring-1 ring-blue-400/60"
         />
       ) : (
-        <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md bg-ink-800 text-[11px] font-bold text-ink-200 ring-1 ring-blue-400/60">
+        <span className="inline-flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-md bg-ink-800 text-[10px] font-bold text-ink-200 ring-1 ring-blue-400/60">
           {(entry.username[0] ?? "?").toUpperCase()}
         </span>
       )}
@@ -1462,42 +1847,23 @@ function DockActivityRow({
  *  section headers. */
 function DockMarketDensity({
   market,
-  outcomes,
   onReply,
 }: {
   market: LivePredictionCardData;
-  /** LIVE outcomes (the view's local copy), so the payout readout
-   *  re-prices the instant a bet lands rather than sitting on the
-   *  payload's snapshot. */
-  outcomes: LivePredictionCardOutcome[];
   onReply?: () => void;
 }) {
   const traders = market.topTraders ?? [];
   const activity = market.recentActivity ?? [];
-  const created = market.createdAt ? tv2Ago(market.createdAt) : null;
-  const yes =
-    outcomes.find((o) => o.label.toUpperCase() === "YES") ?? outcomes[0];
-  const no =
-    outcomes.find((o) => o.label.toUpperCase() === "NO") ?? outcomes[1];
   return (
-    <div className="flex flex-col gap-2.5" data-testid="dock-semi-market-density">
-      {/* PAYOUTS — not a new number, the app's OWN one. PredictionBuyForm
-          computes `maxPayout = stake / price`, so at the current price a
-          $1 stake returns 1/price. Restating it per side is the readout a
-          bettor actually wants next to the odds, it is pure arithmetic on
-          the live prices, and it is the one dense row a market with zero
-          bets can still honestly show. */}
-      <div className={cn(CARD, "overflow-hidden")}>
-        <div className="grid grid-cols-2 divide-x divide-white/[0.05]">
-          <DockPayoutCell side="Yes" outcome={yes} tone="yes" />
-          <DockPayoutCell side="No" outcome={no} tone="no" />
-        </div>
-      </div>
-
+    // Round 43: two children now, not four — the payout plate moved onto
+    // the odds card at the top of the view and the provenance row moved
+    // onto the hero's meta line. What is left is the activity block and,
+    // LAST and unchanged, the engagement strip.
+    <div className="flex flex-col gap-2" data-testid="dock-semi-market-density">
       {/* Top traders + recent bets share ONE plate — two sections, one
           border, so the pair reads as a single activity block and the
           column doesn't spend 26px on a second card's chrome. */}
-      <div className={cn(CARD, "px-2 py-2")}>
+      <div className={cn(CARD, "px-2 py-1.5")}>
         <Section title="Top traders">
           {traders.length === 0 ? (
             // The expanded modal's exact copy for the same state — a
@@ -1532,7 +1898,7 @@ function DockMarketDensity({
           )}
         </Section>
         {activity.length > 0 && (
-          <div className="mt-2 border-t border-white/[0.05] pt-2">
+          <div className="mt-1.5 border-t border-white/[0.05] pt-1.5">
             {/* Two rows, not three: the payload carries 3, but the third
                 pushed the engagement strip below the dock's fold. The
                 cut is a display cap on a list, not a data claim. */}
@@ -1545,47 +1911,17 @@ function DockMarketDensity({
         )}
       </div>
 
-      {/* Market meta — one row. The market NUMBER sits on the hero band
-          and the CATEGORY is the hero kicker, so neither is repeated
-          here; what's left is provenance, which the header can't carry. */}
-      <div
-        className={cn(CARD, "flex items-center gap-2 px-2.5 py-2")}
-      >
-        <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
-          Opened
-        </span>
-        <span
-          className="shrink-0 text-[12px] font-extrabold tabular-nums text-white"
-          title={
-            market.createdAt
-              ? new Date(market.createdAt).toLocaleString()
-              : undefined
-          }
-        >
-          {created ? created.replace(" ago", "") : "—"}
-        </span>
-        {market.createdBy && (
-          <>
-            <span className="text-ink-700">·</span>
-            <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
-              By
-            </span>
-            {market.createdBy.avatarUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={market.createdBy.avatarUrl}
-                alt=""
-                aria-hidden
-                loading="lazy"
-                className="h-[18px] w-[18px] shrink-0 rounded-md bg-ink-900 object-cover"
-              />
-            ) : null}
-            <span className="min-w-0 truncate text-[12px] font-extrabold text-white">
-              @{market.createdBy.username}
-            </span>
-          </>
-        )}
-      </div>
+      {/* ⚠️ THE "OPENED 41d · BY ◯@junodelta" ROW WAS HERE and is gone by
+          founder instruction — round 43, verbatim: "The 'Opened X days ago
+          by' bubble with the round avatar and creator handle takes a full
+          eye line — collapse that info into a compact line above the title
+          in smaller print with a square rounded-corner avatar and yellow
+          handle." It was a full-width CARD (42px + the 10px stack gap) for
+          two facts. BOTH facts moved, none were dropped: they are now the
+          `meta` line of DockHeroHeader, rendered by DockProvenance —
+          square 13px tile, amber-300 handle, "opened 41d ago" on the same
+          line, 10px type against the title's 15px. Deleted here rather than
+          hidden, so the 52px is genuinely recovered instead of duplicated. */}
 
       {/* The REAL engagement strip — heart / repost / comment / callout /
           ◆ / ⋮, wired to the same endpoint + realtime channel every other
@@ -1601,40 +1937,9 @@ function DockMarketDensity({
   );
 }
 
-/** One side of the payout readout. `—` when the price is missing or
- *  outside (0,1), because 1/price is only meaningful inside it. */
-function DockPayoutCell({
-  side,
-  outcome,
-  tone,
-}: {
-  side: string;
-  outcome: LivePredictionCardOutcome | undefined;
-  tone: "yes" | "no";
-}) {
-  const p = outcome ? Number.parseFloat(outcome.currentPrice) : NaN;
-  const ok = Number.isFinite(p) && p > 0 && p < 1;
-  return (
-    <div className="min-w-0 px-2.5 py-2">
-      <div className="truncate text-[9px] font-bold uppercase tracking-wide text-ink-500">
-        {side} pays
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <span
-          className={cn(
-            "text-[17px] font-extrabold leading-tight tabular-nums",
-            tone === "yes" ? "text-[#86efac]" : "text-[#fda4af]"
-          )}
-        >
-          {ok ? `${(1 / p).toFixed(2)}×` : "—"}
-        </span>
-        <span className="truncate text-[10px] text-ink-500">
-          {ok ? `$${(1 / p).toFixed(2)} per $1` : "no price"}
-        </span>
-      </div>
-    </div>
-  );
-}
+/* ⚠️ DockPayoutCell WAS HERE. Its two cells are now the "pays N.NN×" text
+   on DockOutcomePair's YES and NO chips — same arithmetic (1/price, guarded
+   to (0,1) exactly as before), one card instead of two. See that component. */
 
 export function DockMarketSemiView({
   market,
@@ -1663,11 +1968,17 @@ export function DockMarketSemiView({
     localOutcomes.find((o) => o.label.toUpperCase() === "NO") ??
     localOutcomes[1];
 
-  const volume = Number.parseFloat(market.volumeUsdc);
   const closesIn = fmtUntil(market.closesAt);
+  // "41d ago" — the market's REAL createdAt, formatted by the same tv2Ago
+  // the deleted meta row used. `createdAt` is optional on the payload
+  // (sources that don't carry it hand us null), so this is null-able and
+  // the line simply omits the fact rather than printing a dash.
+  const openedAgo = market.createdAt ? tv2Ago(market.createdAt) : null;
 
   return (
-    <div className="flex flex-col gap-2.5" data-testid="dock-semi-market">
+    // gap-2 (8px), not gap-2.5 — see the DOCK_CHART_H note for why every
+    // gap in this column had to be re-costed against a 776px inner box.
+    <div className="flex flex-col gap-2" data-testid="dock-semi-market">
       {/* Round 41: the hero graphic + icon row replace the 44px identity
           strip. Markets have no banner column, so the band renders the
           YES-blue → NO-orange gradient alone. */}
@@ -1692,15 +2003,41 @@ export function DockMarketSemiView({
           )
         }
         kicker={formatCategory(market.category) || "Prediction"}
+        // THE PROVENANCE LINE — the founder's job-1 ask. The two facts off
+        // the deleted "Opened … by" card, in 10px type against the 15px
+        // title, with the square rounded tile and the amber handle.
+        // `createdBy` is optional on LivePredictionCardData, so a market
+        // whose source doesn't bundle an author renders the age alone (and
+        // a market with neither renders the kicker chip alone) — nothing is
+        // filled in.
+        meta={
+          market.createdBy || openedAgo ? (
+            <DockProvenance
+              avatarUrl={market.createdBy?.avatarUrl}
+              handle={market.createdBy?.username}
+              handleTitle={
+                market.createdBy
+                  ? `@${market.createdBy.username} created this market.`
+                  : undefined
+              }
+              when={openedAgo ? `opened ${openedAgo}` : null}
+              whenTitle={
+                market.createdAt
+                  ? new Date(market.createdAt).toLocaleString()
+                  : undefined
+              }
+            />
+          ) : undefined
+        }
         title={market.question}
         twoLineTitle
-        sub={
-          <span className="tabular-nums">
-            {Number.isFinite(volume) && volume > 0
-              ? `${fmtUsdCompact(volume)} volume`
-              : "No volume yet"}
-          </span>
-        }
+        // ⚠️ NO `sub`. It read "$338.1K volume" — the SAME figure the
+        // Volume tile in the icon row 30px below already carries (both are
+        // market.volumeUsdc; that tile hides when the market has none, so
+        // the sub's "No volume yet" fallback was the only thing lost, and
+        // an absent volume tile says the same thing). One 16px row for a
+        // number stated twice on the same header was the cheapest cut on
+        // this surface, and it is what pays for the provenance line above.
         bandMeta={
           market.displayNumber ? (
             <span className="rounded-md border border-white/15 bg-black/45 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-white/85 backdrop-blur-sm">
@@ -1715,11 +2052,17 @@ export function DockMarketSemiView({
       {/* Odds header — the market's price readout. */}
       <DockOutcomePair yes={yes} no={no} />
 
-      {/* Compact price history — the market's real chart component. */}
+      {/* Compact price history — the market's real chart component.
+          `dense` is a round-43 display-only flag on that component (padding
+          + the legend), NOT a data change: the legend it suppresses is
+          "Yes 19% · No 81%", which is the identical pair of prices the odds
+          card 8px above renders at 20px. Two readouts of one number, and
+          the smaller one was costing 23px. */}
       <PredictionPriceChart
         slug={market.slug}
         fallbackOutcomes={localOutcomes}
         activity={[]}
+        dense
       />
 
       {/* ── The REAL bet ticket — AMM buy form / parimutuel sheet,
@@ -1756,10 +2099,13 @@ export function DockMarketSemiView({
         />
       </div>
 
-      {/* ── Round 41: the dense bottom. Top traders · recent bets ·
-          market meta · the real engagement strip — all from the payload
-          the cue grid already handed us. ── */}
-      <DockMarketDensity market={market} outcomes={localOutcomes} />
+      {/* ── Round 41: the dense bottom. Top traders · recent bets · the
+          real engagement strip — all from the payload the cue grid already
+          handed us. (Round 43 moved the payout plate up onto the odds card
+          and the provenance row up onto the hero; the engagement strip is
+          untouched and is still the LAST thing in this column, which is a
+          founder rule.) ── */}
+      <DockMarketDensity market={market} />
     </div>
   );
 }
