@@ -1117,7 +1117,15 @@ export function NewLiveRoomPreview({
     // + grant path is a separate follow-up), so outside DEMO_MODE this must
     // not tick the viewer's real diamond counter or fire an award animation —
     // that reads as a completed purchase that never happened.
-    if (!DEMO_MODE) return;
+    //
+    // The composer is no longer mounted outside DEMO_MODE (see the mount site
+    // below), so this guard is now belt-and-braces. It closes FIRST either way:
+    // the old ordering returned before `setSuperChatOpen(false)`, so a Send
+    // press left the sheet sitting open with no response of any kind.
+    if (!DEMO_MODE) {
+      setSuperChatOpen(false);
+      return;
+    }
     setDiamondTotal((d) => d + send.diamonds);
     setSuperChatAward((prev) => ({
       key: (prev?.key ?? 0) + 1,
@@ -1744,15 +1752,57 @@ export function NewLiveRoomPreview({
 
         {/* Super Chat modal — the redesigned Live Room v2 composer (SOL/USDC +
             Apple Pay top-up, 15% rake, diamond rewards). Scoped to the frame.
-            The production money component (`SuperChatComposer`) is untouched. */}
-        {superChatOpen && (
-          <SuperChatModal
-            hostUsername={currentHost.username}
-            hostAvatarUrl={currentHost.avatarUrl}
-            onClose={() => setSuperChatOpen(false)}
-            onSend={handleSuperChatSend}
-          />
-        )}
+            The production money component (`SuperChatComposer`) is untouched.
+
+            OUTSIDE DEMO_MODE the composer is not mounted at all. It is a
+            design-facing mock: it prices against hardcoded balances and its
+            Send cannot move money, so a real viewer used to compose a whole
+            tip and press a button that did nothing — no payment, no error,
+            not even a close. Until the production composer is mounted here
+            (blocked on reconciling its 25% rake against this surface's
+            15%/85% copy), say so plainly instead of taking the input. */}
+        {superChatOpen &&
+          (DEMO_MODE ? (
+            <SuperChatModal
+              hostUsername={currentHost.username}
+              hostAvatarUrl={currentHost.avatarUrl}
+              onClose={() => setSuperChatOpen(false)}
+              onSend={handleSuperChatSend}
+            />
+          ) : (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Super Chat"
+              className="absolute inset-0 z-[60] flex items-center justify-center bg-black/70 px-6 backdrop-blur-sm"
+              onClick={() => setSuperChatOpen(false)}
+            >
+              <div
+                className="w-full max-w-[300px] rounded-2xl border border-ink-600 bg-ink-900 px-5 py-5 text-center"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Same Σ treatment the action bar's Super Chat button uses,
+                    so the sheet reads as that button's own surface. */}
+                <div className="mx-auto mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-green-400/60 text-[20px] font-extrabold leading-none text-green-400">
+                  Σ
+                </div>
+                <h3 className="text-[15px] font-extrabold text-white">
+                  Super Chat isn&apos;t live yet
+                </h3>
+                <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">
+                  Tipping @{currentHost.username} from the live room is coming
+                  soon. Nothing has been charged and nothing was sent.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSuperChatOpen(false)}
+                  className="mt-4 h-9 w-full rounded-xl bg-ink-800 text-[13px] font-extrabold text-white transition hover:bg-ink-700"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          ))}
 
         {/* Diamond-explosion celebration — fires on send, over the bonding
             curve / top of the frame. Sits below the modal (which closes first)
