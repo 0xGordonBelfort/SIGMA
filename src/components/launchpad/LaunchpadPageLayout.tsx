@@ -837,10 +837,17 @@ export function LaunchpadPageLayout({
         token={entryToTv2Token(entry)}
         presale={isPresaleTab}
         onExpand={() => openTokenV2(entry)}
+        // ✕ clears the tab's SELECTION rather than the dock override
+        // directly: the override is derived from `semiLaunch` by the effect
+        // above, so clearing it here would be undone on the next render.
+        // Deselecting is also what returns the dock to its module stack.
+        onClose={() =>
+          setSelectedByTab((prev) => ({ ...prev, [railKey]: null }))
+        }
       />
     );
     return () => setDockOverride(null);
-  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride]);
+  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey]);
 
   /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
   // liveFair/livePresales = the props plus any round-19 sim inserts

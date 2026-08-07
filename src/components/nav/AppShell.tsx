@@ -627,7 +627,18 @@ export function DockColumn({
             // min(910, viewport − bar 60 − aside padding 32): 910 is the
             // locked target on tall viewports; shorter screens shrink the
             // shell instead of scrolling the page (round 30, item 1).
-            className="h-[min(910px,calc(100vh-92px))] w-[520px] overflow-y-auto rounded-[24px] border border-ink-700 bg-ink-900/80 p-3 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm"
+            className={cn(
+              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 p-3 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              // The MODULE STACK scrolls — it is an arbitrary, user-ordered
+              // list and always has. A SEMI-EXPANDED view does not: it is a
+              // fixed-height flex column sized to this shell by
+              // useDockFrameHeight, so anything that overflows it is a
+              // layout bug that scrolling would hide rather than fix.
+              // Pinning it to overflow-hidden while an override is mounted
+              // is what makes "no scrolling" a property of the view instead
+              // of a coincidence of the current viewport.
+              dockOverride != null ? "overflow-hidden" : "overflow-y-auto"
+            )}
           >
             {/* Round 35 (item 4): a page-owned SEMI-EXPANDED view (the
                 in-dock ticket) replaces the module stack while set. The

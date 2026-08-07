@@ -207,6 +207,9 @@ import {
   Star,
   TrendingUp,
   UserRound,
+  // 2026-08-07 — the token hero's control row (✕ at the far right, the
+  // expand control to its left) that replaced the media band.
+  X,
 } from "lucide-react";
 // 2026-08-06 — the launch engagement row is built from the PREDICTIONS row's
 // own primitives so the two cannot drift. Exported for this call site; nothing
@@ -620,6 +623,13 @@ function DockHeroHeader({
   actions,
   twoLineTitle = false,
   onExpand,
+  /** Stats cluster pinned to the FAR LEFT of the control row (the token's
+   *  ◆ session diamonds + bonding-curve %). Supplying it — or `onClose` —
+   *  swaps the 36px media band for a 28px control row. */
+  headerLeft,
+  /** Dismiss the semi-view. Renders the ✕ at the far right of the control
+   *  row, with the expand control immediately to its left. */
+  onClose,
 }: {
   tone: keyof typeof HERO_TONES;
   banner?: string | null;
@@ -634,6 +644,8 @@ function DockHeroHeader({
   actions?: React.ReactNode;
   twoLineTitle?: boolean;
   onExpand: () => void;
+  headerLeft?: React.ReactNode;
+  onClose?: () => void;
 }) {
   const t = HERO_TONES[tone];
   return (
@@ -670,6 +682,37 @@ function DockHeroHeader({
       {/* rounded-t-2xl is now this band's OWN job. It used to inherit the
           corner from the root's overflow-hidden; with that clip gone (see
           above) a square band would poke out past the card's rounded top. */}
+      {/* ── CONTROL ROW (founder: remove the black bar; ✕ top-right with the
+          expand arrows to its left; ◆ count far left) ──────────────────────
+          When the surface supplies `headerLeft`/`onClose` the 36px media
+          band is NOT rendered at all. That band is the "black bar": a
+          graphic strip whose only job on the token was to host the ⤢
+          control, and whose scrim (`from-[#151815]`) is what reads as
+          black on a launch with no bannerUrl — which is every demo row and
+          every real row that never uploaded one. Replacing it with a 28px
+          control row is a net 8px back AND puts the two controls on the
+          same line as the stats instead of floating them over artwork.
+          The band is untouched for the pre-sale and the market, which pass
+          neither prop. */}
+      {headerLeft || onClose ? (
+        <div className="flex items-center gap-2 px-2.5 pt-2">
+          <div className="flex min-w-0 items-center gap-1.5">{headerLeft}</div>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <ExpandButton onExpand={onExpand} />
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close"
+                title="Close"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#232723] bg-ink-900/70 text-ink-400 transition hover:border-ink-500 hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
       <div
         className="relative w-full overflow-hidden rounded-t-2xl"
         style={{ height: HERO_BAND_H }}
@@ -708,6 +751,7 @@ function DockHeroHeader({
             rides the right edge of the META LINE below, which is the only
             other full-width row in this header. Same chip, same content. */}
       </div>
+      )}
 
       {/* ── IDENTITY — THE EYE LINE (round 44) ──────────────────────────
           The row is items-START, so the art tile and the text column both
@@ -942,6 +986,53 @@ function DockProvenance({
  *  per-mint diamond aggregate to show — serializeForCard pins
  *  diamondReward to null for launches. Copy that claimed "earned from
  *  engagement on this pre-sale" would be a lie about a real number. */
+/** ◆ session diamonds + bonding-curve % for the TOKEN hero's control row.
+ *
+ *  Both facts are MOVES, not new numbers or duplicates:
+ *   • the ◆ is the same `useDiamondRewards().bonus` the icon row's tile
+ *     rendered (see DockSessionDiamondTile) — the founder asked for the
+ *     diamond count at the far left of this row, so the tile leaves the
+ *     icon row rather than stating one quantity in two places;
+ *   • the % is DockTokenActionRow's Bonding-curve tile, relocated on the
+ *     same instruction ("a small bonding curve metric next to the
+ *     diamonds"), carrying its guard with it verbatim — a GRADUATED token
+ *     or one with no indexed raise renders NO chip, because 100%/0% would
+ *     both be claims about a mechanism that is finished or unknown.
+ *  Compact chips, not HeaderGridIcon tiles: this row is 28px and the tiles
+ *  are h-8 with their own hover cards. */
+function DockTokenHeaderStats({ token }: { token: Tv2TokenData }) {
+  const rewards = useDiamondRewards();
+  const sessionDiamonds = rewards?.bonus ?? 0;
+  const l = token.launch;
+  const curveRaised = token.raisedSol ?? l.raisedSol;
+  const curvePct =
+    l.phase === "live" && curveRaised != null && l.graduationSol > 0
+      ? Math.max(0, Math.min(100, (curveRaised / l.graduationSol) * 100))
+      : null;
+  return (
+    <>
+      <span
+        className="inline-flex items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-green-300"
+        title="Diamonds you have earned this session — the same running total the PTS counter in the left rail is showing."
+        data-testid="dock-semi-header-diamonds"
+      >
+        <DiamondGlyph size={11} glow />
+        {sessionDiamonds > 0 ? sessionDiamonds : "0"}
+      </span>
+      {curvePct != null && (
+        <span
+          className="inline-flex items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300"
+          title={`${curveRaised?.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL raised on this token's bonding curve — it graduates to a pool at 100%.`}
+          data-testid="dock-semi-header-curve"
+        >
+          <Flame size={11} className="text-green-400" />
+          {curvePct.toFixed(0)}%
+        </span>
+      )}
+    </>
+  );
+}
+
 function DockSessionDiamondTile() {
   const rewards = useDiamondRewards();
   const sessionDiamonds = rewards?.bonus ?? 0;
@@ -1438,11 +1529,6 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
   //     and the Liquidity tile two places to the left is the honest read.
   //   • A row with a null raise or a zero target renders no tile either;
   //     0% would assert "nothing raised" when the truth is "not indexed".
-  const curveRaised = token.raisedSol ?? l.raisedSol;
-  const curvePct =
-    l.phase === "live" && curveRaised != null && l.graduationSol > 0
-      ? Math.max(0, Math.min(100, (curveRaised / l.graduationSol) * 100))
-      : null;
   return (
     <div
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
@@ -1473,18 +1559,10 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
         desc="Add liquidity to the pool and earn a share of trading fees."
         icon={<Droplet size={16} fill="currentColor" strokeWidth={1.5} />}
       />
-      {curvePct != null && (
-        <HeaderGridIcon
-          wide
-          tone="green"
-          label="Bonding curve"
-          desc={`${curveRaised?.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL raised on this token's bonding curve — it graduates to a pool at 100%.`}
-          count={`${curvePct.toFixed(0)}%`}
-          icon={<Flame size={14} />}
-        />
-      )}
-      {/* ♥ moved to the bottom engagement bar (round 44). */}
-      <DockSessionDiamondTile />
+      {/* ♥ moved to the bottom engagement bar (round 44). The ◆ tile and
+          the Bonding-curve tile BOTH moved up to the hero's control row
+          (2026-08-07, founder) — see DockTokenHeaderStats. Stating either
+          number twice on one surface is what this row is avoiding. */}
     </div>
   );
 }
@@ -2116,6 +2194,7 @@ export function DockTokenSemiView({
   token,
   presale = false,
   onExpand,
+  onClose,
 }: {
   /** Prepared by the Terminal via its entryToTv2Token mapper — the same
    *  value the r29 rail fed Tv2TokenProvider. */
@@ -2123,6 +2202,9 @@ export function DockTokenSemiView({
   presale?: boolean;
   /** Navigate to the full TradeView V2 (?v2=<mint>). */
   onExpand: () => void;
+  /** Dismiss the semi-view — renders the ✕ in the hero's control row.
+   *  Omitted (the cue-card review catalog) simply renders no ✕. */
+  onClose?: () => void;
 }) {
   const l = token.launch;
   const frameRef = useRef<HTMLDivElement>(null);
@@ -2243,6 +2325,14 @@ export function DockTokenSemiView({
             )
           }
           onExpand={onExpand}
+          // TOKEN ONLY (2026-08-07, founder). The pre-sale passes neither
+          // prop and keeps the media band — its banner is real artwork the
+          // creator uploaded for a launch that has not happened yet, and it
+          // is the one surface where the band carries information.
+          headerLeft={
+            isPresale ? undefined : <DockTokenHeaderStats token={token} />
+          }
+          onClose={isPresale ? undefined : onClose}
         />
         </div>
 
@@ -2255,15 +2345,33 @@ export function DockTokenSemiView({
         )}
 
         {/* ── The swap — the V2 right column's OWN ticket, mounted
-            unchanged. The band above it names it and states the
-            slippage its submit path will apply. ── */}
+            unchanged.
+            2026-08-07, founder: "Remove the TRADE label above the slippage
+            pill, and move the 20% slippage indicator above the balance
+            section." The token therefore renders NO band at all — the
+            ticket's own Buy/Sell tabs already name it, which is why the
+            word was redundant — and hands the readout to TradePanel's
+            `aboveBalance` slot. The PRE-SALE keeps its band, because
+            "Contribute" is not the redundant word: it is the only thing on
+            that surface saying the ticket buys an allocation rather than a
+            token. ── */}
+        {isPresale && (
+          <div className="shrink-0">
+            <DockSectionLabel right={<DockSlipReadout />}>
+              Contribute
+            </DockSectionLabel>
+          </div>
+        )}
         <div className="shrink-0">
-          <DockSectionLabel right={<DockSlipReadout />}>
-            {isPresale ? "Contribute" : "Trade"}
-          </DockSectionLabel>
-        </div>
-        <div className="shrink-0">
-          <TradePanel />
+          <TradePanel
+            aboveBalance={
+              isPresale ? undefined : (
+                <div className="flex justify-end">
+                  <DockSlipReadout />
+                </div>
+              )
+            }
+          />
         </div>
 
         {/* ── THE BOTTOM ENGAGEMENT BAR — round 44, founder. LAST child, the
