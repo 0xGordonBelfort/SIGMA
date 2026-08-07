@@ -623,13 +623,14 @@ function DockHeroHeader({
   actions,
   twoLineTitle = false,
   onExpand,
-  /** Stats cluster pinned to the FAR LEFT of the control row (the token's
-   *  ◆ session diamonds + bonding-curve %). Supplying it — or `onClose` —
-   *  swaps the 36px media band for a 28px control row. */
-  headerLeft,
-  /** Dismiss the semi-view. Renders the ✕ at the far right of the control
-   *  row, with the expand control immediately to its left. */
-  onClose,
+  /** Chip that rides the EYE LINE immediately after the title + meta — the
+   *  token's bonding-curve %. */
+  eyelineChip,
+  /** Controls pinned to the eye line's RIGHT edge (◆ diamonds, then the
+   *  expand control, then ✕). Supplying it suppresses the media band
+   *  entirely: this header then opens on the artwork and the title, with
+   *  no strip above them at all. */
+  headerRight,
 }: {
   tone: keyof typeof HERO_TONES;
   banner?: string | null;
@@ -644,8 +645,8 @@ function DockHeroHeader({
   actions?: React.ReactNode;
   twoLineTitle?: boolean;
   onExpand: () => void;
-  headerLeft?: React.ReactNode;
-  onClose?: () => void;
+  eyelineChip?: React.ReactNode;
+  headerRight?: React.ReactNode;
 }) {
   const t = HERO_TONES[tone];
   return (
@@ -682,37 +683,17 @@ function DockHeroHeader({
       {/* rounded-t-2xl is now this band's OWN job. It used to inherit the
           corner from the root's overflow-hidden; with that clip gone (see
           above) a square band would poke out past the card's rounded top. */}
-      {/* ── CONTROL ROW (founder: remove the black bar; ✕ top-right with the
-          expand arrows to its left; ◆ count far left) ──────────────────────
-          When the surface supplies `headerLeft`/`onClose` the 36px media
-          band is NOT rendered at all. That band is the "black bar": a
-          graphic strip whose only job on the token was to host the ⤢
-          control, and whose scrim (`from-[#151815]`) is what reads as
-          black on a launch with no bannerUrl — which is every demo row and
-          every real row that never uploaded one. Replacing it with a 28px
-          control row is a net 8px back AND puts the two controls on the
-          same line as the stats instead of floating them over artwork.
-          The band is untouched for the pre-sale and the market, which pass
-          neither prop. */}
-      {headerLeft || onClose ? (
-        <div className="flex items-center gap-2 px-2.5 pt-2">
-          <div className="flex min-w-0 items-center gap-1.5">{headerLeft}</div>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <ExpandButton onExpand={onExpand} />
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close"
-                title="Close"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#232723] bg-ink-900/70 text-ink-400 transition hover:border-ink-500 hover:text-white"
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-        </div>
-      ) : (
+      {/* ── NO MEDIA BAND when the surface supplies inline controls ──────
+          The token renders NOTHING here. It first lost the 36px graphic
+          band ("the black bar"), and the 28px control row that replaced it
+          was the same mistake one size smaller: a strip above the title
+          holding one chip and two buttons, which still read as a black bar
+          above the ✕. Everything it carried now rides the EYE LINE below,
+          so the header opens directly on the artwork and the title.
+          The pre-sale and the market pass no inline controls and keep the
+          band — the pre-sale's is real creator artwork for a launch that
+          has not happened yet, the one surface where it carries meaning. */}
+      {headerRight ? null : (
       <div
         className="relative w-full overflow-hidden rounded-t-2xl"
         style={{ height: HERO_BAND_H }}
@@ -814,7 +795,12 @@ function DockHeroHeader({
               {title}
             </span>
             {!metaBelow && meta}
-            {(kicker || bandMeta) && (
+            {/* The bonding-curve chip sits HERE — right of the title and the
+                graphic, on the eye line (founder). It is the launch's own
+                curve position, so it belongs with the identity, not in a
+                control cluster. */}
+            {eyelineChip}
+            {(kicker || bandMeta || headerRight) && (
               <span className="ml-auto flex shrink-0 items-center gap-1.5">
                 {kicker && (
                   <span
@@ -828,6 +814,11 @@ function DockHeroHeader({
                   </span>
                 )}
                 {bandMeta}
+                {/* ◆ diamonds, then ⤢, then ✕ — together at the top right,
+                    on the same eye line as the title (founder). The expand
+                    control lives here rather than on a band because there is
+                    no band on this surface any more. */}
+                {headerRight}
               </span>
             )}
           </div>
@@ -986,50 +977,55 @@ function DockProvenance({
  *  per-mint diamond aggregate to show — serializeForCard pins
  *  diamondReward to null for launches. Copy that claimed "earned from
  *  engagement on this pre-sale" would be a lie about a real number. */
-/** ◆ session diamonds + bonding-curve % for the TOKEN hero's control row.
+/** ◆ session diamonds — the head of the token hero's right-hand control
+ *  cluster, immediately left of ⤢ and ✕ (founder).
  *
- *  Both facts are MOVES, not new numbers or duplicates:
- *   • the ◆ is the same `useDiamondRewards().bonus` the icon row's tile
- *     rendered (see DockSessionDiamondTile) — the founder asked for the
- *     diamond count at the far left of this row, so the tile leaves the
- *     icon row rather than stating one quantity in two places;
- *   • the % is DockTokenActionRow's Bonding-curve tile, relocated on the
- *     same instruction ("a small bonding curve metric next to the
- *     diamonds"), carrying its guard with it verbatim — a GRADUATED token
- *     or one with no indexed raise renders NO chip, because 100%/0% would
- *     both be claims about a mechanism that is finished or unknown.
- *  Compact chips, not HeaderGridIcon tiles: this row is 28px and the tiles
- *  are h-8 with their own hover cards. */
-function DockTokenHeaderStats({ token }: { token: Tv2TokenData }) {
+ *  A MOVE, not a new number: the same `useDiamondRewards().bonus` the icon
+ *  row's tile rendered (see DockSessionDiamondTile), so the quantity is
+ *  still the one the left rail's PTS counter shows. Compact chip rather
+ *  than a HeaderGridIcon tile because it now shares a 28px line with two
+ *  icon buttons. */
+function DockTokenDiamondChip() {
   const rewards = useDiamondRewards();
   const sessionDiamonds = rewards?.bonus ?? 0;
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-green-300"
+      title="Diamonds you have earned this session — the same running total the PTS counter in the left rail is showing."
+      data-testid="dock-semi-header-diamonds"
+    >
+      <DiamondGlyph size={11} glow />
+      {sessionDiamonds > 0 ? sessionDiamonds : "0"}
+    </span>
+  );
+}
+
+/** Bonding-curve % for the token hero's EYE LINE, right of the title and
+ *  the graphic (founder).
+ *
+ *  DockTokenActionRow's Bonding-curve tile, relocated with its guard
+ *  verbatim: a GRADUATED token, or one whose raise is not indexed, renders
+ *  NO chip — 100% and 0% would both be claims about a mechanism that is
+ *  finished or unknown. Every canonical fair launch carries
+ *  `raisedSol: null`, so this is absent on them by design, exactly as the
+ *  tile was. */
+function DockTokenCurveChip({ token }: { token: Tv2TokenData }) {
   const l = token.launch;
   const curveRaised = token.raisedSol ?? l.raisedSol;
   const curvePct =
     l.phase === "live" && curveRaised != null && l.graduationSol > 0
       ? Math.max(0, Math.min(100, (curveRaised / l.graduationSol) * 100))
       : null;
+  if (curvePct == null) return null;
   return (
-    <>
-      <span
-        className="inline-flex items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-green-300"
-        title="Diamonds you have earned this session — the same running total the PTS counter in the left rail is showing."
-        data-testid="dock-semi-header-diamonds"
-      >
-        <DiamondGlyph size={11} glow />
-        {sessionDiamonds > 0 ? sessionDiamonds : "0"}
-      </span>
-      {curvePct != null && (
-        <span
-          className="inline-flex items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300"
-          title={`${curveRaised?.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL raised on this token's bonding curve — it graduates to a pool at 100%.`}
-          data-testid="dock-semi-header-curve"
-        >
-          <Flame size={11} className="text-green-400" />
-          {curvePct.toFixed(0)}%
-        </span>
-      )}
-    </>
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300"
+      title={`${curveRaised?.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL raised on this token's bonding curve — it graduates to a pool at 100%.`}
+      data-testid="dock-semi-header-curve"
+    >
+      <Flame size={11} className="text-green-400" />
+      {curvePct.toFixed(0)}%
+    </span>
   );
 }
 
@@ -2329,10 +2325,28 @@ export function DockTokenSemiView({
           // prop and keeps the media band — its banner is real artwork the
           // creator uploaded for a launch that has not happened yet, and it
           // is the one surface where the band carries information.
-          headerLeft={
-            isPresale ? undefined : <DockTokenHeaderStats token={token} />
+          eyelineChip={
+            isPresale ? undefined : <DockTokenCurveChip token={token} />
           }
-          onClose={isPresale ? undefined : onClose}
+          headerRight={
+            isPresale ? undefined : (
+              <>
+                <DockTokenDiamondChip />
+                <ExpandButton onExpand={onExpand} />
+                {onClose && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Close"
+                    title="Close"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#232723] bg-ink-900/70 text-ink-400 transition hover:border-ink-500 hover:text-white"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </>
+            )
+          }
         />
         </div>
 
