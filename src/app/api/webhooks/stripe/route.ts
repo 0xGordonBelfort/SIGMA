@@ -11,13 +11,21 @@ import { stripe } from "@/lib/stripe";
 import { processStripeEvent } from "@/lib/stripe-webhook";
 import type Stripe from "stripe";
 
-/** True when STRIPE_WEBHOOK_SECRET is absent or still the .env.example
- *  placeholder (whsec_xxx…). With a placeholder every signature check
- *  would "fail" indistinguishably from a forged request — so we answer
- *  503 with a distinct body instead, and Stripe's retry + the dashboard
- *  failure count make the misconfiguration visible instead of silent. */
+/** True when STRIPE_WEBHOOK_SECRET is absent, still the .env.example
+ *  placeholder (whsec_xxx…), or NOT A WEBHOOK SIGNING SECRET AT ALL.
+ *  With any of those, every signature check would "fail"
+ *  indistinguishably from a forged request — so we answer 503 with a
+ *  distinct body instead, and Stripe's retry + the dashboard failure
+ *  count make the misconfiguration visible instead of silent.
+ *
+ *  The prefix test is the load-bearing part. Signing secrets always begin
+ *  `whsec_`; an API key (`sk_live_…` / `sk_test_…` / `rk_…`) pasted into
+ *  this variable used to sail past a check that only looked for empties
+ *  and "xxx", and then constructEvent threw a generic 400 on every
+ *  delivery — the exact silent failure this guard exists to prevent. */
 function webhookSecretMissing(secret: string | undefined): secret is undefined {
-  return !secret || secret === "whsec_" || /xxx/i.test(secret);
+  if (!secret || secret === "whsec_" || /xxx/i.test(secret)) return true;
+  return !secret.startsWith("whsec_");
 }
 
 // Warn once per server process, not once per delivery attempt — Stripe
@@ -31,10 +39,11 @@ export async function POST(req: Request) {
     if (!warnedMissingSecret) {
       warnedMissingSecret = true;
       console.error(
-        "[stripe-webhook] STRIPE_WEBHOOK_SECRET is missing or still the whsec_xxx placeholder — " +
-          "EVERY Stripe event is being rejected with 503, so subscriptions/orgs will not activate. " +
-          "Fix: create the webhook endpoint in the Stripe dashboard and set the signing secret " +
-          "(exact steps: docs/stripe-webhook-setup.md)."
+        "[stripe-webhook] STRIPE_WEBHOOK_SECRET is missing, a placeholder, or not a signing " +
+          "secret (it must start with `whsec_` — an sk_/rk_ API key pasted here is a common " +
+          "mix-up and cannot verify a signature). EVERY Stripe event is being rejected with 503, " +
+          "so subscriptions/orgs will not activate. Fix: create the webhook endpoint in the " +
+          "Stripe dashboard and set its signing secret (exact steps: docs/stripe-webhook-setup.md)."
       );
     }
     return NextResponse.json(
