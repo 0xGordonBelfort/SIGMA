@@ -30,6 +30,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   AlarmClock,
@@ -1688,95 +1689,111 @@ function TerminalHeader({
             from this row on every tab (they collided with the round-35
             dock column on the cue tabs; the r31 gates predate it). The
             figures live on in the All Pools / My Positions stat strip. */}
-        <div
-          role="tablist"
-          aria-label="Sigma Terminal sections"
-          className="inline-flex p-1 rounded-xl bg-ink-800 border border-ink-700 gap-1 shrink-0"
-        >
-          {liquidityMode ? (
-            // Swap mode — the nav adapts: keep DEX (returns to the board) +
-            // Swap, then replace the rest with the liquidity sub-tabs.
-            <>
-              <TabButton
-                label="DEX"
-                icon={<Layers size={13} />}
-                active={false}
-                onClick={onExitLiquidity}
-              />
-              <span
-                className="mx-1 self-center h-4 w-px bg-ink-600"
-                aria-hidden
-              />
-              {LIQUIDITY_NAV_TABS.map((t) => (
+        {/* Overflow guard (2026-08-06): the tab tray is ~759px wide but the
+            reading column is only ~569px once the round-35 dock column takes
+            its 544px — so at ≤~1670px the `shrink-0` tray spilled ~95px past
+            BOTH edges of this centered row. Nothing clipped it, and this
+            header is z-40 while the dock <aside> is z-index:auto, so the
+            spill PAINTED OVER the left sidebar and the dock's cards.
+            The scroller shrink-wraps: it stays 759px (centered by the parent)
+            whenever the column can hold it, and clips to the column with a
+            horizontal scroll when it can't. min-w-0 is what lets a flex item
+            shrink below its content width at all. The tray keeps `shrink-0`
+            so the pills never squash — they scroll instead.
+            Deliberately wraps ONLY the tablist, not the whole row: Swap mode's
+            `liquidityControls` sit beside it with their own popovers, and
+            overflow-x:auto forces overflow-y to auto, which would clip them. */}
+        <div className="flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]">
+          <div
+            role="tablist"
+            aria-label="Sigma Terminal sections"
+            className="inline-flex p-1 rounded-xl bg-ink-800 border border-ink-700 gap-1 shrink-0"
+          >
+            {liquidityMode ? (
+              // Swap mode — the nav adapts: keep DEX (returns to the board) +
+              // Swap, then replace the rest with the liquidity sub-tabs.
+              <>
                 <TabButton
-                  key={t.key}
-                  label={t.label}
-                  icon={t.icon}
-                  active={liquidityTab === t.key}
-                  onClick={() => onLiquidityTabChange(t.key)}
+                  label="DEX"
+                  icon={<Layers size={13} />}
+                  active={false}
+                  onClick={onExitLiquidity}
                 />
-              ))}
-            </>
-          ) : (
-            <>
-              <TabButton
-                label="DEX"
-                icon={<Layers size={13} />}
-                active={activeTab === "dex"}
-                onClick={() => onTabChange("dex")}
-              />
-              <TabButton
-                label="Swap"
-                icon={<Repeat size={13} />}
-                active={false}
-                onClick={onOpenSwap}
-              />
-              <TabButton
-                // Round 25 rename: the ⚡ tab reads "Quick Trade" (was
-                // "Trenches" — that name moved to the LeftSidebar's
-                // Terminal entry). UI label ONLY: the tab key/URL param
-                // stays `multidex` and /trenches-preview keeps its route.
-                label="Quick Trade"
-                icon={
-                  <span className="text-[12px] leading-none" aria-hidden>
-                    ⚡
-                  </span>
-                }
-                active={activeTab === "multidex"}
-                onClick={() => onTabChange("multidex")}
-              />
-              <span
-                className="mx-1 self-center h-4 w-px bg-ink-600"
-                aria-hidden
-              />
-              <TabButton
-                label="Creators"
-                icon={<Users size={13} />}
-                active={activeTab === "creator"}
-                onClick={() => onTabChange("creator")}
-              />
-              <TabButton
-                label="Pre-Sales"
-                icon={<Flame size={13} />}
-                active={activeTab === "presale"}
-                onClick={() => onTabChange("presale")}
-              />
-              <TabButton
-                label="Predictions"
-                icon={<TrendingUp size={13} />}
-                active={activeTab === "predictions"}
-                onClick={() => onTabChange("predictions")}
-              />
-              {/* Perps (round 16) — perpetual futures. Placeholder surface
-                  for now; content direction TBD by the user. */}
-              <TabButton
-                label="Perps"
-                icon={<Gauge size={13} />}
-                active={activeTab === "perps"}
-                onClick={() => onTabChange("perps")}
-              />
-            </>
-          )}
+                <span
+                  className="mx-1 self-center h-4 w-px bg-ink-600"
+                  aria-hidden
+                />
+                {LIQUIDITY_NAV_TABS.map((t) => (
+                  <TabButton
+                    key={t.key}
+                    label={t.label}
+                    icon={t.icon}
+                    active={liquidityTab === t.key}
+                    onClick={() => onLiquidityTabChange(t.key)}
+                  />
+                ))}
+              </>
+            ) : (
+              <>
+                <TabButton
+                  label="DEX"
+                  icon={<Layers size={13} />}
+                  active={activeTab === "dex"}
+                  onClick={() => onTabChange("dex")}
+                />
+                <TabButton
+                  label="Swap"
+                  icon={<Repeat size={13} />}
+                  active={false}
+                  onClick={onOpenSwap}
+                />
+                <TabButton
+                  // Round 25 rename: the ⚡ tab reads "Quick Trade" (was
+                  // "Trenches" — that name moved to the LeftSidebar's
+                  // Terminal entry). UI label ONLY: the tab key/URL param
+                  // stays `multidex` and /trenches-preview keeps its route.
+                  label="Quick Trade"
+                  icon={
+                    <span className="text-[12px] leading-none" aria-hidden>
+                      ⚡
+                    </span>
+                  }
+                  active={activeTab === "multidex"}
+                  onClick={() => onTabChange("multidex")}
+                />
+                <span
+                  className="mx-1 self-center h-4 w-px bg-ink-600"
+                  aria-hidden
+                />
+                <TabButton
+                  label="Creators"
+                  icon={<Users size={13} />}
+                  active={activeTab === "creator"}
+                  onClick={() => onTabChange("creator")}
+                />
+                <TabButton
+                  label="Pre-Sales"
+                  icon={<Flame size={13} />}
+                  active={activeTab === "presale"}
+                  onClick={() => onTabChange("presale")}
+                />
+                <TabButton
+                  label="Predictions"
+                  icon={<TrendingUp size={13} />}
+                  active={activeTab === "predictions"}
+                  onClick={() => onTabChange("predictions")}
+                />
+                {/* Perps (round 16) — perpetual futures. Placeholder surface
+                    for now; content direction TBD by the user. */}
+                <TabButton
+                  label="Perps"
+                  icon={<Gauge size={13} />}
+                  active={activeTab === "perps"}
+                  onClick={() => onTabChange("perps")}
+                />
+              </>
+            )}
+          </div>
         </div>
 
         {/* Swap mode: the remaining non-search controls (layout toggle ·
@@ -1918,59 +1935,123 @@ function CreatorsFilterBar({
   // "More" — placeholder dropdown (flagged non-functional: no further
   // filters exist yet; it never changes the grid).
   const [moreOpen, setMoreOpen] = useState(false);
+  // Portal anchoring for that dropdown — see the panel's own comment below.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const [morePos, setMorePos] = useState<{ top: number; right: number } | null>(
+    null
+  );
+  useEffect(() => {
+    if (!moreOpen) return;
+    const place = () => {
+      const r = moreRef.current?.getBoundingClientRect();
+      // clientWidth, NOT innerWidth: a `right` offset on a fixed box resolves
+      // against the initial containing block, which excludes a classic
+      // scrollbar. innerWidth includes it, and the panel lands that many px
+      // (6 here) left of the trigger it is supposed to be flush with.
+      if (r)
+        setMorePos({
+          top: r.bottom + 8,
+          right: document.documentElement.clientWidth - r.right,
+        });
+    };
+    place();
+    // Viewport-anchored, so close (don't chase) whenever the anchor moves —
+    // including a horizontal scroll of the strip the trigger lives in.
+    const close = () => setMoreOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
+    window.addEventListener("scroll", close, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", close, { capture: true });
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen]);
   return (
+    // Same overflow guard as the Terminal tab tray above — this chip row is
+    // ~809px against the same ~569px column, so it spilled ~120px past BOTH
+    // sides and (at z-30, over a z-index:auto dock <aside>) painted over the
+    // left sidebar and the Docking Station's cards. The scroller shrink-wraps:
+    // centered and untouched wherever the column can hold all nine chips,
+    // clipped + horizontally scrollable where it can't.
     <div className="relative z-30 mt-1 mb-2 flex shrink-0 justify-center">
-      <div
-        role="tablist"
-        aria-label="Creator token filters"
-        className="inline-flex gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
-        data-testid="creators-filter-bar"
-      >
-        <CreatorsFilterButton
-          label="All"
-          icon={<LayoutGrid size={13} />}
-          active={value === "all"}
-          onClick={() => onChange("all")}
-        />
-        {CREATORS_FILTERS.map((f) => (
+      <div className="flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]">
+        <div
+          role="tablist"
+          aria-label="Creator token filters"
+          // shrink-0 (same as the Terminal tab tray): as a flex item of the
+          // scroller this tray defaults to shrink:1 + min-width:auto, so it
+          // squeezed to MIN-CONTENT rather than scrolling — which broke
+          // "New Pairs" / "Top Gainers" / "Golden Hour" / "Agent Tokens" onto
+          // two lines inside their h-8 pills. Natural width + scroll instead.
+          className="inline-flex shrink-0 gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+          data-testid="creators-filter-bar"
+        >
           <CreatorsFilterButton
-            key={f.key}
-            label={f.label}
-            icon={f.icon}
-            active={value === f.key}
-            onClick={() => onChange(f.key)}
+            label="All"
+            icon={<LayoutGrid size={13} />}
+            active={value === "all"}
+            onClick={() => onChange("all")}
           />
-        ))}
-        <div className="relative">
-          <CreatorsFilterButton
-            label="More"
-            // Round 22: vertical dots (was horizontal).
-            icon={<EllipsisVertical size={13} />}
-            active={moreOpen}
-            onClick={() => setMoreOpen((o) => !o)}
-          />
-          {moreOpen && (
-            <>
-              <button
-                type="button"
-                aria-hidden
-                tabIndex={-1}
-                onClick={() => setMoreOpen(false)}
-                className="fixed inset-0 z-40 cursor-default"
-              />
-              <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[210px] rounded-xl border border-ink-600 bg-ink-800 p-3 shadow-2xl">
-                <div className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
-                  More filters
-                </div>
-                <p className="mt-1.5 text-[11.5px] leading-snug text-ink-400">
-                  Additional filters land here as the screener grows —
-                  nothing extra yet.
-                </p>
-              </div>
-            </>
-          )}
+          {CREATORS_FILTERS.map((f) => (
+            <CreatorsFilterButton
+              key={f.key}
+              label={f.label}
+              icon={f.icon}
+              active={value === f.key}
+              onClick={() => onChange(f.key)}
+            />
+          ))}
+          <div className="relative" ref={moreRef}>
+            <CreatorsFilterButton
+              label="More"
+              // Round 22: vertical dots (was horizontal).
+              icon={<EllipsisVertical size={13} />}
+              active={moreOpen}
+              onClick={() => setMoreOpen((o) => !o)}
+            />
+          </div>
         </div>
       </div>
+      {/* The panel PORTALS to <body> (fixed, z-[210] — ItemActionsMenu's
+          recipe) instead of sitting absolute inside the row. It has to: the
+          overflow guard above makes the strip a scroll container, and
+          overflow-x:auto forces overflow-y to auto, so an in-flow popover
+          hanging 8px BELOW a 42px-tall strip would be clipped to nothing.
+          z-[210] clears the shell bar (z-50) and this row (z-30); the z-[209]
+          click-away sheet sits directly under it. */}
+      {mounted &&
+        moreOpen &&
+        morePos &&
+        createPortal(
+          <>
+            <button
+              type="button"
+              aria-hidden
+              tabIndex={-1}
+              onClick={() => setMoreOpen(false)}
+              className="fixed inset-0 z-[209] cursor-default"
+            />
+            <div
+              className="fixed z-[210] w-[210px] rounded-xl border border-ink-600 bg-ink-800 p-3 shadow-2xl"
+              style={{ top: morePos.top, right: morePos.right }}
+            >
+              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
+                More filters
+              </div>
+              <p className="mt-1.5 text-[11.5px] leading-snug text-ink-400">
+                Additional filters land here as the screener grows —
+                nothing extra yet.
+              </p>
+            </div>
+          </>,
+          document.body
+        )}
     </div>
   );
 }

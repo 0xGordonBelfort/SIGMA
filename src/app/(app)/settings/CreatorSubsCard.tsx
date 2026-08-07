@@ -18,7 +18,7 @@
 // no mutation.
 
 import { useCallback, useEffect, useState } from "react";
-import { BadgeCheck, Loader2, Lock, Users } from "lucide-react";
+import { BadgeCheck, Loader2, Lock, Users, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface CreatorSubsState {
@@ -28,6 +28,14 @@ export interface CreatorSubsState {
   priceUsd: number | null;
   subscriberCount: number;
   estMonthlyNetUsd: number;
+  /** No payout wallet on the account. The fan side has treated
+   *  CREATOR_WALLET_MISSING as a first-class blocker since day one
+   *  ("this creator hasn't set up their wallet yet") while this card had
+   *  no way to say it — so the creator's own screen showed a green
+   *  success and nobody could buy. Optional: renders nothing until the
+   *  settings route sends it, and the PUT error branch below covers the
+   *  case where it doesn't. */
+  payoutWalletMissing?: boolean;
 }
 
 export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
@@ -84,10 +92,15 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
             ? "Creator subscriptions are coming online soon — settings can't be saved yet."
             : data.error === "NOT_ENTITLED"
               ? "You need a live Matrix badge or an active Gold org to enable this."
-              : data.error === "PRICE_OUT_OF_BOUNDS"
-                ? "Set a monthly price between $1 and $500."
-                : "Couldn't save — try again."
+              : data.error === "CREATOR_WALLET_MISSING"
+                ? "Set up your Sigma Wallet first — subscription payments are sent straight to it, so there's nowhere to pay you until it exists."
+                : data.error === "PRICE_OUT_OF_BOUNDS"
+                  ? "Set a monthly price between $1 and $500."
+                  : "Couldn't save — try again."
         );
+        if (data.error === "CREATOR_WALLET_MISSING") {
+          setState((s) => (s ? { ...s, payoutWalletMissing: true } : s));
+        }
         return;
       }
       setState((s) =>
@@ -98,14 +111,20 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
               priceUsd: data.priceUsd,
               subscriberCount: data.subscriberCount,
               estMonthlyNetUsd: data.estMonthlyNetUsd,
+              payoutWalletMissing: data.payoutWalletMissing,
             }
           : s
       );
       setNote(
         enabled
-          ? state.enabled && state.priceUsd !== priceUsd
-            ? "Saved. Existing subscribers keep their old price — only new subscriptions pay the new one."
-            : "Creator subscriptions are ON — your profile now offers a Subscribe button."
+          ? data.payoutWalletMissing
+            ? // Don't claim the Subscribe button works when the checkout
+              // will refuse with CREATOR_WALLET_MISSING the moment a fan
+              // opens it. Saved is true; sellable is not.
+              "Saved — but nobody can subscribe yet: set up your Sigma Wallet so payments have somewhere to land."
+            : state.enabled && state.priceUsd !== priceUsd
+              ? "Saved. Existing subscribers keep their old price — only new subscriptions pay the new one."
+              : "Creator subscriptions are ON — your profile now offers a Subscribe button."
           : "Creator subscriptions are OFF — existing subscribers keep access until their period ends."
       );
     } catch {
@@ -237,6 +256,18 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
               </div>
             </div>
           </div>
+          {state.payoutWalletMissing && (
+            <p
+              role="alert"
+              className="text-[12px] text-amber-300 flex items-start gap-1.5"
+            >
+              <Wallet size={12} className="mt-0.5 shrink-0" />
+              No payout wallet on your account — subscription payments go
+              straight to your Sigma Wallet, so until you set one up the
+              checkout refuses every purchase and your subscribers tile
+              stays at zero.
+            </p>
+          )}
           <p className="text-[11px] text-ink-500 leading-relaxed">
             $1–$500. Price changes never touch existing subscribers —
             they keep the price they signed up at.

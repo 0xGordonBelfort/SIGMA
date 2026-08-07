@@ -26,6 +26,11 @@ import { getPersonaByHandle } from "@/lib/mock-content";
 import { resetLiveChatForRoom } from "./chat/liveChatStore";
 import { useRoomConnection } from "./hooks/useRoomConnection";
 import { RoomAudioProvider } from "./RoomAudioProvider";
+// The subscriber gate is the legacy room's, verbatim — same blurred lock
+// card, same Subscribe CTA, same checkout sheet. Importing it keeps ONE
+// implementation of the paid-room wall rather than a second, thinner one.
+import { SubscriberGateOverlay } from "@/components/streams/LiveKitAudioWrapper";
+import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -612,6 +617,20 @@ export function NewLiveRoomPreview({
     // row behind it) — only for rooms actually opened in the app.
     enabled: embedded && Boolean(roomId),
   });
+
+  // Subscriber gate. The token route declines a gated room and hands back
+  // the creator + price; this room used to reduce all of that to one line
+  // of rose text with nothing to click. It now renders the SAME overlay
+  // and the SAME checkout the legacy room has always used — imported, not
+  // re-implemented, so there stays exactly one subscriber gate in the app.
+  const [subModalOpen, setSubModalOpen] = useState(false);
+  const subscriberGate =
+    connection.error === "SUBSCRIBER_ONLY" && connection.gate?.creatorUsername
+      ? {
+          username: connection.gate.creatorUsername,
+          priceUsd: connection.gate.priceUsd,
+        }
+      : null;
 
   const fireIncomingRef = useRef(fireIncomingSuperChat);
   fireIncomingRef.current = fireIncomingSuperChat;
@@ -1277,14 +1296,22 @@ export function NewLiveRoomPreview({
     <RoomAudioProvider connection={connection}>
     <div
       className={
-        embedded ? "w-full h-full" : "w-full flex flex-col items-center"
+        // `relative` is load-bearing, not cosmetic: the notice below and the
+        // subscriber overlay are both absolutely positioned, and without a
+        // positioned ancestor here they resolved against the FIXED surface
+        // wrapper — which is how the denial strip ended up painting over
+        // (and click-blocking) the dock's own Minimize and Leave buttons.
+        (embedded ? "w-full h-full" : "w-full flex flex-col items-center") +
+        " relative"
       }
     >
       {/* Audio failure notice. The locked room design has no slot for
           connection state and the happy path stays untouched — but a room
           that cannot connect used to fail SILENTLY (you joined, heard
-          nothing, and nothing said why). Only rendered on a hard failure. */}
-      {connection.status === "failed" && (
+          nothing, and nothing said why). Only rendered on a hard failure.
+          Suppressed when the subscriber gate renders: that overlay says the
+          same thing with a price and a way to act on it. */}
+      {connection.status === "failed" && !subscriberGate && (
         <div
           role="status"
           className="absolute inset-x-0 top-0 z-50 bg-rose-950/85 px-3 py-1.5 text-center text-[11px] font-semibold text-rose-100 backdrop-blur-sm"
@@ -1297,6 +1324,28 @@ export function NewLiveRoomPreview({
                 ? "You need the required token to enter this space."
                 : "Audio couldn't connect — you won't hear this space."}
         </div>
+      )}
+      {/* Subscribers-only room — the blurred lock card over the room, with
+          the creator's real price and a working Subscribe CTA. On a verified
+          subscribe we re-mint the token instead of reloading, so the room
+          joins in place. */}
+      {subscriberGate && (
+        <>
+          <SubscriberGateOverlay
+            username={subscriberGate.username}
+            priceUsd={subscriberGate.priceUsd}
+            onSubscribeClick={() => setSubModalOpen(true)}
+          />
+          <CreatorSubscribeModal
+            creator={{ username: subscriberGate.username }}
+            open={subModalOpen}
+            onClose={() => setSubModalOpen(false)}
+            onSubscribed={() => {
+              setSubModalOpen(false);
+              connection.retry();
+            }}
+          />
+        </>
       )}
       {/* Preview-only controls (plain, not app-styled). Hidden when the room is
           embedded in the app (modal / dock / bubble surfaces). */}
