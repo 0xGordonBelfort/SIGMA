@@ -814,9 +814,11 @@ export function InlineTrade({
       </div>
       {successBanner && (
         <div className="rounded-lg border border-blue-400/45 bg-blue-500/12 px-2.5 py-1.5 text-[11px] text-blue-200 text-center font-bold">
-          {/* Fills from this branch come from the paper AMM ledger —
-              say so (standalone only; the Terminal embed reads clean). */}
-          {hidePaper ? "Bet placed" : "Paper bet placed"} — $
+          {/* Fills from this branch come from the paper AMM ledger — say so
+              on EVERY surface. This is the confirmation the user reads after
+              committing; the Terminal embed used to claim "Bet placed" for a
+              fill that moved no money. hidePaper still drops the chip above. */}
+          Paper bet placed — $
           {successBanner.stake.toLocaleString()} on {successBanner.side}
         </div>
       )}

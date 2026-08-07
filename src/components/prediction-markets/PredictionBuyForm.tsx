@@ -69,10 +69,15 @@ export interface PredictionBuyFormProps {
   onSuccess: (result: BuyFormSuccessPayload) => void;
   /** Tightens spacing + drops the giant glow display for inline use. */
   compact?: boolean;
-  /** Round 18 (Terminal embed): suppress every paper-trading cue —
-   *  badge, explainer, "(paper)" copy, Paper-Bet button label — so the
-   *  embedded Predictions tab reads as actual markets. Default false:
-   *  the standalone /prediction-markets surfaces are unchanged. */
+  /** Round 18 (Terminal embed): suppress the paper CHIP and the explainer
+   *  line, which do not fit the Terminal's dense rows.
+   *
+   *  It deliberately no longer suppresses the commit-path copy. This form
+   *  posts exclusively to the play-money ledger (see the header), so the
+   *  Terminal used to render the identical AMM form with "Place Bet · $250"
+   *  and confirm it with "Bet placed — $250" while nothing was ever debited
+   *  and nothing can ever pay out. A chip can be dropped for density; the
+   *  label on the button a user commits with cannot. */
   hidePaper?: boolean;
 }
 
@@ -140,7 +145,7 @@ export function PredictionBuyForm({
           error?: string;
           message?: string;
         };
-        setError(friendlyError(res.status, body, hidePaper));
+        setError(friendlyError(res.status, body));
         return;
       }
       const data = (await res.json()) as {
@@ -336,7 +341,9 @@ export function PredictionBuyForm({
         </span>
         <span className="text-ink-300">
           <span className="text-ink-400 mr-1.5">
-            {hidePaper ? "Max payout" : "Max payout (paper)"}
+            {/* Always "(paper)" — the payout figure comes from the
+                play-money ledger regardless of embed. */}
+            Max payout (paper)
           </span>
           <span className="font-bold text-white tabular-nums">
             ${maxPayout.toFixed(2)}
@@ -366,13 +373,10 @@ export function PredictionBuyForm({
         )}
       >
         {submitting && <Loader2 size={14} className="animate-spin" />}
+        {/* Never varies on hidePaper — this is the commit control. */}
         {submitting
-          ? hidePaper
-            ? "Placing bet…"
-            : "Placing paper bet…"
-          : hidePaper
-            ? `Place Bet · $${stake.toLocaleString()}`
-            : `Place Paper Bet · $${stake.toLocaleString()}`}
+          ? "Placing paper bet…"
+          : `Place Paper Bet · $${stake.toLocaleString()}`}
       </button>
     </div>
   );
@@ -389,8 +393,7 @@ function priceToPct(price: string): number {
 
 function friendlyError(
   status: number,
-  body: { error?: string; message?: string },
-  hidePaper = false
+  body: { error?: string; message?: string }
 ): string {
   if (body.message) return body.message;
   switch (body.error) {
@@ -407,9 +410,7 @@ function friendlyError(
     case "PRICE_INVALID":
       return "Price is in a bad state — try again in a moment.";
     case "RATE_LIMITED":
-      return hidePaper
-        ? "Bet limit reached for this hour — try again in a bit."
-        : "Paper-bet limit reached for this hour — try again in a bit.";
+      return "Paper-bet limit reached for this hour — try again in a bit.";
     case "VALIDATION":
       return "Something about that stake didn't pass validation.";
     default:

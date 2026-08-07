@@ -1101,7 +1101,10 @@ export function LivePredictionCard({
             <span className="font-bold">
               {/* Success copy stays honest: fills from the AMM modal
                   are paper-ledger entries, never real-money fills. */}
-              {isPaper ? "Paper bet placed" : "Bet placed"} — $
+              {/* Keyed off the MARKET, never off hidePaper: the Terminal embed
+              may drop the chip for density but must not tell the user a
+              play-money fill was a real one. */}
+            {isPaperMarket(market) ? "Paper bet placed" : "Bet placed"} — $
               {successBanner.stake.toLocaleString()} on{" "}
               {successBanner.outcomeLabel} for{" "}
               {successBanner.shares.toFixed(2)} shares.
