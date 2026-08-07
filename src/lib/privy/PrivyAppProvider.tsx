@@ -295,6 +295,21 @@ function ensureSessionWallet(): void {
 }
 
 /**
+ * Publish an embedded address that was just persisted to the profile row.
+ *
+ * The session wallet is resolved ONCE per page load, so a back-fill (see
+ * `usePrivyWallet`) would otherwise be invisible until a reload — every
+ * surface reading `addressSource` would keep saying the profile has no
+ * wallet even though it now does. Narrow on purpose: it only ever moves
+ * the state from "resolved with no address" to "resolved, embedded", and
+ * never manufactures a session that `ensureSessionWallet` did not find.
+ */
+export function noteEmbeddedWalletBackfilled(address: string): void {
+  if (sessionWallet.status !== "resolved" || sessionWallet.address) return;
+  setSessionWallet({ status: "resolved", address, field: "embedded" });
+}
+
+/**
  * The signed-in user's stored wallet address, resolved once per page
  * load. Read by `useSigmaWallet()`; exported so a debugging surface can
  * see it directly.
