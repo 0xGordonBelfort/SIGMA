@@ -156,6 +156,9 @@ export function ProfileHeader({
   // figure in it (price, status) comes from the server, never from here.
   const [subs, setSubs] = useState<SubsStatus | null>(null);
   const [subsOpen, setSubsOpen] = useState(false);
+  /** The status fetch FAILED, as distinct from "this account sells
+   *  nothing". Collapsing the two is what hid the cancel control. */
+  const [subsError, setSubsError] = useState(false);
   const [points, setPoints] = useState(user.points);
   const router = useRouter();
   // Wallet copy is now handled inline by <WalletMenu> per-chain.
@@ -189,14 +192,34 @@ export function ProfileHeader({
   // sheet it opens can never disagree; refetched through onChanged after
   // a subscribe or a cancel.
   const loadSubs = useCallback(async () => {
+    const NONE: SubsStatus = {
+      enabled: false,
+      priceUsd: null,
+      subscribed: false,
+      subStatus: null,
+    };
+    setSubsError(false);
     try {
       const res = await fetch(`/api/creator-subs/${user.username}`);
-      const data = res.ok ? ((await res.json()) as SubsStatus) : null;
-      setSubs(
-        data ?? { enabled: false, priceUsd: null, subscribed: false, subStatus: null }
-      );
+      if (res.ok) {
+        setSubs((await res.json()) as SubsStatus);
+        return;
+      }
+      // 404 is this route's honest "no subscription product here" and is
+      // NOT a failure. Every other status is — and must not be laundered
+      // into a clean "you're not subscribed", because that state renders
+      // an ordinary Follow profile and takes the manage/cancel chip with
+      // it. This header owns the app's only cancel path; a 500 must never
+      // be able to hide it from someone who is actually paying.
+      if (res.status === 404) {
+        setSubs(NONE);
+        return;
+      }
+      setSubs(null);
+      setSubsError(true);
     } catch {
-      setSubs({ enabled: false, priceUsd: null, subscribed: false, subStatus: null });
+      setSubs(null);
+      setSubsError(true);
     }
   }, [user.username]);
 
@@ -760,6 +783,24 @@ export function ProfileHeader({
         {dmError && (
           <p role="alert" className="mt-3 text-[12.5px] text-red-400">
             {dmError}
+          </p>
+        )}
+        {/* Subscription status couldn't be read. Say so and offer a retry
+            rather than rendering a confident "not subscribed" — the same
+            error+Retry shape CreatorSubsCard and PanelMembershipTab use.
+            Without this the manage/cancel chip just silently vanishes. */}
+        {subsError && !isOwner && (
+          <p role="alert" className="mt-3 text-[12.5px] text-red-400">
+            Couldn&apos;t load subscription status — if you subscribe to
+            @{user.username}, your manage and cancel controls are hidden
+            until this loads.{" "}
+            <button
+              type="button"
+              onClick={() => void loadSubs()}
+              className="font-bold text-white hover:text-green-300"
+            >
+              Retry
+            </button>
           </p>
         )}
 

@@ -32,6 +32,15 @@ export interface RoomConnection {
   toggleMic: () => Promise<void>;
   toggleCam: () => Promise<void>; // VIDEO rooms only
   error: string | null;
+  /** Set ONLY when `error === "SUBSCRIBER_ONLY"`. The token route returns
+   *  the creator handle and monthly price alongside the code (see
+   *  LiveKitAudioWrapper, which has read them since phase 3); this hook
+   *  used to drop them one line after arrival, which is why the v2 room
+   *  could show a denial sentence but never a price or a Subscribe CTA. */
+  gate: { creatorUsername: string | null; priceUsd: number | null } | null;
+  /** Re-mint the token after a successful subscribe — joins without a
+   *  page reload, the same trick LiveKitAudioWrapper's retryNonce does. */
+  retry: () => void;
   /** Wired to <LiveKitRoom> by RoomAudioProvider. */
   onConnected: () => void;
   onDisconnected: () => void;
@@ -49,6 +58,9 @@ export function useRoomConnection(
   const [error, setError] = useState<string | null>(null);
   const [micOn, setMicOn] = useState(false);
   const [camOn, setCamOn] = useState(false);
+  const [gate, setGate] = useState<RoomConnection["gate"]>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const retry = useCallback(() => setRetryNonce((n) => n + 1), []);
 
   const serverUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL ?? null;
 
@@ -63,6 +75,7 @@ export function useRoomConnection(
     let cancelled = false;
     setStatus("connecting");
     setError(null);
+    setGate(null);
     fetch(`/api/streams/${streamId}/token`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -80,6 +93,13 @@ export function useRoomConnection(
           setToken(null);
           setError(d.error ?? "TOKEN_FAILED");
           setStatus("failed");
+          // SUBSCRIBER_ONLY carries the two fields the gate needs to sell.
+          if (d.error === "SUBSCRIBER_ONLY") {
+            setGate({
+              creatorUsername: d.creatorUsername ?? null,
+              priceUsd: d.priceUsd ?? null,
+            });
+          }
         }
       })
       .catch((e) => {
@@ -91,7 +111,7 @@ export function useRoomConnection(
     return () => {
       cancelled = true;
     };
-  }, [streamId, asHost, enabled, serverUrl]);
+  }, [streamId, asHost, enabled, serverUrl, retryNonce]);
 
   // Publish intent. <LiveKitRoom audio={micOn} video={camOn}> applies these.
   // For audience the server grants deny publish, so flipping them locally
@@ -126,6 +146,8 @@ export function useRoomConnection(
     toggleMic,
     toggleCam,
     error,
+    gate,
+    retry,
     onConnected,
     onDisconnected,
     onConnectError,

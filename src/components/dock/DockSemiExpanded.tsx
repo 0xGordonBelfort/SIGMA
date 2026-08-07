@@ -193,9 +193,13 @@ import {
   // Round 42: the creator-token row carries HeaderActionRow's full tile
   // set, which includes Creator Rewards — the one icon the pre-sale row
   // legitimately had to drop (no fee stream before launch).
+  Heart,
   HandCoins,
   Link2,
   Maximize2,
+  // 2026-08-06 — the launch bar mirrors the Predictions row slot for slot,
+  // which means it carries a 📣 Call.
+  Megaphone,
   // Round 44 — the launch engagement bar's two non-heart controls.
   MessageCircle,
   Repeat2,
@@ -204,6 +208,18 @@ import {
   TrendingUp,
   UserRound,
 } from "lucide-react";
+// 2026-08-06 — the launch engagement row is built from the PREDICTIONS row's
+// own primitives so the two cannot drift. Exported for this call site; nothing
+// about the Predictions render changed.
+import {
+  EngagementButton,
+  formatEngagementCount,
+} from "@/components/prediction-markets/MarketEngagementRow";
+import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
+import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
+import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
+import { postCallout } from "@/lib/launchpad/postCallout";
 import { cn } from "@/lib/utils";
 import { useTradePresets } from "@/lib/launchpad/tradePresets";
 import {
@@ -235,10 +251,9 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 // ── Round 44: the launch engagement bar is ASSEMBLED, not written. ─────
 // Every piece below is a live, shipped component doing the same job on
-// another surface — the row is the same recipe CreatorTokenTimelineList
-// already ships for a launch (CueCardReactions on a lifted
-// useCardEngagement store, then the row's own triggers, then CueCardMenu).
-import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
+// another surface. 2026-08-06: the launch bar's heart + diamond are no longer
+// one CueCardReactions — they are separate slots built from the Predictions
+// row's own EngagementButton, so the two bars share one metric layout.
 import { CueCardMenu } from "@/components/cuecards/CueCardMenu";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 // The launch heart/diamond BASELINES the cue cards themselves render, so
@@ -943,13 +958,6 @@ function DockSessionDiamondTile() {
   );
 }
 
-/** Trigger chrome shared by the bar's repost + comment buttons. Copied
- *  from CueCardMenu's own TRIGGER_CLASS (module-private there) so the
- *  three controls at the right end of the bar are one object visually —
- *  24px chip, inset hairline, lift on hover, squash on press. */
-const DOCK_BAR_TRIGGER =
-  "grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-white/10 hover:text-white hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)] active:scale-90 disabled:opacity-50";
-
 /** THE LAUNCH ENGAGEMENT BAR — the pre-sale + creator-token equivalent of
  *  the market's MarketEngagementRow.
  *
@@ -1031,6 +1039,16 @@ function DockLaunchEngagementRow({
   // share button uses). `done` is only set on a resolved call.
   const [reposting, setReposting] = useState(false);
   const [reposted, setReposted] = useState(false);
+  // ♥ and ◆ are separate slots in this row (they used to be one
+  // CueCardReactions), so the heart reports BOTH rects itself — the reward
+  // flight still starts at the ♥ and lands on the ◆, unchanged.
+  const heartRef = useRef<HTMLSpanElement>(null);
+  const diamondRef = useRef<HTMLSpanElement>(null);
+  // The 📣 slot, mirroring the Predictions row: a global 6h cooldown read
+  // BEFORE the composer opens, so the control is a countdown rather than a
+  // button that fails at POST time.
+  const callCooldown = useCalloutCooldownRemaining();
+  const [callOpen, setCallOpen] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -1064,43 +1082,162 @@ function DockLaunchEngagementRow({
     if (ok) setReposted(true);
   }, [launch, repost, reposting]);
 
+  // The callout submit, lifted verbatim from the feed's creator-token rows so
+  // the two surfaces record a call identically. It THROWS on a real failure so
+  // the composer stays open with the thesis intact; a 429 resolves instead, so
+  // hitting the cooldown closes cleanly with an honest toast.
+  const submitCall = useCallback(
+    async (quote: string) => {
+      const result = await postCallout({
+        subjectKind: "TOKEN",
+        subjectId: launch.mint,
+        subjectName: launch.name,
+        quote,
+      });
+      if (!result.ok) {
+        showToast(
+          <span>
+            On cooldown — you can call again in{" "}
+            <b>{formatCalloutCooldown(result.remainingMs)}</b>.
+          </span>
+        );
+      }
+      setCallOpen(false);
+    },
+    [launch.mint, launch.name, showToast]
+  );
+
+  const hearts = heartsOf(launch.mint, items[0].hearts);
+  const diamonds = diamondsOf(launch.mint, items[0].diamonds);
+  const hearted = isHearted(launch.mint);
+
   return (
     <div
-      className={cn(CARD, "px-2 py-1")}
+      className={cn(CARD, "px-2 py-1.5")}
       data-testid="dock-semi-launch-engagement"
     >
-      <div className="flex items-center gap-2.5">
-        <CueCardReactions
-          id={launch.mint}
-          hearts={heartsOf(launch.mint, items[0].hearts)}
-          diamonds={diamondsOf(launch.mint, items[0].diamonds)}
-          hearted={isHearted(launch.mint)}
-          onHeart={onHeart}
-          className="min-w-0 flex-1"
-        />
-        <button
-          type="button"
-          onClick={() => void onRepost()}
-          disabled={reposting}
-          aria-label={`Repost this ${subject}`}
-          title={
-            reposted
-              ? `Reposted $${launch.ticker} to your timeline.`
-              : `Repost $${launch.ticker} — posts its Q-card to your timeline.`
+      {/* ⚠️ THIS ROW IS A DELIBERATE MIRROR OF THE PREDICTIONS ROW, slot for
+          slot (founder 2026-08-06: "match the exact metric layout used in the
+          Predictions semi-expanded modal").
+          MarketEngagementRow's compact variant is
+          `justify-between` with six slots in ITS documented founder order —
+          heart · repost · comment · callout · ◆ · ⋮ — so that is the order,
+          the spacing and the typography here too, and the two side buttons are
+          literally its own exported EngagementButton rather than a lookalike
+          that would drift the first time either was touched.
+
+          WHAT IT DOES NOT COPY IS THE DATA, because a launch is not a market.
+          EngagementButton prints its count ONLY when count > 0, which is what
+          lets this row be structurally identical without inventing anything:
+          ♥ and ◆ carry the launch's real figures (the /api/cue-hearts ledger
+          via useCardEngagement), and repost / comment / call pass 0 and render
+          icon-only because nothing in this app aggregates posts-quoting-a-mint
+          or calls-on-a-mint. The Predictions row does exactly the same with
+          its own Call, which is hardcoded to `count={0}`.
+
+          The ♥+◆ pair used to be ONE <CueCardReactions/>, whose own
+          justify-between put ◆ in the middle of this row instead of
+          second-to-last. Splitting them is the whole layout change; the heart's
+          DiamondRewards flight is preserved by reporting the same
+          {heartRect, diamondRect} pair that component reported. */}
+      <div className="flex items-center justify-between">
+        {/* The wrapper carries the ref, not the button — EngagementButton is a
+            plain function component, and this is also exactly how the
+            Predictions row anchors its own heart. */}
+        <span ref={heartRef} className="relative inline-flex">
+          <EngagementButton
+            icon={
+              <Heart
+                size={13}
+                className={hearted ? "fill-rose-400 text-rose-400" : ""}
+                strokeWidth={2}
+              />
+            }
+            count={hearts}
+            active={hearted}
+            activeClass="text-rose-300"
+            label={hearted ? "Unheart" : "Heart"}
+            onClick={() =>
+              onHeart(launch.mint, {
+                heartRect: heartRef.current?.getBoundingClientRect() ?? null,
+                diamondRect:
+                  diamondRef.current?.getBoundingClientRect() ?? null,
+              })
+            }
+            compact
+          />
+        </span>
+        <EngagementButton
+          icon={
+            <Repeat2
+              size={14}
+              className={reposted ? "text-emerald-300" : ""}
+              strokeWidth={2}
+            />
           }
-          className={cn(DOCK_BAR_TRIGGER, reposted && "text-emerald-300")}
-        >
-          <Repeat2 size={14} />
-        </button>
-        <button
-          type="button"
+          count={0}
+          active={reposted}
+          activeClass="text-emerald-300"
+          label="Repost"
+          onClick={() => void onRepost()}
+          compact
+        />
+        <EngagementButton
+          icon={<MessageCircle size={13} strokeWidth={2} />}
+          count={0}
+          active={false}
+          activeClass="text-blue-300"
+          label="Reply"
           onClick={() => openQuote(launch)}
-          aria-label={`Comment on this ${subject}`}
-          title={`Comment on $${launch.ticker} — opens the composer and posts your take with the token card attached.`}
-          className={DOCK_BAR_TRIGGER}
+          compact
+        />
+        {/* Call — the same two states the Predictions row has: a disabled
+            countdown chip while the GLOBAL 6h callout cooldown runs, else the
+            trigger. Same copy, same formatter, same sizes. It opens the
+            quote-first composer; the callout is only recorded when the user
+            submits a thesis from it, which is the shipped behaviour on the
+            feed's creator-token rows. */}
+        {callCooldown > 0 ? (
+          <button
+            type="button"
+            disabled
+            aria-label={`On cooldown — call again in ${formatCalloutCooldown(
+              callCooldown
+            )}`}
+            title={`On cooldown — call again in ${formatCalloutCooldown(
+              callCooldown
+            )}`}
+            className="inline-flex items-center gap-1 text-ink-600 cursor-not-allowed"
+          >
+            <Megaphone size={14} strokeWidth={2} />
+            <span className="font-bold tabular-nums text-[10px]">
+              {formatCalloutCooldown(callCooldown)}
+            </span>
+          </button>
+        ) : (
+          <EngagementButton
+            icon={<Megaphone size={14} strokeWidth={2} />}
+            count={0}
+            active={false}
+            activeClass="text-green-300"
+            label="Call"
+            onClick={() => setCallOpen(true)}
+            compact
+          />
+        )}
+        {/* ◆ — borderless green metric, second-to-last. Byte-identical
+            classes to the Predictions row's diamond chip. */}
+        <span
+          ref={diamondRef}
+          data-testid="engagement-diamonds"
+          className="inline-flex items-center gap-1 text-[10px] font-bold tabular-nums text-green-300"
+          title={`${diamonds.toLocaleString()} diamond reward points`}
         >
-          <MessageCircle size={14} />
-        </button>
+          <DiamondGlyph size={11} glow />
+          <span key={diamonds} className="sigma-count-pop">
+            {formatEngagementCount(diamonds)}
+          </span>
+        </span>
         <CueCardMenu
           label={launch.name}
           displayName={`$${launch.ticker}`}
@@ -1114,6 +1251,23 @@ function DockLaunchEngagementRow({
           onToast={showToast}
         />
       </div>
+      {/* The callout composer — one instance, keyed to this launch. Quote-first,
+          exactly as the feed's creator-token rows mount it. */}
+      {callOpen && (
+        <MarketQuoteComposer
+          open
+          onClose={() => setCallOpen(false)}
+          market={launchToPredictionShape(launch)}
+          onSubmit={submitCall}
+          calloutMode
+          title="Make your call"
+          ctaLabel="📣 Call it"
+          ctaBusyLabel="Calling…"
+          placeholder="Add your thesis (optional)…"
+          dialogLabel="Make your call"
+          icon={<Megaphone size={14} className="text-green-300" />}
+        />
+      )}
       {/* Both portal to <body>; they are rendered here so their lifetime is
           the bar's. */}
       {composer}

@@ -1204,7 +1204,12 @@ export function MarketEngagementRow({
   );
 }
 
-function EngagementButton({
+/** EXPORTED so the Docking Station's LAUNCH engagement row can be built from
+ *  the exact same primitive as this one, rather than a hand-rolled lookalike
+ *  that would drift (founder 2026-08-06: the token / pre-sale bars must match
+ *  this row's metric layout exactly). Nothing about this component changed —
+ *  only the keyword. */
+export function EngagementButton({
   icon,
   count,
   active,
@@ -1283,7 +1288,9 @@ function isToggleKind(k: string): k is "HEART" | "REPOST" | "BOOKMARK" {
 /** Same compact-count formatter pattern used elsewhere in the
  *  prediction-markets surface (heart counter on the pinned card,
  *  etc.). Keeps the engagement row narrow at high counts. */
-function formatEngagementCount(n: number): string {
+/** Exported alongside EngagementButton for the same reason — the dock's launch
+ *  row must format its counts identically. */
+export function formatEngagementCount(n: number): string {
   if (!Number.isFinite(n)) return "0";
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 10_000) return `${Math.round(n / 1_000)}K`;

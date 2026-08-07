@@ -123,19 +123,42 @@ export function CreatorSubscribeModal({
 
   const signerReady = readWindowSigner() !== null;
   const walletConnected = wallet.ready && !!wallet.address;
+  /** A null balance means UNKNOWN — still in flight, or the RPC refused
+   *  (lib/privy/balances returns null on failure rather than throwing).
+   *  It does NOT mean zero. Treating it as zero is how a funded buyer got
+   *  told "Not enough USDC": the gate below read null as "not short" and
+   *  left the button live, while pay() coerced the same null to 0 and
+   *  refused. Both now read it as "don't know yet" — the CTA waits. */
+  const balancesUnknown =
+    walletConnected && (wallet.usdcBalance === null || wallet.solBalance === null);
   const usdcShort =
     walletConnected &&
     priceUsd != null &&
     wallet.usdcBalance !== null &&
     wallet.usdcBalance < priceUsd;
-  const canPay = walletConnected && signerReady && !usdcShort;
+  const canPay =
+    walletConnected && signerReady && !balancesUnknown && !usdcShort;
   const hint = !walletConnected
     ? "Connect your Sigma Wallet to subscribe."
     : !signerReady
       ? "Wallet signer not ready — sign in again."
-      : usdcShort
-        ? `Not enough USDC — $${priceUsd} needed.`
-        : null;
+      : balancesUnknown
+        ? "Checking your wallet balance…"
+        : usdcShort
+          ? `Not enough USDC — $${priceUsd} needed.`
+          : null;
+
+  // The balance hook fetches once per address with no retry, so a single
+  // RPC hiccup would otherwise park the CTA on "Checking…" for the life of
+  // the page. Re-ask on every open — closing and reopening the sheet is the
+  // recovery, and it costs one RPC call rather than a poll.
+  useEffect(() => {
+    if (!open || demo || !balancesUnknown) return;
+    void wallet.refresh();
+    // Deliberately keyed on `open` alone: this is a one-shot nudge per
+    // opening, not a poll that would hammer a rate-limited RPC.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, demo]);
 
   async function claim(signature: string, walletAddress: string) {
     const res = await fetch(`/api/creator-subs/${creator.username}/checkout`, {
@@ -209,7 +232,10 @@ export function CreatorSubscribeModal({
       if (!sender || !signer) {
         throw new Error("Sigma Wallet isn't ready to sign — sign in again.");
       }
-      if ((wallet.usdcBalance ?? 0) < init.amountUsd) {
+      // Only refuse on a balance we actually KNOW. An unknown balance (RPC
+      // down) must not masquerade as an empty wallet — let the transfer go
+      // to the chain, which refuses an underfunded transfer authoritatively.
+      if (wallet.usdcBalance !== null && wallet.usdcBalance < init.amountUsd) {
         throw new Error(`Not enough USDC — $${init.amountUsd} needed.`);
       }
 
@@ -250,7 +276,9 @@ export function CreatorSubscribeModal({
         );
       }
       const solNeeded = USDC_FEE_FLOOR_SOL + missingAtas * ATA_RENT_SOL;
-      if ((wallet.solBalance ?? 0) < solNeeded) {
+      // Same rule as the USDC leg — an unknown SOL balance is not zero, and
+      // "You need ~0.0000 SOL" was the tell that it was being read as one.
+      if (wallet.solBalance !== null && wallet.solBalance < solNeeded) {
         throw new Error(
           `You need ~${solNeeded.toFixed(4)} SOL in your Sigma Wallet to cover network fees for this payment.`
         );

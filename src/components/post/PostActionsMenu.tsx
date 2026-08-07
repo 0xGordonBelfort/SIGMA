@@ -5,7 +5,15 @@
 // Author-only options (edit/delete/pin/highlight/reply audience/disclosure/
 // promo) only show when viewerUserId === author.id. Edit specifically
 // disappears 10 minutes after creation — the server enforces the same window.
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import {
   MoreHorizontal,
@@ -26,6 +34,108 @@ import {
 } from "lucide-react";
 
 const EDIT_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * PortalDropdown — the ⋮ menu (and its two submenu panels), lifted OUT of the
+ * feed's scroll container.
+ *
+ * WHY. All three panels used to render inline as `absolute z-50 right-0
+ * bottom-full mb-2`. On /preview?view=foryou and /preview?view=profile the
+ * timeline scrolls inside `[data-testid="feed-scroll-region"]`
+ * (position:relative, overflow-y:auto, z-index:auto), whose clip box starts
+ * BELOW the trending carousel — so an upward-opening menu on a post near the
+ * top of the scroller is simply not painted. Measured on the identical defect
+ * in MarketEngagementRow: 147 of the menu's 154px fell outside the clip box and
+ * `document.elementFromPoint` over the menu's own rect returned the CAROUSEL's
+ * art span. That is overflow clipping, NOT z-order — the carousel's z-index is
+ * `auto` and the menu's was 50, so raising the number could never have helped.
+ *
+ * The house escape hatch (ItemActionsMenu, MarketEngagementRow): portal to
+ * document.body, position:fixed, menu tier z-[210] — above page chrome, still
+ * UNDER the reward flyer (z-[300]) and the modals (z-[320]). Anchor tracking
+ * recomputes on resize + capture-phase scroll so the menu stays glued to its
+ * trigger while the feed scrolls.
+ *
+ * NOTE the deliberate omission of `animate-sigma-fade-in`: that keyframe ends
+ * on `transform: translate(-50%, 0)` with fill-mode forwards (globals.css), a
+ * centering hack for `left-1/2` popovers that would park this right-aligned
+ * menu half its own width to the left. These panels never animated, and the
+ * house menu (ItemActionsMenu) doesn't either, so they stay un-animated.
+ *
+ * Dismissal stays with the caller's outside-mousedown effect — the portal node
+ * is handed back through `menuRef` so that effect can tell "inside the menu"
+ * from "outside".
+ */
+function PortalDropdown({
+  anchorRef,
+  menuRef,
+  ariaLabel,
+  children,
+}: {
+  /** The trigger wrapper the menu hangs off. */
+  anchorRef: React.RefObject<HTMLElement | null>;
+  /** Filled with the portaled menu node (outside-tap discrimination). */
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  ariaLabel: string;
+  children: ReactNode;
+}) {
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+
+  const recompute = useCallback(() => {
+    const anchor = anchorRef.current;
+    const menu = menuRef.current;
+    if (!anchor || !menu) return;
+    const a = anchor.getBoundingClientRect();
+    const m = menu.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // Same geometry the inline `bottom-full right-0 mb-2` produced: above the
+    // trigger, right edges aligned. Flip below when there is no room above,
+    // then clamp inside the viewport.
+    let top = a.top - m.height - 8;
+    if (top < 8) {
+      const below = a.bottom + 8;
+      top = below + m.height <= vh - 8 ? below : Math.max(8, vh - m.height - 8);
+    }
+    const left = Math.max(8, Math.min(a.right - m.width, vw - m.width - 8));
+    setPos((p) => (p && p.top === top && p.left === left ? p : { top, left }));
+  }, [anchorRef, menuRef]);
+
+  useLayoutEffect(() => {
+    recompute();
+  }, [recompute]);
+
+  useEffect(() => {
+    const onChange = () => recompute();
+    window.addEventListener("resize", onChange);
+    window.addEventListener("scroll", onChange, true);
+    return () => {
+      window.removeEventListener("resize", onChange);
+      window.removeEventListener("scroll", onChange, true);
+    };
+  }, [recompute]);
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={ariaLabel}
+      style={{
+        position: "fixed",
+        top: pos ? pos.top : 0,
+        left: pos ? pos.left : 0,
+        // Never flash at (0,0) before the first measure.
+        visibility: pos ? "visible" : "hidden",
+      }}
+      className="z-[210] w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm"
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
 
 type ReplyAudience = "PUBLIC" | "FOLLOWERS" | "MENTIONED";
 type ContentDisclosure = "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
@@ -67,16 +177,27 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
   const [submenu, setSubmenu] = useState<
     null | "replyAudience" | "disclosure"
   >(null);
+  /** Trigger wrapper — both the anchor the portaled panel is positioned
+   *  against and the "inside" half of the outside-click test. */
   const ref = useRef<HTMLDivElement>(null);
+  /** The portaled panel itself. Only ONE of the three panels (main menu,
+   *  reply-audience, disclosure) is mounted at a time — they are mutually
+   *  exclusive on `submenu` — so a single ref covers all of them.
+   *  It is REQUIRED, not optional: once the panel is portaled to
+   *  document.body it is no longer inside `ref`, so a mousedown landing on a
+   *  menu item would read as "outside", close the menu, and the button would
+   *  unmount before the click ever reached it. */
+  const menuRef = useRef<HTMLDivElement>(null);
 
   // Close on outside click.
   useEffect(() => {
     if (!open) return;
     function onClick(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-        setSubmenu(null);
-      }
+      const target = e.target as Node;
+      if (ref.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
+      setSubmenu(null);
     }
     document.addEventListener("mousedown", onClick);
     return () => document.removeEventListener("mousedown", onClick);
@@ -170,7 +291,11 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
       </button>
 
       {open && !submenu && !editing && (
-        <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm">
+        <PortalDropdown
+          anchorRef={ref}
+          menuRef={menuRef}
+          ariaLabel="Post actions"
+        >
           {/* Bookmark — first item: it's the only action here every
               viewer (not just the author) uses on every post. Keeps the
               amber active treatment the row's toggle had. */}
@@ -297,11 +422,16 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               }
             />
           )}
-        </div>
+        </PortalDropdown>
       )}
 
       {open && submenu === "replyAudience" && (
-        <SubmenuPanel title="Who can reply" onBack={() => setSubmenu(null)}>
+        <SubmenuPanel
+          anchorRef={ref}
+          menuRef={menuRef}
+          title="Who can reply"
+          onBack={() => setSubmenu(null)}
+        >
           {(
             [
               ["PUBLIC", "Everyone"],
@@ -332,6 +462,8 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
 
       {open && submenu === "disclosure" && (
         <SubmenuPanel
+          anchorRef={ref}
+          menuRef={menuRef}
           title="Content disclosure"
           onBack={() => setSubmenu(null)}
         >
@@ -415,16 +547,20 @@ function MenuItem({
 }
 
 function SubmenuPanel({
+  anchorRef,
+  menuRef,
   title,
   onBack,
   children,
 }: {
+  anchorRef: React.RefObject<HTMLElement | null>;
+  menuRef: React.RefObject<HTMLDivElement | null>;
   title: string;
   onBack: () => void;
   children: React.ReactNode;
 }) {
   return (
-    <div className="absolute z-50 right-0 bottom-full mb-2 w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm">
+    <PortalDropdown anchorRef={anchorRef} menuRef={menuRef} ariaLabel={title}>
       <div className="flex items-center gap-2 px-3 py-2 border-b border-ink-700">
         <button
           type="button"
@@ -441,7 +577,7 @@ function SubmenuPanel({
         </span>
       </div>
       {children}
-    </div>
+    </PortalDropdown>
   );
 }
 
