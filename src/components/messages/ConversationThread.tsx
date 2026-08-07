@@ -85,6 +85,14 @@ export function ConversationThread({
   // Set when a state update PREPENDS older history, so the auto-scroll
   // effect below skips its jump-to-bottom for that render.
   const prependingRef = useRef(false);
+  /** Mirror of `messages` for the realtime handler. The subscription is
+   *  registered once per conversation, so reading the `messages` state
+   *  directly inside it would capture the array as it was at subscribe time
+   *  and re-fetch a message the thread already has on every tick. */
+  const messagesRef = useRef<Message[]>([]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
   // Synchronous guard for the scroll-top fetch (scroll events fire far
   // faster than React re-renders the async loadingOlder state).
   const loadingOlderRef = useRef(false);
@@ -194,30 +202,59 @@ export function ConversationThread({
     const channel = supabase
       .channel(`dm:${conversationId}`)
       .on("broadcast", { event: "message" }, (payload) => {
-        const m = payload.payload as Message;
-        // The viewer is reading this thread right now — advance the
-        // server-side read cursor (GET /api/conversations/[id] marks the
-        // thread read + clears its MESSAGE bell notifications) so the
-        // sidebar row and Messages badge don't flag the open, visible
-        // thread as unread.
-        if (
-          m.sender.id !== currentUserId &&
-          document.visibilityState === "visible"
-        ) {
-          fetch(`/api/conversations/${conversationId}`).catch(() => {});
+        // The channel carries a SIGNAL, never content — `dm:{id}` is public
+        // until the RLS work lands, so the body and attachment are no longer
+        // put on it (see docs/realtime-channel-privacy.md). Validate the tick
+        // and pull the real message over the authenticated, participant-gated
+        // route instead.
+        const sig = payload.payload as { type?: string; messageId?: string };
+        if (sig?.type !== "new_message" || typeof sig.messageId !== "string") {
+          return;
         }
-        setMessages((prev) => {
-          if (prev.some((x) => x.id === m.id)) return prev;
-          // The sender receives an echo of its OWN message, and the broadcast
-          // can beat the awaited POST response. Swallow the matching optimistic
-          // temp row here so the message never renders twice, even transiently
-          // (the POST reconcile then finds the confirmed row already present).
-          const rest =
-            m.sender.id === currentUserId
-              ? prev.filter((x) => !(x.pending && x.body === m.body))
-              : prev;
-          return [...rest, m];
-        });
+        const messageId = sig.messageId;
+        // Already have it (our own POST reconciled first, or a duplicate
+        // tick) — no fetch, and nothing to mark read.
+        if (messagesRef.current.some((x) => x.id === messageId)) return;
+
+        void (async () => {
+          try {
+            const res = await fetch(
+              `/api/conversations/${conversationId}/messages?limit=20`,
+              { credentials: "same-origin" }
+            );
+            if (!res.ok) return;
+            const data = (await res.json()) as { messages?: Message[] };
+            const fetched = data.messages?.find((x) => x.id === messageId);
+            if (!fetched) return;
+
+            // Read-cursor semantics are unchanged from when the body rode the
+            // channel: only somebody ELSE's message, only while the tab is
+            // visible. GET /api/conversations/[id] is what advances the cursor
+            // and clears the MESSAGE bells; the messages route above does not,
+            // which is why the fetch happens first and this check second.
+            if (
+              fetched.sender.id !== currentUserId &&
+              document.visibilityState === "visible"
+            ) {
+              fetch(`/api/conversations/${conversationId}`).catch(() => {});
+            }
+
+            setMessages((prev) => {
+              if (prev.some((x) => x.id === fetched.id)) return prev;
+              // The sender gets a tick for its OWN message and it can beat the
+              // awaited POST response. Swallow the matching optimistic temp row
+              // so the message never renders twice, even transiently.
+              const rest =
+                fetched.sender.id === currentUserId
+                  ? prev.filter((x) => !(x.pending && x.body === fetched.body))
+                  : prev;
+              return [...rest, fetched];
+            });
+          } catch {
+            // A dropped tick costs a message until the next one or a reload;
+            // it must never surface as an error in the thread.
+          }
+        })();
       })
       .subscribe();
 
