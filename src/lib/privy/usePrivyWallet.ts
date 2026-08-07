@@ -42,6 +42,7 @@ import {
   fetchSigmaWalletBalances,
 } from "@/lib/privy/balances";
 import {
+  noteEmbeddedWalletBackfilled,
   usePrivyMounted,
   usePrivySdkStatus,
   usePrivySnapshot,
@@ -147,6 +148,54 @@ export function useSigmaWallet(): SigmaWallet {
   useEffect(() => {
     void loadBalances();
   }, [loadBalances]);
+
+  /**
+   * BACK-FILL: Privy has an embedded wallet but the profile row does not.
+   *
+   * `embeddedWalletAddress` had exactly one writer — the signup bootstrap
+   * call — and no repair anywhere. When Privy provisions the wallet more
+   * slowly than that call, the column stays null permanently, and nothing
+   * ever notices: `points.ts` builds `tradeWallets` from
+   * [embeddedWalletAddress, walletAddress], so an empty pair means the
+   * account earns ZERO trading diamonds forever, silently, and it drops out
+   * of every wallet-to-user lookup (bounty payouts, super chats, whitelist
+   * checks, referral attribution).
+   *
+   * Deliberately narrow — this repairs, it never reassigns:
+   *   • only when the server ANSWERED and reported no address
+   *     (`status === "resolved" && !session.address`), never on
+   *     idle/loading/no-session/error, so a failed lookup cannot be
+   *     mistaken for an empty column;
+   *   • only when Privy actually has an address;
+   *   • at most one attempt per address per page load.
+   * PATCH /api/me re-validates the address server-side and answers 409 on a
+   * unique collision, so the worst case is a no-op.
+   */
+  const backfilledRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!privyAddress) return;
+    if (session.status !== "resolved" || session.address) return;
+    if (backfilledRef.current === privyAddress) return;
+    backfilledRef.current = privyAddress;
+    let cancelled = false;
+    void fetch("/api/me", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ embeddedWalletAddress: privyAddress }),
+    })
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        noteEmbeddedWalletBackfilled(privyAddress);
+      })
+      .catch(() => {
+        // Never block a wallet surface on the repair; the next page load
+        // retries, and the address is still usable from Privy meanwhile.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [privyAddress, session.status, session.address]);
 
   // Privy not configured at all. The stored profile address is still the
   // user's wallet, so keep serving it (display-only, no actions) rather
