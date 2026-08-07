@@ -2280,7 +2280,18 @@ async function checkCurveWhitelist(
 /** Buy/Sell trade panel — the big $0, balance, Add SOL, preset chips.
  *  Round 29 (ws3): exported — the Terminal's Creators/Pre-Sales right
  *  rail mounts it (inside a Tv2TokenProvider) as its swap panel. */
-export function TradePanel() {
+export function TradePanel({
+  /** Optional slot rendered immediately ABOVE the balance row.
+   *
+   *  The dock's semi-view used to state the active slippage on a "TRADE"
+   *  band above the whole ticket. The founder moved that indicator to sit
+   *  above the balance section instead, which is inside this component —
+   *  hence a slot rather than something the dock can wrap. Omitted (the V2
+   *  page, every other caller) renders exactly as before. */
+  aboveBalance,
+}: {
+  aboveBalance?: React.ReactNode;
+} = {}) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
   const [pctPreset, setPctPreset] = useState<string | null>(null);
@@ -2515,6 +2526,8 @@ export function TradePanel() {
           {unit} <ArrowUpDown size={12} />
         </button>
       </div>
+
+      {aboveBalance}
 
       {/* Balance row */}
       <div className="flex items-center justify-between text-[12.5px]">
