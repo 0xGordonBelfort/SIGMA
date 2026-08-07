@@ -373,6 +373,7 @@ export function LaunchDetailModal({
   // views (Voice/Studio get their own composer from the embedded
   // live room). Reset whenever the modal closes or swaps view.
   const [superChatOpen, setSuperChatOpen] = useState(false);
+  const liveStreamId = realStreamId(launch);
   useEffect(() => {
     if (!open) setSuperChatOpen(false);
   }, [open]);
@@ -1532,16 +1533,50 @@ export function LaunchDetailModal({
               }}
               anyDrawerOpen={superChatOpen || chatOpen || presaleOpen}
             />
-            {superChatOpen && (
-              <SuperChatComposer
-                streamId={
-                  launch.activeStreamId ?? `sigma-live-${launch.mint}`
-                }
-                hostUsername={launch.creator}
-                hostWalletAddress={launch.creatorWallet ?? null}
-                onClose={() => setSuperChatOpen(false)}
-              />
-            )}
+            {/* Super Chat is the real two-phase USDC rail. It only mounts
+                against a REAL stream row — see `liveStreamId`. Without one
+                the tip has nowhere to land, so say that instead of taking
+                the money and posting it to a synthesized id. */}
+            {superChatOpen &&
+              (liveStreamId ? (
+                <SuperChatComposer
+                  streamId={liveStreamId}
+                  hostUsername={launch.creator}
+                  hostWalletAddress={launch.creatorWallet ?? null}
+                  onClose={() => setSuperChatOpen(false)}
+                />
+              ) : (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Super Chat unavailable"
+                  className="absolute inset-0 z-[60] flex items-center justify-center bg-black/70 px-6 backdrop-blur-sm"
+                  onClick={() => setSuperChatOpen(false)}
+                >
+                  <div
+                    className="w-full max-w-[320px] rounded-2xl border border-ink-600 bg-ink-900 px-5 py-5 text-center"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="mx-auto mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full border-2 border-green-400/60 text-[20px] font-extrabold leading-none text-green-400">
+                      Σ
+                    </div>
+                    <h3 className="text-[15px] font-extrabold text-white">
+                      No live room to tip
+                    </h3>
+                    <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">
+                      There&apos;s no live room attached to {launch.ticker} to
+                      send a tip to. Nothing has been charged.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSuperChatOpen(false)}
+                      className="mt-4 h-9 w-full rounded-xl bg-ink-800 text-[13px] font-extrabold text-white transition hover:bg-ink-700"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              ))}
             {/* Tokenized Agent dashboard — creator-only (gated by showAgent
                 on the bubble that opens it; the API re-checks ownership). */}
             {showAgent && (
@@ -1577,6 +1612,9 @@ export function LaunchDetailModal({
                   setChatOpen(false);
                   setSwapToken(null);
                 }}
+                // NON-MONEY: chat channel key. Still falls back to the
+                // synthesized id — a token with no live row gets its own
+                // client-side chat namespace rather than a payment target.
                 streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
                 currentUser={currentUser}
                 // Render the signed-in user's own messages with their avatar
@@ -1639,6 +1677,7 @@ export function LaunchDetailModal({
                     setRecordedVideoUrl(null);
                   }}
                   space={{
+                    // NON-MONEY: clip-studio space identity.
                     id: launch.activeStreamId ?? `sigma-live-${launch.mint}`,
                     title: launch.name,
                     backgroundUrl: null,
@@ -3042,6 +3081,27 @@ function mockViewerCount(seed: string): number {
  *  reappear with the normal fade transitions. */
 const PinnedDrawerOpenContext = createContext(false);
 
+/**
+ * The REAL stream row backing a token's live session, or null.
+ *
+ * TWO ways this used to be fake, both of which reached the money rail:
+ *   1. a synthesized `sigma-live-${mint}` fallback when the field was unset;
+ *   2. the field ITSELF — every producer in the codebase writes a
+ *      `sigma-live-*` fixture (fakeLaunches.ts:225/309/457 and
+ *      demoLaunches.ts:267/298), and `GET /api/streams/sigma-live-goat` 404s.
+ *      So a null-check alone passes exactly the tokens that render a LIVE
+ *      pill, which is the worst possible set to let through.
+ *
+ * Real Stream ids are cuids and never carry that prefix, so rejecting the
+ * namespace is safe once the indexer produces genuine rows.
+ */
+function realStreamId(
+  launch: { activeStreamId?: string | null } | null | undefined
+): string | null {
+  const id = launch?.activeStreamId;
+  return id && !id.startsWith("sigma-live-") ? id : null;
+}
+
 function PinnedTokenDrawer({
   launch,
   fill = false,
@@ -3091,6 +3151,9 @@ function PinnedTokenDrawer({
   onOpenRequests?: () => void;
   children: ReactNode;
 }) {
+  // Same rule as the modal above: the charity editor PATCHes
+  // /api/streams/{id}, so it needs a REAL stream row, not a fixture id.
+  const liveStreamId = realStreamId(launch);
   const [expanded, setExpanded] = useState(false);
   // Whether the launch is currently pinned in the drawer, and
   // whether it's overlaid on the video. Reset whenever the modal
@@ -3212,6 +3275,7 @@ function PinnedTokenDrawer({
                 isHost={isCreator}
                 viewMode={launch.liveMode === "audio" ? "AUDIO" : "STAGE"}
                 endSpace={() => {}}
+                // NON-MONEY: live-room chrome identity.
                 streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
                 title={launch.name}
                 onTapHostInfo={() => setHostInfoOpen(true)}
@@ -3553,7 +3617,13 @@ function PinnedTokenDrawer({
               open
               onOpenChange={setHostInfoOpen}
               showTrigger={false}
-              streamId={launch.activeStreamId ?? `sigma-live-${launch.mint}`}
+              // streamId here drives saveCharity()'s PATCH /api/streams/{id},
+              // not a read. Handing it a fixture id made Save fail with a
+              // visible 404; handing it `undefined` made Save do nothing at
+              // all (its body opens `if (!streamId) return;`). Pass the real
+              // id or nothing, and gate the editor on the same condition so
+              // no control renders that cannot act.
+              streamId={liveStreamId ?? undefined}
               username={launch.creator}
               displayName={launch.mockHost?.displayName ?? launch.creator}
               avatarUrl={
@@ -3573,7 +3643,9 @@ function PinnedTokenDrawer({
               // Host mode so the full panel renders like the other live
               // modals: the charity-wallet editor + the HOST CONTROLS
               // section (Transfer Host / Hand Off & Leave) at the bottom.
-              isCreator
+              // The charity editor is gated on a real stream id — its Save
+              // PATCHes /api/streams/{id} and cannot work without one.
+              isCreator={liveStreamId != null}
               isCurrentHost
               onOpenTransferHost={() => setTransferPickerMode("transfer")}
               onOpenHandOffLeave={() => setTransferPickerMode("handoff")}
