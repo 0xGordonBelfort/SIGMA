@@ -156,10 +156,31 @@ export async function POST(
     sender: message.sender,
   };
 
-  // Broadcast to dm:{id} channel for real-time delivery to recipients
+  // SIGNAL ONLY — never the message itself.
+  //
+  // `dm:{id}` is a default-PUBLIC Supabase Realtime channel (no channel in
+  // this app passes `{ config: { private: true } }`, and doing so requires
+  // RLS policies on realtime.messages that do not exist yet — see
+  // docs/realtime-channel-privacy.md). This used to put the message BODY and
+  // ATTACHMENT on that channel, so anyone who learned a conversation id could
+  // subscribe and read the conversation in real time.
+  //
+  // The wire now carries only a "something arrived" tick. The client fetches
+  // the content over GET /api/conversations/[id]/messages, which requires the
+  // session cookie and asserts participation. Nothing here identifies the
+  // sender or the recipients either — an eavesdropper on the topic learns
+  // that a message exists and when, and nothing else.
   await supabaseAdmin
     .channel(`dm:${id}`)
-    .send({ type: "broadcast", event: "message", payload: shaped })
+    .send({
+      type: "broadcast",
+      event: "message",
+      payload: {
+        type: "new_message",
+        messageId: message.id,
+        timestamp: message.createdAt.toISOString(),
+      },
+    })
     .catch(() => {});
 
   // Ring the bell for every recipient — createNotification creates the row AND
