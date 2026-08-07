@@ -22,6 +22,71 @@ interface IncomingInvite {
   };
 }
 
+/**
+ * Broadcast payloads are UNTRUSTED INPUT.
+ *
+ * `cohost:user:{userId}` is a Supabase channel and this toast is mounted
+ * globally in AppShell, so it renders on every page for every signed-in
+ * user. The channel key is a user id, which is served publicly by
+ * /api/users/search — i.e. the topic is enumerable. Until the channel is
+ * marked private AND `realtime.messages` RLS restricts who may emit
+ * `invite`, anything that can reach the project can push a payload here,
+ * and this component used to `setInvite(payload.payload as IncomingInvite)`
+ * — a bare cast — then render the name, the stream title and an <img> from
+ * whatever URL arrived, inside trusted app chrome.
+ *
+ * This validates the shape and drops anything malformed. It does NOT make
+ * the channel authentic — that is the RLS work — but it removes the
+ * arbitrary-markup and arbitrary-image-origin legs.
+ */
+/** Hosts real avatars are served from (mirrors next.config's remotePatterns
+ *  for the avatar-bearing buckets). An https URL on any other host is either
+ *  a next/image render crash or an attacker-chosen face — both refused. */
+function isAllowedAvatarHost(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:") return false;
+    return (
+      u.hostname.endsWith(".amazonaws.com") ||
+      u.hostname.endsWith(".supabase.co")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parseInvite(raw: unknown): IncomingInvite | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const by = r.invitedBy as Record<string, unknown> | undefined;
+  const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+  if (!str(r.id) || !str(r.streamId) || !by) return null;
+  // Only `username` is required on the sender. `invitedBy.id` is deliberately
+  // NOT required: nothing in this component reads it, so no existing payload
+  // is proven to carry it — hard-requiring it would silently drop every real
+  // invite and take the feature offline with nothing but a console.warn.
+  if (!str(by.username)) return null;
+  return {
+    id: r.id,
+    streamId: r.streamId,
+    streamTitle: str(r.streamTitle) ? r.streamTitle.slice(0, 120) : "",
+    invitedBy: {
+      id: str(by.id) ? by.id : "",
+      username: by.username.slice(0, 40),
+      displayName: str(by.displayName) ? by.displayName.slice(0, 60) : null,
+      // Host-allowlisted, not trusted wholesale. Avatar renders through
+      // next/image, which THROWS "hostname not configured" during render for
+      // an unallowlisted host — inside a toast mounted globally in AppShell,
+      // that crash takes the app's chrome with it. Restricting to the hosts
+      // real avatars are actually served from keeps the legitimate invite
+      // looking right while denying an attacker an arbitrary face.
+      avatarUrl: str(by.avatarUrl) && isAllowedAvatarHost(by.avatarUrl)
+        ? by.avatarUrl
+        : null,
+    },
+  };
+}
+
 export function CoHostInviteToast({ userId }: { userId: string }) {
   const [invite, setInvite] = useState<IncomingInvite | null>(null);
   const [busy, setBusy] = useState(false);
@@ -32,7 +97,12 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
     const channel = supabase
       .channel(`cohost:user:${userId}`)
       .on("broadcast", { event: "invite" }, (payload) => {
-        setInvite(payload.payload as IncomingInvite);
+        const parsed = parseInvite(payload.payload);
+        if (!parsed) {
+          console.warn("[cohost] dropped a malformed invite broadcast");
+          return;
+        }
+        setInvite(parsed);
       })
       .subscribe();
     return () => {
