@@ -111,17 +111,54 @@ export function TerminalBoard({
   const error = columnsOverride ? false : fetched.error;
   const globalQ = searchQuery.trim().toLowerCase();
 
+  // Provenance chip. Only meaningful for the LIVE source — the pure-mock
+  // source is mock on purpose and says so via `source`, and an explicit
+  // columnsOverride (deterministic preview routes) is not a data state.
+  const dataState =
+    columnsOverride || fetched.source !== "live" ? null : fetched.dataState;
+  const standIn = dataState === "demo-outage" || dataState === "demo-empty";
+
+  // The columns' own error+Retry row stays for the production posture (no
+  // stand-in, nothing to show). When the stand-in IS showing rows, the chip
+  // below owns the message instead — otherwise a bucket that happens to be
+  // empty in the demo set would shout "couldn't load" beside two full ones.
+  const columnError = error && dataState !== "demo-outage";
+
   return (
     // Natural-height columns — the PAGE scrolls (user review 2026-07-17);
     // items-start lets each column grow to its own content height.
     <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-3">
+      {standIn && (
+        <div
+          role="status"
+          className="lg:col-span-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200"
+        >
+          <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider">
+            Demo data
+          </span>
+          <span className="text-amber-100/90">
+            {dataState === "demo-outage"
+              ? "The live token feed didn't respond — these rows are a stand-in, not the market."
+              : "The live token feed returned no tokens — these rows are a stand-in, not the market."}
+          </span>
+          {dataState === "demo-outage" && (
+            <button
+              type="button"
+              onClick={fetched.refresh}
+              className="ml-auto h-6 rounded-lg border border-amber-400/40 px-2 text-[11px] font-bold text-amber-100 transition hover:bg-amber-400/15"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       {ORDER.map((bucket) => (
         <BoardColumn
           key={bucket}
           bucket={bucket}
           entries={cols[bucket]}
           loading={loading}
-          error={error}
+          error={columnError}
           onRetry={fetched.refresh}
           globalQ={globalQ}
           onOpen={onOpen}

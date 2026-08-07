@@ -59,11 +59,29 @@ function demoFallbackColumns(tab: TerminalTab): TerminalColumns | null {
 /** Refetch cadence while the board is open + visible (live source only). */
 const REFRESH_MS = 45_000;
 
+/**
+ * WHERE THE ROWS ON SCREEN ACTUALLY CAME FROM. The board previously had no
+ * way to say this, and the demo stand-in cleared the error latch on an
+ * outage — so "the market is empty", "the indexer is down" and "the board
+ * is healthy" all rendered as the same fully-populated screen, to the
+ * operator as much as to the user. The stand-in stays (it is deliberate);
+ * what changes is that it now announces itself.
+ */
+export type TerminalDataState =
+  | "live" // real rows straight off the feed
+  | "demo-empty" // feed answered fine, had nothing → demo stand-in
+  | "demo-outage" // feed FAILED → demo stand-in (was indistinguishable)
+  | "error"; // feed failed and no stand-in (production posture)
+
 export interface UseTerminalColumnsResult {
   columns: TerminalColumns;
   loading: boolean;
-  /** The last live fetch failed (previously loaded columns are kept). */
+  /** The last live fetch failed (previously loaded columns are kept).
+   *  Stays TRUE even when the demo stand-in supplies the rows — see
+   *  `dataState` for which of the two outage shapes is on screen. */
   error: boolean;
+  /** Provenance of `columns`. Drives the board's demo/outage chip. */
+  dataState: TerminalDataState;
   /** Manual refetch — wired to the board's error-row Retry button. */
   refresh: () => void;
   /** Active source, handy for a dev badge ("mock" vs "live"). */
@@ -77,6 +95,9 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
   );
   const [loading, setLoading] = useState<boolean>(isLiveTerminal);
   const [error, setError] = useState(false);
+  // "live" = nothing anomalous known yet. The pure-mock source never leaves
+  // this value, and the board suppresses the chip for it anyway via `source`.
+  const [dataState, setDataState] = useState<TerminalDataState>("live");
   // Bumped by refresh() and the visibility-gated interval to refetch.
   const [nonce, setNonce] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -104,6 +125,7 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
         // to the demo board (DEMO_MODE only; null otherwise → unchanged).
         const fallback = isEmptyColumns(cols) ? demoFallbackColumns(tab) : null;
         setColumns(fallback ?? cols);
+        setDataState(fallback ? "demo-empty" : "live");
         setError(false);
       })
       .catch((err: unknown) => {
@@ -114,13 +136,21 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
         );
         // Same posture on an outage: demo shows the demo board, production
         // keeps the error + Retry row it has today.
+        //
+        // The error latch is NOT cleared when the stand-in fills in. It used
+        // to be, which is what made a dead board endpoint render as a healthy
+        // full board with no signal anywhere — the 45s refresh could then fail
+        // forever in silence. The rows are still shown; `dataState` is what
+        // tells the board (and the operator) they are a stand-in for an
+        // outage rather than the market.
         const fallback = demoFallbackColumns(tab);
         if (fallback) {
           setColumns(fallback);
-          setError(false);
+          setDataState("demo-outage");
         } else {
-          setError(true);
+          setDataState("error");
         }
+        setError(true);
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
@@ -143,6 +173,7 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
     columns,
     loading,
     error,
+    dataState,
     refresh,
     source: isLiveTerminal ? "live" : "mock",
   };
