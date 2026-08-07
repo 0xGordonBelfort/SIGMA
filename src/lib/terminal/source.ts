@@ -291,19 +291,69 @@ export async function fetchLiveTerminalColumns(
   const data = (await res.json()) as TerminalBoardResponse;
 
   const cols = EMPTY_COLUMNS();
+  let seen = 0;
+  let dropped = 0;
+  const take = (t: TerminalApiToken): TerminalEntry | null => {
+    seen++;
+    const e = safeMapToken(t, data.solUsd);
+    if (!e) dropped++;
+    return e;
+  };
+
   if (data.columns) {
     (Object.keys(cols) as TerminalBucket[]).forEach((b) => {
-      cols[b] = (data.columns?.[b] ?? []).map((t) =>
-        mapApiTokenToEntry(t, data.solUsd)
-      );
+      cols[b] = (data.columns?.[b] ?? []).flatMap((t) => {
+        const e = take(t);
+        return e ? [e] : [];
+      });
     });
   } else if (data.tokens) {
     for (const t of data.tokens) {
-      const e = mapApiTokenToEntry(t, data.solUsd);
-      cols[e.bucket].push(e);
+      const e = take(t);
+      if (e) cols[e.bucket].push(e);
     }
   }
+
+  // A response whose rows ALL failed to map is a broken feed, not an empty
+  // market — and the two render very differently ("stand-in for an outage"
+  // vs "the feed returned no tokens"). Throwing routes it to the outage
+  // state, which is the honest one. A PARTIAL drop keeps the survivors;
+  // the count is logged so the operator can see rows going missing.
+  if (seen > 0 && dropped === seen) {
+    throw new Error(`board: all ${seen} rows failed to map`);
+  }
+  if (dropped > 0) {
+    console.warn(`[terminal] dropped ${dropped}/${seen} malformed board rows`);
+  }
   return cols;
+}
+
+/**
+ * Per-token guard around the mapper.
+ *
+ * `mapApiTokenToEntry` dereferences ~40 fields across six required nested
+ * objects (creator, dev, holders, risk, engagement, community) with no
+ * runtime validation. Until this endpoint returns rows, that code has never
+ * executed against a populated response — and an unguarded throw here
+ * propagates out of `fetchLiveTerminalColumns` and blanks ALL THREE columns.
+ * One bad row should cost that row, not the board. A whole-response failure
+ * (non-2xx, unparseable JSON) still throws, which is what the outage state
+ * is for.
+ */
+function safeMapToken(
+  t: TerminalApiToken,
+  solUsd?: number | null
+): TerminalEntry | null {
+  try {
+    return mapApiTokenToEntry(t, solUsd);
+  } catch (err) {
+    console.warn(
+      "[terminal] dropped a malformed board token:",
+      (t as { mintAddress?: string })?.mintAddress ?? "(no mint)",
+      err instanceof Error ? err.message : err
+    );
+    return null;
+  }
 }
 
 /** Mock columns passthrough — synchronous, used when the flag is "mock". */
