@@ -74,6 +74,7 @@ import {
 import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import { X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useDockUx, useWideDesktop } from "./DockUxContext";
 import { isDockPath } from "./constants";
 import { PortalRootProvider } from "@/components/nav/PortalRootContext";
@@ -221,28 +222,58 @@ export function DockTakeoverFrame({
   label,
   onClose,
   children,
+  /**
+   * Drop the header strip AND the body scroll — the child owns both.
+   *
+   * The strip exists because a takeover evicts the user's own dock stack
+   * and needs a labelled way back. That is still true for every panel
+   * below (leaderboards, Badges, Dex Boosts, Trade Settings): they have no
+   * chrome of their own, so `bare` would strand them.
+   *
+   * The creator-token ticket is the exception, and only since it grew its
+   * own eye-line ✕: the strip then put a SECOND close control, in a black
+   * bar, directly above a header that already had one — and its
+   * `overflow-y-auto` re-introduced the scrolling that ticket is
+   * explicitly sized to avoid, so its own engagement bar could slide out
+   * of view inside a frame that was scrolling independently of the dock.
+   * `bare` hands both jobs to the child. It is opt-in for exactly that
+   * reason: a child that passes it MUST render its own close.
+   */
+  bare = false,
 }: {
   label: string;
   onClose: () => void;
   children: ReactNode;
+  bare?: boolean;
 }) {
   return (
     <div className="flex h-[min(884px,calc(100vh-118px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
-      <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
-        <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
-          {label}
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={`Close ${label}`}
-          title="Close"
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
-        >
-          <X size={12} />
-        </button>
+      {!bare && (
+        <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
+          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
+            {label}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Close ${label}`}
+            title="Close"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+      <div
+        // `data-dock-frame` marks this as the box a semi-view must size
+        // itself to (see useDockFrameHeight). Only meaningful when bare:
+        // the scrolling variants let their child be whatever height it
+        // wants, which is what the scrollbar is for.
+        {...(bare ? { "data-dock-frame": "" } : {})}
+        className={cn("min-h-0 flex-1", bare ? "overflow-hidden" : "overflow-y-auto")}
+      >
+        {children}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
     </div>
   );
 }

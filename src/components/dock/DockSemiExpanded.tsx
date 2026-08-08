@@ -378,7 +378,16 @@ function useDockFrameHeight(ref: React.RefObject<HTMLElement | null>): number | 
   const [h, setH] = useState<number | null>(null);
   useEffect(() => {
     const el = ref.current;
-    const shell = el?.closest<HTMLElement>('[data-testid="dock-shell"]');
+    // NEAREST box wins, not always the shell. On the Terminal the ticket is
+    // a direct child of the dock shell, so the shell IS the nearest. On For
+    // You it sits one level deeper, inside a bare DockTakeoverFrame whose
+    // own border makes its content box SHORTER than the shell's — measuring
+    // the shell there over-sizes the ticket by exactly that border, and with
+    // the frame now overflow-hidden the surplus is clipped off the bottom
+    // rather than scrolled, taking the engagement bar with it.
+    const shell = el?.closest<HTMLElement>(
+      '[data-dock-frame], [data-testid="dock-shell"]'
+    );
     if (!shell) return; // not in the dock — keep the CSS clamp
     const measure = () => {
       const cs = getComputedStyle(shell);
@@ -2339,7 +2348,10 @@ export function DockTokenSemiView({
                     onClick={onClose}
                     aria-label="Close"
                     title="Close"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[#232723] bg-ink-900/70 text-ink-400 transition hover:border-ink-500 hover:text-white"
+                    // PLAIN ✕ (founder): no border, no fill. It is the last
+                    // thing on the eye line, so a bordered box read as a
+                    // second control cluster competing with ⤢ beside it.
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-400 transition hover:text-white"
                   >
                     <X size={14} />
                   </button>

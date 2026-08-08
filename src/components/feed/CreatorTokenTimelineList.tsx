@@ -539,12 +539,26 @@ export function CreatorTokenTimelineList({
         // only retracts the column. The frame is the documented "chrome every
         // dock takeover wears": a label and an exit ✕. `close` has a stable
         // identity precisely so it can be captured inside the docked node.
-        <DockTakeoverFrame label="Creator token" onClose={() => {
+        <DockTakeoverFrame
+          label="Creator token"
+          // BARE (2026-08-07, founder): no header strip, no frame scroll.
+          // The strip's black bar put a SECOND, bordered ✕ directly above
+          // the ticket's own eye-line ✕, and its overflow-y-auto let the
+          // engagement bar scroll out of a ticket that is sized never to
+          // scroll. The ticket now owns both — `onClose` goes straight to
+          // its eye-line ✕ below, so there is exactly one close control.
+          bare
+          onClose={() => {
             releaseDock();
             setDockedMint(null);
-          }}>
+          }}
+        >
           <DockTokenSemiView
             token={token}
+            onClose={() => {
+              releaseDock();
+              setDockedMint(null);
+            }}
             // Tokens only on this tab. DockTokenSemiView still self-detects a
             // `phase === "presale"` row, so this flag can't contradict the data.
             presale={false}
