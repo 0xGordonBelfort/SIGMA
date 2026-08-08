@@ -41,29 +41,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "VALIDATION" }, { status: 400 });
   }
 
-  // 6h cooldown — based on the user's most recent call (any subject).
-  const last = await prisma.callout.findFirst({
-    where: { userId: user.id },
-    orderBy: { createdAt: "desc" },
-    select: { createdAt: true },
-  });
-  if (last) {
-    const elapsed = Date.now() - last.createdAt.getTime();
-    if (elapsed < CALLOUT_COOLDOWN_MS) {
-      const cooldownEndsAt = new Date(
-        last.createdAt.getTime() + CALLOUT_COOLDOWN_MS
-      );
-      return NextResponse.json(
-        {
-          error: "COOLDOWN",
-          cooldownEndsAt: cooldownEndsAt.toISOString(),
-          remainingMs: CALLOUT_COOLDOWN_MS - elapsed,
-        },
-        { status: 429 }
-      );
-    }
-  }
-
   // Resolve the called-at market cap (the 1× baseline). Real indexed
   // TokenLaunch data wins; the static mock catalog only backfills in
   // DEMO_MODE (fixture mints have no TokenLaunch row) — with demo off
@@ -86,27 +63,81 @@ export async function POST(req: Request) {
   }
 
   const reward = calculateCalloutReward(1); // base reward at 1×
-  const callout = await prisma.callout.create({
-    data: {
-      userId: user.id,
-      subjectKind: body.subjectKind,
-      subjectId: body.subjectId,
-      subjectName: body.subjectName ?? null,
-      quote: body.quote || null,
-      calledAtMarketCapUsd,
-      lastMultipleAwarded: 1,
-      rewards: {
-        create: { userId: user.id, amount: reward, multiple: 1 },
+
+  type Outcome =
+    | { ok: true; calloutId: string }
+    | { ok: false; cooldownEndsAt: Date; remainingMs: number };
+
+  // 6h cooldown — based on the user's most recent call (any subject).
+  //
+  // The cooldown read and the insert MUST be atomic. As a plain
+  // check-then-write they were not: N concurrent POSTs each read "no recent
+  // call" before any of them committed, so all N inserted and each minted the
+  // base 100 Diamond Points — an uncapped mint for anyone willing to fire
+  // parallel requests. The transaction-scoped advisory lock serializes callout
+  // creation per user, so the read below is guaranteed to observe every
+  // committed sibling.
+  //
+  // pg_advisory_XACT_lock, not the session variant: DATABASE_URL points at
+  // PgBouncer in transaction-pooling mode (:6543), where a session lock would
+  // be taken on a connection that is handed to someone else at COMMIT. An xact
+  // lock is scoped to the transaction and released with it, which is exactly
+  // the lifetime we want.
+  const outcome = await prisma.$transaction(async (tx): Promise<Outcome> => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
+
+    const last = await tx.callout.findFirst({
+      where: { userId: user.id },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    if (last) {
+      const elapsed = Date.now() - last.createdAt.getTime();
+      if (elapsed < CALLOUT_COOLDOWN_MS) {
+        return {
+          ok: false,
+          cooldownEndsAt: new Date(
+            last.createdAt.getTime() + CALLOUT_COOLDOWN_MS
+          ),
+          remainingMs: CALLOUT_COOLDOWN_MS - elapsed,
+        };
+      }
+    }
+
+    const created = await tx.callout.create({
+      data: {
+        userId: user.id,
+        subjectKind: body.subjectKind,
+        subjectId: body.subjectId,
+        subjectName: body.subjectName ?? null,
+        quote: body.quote || null,
+        calledAtMarketCapUsd,
+        lastMultipleAwarded: 1,
+        rewards: {
+          create: { userId: user.id, amount: reward, multiple: 1 },
+        },
       },
-    },
-    select: { id: true },
+      select: { id: true },
+    });
+    return { ok: true, calloutId: created.id };
   });
+
+  if (!outcome.ok) {
+    return NextResponse.json(
+      {
+        error: "COOLDOWN",
+        cooldownEndsAt: outcome.cooldownEndsAt.toISOString(),
+        remainingMs: outcome.remainingMs,
+      },
+      { status: 429 }
+    );
+  }
 
   // Notify the caller's followers ("<caller> just called <subject>").
   // Fire-and-forget — a fan-out hiccup shouldn't fail the call itself.
-  fanoutCallout({ callerId: user.id, calloutId: callout.id }).catch((e) => {
+  fanoutCallout({ callerId: user.id, calloutId: outcome.calloutId }).catch((e) => {
     console.error("[callouts] fanout failed:", e);
   });
 
-  return NextResponse.json({ ok: true, calloutId: callout.id, reward });
+  return NextResponse.json({ ok: true, calloutId: outcome.calloutId, reward });
 }
