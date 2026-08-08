@@ -18,8 +18,7 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { DEMO_MODE } from "@/lib/demoMode";
 import {
@@ -29,21 +28,9 @@ import {
   simulateCalloutMultiple,
 } from "@/lib/launchpad/callouts";
 
-/**
- * Authorize a cron invocation. Accepts a bearer token matching either
- * SIGMA_INTERNAL_TOKEN (the subscription-cron pattern) or CRON_SECRET
- * (injected by Vercel Cron), and falls back to an admin session for
- * manual runs.
- */
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = (req.headers.get("authorization") ?? "").toLowerCase();
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET]
-    .filter((t): t is string => !!t)
-    .map((t) => `bearer ${t.toLowerCase()}`);
-  if (tokens.includes(authHeader)) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
-}
+export const dynamic = "force-dynamic";
+// isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
 
 async function runResolve() {
   // Fail closed: the only price source today is the simulated demo
