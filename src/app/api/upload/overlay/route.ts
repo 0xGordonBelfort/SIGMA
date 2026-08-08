@@ -4,13 +4,16 @@
 // WHY A SEPARATE ROUTE FROM /api/upload/stream-bg
 // -----------------------------------------------
 // stream-bg passes `mimeStartsWith: "image/"` to uploadFileToS3 — and
-// "image/svg+xml" ALREADY satisfies that prefix. The shared uploader does not
-// block SVG today; only the client's `accept` attribute does. The moment any
-// overlay UI offers SVG, unsanitized markup starts landing in a public bucket
-// through that route. Rather than widen (or tighten) a helper that avatars,
-// banners and stream backgrounds all share, SVG acceptance is scoped HERE:
-// this is the only route that sanitizes, and therefore the only one allowed to
-// take an SVG.
+// "image/svg+xml" ALREADY satisfies that prefix. SVG acceptance is scoped
+// HERE: this is the only route that sanitizes, and therefore the only one
+// allowed to take an SVG.
+//
+// That scoping is now ENFORCED rather than merely observed: uploadFileToS3
+// rejects SVG (by declared type, by filename, and by sniffing the bytes)
+// unless the caller passes `allowSvg: true`, which only this route does and
+// only for the sanitizer's output. Previously the rule lived in the client's
+// `accept` attribute, so any image route would have stored raw markup for a
+// caller that simply posted it directly.
 //
 // Contract is byte-identical to stream-bg so the uploader is a one-line switch.
 import { NextResponse } from "next/server";
@@ -190,6 +193,9 @@ export async function POST(req: Request) {
     const result = await uploadFileToS3(makeSafeFile(sanitizedBytes, SVG_TYPE), {
       prefix: `overlays/${user.id}`,
       maxBytes: SVG_MAX_BYTES,
+      // uploadFileToS3 rejects SVG unless the caller opts in. These bytes are
+      // the OUTPUT of sanitizeSvg above, which is what earns the opt-in.
+      allowSvg: true,
     });
     return NextResponse.json(result);
   } catch (e) {
