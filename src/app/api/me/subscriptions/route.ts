@@ -104,9 +104,12 @@ export async function GET() {
           method: matrix.method,
           currentPeriodEnd: matrix.currentPeriodEnd.toISOString(),
           priceUsd: SUBSCRIPTION_PRICE_USD,
-          // STRIPE cancel-at-period-end requested (row stays ACTIVE with
-          // canceledAt stamped until the webhook flips it).
-          cancelPending: matrix.method === "STRIPE" && !!matrix.canceledAt,
+          // Cancel-at-period-end requested: the row stays ACTIVE with
+          // canceledAt stamped, and the paid remainder is still honored.
+          // Not method-scoped — the USDC rail defers the same way now, so
+          // keying this on STRIPE would leave a pending USDC cancel invisible
+          // and keep offering the Cancel button to someone who already used it.
+          cancelPending: !!matrix.canceledAt,
           // Manual-pay attention: USDC subs don't auto-renew.
           renewalDue:
             matrix.method === "SOLANA" &&

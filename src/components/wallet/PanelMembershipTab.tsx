@@ -227,16 +227,27 @@ function MatrixCard({
 }) {
   type CancelState = "idle" | "confirm" | "busy" | "done" | "error";
   const [cancel, setCancel] = useState<CancelState>("idle");
+  // Whether the cancel we just fired deferred to period end, captured at click
+  // time because the optimistic "done" copy renders before any refetch. Both
+  // rails now honor a paid remainder, so this can no longer be read off
+  // `method` — USDC defers too whenever the period has time left on it.
+  const [cancelDeferred, setCancelDeferred] = useState(false);
   const grace = matrix.status === "GRACE_PERIOD";
 
   async function doCancel() {
     if (demo) return; // preview never mutates
+    // Mirrors the server's rule (subscriptions/[id]/cancel): a row that is
+    // ACTIVE with time left keeps its remainder; anything else terminates now.
+    const deferred =
+      matrix.status === "ACTIVE" &&
+      new Date(matrix.currentPeriodEnd).getTime() > Date.now();
     setCancel("busy");
     try {
       const res = await fetch(`/api/subscriptions/${matrix.id}/cancel`, {
         method: "POST",
       });
       if (!res.ok) throw new Error();
+      setCancelDeferred(deferred);
       setCancel("done");
     } catch {
       setCancel("error");
@@ -264,7 +275,7 @@ function MatrixCard({
           <div className="text-[11px] text-ink-400">
             {matrix.method === "STRIPE" ? "Card" : "USDC"} ·{" "}
             {cancel === "done"
-              ? matrix.method === "STRIPE"
+              ? cancelDeferred
                 ? `cancels ${fmtDate(matrix.currentPeriodEnd)}`
                 : "canceled"
               : matrix.cancelPending
@@ -311,7 +322,7 @@ function MatrixCard({
       <div className="mt-2">
         {cancel === "done" ? (
           <p className="text-[11px] text-ink-400">
-            {matrix.method === "STRIPE"
+            {cancelDeferred
               ? "Cancellation scheduled — the badge stays until the period ends."
               : "Subscription canceled."}
           </p>
