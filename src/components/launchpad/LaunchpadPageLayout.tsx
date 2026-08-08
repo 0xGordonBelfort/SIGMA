@@ -131,8 +131,9 @@ import {
 } from "./CreateCalloutComposer";
 import { PriorityFeeModal } from "./PriorityFeeModal";
 import { PurchaseDexBoostsModal } from "./PurchaseDexBoostsModal";
-import { PublicKey } from "@solana/web3.js";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { flashItemToast } from "./standardItemActions";
@@ -646,17 +647,32 @@ export function LaunchpadPageLayout({
   }, [activeTab, router, pathname]);
 
   // ── Fast Buy ───────────────────────────────────────────────────
-  // Real on-chain buy ONLY when the program env is configured AND the
+  // Real on-chain buy ONLY when the venue's env is configured AND the
   // entry is a real DB-backed launch (mock-dataset entries have no
   // market). Otherwise the demo stub says so via the house toast. The
-  // slippage guard reaches the chain as min_tokens_out: the curve
-  // quote scaled by the ACTIVE trade preset's tolerance (tradePresets
-  // store).
+  // venue is picked by phase, exactly as useTokenTrade picks it: a
+  // graduated token lives on the AMM pool, everything else on the
+  // bonding curve. That routing is not cosmetic — the curve program
+  // requires `status == Active && !finalized`, so a graduated mint sent
+  // to the curve quotes off frozen reserves and then always fails
+  // on-chain with NotActive. The slippage guard reaches the chain as
+  // min_tokens_out: the curve quote scaled by the ACTIVE trade preset's
+  // tolerance (tradePresets store); the AMM derives its own min-out
+  // from the same slippagePct.
   const sigma = useSigma();
+  const dex = useSigmaDex();
+  // Mints with a wallet buy already in flight. Fast Buy is fire-and-
+  // forget and the board's zap pill has no pending/disabled state, so
+  // without this latch a double-tap submits two real purchases. A ref,
+  // not state: it gates submission only, and re-rendering the board on
+  // every tap would churn the row list mid-click.
+  const fastBuyInFlight = useRef<Set<string>>(new Set());
   const handleFastBuy = useCallback(
     (entry: TerminalEntry, solAmount: number) => {
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
-      if (!sigma.configured || isMockEntry || !(solAmount > 0)) {
+      const isAmm = entry.launch.phase === "graduated";
+      const venue = isAmm ? dex : sigma;
+      if (!venue.configured || isMockEntry || !(solAmount > 0)) {
         // Quick buy — stubbed for mock mints (no server buy path). Honest
         // on-screen feedback via the house bottom-center toast (the same
         // flashItemToast the board rows use for unwired ⋮ actions).
@@ -665,18 +681,25 @@ export function LaunchpadPageLayout({
         );
         return;
       }
+      if (fastBuyInFlight.current.has(entry.launch.mint)) {
+        flashItemToast(
+          `Fast Buy $${entry.launch.ticker} — purchase already in progress`
+        );
+        return;
+      }
+      fastBuyInFlight.current.add(entry.launch.mint);
       void (async () => {
         // Same wallet gate as the DEX screener's quick-buy row (DexScreener
         // onBuy): not connected → open the connect flow, don't fire a
         // buy that is guaranteed to throw NoWalletError.
-        if (!sigma.ready) {
+        if (!venue.ready) {
           // The click is consumed by the connect flow — no buy happens on
           // this tap. Previously that was SILENT: the user pressed Fast Buy,
           // approved a wallet connection, and nothing was purchased with no
           // explanation. Deliberately NOT auto-firing the buy after connect:
           // that would move real money on a tap the user made before the
           // wallet existed. Tell them, and let them confirm.
-          await sigma.connect();
+          await venue.connect();
           flashItemToast(
             `Wallet connected — tap Buy again to purchase $${entry.launch.ticker}`
           );
@@ -684,28 +707,42 @@ export function LaunchpadPageLayout({
         }
         flashItemToast(`Buying ${solAmount} SOL of $${entry.launch.ticker}…`);
         const mint = new PublicKey(entry.launch.mint);
-        const quote = await sigma.quoteBuy(mint, solAmount);
-        const minTokensOut = applySlippage(quote, getActivePreset().slippagePct);
-        await sigma.buy(mint, solAmount, { minTokensOut });
+        const slippagePct = getActivePreset().slippagePct;
+        if (isAmm) {
+          await dex.swap(
+            mint,
+            BigInt(Math.round(solAmount * LAMPORTS_PER_SOL)),
+            true,
+            { slippagePct }
+          );
+        } else {
+          const quote = await sigma.quoteBuy(mint, solAmount);
+          const minTokensOut = applySlippage(quote, slippagePct);
+          await sigma.buy(mint, solAmount, { minTokensOut });
+        }
         flashItemToast(
           `Buy confirmed — ${solAmount} SOL of $${entry.launch.ticker}`
         );
-      })().catch((err) => {
-        console.error("[Sigma Terminal] Fast buy failed:", err);
-        // Failure copy mirrors the V2 trade panel's error branching
-        // (NoWalletError / TxError / Error) — surfaced as the house toast.
-        flashItemToast(
-          err instanceof NoWalletError
-            ? "Fast Buy failed — wallet not ready. Reconnect and try again."
-            : err instanceof TxError
-              ? `Fast Buy failed — ${err.code}: ${err.message}`
-              : err instanceof Error && err.message
-                ? `Fast Buy failed — ${err.message}`
-                : "Fast Buy failed — trade failed."
-        );
-      });
+      })()
+        .catch((err) => {
+          console.error("[Sigma Terminal] Fast buy failed:", err);
+          // Failure copy mirrors the V2 trade panel's error branching
+          // (NoWalletError / TxError / Error) — surfaced as the house toast.
+          flashItemToast(
+            err instanceof NoWalletError
+              ? "Fast Buy failed — wallet not ready. Reconnect and try again."
+              : err instanceof TxError
+                ? `Fast Buy failed — ${err.code}: ${err.message}`
+                : err instanceof Error && err.message
+                  ? `Fast Buy failed — ${err.message}`
+                  : "Fast Buy failed — trade failed."
+          );
+        })
+        .finally(() => {
+          fastBuyInFlight.current.delete(entry.launch.mint);
+        });
     },
-    [sigma]
+    [sigma, dex]
   );
 
   // ── Universal Create menu deep-links ───────────────────────────
