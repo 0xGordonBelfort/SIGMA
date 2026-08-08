@@ -190,7 +190,18 @@ export async function POST(
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "x-internal-key": process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
+          // Must mirror the sidecar's own precedence (INTERNAL_API_KEY first,
+          // service-role only as the legacy fallback — see
+          // server/src/middleware/auth.ts). Hardcoding the service-role key
+          // here meant deploying a narrowly-scoped INTERNAL_API_KEY on the
+          // sidecar silently 401'd this caller, which then fell through to
+          // local issuance instead of failing loudly. The service-role key
+          // bypasses all row-level security, so set INTERNAL_API_KEY and
+          // retire the fallback everywhere it appears.
+          "x-internal-key":
+            process.env.INTERNAL_API_KEY ??
+            process.env.SUPABASE_SERVICE_ROLE_KEY ??
+            "",
         },
         body: JSON.stringify({
           identity: user.username,
@@ -215,7 +226,13 @@ export async function POST(
     roomName: stream.roomName,
     canPublish: allowPublish,
     canSubscribe: true,
-    canPublishData: true,
+    // Data packets are a publisher capability too. Nothing in the app reads
+    // the LiveKit data channel today (reactions/moderation ride the realtime
+    // sidecar), so granting it to listeners only opened a spoofing surface
+    // for whatever in-room feature adopts it first. If a listener-originated
+    // data message is ever needed, validate the sender server-side rather
+    // than re-widening this grant.
+    canPublishData: allowPublish,
     metadata,
   });
 

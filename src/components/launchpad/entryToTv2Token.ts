@@ -31,9 +31,10 @@
 // should import from THIS module; the re-export exists for compatibility,
 // not as a second blessed path.
 //
-// The function body is unchanged from the original — this is a move, not a
-// rewrite. Its only dependencies are the TV2_DEMO_TOKEN fixture and two
-// types, which is precisely what makes it safe to lift out.
+// The move itself changed nothing — the only later edit to the body is the
+// creator follower/banner override noted inline below. Its only dependencies
+// are the TV2_DEMO_TOKEN fixture and two types, which is precisely what makes
+// it safe to lift out.
 
 import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
 import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
@@ -82,6 +83,14 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
       handle: l.creator,
       displayName: l.creator,
       avatarUrl: l.imageUrl ?? null,
+      // The entry carries this creator's OWN social counts — spread them in
+      // or the fixture's numbers ride along and every token's V2 header
+      // reports the same follower total. The board has no creator banner, so
+      // that one stays null (the header's seeded Tv2Img fallback paints it)
+      // rather than inheriting the fixture's photo.
+      bannerUrl: null,
+      followers: entry.creatorFollowers,
+      following: entry.creatorFollowing,
     },
     description: null,
     communityMembers: null,

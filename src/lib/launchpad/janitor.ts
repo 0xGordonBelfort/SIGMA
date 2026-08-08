@@ -4,9 +4,9 @@
 //   1. Stale PENDING flip — rows that wrote metadata but never had
 //      the on-chain create tx confirm (the user closed the modal,
 //      RPC dropped, wallet refused to sign mid-pipeline). After a
-//      grace window (default 5 minutes) we flip them to FAILED so
-//      they stop blocking the user's mint claim + drop off the
-//      "your pending launches" rail.
+//      grace window of no writes at all (default 5 minutes) we flip
+//      them to FAILED so they stop blocking the user's mint claim +
+//      drop off the "your pending launches" rail.
 //   2. Holder count refresh — counts distinct non-zero ATAs per
 //      mint via `getProgramAccounts(TOKEN_PROGRAM, filter=mint)`.
 //      Cheap enough at our scale (one batched RPC call per mint).
@@ -47,19 +47,29 @@ export async function runJanitor(
 /** Flip TokenLaunch rows that have been in PENDING status longer
  *  than `STALE_PENDING_MS` to FAILED. The row stays for audit
  *  (we don't delete it) — it just stops showing up on cue cards.
- *  Returns the number of rows flipped. */
+ *  Returns the number of rows flipped.
+ *
+ *  ⚠️ Anchored on `updatedAt`, NOT `createdAt`. The metadata route
+ *  deliberately lets a creator re-save a PENDING row (close the
+ *  modal mid-signing, re-open, retry) — on `createdAt` that retry
+ *  did nothing to the clock, so a draft still got reaped 5 minutes
+ *  after its FIRST save no matter how many times the creator came
+ *  back. Once FAILED it can never be re-edited: the metadata route
+ *  409s every retry with "metadata is frozen". `updatedAt` makes
+ *  the grace window mean "abandoned for 5 minutes", which is what
+ *  the job is actually for. */
 async function flipStalePending(prisma: PrismaClient): Promise<number> {
   const cutoff = new Date(Date.now() - STALE_PENDING_MS);
   const result = await prisma.tokenLaunch.updateMany({
     where: {
       status: "PENDING",
-      createdAt: { lt: cutoff },
+      updatedAt: { lt: cutoff },
     },
     data: { status: "FAILED" },
   });
   if (result.count > 0) {
     console.log(
-      `[janitor] flipped ${result.count} stale PENDING → FAILED (older than ${STALE_PENDING_MS / 1000}s)`
+      `[janitor] flipped ${result.count} stale PENDING → FAILED (untouched for ${STALE_PENDING_MS / 1000}s)`
     );
   }
   return result.count;
@@ -104,8 +114,8 @@ async function refreshHolderCounts(
   return { updated, errors };
 }
 
-/** Count distinct token-account holders for a mint by calling
- *  getProgramAccounts(TOKEN_PROGRAM, filters: mint == this).
+/** Count distinct owner wallets holding a non-zero balance of a mint
+ *  by calling getProgramAccounts(TOKEN_PROGRAM, filters: mint == this).
  *
  *  Layout reminder (SPL token account, 165 bytes):
  *    bytes  0..32 = mint pubkey
@@ -142,7 +152,14 @@ async function countHolders(
   });
   // Filter to non-zero balances. Amount sits at offset 64 as a
   // little-endian u64.
-  let nonZero = 0;
+  //
+  // Counted by OWNER, not by token account: one wallet can hold the
+  // same mint across several token accounts (an ATA plus auxiliary
+  // accounts, routine after CEX withdrawals and older tooling), and
+  // tallying accounts reported that wallet as several holders. The
+  // owner pubkey at bytes 32..64 is the identity the "holders" number
+  // on cue cards means.
+  const owners = new Set<string>();
   for (const acc of accounts) {
     const data = acc.account.data;
     if (data.length < 72) continue;
@@ -154,7 +171,9 @@ async function countHolders(
         break;
       }
     }
-    if (!zero) nonZero++;
+    // Raw bytes as the set key — we only need distinctness here, so
+    // there is no reason to pay for a base58 encode per account.
+    if (!zero) owners.add(data.subarray(32, 64).toString("hex"));
   }
-  return nonZero;
+  return owners.size;
 }

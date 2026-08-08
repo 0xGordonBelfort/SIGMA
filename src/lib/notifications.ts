@@ -15,7 +15,7 @@
 // build fail loud if any client component transitively pulls this in.
 import "server-only";
 import { prisma } from "@/lib/prisma";
-import type { NotificationType } from "@prisma/client";
+import type { NotificationType, Prisma } from "@prisma/client";
 import { supabaseAdmin } from "@/lib/supabase/server";
 
 interface CreateNotificationInput {
@@ -61,6 +61,42 @@ type PrefShape = {
   notifNewFollower: boolean;
 };
 
+/** Rows per fan-out page. Followers are streamed in pages and each page costs
+ *  one preference query + one insert + one bounded burst of realtime sends —
+ *  a 10k-follower creator must never open 10k concurrent queries. */
+const FANOUT_PAGE = 500;
+
+/** How many realtime sends are in flight at once. The badge channel is
+ *  per-recipient, so a fan-out can't collapse into one send — but it can stay
+ *  off the "thousands of concurrent HTTP posts" cliff. */
+const BROADCAST_CONCURRENCY = 50;
+
+/**
+ * Ring one recipient's badge. `supabaseAdmin` is a module-level singleton, so
+ * the channel MUST be removed after the send or the client accumulates a
+ * RealtimeChannel per social write for the life of the process.
+ */
+async function broadcastNotification(recipientId: string, notificationId: string) {
+  const ch = supabaseAdmin.channel(`notifications:${recipientId}`);
+  try {
+    await ch.send({ type: "broadcast", event: "new", payload: { id: notificationId } });
+  } catch {
+    // Best-effort — the bell polls too, so a dropped bump self-heals.
+  } finally {
+    void supabaseAdmin.removeChannel(ch);
+  }
+}
+
+async function broadcastNotifications(rows: { id: string; recipientId: string }[]) {
+  for (let i = 0; i < rows.length; i += BROADCAST_CONCURRENCY) {
+    await Promise.all(
+      rows
+        .slice(i, i + BROADCAST_CONCURRENCY)
+        .map((r) => broadcastNotification(r.recipientId, r.id))
+    );
+  }
+}
+
 export async function createNotification(input: CreateNotificationInput) {
   // Don't notify yourself.
   if (input.recipientId === input.actorId) return null;
@@ -87,12 +123,82 @@ export async function createNotification(input: CreateNotificationInput) {
   });
 
   // Realtime broadcast so the bell badge bumps without a poll round-trip.
-  supabaseAdmin
-    .channel(`notifications:${input.recipientId}`)
-    .send({ type: "broadcast", event: "new", payload: { id: row.id } })
-    .catch(() => {});
+  // Fire-and-forget — broadcastNotification swallows its own failures.
+  void broadcastNotification(input.recipientId, row.id);
 
   return row;
+}
+
+/**
+ * Insert one notification per recipient in a single statement and bump every
+ * recipient's badge. Applies the same gates createNotification applies, but
+ * set-wise: one preference query and one insert for the whole page instead of
+ * one of each per recipient.
+ */
+async function createNotificationsBatch(args: {
+  recipientIds: string[];
+  actorId: string;
+  type: NotificationType;
+  postId?: string | null;
+  streamId?: string | null;
+  calloutId?: string | null;
+}) {
+  // Don't notify yourself; don't write two rows if a caller hands us a dupe.
+  const ids = [...new Set(args.recipientIds)].filter((id) => id !== args.actorId);
+  if (ids.length === 0) return;
+
+  let recipients = ids;
+  const col = PREF_COLUMN[args.type];
+  if (col) {
+    // Pref columns are non-nullable booleans, so "opted in" is `true` — the
+    // same test createNotification makes one recipient at a time.
+    const optedIn = await prisma.user.findMany({
+      where: { id: { in: ids }, [col]: true } as any,
+      select: { id: true },
+    });
+    recipients = optedIn.map((u) => u.id);
+  }
+  if (recipients.length === 0) return;
+
+  const rows = await prisma.notification.createManyAndReturn({
+    data: recipients.map((recipientId) => ({
+      recipientId,
+      actorId: args.actorId,
+      type: args.type,
+      postId: args.postId ?? null,
+      streamId: args.streamId ?? null,
+      calloutId: args.calloutId ?? null,
+    })),
+    select: { id: true, recipientId: true },
+  });
+
+  await broadcastNotifications(rows);
+}
+
+/**
+ * Stream a fan-out audience in id-ordered pages, handing each page to `onPage`.
+ * Cursor paging keeps a huge follower list off the heap and bounds how much
+ * notification work is in flight at once.
+ */
+async function forEachFollowerPage(
+  where: Prisma.FollowWhereInput,
+  onPage: (followerIds: string[]) => Promise<void>
+) {
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await prisma.follow.findMany({
+      where,
+      select: { id: true, followerId: true },
+      orderBy: { id: "asc" },
+      take: FANOUT_PAGE,
+      cursor: cursor ? { id: cursor } : undefined,
+      skip: cursor ? 1 : 0,
+    });
+    if (page.length === 0) return;
+    await onPage(page.map((f) => f.followerId));
+    if (page.length < FANOUT_PAGE) return;
+    cursor = page[page.length - 1].id;
+  }
 }
 
 /**
@@ -108,23 +214,18 @@ export async function fanoutNewPost(args: {
   // delivered separately to the parent author.
   if (args.isReply) return;
 
-  const reminders = await prisma.follow.findMany({
-    where: {
+  await forEachFollowerPage(
+    {
       followingId: args.authorId,
       notifyOn: { in: ["POSTS", "POSTS_AND_REPLIES"] },
     },
-    select: { followerId: true },
-  });
-
-  await Promise.all(
-    reminders.map((f) =>
-      createNotification({
-        recipientId: f.followerId,
+    (followerIds) =>
+      createNotificationsBatch({
+        recipientIds: followerIds,
         actorId: args.authorId,
         type: "REMINDER_POST",
         postId: args.postId,
       })
-    )
   );
 }
 
@@ -190,20 +291,13 @@ export async function fanoutGoLive(args: {
   creatorId: string;
   streamId: string;
 }) {
-  const followers = await prisma.follow.findMany({
-    where: { followingId: args.creatorId },
-    select: { followerId: true },
-  });
-
-  await Promise.all(
-    followers.map((f) =>
-      createNotification({
-        recipientId: f.followerId,
-        actorId: args.creatorId,
-        type: "FOLLOW_LIVE",
-        streamId: args.streamId,
-      })
-    )
+  await forEachFollowerPage({ followingId: args.creatorId }, (followerIds) =>
+    createNotificationsBatch({
+      recipientIds: followerIds,
+      actorId: args.creatorId,
+      type: "FOLLOW_LIVE",
+      streamId: args.streamId,
+    })
   );
 }
 
@@ -217,19 +311,12 @@ export async function fanoutCallout(args: {
   callerId: string;
   calloutId: string;
 }) {
-  const followers = await prisma.follow.findMany({
-    where: { followingId: args.callerId },
-    select: { followerId: true },
-  });
-
-  await Promise.all(
-    followers.map((f) =>
-      createNotification({
-        recipientId: f.followerId,
-        actorId: args.callerId,
-        type: "CALLOUT",
-        calloutId: args.calloutId,
-      })
-    )
+  await forEachFollowerPage({ followingId: args.callerId }, (followerIds) =>
+    createNotificationsBatch({
+      recipientIds: followerIds,
+      actorId: args.callerId,
+      type: "CALLOUT",
+      calloutId: args.calloutId,
+    })
   );
 }

@@ -106,7 +106,13 @@ export interface FakeSigmaLaunch {
   holders: number;
   /** SOL raised so far (Sigma Presales) — null for fair launches. */
   raisedSol: number | null;
-  /** SOL graduation target (Sigma Presale = 1000, Fair = ~116). */
+  /** SOL graduation target (Sigma Presale = 1000, Fair = 85).
+   *  85 MIRRORS GRADUATION_SOL_THRESHOLD in
+   *  programs/sigma-launchpad/src/constants.rs — the same value
+   *  /api/terminal/board and lib/terminal/source.ts serve for real rows.
+   *  Fixtures must agree with it or a token's "SOL to graduation" readout
+   *  contradicts the board's percentage for the same mint. Do NOT restore
+   *  the stale 116 figure that still lingers in other fixture files. */
   graduationSol: number;
   /** Sparkline points — last ~24h of prices, oldest → newest. */
   chartSeries: number[];
@@ -213,7 +219,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 1.36,
     holders: 48_212,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("GOAT", 48, 1.4),
     launchedAt: "2026-05-15T14:00:00Z",
     socials: {
@@ -268,7 +274,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 4.83,
     holders: 188_402,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("WIF", 48, -0.4),
     launchedAt: "2026-05-12T09:00:00Z",
     socials: {
@@ -297,7 +303,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.00006841,
     holders: 712_000,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("BONK", 48, 0.9),
     launchedAt: "2026-05-10T20:00:00Z",
     socials: {
@@ -346,7 +352,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.142,
     holders: 22_404,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("FWOG", 48, 0.6),
     launchedAt: "2026-05-14T12:00:00Z",
     socials: { twitter: "https://twitter.com/fwogfren" },
@@ -368,7 +374,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.7384,
     holders: 64_300,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("MOODENG", 48, 1.1),
     launchedAt: "2026-05-13T16:00:00Z",
     socials: {
@@ -397,7 +403,7 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     athUsd: 0.485,
     holders: 34_120,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85,
     chartSeries: seededWalk("MICHI", 48, -0.2),
     launchedAt: "2026-05-11T11:00:00Z",
     socials: { twitter: "https://twitter.com/michicoin" },

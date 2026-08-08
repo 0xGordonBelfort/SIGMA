@@ -18,7 +18,8 @@
 // Sort: totalStake DESC.
 //
 // Cap: top 25 (more than we render anywhere today, but cheap to
-// compute and lets the UI scroll if it ever wants).
+// compute and lets the UI scroll if it ever wants). The aggregation
+// itself reads at most MAX_BETS_FETCH of the newest bets.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -26,6 +27,12 @@ import { prisma } from "@/lib/prisma";
 export const dynamic = "force-dynamic";
 
 const MAX_RESULTS = 25;
+// Server-side soft cap on the bet fetch, mirroring /prediction-markets/open's
+// MAX_BETS_FETCH. This is a polled right-rail surface and the ledger only
+// grows (30 bets/user/hour plus the admin simulator), so an uncapped findMany
+// would stream the whole table into the heap on every request. Newest bets
+// win the cut — "today's top traders" is a recency read, not an all-time one.
+const MAX_BETS_FETCH = 5_000;
 
 interface TopTraderResponse {
   userId: string;
@@ -61,6 +68,8 @@ export async function GET() {
         },
         outcome: { select: { label: true, currentPrice: true } },
       },
+      orderBy: { createdAt: "desc" },
+      take: MAX_BETS_FETCH,
     });
 
     type Entry = {

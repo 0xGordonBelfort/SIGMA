@@ -183,11 +183,26 @@ function getAudioContext(): AudioContext | null {
 const decodedCache = new Map<string, AudioBuffer>();
 const inflightFetches = new Map<string, Promise<AudioBuffer | null>>();
 
+/** Cap on decoded lines held at once. Decoded PCM is BIG — roughly
+ *  hundreds of KB per ten seconds of speech — and a voice-mode session
+ *  is mostly unique replies, so an uncapped map grows for the life of
+ *  the tab. This keeps the instant-replay win for the lines that
+ *  actually repeat (the awakening greeting, canned responses) while
+ *  bounding the heap. LRU, not FIFO: a hit re-inserts the key so a
+ *  frequently replayed line is never the eviction victim. */
+const MAX_DECODED_LINES = 24;
+
 async function fetchAndDecode(
   cleaned: string
 ): Promise<AudioBuffer | null> {
   const cached = decodedCache.get(cleaned);
-  if (cached) return cached;
+  if (cached) {
+    // Re-inserting moves the key to the end of the Map's insertion
+    // order — that ordering IS the recency list the eviction reads.
+    decodedCache.delete(cleaned);
+    decodedCache.set(cleaned, cached);
+    return cached;
+  }
   const inflight = inflightFetches.get(cleaned);
   if (inflight) return inflight;
   const ctx = getAudioContext();
@@ -207,6 +222,11 @@ async function fetchAndDecode(
       const data = await res.arrayBuffer();
       const buffer = await ctx.decodeAudioData(data);
       decodedCache.set(cleaned, buffer);
+      while (decodedCache.size > MAX_DECODED_LINES) {
+        const lru = decodedCache.keys().next().value;
+        if (lru === undefined) break;
+        decodedCache.delete(lru);
+      }
       return buffer;
     } catch {
       // Network / decode failure — fall back rather than go mute.

@@ -26,6 +26,7 @@ export async function GET(
       avatarUrl: true,
       bannerUrl: true,
       bio: true,
+      isPrivate: true,
       _count: {
         select: {
           followers: true,
@@ -57,26 +58,55 @@ export async function GET(
     points = 0;
   }
 
+  const viewer = await getCurrentUser();
+
+  // Privacy gate — `isPrivate` is a CONTENT toggle, not merely the
+  // follow-request switch the follow API reads. Only the owner and
+  // existing followers get the post preview; everyone else gets an
+  // empty list plus the flag so the sheet can render a locked state.
+  // Header + counts stay visible on purpose (the protected-account
+  // convention) — that is the reason this gate covers `posts` only,
+  // not the whole payload.
+  const canSeePosts =
+    !user.isPrivate ||
+    viewer?.id === user.id ||
+    (!!viewer &&
+      !!(await prisma.follow.findUnique({
+        where: {
+          followerId_followingId: {
+            followerId: viewer.id,
+            followingId: user.id,
+          },
+        },
+        select: { followerId: true },
+      })));
+
   // Recent posts — top-of-timeline preview the bottom sheet renders
   // as scrollable content below the stat row. Limited to 20 so the
   // payload stays small; the full profile page is still the source
   // of truth for the complete timeline. Replies are excluded so the
   // preview matches the headline post count above.
-  const posts = await prisma.post.findMany({
-    where: { authorId: user.id, parentPostId: null },
-    orderBy: { createdAt: "desc" },
-    take: 20,
-    select: {
-      id: true,
-      body: true,
-      createdAt: true,
-      _count: { select: { likes: true, replies: true, reposts: true } },
-    },
-  });
+  const posts: {
+    id: string;
+    body: string | null;
+    createdAt: Date;
+    _count: { likes: number; replies: number; reposts: number };
+  }[] = canSeePosts
+    ? await prisma.post.findMany({
+        where: { authorId: user.id, parentPostId: null },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        select: {
+          id: true,
+          body: true,
+          createdAt: true,
+          _count: { select: { likes: true, replies: true, reposts: true } },
+        },
+      })
+    : [];
 
   // Subscriber-only redaction — the mini-profile preview must not leak
   // locked bodies either (bespoke serializer, same fetch-layer rule).
-  const viewer = await getCurrentUser();
   const { locked } = await resolvePostGates({
     viewerId: viewer?.id ?? null,
     posts: posts.map((p) => ({ id: p.id, authorId: user.id })),
@@ -90,6 +120,8 @@ export async function GET(
       avatarUrl: user.avatarUrl,
       bannerUrl: user.bannerUrl,
       bio: user.bio,
+      isPrivate: user.isPrivate,
+      postsHidden: !canSeePosts,
       followersCount: user._count.followers,
       followingCount: user._count.following,
       referralCount: user._count.referrals,

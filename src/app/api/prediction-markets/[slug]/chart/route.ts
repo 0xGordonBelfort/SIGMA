@@ -7,6 +7,9 @@
 //   {
 //     ok: true,
 //     timeframe: "1D",
+//     truncated: false,   // true → the window held more snapshots than
+//                         // the scan cap and only the newest were read,
+//                         // so the series does not span the full window
 //     series: [
 //       { outcomeId, label, order, points: [{t, price, volume}, ...] }
 //     ]
@@ -74,7 +77,12 @@ export async function GET(
     });
     if (!market) {
       return NextResponse.json(
-        { ok: true, timeframe: tf, series: [] satisfies ChartSeries[] },
+        {
+          ok: true,
+          timeframe: tf,
+          truncated: false,
+          series: [] satisfies ChartSeries[],
+        },
         { status: 200 }
       );
     }
@@ -87,16 +95,31 @@ export async function GET(
         ? market.createdAt
         : new Date(now - WINDOW_MS[tf]);
 
+    // Loose cap — N outcomes × MAX_POINTS each is the practical
+    // hard limit; this is a safety net for ALL on a busy market.
+    // Scanned newest-FIRST (then reversed below) so a window that
+    // overflows the cap drops the oldest snapshots and keeps the
+    // chart's right edge — current price action — intact. Flipping
+    // this to `asc` silently truncates the live end of every busy
+    // market's chart. Same rule as the launchpad chart route.
+    const MAX_SCAN_ROWS = MAX_POINTS_PER_OUTCOME * 8;
     const snapshots = await prisma.predictionPriceSnapshot.findMany({
       where: {
         marketId: market.id,
         capturedAt: { gte: windowStart },
       },
-      orderBy: { capturedAt: "asc" },
-      // Loose cap — N outcomes × MAX_POINTS each is the practical
-      // hard limit; this is a safety net for ALL on a busy market.
-      take: MAX_POINTS_PER_OUTCOME * 8,
+      orderBy: { capturedAt: "desc" },
+      take: MAX_SCAN_ROWS,
     });
+    const truncated = snapshots.length >= MAX_SCAN_ROWS;
+    if (truncated) {
+      console.warn(
+        `[prediction-markets/chart] snapshot scan truncated at ${MAX_SCAN_ROWS} rows (slug=${slug}, tf=${tf}) — oldest snapshots in window dropped`
+      );
+    }
+    // Back to ascending for the bucketing + downsampling pass, which
+    // relies on array order to preserve each series' first/last point.
+    snapshots.reverse();
 
     // Bucket snapshots by outcomeId. For each outcome, downsample
     // to MAX_POINTS by even striding if over the cap — preserves
@@ -142,7 +165,7 @@ export async function GET(
       };
     });
 
-    return NextResponse.json({ ok: true, timeframe: tf, series });
+    return NextResponse.json({ ok: true, timeframe: tf, truncated, series });
   } catch (err) {
     console.warn(
       "[prediction-markets/chart] query failed:",
@@ -151,6 +174,7 @@ export async function GET(
     return NextResponse.json({
       ok: true,
       timeframe: tf,
+      truncated: false,
       series: [] satisfies ChartSeries[],
     });
   }

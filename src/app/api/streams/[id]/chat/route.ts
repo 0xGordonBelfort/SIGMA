@@ -21,7 +21,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
+import { checkStreamAccess } from "@/lib/streams/access";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { detectMaxMention } from "@/lib/max/mention";
 import { respondToMaxMention } from "@/lib/max/respond";
@@ -31,6 +32,17 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+
+  // The transcript is room-private content: a private / token-gated /
+  // subscriber-only space must not leak it to a caller who would be 403'd
+  // out of the join itself. checkStreamAccess is a no-op for ungated
+  // rooms, so public spaces stay readable without a session.
+  const viewer = await getCurrentUser().catch(() => null);
+  const access = await checkStreamAccess(id, viewer);
+  if (!access.ok) {
+    return NextResponse.json(access.body, { status: access.status });
+  }
+
   const messages = await prisma.chatMessage.findMany({
     where: { streamId: id },
     orderBy: { createdAt: "asc" },
@@ -76,6 +88,15 @@ export async function POST(
     body = parsed.body;
   } catch {
     return NextResponse.json({ error: "BAD_REQUEST" }, { status: 400 });
+  }
+
+  // Same gate as the join: being signed in is not membership. Without this
+  // a user who was 403'd out of a private / token-gated / subscriber-only
+  // room could still write into it — and, via the @mention pipeline below,
+  // spend LLM budget from outside the room.
+  const access = await checkStreamAccess(id, user);
+  if (!access.ok) {
+    return NextResponse.json(access.body, { status: access.status });
   }
 
   const message = await prisma.chatMessage.create({

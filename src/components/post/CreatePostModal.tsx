@@ -191,6 +191,21 @@ export function CreatePostModal({
     null
   );
 
+  // Mirror of `media` for the two cleanup paths that must revoke the
+  // attachment blob URLs (the close/reset effect and unmount). Reading
+  // it from a ref keeps `media` out of their dependency lists — a
+  // reset effect that re-ran on every attach would wipe the composer.
+  const mediaRef = useRef<PendingMedia[]>([]);
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
+  useEffect(
+    () => () => {
+      mediaRef.current.forEach((m) => URL.revokeObjectURL(m.preview));
+    },
+    []
+  );
+
   // Click-outside / Esc closes the audience dropdown.
   useEffect(() => {
     if (!audienceOpen) return;
@@ -216,6 +231,10 @@ export function CreatePostModal({
   useEffect(() => {
     if (!open) {
       setBody("");
+      // The modal stays mounted across the whole app session, so the
+      // discarded previews have to be revoked here or every compose
+      // leaks its blobs (video attachments are the expensive case).
+      mediaRef.current.forEach((m) => URL.revokeObjectURL(m.preview));
       setMedia([]);
       setError(null);
       setConfirmOpen(false);
@@ -336,6 +355,8 @@ export function CreatePostModal({
   }
 
   function removeMedia(idx: number) {
+    const dropped = media[idx];
+    if (dropped) URL.revokeObjectURL(dropped.preview);
     setMedia((m) => m.filter((_, i) => i !== idx));
   }
 

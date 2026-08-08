@@ -57,6 +57,15 @@ const Schema = z.object({ nonce: z.string().min(8).max(128) });
 const SCAN_LIMIT = 10;
 const SCAN_WINDOW_MINUTES = 10;
 
+// How far back the AWARDED half of the award-time exclusion snapshot reaches (see the query
+// at the win path). An awarded leaf is dispenser-owned no longer, so awardDiamond's own
+// `ownership.owner !== dispenser` filter drops it for free — the DB exclusion only has to
+// cover the window where the DAS indexer still reports the OLD owner. Without a bound the
+// query grew with every win ever recorded, on the latency-sensitive interactive path. A day is
+// orders of magnitude beyond any observed indexer lag; do not shrink it to minutes, because a
+// missed exclusion here costs a wasted transfer attempt on a leaf that is already gone.
+const AWARDED_EXCLUDE_HOURS = 24;
+
 async function balanceOf(userId: string): Promise<number> {
   const u = await prisma.user.findUnique({ where: { id: userId }, select: { greenDiamonds: true } });
   // Number()-wrapped: BigInt post-migration; the balance is JSON-serialized.
@@ -238,10 +247,14 @@ export async function POST(req: Request) {
     // Pre-filter leaves already AWARDED or reserved by another in-flight PENDING scan, so we
     // don't even attempt a leaf a concurrent win is mid-claiming. (The reservation's unique
     // index below is the hard guarantee; this snapshot is the cheap optimization.)
+    // The AWARDED half is time-bounded — every AWARDED writer stamps settledAt, and older wins
+    // are already excluded by dispenser ownership. PENDING reservations need no bound: a refund
+    // releases reservedAssetId, so only in-flight (and briefly stranded) rows ever match.
+    const awardedSince = new Date(Date.now() - AWARDED_EXCLUDE_HOURS * 3_600_000);
     const heldRows = await prisma.diamondVaultScan.findMany({
       where: {
         OR: [
-          { status: "AWARDED", assetId: { not: null } },
+          { status: "AWARDED", assetId: { not: null }, settledAt: { gte: awardedSince } },
           { status: "PENDING", reservedAssetId: { not: null } },
         ],
       },

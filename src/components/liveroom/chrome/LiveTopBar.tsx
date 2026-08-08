@@ -903,10 +903,23 @@ function LiveTitleRowMenu({
   //
   // Guarded on `typeof === "boolean"`: a room that does not own this switch
   // (toggleReadAloud undefined) must not be forced into either state.
+  const ownsVoiceGateRef = useRef(false);
   useEffect(() => {
     if (typeof readAloudEnabled !== "boolean") return;
+    ownsVoiceGateRef.current = true;
     setVoiceGate({ muted: !readAloudEnabled });
   }, [readAloudEnabled]);
+  // Clear OUR axis on unmount, the way the sibling gate writers do
+  // (MaxStageChatDrawer, ChatDrawer). The gate is module-global and this toggle
+  // defaults OFF, so without this, merely OPENING a live room mutes Max on
+  // every other voice surface (MaxAIModal, the co-pilot drawer) for the rest of
+  // the session — leaving the room never gave the mute back. Only a room that
+  // actually owns the switch resets it, mirroring the guard above.
+  useEffect(() => {
+    return () => {
+      if (ownsVoiceGateRef.current) setVoiceGate({ muted: false });
+    };
+  }, []);
 
   const [shareCopied, setShareCopied] = useState(false);
   // Local mute-all state — flips between "Mute" and "Unmute" so a

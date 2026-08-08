@@ -58,6 +58,7 @@ import { CreateClipPill } from "./CreateClipPill";
 import { InteractiveCommentsSheet } from "@/components/comments/InteractiveCommentsSheet";
 import type { ReactionEmoji } from "./ReactionButton";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { formatViewCount, type MockClip } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
 
@@ -93,6 +94,16 @@ interface Props {
  *  inactivity. Matches the right-sidebar reel + the /clips inline
  *  feed so the feel is consistent across surfaces. */
 const IDLE_HIDE_MS = 5000;
+
+/** Seed for an engagement metric the reel has no source for. Clips
+ *  backed by a timeline Post carry the post's REAL counts; mock
+ *  fixtures and bare Clip-table rows carry none, and outside demo mode
+ *  an invented number would read as real history for a real clip — so
+ *  it degrades to 0, the same honest zero `shapeClip` gives `likes`.
+ *  DEMO seam only: investor demos keep the populated rail. */
+function seededCount(demoValue: number): number {
+  return DEMO_MODE ? demoValue : 0;
+}
 
 /* ─────────────────────────────────────────────────────────────────
  * ClipReel — the vertical TikTok-style snap reel, extracted so it can
@@ -375,10 +386,10 @@ function ClipViewerItem({
   // set — the feed's Clips tab) seed from the post's REAL counts +
   // the viewer's persisted state, and the like/repost/bookmark
   // toggles below persist through the same APIs PostCard uses. Mock
-  // fixtures / Clip-table reels have no Post row, so they keep the
-  // local-only demo numbers and toggles. The Heart toggles via
-  // short-tap (`liked`); `userReactions` is the TikTok-style stack
-  // of additional emojis the viewer picked from the long-press
+  // fixtures / Clip-table reels have no Post row, so their toggles stay
+  // local-only and their counts fall back to `seededCount`. The Heart
+  // toggles via short-tap (`liked`); `userReactions` is the TikTok-style
+  // stack of additional emojis the viewer picked from the long-press
   // picker. The heart icon never gets replaced — picked emojis
   // accumulate as bubbles below the count.
   const [liked, setLiked] = useState(clip.viewer?.liked ?? false);
@@ -386,9 +397,13 @@ function ClipViewerItem({
   const [bookmarked, setBookmarked] = useState(
     clip.viewer?.bookmarked ?? false
   );
-  const [bookmarkCount, setBookmarkCount] = useState(clip.bookmarks ?? 7);
+  const [bookmarkCount, setBookmarkCount] = useState(
+    clip.bookmarks ?? seededCount(7)
+  );
   const [reposted, setReposted] = useState(clip.viewer?.reposted ?? false);
-  const [repostCount, setRepostCount] = useState(clip.reposts ?? 12);
+  const [repostCount, setRepostCount] = useState(
+    clip.reposts ?? seededCount(12)
+  );
   /** Quote composer open state. Opens when the user picks "Quote
    *  clip" from the repost menu; closes after they post or
    *  cancel. */
@@ -699,7 +714,7 @@ function ClipViewerItem({
           label="Comment"
           // Real count for Post-backed clips; the demo number only on
           // mock fixtures (which have no backend to count against).
-          count={clip.comments ?? 42}
+          count={clip.comments ?? seededCount(42)}
           active={commentsOpen}
           onClick={() => setCommentsOpen(true)}
           icon={<MessageCircle size={22} />}

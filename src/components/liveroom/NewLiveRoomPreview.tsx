@@ -93,7 +93,11 @@ import {
 } from "./chat/ChatDrawer";
 import type { VideoParticipant } from "./stage/VideoStageGrid";
 import { useCustomOverlays } from "@/lib/liveroom/useCustomOverlays";
-import { DEFAULT_AD_CONFIG, type LiveAd } from "@/lib/liveroom/useLiveAds";
+import {
+  useLiveAds,
+  DEFAULT_AD_CONFIG,
+  type LiveAd,
+} from "@/lib/liveroom/useLiveAds";
 import { AdManagerModal } from "./ads/AdManagerModal";
 import { HostInfoModal } from "./host/HostInfoModal";
 import { MaxChatModal } from "./max/MaxChatModal";
@@ -437,9 +441,6 @@ export function NewLiveRoomPreview({
     viewerIsRoomHost ? "host" : "audience"
   );
   const [coPilotEnabled, setCoPilotEnabled] = useState(true);
-  // The viewer's own mic. Was hardcoded on with a noop toggle, so the
-  // action bar's Mute button never did anything.
-  const [micOn, setMicOn] = useState(true);
 
   // ── Max AI Super Chat: Read Aloud + Show as Overlay ──────────────────
   // Two independent, persisted toggles (⋯ → Max AI), restored verbatim from the
@@ -561,7 +562,10 @@ export function NewLiveRoomPreview({
   // awards the sender diamonds; `superChatAward` drives the frame-scoped
   // diamond-explosion celebration (bumped on every send so it re-fires).
   const [superChatOpen, setSuperChatOpen] = useState(false);
-  const [diamondTotal, setDiamondTotal] = useState(430);
+  // Demo seed only — a real room hydrates this from
+  // GET /api/streams/[id]/diamonds below. Outside DEMO_MODE it starts at 0
+  // rather than inventing engagement the room never earned.
+  const [diamondTotal, setDiamondTotal] = useState(DEMO_MODE ? 430 : 0);
   const [superChatAward, setSuperChatAward] = useState<SuperChatAward | null>(
     null
   );
@@ -625,6 +629,13 @@ export function NewLiveRoomPreview({
     // row behind it) — only for rooms actually opened in the app.
     enabled: embedded && Boolean(roomId),
   });
+
+  // The viewer's own mic. THE connection's publish intent is the only source
+  // of truth — <LiveKitRoom audio={micOn}> is fed from it, so a second local
+  // copy of this flag (which is what the action bar used to flip alongside
+  // it) drifts out of phase on the first tap and leaves the button showing
+  // the opposite of what is actually on air. Everyone starts muted.
+  const micOn = connection.micOn;
 
   // Subscriber gate. The token route declines a gated room and hands back
   // the creator + price; this room used to reduce all of that to one line
@@ -736,7 +747,8 @@ export function NewLiveRoomPreview({
   const selfReactionTimer = useRef<number | null>(null);
   const selfReactionNonce = useRef(0);
   // Room heart counter (top bar) — hearts sent via the emoji picker's heart.
-  const [heartTotal, setHeartTotal] = useState(9200);
+  // Demo seed only; a real room hydrates from GET /api/streams/[id]/hearts.
+  const [heartTotal, setHeartTotal] = useState(DEMO_MODE ? 9200 : 0);
   // Hearts sent this session toward the next diamond (every 25 → a diamond for
   // the sender AND the host). Ref so rapid taps don't race a state update.
   const heartsAccruedRef = useRef(0);
@@ -813,11 +825,27 @@ export function NewLiveRoomPreview({
     }
   }, [savedOverlays, activeOverlayUrl]);
   // ── Advertisements (host video/image ads played on the video board) ──
-  // Preview uses local seeded ads; the real room reads the useLiveAds store the
-  // create-space Advanced → Advertisements field writes to. `activeAd` is the ad
-  // playing now (ContentSlot swaps it in over the feed, then clears on end);
-  // the green top-bar dot shows whenever any ad is enabled.
-  const [ads, setAds] = useState<LiveAd[]>(SEED_ADS);
+  // `activeAd` is the ad playing now (ContentSlot swaps it in over the feed,
+  // then clears on end); the green top-bar dot shows whenever any ad is
+  // enabled.
+  //
+  // The room used to seed LOCAL demo ads in every room, so a host's uploaded
+  // spots never made it out of the create-space form and a demo trailer
+  // played in their place. It now reads the same useLiveAds store the form
+  // writes to — including the creator's skippable / skip-delay policy.
+  //
+  // That store is per-BROWSER (localStorage), so it is authoritative only
+  // when this viewer IS the host; an audience member's own saved ads must
+  // never leak into someone else's room. Ads shown to the audience need a
+  // server-side StreamAd table, which the store's header already anticipates.
+  const liveAds = useLiveAds();
+  const [previewAds, setPreviewAds] = useState<LiveAd[]>(SEED_ADS);
+  const usesAdStore = embedded && Boolean(roomId);
+  const ads: LiveAd[] = usesAdStore
+    ? viewerIsRoomHost
+      ? liveAds.ads
+      : []
+    : previewAds;
   // Ad playback QUEUE — plays one or more ads back-to-back. `activeAd` is the
   // front of the queue; advanceAd() steps to the next and clears at the end.
   const [adPlayback, setAdPlayback] = useState<{
@@ -837,27 +865,38 @@ export function NewLiveRoomPreview({
       if (next >= p.queue.length) return { queue: [], index: 0 };
       return { queue: p.queue, index: next };
     });
-  // Creator skip policy: the real room reads useLiveAds config; this preview
-  // uses the default (a 5s gated skip) so the gate + queue are demoable here.
-  const adConfig = DEFAULT_AD_CONFIG;
+  // Creator skip policy — the host's own choice from the create-space form;
+  // the standalone preview has no saved config, so it keeps the default.
+  const adConfig = usesAdStore ? liveAds.adConfig : DEFAULT_AD_CONFIG;
   const [adManagerOpen, setAdManagerOpen] = useState(false);
   const enabledAds = ads.filter((a) => a.enabled);
-  const setAdEnabled = (id: string, enabled: boolean) =>
-    setAds((prev) => prev.map((a) => (a.id === id ? { ...a, enabled } : a)));
-  const removeAd = (id: string) =>
-    setAds((prev) => prev.filter((a) => a.id !== id));
-  // Preview-only: restore a demo ad from the manager's empty state.
-  const addSampleAd = () =>
-    setAds((prev) => [
-      ...prev,
-      {
-        id: `ad-${Date.now().toString(36)}`,
-        name: "Sample advertisement",
-        url: CLIP_STUB_URL,
-        kind: "video",
-        enabled: true,
-      },
-    ]);
+  const setAdEnabled = (id: string, enabled: boolean) => {
+    if (usesAdStore) liveAds.setEnabled(id, enabled);
+    else
+      setPreviewAds((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, enabled } : a))
+      );
+  };
+  const removeAd = (id: string) => {
+    if (usesAdStore) liveAds.remove(id);
+    else setPreviewAds((prev) => prev.filter((a) => a.id !== id));
+  };
+  // Preview-only: restore a demo ad from the manager's empty state. A real
+  // host's ad list must never gain a stub reel, so this is not offered there
+  // (AdManagerModal hides the button when the handler is absent).
+  const addSampleAd = usesAdStore
+    ? undefined
+    : () =>
+        setPreviewAds((prev) => [
+          ...prev,
+          {
+            id: `ad-${Date.now().toString(36)}`,
+            name: "Sample advertisement",
+            url: CLIP_STUB_URL,
+            kind: "video",
+            enabled: true,
+          },
+        ]);
   // Preview-only: which video-grid tile is currently "talking". A small rotator
   // (below) cycles this among the on-camera tiles so the X-style name bubbles
   // demo their speak→show / idle→fade behavior. The real room feeds
@@ -1097,6 +1136,15 @@ export function NewLiveRoomPreview({
     if (!p) return;
     setFlag(userId, "muted", !p.muted);
   };
+  // ⋯ → Mute / Unmute All Speakers. This used to be a pair of noops that the
+  // top bar still treated as wired, so the menu item flipped its label and
+  // confirmed an action that never happened. It now writes the SAME `muted`
+  // flag the per-speaker control above does, which is the room's speaker
+  // model. Silencing a remote LiveKit publisher outright additionally needs a
+  // server-side moderation call (RoomServiceClient.mutePublishedTrack); until
+  // that endpoint exists this mutes the stage, not the wire.
+  const setAllSpeakersMuted = (muted: boolean) =>
+    setStage((prev) => prev.map((p) => ({ ...p, muted })));
   const removeFromStage = (userId: string) =>
     setStage((prev) => prev.filter((p) => p.host.userId !== userId));
 
@@ -1187,23 +1235,127 @@ export function NewLiveRoomPreview({
       prev === "off" ? "spam" : prev === "spam" ? "float" : "off"
     );
 
+  // ── Room hearts / diamonds (persisted) ────────────────────────────────
+  // Hearting a space from its card writes through /api/streams/[id]/hearts
+  // (LiveCardReactions); hearting INSIDE the room used to move a local
+  // number only, so the same gesture had two different data outcomes. Both
+  // surfaces now hit the same endpoints. Only a real room persists — the
+  // standalone design preview has no stream row behind it.
+  const reactionsPersist = embedded && Boolean(roomId);
+
+  // Seed both counters from the server so the top bar shows the room's real
+  // engagement instead of an invented number.
+  useEffect(() => {
+    if (!reactionsPersist || !roomId) return;
+    let cancelled = false;
+    const seed = async (
+      kind: "hearts" | "diamonds",
+      set: (n: number) => void
+    ) => {
+      try {
+        const res = await fetch(`/api/streams/${roomId}/${kind}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { total?: number };
+        if (!cancelled && typeof data.total === "number") set(data.total);
+      } catch {
+        /* offline — the counter keeps its current value */
+      }
+    };
+    void seed("hearts", setHeartTotal);
+    void seed("diamonds", setDiamondTotal);
+    return () => {
+      cancelled = true;
+    };
+  }, [reactionsPersist, roomId]);
+
+  // Taps are buffered into ONE POST after a short idle window (and flushed
+  // immediately at the endpoint's 50-per-request cap), the same batching the
+  // legacy room's heart button uses so spamming can't hammer the API.
+  const heartBufferRef = useRef(0);
+  const heartFlushTimer = useRef<number | null>(null);
+  const postReaction = async (kind: "hearts" | "diamonds", count: number) => {
+    if (!reactionsPersist || !roomId || count <= 0) return;
+    try {
+      const res = await fetch(`/api/streams/${roomId}/${kind}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ count: Math.min(count, 50) }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { total?: number };
+      const total = data.total;
+      if (typeof total !== "number") return;
+      // Reconcile UP only: the server total includes everyone else's taps,
+      // but taps made while this request was in flight are already counted
+      // locally and would otherwise flicker backwards.
+      //
+      // Hearts only. The diamond counter renders `diamondTotal +
+      // bonusDiamonds`, where LiveTopBar's bonus is the award animation's own
+      // in-session tally — reconciling the base against a server total that
+      // ALREADY contains that diamond would show it twice.
+      if (kind === "hearts") {
+        setHeartTotal((prev) => (total >= prev ? total : prev));
+      }
+    } catch {
+      /* best-effort — the optimistic counter already moved */
+    }
+  };
+  const flushHearts = () => {
+    const batch = heartBufferRef.current;
+    heartBufferRef.current = 0;
+    if (heartFlushTimer.current) {
+      window.clearTimeout(heartFlushTimer.current);
+      heartFlushTimer.current = null;
+    }
+    void postReaction("hearts", batch);
+  };
+  // Flush what is still buffered when the room unmounts (or switches rooms),
+  // so taps inside the last idle window aren't dropped on leave.
+  useEffect(() => {
+    return () => {
+      if (heartFlushTimer.current) {
+        window.clearTimeout(heartFlushTimer.current);
+        heartFlushTimer.current = null;
+      }
+      const batch = heartBufferRef.current;
+      heartBufferRef.current = 0;
+      if (batch <= 0 || !reactionsPersist || !roomId) return;
+      // keepalive: the request must outlive the unmount / page transition.
+      void fetch(`/api/streams/${roomId}/hearts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ count: Math.min(batch, 50) }),
+        keepalive: true,
+      }).catch(() => {});
+    };
+  }, [reactionsPersist, roomId]);
+
   // Heart (emoji picker) → always bump the room heart counter + float a heart,
   // regardless of the spam mode. Every 25 hearts earns 1 diamond for the sender
-  // (the viewer) AND 1 for the host (mock: only the viewer's top-bar counter is
-  // shown, so we tick it once and note the host's share).
+  // (the viewer) AND 1 for the host (the host's matching diamond is a
+  // server-side award that doesn't exist yet).
   const onHeart = () => {
     setHeartTotal((t) => t + 1);
     // The heart obeys the current mode like any other emoji: it flutters UP
     // only in Float mode, and otherwise pops OVER the viewer's profile picture.
     if (spamMode === "float") floatEmoji("❤️", 1500);
     else showSelfReaction("❤️");
+    heartBufferRef.current += 1;
+    if (heartBufferRef.current >= 50) {
+      flushHearts();
+    } else {
+      if (heartFlushTimer.current) window.clearTimeout(heartFlushTimer.current);
+      heartFlushTimer.current = window.setTimeout(flushHearts, 700);
+    }
     heartsAccruedRef.current += 1;
     if (heartsAccruedRef.current >= 25) {
       heartsAccruedRef.current = 0;
       // Every 25 hearts → fire the top-bar green diamond explosion; one diamond
-      // flutters to the counter and LiveTopBar ticks it up on landing (the host
-      // earns their matching diamond off-screen in the real backend).
+      // flutters to the counter and LiveTopBar ticks it up on landing.
       setDiamondAwardKey((k) => k + 1);
+      void postReaction("diamonds", 1);
     }
   };
 
@@ -1556,8 +1708,8 @@ export function NewLiveRoomPreview({
             onToggleCoPilot={(next) => setCoPilotEnabled(next)}
             onOpenMaxLoreEditor={noop}
             onOpenRequests={isHost ? noop : undefined}
-            muteAllSpeakers={noop}
-            unmuteAllSpeakers={noop}
+            muteAllSpeakers={() => setAllSpeakersMuted(true)}
+            unmuteAllSpeakers={() => setAllSpeakersMuted(false)}
             endSpace={onClose ?? noop}
             // Non-creator Leave Space must CLOSE the embedded room surface
             // (same controller close() as End Space) — a bare navigation left
@@ -1744,7 +1896,6 @@ export function NewLiveRoomPreview({
           isHost={isHost}
           micOn={micOn}
           toggleMic={() => {
-            setMicOn((v) => !v);
             // Publish intent for the real session. Audience grants deny
             // publish server-side, so this can't put a listener on air.
             void connection.toggleMic();
@@ -1864,7 +2015,14 @@ export function NewLiveRoomPreview({
               },
             }}
             viewerAvatarUrl={viewer.avatarUrl}
-            recordedVideoUrl={CLIP_STUB_URL}
+            // NOT the Sintel stub. Capture is still mocked (ClipRecorder
+            // records nothing), and the studio treats any http(s) source as a
+            // real addressable master — it would POST /api/clips and publish
+            // third-party sample footage as the viewer's clip, with a backing
+            // timeline Post fanned out to their followers. With no master the
+            // studio keeps its no-media close, so nothing is fabricated.
+            // Restore a URL here only once the recorder captures for real.
+            recordedVideoUrl={null}
           />
         )}
 
@@ -1902,7 +2060,13 @@ export function NewLiveRoomPreview({
           onHandOffLeave={(userId) => handOff(userId, "handoff")}
           onLeave={onLeaveSpace}
           points={HOST_INFO_DEMO.points}
-          referralCode={`SIGMA-${currentHost.username.toUpperCase()}`}
+          // INVENTED, exactly like the wallet addresses above: synthesized
+          // from the handle and matching nothing in the real referral
+          // attribution system, so a code copied out of a real room credits
+          // nobody. Demo furniture only; the modal hides the field when unset.
+          referralCode={
+            DEMO_MODE ? `SIGMA-${currentHost.username.toUpperCase()}` : undefined
+          }
           walletAddress={HOST_INFO_DEMO.walletAddress}
           charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
           isFollowing={followingHost}

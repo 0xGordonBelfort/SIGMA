@@ -34,11 +34,6 @@ const MAX_LIMIT = 200;
 const DEFAULT_LIMIT = 50;
 /** Matches the on-chain mint init (src/lib/launchpad/aggregateSweep.ts:30). */
 const TOKEN_DECIMALS = 6;
-/** Hard cap on the aggregate scan. An active mint can hold 100K+ rows in a wide
- *  window; without this an anonymous `?window=all` would stream the token's
- *  entire history out of Postgres and into the Node heap on every request.
- *  When the cap is hit the response says so rather than quietly under-reporting. */
-const MAX_AGG_ROWS = 20_000;
 
 /** Windows the Stats card's 5m/1h/6h/24h selector can request. */
 const STATS_WINDOWS: Record<string, number> = {
@@ -72,7 +67,8 @@ export async function GET(
 
   const windowMs = STATS_WINDOWS[searchParams.get("window") ?? "24h"] ?? STATS_WINDOW_MS;
   const since = new Date(Date.now() - windowMs);
-  const [curveRows, swapRows, curveWindow, swapWindow] = await Promise.all([
+  const sinceIso = since.toISOString();
+  const [curveRows, swapRows, curveAgg, swapAgg, traderCounts] = await Promise.all([
     prisma.tokenTrade.findMany({
       where: { mint },
       orderBy: { createdAt: "desc" },
@@ -106,18 +102,47 @@ export async function GET(
     }),
     // Aggregates are computed over the whole window, NOT over the truncated page
     // above — otherwise "834 buys" would silently mean "834 of the last 50".
-    prisma.tokenTrade.findMany({
+    //
+    // They are also computed DB-SIDE, never by folding rows in Node. This route
+    // is public and `?window=all` is a 100-year window, so an active mint's
+    // history (100K+ rows) would otherwise be serialized out of Postgres and
+    // into the heap on every Stats-card window change. These are index-only
+    // aggregates over @@index([mint, createdAt]); do not "simplify" them back
+    // into a findMany.
+    prisma.tokenTrade.groupBy({
+      by: ["side"],
       where: { mint, createdAt: { gte: since } },
-      select: { side: true, solLamports: true, traderAddress: true },
-      orderBy: { createdAt: "desc" },
-      take: MAX_AGG_ROWS,
+      _count: { _all: true },
+      _sum: { solLamports: true },
     }),
-    prisma.dexSwap.findMany({
+    prisma.dexSwap.groupBy({
+      by: ["solToToken"],
       where: { mint, createdAt: { gte: since } },
-      select: { solToToken: true, solLamports: true, traderAddress: true },
-      orderBy: { createdAt: "desc" },
-      take: MAX_AGG_ROWS,
+      _count: { _all: true },
+      _sum: { solLamports: true },
     }),
+    // Distinct traders must be counted across the UNION of both tapes: a wallet
+    // that bought on the curve AND on the AMM is ONE buyer, so adding two
+    // per-table DISTINCT counts would double it. No groupBy expresses that,
+    // hence the raw query.
+    //
+    // The cutoff is bound as an ISO string cast to `timestamp` (not as a Date)
+    // because Prisma stores DateTime as UTC in a naive `timestamp` column —
+    // matching that on both sides keeps the comparison out of the session
+    // timezone entirely.
+    prisma.$queryRaw<Array<{ isBuy: boolean; traders: number }>>`
+      SELECT "isBuy", COUNT(DISTINCT "wallet")::int AS "traders"
+      FROM (
+        SELECT ("side"::text = 'BUY') AS "isBuy", "traderAddress" AS "wallet"
+          FROM "TokenTrade"
+         WHERE "mint" = ${mint} AND "createdAt" >= ${sinceIso}::timestamp
+        UNION ALL
+        SELECT "solToToken" AS "isBuy", "traderAddress" AS "wallet"
+          FROM "DexSwap"
+         WHERE "mint" = ${mint} AND "createdAt" >= ${sinceIso}::timestamp
+      ) tape
+      GROUP BY "isBuy"
+    `,
   ]);
 
   // Normalize both tapes into one shape, newest-first.
@@ -154,19 +179,6 @@ export async function GET(
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
     .slice(0, limit);
 
-  const windowAll = [
-    ...curveWindow.map((t) => ({
-      isBuy: t.side === "BUY",
-      solLamports: t.solLamports,
-      wallet: t.traderAddress,
-    })),
-    ...swapWindow.map((t) => ({
-      isBuy: t.solToToken,
-      solLamports: t.solLamports,
-      wallet: t.traderAddress,
-    })),
-  ];
-
   // Oracle failure must not fail the request — the feed is still real without
   // USD. fetchSolUsd throws SolOracleError; null means "we don't know".
   const solUsd = await fetchSolUsd().catch(() => null);
@@ -202,24 +214,30 @@ export async function GET(
   let sells = 0;
   let buySol = 0;
   let sellSol = 0;
-  const buyers = new Set<string>();
-  const sellers = new Set<string>();
-  for (const t of windowAll) {
-    const sol = Number(t.solLamports) / 1e9;
-    if (t.isBuy) {
-      buys++;
+  for (const g of curveAgg) {
+    // BigInt lamports → Number SOL. Precision loss above 2^53 lamports
+    // (~9M SOL in one window) is acceptable for a display aggregate.
+    const sol = Number(g._sum.solLamports ?? 0n) / 1e9;
+    if (g.side === "BUY") {
+      buys += g._count._all;
       buySol += sol;
-      buyers.add(t.wallet);
     } else {
-      sells++;
+      sells += g._count._all;
       sellSol += sol;
-      sellers.add(t.wallet);
     }
   }
-
-  // Surface truncation instead of letting a capped scan read as a full count.
-  const truncated =
-    curveWindow.length >= MAX_AGG_ROWS || swapWindow.length >= MAX_AGG_ROWS;
+  for (const g of swapAgg) {
+    const sol = Number(g._sum.solLamports ?? 0n) / 1e9;
+    if (g.solToToken) {
+      buys += g._count._all;
+      buySol += sol;
+    } else {
+      sells += g._count._all;
+      sellSol += sol;
+    }
+  }
+  const buyers = traderCounts.find((r) => r.isBuy)?.traders ?? 0;
+  const sellers = traderCounts.find((r) => !r.isBuy)?.traders ?? 0;
 
   return NextResponse.json({
     mint,
@@ -227,12 +245,14 @@ export async function GET(
     trades,
     stats: {
       windowHours: windowMs / 3_600_000,
-      /** True → buys/sells/volume cover only the newest MAX_AGG_ROWS trades. */
-      truncated,
+      /** Kept in the response shape for callers that already read it. The
+       *  aggregates are exact now that they are computed DB-side, so there is
+       *  no capped scan left to report. */
+      truncated: false,
       buys,
       sells,
-      buyers: buyers.size,
-      sellers: sellers.size,
+      buyers,
+      sellers,
       buySol,
       sellSol,
       volumeSol: buySol + sellSol,

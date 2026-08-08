@@ -584,17 +584,27 @@ export function FeedTabs({
     const node = swipeRef.current;
     if (!node) return;
     let startX = 0;
+    let startY = 0;
     let dx = 0;
+    let dy = 0;
     const order: Tab[] = ["foryou", "following", "creators"];
     function onStart(e: TouchEvent) {
       startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
       dx = 0;
+      dy = 0;
     }
     function onMove(e: TouchEvent) {
       dx = e.touches[0].clientX - startX;
+      dy = e.touches[0].clientY - startY;
     }
     function onEnd() {
       if (Math.abs(dx) < 60) return;
+      // Axis lock. Thumb-scrolling a tall feed routinely drifts 60px+
+      // sideways, and switching tabs on that throws away the reader's
+      // position in the tab they were actually scrolling — so the gesture
+      // only counts as a swipe when it travelled further across than down.
+      if (Math.abs(dx) <= Math.abs(dy)) return;
       const idx = order.indexOf(tab);
       const nextIdx =
         dx < 0

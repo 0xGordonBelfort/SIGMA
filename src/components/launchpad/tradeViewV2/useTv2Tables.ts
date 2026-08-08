@@ -86,7 +86,15 @@ function fetchShared<T>(url: string): Promise<T> {
       return (await r.json()) as T;
     })
     .then((data) => {
-      RESULTS.set(url, { at: Date.now(), data });
+      // Sweep expired entries on every write. The TTL above is only consulted
+      // on READ, so without this the map keeps a full response body (tape,
+      // holder list, callouts) for every url — mint × window × limit — that
+      // the tab ever fetched, forever. Cheap: the map is a handful of keys.
+      const now = Date.now();
+      for (const [k, v] of RESULTS) {
+        if (now - v.at >= RESULT_TTL_MS) RESULTS.delete(k);
+      }
+      RESULTS.set(url, { at: now, data });
       return data;
     })
     .finally(() => {

@@ -34,6 +34,16 @@ import { auctionMediaStyle } from "./AuctionCard";
 import { BidModal } from "./BidModal";
 import { useAuctionChannel } from "./useAuctionChannel";
 
+// Poll cadence while waiting on the close cron to settle a locally-ended
+// auction. Each tick is a full RSC round-trip, so the responsive 5s beat is
+// spent only on SETTLE_FAST_MS — the window in which the cron actually
+// settles. Past that we back off toward SETTLE_POLL_CEIL_MS: a delayed or
+// down cron must not leave every viewer of every ended auction re-rendering
+// the whole page every 5s indefinitely.
+const SETTLE_POLL_MS = 5_000;
+const SETTLE_FAST_MS = 120_000;
+const SETTLE_POLL_CEIL_MS = 60_000;
+
 function timeAgo(iso: string): string {
   const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
   if (s < 5) return "now";
@@ -134,9 +144,19 @@ export function AuctionDetailView({
   const settling = ended && auction.status === "LIVE" && !auction.demo;
   useEffect(() => {
     if (!settling) return;
-    router.refresh();
-    const t = window.setInterval(() => router.refresh(), 5000);
-    return () => window.clearInterval(t);
+    let delay = SETTLE_POLL_MS;
+    let waited = 0;
+    let t = 0;
+    const poll = () => {
+      router.refresh();
+      t = window.setTimeout(poll, delay);
+      waited += delay;
+      if (waited >= SETTLE_FAST_MS) {
+        delay = Math.min(delay * 2, SETTLE_POLL_CEIL_MS);
+      }
+    };
+    poll();
+    return () => window.clearTimeout(t);
   }, [settling, router]);
 
   const minNext = useMemo(

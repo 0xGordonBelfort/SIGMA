@@ -98,6 +98,10 @@ import { DiamondListModal } from "@/components/diamonds/DiamondListModal";
 import { DiamondExplosion } from "@/components/diamonds/DiamondExplosion";
 import { useVaultScan } from "@/components/diamonds/useVaultScan";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
+// Swap tab — real numbers only: live SOL/USD from the shared oracle hook and
+// the viewer's actual wallet balance (both null-safe, both used app-wide).
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -133,8 +137,14 @@ const SIGMA_TOKEN: FakeSigmaLaunch = {
   imageUrl: null,
   logoUrl: null,
 };
-const DEX_TOKENS = [SIGMA_TOKEN, ..._fair];
-const PRESALES = activePresales();
+// DEMO SEAM. Every card tab below is fixture inventory — invented prices,
+// market caps, raises, APRs and odds. Rendering those beside Buy / Add
+// Liquidity / Swap controls in a REAL room presents fabricated numbers as
+// market data, so outside demo the universes are empty and the panels say why
+// (DeckNoFeed). Same call PurchaseDexBoostsModal makes for its boostable-token
+// picker: fixtures are fine as a showcase, never as a money surface.
+const DEX_TOKENS: FakeSigmaLaunch[] = DEMO_MODE ? [SIGMA_TOKEN, ..._fair] : [];
+const PRESALES: FakeSigmaLaunch[] = DEMO_MODE ? activePresales() : [];
 // The real demo Diamond Marketplace (12 collectibles + market stats). Client-safe
 // (types-only import); the drawer's ◆ tab renders these + the real buy flow.
 // demoDiamondMarket() is fixture inventory with a fixture SOL balance, and
@@ -156,7 +166,7 @@ interface DeckMarket {
   series: number[]; // yes-probability history for the sparkline
   fresh?: boolean;
 }
-export const MARKETS: DeckMarket[] = [
+const DEMO_MARKETS: DeckMarket[] = [
   {
     id: "m-sol",
     question: "Will $SIGMA cross $3M market cap today?",
@@ -195,6 +205,7 @@ export const MARKETS: DeckMarket[] = [
     series: [45, 48, 52, 50, 53, 54, 56, 55],
   },
 ];
+export const MARKETS: DeckMarket[] = DEMO_MODE ? DEMO_MARKETS : [];
 
 interface DeckPool {
   id: string;
@@ -208,22 +219,24 @@ interface DeckPool {
 // Pools reuse the real fair-launch tokens, each paired with SOL or USDC. TVL /
 // APR / volume are derived deterministically from the token's own numbers (no
 // RNG — stays SSR-stable).
-export const POOLS: DeckPool[] = liveFairLaunches()
-  .slice(0, 8)
-  .map((l, i) => {
-    const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
-    const feePct = i % 3 === 0 ? 0.3 : i % 3 === 1 ? 1 : 0.05;
-    const apr = ((l.volumeUsd24h * (feePct / 100) * 365) / tvlUsd) * 100;
-    return {
-      id: `pool-${l.mint}`,
-      launch: l,
-      quote: i % 2 === 0 ? ("SOL" as const) : ("USDC" as const),
-      tvlUsd,
-      volume24hUsd: l.volumeUsd24h,
-      aprPct: Math.min(280, Math.max(6, Math.round(apr))),
-      feePct,
-    };
-  });
+export const POOLS: DeckPool[] = !DEMO_MODE
+  ? []
+  : liveFairLaunches()
+      .slice(0, 8)
+      .map((l, i) => {
+        const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
+        const feePct = i % 3 === 0 ? 0.3 : i % 3 === 1 ? 1 : 0.05;
+        const apr = ((l.volumeUsd24h * (feePct / 100) * 365) / tvlUsd) * 100;
+        return {
+          id: `pool-${l.mint}`,
+          launch: l,
+          quote: i % 2 === 0 ? ("SOL" as const) : ("USDC" as const),
+          tvlUsd,
+          volume24hUsd: l.volumeUsd24h,
+          aprPct: Math.min(280, Math.max(6, Math.round(apr))),
+          feePct,
+        };
+      });
 
 /* ── Formatting ───────────────────────────────────────────────────────── */
 
@@ -1288,17 +1301,32 @@ function LinkTokenPanel({
             </span>
           </button>
         ))}
-        {shown.length === 0 && (
-          <div className="pt-8 text-center text-[12px] text-ink-500">
-            No tokens found.
-          </div>
-        )}
+        {shown.length === 0 &&
+          (DEX_TOKENS.length === 0 ? (
+            <DeckNoFeed />
+          ) : (
+            <div className="pt-8 text-center text-[12px] text-ink-500">
+              No tokens found.
+            </div>
+          ))}
       </div>
     </div>
   );
 }
 
 /* ── Shared bits ──────────────────────────────────────────────────────── */
+
+/** What every card tab renders when its universe is empty because there is no
+ *  live feed behind it (see the DEMO SEAM note on the fixtures). Same grammar
+ *  as the drawer's other honest fallbacks ("Swaps aren't available in rooms
+ *  yet"), so a real room reads as unfinished rather than as a market. */
+function DeckNoFeed() {
+  return (
+    <div className="pt-8 px-6 text-center text-[12px] text-ink-500">
+      Live market data isn&apos;t available in rooms yet.
+    </div>
+  );
+}
 
 const TINTS = [
   { bg: "#22c55e22", fg: "#4ade80" },
@@ -2320,11 +2348,14 @@ export function DexPanel({
             </div>
           );
         })}
-        {rows.length === 0 && (
-          <div className="pt-8 text-center text-[12px] text-ink-500">
-            No tokens match “{query}”.
-          </div>
-        )}
+        {rows.length === 0 &&
+          (DEX_TOKENS.length === 0 ? (
+            <DeckNoFeed />
+          ) : (
+            <div className="pt-8 text-center text-[12px] text-ink-500">
+              No tokens match “{query}”.
+            </div>
+          ))}
       </div>
       {eng.toastPortal}
     </div>
@@ -2391,11 +2422,14 @@ function CardGridPanel({
               ))}
             </div>
           ))}
-          {shown.length === 0 && (
-            <div className="pt-8 text-center text-[12px] text-ink-500">
-              Nothing here yet.
-            </div>
-          )}
+          {shown.length === 0 &&
+            (launches.length === 0 ? (
+              <DeckNoFeed />
+            ) : (
+              <div className="pt-8 text-center text-[12px] text-ink-500">
+                Nothing here yet.
+              </div>
+            ))}
         </div>
       </div>
     </CardEngagementScope>
@@ -2558,6 +2592,7 @@ function PredictionsPanel({
             ))}
           </div>
         ))}
+        {rows.length === 0 && <DeckNoFeed />}
       </div>
     </CardEngagementScope>
   );
@@ -2782,11 +2817,14 @@ function LiquidityPanel({
               ))}
             </div>
           ))}
-          {shown.length === 0 && (
-            <div className="pt-8 text-center text-[12px] text-ink-500">
-              No pools found.
-            </div>
-          )}
+          {shown.length === 0 &&
+            (POOLS.length === 0 ? (
+              <DeckNoFeed />
+            ) : (
+              <div className="pt-8 text-center text-[12px] text-ink-500">
+                No pools found.
+              </div>
+            ))}
         </div>
       </div>
     </CardEngagementScope>
@@ -3228,20 +3266,34 @@ function SwapPanel({ token }: { token?: FakeSigmaLaunch | null }) {
   // The real trade stack isn't wired into the room yet — the CTA says so
   // honestly instead of doing nothing (it previously had no onClick at all).
   const [notLive, setNotLive] = useState(false);
+  // Live SOL/USD off the shared oracle hook; the old hardcoded figure stays as
+  // the documented fallback while the first fetch is in flight.
+  const { price: liveSolUsd } = useSolUsd();
+  const solUsd = liveSolUsd ?? 168;
+  // The viewer's REAL Sigma Wallet balance — safe to call anywhere, null while
+  // loading or signed out. Never a stand-in number: this line sits directly
+  // above a Swap button.
+  const wallet = useSigmaWallet();
+  const solBalance = wallet.solBalance; // whole SOL (e.g. 0.0123) | null
   // Pre-fill the "You receive" side with whatever token got tapped through from
   // a "Buy $TICKER" CTA (null → the SIGMA default). Amounts are a live estimate
-  // off the token's price so it's not a fixed hardcoded figure.
-  const SOL_USD = 168;
+  // off the token's price so it's not a fixed hardcoded figure. Outside demo
+  // there is no fixture universe to tap through, so there is no price to quote
+  // either — the estimate renders "—" rather than an invented rate.
   const ticker = token?.ticker ?? "SIGMA";
-  const priceUsd = token?.priceUsd ?? 0.0021;
+  const priceUsd = token?.priceUsd ?? (DEMO_MODE ? 0.0021 : 0);
   const glyph = ticker === "SIGMA" ? "Σ" : ticker.charAt(0).toUpperCase();
   const solIn = Math.max(0, parseFloat(from) || 0);
-  const usdIn = solIn * SOL_USD;
+  const usdIn = solIn * solUsd;
   const receive = priceUsd > 0 ? usdIn / priceUsd : 0;
   const fmt0 = (n: number) =>
     n.toLocaleString(undefined, { maximumFractionDigits: 0 });
-  const receiveFmt = fmt0(receive);
-  const rateFmt = fmt0(priceUsd > 0 ? SOL_USD / priceUsd : 0);
+  const receiveFmt = priceUsd > 0 ? fmt0(receive) : "—";
+  const rateFmt = priceUsd > 0 ? fmt0(solUsd / priceUsd) : "—";
+  const balanceFmt =
+    solBalance == null
+      ? "—"
+      : solBalance.toLocaleString(undefined, { maximumFractionDigits: 4 });
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-3 space-y-2">
       <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
@@ -3263,7 +3315,9 @@ function SwapPanel({ token }: { token?: FakeSigmaLaunch | null }) {
               <span className="text-[12px] font-bold text-white">SOL</span>
             </span>
           </div>
-          <div className="mt-1 text-[10px] text-ink-500">Balance 0.35 SOL</div>
+          <div className="mt-1 text-[10px] text-ink-500">
+            Balance {balanceFmt} SOL
+          </div>
         </div>
         <div className="flex justify-center -my-1">
           <span className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200">

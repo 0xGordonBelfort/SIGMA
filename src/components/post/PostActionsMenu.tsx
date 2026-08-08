@@ -207,11 +207,27 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
   const editAvailable = isAuthor && ageMs < EDIT_WINDOW_MS;
 
   // Locally-tracked moderation state. null = "no local change yet, trust the
-  // prop"; true/false = this menu changed it during this session.
+  // prop"; anything else = this menu changed it during this session.
+  //
+  // EVERY field the menu can mutate needs an entry here, not just pin/highlight:
+  // on a client-state feed the props never refresh, so reading the current
+  // value straight off props left the submenus checking the OLD choice and —
+  // worse — made the promotional label uncloseable, because its payload is
+  // computed as the negation of the prop and so re-sent `true` forever.
   const [pinnedLocal, setPinnedLocal] = useState<boolean | null>(null);
   const [highlightedLocal, setHighlightedLocal] = useState<boolean | null>(null);
+  const [replyAudienceLocal, setReplyAudienceLocal] =
+    useState<ReplyAudience | null>(null);
+  const [disclosureLocal, setDisclosureLocal] =
+    useState<ContentDisclosure | null>(null);
+  const [promotionalLocal, setPromotionalLocal] = useState<boolean | null>(null);
   const isPinned = pinnedLocal ?? Boolean(props.pinnedAt);
   const isHighlighted = highlightedLocal ?? Boolean(props.highlightedAt);
+  const replyAudience =
+    replyAudienceLocal ?? props.replyAudience ?? "PUBLIC";
+  const contentDisclosure =
+    disclosureLocal ?? props.contentDisclosure ?? "NONE";
+  const isPromotional = promotionalLocal ?? Boolean(props.promotionalLabel);
 
   async function patch(payload: Record<string, unknown>) {
     const res = await fetch(`/api/posts/${props.postId}`, {
@@ -236,6 +252,20 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
     if (act === "unpin") setPinnedLocal(false);
     if (act === "highlight") setHighlightedLocal(true);
     if (act === "unhighlight") setHighlightedLocal(false);
+    // The setter actions carry the new value in the payload — the server
+    // persists it verbatim, so mirroring it is exact.
+    if (act === "replyAudience" && typeof payload.replyAudience === "string")
+      setReplyAudienceLocal(payload.replyAudience as ReplyAudience);
+    if (
+      act === "contentDisclosure" &&
+      typeof payload.contentDisclosure === "string"
+    )
+      setDisclosureLocal(payload.contentDisclosure as ContentDisclosure);
+    if (
+      act === "promotionalLabel" &&
+      typeof payload.promotionalLabel === "boolean"
+    )
+      setPromotionalLocal(payload.promotionalLabel);
     props.onChanged?.(act);
     router.refresh();
     return true;
@@ -389,7 +419,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
             <MenuItem
               icon={<MessageSquare size={14} />}
               label="Change who can reply"
-              hint={replyAudienceLabel(props.replyAudience ?? "PUBLIC")}
+              hint={replyAudienceLabel(replyAudience)}
               onClick={() => setSubmenu("replyAudience")}
             />
           )}
@@ -397,11 +427,11 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
             <MenuItem
               icon={<AlertTriangle size={14} />}
               label={
-                props.contentDisclosure && props.contentDisclosure !== "NONE"
+                contentDisclosure !== "NONE"
                   ? "Edit content disclosure"
                   : "Add content disclosure"
               }
-              hint={disclosureLabel(props.contentDisclosure ?? "NONE")}
+              hint={disclosureLabel(contentDisclosure)}
               onClick={() => setSubmenu("disclosure")}
             />
           )}
@@ -409,7 +439,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
             <MenuItem
               icon={<DollarSign size={14} />}
               label={
-                props.promotionalLabel
+                isPromotional
                   ? "Remove promotional label"
                   : "Add promotional label"
               }
@@ -417,7 +447,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               onClick={() =>
                 patch({
                   action: "promotionalLabel",
-                  promotionalLabel: !props.promotionalLabel,
+                  promotionalLabel: !isPromotional,
                 })
               }
             />
@@ -445,9 +475,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
                 <Check
                   size={14}
                   className={
-                    (props.replyAudience ?? "PUBLIC") === value
-                      ? "text-white"
-                      : "text-transparent"
+                    replyAudience === value ? "text-white" : "text-transparent"
                   }
                 />
               }
@@ -481,7 +509,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
                 <Check
                   size={14}
                   className={
-                    (props.contentDisclosure ?? "NONE") === value
+                    contentDisclosure === value
                       ? "text-white"
                       : "text-transparent"
                   }

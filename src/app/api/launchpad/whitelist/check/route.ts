@@ -12,8 +12,8 @@
 //
 // ⚠️ This is a PRODUCT-layer gate, not on-chain enforcement. A buy tx
 // sent directly to the program bypasses it. See src/lib/launchpad/
-// whitelist.ts for the enforcement-boundary note. Public + read-only —
-// no auth, no rate-limit beyond the platform default.
+// whitelist.ts for the enforcement-boundary note. Public + read-only,
+// with the two enumeration bounds described at the top of GET below.
 
 import { NextResponse } from "next/server";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
@@ -21,6 +21,12 @@ import { prisma } from "@/lib/prisma";
 import { decideWhitelistGate } from "@/lib/launchpad/whitelist";
 
 const BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+// Header-independent sweep bound for GATED launches — see the note at its
+// use site. Sized far above honest traffic: every caller (SimpleSwapPanel,
+// ModalRightColumn, TradeViewV2, MobileLiveLayout) checks once per buy
+// click, and an allowlist is by definition a small, fixed membership.
+const MINT_SWEEP_LIMIT = { max: 600, windowMs: 60_000 };
 
 export async function GET(req: Request) {
   // Public + unauthenticated by design (the gate must answer for a wallet
@@ -58,6 +64,18 @@ export async function GET(req: Request) {
       username: null,
     });
   }
+
+  // From here on the response carries a membership bit, so pay into a
+  // SECOND bucket keyed by the mint. The per-IP bucket above is keyed on
+  // x-forwarded-for, which any client can forge unless a trusted proxy
+  // overwrites it — rotate the header and you get a fresh 60/min bucket
+  // per fabricated IP, which is no bound at all. The mint is the one thing
+  // an attacker cannot vary while sweeping wallets against one allowlist,
+  // so it is what actually bounds the sweep. Deliberately AFTER the
+  // whitelistBondingCurve check: normal launches answer allowed:true
+  // without consuming a slot, so the gate stays a true no-op for them.
+  const sweep = rateLimit(`whitelist:check:mint:${mint}`, MINT_SWEEP_LIMIT);
+  if (!sweep.ok) return rateLimited(sweep.retryAfterMs);
 
   // Gated launch but no wallet supplied (e.g. disconnected) → blocked.
   if (!wallet || !BASE58_REGEX.test(wallet)) {
