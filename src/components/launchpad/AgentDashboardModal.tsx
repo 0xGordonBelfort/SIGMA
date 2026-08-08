@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Bot,
   Check,
   Copy,
@@ -230,30 +231,49 @@ export function AgentDashboardModal({
                 <Wallet size={11} /> Agent deposit address
               </div>
               {data.depositAddress ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard
-                      ?.writeText(data.depositAddress!)
-                      .then(() => {
-                        setCopied(true);
-                        window.setTimeout(() => setCopied(false), 1500);
-                      })
-                      .catch(() => {});
-                  }}
-                  className="w-full flex items-center justify-between gap-2 text-left group"
-                >
-                  <code className="min-w-0 truncate text-[12px] text-white font-mono">
-                    {data.depositAddress}
-                  </code>
-                  <span className="shrink-0 text-ink-400 group-hover:text-white transition">
-                    {copied ? (
-                      <Check size={14} className="text-green-400" />
-                    ) : (
-                      <Copy size={14} />
-                    )}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard
+                        ?.writeText(data.depositAddress!)
+                        .then(() => {
+                          setCopied(true);
+                          window.setTimeout(() => setCopied(false), 1500);
+                        })
+                        .catch(() => {});
+                    }}
+                    className="w-full flex items-center justify-between gap-2 text-left group"
+                  >
+                    <code className="min-w-0 truncate text-[12px] text-white font-mono">
+                      {data.depositAddress}
+                    </code>
+                    <span className="shrink-0 text-ink-400 group-hover:text-white transition">
+                      {copied ? (
+                        <Check size={14} className="text-green-400" />
+                      ) : (
+                        <Copy size={14} />
+                      )}
+                    </span>
+                  </button>
+                  {/* CUSTODY BOUNDARY (see lib/launchpad/agent.ts). The address
+                      is a real, unique pubkey, but generateAgentDepositAddress
+                      DISCARDS the secret key by design — nobody, us included,
+                      can ever spend from it. A copyable "deposit address" with
+                      no warning reads as an invitation to fund it, and anything
+                      sent is destroyed. Keep this notice for as long as the
+                      secret is discarded. */}
+                  <p className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-300/90">
+                    <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                    <span>
+                      <span className="font-bold text-amber-200">
+                        Placeholder address — do not send funds.
+                      </span>{" "}
+                      No spend key is custodied for it, so any SOL or tokens
+                      sent here are permanently unrecoverable.
+                    </span>
+                  </p>
+                </>
               ) : (
                 <span className="text-[12px] text-ink-500 italic">
                   Not assigned.

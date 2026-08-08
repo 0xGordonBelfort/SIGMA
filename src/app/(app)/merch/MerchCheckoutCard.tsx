@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { Loader2, Wallet, CreditCard, X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
 
 interface Item {
@@ -17,10 +18,51 @@ interface Item {
   stripeProductId: string | null;
 }
 
-export function MerchCheckoutCard({ item }: { item: Item }) {
+const UNAVAILABLE_NOTE =
+  "Checkout isn't open for this drop yet, so nothing can be charged. Follow the store for the go-live announcement.";
+
+/** Buyer-facing copy for the error codes POST /api/merch/[id]/checkout can
+ *  return. The raw code used to be thrown at the shopper verbatim — every one
+ *  of these is a server-side condition the buyer can neither read nor fix. */
+const ERROR_COPY: Record<string, string> = {
+  MERCH_CHECKOUT_DISABLED: UNAVAILABLE_NOTE,
+  ITEM_UNAVAILABLE: "This item is no longer available.",
+  USDC_NOT_CONFIGURED:
+    "USDC payments aren't available right now — try paying by card.",
+  UNAUTHORIZED: "Sign in to complete your purchase.",
+  INVALID_BODY: "Something went wrong starting checkout — please try again.",
+};
+
+function messageFor(code: unknown, fallback: string): string {
+  return (typeof code === "string" && ERROR_COPY[code]) || fallback;
+}
+
+export function MerchCheckoutCard({
+  item,
+  checkoutEnabled,
+}: {
+  item: Item;
+  /** Server-resolved MERCH_CHECKOUT_ENABLED. The route hard-503s when it is
+   *  off (one-time merch payments have nowhere to be recorded), so the
+   *  storefront must not render a live Buy button the buyer can't complete. */
+  checkoutEnabled: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<null | "CARD" | "USDC">(null);
   const [error, setError] = useState<string | null>(null);
+  // Starts from the server's answer, but a mid-session flip (or a stale page)
+  // is caught at click time too — the route is the authority, not this prop.
+  const [unavailable, setUnavailable] = useState(!checkoutEnabled);
+
+  /** Shared failure handling: turn a response into buyer-readable copy, and
+   *  latch the unavailable state so the Buy button stops inviting clicks. */
+  function failure(res: Response, data: any, fallback: string): Error {
+    if (data?.error === "MERCH_CHECKOUT_DISABLED" || res.status === 503) {
+      setUnavailable(true);
+      return new Error(UNAVAILABLE_NOTE);
+    }
+    return new Error(messageFor(data?.error, fallback));
+  }
 
   async function payCard() {
     setError(null);
@@ -31,8 +73,8 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ method: "CARD" }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Card checkout failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw failure(res, data, "Card checkout failed");
       if (data.checkoutUrl) window.location.href = data.checkoutUrl;
     } catch (e: any) {
       setError(e?.message ?? "Card checkout failed");
@@ -49,9 +91,9 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ method: "USDC" }),
       });
-      const initData = await initRes.json();
+      const initData = await initRes.json().catch(() => ({}));
       if (!initRes.ok) {
-        throw new Error(initData.error ?? "USDC checkout failed");
+        throw failure(initRes, initData, "USDC checkout failed");
       }
 
       const phantom =
@@ -124,10 +166,23 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
           <button
             type="button"
             onClick={() => setOpen(true)}
-            className="mt-auto h-10 rounded-full bg-white text-black font-bold text-sm hover:bg-ink-200 transition inline-flex items-center justify-center gap-1.5"
+            disabled={unavailable}
+            title={unavailable ? UNAVAILABLE_NOTE : undefined}
+            className={cn(
+              "mt-auto h-10 rounded-full font-bold text-sm transition inline-flex items-center justify-center gap-1.5",
+              unavailable
+                ? "bg-ink-800 border border-ink-600 text-ink-400 cursor-not-allowed"
+                : "bg-white text-black hover:bg-ink-200"
+            )}
           >
-            ${(item.priceUsdCents / 100).toFixed(2)} · Buy
+            ${(item.priceUsdCents / 100).toFixed(2)} ·{" "}
+            {unavailable ? "Checkout unavailable" : "Buy"}
           </button>
+          {unavailable && (
+            <p className="text-[11px] text-ink-500 leading-snug">
+              {UNAVAILABLE_NOTE}
+            </p>
+          )}
         </div>
       </article>
 
@@ -174,8 +229,8 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
               <button
                 type="button"
                 onClick={payUsdc}
-                disabled={busy !== null}
-                className="h-12 rounded-2xl bg-white text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-200 transition disabled:opacity-50"
+                disabled={busy !== null || unavailable}
+                className="h-12 rounded-2xl bg-white text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-200 transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {busy === "USDC" ? (
                   <Loader2 size={16} className="animate-spin" />
@@ -187,8 +242,8 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
               <button
                 type="button"
                 onClick={payCard}
-                disabled={busy !== null}
-                className="h-12 rounded-2xl border border-white text-white font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-800 transition disabled:opacity-50"
+                disabled={busy !== null || unavailable}
+                className="h-12 rounded-2xl border border-white text-white font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-800 transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {busy === "CARD" ? (
                   <Loader2 size={16} className="animate-spin" />
@@ -206,10 +261,22 @@ export function MerchCheckoutCard({ item }: { item: Item }) {
               <MetaMaskLogo size={14} />
               <span>MetaMask</span>
             </div>
-            {error && (
-              <div className="mx-4 mb-3 px-3 py-2 rounded-xl border border-red-500/40 bg-red-500/10 text-red-300 text-xs">
-                {error}
+            {/* "Unavailable" is a state, not a failure — render it as a neutral
+                notice so a shopper isn't told their purchase errored when no
+                purchase was ever attempted. Genuine failures keep the red box. */}
+            {unavailable ? (
+              <div className="mx-4 mb-3 px-3 py-2 rounded-xl border border-ink-600 bg-ink-900 text-ink-300 text-xs leading-snug">
+                <span className="font-bold text-white">
+                  Checkout unavailable
+                </span>{" "}
+                — {UNAVAILABLE_NOTE}
               </div>
+            ) : (
+              error && (
+                <div className="mx-4 mb-3 px-3 py-2 rounded-xl border border-red-500/40 bg-red-500/10 text-red-300 text-xs">
+                  {error}
+                </div>
+              )
             )}
             <div className="px-4 pb-4 text-[11px] text-ink-400 leading-relaxed border-t border-ink-700 pt-3">
               Cryptocurrency is volatile. Always use caution and only spend
