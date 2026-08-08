@@ -14,6 +14,7 @@ import {
   resolveDiscountCode,
   computeDiscountCents,
   recordDiscountRedemption,
+  findDiscountCodeIdByText,
   isDiscountSchemaMissing,
   type DiscountKindKey,
 } from "@/lib/discounts";
@@ -174,48 +175,66 @@ export async function POST(
 }
 
 /**
- * Re-read a code's discount CONFIG for the confirm PATCH. Lenient by design —
- * see the call site for why there are no active/expiry/cap checks.
+ * Cents off the gross that the confirm PATCH is allowed to honour for `code`.
  *
- * The `kind` / `amountOffCents` columns arrive with a migration that is still
- * pending, so the full select throws P2022 (column does not exist) against
- * today's database. Falling back to "no discount" there would raise the
- * verification bar to GROSS and 402 a payment that already moved on-chain
- * (verifyUsdcPayment passes on delta >= expected, so an over-estimate is the
- * failing direction). The fallback is therefore a second, percent-only read —
- * byte-for-byte the pre-migration behaviour — not an abandonment.
+ * EVIDENCE FIRST. The init POST ledgers a DiscountRedemption row carrying the
+ * exact cents it took off, so the quote it issued is replayable here — and
+ * that row is the only proof a quote was ever issued at all. Re-deriving the
+ * discount from the code row alone (what this used to do) let an owner skip
+ * the init POST entirely and PATCH a deactivated / expired / capped code
+ * straight into the verification bar, with no redemption bump and no ledger
+ * trace: a lapsed 100%-off partner code would have renewed the org forever
+ * for pennies. Reading the ledgered cents also survives a code whose config
+ * was edited during the minutes the on-chain leg takes.
+ *
+ * No ledger row — the init write is fire-and-forget, and the table may not be
+ * provisioned — falls back to re-resolving under the FULL active/expiry/cap
+ * checks, so an honest payer with a still-valid code is never stranded. The
+ * userId is deliberately NOT passed there: init already consumed this user's
+ * per-user allowance, and re-counting it would reject the very payment it
+ * quoted. Anything unresolvable yields 0, i.e. verification at the gross —
+ * the safe direction, since verifyUsdcPayment passes on delta >= expected, so
+ * an over-estimate 402s a payment instead of under-charging one.
  */
-async function lookupQuotedDiscount(code: string): Promise<
-  | { kind: DiscountKindKey; percentOff: number; amountOffCents: number | null }
-  | null
-> {
-  const where = { code: { equals: code, mode: "insensitive" as const } };
+async function quotedDiscountCents(args: {
+  code: string;
+  userId: string;
+  orgSlug: string;
+  grossCents: number;
+}): Promise<number> {
+  const code = args.code.trim();
+  if (!code) return 0;
+  // id-only read: safe against a not-yet-migrated column set.
+  const row = await findDiscountCodeIdByText(code);
+  if (!row) return 0;
+
   try {
-    const row = await prisma.orgDiscountCode.findFirst({
-      where,
-      select: { kind: true, percentOff: true, amountOffCents: true },
+    const ledgered = await prisma.discountRedemption.findFirst({
+      where: {
+        codeId: row.id,
+        userId: args.userId,
+        orgSlug: args.orgSlug,
+        channel: "usdc",
+      },
+      orderBy: { createdAt: "desc" },
+      select: { amountOffCents: true },
     });
-    return row
-      ? {
-          kind: row.kind,
-          percentOff: row.percentOff,
-          amountOffCents: row.amountOffCents,
-        }
-      : null;
+    if (ledgered) {
+      // Clamped rather than recomputed — the seat count may have moved since
+      // the quote, and a discount larger than the bill floors it at zero.
+      return Math.min(Math.max(0, ledgered.amountOffCents), args.grossCents);
+    }
   } catch (err) {
-    // Only a not-yet-migrated schema degrades. A genuine DB failure still
-    // throws (a 500 the client can safely re-PATCH with the same txHash),
-    // exactly as this lookup behaved before it was defensive at all —
-    // guessing a discount off a broken connection is how you 402 real money.
+    // Only a not-yet-provisioned ledger degrades to the re-resolve path. A
+    // genuine DB failure still throws (a 500 the client can safely re-PATCH
+    // with the same txHash) — guessing a discount off a broken connection is
+    // how you 402 real money.
     if (!isDiscountSchemaMissing(err)) throw err;
-    const legacy = await prisma.orgDiscountCode.findFirst({
-      where,
-      select: { percentOff: true },
-    });
-    return legacy
-      ? { kind: "PERCENT", percentOff: legacy.percentOff, amountOffCents: null }
-      : null;
   }
+
+  const resolved = await resolveDiscountCode(code);
+  if (!resolved || !resolved.ok) return 0;
+  return computeDiscountCents(resolved, args.grossCents);
 }
 
 const ConfirmSchema = z.object({
@@ -267,29 +286,27 @@ export async function PATCH(
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  // Recompute the gross monthly amount from the live seat count. We
-  // intentionally use the gross (pre-discount) amount as the basis
-  // for the affiliate payout — admins can adjust if a discount code
-  // applied. Matches the server-side math in the GET handler above.
+  // Recompute the gross monthly amount from the live seat count. Matches the
+  // server-side math in the init POST above.
   const seats = Math.max(0, org._count.members);
-  const amountUsdCents = (BASE_USD + seats * SEAT_USD) * 100;
+  const grossUsdCents = (BASE_USD + seats * SEAT_USD) * 100;
 
-  // The client paid the DISCOUNTED quote from the init POST, so on-chain
-  // verification must expect that amount. Lookup is deliberately lenient
-  // (no active/expiry/cap checks): the quote was already issued and the
-  // redemption consumed at init — a code that lapsed in between must not
-  // strand a completed payment. An unknown code falls back to gross, so
-  // it can never lower the verification bar below a real quoted price.
-  let expectedCents = amountUsdCents;
-  if (discountCode && discountCode.trim()) {
-    const quoted = await lookupQuotedDiscount(discountCode.trim());
-    if (quoted) {
-      // Same function, same gross as the init quote — the only way percent
-      // and fixed codes both verify at the cent the client actually sent.
-      expectedCents =
-        amountUsdCents - computeDiscountCents(quoted, amountUsdCents);
-    }
-  }
+  // The client paid the DISCOUNTED quote from the init POST, so the NET is
+  // both the on-chain verification bar AND the amount that goes in the
+  // ledger. Recording the gross would overstate USDC org revenue by the
+  // discount and accrue the referrer 20% of dollars that never reached the
+  // treasury — a real hot-wallet payout against phantom income. The Stripe
+  // rail ledgers invoice.amount_paid (post-coupon) for exactly that reason;
+  // these two rails must agree.
+  const discountCents = discountCode
+    ? await quotedDiscountCents({
+        code: discountCode,
+        userId: user.id,
+        orgSlug: slug,
+        grossCents: grossUsdCents,
+      })
+    : 0;
+  const amountUsdCents = grossUsdCents - discountCents;
 
   // Idempotency — a signature that already produced a Payment row can't
   // activate again (same-surface retries stay honest no-ops)…
@@ -330,7 +347,7 @@ export async function PATCH(
       if (
         await verifyUsdcPayment({
           signature: txHash,
-          expectedUsdc: expectedCents / 100,
+          expectedUsdc: amountUsdCents / 100,
           fromWallet,
         })
       ) {

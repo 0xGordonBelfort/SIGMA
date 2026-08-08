@@ -1,5 +1,5 @@
 // SOL/USD oracle used by the indexer's aggregate sweep to compute
-// USD-denominated price / market cap / volume. Three things this
+// USD-denominated price / market cap / volume. Five things this
 // module owns:
 //
 //   1. Cache the last fetched price for 60 seconds. SOL price moves
@@ -13,6 +13,16 @@
 //   3. Configurable endpoint via `SOL_USD_ORACLE_URL` so deployments
 //      can point at Pyth, Helius's price feed, or a private quote
 //      server without code changes.
+//   4. Bound the wait. This is no longer sweep-only — /api/terminal/
+//      board, /api/terminal/quote and the trade routes await it
+//      before their own queries, so a hung upstream would stall the
+//      hot path for the whole platform socket timeout. Every fetch
+//      runs under an AbortController deadline.
+//   5. Back off on failure. Only successes populate the 60s cache, so
+//      without a negative cache a dead endpoint gets re-hit by every
+//      request past the TTL — the exact 429 spiral (1) exists to
+//      prevent. Failures are remembered briefly and re-thrown, and
+//      concurrent misses share one in-flight request.
 //
 // Default endpoint is the public CoinGecko `simple/price` route —
 // no auth, generous free-tier rate limits. The exact response shape
@@ -26,65 +36,133 @@ const ORACLE_URL =
 
 const CACHE_TTL_MS = 60_000;
 
+// Deadline for one upstream round trip, body read included. Short
+// enough that a wedged oracle costs a trading request a beat rather
+// than the platform socket timeout; long enough that CoinGecko's
+// free tier on a slow day still answers.
+const FETCH_TIMEOUT_MS = 4_000;
+
+// How long a failure suppresses further upstream calls. Much shorter
+// than CACHE_TTL_MS so a recovered oracle comes back quickly, but long
+// enough that an outage costs us one request per window, not per call.
+const FAILURE_BACKOFF_MS = 15_000;
+
 interface Cache {
   price: number;
   fetchedAt: number;
 }
 
 let cache: Cache | null = null;
+let lastFailure: { error: SolOracleError; at: number } | null = null;
+// The in-flight promise, so concurrent cache misses share one upstream
+// request instead of stampeding it. Cleared once it settles.
+let inFlight: Promise<number> | null = null;
 
 /** Fetch the current SOL price in USD. Returns the cached value
  *  when fresh; otherwise re-fetches and updates the cache. Throws
- *  `SolOracleError` on every error path (network, malformed JSON,
- *  no recognizable number) — callers should catch + degrade. */
+ *  `SolOracleError` on every error path (network, timeout, malformed
+ *  JSON, no recognizable number) — callers should catch + degrade.
+ *  Inside the failure-backoff window the most recent error is
+ *  re-thrown without touching the network. */
 export async function fetchSolUsd(): Promise<number> {
   if (cache && Date.now() - cache.fetchedAt < CACHE_TTL_MS) {
     return cache.price;
   }
-  let res: Response;
-  try {
-    res = await fetch(ORACLE_URL, {
-      headers: { accept: "application/json" },
-      // Indexer is server-side; no CORS concerns.
-    });
-  } catch (e) {
-    throw new SolOracleError(
-      `Network error fetching SOL/USD: ${(e as Error).message}`,
-      "NETWORK"
-    );
+  if (lastFailure && Date.now() - lastFailure.at < FAILURE_BACKOFF_MS) {
+    throw lastFailure.error;
   }
-  if (!res.ok) {
-    throw new SolOracleError(
-      `Oracle returned ${res.status} ${res.statusText}`,
-      "HTTP"
-    );
-  }
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch (e) {
-    throw new SolOracleError(
-      `Oracle returned non-JSON: ${(e as Error).message}`,
-      "BAD_JSON"
-    );
-  }
-  const price = extractPrice(body);
-  if (price === null) {
-    throw new SolOracleError(
-      `Oracle response didn't contain a recognizable SOL/USD value (got ${JSON.stringify(
-        body
-      ).slice(0, 200)})`,
-      "NO_PRICE"
-    );
-  }
-  cache = { price, fetchedAt: Date.now() };
-  return price;
+  if (inFlight) return inFlight;
+  inFlight = loadSolUsd().finally(() => {
+    inFlight = null;
+  });
+  return inFlight;
 }
 
 /** Reset the cache. Useful in tests + when an operator wants to
- *  force a fresh fetch from a new oracle URL. */
+ *  force a fresh fetch from a new oracle URL. Also clears the
+ *  failure backoff, so a manual reset retries immediately. */
 export function clearSolUsdCache(): void {
   cache = null;
+  lastFailure = null;
+}
+
+/** Fetch + record. Success refreshes the price cache and clears the
+ *  backoff; failure arms it. */
+async function loadSolUsd(): Promise<number> {
+  try {
+    const price = await fetchFromOracle();
+    cache = { price, fetchedAt: Date.now() };
+    lastFailure = null;
+    return price;
+  } catch (e) {
+    const error =
+      e instanceof SolOracleError
+        ? e
+        : new SolOracleError(
+            `Unexpected oracle failure: ${(e as Error).message}`,
+            "UNKNOWN"
+          );
+    lastFailure = { error, at: Date.now() };
+    throw error;
+  }
+}
+
+async function fetchFromOracle(): Promise<number> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(ORACLE_URL, {
+        headers: { accept: "application/json" },
+        signal: controller.signal,
+        // Indexer is server-side; no CORS concerns.
+      });
+    } catch (e) {
+      throw controller.signal.aborted
+        ? timeoutError()
+        : new SolOracleError(
+            `Network error fetching SOL/USD: ${(e as Error).message}`,
+            "NETWORK"
+          );
+    }
+    if (!res.ok) {
+      throw new SolOracleError(
+        `Oracle returned ${res.status} ${res.statusText}`,
+        "HTTP"
+      );
+    }
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch (e) {
+      throw controller.signal.aborted
+        ? timeoutError()
+        : new SolOracleError(
+            `Oracle returned non-JSON: ${(e as Error).message}`,
+            "BAD_JSON"
+          );
+    }
+    const price = extractPrice(body);
+    if (price === null) {
+      throw new SolOracleError(
+        `Oracle response didn't contain a recognizable SOL/USD value (got ${JSON.stringify(
+          body
+        ).slice(0, 200)})`,
+        "NO_PRICE"
+      );
+    }
+    return price;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function timeoutError(): SolOracleError {
+  return new SolOracleError(
+    `Oracle timed out after ${FETCH_TIMEOUT_MS}ms`,
+    "TIMEOUT"
+  );
 }
 
 export class SolOracleError extends Error {

@@ -1,10 +1,9 @@
 // ⚠️ DEAD CODE — NOT MOUNTED ANYWHERE (verified 2026-07-27: the only
-// references are comments in PumpMaxActionModal). Do NOT revive as-is: the
-// buy path below calls sigma.buy() with no minTokensOut, so it defaults to
-// 0n and accepts ANY tokens out — an unguarded, fully sandwichable trade.
-// PumpMaxActionModal inherited that shape from here and it was fixed there;
-// apply the same slippage guard (quoteBuy → applySlippage → minTokensOut)
-// before this file is used again.
+// references are comments in PumpMaxActionModal). The unguarded-buy trap
+// this header used to warn about is fixed: the live branch of handleSubmit
+// now quotes and applies the active preset's slippage before submitting,
+// matching PumpMaxActionModal. Keep that guard if this file is revived —
+// sigma.buy() defaults minTokensOut to 0n, which accepts ANY tokens out.
 
 "use client";
 
@@ -22,6 +21,8 @@ import { PublicKey } from "@solana/web3.js";
 import { Check, Loader2, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface LaunchActionPanelProps {
@@ -127,7 +128,20 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
         const result = await sigma.claimPresale(mintPubkey);
         setSuccess({ signature: result.signature, kind: "claim" });
       } else {
-        const result = await sigma.buy(mintPubkey, numeric);
+        // Presale contributions are fixed-price, so the program ignores
+        // min_tokens_out; a live bonding-curve buy does not, and without a
+        // guard sigma.buy() sends 0n — accepting ANY tokens out, i.e. a
+        // fully sandwichable trade. Quote first and floor at the active
+        // preset's slippage tolerance.
+        const opts = isPresale
+          ? undefined
+          : {
+              minTokensOut: applySlippage(
+                await sigma.quoteBuy(mintPubkey, numeric),
+                getActivePreset().slippagePct
+              ),
+            };
+        const result = await sigma.buy(mintPubkey, numeric, opts);
         setSuccess({ signature: result.signature, kind: "trade" });
         setAmount("");
       }

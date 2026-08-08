@@ -221,16 +221,30 @@ export function LiveSpacesGrid({
       .catch(() => setLoading(false));
   }, [initialSpaces]);
 
-  // Auto-refresh every 20s
+  // Auto-refresh every 20s. Skipped while the document is hidden (a
+  // backgrounded feed tab shouldn't hammer the route all night); refetches
+  // immediately when the tab comes back so the grid is never stale on
+  // return. Same pattern CreatorTokenTimelineList polls with.
   useEffect(() => {
-    const t = setInterval(async () => {
+    const refresh = async () => {
       try {
         const r = await fetch("/api/streams/live");
         const d = await r.json();
         setSpaces(d.streams ?? []);
       } catch {}
+    };
+    const t = window.setInterval(() => {
+      if (document.hidden) return;
+      void refresh();
     }, 20_000);
-    return () => clearInterval(t);
+    const onVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
 
   if (loading) {

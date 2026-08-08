@@ -1,7 +1,13 @@
-// The Vault — config + outcome logic for the scanning chamber (front-end demo). The
-// user spends Green Diamonds to activate the scanner; it analyses a diamond and
-// reveals a rare collectible (Gold / Blue / Green) or Nothing. Pure UI/UX: the draw
-// is a local weighted pick (no backend / no settlement yet).
+// The Vault — config + outcome logic for the scanning chamber. The user spends
+// Green Diamonds to activate the scanner; it analyses a diamond and reveals a
+// rare collectible (Gold / Blue / Green) or Nothing.
+//
+// This module is SHARED, and no longer a front-end demo: the pricing / odds /
+// timing constants are imported by the chamber UI, while `scanResult` below is
+// the server's house RNG — /api/diamonds/vault/scan draws with it inside the
+// debiting transaction and settles a real on-chain cNFT off the result. So
+// keep it runtime-agnostic (no node-only imports) AND keep the draw
+// cryptographic.
 import type { DiamondTier } from "./tiers";
 
 export type VaultOutcome = DiamondTier | "nothing";
@@ -111,9 +117,27 @@ export const VAULT_PRIZES: VaultPrize[] = [
   { key: "nothing", label: "No anomaly", prob: 0.5, rgb: "100,116,139" },
 ];
 
+/**
+ * Uniform [0, 1) from the platform CSPRNG.
+ *
+ * Math.random() is NOT acceptable for this draw: V8 implements it as
+ * xorshift128+, a non-cryptographic PRNG whose internal state is recoverable
+ * in principle from observed outputs — and the outputs here gate a paid,
+ * scarce-supply prize (2% gold) that settles as a real on-chain cNFT. Web
+ * Crypto rather than node:crypto because this module is also imported by
+ * client components; getRandomValues exists in both runtimes.
+ */
+function secureUnitInterval(): number {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  // 2**32 divisor keeps the range [0, 1) — it can never return exactly 1,
+  // which would fall through the weighted loop below.
+  return buf[0] / 4_294_967_296;
+}
+
 /** Weighted draw over the published odds (exact). */
 export function scanResult(): VaultOutcome {
-  const r = Math.random();
+  const r = secureUnitInterval();
   let acc = 0;
   for (const p of VAULT_PRIZES) {
     acc += p.prob;

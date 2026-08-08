@@ -287,12 +287,22 @@ export async function GET() {
       "[prediction-markets/open] query failed:",
       err instanceof Error ? err.message : err
     );
-    // A failed query is an empty feed as far as consumers are concerned,
-    // so it takes the same fallback (still [] with DEMO_MODE off).
-    return NextResponse.json({
-      ok: true,
-      markets: withDemoPredictionMarkets([]),
-    });
+    // A failed query is NOT an empty feed. Returning ok:true + the demo
+    // fallback here made a database outage indistinguishable from "no
+    // open markets" for every consumer, and under DEMO_MODE it painted
+    // the fixture cohort over the outage — real-looking cards nobody can
+    // bet on. Every caller (dock Predictions module, in-room Predictions
+    // tab, presale drawer) already throws on !res.ok, so a real status
+    // is what gives them their error state back. `markets: []` keeps the
+    // body shape stable for anything that reads it without checking.
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Failed to load open prediction markets",
+        markets: [],
+      },
+      { status: 503 }
+    );
   }
 }
 

@@ -54,10 +54,19 @@ export function DiamondBuyModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Once confirm is in flight the buy is settling on-chain and can no longer be
+  // called off, so every dismissal path is blocked — dismissing here wouldn't
+  // cancel anything, it would just hide the outcome of a purchase that still
+  // lands. Kept in step with the Cancel button, which is disabled on busy too.
+  const requestClose = () => {
+    if (busy) return;
+    onClose();
+  };
+
   useEffect(() => {
     if (!bundle) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !busy) onClose();
     };
     window.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
@@ -66,7 +75,7 @@ export function DiamondBuyModal({
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
-  }, [bundle, onClose]);
+  }, [bundle, busy, onClose]);
 
   if (!bundle) return null;
   const { seller, tier } = bundle;
@@ -107,7 +116,7 @@ export function DiamondBuyModal({
       <button
         type="button"
         aria-label="Close"
-        onClick={onClose}
+        onClick={requestClose}
         className="animate-sigma-overlay-in absolute inset-0 cursor-default bg-black/75 backdrop-blur-sm"
       />
 
@@ -121,9 +130,10 @@ export function DiamondBuyModal({
 
         <button
           type="button"
-          onClick={onClose}
+          onClick={requestClose}
+          disabled={busy}
           aria-label="Close"
-          className="absolute right-3.5 top-3.5 z-10 grid h-8 w-8 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white"
+          className="absolute right-3.5 top-3.5 z-10 grid h-8 w-8 place-items-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white disabled:pointer-events-none disabled:opacity-40"
         >
           <X size={18} />
         </button>

@@ -6,10 +6,11 @@
 // IMPORTANT: the graduation seam is a NON-EXECUTING STUB (see
 // graduationSeams in src/lib/launchpad/whitelist.ts). This cron decides
 // *which* launches are due and stamps bondingGraduationFiredAt so each
-// fires at most once — but no on-chain finalize happens until the seam
-// is implemented (needs a finalize-with-authority instruction). The
-// indexer is still the writer that flips status → GRADUATED once a real
-// finalize tx confirms.
+// fires at most once — but ONLY once the seam actually did on-chain work
+// (result.skipped === false). While it is a stub, due rows are reported
+// as `deferred` and left unstamped so the real finalize picks them up
+// when it ships. The indexer is still the writer that flips status →
+// GRADUATED once a real finalize tx confirms.
 //
 // Auth + shape mirror /api/launchpad/cron/degen: Vercel Cron GETs with a
 // bearer secret; an admin/external scheduler can POST.
@@ -51,6 +52,7 @@ async function runGraduate() {
 
   let graduated = 0;
   let skipped = 0;
+  let deferred = 0;
   let failed = 0;
 
   for (const row of rows) {
@@ -68,9 +70,19 @@ async function runGraduate() {
     try {
       const res = await graduationSeams.forceGraduate(row, reason);
       if (!res.ok) throw new Error(res.note);
-      // Stamp regardless of skipped (stub) vs real — the decision fired
-      // once; we don't want to re-evaluate this row every tick. When the
-      // seam becomes real it should leave status to the indexer.
+      // res.skipped means the seam is still the non-executing stub — nothing
+      // happened on-chain. The stamp is a ONE-SHOT trigger (the query above
+      // filters bondingGraduationFiredAt: null), so stamping a no-op would
+      // permanently exclude the row: once the real finalize seam ships, every
+      // launch that came due during the stub era would need manual state
+      // surgery to ever graduate. Re-deciding a due row each tick is the cheap
+      // side of that trade. Only real on-chain work consumes the trigger.
+      if (res.skipped) {
+        deferred++;
+        continue;
+      }
+      // The seam did the on-chain work; status → GRADUATED stays the indexer's
+      // job once the finalize tx confirms.
       await prisma.tokenLaunch.update({
         where: { id: row.id },
         data: { bondingGraduationFiredAt: new Date(now) },
@@ -87,6 +99,7 @@ async function runGraduate() {
     processed: rows.length,
     graduated,
     skipped,
+    deferred,
     failed,
   });
 }

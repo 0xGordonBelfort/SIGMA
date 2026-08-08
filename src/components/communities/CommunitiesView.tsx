@@ -1,22 +1,14 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import { createPortal } from "react-dom";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Heart, Lock, Search, Users } from "lucide-react";
+import { Lock, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
-import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
@@ -36,10 +28,11 @@ import styles from "./CommunitiesView.module.css";
 // auto-fill grid (1:1 art + spark overlay + identity rows + ◆/members/♥
 // metrics), and the right-rail "Top Communities" leaderboard (all-real
 // market-cap data) that morphs into a horizontal snap carousel above the
-// grid under 1080px. Heart taps ride the app-wide DiamondRewards bus with
-// the standard once-per-hour per-community cooldown. Every community
-// surface routes to the community PROFILE (/c/[mint]) — never a chart or
-// trading view; only creator avatars/@handles route to /profile.
+// grid under 1080px. Heart taps ride the shared useCardEngagement store —
+// the app-wide DiamondRewards bus, the CueHeart ledger and the standard
+// once-per-hour per-community cooldown. Every community surface routes to
+// the community PROFILE (/c/[mint]) — never a chart or trading view; only
+// creator avatars/@handles route to /profile.
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
@@ -58,11 +51,6 @@ const SORTS: { key: Sort; label: string }[] = [
   { key: "new", label: "Newest" },
 ];
 
-// Same cooldown + storage convention as LiveCardReactions (sigma:heart:<id>
-// stores the tap timestamp) so the once-per-hour rule is app-wide.
-const HEART_COOLDOWN_MS = 60 * 60 * 1000;
-const heartKey = (mint: string) => `sigma:heart:${mint}`;
-
 const fmtAge = (days: number) => (days >= 1 ? `${days}d` : "<1d");
 
 const MC_GLOW = { textShadow: "0 0 8px rgba(74,222,128,0.4)" } as const;
@@ -79,133 +67,42 @@ export function CommunitiesView({
    *  the app-wide NEXT_PUBLIC_DEMO_MODE flag. */
   railColumns?: TerminalColumns;
 }) {
-  const rewards = useDiamondRewards();
   const [q, setQ] = useState("");
   const [gate, setGate] = useState<GateFilter>("all");
   const [sort, setSort] = useState<Sort>("trending");
 
-  // Lifted optimistic reaction state — one tap updates the community's
-  // trending tile, grid card AND Top Earners row in lockstep.
-  // TODO: replace the demo baselines + optimistic deltas with a real
-  // launch/community heart API once one exists (none today — recon'd).
-  const [counts, setCounts] = useState<
-    Record<string, { hearts: number; diamonds: number }>
-  >({});
-  const [heartedAt, setHeartedAt] = useState<Record<string, number>>({});
-  const [toast, setToast] = useState<ReactNode | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-
-  // Hydrate persisted heart cooldowns (client-only — SSR renders unhearted).
-  useEffect(() => {
-    try {
-      const next: Record<string, number> = {};
-      for (const c of communities) {
-        const raw = window.localStorage.getItem(heartKey(c.mint));
-        const t = raw ? Number(raw) : NaN;
-        if (Number.isFinite(t)) next[c.mint] = t;
-      }
-      setHeartedAt(next);
-    } catch {
-      /* localStorage unavailable — in-memory only */
-    }
-  }, [communities]);
-
-  useEffect(
-    () => () => {
-      if (toastTimer.current) clearTimeout(toastTimer.current);
-    },
-    []
+  // Lifted reaction state — one tap updates the community's trending tile,
+  // grid card AND Top Earners row in lockstep. This IS the store that was
+  // extracted out of this component into useCardEngagement; mounting the
+  // shared hook (rather than keeping the local copy it was cut from) is what
+  // gives communities the real CueHeart ledger: taps POST /api/cue-hearts,
+  // page loads hydrate the true totals plus the caller's server-side
+  // cooldown, and a write that fails reverts the bump AND clears the local
+  // stamp — the old local-only copy left the hour-long cooldown behind for a
+  // heart that was never recorded anywhere.
+  //
+  // Subjects are keyed by MINT, the same unprefixed sigma:heart:<mint>
+  // subject the launch cue cards use, so one token's heart holds its window
+  // across both surfaces (see src/lib/heartCooldown.ts on keying a subject
+  // consistently everywhere it can be rewarded).
+  const baselines = useMemo(
+    () =>
+      communities.map((c) => ({
+        id: c.mint,
+        hearts: c.hearts,
+        diamonds: c.diamonds,
+      })),
+    [communities]
   );
-
-  const showToast = useCallback((node: ReactNode) => {
-    setToast(node);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 2600);
-  }, []);
-
-  const heartsOf = useCallback(
-    (c: CommunityCardVM) => counts[c.mint]?.hearts ?? c.hearts,
-    [counts]
-  );
-  const diamondsOf = useCallback(
-    (c: CommunityCardVM) => counts[c.mint]?.diamonds ?? c.diamonds,
-    [counts]
-  );
-  const isHearted = useCallback(
-    (mint: string) => {
-      const t = heartedAt[mint];
-      return t != null && Date.now() - t < HEART_COOLDOWN_MS;
-    },
-    [heartedAt]
-  );
-
-  const byMint = useMemo(() => {
-    const m = new Map<string, CommunityCardVM>();
-    for (const c of communities) m.set(c.mint, c);
-    return m;
-  }, [communities]);
-
-  const onHeart = useCallback(
-    (mint: string, rects: HeartTapRects, creatorRect?: DOMRect | null) => {
-      const c = byMint.get(mint);
-      if (!c) return;
-      const last = heartedAt[mint];
-      const now = Date.now();
-      if (last != null && now - last < HEART_COOLDOWN_MS) {
-        const mins = Math.ceil((last + HEART_COOLDOWN_MS - now) / 60_000);
-        showToast(
-          <>
-            <Heart size={14} fill="currentColor" className="shrink-0 text-rose-300" />
-            <span>
-              One heart per hour — come back soon.{" "}
-              <b className="tabular-nums">{mins >= 1 ? `${mins}m` : "<1m"}</b>
-            </span>
-          </>
-        );
-        return;
-      }
-      setHeartedAt((prev) => ({ ...prev, [mint]: now }));
-      try {
-        window.localStorage.setItem(heartKey(mint), String(now));
-      } catch {
-        /* ignore persistence failure */
-      }
-      setCounts((prev) => ({
-        ...prev,
-        [mint]: {
-          hearts: (prev[mint]?.hearts ?? c.hearts) + 1,
-          diamonds: (prev[mint]?.diamonds ?? c.diamonds) + 1,
-        },
-      }));
-      // App-standard reward sequence (heart float → diamond burst → flights
-      // to the creator + PTS counter → "+1" pop) via the shared bus.
-      if (rects.heartRect) {
-        rewards?.rewardFromHeart({
-          heartRect: rects.heartRect,
-          diamondRect: rects.diamondRect,
-          creatorRect: creatorRect ?? null,
-          amount: 1,
-        });
-      }
-      // TODO: persist to a real launch/community heart endpoint when one
-      // exists (streams have /api/streams/[id]/hearts; launches have none).
-    },
-    [byMint, heartedAt, rewards, showToast]
-  );
-
-  const onDemoProfile = useCallback(
-    (handle: string) => {
-      showToast(
-        <span>
-          <b className="text-sky-400">@{handle}</b> is a demo creator — no
-          profile yet
-        </span>
-      );
-    },
-    [showToast]
-  );
+  const {
+    heartsOf,
+    diamondsOf,
+    isHearted,
+    onHeart,
+    onDemoProfile,
+    showToast,
+    toastPortal,
+  } = useCardEngagement(baselines);
 
   // ── Filter / sort ────────────────────────────────────────────────────
   const norm = q.trim().toLowerCase();
@@ -388,8 +285,8 @@ export function CommunitiesView({
                 <CommunityGridCard
                   key={c.mint}
                   c={c}
-                  hearts={heartsOf(c)}
-                  diamonds={diamondsOf(c)}
+                  hearts={heartsOf(c.mint, c.hearts)}
+                  diamonds={diamondsOf(c.mint, c.diamonds)}
                   hearted={isHearted(c.mint)}
                   onHeart={onHeart}
                   onToast={showToast}
@@ -481,19 +378,7 @@ export function CommunitiesView({
       </div>
 
       {/* Bottom-center toast (house pattern — local portal, no library). */}
-      {mounted &&
-        toast != null &&
-        createPortal(
-          <div
-            className="pointer-events-none fixed inset-x-0 bottom-6 z-[600] flex justify-center px-4"
-            role="status"
-          >
-            <div className="animate-sigma-fade-in flex max-w-[88vw] items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-2xl">
-              {toast}
-            </div>
-          </div>,
-          document.body
-        )}
+      {toastPortal}
     </div>
   );
 }

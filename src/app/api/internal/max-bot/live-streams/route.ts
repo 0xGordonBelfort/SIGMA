@@ -20,15 +20,31 @@
 // (INTERNAL_API_KEY env var, falls back to SUPABASE_SERVICE_ROLE_KEY
 // to match the rest of the internal surface).
 
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { listLiveCopilotStreams } from "@/lib/max/bot-lifecycle";
+
+// Uses node:crypto (timingSafeEqual) + Prisma — Node runtime, never edge.
+export const runtime = "nodejs";
+
+/** Constant-time secret compare — the codebase standard (see
+ *  diamonds/cron/reconcile-vault). `===` short-circuits at the first differing
+ *  byte, leaking the secret prefix-by-prefix to a caller who can time this
+ *  route, and that secret is often the Supabase service-role key via the
+ *  fallback below. Length is compared first because timingSafeEqual throws on
+ *  a length mismatch; the length itself is not the secret. */
+function keyMatches(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 function requireInternalKey(req: Request): boolean {
   const expected =
     process.env.INTERNAL_API_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!expected) return false;
   const got = req.headers.get("x-internal-key");
-  return got === expected;
+  return !!got && keyMatches(got, expected);
 }
 
 export async function GET(req: Request) {

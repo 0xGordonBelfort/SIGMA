@@ -14,6 +14,7 @@
 // (external scheduler / manual admin run with SIGMA_INTERNAL_TOKEN)
 // works too — same auth check as the other cron routes.
 
+import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -26,6 +27,18 @@ import {
   FEED_WEIGHTS,
 } from "@/lib/feed/scoring";
 
+// Uses node:crypto (timingSafeEqual) + Prisma — Node runtime, never edge.
+export const runtime = "nodejs";
+
+// Exact-case, constant-time compare — case-folding the secret before the
+// check would throw away the case bit of every alphabetic character, and a
+// short-circuiting `===` leaks how many bytes matched.
+function bearerTokenMatches(authHeader: string, token: string): boolean {
+  const provided = Buffer.from(authHeader);
+  const expected = Buffer.from(`Bearer ${token}`);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
 /**
  * Authorize a cron invocation. Accepts a bearer token matching either
  * SIGMA_INTERNAL_TOKEN (the subscription-cron pattern) or CRON_SECRET
@@ -33,11 +46,11 @@ import {
  * manual runs.
  */
 async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = (req.headers.get("authorization") ?? "").toLowerCase();
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET]
-    .filter((t): t is string => !!t)
-    .map((t) => `bearer ${t.toLowerCase()}`);
-  if (tokens.includes(authHeader)) return true;
+  const authHeader = req.headers.get("authorization") ?? "";
+  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET].filter(
+    (t): t is string => !!t
+  );
+  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
   const me = await getCurrentUser();
   return !!me && isAdminUser(me);
 }

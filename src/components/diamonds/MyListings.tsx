@@ -31,8 +31,13 @@ export function MyListings() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Tracked separately from `error` (which also carries cancel failures) so an
+  // empty `rows` can be told apart from a load that never produced one.
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const load = useCallback(async () => {
+    setError(null);
+    setLoadFailed(false);
     if (!address) {
       setRows([]);
       return;
@@ -62,6 +67,7 @@ export function MyListings() {
       setRows(out);
     } catch (e) {
       setRows([]);
+      setLoadFailed(true);
       setError(e instanceof Error ? e.message : "Couldn’t load your listings.");
     }
   }, [conn, address]);
@@ -84,20 +90,36 @@ export function MyListings() {
   };
 
   // Nothing to show: no wallet / no listings — keep the marketplace clean.
-  if (rows !== null && rows.length === 0) return null;
+  // A failed load must NOT take this branch: vanishing silently is
+  // indistinguishable from having none, and this section is the only place to
+  // cancel a listing (which closes the Listing PDA and refunds the rent).
+  if (rows !== null && rows.length === 0 && !loadFailed) return null;
 
   return (
     <section className="mb-6 rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
       <div className="mb-3 flex items-center justify-between">
         <h3 className="text-[14px] font-extrabold text-white">My listings</h3>
         <span className="text-[12px] font-semibold text-ink-400">
-          {rows === null ? "" : `${rows.length} active`}
+          {rows === null || loadFailed ? "" : `${rows.length} active`}
         </span>
       </div>
 
       {rows === null ? (
         <div className="flex h-16 items-center justify-center gap-2 text-[13px] text-ink-400">
           <Loader2 size={16} className="animate-spin" /> Loading your listings…
+        </div>
+      ) : loadFailed ? (
+        <div className="flex flex-col items-center justify-center gap-2 py-3 text-center">
+          <p className="text-[12px] font-semibold text-rose-400">
+            {error ?? "Couldn’t load your listings."}
+          </p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="inline-flex h-8 shrink-0 items-center rounded-lg bg-ink-700 px-3 text-[12px] font-bold text-ink-100 ring-1 ring-inset ring-white/5 transition hover:bg-ink-600"
+          >
+            Retry
+          </button>
         </div>
       ) : (
         <ul className="space-y-2">
@@ -139,7 +161,9 @@ export function MyListings() {
           })}
         </ul>
       )}
-      {error ? <p className="mt-2 text-[12px] font-semibold text-rose-400">{error}</p> : null}
+      {error && !loadFailed ? (
+        <p className="mt-2 text-[12px] font-semibold text-rose-400">{error}</p>
+      ) : null}
     </section>
   );
 }

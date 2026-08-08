@@ -3,12 +3,13 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function updateSession(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
   // Stamp the request URL pathname onto a forwarded header so server
   // components (notably the (app) layout's subscription gate) can read
   // the current path via `headers()`. Layouts in the App Router don't
   // get the pathname natively, and reading the URL inside an Edge
   // middleware is the cleanest place to stash it.
-  request.headers.set("x-pathname", request.nextUrl.pathname);
+  request.headers.set("x-pathname", pathname);
 
   let supabaseResponse = NextResponse.next({ request });
 
@@ -40,12 +41,20 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Gate authenticated routes
-  // /welcome moved OUT of the (app) route group so the post-signup takeover
-  // screen stops rendering nested inside the full app shell (left nav, top
-  // bar) it was designed to replace. It has no server-side auth of its own —
-  // it relied entirely on the (app) layout gate — so it is listed here to
-  // keep it behind auth.
+  // Gate authenticated routes.
+  //
+  // THIS LIST IS NOT THE APP'S AUTH BOUNDARY — the (app) layout is. Every
+  // route in the (app) group funnels through its getCurrentUser() gate,
+  // which redirects to /login and rebuilds the deep link from the
+  // x-pathname header stamped above. So a new (app) route missing from
+  // this list is still authenticated; the list is a middleware fast path
+  // that skips rendering the layout for the four most-hit destinations.
+  //
+  // What DOES have to be added here is a route that needs auth and lives
+  // OUTSIDE the (app) group, because nothing else gates it. /welcome is
+  // exactly that case: it moved out of (app) so the post-signup takeover
+  // screen stops rendering nested inside the app shell (left nav, top bar)
+  // it was designed to replace, and it has no server-side auth of its own.
   const protectedPaths = [
     "/feed",
     "/streams",
@@ -53,14 +62,18 @@ export async function updateSession(request: NextRequest) {
     "/settings",
     "/welcome",
   ];
-  const isProtected = protectedPaths.some((p) =>
-    request.nextUrl.pathname.startsWith(p)
+  // Segment-boundary match, not a raw prefix. `startsWith("/profile")` would
+  // also swallow a future public /profiles-directory, and the reverse is the
+  // real hazard: a short entry (say "/c") would silently put /clips and
+  // /communities behind this redirect.
+  const isProtected = protectedPaths.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`)
   );
   // /signup is deliberately NOT bounced for authed users: step 2 of
   // onboarding (handle claim, referral, avatar) runs after auth.signUp has
   // already created a session, so redirecting authed users away from
   // /signup would permanently skip it on any mid-flow reload.
-  const isAuthRoute = request.nextUrl.pathname.startsWith("/login");
+  const isAuthRoute = pathname === "/login" || pathname.startsWith("/login/");
   // ?switch=1 means "I want to sign in as somebody else". Without this the
   // bounce below made account switching IMPOSSIBLE: an already-signed-in
   // user visiting /login was redirected to /feed before the form rendered,
@@ -72,7 +85,7 @@ export async function updateSession(request: NextRequest) {
   if (isProtected && !user) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
-    url.searchParams.set("next", request.nextUrl.pathname);
+    url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
   }
 
