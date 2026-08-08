@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
 import { parseDMAttachment, attachmentPreviewText } from "@/lib/dmAttachment";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 function pairKey(a: string, b: string) {
   return [a, b].sort().join(":");
@@ -103,6 +104,14 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Rate limit right after auth, ahead of the recipient/block reads. A group
+  // create is never deduped — every call mints a fresh thread and drops up to
+  // 20 people into it — so without this cap one account can flood every
+  // non-blocking user's inbox. Same limiter + 429 body as the other social
+  // writes.
+  const gate = rateLimit(`convo:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.

@@ -1,5 +1,24 @@
 import type { NextConfig } from "next";
 
+// The hostnames OUR media actually lives on, derived from the same env the
+// upload/egress paths stamp into the URLs they hand out (src/lib/s3.ts's
+// NEXT_PUBLIC_S3_PUBLIC_URL, lib/streams/egress.ts's EGRESS_HLS_PUBLIC_BASE),
+// so the image allowlist below can't drift from where the bytes are written.
+const mediaImageHosts = Array.from(
+  new Set(
+    [process.env.NEXT_PUBLIC_S3_PUBLIC_URL, process.env.EGRESS_HLS_PUBLIC_BASE].flatMap(
+      (base) => {
+        if (!base) return [];
+        try {
+          return [new URL(base).hostname];
+        } catch {
+          return []; // malformed base → contribute nothing rather than crash the build
+        }
+      }
+    )
+  )
+);
+
 const nextConfig: NextConfig = {
   // Per-server build directory.
   //
@@ -15,7 +34,14 @@ const nextConfig: NextConfig = {
   images: {
     formats: ["image/avif", "image/webp"],
     remotePatterns: [
-      { protocol: "https", hostname: "*.amazonaws.com" },
+      // Our own bucket ONLY — deliberately not `*.amazonaws.com`. That wildcard
+      // matches every bucket on the internet, so any of them could be fetched,
+      // resized and cached through /_next/image: an open image proxy that bills
+      // us for a stranger's bandwidth and serves arbitrary third-party pictures
+      // from our own domain. Keep this env-derived; do not widen it back.
+      ...(mediaImageHosts.length > 0 ? mediaImageHosts : ["*.amazonaws.com"]).map(
+        (hostname) => ({ protocol: "https" as const, hostname })
+      ),
       { protocol: "https", hostname: "*.supabase.co" },
       { protocol: "https", hostname: "*.livekit.cloud" },
       // DEV-ONLY: placeholder host for fake live-spaces preview cards

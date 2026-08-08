@@ -318,98 +318,108 @@ export async function POST(req: Request) {
   }
 
   try {
-    const row = await prisma.tokenLaunch.upsert({
-      where: { mint: body.mint },
-      create: {
-        mint: body.mint,
-        kind: body.kind as TokenLaunchKind,
-        name: body.name.trim(),
-        ticker: body.ticker.toUpperCase(),
-        tagline: body.tagline.trim(),
-        description: body.description?.trim() || null,
-        imageUrl: body.imageUrl || null,
-        imageMediaType: normalizeMediaType(body.imageMediaType),
-        bannerUrl: body.bannerUrl || null,
-        bannerMediaType: normalizeMediaType(body.bannerMediaType),
-        twitterUrl: body.twitterUrl || null,
-        telegramUrl: body.telegramUrl || null,
-        websiteUrl: body.websiteUrl || null,
-        createdById: user.id,
-        status: "PENDING",
-        degenMode: !!body.degenMode,
-        degenUntil,
-        // Arm the lifecycle now; the cron mints + opens the window once
-        // the launch goes LIVE. Non-Degen launches stay at NONE.
-        degenState: body.degenMode ? "PENDING_MINT" : "NONE",
-        tokenizedAgent: agentOn,
-        agentDepositAddress,
-        cashback: !!body.cashback,
-        pairUsdc: !!body.pairUsdc,
-        bigRedButton: bigRedOn,
-        bigRedMode,
-        bigRedTargetMcapUsd,
-        goldenHour: !!body.goldenHour,
-        whitelistBondingCurve: whitelistOn,
-        customGraduationAt: whitelistOn ? customGraduationAt : null,
-        // Auto-create the launch's token-gated community (1:1) so every new
-        // coin has a home at /c/[mint] from creation. Nested create fires
-        // only on INSERT (not the PENDING-retry update branch below), so we
-        // never double-create; the gate defaults to holding the coin itself.
-        community: { create: { gateMint: body.mint } },
-      },
-      update: {
-        kind: body.kind as TokenLaunchKind,
-        name: body.name.trim(),
-        ticker: body.ticker.toUpperCase(),
-        tagline: body.tagline.trim(),
-        description: body.description?.trim() || null,
-        imageUrl: body.imageUrl || null,
-        imageMediaType: normalizeMediaType(body.imageMediaType),
-        bannerUrl: body.bannerUrl || null,
-        bannerMediaType: normalizeMediaType(body.bannerMediaType),
-        twitterUrl: body.twitterUrl || null,
-        telegramUrl: body.telegramUrl || null,
-        // Only re-arm while still PENDING (the SELECT above 409s past
-        // PENDING), so we never clobber an in-flight Degen lifecycle.
-        degenMode: !!body.degenMode,
-        degenUntil,
-        degenState: body.degenMode ? "PENDING_MINT" : "NONE",
-        tokenizedAgent: agentOn,
-        agentDepositAddress,
-        cashback: !!body.cashback,
-        pairUsdc: !!body.pairUsdc,
-        bigRedButton: bigRedOn,
-        bigRedMode,
-        bigRedTargetMcapUsd,
-        goldenHour: !!body.goldenHour,
-        whitelistBondingCurve: whitelistOn,
-        customGraduationAt: whitelistOn ? customGraduationAt : null,
-      },
-    });
-
-    // Sync the allowlist rows. Replace-all (delete + recreate) keeps the
-    // PENDING-retry path simple: re-submitting the form is authoritative
-    // for the handle set. Resolve each @handle → User.id eagerly when it
-    // already maps to a registered user (re-resolvable later by username
-    // if not). No-op when whitelisting is off (clears any stale rows).
-    await prisma.launchWhitelistEntry.deleteMany({ where: { mint: body.mint } });
-    if (whitelistOn && whitelistHandles.length > 0) {
-      const users = await prisma.user.findMany({
-        where: { username: { in: whitelistHandles } },
-        select: { id: true, username: true },
-      });
-      const idByName = new Map(
-        users.map((u) => [u.username.toLowerCase(), u.id] as const)
-      );
-      await prisma.launchWhitelistEntry.createMany({
-        data: whitelistHandles.map((username) => ({
+    // The launch row and its allowlist are written in ONE interactive
+    // transaction. The allowlist sync below is replace-all (delete then
+    // recreate); as two separate statements, a crash or DB error between them
+    // left a whitelist-gated presale with ZERO entries — which
+    // /api/launchpad/whitelist/check reads as nobody-can-buy — until the
+    // creator happened to resubmit the form.
+    const row = await prisma.$transaction(async (tx) => {
+      const launch = await tx.tokenLaunch.upsert({
+        where: { mint: body.mint },
+        create: {
           mint: body.mint,
-          username,
-          userId: idByName.get(username) ?? null,
-        })),
-        skipDuplicates: true,
+          kind: body.kind as TokenLaunchKind,
+          name: body.name.trim(),
+          ticker: body.ticker.toUpperCase(),
+          tagline: body.tagline.trim(),
+          description: body.description?.trim() || null,
+          imageUrl: body.imageUrl || null,
+          imageMediaType: normalizeMediaType(body.imageMediaType),
+          bannerUrl: body.bannerUrl || null,
+          bannerMediaType: normalizeMediaType(body.bannerMediaType),
+          twitterUrl: body.twitterUrl || null,
+          telegramUrl: body.telegramUrl || null,
+          websiteUrl: body.websiteUrl || null,
+          createdById: user.id,
+          status: "PENDING",
+          degenMode: !!body.degenMode,
+          degenUntil,
+          // Arm the lifecycle now; the cron mints + opens the window once
+          // the launch goes LIVE. Non-Degen launches stay at NONE.
+          degenState: body.degenMode ? "PENDING_MINT" : "NONE",
+          tokenizedAgent: agentOn,
+          agentDepositAddress,
+          cashback: !!body.cashback,
+          pairUsdc: !!body.pairUsdc,
+          bigRedButton: bigRedOn,
+          bigRedMode,
+          bigRedTargetMcapUsd,
+          goldenHour: !!body.goldenHour,
+          whitelistBondingCurve: whitelistOn,
+          customGraduationAt: whitelistOn ? customGraduationAt : null,
+          // Auto-create the launch's token-gated community (1:1) so every new
+          // coin has a home at /c/[mint] from creation. Nested create fires
+          // only on INSERT (not the PENDING-retry update branch below), so we
+          // never double-create; the gate defaults to holding the coin itself.
+          community: { create: { gateMint: body.mint } },
+        },
+        update: {
+          kind: body.kind as TokenLaunchKind,
+          name: body.name.trim(),
+          ticker: body.ticker.toUpperCase(),
+          tagline: body.tagline.trim(),
+          description: body.description?.trim() || null,
+          imageUrl: body.imageUrl || null,
+          imageMediaType: normalizeMediaType(body.imageMediaType),
+          bannerUrl: body.bannerUrl || null,
+          bannerMediaType: normalizeMediaType(body.bannerMediaType),
+          twitterUrl: body.twitterUrl || null,
+          telegramUrl: body.telegramUrl || null,
+          // Only re-arm while still PENDING (the SELECT above 409s past
+          // PENDING), so we never clobber an in-flight Degen lifecycle.
+          degenMode: !!body.degenMode,
+          degenUntil,
+          degenState: body.degenMode ? "PENDING_MINT" : "NONE",
+          tokenizedAgent: agentOn,
+          agentDepositAddress,
+          cashback: !!body.cashback,
+          pairUsdc: !!body.pairUsdc,
+          bigRedButton: bigRedOn,
+          bigRedMode,
+          bigRedTargetMcapUsd,
+          goldenHour: !!body.goldenHour,
+          whitelistBondingCurve: whitelistOn,
+          customGraduationAt: whitelistOn ? customGraduationAt : null,
+        },
       });
-    }
+
+      // Sync the allowlist rows. Replace-all (delete + recreate) keeps the
+      // PENDING-retry path simple: re-submitting the form is authoritative
+      // for the handle set. Resolve each @handle → User.id eagerly when it
+      // already maps to a registered user (re-resolvable later by username
+      // if not). No-op when whitelisting is off (clears any stale rows).
+      await tx.launchWhitelistEntry.deleteMany({ where: { mint: body.mint } });
+      if (whitelistOn && whitelistHandles.length > 0) {
+        const users = await tx.user.findMany({
+          where: { username: { in: whitelistHandles } },
+          select: { id: true, username: true },
+        });
+        const idByName = new Map(
+          users.map((u) => [u.username.toLowerCase(), u.id] as const)
+        );
+        await tx.launchWhitelistEntry.createMany({
+          data: whitelistHandles.map((username) => ({
+            mint: body.mint,
+            username,
+            userId: idByName.get(username) ?? null,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      return launch;
+    });
 
     return NextResponse.json({ ok: true, launch: serializeLaunch(row) });
   } catch (e) {

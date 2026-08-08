@@ -25,8 +25,13 @@ import {
   Side,
 } from "@/lib/escrow/programs";
 import { verifyPlaceBetTx } from "@/lib/escrow/verifyTx";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 
-const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+// Server-only override first, else the centralized network-aware endpoint.
+// NOT a hardcoded cluster: a deployment that sets only the NEXT_PUBLIC_* vars
+// would otherwise have clients transacting on the configured cluster while
+// this route verified their signatures against public devnet.
+const RPC = process.env.SOLANA_RPC_URL || SOLANA_RPC_URL;
 
 function rawToTokens(raw: bigint, currency: string): number {
   return Number(raw) / (currency === "USDC" ? 1e6 : 1e9);
@@ -191,6 +196,16 @@ export async function POST(req: Request) {
   if (!position) {
     return NextResponse.json({ error: "POSITION_NOT_FOUND" }, { status: 402 });
   }
+  // Pools are chain truth (see the route header) — never a local estimate.
+  // Deriving them from the cached row + this stake would silently persist a
+  // wrong pot whenever the Market read came back empty, and nothing later
+  // repairs it. Fail closed instead; the caller can retry the mirror.
+  if (!onchain) {
+    return NextResponse.json(
+      { error: "VERIFICATION_UNAVAILABLE", message: "Market account unreadable." },
+      { status: 502 }
+    );
+  }
   if (position.side !== (sideStr === "YES" ? Side.YES : Side.NO)) {
     return NextResponse.json({ error: "SIDE_MISMATCH" }, { status: 409 });
   }
@@ -206,39 +221,47 @@ export async function POST(req: Request) {
   // would double-count repeat bets and let re-mirrors inflate volume.
   const stakeRaw = amountRaw;
   const stakeTokens = rawToTokens(stakeRaw, currency);
+  const poolYes = onchain.poolYes;
+  const poolNo = onchain.poolNo;
 
   try {
-    const bet = await prisma.predictionBet.create({
-      data: {
-        marketId: market.id,
-        outcomeId: outcome.id,
-        userId: user.id,
-        // AMM columns are non-null — fill with parimutuel stand-ins.
-        stakeUsdc: stakeTokens,
-        priceAtBet: 0.5,
-        shares: 0,
-        // Parimutuel fields.
-        side: sideStr,
-        currency: currency as "SOL" | "USDC",
-        stakeRaw,
-        depositTxHash: signature,
-        betPda: positionPda.toBase58(),
-      },
-      select: { id: true },
-    });
+    // One statement. The row and the market aggregates it feeds have to land
+    // together: the depositTxHash dedupe above short-circuits every retry of
+    // this signature, so a bet written without its pool/volume/betCount
+    // refresh would never be repaired.
+    const bet = await prisma.$transaction(async (tx) => {
+      const created = await tx.predictionBet.create({
+        data: {
+          marketId: market.id,
+          outcomeId: outcome.id,
+          userId: user.id,
+          // AMM columns are non-null — fill with parimutuel stand-ins.
+          stakeUsdc: stakeTokens,
+          priceAtBet: 0.5,
+          shares: 0,
+          // Parimutuel fields.
+          side: sideStr,
+          currency: currency as "SOL" | "USDC",
+          stakeRaw,
+          depositTxHash: signature,
+          betPda: positionPda.toBase58(),
+        },
+        select: { id: true },
+      });
 
-    // Refresh cached pools + volume.
-    const poolYes = onchain ? onchain.poolYes : market.poolYesRaw + (sideStr === "YES" ? stakeRaw : 0n);
-    const poolNo = onchain ? onchain.poolNo : market.poolNoRaw + (sideStr === "NO" ? stakeRaw : 0n);
-    await prisma.predictionMarket.update({
-      where: { id: market.id },
-      data: {
-        poolYesRaw: poolYes,
-        poolNoRaw: poolNo,
-        totalPotRaw: poolYes + poolNo,
-        volumeUsdc: { increment: stakeTokens },
-        betCount: { increment: 1 },
-      },
+      // Refresh cached pools + volume.
+      await tx.predictionMarket.update({
+        where: { id: market.id },
+        data: {
+          poolYesRaw: poolYes,
+          poolNoRaw: poolNo,
+          totalPotRaw: poolYes + poolNo,
+          volumeUsdc: { increment: stakeTokens },
+          betCount: { increment: 1 },
+        },
+      });
+
+      return created;
     });
 
     return NextResponse.json({

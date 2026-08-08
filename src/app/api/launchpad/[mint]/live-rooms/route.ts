@@ -35,8 +35,9 @@
 // Public read (aggregate over PUBLIC live rooms) — mirrors /api/launchpad/live.
 
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { listLiveKitParticipants } from "@/lib/livekit";
+import { listParticipantsCached } from "@/lib/streams/liveParticipantsCache";
 
 export const dynamic = "force-dynamic";
 
@@ -77,15 +78,14 @@ export async function GET(
 
   // Only count rooms that are LIVE right now. unique [streamId, mint]
   // guarantees ≤ 1 StreamToken row per live stream for this mint.
-  const liveFilter = { mint, stream: { status: "LIVE" } };
+  // Typed, not inferred: a bare object literal widens `status` to `string`,
+  // which the enum filter then rejects once it is spread into a where clause.
+  const liveFilter: Prisma.StreamTokenWhereInput = {
+    mint,
+    stream: { status: "LIVE" },
+  };
 
   try {
-    // Generated client lacks `streamToken` (+ the `streamTokens` relation)
-    // until `prisma generate` runs against the new schema — cast at the
-    // boundary (same pattern the pinned-state route uses for `pinnedState`).
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const db = prisma as any;
-
     const creatorHandle = creatorParam?.replace(/^@/, "").trim();
 
     // All five reads in parallel:
@@ -93,33 +93,14 @@ export async function GET(
     //    deliberately avoid groupBy-on-a-relation). Sum = the true total.
     //  • the display slice of rooms (newest first) with host info.
     //  • a TARGETED creator-is-live lookup, independent of the slice.
-    const [tradeN, overlayN, pinnedN, rows, creatorRoom]: [
-      number,
-      number,
-      number,
-      Array<{
-        role: string;
-        stream: {
-          id: string;
-          title: string;
-          startedAt: Date | null;
-          roomName: string;
-          mode: string;
-          creatorId: string;
-          creator: {
-            id: string;
-            username: string;
-            displayName: string | null;
-            avatarUrl: string | null;
-          } | null;
-        };
-      }>,
-      { id: string } | null,
-    ] = await Promise.all([
-      db.streamToken.count({ where: { ...liveFilter, role: "TRADE" } }),
-      db.streamToken.count({ where: { ...liveFilter, role: "OVERLAY" } }),
-      db.streamToken.count({ where: { ...liveFilter, role: "PINNED" } }),
-      db.streamToken.findMany({
+    // Shapes are INFERRED from the client now that it knows StreamToken —
+    // the hand-written tuple this used to carry only existed to describe the
+    // `prisma as any` results, and it silently rotted with the schema.
+    const [tradeN, overlayN, pinnedN, rows, creatorRoom] = await Promise.all([
+      prisma.streamToken.count({ where: { ...liveFilter, role: "TRADE" } }),
+      prisma.streamToken.count({ where: { ...liveFilter, role: "OVERLAY" } }),
+      prisma.streamToken.count({ where: { ...liveFilter, role: "PINNED" } }),
+      prisma.streamToken.findMany({
         // The "N live now" bubble counts only rooms actively FEATURING the
         // token (the active trade-mode token or the in-video overlay) — pinned
         // tickers are excluded (too noisy when a host pins many tokens).
@@ -149,7 +130,7 @@ export async function GET(
         take: MAX_ROOMS,
       }),
       creatorHandle
-        ? db.stream.findFirst({
+        ? prisma.stream.findFirst({
             where: {
               status: "LIVE",
               creator: {
@@ -177,11 +158,18 @@ export async function GET(
     const featuredCount = tradeN + overlayN;
 
     // Live listener/viewer counts per room — pulled from LiveKit in parallel.
-    // `listLiveKitParticipants` is resilient (returns [] when LiveKit is
-    // unreachable/unconfigured), so this degrades to 0 instead of failing.
+    // Through the shared TTL cache, NOT raw: this endpoint is polled every 30s
+    // per mounted useLiveRooms (an open trade view mounts it more than once for
+    // the same mint) and fans out up to MAX_ROOMS calls each time, so the raw
+    // path multiplied LiveKit quota by concurrent viewers. The cache also
+    // dedupes the in-flight promise, which is what collapses those duplicate
+    // pollers into one call per room per TTL.
+    // `listLiveKitParticipants` underneath is resilient (returns [] when
+    // LiveKit is unreachable/unconfigured), so this degrades to 0 rather than
+    // failing.
     const liveCounts = await Promise.all(
       rows.map((r) =>
-        listLiveKitParticipants(r.stream.roomName)
+        listParticipantsCached(r.stream.roomName)
           .then((p) => p.length)
           .catch(() => 0)
       )

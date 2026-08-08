@@ -26,12 +26,26 @@ import { getCreatorSubSettings, setPostAudience } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
+  // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
+  // client-triggerable 500) and a negative one is read as "from the end",
+  // which silently serves the wrong page. Same idiom as the comments route.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 20);
+  const limit = Math.min(
+    50,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20)
+  );
   const me = await getCurrentUser();
 
   // ── Clips: chronological cursor feed narrowed to video posts ──
   if (url.searchParams.get("type") === "clips") {
     const cursor = url.searchParams.get("cursor");
+    // An unparseable cursor becomes Invalid Date and blows up inside
+    // Prisma. Reject it rather than dropping the filter and serving page
+    // one dressed as page N — the comments route's INVALID_CURSOR rule.
+    const cursorAt = cursor ? new Date(cursor) : null;
+    if (cursorAt && Number.isNaN(cursorAt.getTime())) {
+      return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+    }
     const blockedAuthorIds = me ? await blockedAuthorIdsFor(me.id) : [];
     // Top-level posts only — replies are served by /api/posts/[id]/comments.
     const posts = await prisma.post.findMany({
@@ -39,7 +53,7 @@ export async function GET(req: Request) {
         parentPostId: null,
         type: { in: ["VIDEO", "MIXED"] },
         media: { some: { kind: "video" } },
-        ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
+        ...(cursorAt ? { createdAt: { lt: cursorAt } } : {}),
         ...(blockedAuthorIds.length
           ? { authorId: { notIn: blockedAuthorIds } }
           : {}),
@@ -143,6 +157,22 @@ export async function POST(req: Request) {
   const gate = rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
+  // Post.quotedPostId is a real FK. Writing it blind meant a post deleted
+  // between page-load and submit raised P2003 and 500'd — the same failure
+  // the repost route was patched for. Check first — the author id it
+  // yields is the one the QUOTE notification below needs anyway.
+  let quotedAuthorId: string | null = null;
+  if (body.quotedPostId) {
+    const quoted = await prisma.post.findUnique({
+      where: { id: body.quotedPostId },
+      select: { authorId: true },
+    });
+    if (!quoted) {
+      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    }
+    quotedAuthorId = quoted.authorId;
+  }
+
   const hasVideo = body.media.some((m) => m.kind === "video");
   const hasImage = body.media.some((m) => m.kind === "image");
   let type: "TEXT" | "PHOTO" | "VIDEO" | "MIXED" = "TEXT";
@@ -192,22 +222,14 @@ export async function POST(req: Request) {
     }
   }
 
-  // Quote post → notify the quoted author.
-  let quotedAuthorId: string | null = null;
-  if (post.quotedPostId) {
-    const quoted = await prisma.post.findUnique({
-      where: { id: post.quotedPostId },
-      select: { authorId: true },
-    });
-    if (quoted) {
-      quotedAuthorId = quoted.authorId;
-      createNotification({
-        recipientId: quoted.authorId,
-        actorId: user.id,
-        type: "QUOTE",
-        postId: post.id,
-      }).catch(() => {});
-    }
+  // Quote post → notify the quoted author (resolved before the write).
+  if (quotedAuthorId) {
+    createNotification({
+      recipientId: quotedAuthorId,
+      actorId: user.id,
+      type: "QUOTE",
+      postId: post.id,
+    }).catch(() => {});
   }
 
   // @-mention fanout — everyone named in the body gets a MENTION bell

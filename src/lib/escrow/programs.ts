@@ -14,23 +14,36 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { USDC_MINT } from "@/lib/solanaConfig";
+import { SOLANA_NETWORK, USDC_MINT } from "@/lib/solanaConfig";
 
 /* ── Program id + well-known accounts ───────────────────────────────────── */
 
-/** Devnet deploy keypair. Overridable via env for other clusters. */
+/** Devnet deploy keypair — devnet is the ONLY cluster this program lives on. */
+const DEVNET_PROGRAM_ID = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1";
+
+const ENV_PROGRAM_ID =
+  process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID?.trim();
+
 export const PREDICTION_ESCROW_PROGRAM_ID = new PublicKey(
-  process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID ??
-    "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1"
+  ENV_PROGRAM_ID || DEVNET_PROGRAM_ID
 );
+
+/** True only where the program is actually deployed: devnet (the default
+ *  above), or any cluster that names the id explicitly via env.
+ *
+ *  Do NOT reduce this back to a bare PublicKey.default comparison. The default
+ *  id is a REAL devnet deploy, so that check was true on every cluster — a
+ *  mainnet build with no env override presented escrow as live and every
+ *  bet/claim failed on-chain against a program that was never deployed there,
+ *  instead of the feature being gated off. */
+export function isEscrowConfigured(): boolean {
+  if (PREDICTION_ESCROW_PROGRAM_ID.equals(PublicKey.default)) return false;
+  return !!ENV_PROGRAM_ID || SOLANA_NETWORK === "devnet";
+}
 
 /** USDC mint (USDC markets only) — sourced from the centralized solanaConfig
  *  so app payments + escrow always agree on the active cluster's USDC. */
 export const ESCROW_USDC_MINT = USDC_MINT;
-
-export function isEscrowConfigured(): boolean {
-  return !PREDICTION_ESCROW_PROGRAM_ID.equals(PublicKey.default);
-}
 
 /* ── Enums (u8, IDL order) ──────────────────────────────────────────────── */
 

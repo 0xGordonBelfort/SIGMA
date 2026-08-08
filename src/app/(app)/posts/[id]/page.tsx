@@ -17,55 +17,72 @@ export default async function PostDetailPage({
   const { id } = await params;
   const me = await getCurrentUser();
 
-  // Fetch the main post + counts + viewer state
-  const postRow = await prisma.post.findUnique({
-    where: { id },
-    include: {
-      author: {
-        select: { id: true, username: true, displayName: true, avatarUrl: true },
-      },
-      media: { orderBy: { position: "asc" } },
-      bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-      likes: me ? { where: { userId: me.id }, take: 1 } : false,
-      reposts: me ? { where: { userId: me.id }, take: 1 } : false,
-      _count: {
-        select: {
-          likes: true,
-          bookmarks: true,
-          reposts: true,
-          replies: true,
+  // The main post + its replies (with counts + viewer state). Neither query
+  // reads the other's result, so they go out together rather than as two
+  // sequential round trips — a miss just leaves the reply list unused.
+  const [postRow, commentRows] = await Promise.all([
+    prisma.post.findUnique({
+      where: { id },
+      include: {
+        author: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+          },
+        },
+        media: { orderBy: { position: "asc" } },
+        bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+        likes: me ? { where: { userId: me.id }, take: 1 } : false,
+        reposts: me ? { where: { userId: me.id }, take: 1 } : false,
+        _count: {
+          select: {
+            likes: true,
+            bookmarks: true,
+            reposts: true,
+            replies: true,
+          },
         },
       },
-    },
-  });
+    }),
+    prisma.post.findMany({
+      where: { parentPostId: id },
+      orderBy: { createdAt: "asc" },
+      take: 200,
+      include: {
+        author: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+          },
+        },
+        media: { orderBy: { position: "asc" } },
+        bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+        likes: me ? { where: { userId: me.id }, take: 1 } : false,
+        reposts: me ? { where: { userId: me.id }, take: 1 } : false,
+        _count: {
+          select: {
+            likes: true,
+            bookmarks: true,
+            reposts: true,
+            replies: true,
+          },
+        },
+      },
+    }),
+  ]);
   if (!postRow) notFound();
 
-  const [shapedTop] = await shapePosts([postRow], me);
-
-  // Comments (replies) — also shaped for engagement counts so they show their own metrics
-  const commentRows = await prisma.post.findMany({
-    where: { parentPostId: id },
-    orderBy: { createdAt: "asc" },
-    take: 200,
-    include: {
-      author: {
-        select: { id: true, username: true, displayName: true, avatarUrl: true },
-      },
-      media: { orderBy: { position: "asc" } },
-      bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-      likes: me ? { where: { userId: me.id }, take: 1 } : false,
-      reposts: me ? { where: { userId: me.id }, take: 1 } : false,
-      _count: {
-        select: {
-          likes: true,
-          bookmarks: true,
-          reposts: true,
-          replies: true,
-        },
-      },
-    },
-  });
-  const shapedComments = await shapePosts(commentRows, me);
+  // One shapePosts pass covers the post + every reply, so the batched
+  // stream/quoted-post/badge/reaction lookups inside run once, not twice.
+  // Replies are shaped too so each shows its own engagement counts.
+  const [shapedTop, ...shapedComments] = await shapePosts(
+    [postRow, ...commentRows],
+    me
+  );
 
   return (
     <div className="-mx-4">

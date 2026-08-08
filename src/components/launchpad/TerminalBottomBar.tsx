@@ -671,13 +671,116 @@ function WatchlistTab({
   );
 }
 
+/** The fields a watchlist row actually renders. Deliberately narrower than
+ *  TerminalEntry: a REAL mint resolves through GET /api/launchpad/[mint],
+ *  which carries none of the board metrics — running it through
+ *  terminalEntryFromLaunch would hash-seed fabricated insider/sniper/holder
+ *  numbers onto a real token just to satisfy the wider type. */
+interface WatchlistToken {
+  mint: string;
+  ticker: string;
+  name: string;
+  emoji: string;
+  marketCapUsd: number;
+  change24h: number;
+}
+
+function toWatchlistToken(launch: TerminalEntry["launch"]): WatchlistToken {
+  return {
+    mint: launch.mint,
+    ticker: launch.ticker,
+    name: launch.name,
+    emoji: launch.emoji,
+    marketCapUsd: launch.marketCapUsd,
+    change24h: launch.change24h,
+  };
+}
+
+/** Same base58 guard /api/launchpad/[mint] applies to its path param —
+ *  checked here so a tampered localStorage entry never costs a request. */
+const WATCHLIST_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+/** Resolved real (DB-backed) mints, module-scoped so reopening the drawer —
+ *  or mounting a second watchlist surface — repaints instantly instead of
+ *  refetching. A cached `null` is a DEFINITIVE miss (400/404): the launch
+ *  does not exist, so we stop asking. Transient failures are left uncached. */
+const REAL_MINT_CACHE = new Map<string, WatchlistToken | null>();
+
+/** How many unknown mints one resolve pass looks up. Favorites are capped at
+ *  500, and a cold drawer would otherwise fire that many requests at once;
+ *  each finished pass caches its results, so the next pass drains the rest. */
+const WATCHLIST_LOOKUPS_PER_PASS = 25;
+
+/** The fields we read off GET /api/launchpad/[mint]. Structural on purpose so
+ *  this client component never imports the Prisma-typed serializer (same
+ *  convention as TokenLinkField). */
+interface ApiWatchlistLaunch {
+  mint?: unknown;
+  ticker?: unknown;
+  name?: unknown;
+  emoji?: unknown;
+  marketCapUsd?: unknown;
+  change24h?: unknown;
+}
+
+function finiteNum(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+async function fetchWatchlistToken(mint: string): Promise<WatchlistToken | null> {
+  const cached = REAL_MINT_CACHE.get(mint);
+  if (cached !== undefined) return cached;
+  if (!WATCHLIST_MINT_RE.test(mint)) {
+    REAL_MINT_CACHE.set(mint, null);
+    return null;
+  }
+  try {
+    const res = await fetch(`/api/launchpad/${encodeURIComponent(mint)}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      // 400/404 are final answers about this mint; a 5xx is not — leaving it
+      // uncached lets the next open retry rather than hiding the token forever.
+      if (res.status === 400 || res.status === 404) REAL_MINT_CACHE.set(mint, null);
+      return null;
+    }
+    const data = (await res.json().catch(() => null)) as
+      | { launch?: ApiWatchlistLaunch }
+      | null;
+    const raw = data?.launch;
+    const resolvedMint = typeof raw?.mint === "string" ? raw.mint : null;
+    if (!raw || !resolvedMint) {
+      REAL_MINT_CACHE.set(mint, null);
+      return null;
+    }
+    const token: WatchlistToken = {
+      mint: resolvedMint,
+      ticker: typeof raw.ticker === "string" ? raw.ticker : resolvedMint.slice(0, 4),
+      name: typeof raw.name === "string" ? raw.name : resolvedMint.slice(0, 4),
+      emoji: typeof raw.emoji === "string" && raw.emoji ? raw.emoji : "🪙",
+      marketCapUsd: finiteNum(raw.marketCapUsd),
+      change24h: finiteNum(raw.change24h),
+    };
+    REAL_MINT_CACHE.set(mint, token);
+    return token;
+  } catch {
+    return null; // network blip — uncached, so the next open retries
+  }
+}
+
 /** Starred tokens — reads the SAME useLocalFavorites store (mint-keyed,
  *  localStorage `sigma:dex-favorites`) the DEX table's star column, the
  *  board rows' "Add to Watchlist" and the carousel cards' ★ chip write
- *  to, so starring anywhere shows up here live. Mints resolve through
- *  the same lookups those surfaces use (board pool + DEX screener
- *  universe); the old demo rows remain only as the nothing-starred-yet
- *  placeholder. */
+ *  to, so starring anywhere shows up here live.
+ *
+ *  Resolution order is fixtures-then-API: the board pool + DEX screener
+ *  universe answer synchronously, and anything they don't know is a REAL
+ *  TokenLaunch mint (board rows star `launch.mint` straight from the DB), so
+ *  it goes to GET /api/launchpad/[mint]. Do NOT drop back to
+ *  "fixtures or nothing" — that silently vanished every real token a user
+ *  starred, with no error and no empty-state explanation.
+ *
+ *  The old demo rows remain only as the nothing-starred-yet placeholder. */
 function TokensWatchlist() {
   const favorites = useLocalFavorites();
   // The DEX screener's 50-token universe (the Dex Boost rail's source) —
@@ -689,31 +792,73 @@ function TokensWatchlist() {
     }
     return m;
   }, []);
-  const starredTokens = useMemo(
-    () =>
-      [...favorites.mints]
-        .map((mint) => getTerminalEntryByMint(mint) ?? dexByMint.get(mint) ?? null)
-        .filter((e): e is TerminalEntry => e !== null),
-    [favorites.mints, dexByMint]
+  const [realByMint, setRealByMint] = useState<Map<string, WatchlistToken | null>>(
+    () => new Map(REAL_MINT_CACHE)
   );
+  const [resolving, setResolving] = useState(false);
+
+  const { tokens: starredTokens, pending } = useMemo(() => {
+    const tokens: WatchlistToken[] = [];
+    const pending: string[] = [];
+    for (const mint of favorites.mints) {
+      const entry = getTerminalEntryByMint(mint) ?? dexByMint.get(mint) ?? null;
+      if (entry) {
+        tokens.push(toWatchlistToken(entry.launch));
+        continue;
+      }
+      const real = realByMint.get(mint);
+      // undefined = never looked up → queue it. null = looked up and the
+      // launch genuinely doesn't exist → nothing to render for it.
+      if (real) tokens.push(real);
+      else if (real === undefined) pending.push(mint);
+    }
+    return { tokens, pending };
+  }, [favorites.mints, dexByMint, realByMint]);
+
+  // Join into a stable key so the effect re-runs on the mint SET, not on the
+  // fresh array identity every render.
+  const pendingKey = pending.slice(0, WATCHLIST_LOOKUPS_PER_PASS).join(",");
+  useEffect(() => {
+    if (!pendingKey) return;
+    let cancelled = false;
+    setResolving(true);
+    void (async () => {
+      const found = new Map<string, WatchlistToken | null>();
+      for (const mint of pendingKey.split(",")) {
+        found.set(mint, await fetchWatchlistToken(mint));
+      }
+      // A cancelled pass still populated REAL_MINT_CACHE above, so a remount
+      // picks the results up without re-requesting.
+      if (cancelled) return;
+      setRealByMint((prev) => {
+        const next = new Map(prev);
+        for (const [mint, token] of found) next.set(mint, token);
+        return next;
+      });
+      setResolving(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingKey]);
 
   if (starredTokens.length > 0) {
     return (
       <div className="space-y-1" data-testid="tokens-watchlist-real">
-        {starredTokens.map((e) => (
-          <div key={e.launch.mint} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2 transition hover:border-white/12 hover:bg-white/[0.05]">
-            <EmojiAvatar emoji={e.launch.emoji} />
+        {starredTokens.map((t) => (
+          <div key={t.mint} className="flex items-center gap-2.5 rounded-lg border border-white/[0.05] bg-white/[0.02] px-2.5 py-2 transition hover:border-white/12 hover:bg-white/[0.05]">
+            <EmojiAvatar emoji={t.emoji} />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1">
-                <span className="truncate text-[13px] font-extrabold text-white">{e.launch.name}</span>
-                <span className="shrink-0 text-[10px] font-bold text-ink-400">${e.launch.ticker}</span>
+                <span className="truncate text-[13px] font-extrabold text-white">{t.name}</span>
+                <span className="shrink-0 text-[10px] font-bold text-ink-400">${t.ticker}</span>
               </div>
-              <div className="text-[10px] text-ink-500">MC {fmtCompactUsd(e.launch.marketCapUsd)}</div>
+              <div className="text-[10px] text-ink-500">MC {fmtCompactUsd(t.marketCapUsd)}</div>
             </div>
-            <Delta pct={e.launch.change24h} />
+            <Delta pct={t.change24h} />
             <button
               type="button"
-              onClick={() => favorites.toggle(e.launch.mint)}
+              onClick={() => favorites.toggle(t.mint)}
               aria-label="Remove from watchlist"
               title="Remove from watchlist"
               className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-yellow-300 transition hover:bg-white/10"
@@ -722,6 +867,16 @@ function TokensWatchlist() {
             </button>
           </div>
         ))}
+      </div>
+    );
+  }
+
+  // Starred mints exist but none has resolved yet — say so rather than
+  // claiming the watchlist is empty while the lookups are still in flight.
+  if (resolving || pending.length > 0) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        Loading your watchlist…
       </div>
     );
   }

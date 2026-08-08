@@ -226,15 +226,18 @@ export async function DELETE(
   try {
     await prisma.post.delete({ where: { id } });
   } catch (e: any) {
-    // Surface a readable reason instead of a 500 stack trace. Common
-    // cause: a related row whose foreign key isn't ON DELETE CASCADE.
+    // Classify instead of echoing the driver's message: a Prisma error names
+    // the table, column and constraint it tripped on, and this body goes
+    // straight to the client. The full error stays in the server log, which is
+    // where the debugging detail belongs. Common cause of a failure here: a
+    // related row whose foreign key isn't ON DELETE CASCADE.
     console.error("[posts/delete] failed", e);
     return NextResponse.json(
       {
         error:
           e?.code === "P2003"
             ? "DELETE_BLOCKED_BY_RELATION"
-            : `DELETE_FAILED: ${e?.message ?? "unknown error"}`,
+            : "DELETE_FAILED",
       },
       { status: 500 }
     );

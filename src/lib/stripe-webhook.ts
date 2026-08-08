@@ -223,22 +223,29 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         break;
       }
 
-      // Personal $18 subscription path (legacy ACCESS metadata shape)
+      // Personal $18 subscription path (legacy ACCESS metadata shape).
+      // Status derives from the retrieved subscription exactly as the Matrix
+      // branch above does — a redelivered session event (Stripe retries for up
+      // to 3 days) must not stamp ACTIVE back onto a row the user has since
+      // canceled. Unmapped statuses leave the existing row alone; a fresh row
+      // assumes ACTIVE because checkout just completed.
       const userId = session.metadata?.userId;
       if (!userId) break;
 
+      const legacyMapped = mapStripeStatus(stripeSub.status);
       await prisma.subscription.upsert({
         where: { externalId: subId },
         update: {
-          status: "ACTIVE",
+          ...(legacyMapped ? { status: legacyMapped } : {}),
           currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
           currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
+          ...(legacyMapped === "CANCELED" ? { canceledAt: new Date() } : {}),
         },
         create: {
           userId,
           method: "STRIPE",
           externalId: subId,
-          status: "ACTIVE",
+          status: legacyMapped ?? "ACTIVE",
           currentPeriodStart: new Date(stripeSub.current_period_start * 1000),
           currentPeriodEnd: new Date(stripeSub.current_period_end * 1000),
         },

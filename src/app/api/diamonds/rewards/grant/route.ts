@@ -11,6 +11,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 const Schema = z.object({
   recipientId: z.string().min(1).max(64),
@@ -19,6 +20,17 @@ const Schema = z.object({
   amount: z.number().int().min(1).max(100_000),
   context: z.string().max(200).optional(),
 });
+
+// Rolling 24h ceiling on how much ONE operator can mint. The per-call cap above
+// bounds a single grant but nothing bounded how MANY: a compromised operator
+// account could loop this endpoint and mint unbounded Vault currency, and the
+// no-self-grant rule is trivially sidestepped by two operators granting each
+// other. The DiamondReward rows make that detectable after the fact — this
+// bounds the blast radius while it's happening. 1M = 2,000 scans/day/operator,
+// far above any real seeding run; the @@index([senderId, createdAt]) on
+// DiamondReward is what makes the lookback cheap. Raise it here, not per call.
+const DAILY_GRANT_CEILING = 1_000_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export async function POST(req: Request) {
   // 1. Auth.
@@ -34,7 +46,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  // 3. Validate.
+  // 3. Flood gate — a real operator issues a handful of grants in a sitting.
+  const gate = rateLimit(`diamonds:grant:${sender.id}`, {
+    max: 20,
+    windowMs: 60 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // 4. Validate.
   let body: z.infer<typeof Schema>;
   try {
     body = Schema.parse(await req.json());
@@ -45,13 +64,13 @@ export async function POST(req: Request) {
     );
   }
 
-  // 4. No self-grants — an operator must not be able to mint themselves Vault currency
+  // 5. No self-grants — an operator must not be able to mint themselves Vault currency
   //    (which converts 1:1 into real cNFT awards). Mirrors points/gift's CANNOT_GIFT_SELF.
   if (body.recipientId === sender.id) {
     return NextResponse.json({ error: "CANNOT_GRANT_SELF" }, { status: 400 });
   }
 
-  // 5. Recipient must exist and not be frozen.
+  // 6. Recipient must exist and not be frozen.
   const recipient = await prisma.user.findUnique({
     where: { id: body.recipientId },
     select: { id: true, frozenAt: true },
@@ -63,7 +82,21 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "RECIPIENT_FROZEN" }, { status: 400 });
   }
 
-  // 6. Credit + audit atomically.
+  // 7. Rolling 24h mint ceiling for this operator — see DAILY_GRANT_CEILING.
+  //    Checked last so a bad recipient still reports its own error first.
+  const granted = await prisma.diamondReward.aggregate({
+    where: { senderId: sender.id, createdAt: { gte: new Date(Date.now() - DAY_MS) } },
+    _sum: { amount: true },
+  });
+  const grantedLast24h = granted._sum.amount ?? 0;
+  if (grantedLast24h + body.amount > DAILY_GRANT_CEILING) {
+    return NextResponse.json(
+      { error: "DAILY_GRANT_CAP", grantedLast24h, cap: DAILY_GRANT_CEILING },
+      { status: 429 }
+    );
+  }
+
+  // 8. Credit + audit atomically.
   const [updated, reward] = await prisma.$transaction([
     prisma.user.update({
       where: { id: body.recipientId },

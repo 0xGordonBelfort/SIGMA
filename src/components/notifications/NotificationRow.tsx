@@ -320,12 +320,12 @@ function decorate(n: NotificationRowData, viewerId: string): Decorated {
     // so every actor===recipient row here really is a direct-create
     // from a billing route.
     //
-    // ⚠️ KNOWN GAP, NOT FIXABLE FROM THIS FILE: runCreatorSubLifecycle's
-    // grace-rollover nudge (src/lib/creatorSubs.ts) sets `actorId:
-    // r.subscriberId` — a creator-sub row wearing the badge shape. It
-    // falls into the badge branch below and there is no field that
-    // could tell it apart. The one-line fix is in that emitter (use
-    // creatorId); until then that specific nudge still misroutes.
+    // Every creator-sub emitter honours that rule, including
+    // runCreatorSubLifecycle's grace-rollover nudge (src/lib/creatorSubs.ts
+    // — `actorId: r.creatorId`), which used to send the SUBSCRIBER as
+    // actor and so landed a creator-sub row in the badge branch below.
+    // Any NEW emitter of this type must pick its actor deliberately:
+    // there is no other field that could tell the two products apart.
     case "SUBSCRIPTION_RENEWAL_DUE":
       if (n.actor.id !== viewerId) {
         return {

@@ -1,15 +1,22 @@
 "use client";
 
 // DiamondsView — the client view for the Diamond Marketplace (/diamonds). Shares
-// the Live page's layout grammar: a max-w column, a title + right-side control on
-// the header row, then titled sections beneath. The header's right side is the
-// viewer's Green Diamond balance (spendable in The Vault) + a "List" button; below
-// sit the Marketplace | Auctions (disabled) | The Vault tabs.
+// the Live page's layout grammar: a max-w column, one persistent header row, then
+// titled sections beneath. The header row is centered and identical on every tab:
+// the Diamonds | Collections | Auctions | The Vault tabs, a search box that filters
+// whichever tab is active, and a "List" button. The Green Diamond balance lives on
+// the Vault tab, next to the thing it pays for.
 //
 // The core loop lives here: earn Green Diamonds → spend them in The Vault → reveal
 // rare collectibles (Gold / Blue / Green) → list them on the Market (via the List
 // modal). A scan debits the balance; a win fires a tier-coloured celebration. Buying
-// a listing fires one too. FRONT-END ONLY — no backend / settlement yet (local demo).
+// a listing fires one too.
+//
+// This is MONEY-ADJACENT, not a local demo: a scan is a real server call (useVaultScan
+// → POST /api/diamonds/vault/scan, which quotes the price and charges it), Auctions is
+// the live bidding surface, and a buy settles through the shared diamond account — a
+// play-money debit under the demo market, real wallet SOL + cNFT delivery once the grid
+// is the on-chain one (isDiamondsOnchain()).
 import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Gem, Search, Plus } from "lucide-react";
