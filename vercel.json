@@ -39,10 +39,6 @@
     {
       "path": "/api/subscriptions/cron/freeze-overdue",
       "schedule": "30 * * * *"
-    },
-    {
-      "path": "/api/creator-subs/cron/renewals",
-      "schedule": "15 * * * *"
     }
   ]
 }
