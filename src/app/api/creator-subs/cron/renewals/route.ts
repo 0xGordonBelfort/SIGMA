@@ -3,6 +3,25 @@
 // already works (/api/subscriptions/cron/renewals): same auth, same
 // batching, same status transitions, same perk-only lapse policy.
 //
+// ⚠️⚠️ NOT SCHEDULED RIGHT NOW — MUST BE RESTORED.
+// This route has NO entry in vercel.json, so nothing invokes it on a
+// timer: renewal prompts and lapse transitions do not happen in
+// production. The schedule ("15 * * * *") was added during the audit
+// remediation and then REMOVED again because it took the project to 11
+// cron jobs and every Vercel deployment failed on the plan's cron limit
+// (the failure links to vercel.com/docs/cron-jobs/usage-and-pricing).
+// Removing it was a deploy workaround, not a decision that the cron is
+// unnecessary.
+//
+// To restore, put this back in vercel.json's "crons" array:
+//   { "path": "/api/creator-subs/cron/renewals", "schedule": "15 * * * *" }
+// That needs one of:
+//   • a Vercel plan whose cron allowance covers 11 jobs, or
+//   • consolidating several crons behind one dispatcher route that fans
+//     out by the current minute (keeps the job count at 1).
+// vercel.json is strict JSON and cannot hold a comment, which is why
+// this note lives here — on the route the missing schedule belongs to.
+//
 // ⚠️ WHAT "CHARGES MONTHLY" MEANS HERE — READ BEFORE CHANGING.
 // Creator subs are USDC-only (createOrExtendCreatorSub hard-codes
 // method SOLANA) and the platform has NO custody of, and NO SPL
