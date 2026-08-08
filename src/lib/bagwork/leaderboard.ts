@@ -16,26 +16,24 @@ import { demoTopEarners, demoHighestOpen, demoRecentPayouts } from "./demo";
 import type { HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "./types";
 
 async function fetchTopBountyEarners(limit: number): Promise<TopEarnerVM[]> {
-  const claims = await prisma.bountyClaim.findMany({
+  // Totals are aggregated DB-side. Loading every REDEEMED claim ever and
+  // folding it in JS made the per-run cost grow with all-time payouts forever;
+  // the 60s cache bounds how OFTEN this runs, never how much it reads.
+  //
+  // `rewardDecimals` is part of the group key because rewardRaw is in base
+  // units at a per-row scale — summing across decimals would add lamports to
+  // USDC units. Scale each group's sum, then add the scaled numbers.
+  const groups = await prisma.bountyClaim.groupBy({
+    by: ["claimerUserId", "currency", "rewardDecimals"],
     where: { status: "REDEEMED" },
-    select: {
-      claimerUserId: true,
-      currency: true,
-      rewardRaw: true,
-      rewardDecimals: true,
-      claimer: {
-        select: { id: true, username: true, displayName: true, avatarUrl: true },
-      },
-    },
+    _sum: { rewardRaw: true },
+    _count: { _all: true },
   });
 
   const byUser = new Map<
     string,
     {
       id: string;
-      username: string;
-      displayName: string | null;
-      avatarUrl: string | null;
       totalSol: number;
       totalUsdc: number;
       totalTokenBounties: number;
@@ -43,28 +41,67 @@ async function fetchTopBountyEarners(limit: number): Promise<TopEarnerVM[]> {
     }
   >();
 
-  for (const c of claims) {
-    const key = c.claimerUserId;
+  for (const g of groups) {
     const entry =
-      byUser.get(key) ??
+      byUser.get(g.claimerUserId) ??
       {
-        id: c.claimer.id,
-        username: c.claimer.username,
-        displayName: c.claimer.displayName,
-        avatarUrl: c.claimer.avatarUrl,
+        id: g.claimerUserId,
         totalSol: 0,
         totalUsdc: 0,
         totalTokenBounties: 0,
         completed: 0,
       };
-    if (c.currency === "SOL") entry.totalSol += rawToNumber(c.rewardRaw, c.rewardDecimals);
-    else if (c.currency === "USDC") entry.totalUsdc += rawToNumber(c.rewardRaw, c.rewardDecimals);
-    else entry.totalTokenBounties += 1;
-    entry.completed += 1;
-    byUser.set(key, entry);
+    const amount = rawToNumber(g._sum.rewardRaw ?? 0n, g.rewardDecimals);
+    if (g.currency === "SOL") entry.totalSol += amount;
+    else if (g.currency === "USDC") entry.totalUsdc += amount;
+    else entry.totalTokenBounties += g._count._all;
+    entry.completed += g._count._all;
+    byUser.set(g.claimerUserId, entry);
   }
 
-  return Array.from(byUser.values())
+  const ranked = Array.from(byUser.values()).sort(
+    (a, b) =>
+      b.completed - a.completed ||
+      b.totalSol - a.totalSol ||
+      b.totalUsdc - a.totalUsdc
+  );
+
+  // Profiles are hydrated only for rows that can still make the cut: the top
+  // `limit` plus anyone tied with the last of them on all three numeric keys,
+  // because the final tiebreak is username and we don't have usernames yet.
+  const cut = ranked.length > limit ? ranked[limit - 1] : null;
+  const candidates = cut
+    ? ranked.filter(
+        (e, i) =>
+          i < limit ||
+          (e.completed === cut.completed &&
+            e.totalSol === cut.totalSol &&
+            e.totalUsdc === cut.totalUsdc)
+      )
+    : ranked;
+
+  const profiles = new Map(
+    (
+      await prisma.user.findMany({
+        where: { id: { in: candidates.map((e) => e.id) } },
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+      })
+    ).map((u) => [u.id, u] as const)
+  );
+
+  const named: Omit<TopEarnerVM, "rank">[] = [];
+  for (const e of candidates) {
+    const u = profiles.get(e.id);
+    if (!u) continue;
+    named.push({
+      ...e,
+      username: u.username,
+      displayName: u.displayName,
+      avatarUrl: u.avatarUrl,
+    });
+  }
+
+  return named
     .sort(
       (a, b) =>
         b.completed - a.completed ||

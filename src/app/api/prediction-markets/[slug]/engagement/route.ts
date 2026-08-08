@@ -33,6 +33,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { supabaseAdmin } from "@/lib/supabase/server";
 
 const TOGGLE_KINDS = new Set(["HEART", "REPOST", "BOOKMARK"]);
@@ -56,6 +57,25 @@ const COUNTER_COLUMN: Record<string, string> = {
   QUOTE: "repostCount",
   BOOKMARK: "bookmarkCount",
   SHARE: "shareCount",
+};
+
+// Per-kind caps, keyed by ACTION rather than net state (an un-heart then
+// re-heart consumes two slots) — the timeline convention in rateLimit.ts.
+// Reuses SOCIAL_LIMITS so a market heart and a post like share one policy;
+// SHARE has no timeline equivalent, so it borrows the repost window.
+//
+// Load-bearing for the ACTION kinds especially: REPLY / QUOTE / SHARE write
+// a fresh row and bump a PUBLIC counter on every POST, with no one-row-per-
+// user ceiling to fall back on the way the toggle kinds have. Without this
+// gate a scripted loop inflates replyCount / repostCount / shareCount on any
+// market card and grows MarketEngagement without bound.
+const KIND_LIMITS: Record<string, { max: number; windowMs: number }> = {
+  HEART: SOCIAL_LIMITS.like,
+  REPLY: SOCIAL_LIMITS.comment,
+  REPOST: SOCIAL_LIMITS.repost,
+  QUOTE: SOCIAL_LIMITS.postCreate,
+  BOOKMARK: SOCIAL_LIMITS.bookmark,
+  SHARE: SOCIAL_LIMITS.repost,
 };
 
 export async function POST(
@@ -89,6 +109,9 @@ export async function POST(
       { status: 400 }
     );
   }
+
+  const gate = rateLimit(`market:engagement:${kind}:${user.id}`, KIND_LIMITS[kind]);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const captionRaw = typeof body.caption === "string" ? body.caption : null;
   const caption =

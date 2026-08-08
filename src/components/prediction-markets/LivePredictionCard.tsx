@@ -34,7 +34,7 @@ import {
   ParimutuelClaimButton,
   ParimutuelResolveControl,
 } from "./ParimutuelActions";
-import { computeOdds } from "@/lib/parimutuel";
+import { computeOdds, parseRaw } from "@/lib/parimutuel";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import { mirrorEscrowBet } from "@/lib/escrow/mirrorBet";
 import { isPaperMarket } from "@/lib/predictions/marketMode";
@@ -228,15 +228,32 @@ export function LivePredictionCard({
   const [localOutcomes, setLocalOutcomes] = useState<
     LivePredictionCardOutcome[] | null
   >(null);
+  // Same story for the parimutuel pools: our own bet moves them the instant
+  // it lands, but the parent's `market` prop doesn't refresh on a bet (the
+  // predictions layout only router.refresh()es after market CREATION). Held
+  // as an override so anything the server later pushes down wins — see the
+  // reset effect below.
+  const [localPools, setLocalPools] = useState<{
+    poolYesRaw: string;
+    poolNoRaw: string;
+  } | null>(null);
   const lastSyncedMarketIdRef = useRef<string>(market.id);
   useEffect(() => {
     if (lastSyncedMarketIdRef.current !== market.id) {
       lastSyncedMarketIdRef.current = market.id;
       setLocalOutcomes(null);
+      setLocalPools(null);
     }
   }, [market.id]);
+  // Fresh pools from the server supersede our optimistic ones — theirs
+  // include everyone else's bets, ours only our own.
+  useEffect(() => {
+    setLocalPools(null);
+  }, [market.poolYesRaw, market.poolNoRaw]);
 
   const effectiveOutcomes = localOutcomes ?? market.outcomes;
+  const poolYesRaw = localPools?.poolYesRaw ?? market.poolYesRaw;
+  const poolNoRaw = localPools?.poolNoRaw ?? market.poolNoRaw;
   const [yes, no] = effectiveOutcomes;
 
   // ── Predictions V3 (parimutuel) ──
@@ -254,10 +271,8 @@ export function LivePredictionCard({
     (market.platformFeeBps ?? 400) + (market.creatorFeeBps ?? 100);
   const pmOdds = useMemo(
     () =>
-      isParimutuel
-        ? computeOdds(market.poolYesRaw, market.poolNoRaw, pmFeeBps)
-        : null,
-    [isParimutuel, market.poolYesRaw, market.poolNoRaw, pmFeeBps]
+      isParimutuel ? computeOdds(poolYesRaw, poolNoRaw, pmFeeBps) : null,
+    [isParimutuel, poolYesRaw, poolNoRaw, pmFeeBps]
   );
   const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
   const pmResolved = isParimutuel && (!!market.winningSide || !!market.voided);
@@ -290,11 +305,29 @@ export function LivePredictionCard({
         signature: res.signature,
         userWallet: escrow.walletAddress,
       });
+      // Fold our own stake into the pools we display. Same arithmetic the
+      // mirror route runs (the WHOLE stake joins the side pool — fees come
+      // off the pot at settlement, not on deposit), so the chips, the odds
+      // strip, and the next bet sheet's projection stop quoting a line this
+      // very bet already moved.
+      setLocalPools((prev) => {
+        const yesPool = parseRaw(prev?.poolYesRaw ?? market.poolYesRaw);
+        const noPool = parseRaw(prev?.poolNoRaw ?? market.poolNoRaw);
+        const stake = parseRaw(intent.stakeRaw);
+        return {
+          poolYesRaw: (
+            intent.side === "YES" ? yesPool + stake : yesPool
+          ).toString(),
+          poolNoRaw: (
+            intent.side === "NO" ? noPool + stake : noPool
+          ).toString(),
+        };
+      });
       // Hand the confirmed signature back so the sheet's success state can
       // show the on-chain receipt (tx + explorer link).
       return { signature: res.signature };
     },
-    [market.escrowAddress, escrow]
+    [market.escrowAddress, market.poolYesRaw, market.poolNoRaw, escrow]
   );
 
   // For parimutuel markets the displayed % is the implied probability (this
@@ -542,8 +575,8 @@ export function LivePredictionCard({
                   className="mt-3"
                   compact
                   currency={market.currency ?? "SOL"}
-                  poolYesRaw={market.poolYesRaw}
-                  poolNoRaw={market.poolNoRaw}
+                  poolYesRaw={poolYesRaw}
+                  poolNoRaw={poolNoRaw}
                   totalFeeBps={pmFeeBps}
                   winningSide={market.winningSide}
                   voided={market.voided ?? false}
@@ -668,8 +701,8 @@ export function LivePredictionCard({
             question={market.question}
             side={pmSide ?? "YES"}
             currency={market.currency ?? "SOL"}
-            poolYesRaw={market.poolYesRaw}
-            poolNoRaw={market.poolNoRaw}
+            poolYesRaw={poolYesRaw}
+            poolNoRaw={poolNoRaw}
             totalFeeBps={pmFeeBps}
             onPlaced={handlePlaceBet}
           />
@@ -1122,8 +1155,8 @@ export function LivePredictionCard({
             {isParimutuel && (
               <ParimutuelOddsStrip
                 currency={market.currency ?? "SOL"}
-                poolYesRaw={market.poolYesRaw}
-                poolNoRaw={market.poolNoRaw}
+                poolYesRaw={poolYesRaw}
+                poolNoRaw={poolNoRaw}
                 totalFeeBps={pmFeeBps}
                 winningSide={market.winningSide}
                 voided={market.voided ?? false}
@@ -1164,8 +1197,8 @@ export function LivePredictionCard({
                   currency={market.currency ?? "SOL"}
                   winningSide={market.winningSide}
                   voided={market.voided ?? false}
-                  poolYesRaw={market.poolYesRaw}
-                  poolNoRaw={market.poolNoRaw}
+                  poolYesRaw={poolYesRaw}
+                  poolNoRaw={poolNoRaw}
                   totalFeeBps={pmFeeBps}
                 />
               </div>
@@ -1245,8 +1278,8 @@ export function LivePredictionCard({
           question={market.question}
           side={pmSide ?? "YES"}
           currency={market.currency ?? "SOL"}
-          poolYesRaw={market.poolYesRaw}
-          poolNoRaw={market.poolNoRaw}
+          poolYesRaw={poolYesRaw}
+          poolNoRaw={poolNoRaw}
           totalFeeBps={pmFeeBps}
           onPlaced={handlePlaceBet}
         />

@@ -45,6 +45,8 @@
 //         (terminal bookkeeping; perks already died at PAST_DUE). A
 //         USDC re-payment through the org checkout flips the org back
 //         to ACTIVE at any point.
+//     Both steps EXEMPT founder-whitelisted owners — they were granted
+//     the org for free and owe nothing, so their period just rolls.
 //
 // Recommended schedule: hourly (registered in vercel.json).
 //
@@ -57,6 +59,13 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { runCreatorSubLifecycle } from "@/lib/creatorSubs";
+import { addOneMonth } from "@/lib/utils";
+
+// Four passes of up to 500 rows each — well past the 10-15s default
+// serverless budget if the DB is slow or a backlog has built up, and a
+// truncated run silently drops whatever pass it died in. 60s is the
+// ceiling on every Vercel plan, so this is safe to set unconditionally.
+export const maxDuration = 60;
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a USDC org may sit PAST_DUE before the row goes CANCELED. */
@@ -71,6 +80,18 @@ function bearerTokenMatches(authHeader: string, token: string): boolean {
   return (
     provided.length === expected.length && timingSafeEqual(provided, expected)
   );
+}
+
+/** Bulk whitelist lookup for a batch of org owners — the per-user
+ *  isUserOrgWhitelisted would be one round-trip per scanned org. */
+async function whitelistedOwnerIds(ownerIds: string[]): Promise<Set<string>> {
+  const unique = [...new Set(ownerIds)];
+  if (unique.length === 0) return new Set<string>();
+  const rows = await prisma.orgWhitelistEntry.findMany({
+    where: { userId: { in: unique } },
+    select: { userId: true },
+  });
+  return new Set(rows.map((r) => r.userId));
 }
 
 async function isCronAuthorized(req: Request): Promise<boolean> {
@@ -152,23 +173,22 @@ async function runRenewals() {
     take: 500,
   });
 
+  // One statement, not 500 round-trips: every row takes the identical
+  // status + grace window and the ids were just read under this same
+  // clock, so the per-row loop bought no isolation — only latency.
   let graced = 0;
-  for (const sub of overdue) {
+  if (overdue.length) {
     try {
-      await prisma.subscription.update({
-        where: { id: sub.id },
+      const rolled = await prisma.subscription.updateMany({
+        where: { id: { in: overdue.map((s) => s.id) } },
         data: {
           status: "GRACE_PERIOD",
           gracePeriodEndsAt: new Date(now.getTime() + ONE_DAY_MS),
         },
       });
-      graced++;
+      graced = rolled.count;
     } catch (e) {
-      console.error(
-        "[renewals] grace rollover failed for sub",
-        sub.id,
-        (e as Error).message
-      );
+      console.error("[renewals] grace rollover failed", (e as Error).message);
     }
   }
 
@@ -189,10 +209,30 @@ async function runRenewals() {
     take: 500,
   });
 
+  // Founder-whitelisted owners pay nothing, but BOTH org checkout rails
+  // still stamp a one-month currentPeriodEnd when they activate the org
+  // for free (checkout/route.ts, checkout/usdc/route.ts). Without this
+  // exemption every whitelisted org lapses to PAST_DUE a month later —
+  // killing the owner's gold check, every member's Δ seat and the 2x
+  // multiplier — and the owner is nudged to pay for access they were
+  // granted. Roll their period forward instead; nothing is owed.
+  const whitelisted = await whitelistedOwnerIds(
+    lapsedOrgs.map((o) => o.ownerId)
+  );
+
   let orgsPastDue = 0;
+  let orgsFreeRenewed = 0;
   const orgRenewalQuotes: { slug: string; seats: number; usd: number }[] = [];
   for (const org of lapsedOrgs) {
     try {
+      if (whitelisted.has(org.ownerId)) {
+        await prisma.organization.update({
+          where: { id: org.id },
+          data: { currentPeriodEnd: addOneMonth(now) },
+        });
+        orgsFreeRenewed++;
+        continue;
+      }
       await prisma.$transaction(async (tx) => {
         await tx.organization.update({
           where: { id: org.id },
@@ -228,7 +268,11 @@ async function runRenewals() {
   }
 
   // C2: PAST_DUE orgs more than 7 days past their period end → CANCELED.
-  const expiredOrgs = await prisma.organization.updateMany({
+  // Select-then-update rather than one filtered updateMany so the C1
+  // whitelist exemption is enforced through the same code path: a free
+  // org must never be canceled for non-payment, including one that
+  // lapsed to PAST_DUE before the exemption existed.
+  const cancelCandidates = await prisma.organization.findMany({
     where: {
       stripeSubscriptionId: null,
       status: "PAST_DUE",
@@ -237,8 +281,22 @@ async function runRenewals() {
         lte: new Date(now.getTime() - ORG_PAST_DUE_GRACE_MS),
       },
     },
-    data: { status: "CANCELED" },
+    select: { id: true, ownerId: true },
   });
+  const cancelExempt = await whitelistedOwnerIds(
+    cancelCandidates.map((o) => o.ownerId)
+  );
+  const cancelIds = cancelCandidates
+    .filter((o) => !cancelExempt.has(o.ownerId))
+    .map((o) => o.id);
+  let orgsCanceled = 0;
+  if (cancelIds.length) {
+    const expiredOrgs = await prisma.organization.updateMany({
+      where: { id: { in: cancelIds } },
+      data: { status: "CANCELED" },
+    });
+    orgsCanceled = expiredOrgs.count;
+  }
 
   /* ─── PASS D — creator subscriptions (phase 3) ──────────────────
    * Perk-only, driven from currentPeriodEnd alone: ACTIVE→GRACE at
@@ -254,8 +312,9 @@ async function runRenewals() {
     overdueScanned: overdue.length,
     graced,
     orgsPastDue,
+    orgsFreeRenewed,
     orgRenewalQuotes,
-    orgsCanceled: expiredOrgs.count,
+    orgsCanceled,
     creatorSubsGraced: creatorSubs.graced,
     creatorSubsLapsed: creatorSubs.lapsed,
   });

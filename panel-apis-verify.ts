@@ -1,6 +1,6 @@
 // Data-level verification for the two panel APIs — runs the SAME queries
 // the routes run, against the real DB, for the signed-up user "max".
-import { PrismaClient } from "/Users/maxgains/Documents/Claude/Projects/sigma app 1/node_modules/@prisma/client/index.js";
+import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 

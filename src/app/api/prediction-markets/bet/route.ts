@@ -11,9 +11,11 @@
 //
 // Records a binary stake against a single outcome and recomputes
 // both outcomes' currentPrice based on the new stake distribution.
-// Single Prisma transaction so the bet row, the per-outcome volume
-// + price updates, and the market's volume + betCount aggregates
-// land atomically (no half-applied bets on a mid-flight DB blip).
+// Single SERIALIZABLE transaction so the bet row, the per-outcome
+// volume + price updates, and the market's volume + betCount
+// aggregates land atomically (no half-applied bets on a mid-flight DB
+// blip) AND concurrent bets on the same market can't lose each other's
+// stake — see serializableTransaction.
 //
 // Pricing model (v1 — stake-ratio AMM with virtual liquidity seed):
 //   new_price[i] = (real_volume[i] + L) / (total_real_volume + N*L)
@@ -45,6 +47,40 @@ const BET_LIMIT_PER_HOUR = 30;
 const VIRTUAL_LIQUIDITY = 500; // Higher value = smoother price curve on small bets
 const PRICE_MIN = 0.01;
 const PRICE_MAX = 0.99;
+// How many times a bet may be replayed after a serialization conflict.
+const MAX_BET_ATTEMPTS = 3;
+
+/**
+ * Run `fn` as one SERIALIZABLE transaction, replaying it when Postgres
+ * aborts it with a serialization conflict (Prisma P2034).
+ *
+ * The AMM below read-modify-writes each outcome: it reads volumeUsdc,
+ * adds the stake in JS and writes the absolute result back. Prisma's
+ * interactive transactions run at READ COMMITTED unless told otherwise,
+ * so two concurrent bets on the same market both read the same starting
+ * volume and one stake silently vanishes — from the outcome ledger AND
+ * from the price derived off it — while the market-level { increment }
+ * still counts both, drifting market.volumeUsdc away from the sum of its
+ * outcomes permanently. SERIALIZABLE turns that lost update into an
+ * abort instead; the losing bet is legitimate, so replay it against the
+ * committed state rather than 500ing the user.
+ */
+async function serializableTransaction<T>(
+  fn: (tx: Prisma.TransactionClient) => Promise<T>
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction(fn, {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      });
+    } catch (err) {
+      const conflict =
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2034";
+      if (!conflict || attempt >= MAX_BET_ATTEMPTS) throw err;
+    }
+  }
+}
 
 export async function POST(req: Request) {
   let user;
@@ -138,7 +174,7 @@ export async function POST(req: Request) {
 
   // ── Atomic bet placement ─────────────────────────────────────
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await serializableTransaction(async (tx) => {
       const market = await tx.predictionMarket.findUnique({
         where: { id: marketId },
         include: { outcomes: true },
@@ -188,10 +224,11 @@ export async function POST(req: Request) {
       const capturedAt = new Date();
 
       // Update every outcome (chosen gets +stake on volume; both get
-      // the recomputed currentPrice). Sequential awaits inside the
-      // transaction so Prisma's interactive-tx serializability still
-      // holds — Promise.all would interleave SQL and break the
-      // transaction's row-locking guarantees on some drivers.
+      // the recomputed currentPrice). Sequential awaits, never
+      // Promise.all: an interactive transaction is a single connection,
+      // so parallel calls interleave statements on it. What actually
+      // makes this read-modify-write safe is the SERIALIZABLE isolation
+      // level — see serializableTransaction.
       const updatedOutcomes = [];
       for (const o of newVolumes) {
         // Stake-ratio AMM with virtual-liquidity seed — picked

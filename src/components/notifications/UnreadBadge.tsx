@@ -16,32 +16,61 @@ import { demoUnreadNotificationCount } from "@/lib/demoNotifications";
 // count alone and a true zero hides it, exactly as in production.
 const DEMO_UNREAD = demoUnreadNotificationCount();
 
-export function useUnreadNotifications(): number {
-  const [count, setCount] = useState<number>(DEMO_UNREAD);
+// ── ONE poller, shared by every mount ───────────────────────────────
+// AppShell mounts all THREE consumers of this hook at the same time —
+// LeftSidebar, BottomMobileNav and MobileNavDrawer — and the
+// desktop/mobile split is CSS-only (`hidden lg:flex` / `lg:hidden`), not
+// conditional rendering. A per-mount setInterval therefore fired three
+// identical requests every 30s for every authed client, on the app's
+// steadiest polling endpoint. So the timer and the last value live at
+// module scope (same shape as useTv2Tables' fetchShared): N subscribers
+// share one request, a late joiner reads `latest` instead of fetching,
+// and the interval only runs while something is actually mounted.
+//
+// ⚠️ Keep this hook the ONLY reader of the module state below — a
+// second private setInterval anywhere re-introduces the fan-out.
+const POLL_MS = 30_000;
 
-  useEffect(() => {
-    let cancelled = false;
-    async function tick() {
-      try {
-        const res = await fetch("/api/notifications/unread-count", {
-          cache: "no-store",
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled && typeof data.count === "number") {
-          setCount(data.count + DEMO_UNREAD);
-        }
-      } catch {
-        /* swallow — next tick will retry */
-      }
+let latest = DEMO_UNREAD;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+const subscribers = new Set<(count: number) => void>();
+
+async function pollUnread(): Promise<void> {
+  try {
+    const res = await fetch("/api/notifications/unread-count", {
+      cache: "no-store",
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (typeof data.count !== "number") return;
+    latest = data.count + DEMO_UNREAD;
+    for (const notify of subscribers) notify(latest);
+  } catch {
+    /* swallow — next tick will retry */
+  }
+}
+
+function subscribeUnread(notify: (count: number) => void): () => void {
+  subscribers.add(notify);
+  // First subscriber starts the shared timer (and fetches immediately, so
+  // the badge is right on first paint). Later ones already have `latest`.
+  if (pollTimer === null) {
+    void pollUnread();
+    pollTimer = setInterval(() => void pollUnread(), POLL_MS);
+  }
+  return () => {
+    subscribers.delete(notify);
+    if (subscribers.size === 0 && pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
     }
-    tick();
-    const id = setInterval(tick, 30_000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, []);
+  };
+}
+
+export function useUnreadNotifications(): number {
+  const [count, setCount] = useState<number>(latest);
+
+  useEffect(() => subscribeUnread(setCount), []);
 
   return count;
 }

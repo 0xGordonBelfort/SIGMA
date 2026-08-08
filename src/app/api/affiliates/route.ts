@@ -23,8 +23,14 @@ export async function GET() {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const [programAccess, referrals, paidAgg, pendingAgg, recentPayouts] =
-    await Promise.all([
+  const [
+    programAccess,
+    referrals,
+    paidAgg,
+    pendingAgg,
+    processingAgg,
+    recentPayouts,
+  ] = await Promise.all([
     hasReferralProgramAccess(user.id),
     prisma.affiliate.findMany({
       where: { referrerId: user.id },
@@ -36,6 +42,16 @@ export async function GET() {
     }),
     prisma.affiliatePayout.aggregate({
       where: { payeeId: user.id, status: "pending" },
+      _sum: { amountUsdCents: true },
+    }),
+    // `processing` is its OWN bucket, not folded into pending: those rows are
+    // mid-claim (or parked awaiting manual review after an unknown-outcome
+    // broadcast — see the claim route), so they are owed but NOT claimable,
+    // and the claim batch only ever picks up `pending`. Reporting them
+    // separately is what stops accrued money from disappearing out of every
+    // total for the duration of a claim.
+    prisma.affiliatePayout.aggregate({
+      where: { payeeId: user.id, status: "processing" },
       _sum: { amountUsdCents: true },
     }),
     prisma.affiliatePayout.findMany({
@@ -52,9 +68,13 @@ export async function GET() {
     lockedReason: programAccess ? null : REFERRAL_LOCKED_REASON,
     unlockLabel: programAccess ? null : REFERRAL_UNLOCK_LABEL,
     referrals,
-    // Accrued money is NOT gated (perk-only lapse).
+    // Accrued money is NOT gated (perk-only lapse). Three buckets covering
+    // every status the payout writers actually produce, so nothing owed is
+    // invisible: paid (settled), pending (claimable now), processing (claim
+    // in flight / awaiting manual review).
     paidUsdCents: paidAgg._sum.amountUsdCents ?? 0,
     pendingUsdCents: pendingAgg._sum.amountUsdCents ?? 0,
+    processingUsdCents: processingAgg._sum.amountUsdCents ?? 0,
     recentPayouts,
   });
 }
