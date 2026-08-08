@@ -9,13 +9,45 @@ import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(
-  _: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const comments = await prisma.post.findMany({
+
+  // Cursor pagination. Without it a thread past the page size silently
+  // truncated: the extra replies existed in the DB and counted toward the
+  // reply count on the card, but nothing could ever render them.
+  //
+  // Unlike the timestamp cursors elsewhere (/api/posts/following et al.)
+  // this one is the id of the last reply served, fed to Prisma's native
+  // cursor. Replies are ordered ASCENDING, so a `createdAt > cursor`
+  // window would drop every reply sharing the boundary row's millisecond —
+  // exactly the truncation this is fixing, just moved to the page seam.
+  // The `id` tiebreak in the orderBy is what makes that keyset exact.
+  const url = new URL(req.url);
+  const cursor = url.searchParams.get("cursor");
+  const rawLimit = Number(url.searchParams.get("limit") ?? 100);
+  const limit = Math.min(
+    100,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 100)
+  );
+
+  // A cursor naming a row outside this thread would anchor the keyset at a
+  // foreign timestamp and serve an arbitrary slice, so reject it up front
+  // rather than returning a plausible-looking wrong page.
+  if (cursor) {
+    const anchor = await prisma.post.findUnique({
+      where: { id: cursor },
+      select: { parentPostId: true },
+    });
+    if (!anchor || anchor.parentPostId !== id) {
+      return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+    }
+  }
+
+  const rows = await prisma.post.findMany({
     where: { parentPostId: id },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
       author: {
         select: {
@@ -26,8 +58,16 @@ export async function GET(
         },
       },
     },
-    take: 100,
+    // Over-fetch by one to learn whether another page exists without a
+    // second count query.
+    take: limit + 1,
+    cursor: cursor ? { id: cursor } : undefined,
+    skip: cursor ? 1 : undefined,
   });
+
+  const comments = rows.slice(0, limit);
+  const last = comments[comments.length - 1];
+  const nextCursor = rows.length > limit && last ? last.id : null;
 
   // Subscriber-only redaction — replies are top-level-PUBLIC by
   // creation rule, but the fetch layer doesn't trust that: any
@@ -41,6 +81,7 @@ export async function GET(
     comments: comments.map((c) =>
       locked.has(c.id) ? { ...c, body: null, gated: true } : c
     ),
+    nextCursor,
   });
 }
 

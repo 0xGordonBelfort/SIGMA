@@ -125,6 +125,21 @@ function checkRateLimit(
 
 export const runtime = "nodejs";
 
+/** Per-request tracing (which line, cache HIT/MISS, upstream size).
+ *  Useful while wiring the voice up locally, pure noise in a
+ *  production log where this route fires on every modal open — so it
+ *  is dev-only. Genuine failures below use console.error and are
+ *  NOT routed through here: those must survive in production.
+ *
+ *  Never pass key material to this. An earlier version logged the
+ *  ElevenLabs key's length and first 4 chars to confirm the env var
+ *  had loaded; presence (`hasApiKey`) answers that without putting
+ *  any part of a live secret into the logs. */
+function devLog(message: string, detail: Record<string, unknown>): void {
+  if (process.env.NODE_ENV === "production") return;
+  console.log(message, detail);
+}
+
 export async function POST(req: NextRequest): Promise<Response> {
   // ── Auth gate ───────────────────────────────────────────────
   // First thing, before touching env or the body: anonymous
@@ -148,19 +163,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  // Log key presence WITHOUT leaking the key itself. Length and
-  // a 4-char prefix is enough to confirm "yes a key is loaded
-  // and it matches what I put in .env.local" vs "the env var
-  // didn't load — restart dev server".
-  console.log("[/api/max/speak] request received", {
+  devLog("[/api/max/speak] request received", {
     hasApiKey: !!apiKey,
-    apiKeyLength: apiKey?.length ?? 0,
-    apiKeyPrefix: apiKey ? apiKey.slice(0, 4) + "…" : null,
     voiceId: VOICE_ID,
     modelId: MODEL_ID,
   });
   if (!apiKey) {
-    console.log(
+    console.error(
       "[/api/max/speak] returning 503 — ELEVENLABS_API_KEY missing. " +
         "Check .env.local and restart the dev server."
     );
@@ -195,7 +204,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   const cacheKey = `${VOICE_ID}:${MODEL_ID}:${text}`;
   const cached = audioCache.get(cacheKey);
   if (cached) {
-    console.log("[/api/max/speak] cache HIT", {
+    devLog("[/api/max/speak] cache HIT", {
       chars: text.length,
       bytes: cached.byteLength,
     });
@@ -223,7 +232,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
   }
 
-  console.log("[/api/max/speak] cache MISS — calling ElevenLabs", {
+  devLog("[/api/max/speak] cache MISS — calling ElevenLabs", {
     chars: text.length,
   });
   const elResponse = await fetch(
@@ -250,7 +259,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // client whether the failure was auth (401), quota (429), or
     // a model/voice mismatch (4xx). Keep payload small.
     const detail = await elResponse.text().catch(() => "");
-    console.log("[/api/max/speak] ElevenLabs returned non-OK", {
+    console.error("[/api/max/speak] ElevenLabs returned non-OK", {
       upstreamStatus: elResponse.status,
       upstreamStatusText: elResponse.statusText,
       detail: detail.slice(0, 500),
@@ -266,7 +275,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   const audio = await elResponse.arrayBuffer();
-  console.log("[/api/max/speak] ElevenLabs returned OK", {
+  devLog("[/api/max/speak] ElevenLabs returned OK", {
     bytes: audio.byteLength,
   });
 

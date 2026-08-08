@@ -170,16 +170,24 @@ export function BidModal({
         setExtendedFlash(true);
         window.setTimeout(() => setExtendedFlash(false), 2500);
       }
-      setLadder((rows) => [
-        {
-          id: `live-${e.bids}`,
-          bidder: e.bidder,
-          amount: e.currentBid,
-          at: new Date().toISOString(),
-          outbid: false,
-        },
-        ...rows.map((r) => ({ ...r, outbid: true })),
-      ].slice(0, 8));
+      setLadder((rows) => {
+        // Key by bidder+count (never count alone) and skip anything already
+        // inserted — Supabase broadcast is at-least-once, so a redelivered
+        // event would otherwise mint a second row under the same React key.
+        // Same grammar as AuctionDetailView's history ladder.
+        const rowId = `live-${e.bidderUserId || e.bidder}-${e.bids}`;
+        if (rows.some((r) => r.id === rowId)) return rows;
+        return [
+          {
+            id: rowId,
+            bidder: e.bidder,
+            amount: e.currentBid,
+            at: new Date().toISOString(),
+            outbid: false,
+          },
+          ...rows.map((r) => ({ ...r, outbid: true })),
+        ].slice(0, 8);
+      });
       // Reprice an untouched input to the fresh rung; if the viewer was
       // leading, they just got outbid — say so.
       if (!touched.current) {

@@ -466,13 +466,17 @@ export function BigRedPanel({
             <PendingButton icon={<Lock size={15} />} label="Reclaim" />
           </div>
 
-          {/* Guardrails */}
+          {/* Guardrails. The closing line must stay honest about persistence:
+              the toggle and slider are local state (see the note at the top of
+              this component), so switching tokens or navigating away discards
+              them. Don't promise saving here until a backing field exists. */}
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
             <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
             <span>
               On-chain guardrails: each fire is capped at 0.5% of pool depth; auto-fire
               is one-shot and STANDARD-tier pools only (large pools fire manually).
-              Controls here save your intent — execution unlocks once the program ships.
+              This split is a preview — nothing here is saved yet; storage and
+              execution both unlock once the program ships.
             </span>
           </div>
         </div>
@@ -1189,8 +1193,8 @@ export function GoldenHourPanel({
           <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
           <span>
             The Golden Hour opt-in is stored on your launch today; the daily
-            window time has no on-chain mirror yet, so this picker captures
-            intent — scheduling fires once the program wiring ships.
+            window time has no field or on-chain mirror yet, so this picker only
+            previews a schedule — nothing is saved until the wiring ships.
           </span>
         </div>
       </div>

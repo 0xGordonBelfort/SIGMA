@@ -229,145 +229,165 @@ export async function POST(req: Request) {
   const amountUsdCents = SUBSCRIPTION_PRICE_USD * 100;
   const now = new Date();
 
-  const result = await prisma.$transaction(async (tx) => {
-    // (The legacy "save the wallet if missing" write is gone: payer
-    // binding above requires the wallet to already be registered, so
-    // there is nothing new to save.)
+  let result;
+  try {
+    result = await prisma.$transaction(async (tx) => {
+      // (The legacy "save the wallet if missing" write is gone: payer
+      // binding above requires the wallet to already be registered, so
+      // there is nothing new to save.)
 
-    // Re-check inside the transaction so two concurrent POSTs can't
-    // both take the create path (each is a distinct verified payment,
-    // so the loser of the race must EXTEND, not duplicate).
-    const live = await tx.subscription.findFirst({
-      where: {
-        userId: user!.id,
-        kind: "GREEN_MATRIX",
-        status: { in: ["ACTIVE", "GRACE_PERIOD"] },
-        method: "SOLANA",
-      },
-      orderBy: { createdAt: "asc" },
-    });
-
-    let sub;
-    if (live) {
-      // Extend: +1 month on top of whatever period is left (early
-      // renewal keeps the remainder; grace catch-up rolls from now).
-      const base =
-        live.currentPeriodEnd > now ? new Date(live.currentPeriodEnd) : now;
-      const periodEnd = addOneMonth(base);
-      sub = await tx.subscription.update({
-        where: { id: live.id },
-        data: {
-          status: "ACTIVE",
-          kind: "GREEN_MATRIX",
-          currentPeriodEnd: periodEnd,
-          // Successful renewal clears the grace deadline + the T-24h
-          // prompt flag — same lifecycle the Stripe invoice.paid
-          // handler applies (see stripe-webhook.ts).
-          gracePeriodEndsAt: null,
-          renewalPromptedAt: null,
-          canceledAt: null,
-        },
-      });
-    } else {
-      const periodEnd = addOneMonth(now);
-      // Explicit kind — the schema default is the retired ACCESS kind,
-      // which grants no badge (getBadgesForUsers filters on
-      // kind: GREEN_MATRIX). Row shape matches what the Stripe webhook
-      // path produces: status ACTIVE + real period bounds, externalId
-      // carries the payment-series anchor (first tx signature here,
-      // Stripe subscription id there).
-      sub = await tx.subscription.create({
-        data: {
+      // Re-check inside the transaction so two concurrent POSTs can't
+      // both take the create path (each is a distinct verified payment,
+      // so the loser of the race must EXTEND, not duplicate).
+      const live = await tx.subscription.findFirst({
+        where: {
           userId: user!.id,
           kind: "GREEN_MATRIX",
+          status: { in: ["ACTIVE", "GRACE_PERIOD"] },
           method: "SOLANA",
-          status: "ACTIVE",
-          externalId: signature,
-          currentPeriodStart: now,
-          currentPeriodEnd: periodEnd,
         },
+        orderBy: { createdAt: "asc" },
       });
-    }
 
-    const payment = await tx.payment.create({
-      data: {
-        userId: user!.id,
-        subscriptionId: sub.id,
-        amountUsdCents,
-        method: "SOLANA",
-        externalId: signature,
-        status: "succeeded",
-      },
-    });
-
-    // Affiliate payout (39% — REFERRAL_SUB_PCT_MATRIX in
-    // src/lib/referralProgram.ts; $18.00 × 0.39 = $7.02/mo).
-    // PAYEE resolution is per-purchase: this payment's entered referrer →
-    // the row's stored referrer (previous purchase) → the signup
-    // Affiliate row (legacy fallback). The signup row keeps recording
-    // signup attribution but has no payout authority when a purchase
-    // referrer exists.
-    const affiliate = await tx.affiliate.findUnique({
-      where: { referredId: user!.id },
-    });
-    const attributed = resolvePayoutPayee({
-      buyerId: user!.id,
-      purchaseReferrerId: resolvedRef?.id,
-      storedReferrerId,
-      signupReferrerId: affiliate?.referrerId,
-    });
-    // Entitlement gate (pre-resolved above): an attributed-but-unentitled
-    // referrer produces NO AffiliatePayout row, so the cut stays with the
-    // House exactly as an unreferred payment's does. Already-written rows
-    // are untouched — a lapse stops new accrual, it never claws back.
-    const payee =
-      attributed && referralAccess.get(attributed) ? attributed : null;
-    if (payee) {
-      // AffiliatePayout.affiliateId is a required FK — anchor on the
-      // buyer's existing Affiliate row, or create one when the buyer
-      // never had signup attribution (see ensurePayoutAnchor's notes;
-      // done inline here so it rides the same transaction).
-      let anchorId = affiliate?.id ?? null;
-      if (!anchorId) {
-        const payeeUser = await tx.user.findUnique({
-          where: { id: payee },
-          select: { referralCode: true },
+      let sub;
+      if (live) {
+        // Extend: +1 month on top of whatever period is left (early
+        // renewal keeps the remainder; grace catch-up rolls from now).
+        const base =
+          live.currentPeriodEnd > now ? new Date(live.currentPeriodEnd) : now;
+        const periodEnd = addOneMonth(base);
+        sub = await tx.subscription.update({
+          where: { id: live.id },
+          data: {
+            status: "ACTIVE",
+            kind: "GREEN_MATRIX",
+            currentPeriodEnd: periodEnd,
+            // Successful renewal clears the grace deadline + the T-24h
+            // prompt flag — same lifecycle the Stripe invoice.paid
+            // handler applies (see stripe-webhook.ts).
+            gracePeriodEndsAt: null,
+            renewalPromptedAt: null,
+            canceledAt: null,
+          },
         });
-        if (payeeUser) {
-          const anchor = await tx.affiliate.upsert({
-            where: { referredId: user!.id },
-            update: {},
-            create: {
-              referrerId: payee,
-              referredId: user!.id,
-              code: payeeUser.referralCode,
-            },
-            select: { id: true },
-          });
-          anchorId = anchor.id;
-        }
-      }
-      if (anchorId) {
-        // Deterministic id — a webhook-style replay can never mint a
-        // second payout for the same payment.
-        await tx.affiliatePayout.upsert({
-          where: { id: `${payment.id}-affiliate` },
-          update: {},
-          create: {
-            id: `${payment.id}-affiliate`,
-            affiliateId: anchorId,
-            paymentId: payment.id,
-            payeeId: payee,
-            amountUsdCents: affiliateCutCents(amountUsdCents),
+      } else {
+        const periodEnd = addOneMonth(now);
+        // Explicit kind — the schema default is the retired ACCESS kind,
+        // which grants no badge (getBadgesForUsers filters on
+        // kind: GREEN_MATRIX). Row shape matches what the Stripe webhook
+        // path produces: status ACTIVE + real period bounds, externalId
+        // carries the payment-series anchor (first tx signature here,
+        // Stripe subscription id there).
+        sub = await tx.subscription.create({
+          data: {
+            userId: user!.id,
+            kind: "GREEN_MATRIX",
             method: "SOLANA",
-            status: "pending",
+            status: "ACTIVE",
+            externalId: signature,
+            currentPeriodStart: now,
+            currentPeriodEnd: periodEnd,
           },
         });
       }
-    }
 
-    return { sub, payment };
-  });
+      const payment = await tx.payment.create({
+        data: {
+          userId: user!.id,
+          subscriptionId: sub.id,
+          amountUsdCents,
+          method: "SOLANA",
+          externalId: signature,
+          status: "succeeded",
+        },
+      });
+
+      // Affiliate payout (39% — REFERRAL_SUB_PCT_MATRIX in
+      // src/lib/referralProgram.ts; $18.00 × 0.39 = $7.02/mo).
+      // PAYEE resolution is per-purchase: this payment's entered referrer →
+      // the row's stored referrer (previous purchase) → the signup
+      // Affiliate row (legacy fallback). The signup row keeps recording
+      // signup attribution but has no payout authority when a purchase
+      // referrer exists.
+      const affiliate = await tx.affiliate.findUnique({
+        where: { referredId: user!.id },
+      });
+      const attributed = resolvePayoutPayee({
+        buyerId: user!.id,
+        purchaseReferrerId: resolvedRef?.id,
+        storedReferrerId,
+        signupReferrerId: affiliate?.referrerId,
+      });
+      // Entitlement gate (pre-resolved above): an attributed-but-unentitled
+      // referrer produces NO AffiliatePayout row, so the cut stays with the
+      // House exactly as an unreferred payment's does. Already-written rows
+      // are untouched — a lapse stops new accrual, it never claws back.
+      const payee =
+        attributed && referralAccess.get(attributed) ? attributed : null;
+      if (payee) {
+        // AffiliatePayout.affiliateId is a required FK — anchor on the
+        // buyer's existing Affiliate row, or create one when the buyer
+        // never had signup attribution (see ensurePayoutAnchor's notes;
+        // done inline here so it rides the same transaction).
+        let anchorId = affiliate?.id ?? null;
+        if (!anchorId) {
+          const payeeUser = await tx.user.findUnique({
+            where: { id: payee },
+            select: { referralCode: true },
+          });
+          if (payeeUser) {
+            const anchor = await tx.affiliate.upsert({
+              where: { referredId: user!.id },
+              update: {},
+              create: {
+                referrerId: payee,
+                referredId: user!.id,
+                code: payeeUser.referralCode,
+              },
+              select: { id: true },
+            });
+            anchorId = anchor.id;
+          }
+        }
+        if (anchorId) {
+          // Deterministic id — a webhook-style replay can never mint a
+          // second payout for the same payment.
+          await tx.affiliatePayout.upsert({
+            where: { id: `${payment.id}-affiliate` },
+            update: {},
+            create: {
+              id: `${payment.id}-affiliate`,
+              affiliateId: anchorId,
+              paymentId: payment.id,
+              payeeId: payee,
+              amountUsdCents: affiliateCutCents(amountUsdCents),
+              method: "SOLANA",
+              status: "pending",
+            },
+          });
+        }
+      }
+
+      return { sub, payment };
+    });
+  } catch (e) {
+    // NOTHING COMMITTED — the rollback took the period move with it. Two
+    // concurrent POSTs of the SAME signature both clear the pre-transaction
+    // dupe check above, and the loser then trips Payment.externalId's unique
+    // index. Classify after the fact, the way the creator-sub rail does
+    // (applyCreatorSubPayment in src/lib/creatorSubs.ts): if the ledger now
+    // owns this signature, some transaction committed it together with its
+    // subscription period, so the payment IS applied and the honest answer
+    // is the same idempotent no-op the pre-check returns. Anything else is a
+    // real write failure and must surface — never a silent ok, which is also
+    // why a probe that itself fails degrades to "not applied" rather than
+    // swallowing the original error (creatorSubPaymentExists' shape).
+    const applied = await prisma.payment
+      .findUnique({ where: { externalId: signature }, select: { id: true } })
+      .catch(() => null);
+    if (applied) return NextResponse.json({ ok: true, alreadyApplied: true });
+    throw e;
+  }
 
   // Persist this purchase's referrer on the row — it rides the renewals
   // until a later purchase names someone else. Outside the transaction

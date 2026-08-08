@@ -1633,14 +1633,12 @@ function DexRowItem({
       // never parse as pubkeys, so they keep the instant animation below.
       const solIn = Number(h.buyAmount);
       let mintPk: PublicKey | null = null;
-      if (h.sigma.configured && Number.isFinite(solIn) && solIn > 0) {
-        try {
-          mintPk = new PublicKey(launch.mint);
-        } catch {
-          mintPk = null;
-        }
+      try {
+        mintPk = new PublicKey(launch.mint);
+      } catch {
+        mintPk = null;
       }
-      if (mintPk) {
+      if (mintPk && h.sigma.configured && Number.isFinite(solIn) && solIn > 0) {
         const mint = mintPk;
         void (async () => {
           // Connect if needed, then CONTINUE into the buy — returning here
@@ -1668,6 +1666,16 @@ function DexRowItem({
               : `Quick buy failed for $${launch.ticker}`
           );
         });
+      } else if (mintPk) {
+        // A REAL on-chain mint the quick buy can't actually place — the
+        // program env vars are missing, or the preset amount is unusable.
+        // Firing the reward here animated a purchase that never happened;
+        // say why instead.
+        flashItemToast(
+          h.sigma.configured
+            ? `Set a Quick Buy amount to buy $${launch.ticker}`
+            : "Quick buy unavailable — the launchpad isn’t configured here"
+        );
       } else {
         fireReward();
       }

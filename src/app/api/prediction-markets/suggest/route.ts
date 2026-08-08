@@ -19,6 +19,7 @@ import { NextResponse } from "next/server";
 import { Prisma, PredictionCategory } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 const VALID_CATEGORIES: PredictionCategory[] = [
   "POLITICS",
@@ -41,6 +42,18 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Each accepted POST writes a PredictionMarket plus two PredictionOutcome
+  // rows straight into the admin moderation queue. SUGGESTED rows never
+  // reach the public feed, so the queue itself is the DoS target — an
+  // unbounded loop buries every genuine suggestion under scripted noise.
+  // requireUser alone is NOT a rate limit; a real user suggests a market a
+  // handful of times. Mirrors the launchpad metadata cap.
+  const gate = rateLimit(`market:suggest:${user.id}`, {
+    max: 20,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let raw: unknown;
   try {

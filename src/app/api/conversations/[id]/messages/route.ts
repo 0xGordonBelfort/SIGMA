@@ -200,11 +200,19 @@ export async function POST(
 
   // Nudge every participant's inbox (incl. the sender) so the conversation
   // list reorders + unread state updates live, without a reload.
+  //
+  // SIGNAL ONLY, for the same reason as `dm:{id}` above — `inbox:{userId}` is
+  // also a default-PUBLIC channel, and its topic is keyed by a knowable user
+  // id. Carrying the conversation id here handed anyone who knew a user's id a
+  // live feed of which threads they were active in, and the ids needed to
+  // subscribe to those `dm:{id}` topics. The tick alone is enough: the client
+  // (ConversationList) ignores the payload and refetches the inbox over the
+  // cookie-authed GET, so nothing on the wire needs to identify the thread.
   await Promise.all(
     [user.id, ...others.map((o) => o.userId)].map((uid) =>
       supabaseAdmin
         .channel(`inbox:${uid}`)
-        .send({ type: "broadcast", event: "update", payload: { conversationId: id } })
+        .send({ type: "broadcast", event: "update", payload: {} })
         .catch(() => {})
     )
   );

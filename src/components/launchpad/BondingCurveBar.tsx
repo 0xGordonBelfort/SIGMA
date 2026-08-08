@@ -9,10 +9,14 @@
 // • The fill carries a soft shimmer sweep + a glowing leading edge so
 //   it reads as "live / filling".
 // • A small "69K" target marker sits at the right edge.
-// • Progress auto-climbs over the session (simulated buys). Each time
-//   it crosses a milestone, the creator is rewarded with an escalating
-//   diamond payout — celebrated with a burst of neon diamonds rising
-//   off the bar + a "+N 💎" chip. The 69K graduation is a GRAND finale.
+// • Given a real `progress`, the bar is CONTROLLED and rests at the
+//   token's true position on the curve. Each time it crosses a milestone
+//   the creator is rewarded with an escalating diamond payout —
+//   celebrated with a burst of neon diamonds rising off the bar + a
+//   "+N 💎" chip. The 69K graduation is a GRAND finale.
+// • WITHOUT `progress` the bar has no measurement to show, so it falls
+//   back to a seeded climb driven by simulated buys — fixture content,
+//   gated on DEMO_MODE like every other mock injection in the app.
 //
 // Drop-in for the inline bubble that used to live in PinnedTokenDrawer:
 // same outer chrome (h-10, rounded-full, ink-900/80 + border) so the
@@ -28,6 +32,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
+import { DEMO_MODE } from "@/lib/demoMode";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 const TARGET = 69_000;
@@ -171,22 +176,32 @@ export function BondingCurveBar({
   /** REAL bonding progress as a 0..100 percentage. When supplied the bar is
    *  CONTROLLED: it renders the token's actual position on the curve and the
    *  simulated auto-climb is disabled (milestone bursts still fire when real
-   *  progress crosses one). Omit to keep the legacy seeded demo climb — every
-   *  existing caller does, so their behaviour is unchanged. */
+   *  progress crosses one). Omit and the bar has nothing true to render — it
+   *  falls back to the seeded demo climb, which only runs under DEMO_MODE. */
   progress?: number | null;
 }) {
-  // Deterministic per-seed start so a given subject always opens at the
-  // same point — seeded a few K below a milestone so the first reward
-  // fires within ~5-12s of viewing.
   const controlled = progress != null && Number.isFinite(progress);
+  // The seeded climb is fixture content, not a measurement: it invents a
+  // starting point and then adds 500-1400 units of curve progress every 2s,
+  // firing milestone payouts the token never earned. Live surfaces still mount
+  // this bar uncontrolled (LaunchDetailModal's pinned bubble, the live room's
+  // LiveTopBar, TokenTradingView — where the fill visibly contradicts the real
+  // bondingPct printed beside it), so the simulation hangs off the app-wide
+  // demo kill-switch rather than off each caller remembering to opt out.
+  //
+  // Outside DEMO_MODE an uncontrolled bar therefore rests at 0 and pays
+  // nothing. The fix for those callers is to pass real `progress` — the way
+  // ExpandedMarketModal and BondingBar already do — NOT to un-gate this.
+  const simulated = !controlled && DEMO_MODE;
   /** The token's TRUE position on the curve, in TARGET units. */
-  const target = useMemo(
-    () =>
-      controlled
-        ? (Math.max(0, Math.min(100, progress!)) / 100) * TARGET
-        : seedStart(seed),
-    [seed, controlled, progress]
-  );
+  const target = useMemo(() => {
+    if (controlled)
+      return (Math.max(0, Math.min(100, progress!)) / 100) * TARGET;
+    // Deterministic per-seed start so a given subject always opens at the same
+    // point — seeded a few K below a milestone so the first reward fires
+    // within ~5-12s of viewing.
+    return simulated ? seedStart(seed) : 0;
+  }, [seed, controlled, progress, simulated]);
   // Controlled bars REVEAL: they animate up from 0 to the real value on mount
   // (and up to any new real value on refresh) rather than snapping. This is a
   // presentation animation over a true resting value — the same thing any
@@ -261,8 +276,8 @@ export function BondingCurveBar({
   useEffect(() => {
     if (paused) return;
     // Controlled mode: the value IS the token's real curve position — never
-    // simulate buys on top of it.
-    if (controlled) return;
+    // simulate buys on top of it. Outside DEMO_MODE nothing is simulated at all.
+    if (!simulated) return;
     const tick = window.setInterval(() => {
       setValue((v) => {
         if (v >= TARGET) {
@@ -281,7 +296,7 @@ export function BondingCurveBar({
       });
     }, 2000);
     return () => window.clearInterval(tick);
-  }, [start, paused, loop, controlled]);
+  }, [start, paused, loop, simulated]);
 
   // Milestone detection — runs whenever the value advances. Walks the
   // ordered milestone list in case a single tick vaults more than one.

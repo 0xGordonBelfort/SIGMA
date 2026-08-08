@@ -14,16 +14,31 @@
 //     RPC reply), the sweep reconciles by reading the canonical
 //     on-chain Market account state.
 //
+// GRADUATED TOKENS TRADE ON THE AMM, NOT THE CURVE. The program
+// finalizes the virtual reserves at graduation and the TokenTrade tape
+// stops there, so a curve-only sweep froze every graduated token's
+// price, market cap and 24h volume at the graduation moment while it
+// kept trading. Spot price therefore comes from the on-chain DEX pool
+// reserves once a launch is GRADUATED, and the 24h aggregates sum BOTH
+// tapes (TokenTrade + DexSwap). Same reasoning — and the same unit
+// conventions — as /api/launchpad/[mint]/trades.
+//
 // The sweep is intentionally tolerant — one launch failing doesn't
 // abort the whole pass. Each row gets its own try/catch + a
 // per-launch log line so operators can spot pattern failures.
 
-import type { PrismaClient, TokenLaunch } from "@prisma/client";
+import type {
+  PrismaClient,
+  TokenLaunch,
+  TokenLaunchStatus,
+} from "@prisma/client";
 import type { Connection } from "@solana/web3.js";
 import { Prisma } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
 import { deriveSigmaMarket } from "@/lib/solana/programs";
 import { decodeMarketAccount } from "@/lib/solana/marketDecode";
+import { deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
+import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 import { fetchSolUsd, SolOracleError } from "./solUsdOracle";
 
 const LAMPORTS_PER_SOL = 1_000_000_000n;
@@ -60,6 +75,7 @@ export async function runAggregateSweep(
       id: true,
       mint: true,
       kind: true,
+      status: true,
       circulatingRaw: true,
       virtualSolLamports: true,
       virtualTokenRaw: true,
@@ -111,6 +127,7 @@ interface LaunchRow {
   id: string;
   mint: string;
   kind: "PUMP_MAX" | "FAIR_LAUNCH";
+  status: TokenLaunchStatus;
   circulatingRaw: bigint;
   virtualSolLamports: bigint;
   virtualTokenRaw: bigint;
@@ -156,8 +173,12 @@ async function computePatch(
   }
 
   // ── lastPriceUsd ───────────────────────────────────────
-  // Bonding-curve spot price = virtual_sol / virtual_token.
-  // Convert to USD using the oracle.
+  // Spot price in SOL per whole token, then converted to USD with the
+  // oracle. The AMM pool wins whenever it can be read: once a launch
+  // GRADUATES the curve's virtual reserves are finalized on chain, so
+  // pricing off them pins the token to its graduation price forever.
+  const ammPriceSol = await fetchDexPoolPriceSol(launch, connection);
+
   const virtualSol =
     (patch.virtualSolLamports as bigint | undefined) ??
     launch.virtualSolLamports;
@@ -165,59 +186,74 @@ async function computePatch(
     (patch.virtualTokenRaw as bigint | undefined) ??
     launch.virtualTokenRaw;
 
-  if (virtualToken > 0n && solUsd !== null) {
-    // priceSolPerToken = virtualSol / virtualToken, both in raw
-    // base units (lamports + 6-decimal token raw). Convert each
-    // side to whole units, then ratio.
-    const solWhole = Number(virtualSol) / Number(LAMPORTS_PER_SOL);
-    const tokensWhole = Number(virtualToken) / 10 ** TOKEN_DECIMALS;
-    if (tokensWhole > 0 && Number.isFinite(solWhole)) {
-      const priceSol = solWhole / tokensWhole;
-      const priceUsd = priceSol * solUsd;
-      if (Number.isFinite(priceUsd) && priceUsd > 0) {
-        patch.lastPriceUsd = new Prisma.Decimal(priceUsd.toFixed(12));
+  const priceSol =
+    ammPriceSol ??
+    (virtualToken > 0n
+      ? reserveSpotPriceSol(virtualSol, virtualToken)
+      : null);
 
-        // Market cap = circulating × priceUsd. circulatingRaw is
-        // in raw token units; same decimals conversion.
-        const circulatingWhole =
-          Number(launch.circulatingRaw) / 10 ** TOKEN_DECIMALS;
-        const marketCap = circulatingWhole * priceUsd;
-        if (Number.isFinite(marketCap) && marketCap >= 0) {
-          patch.marketCapUsd = new Prisma.Decimal(marketCap.toFixed(6));
-        }
+  if (priceSol !== null && solUsd !== null) {
+    const priceUsd = priceSol * solUsd;
+    if (Number.isFinite(priceUsd) && priceUsd > 0) {
+      patch.lastPriceUsd = new Prisma.Decimal(priceUsd.toFixed(12));
+
+      // Market cap = circulating × priceUsd. circulatingRaw is
+      // in raw token units; same decimals conversion.
+      const circulatingWhole =
+        Number(launch.circulatingRaw) / 10 ** TOKEN_DECIMALS;
+      const marketCap = circulatingWhole * priceUsd;
+      if (Number.isFinite(marketCap) && marketCap >= 0) {
+        patch.marketCapUsd = new Prisma.Decimal(marketCap.toFixed(6));
       }
     }
-  } else if (virtualToken === 0n) {
+  } else if (priceSol === null && virtualToken === 0n) {
     // Defensive: zero virtual reserves shouldn't happen for LIVE
     // tokens but if it does we null the USD fields rather than
-    // emitting Infinity.
+    // emitting Infinity. A graduated token with a readable pool never
+    // lands here — its reserves are supposed to be spent.
     patch.lastPriceUsd = null;
     patch.marketCapUsd = null;
   }
 
   // ── volume24hUsd + change24hPct ────────────────────────
-  // Rolling 24h volume — sum of solLamports across trades in the
-  // window, converted to USD. We also pull the OLDEST trade's
-  // pricePerToken to compute the 24h change vs the current spot
-  // price.
+  // Rolling 24h volume — sum of the SOL leg across BOTH tapes in the
+  // window, converted to USD. We also pull the OLDEST fill's price to
+  // compute the 24h change vs the current spot price.
+  //
+  // Both tapes are read for EVERY launch, not just GRADUATED ones: the
+  // status flip is indexer-driven and can land mid-window, so gating
+  // the DexSwap read on status would silently drop the AMM fills of a
+  // token that graduated between sweeps.
   if (solUsd !== null) {
-    const trades = await prisma.tokenTrade.findMany({
-      where: { mint: launch.mint, createdAt: { gte: cutoff24h } },
-      select: {
-        solLamports: true,
-        pricePerToken: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "asc" },
-    });
+    const [curveFills, swapFills] = await Promise.all([
+      prisma.tokenTrade.findMany({
+        where: { mint: launch.mint, createdAt: { gte: cutoff24h } },
+        select: {
+          solLamports: true,
+          pricePerToken: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: "asc" },
+      }),
+      prisma.dexSwap.findMany({
+        where: { mint: launch.mint, createdAt: { gte: cutoff24h } },
+        select: {
+          solLamports: true,
+          tokensRaw: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: "asc" },
+      }),
+    ]);
     let volumeLamports = 0n;
-    for (const t of trades) volumeLamports += t.solLamports;
+    for (const t of curveFills) volumeLamports += t.solLamports;
+    for (const s of swapFills) volumeLamports += s.solLamports;
     const volumeSol = Number(volumeLamports) / Number(LAMPORTS_PER_SOL);
     const volumeUsd = volumeSol * solUsd;
     if (Number.isFinite(volumeUsd) && volumeUsd >= 0) {
       patch.volume24hUsd = new Prisma.Decimal(volumeUsd.toFixed(6));
     }
-    // 24h change — compare the earliest trade's price in the
+    // 24h change — compare the earliest fill's price in the
     // window vs the current lastPriceUsd we just computed (or
     // the existing value if we didn't recompute).
     const currentUsd =
@@ -226,13 +262,32 @@ async function computePatch(
         : launch.lastPriceUsd
           ? Number(launch.lastPriceUsd)
           : null;
-    if (trades.length > 0 && currentUsd !== null && currentUsd > 0) {
+    const oldestCurve = curveFills[0];
+    const oldestSwap = swapFills[0];
+    let oldestSolPerToken: number | null = null;
+    if (
+      oldestCurve &&
+      (!oldestSwap ||
+        oldestCurve.createdAt.getTime() <= oldestSwap.createdAt.getTime())
+    ) {
       // pricePerToken is lamports-per-token × 1e12 (raw). Convert
       // to USD: (price/1e12) lamports/token * (1/1e9) SOL/lamport
       // / (1/10^6) tokens/raw = sol_per_whole_token * solUsd.
-      const oldestRaw = Number(trades[0]!.pricePerToken);
-      const oldestSolPerToken =
-        oldestRaw / 1e12 / 1e9 / (1 / 10 ** TOKEN_DECIMALS);
+      const oldestRaw = Number(oldestCurve.pricePerToken);
+      oldestSolPerToken = oldestRaw / 1e12 / 1e9 / (1 / 10 ** TOKEN_DECIMALS);
+    } else if (oldestSwap) {
+      // DexSwap carries no price column — derive the realized rate
+      // from the fill itself (SOL in/out over tokens out/in), the same
+      // derivation /api/launchpad/[mint]/trades uses.
+      const tokensWhole = Number(oldestSwap.tokensRaw) / 10 ** TOKEN_DECIMALS;
+      if (tokensWhole > 0) {
+        oldestSolPerToken =
+          Number(oldestSwap.solLamports) /
+          Number(LAMPORTS_PER_SOL) /
+          tokensWhole;
+      }
+    }
+    if (oldestSolPerToken !== null && currentUsd !== null && currentUsd > 0) {
       const oldestUsd = oldestSolPerToken * solUsd;
       if (oldestUsd > 0 && Number.isFinite(oldestUsd)) {
         const pct = ((currentUsd - oldestUsd) / oldestUsd) * 100;
@@ -240,13 +295,56 @@ async function computePatch(
           patch.change24hPct = new Prisma.Decimal(pct.toFixed(4));
         }
       }
-    } else if (trades.length === 0) {
-      // No trades in the window → 0% change. Explicitly nulling
-      // would also be defensible; we choose 0 so the UI's red/
+    } else if (curveFills.length === 0 && swapFills.length === 0) {
+      // No fills in the window on either tape → 0% change. Explicitly
+      // nulling would also be defensible; we choose 0 so the UI's red/
       // green chip reads as flat rather than missing.
       patch.change24hPct = new Prisma.Decimal(0);
     }
   }
 
   return patch;
+}
+
+/** Spot price in SOL per whole token from a reserve pair, with both
+ *  sides converted out of raw base units (lamports + 6-decimal token
+ *  raw). Serves the bonding curve (virtual reserves) and the AMM pool
+ *  (real reserves) alike — both price at the reserve ratio. */
+function reserveSpotPriceSol(
+  solRaw: bigint,
+  tokenRaw: bigint
+): number | null {
+  const solWhole = Number(solRaw) / Number(LAMPORTS_PER_SOL);
+  const tokensWhole = Number(tokenRaw) / 10 ** TOKEN_DECIMALS;
+  if (!(tokensWhole > 0) || !Number.isFinite(solWhole)) return null;
+  const priceSol = solWhole / tokensWhole;
+  return Number.isFinite(priceSol) && priceSol > 0 ? priceSol : null;
+}
+
+/** Post-graduation spot price, SOL per whole token, from the sigma-dex
+ *  pool's on-chain reserves (constant product ⇒ spot = sol/token).
+ *
+ *  Returns null — leaving the caller on the curve price — for anything
+ *  that isn't a graduated token with a readable pool: pre-graduation
+ *  launches, an unconfigured DEX program id, or an RPC/decode failure.
+ *  A null must never be mistaken for "price is zero". */
+async function fetchDexPoolPriceSol(
+  launch: LaunchRow,
+  connection: Connection
+): Promise<number | null> {
+  if (launch.status !== "GRADUATED" || !isDexConfigured()) return null;
+  try {
+    const [poolPda] = deriveDexPool(new PublicKey(launch.mint));
+    const acc = await connection.getAccountInfo(poolPda, "confirmed");
+    if (!acc) return null;
+    const pool = decodePoolAccount(acc.data);
+    if (!pool) return null;
+    return reserveSpotPriceSol(pool.solReserves, pool.tokenReserves);
+  } catch (e) {
+    console.warn(
+      `[sweep] DEX pool read for ${launch.mint} failed (continuing):`,
+      (e as Error).message
+    );
+    return null;
+  }
 }

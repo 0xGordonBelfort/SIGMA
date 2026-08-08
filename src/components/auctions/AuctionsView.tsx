@@ -132,9 +132,11 @@ export function AuctionsView({
   // Only auctions that have actually been bid on. `currentBid` on a
   // zero-bid auction is the STARTING ASK, so summing every live auction
   // counted money nobody had committed — a board of untouched listings
-  // reported a healthy "volume" figure. (Still the sum of standing top bids
-  // on live auctions, not settled 24h turnover — see the label below.)
-  const volumeSol = rows
+  // reported a healthy "volume" figure. This is the sum of standing top
+  // bids on live auctions, NOT settled turnover, so the stat box is
+  // labelled "Standing bids" — don't relabel it as volume without a
+  // settled-bid query behind it.
+  const standingBidsSol = rows
     .filter((a) => a.currency === "SOL" && a.bids > 0)
     .reduce((s, a) => s + a.currentBid, 0);
 
@@ -187,7 +189,7 @@ export function AuctionsView({
           <div className="flex flex-wrap gap-2">
             <StatBox label="Live now" value={String(liveCount)} />
             <StatBox label="Ending < 1h" value={String(endingCount)} />
-            <StatBox label="24h volume" value={`◎ ${formatBid(volumeSol, "SOL")}`} money />
+            <StatBox label="Standing bids" value={`◎ ${formatBid(standingBidsSol, "SOL")}`} money />
             <StatBox label="Loot boxes" value={String(lootCount)} />
           </div>
         </div>

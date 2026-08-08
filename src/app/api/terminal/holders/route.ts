@@ -2,13 +2,16 @@
 //
 // GET ?mint=<mint pubkey>
 // → 200 { top10Pct: number | null, breakdown: { label: string; pct: number }[] }
+// → 404 { error: "NOT_FOUND" } when no TokenLaunch exists for that mint
 //
 // Reads the chain directly (getTokenLargestAccounts + mint supply) via the
 // shared devnet Connection. The entry matching the creator's ATA is labeled
 // "Dev" (fieldMap: holders.breakdown[], first = 'Dev'); the rest are "#n".
 // Results are cached in-memory for 30s per mint; RPC failures degrade to
 // { top10Pct: null, breakdown: [] } so the popover renders empty, not broken.
-// Public read — same exposure as the other token data routes.
+// Public read — same exposure as the other token data routes, and therefore
+// bounded the same way as /api/launchpad/[mint]/holders: known-mint gate,
+// capped cache, coalesced misses, failures never cached.
 
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
@@ -24,8 +27,31 @@ interface HoldersPayload {
   breakdown: { label: string; pct: number }[];
 }
 
+/** Internal only — the `cacheable` flag never reaches the response body. */
+interface HoldersResult {
+  payload: HoldersPayload;
+  /** False when the chain read failed: the empty payload is a placeholder,
+   *  not an answer, and pinning it for the whole TTL would hide recovery. */
+  cacheable: boolean;
+}
+
 const CACHE_TTL_MS = 30_000;
+// The key is caller-supplied, so an unbounded Map grows without limit under a
+// loop of random (but well-formed) mints. /api/launchpad/[mint]/holders hit the
+// same problem first; this mirrors its bounds.
+const MAX_CACHE_ENTRIES = 500;
 const cache = new Map<string, { at: number; payload: HoldersPayload }>();
+// Coalesce concurrent misses so a burst on a trending token costs ONE chain read.
+const inflight = new Map<string, Promise<HoldersResult>>();
+
+function putCache(key: string, payload: HoldersPayload) {
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    // Drop the oldest insertion (Map preserves insertion order).
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, { at: Date.now(), payload });
+}
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -47,12 +73,34 @@ export async function GET(req: Request) {
   }
   if (hit) cache.delete(key);
 
-  const payload = await computeHolders(mintPk);
-  cache.set(key, { at: Date.now(), payload });
-  return NextResponse.json(payload);
+  // Only spend RPC on a mint we actually know about. The board this serves is
+  // entirely TokenLaunch-backed, so anything else is an unauthenticated caller
+  // burning two provider calls per random base58 string. Doubles as the
+  // creator lookup the "Dev" label needs, so it costs no extra query.
+  const launch = await prisma.tokenLaunch
+    .findUnique({ where: { mint: key }, select: { creatorAddress: true } })
+    .catch(() => null);
+  if (!launch) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
+  const existing = inflight.get(key);
+  if (existing) {
+    return NextResponse.json((await existing).payload);
+  }
+  const job = computeHolders(mintPk, launch.creatorAddress).finally(() =>
+    inflight.delete(key)
+  );
+  inflight.set(key, job);
+  const result = await job;
+  if (result.cacheable) putCache(key, result.payload);
+  return NextResponse.json(result.payload);
 }
 
-async function computeHolders(mintPk: PublicKey): Promise<HoldersPayload> {
+async function computeHolders(
+  mintPk: PublicKey,
+  creatorAddress: string | null
+): Promise<HoldersResult> {
   try {
     const conn = getConnection();
     const [largest, supply] = await Promise.all([
@@ -60,23 +108,22 @@ async function computeHolders(mintPk: PublicKey): Promise<HoldersPayload> {
       conn.getTokenSupply(mintPk),
     ]);
     const supplyRaw = BigInt(supply.value.amount);
-    if (supplyRaw <= 0n) return { top10Pct: null, breakdown: [] };
+    if (supplyRaw <= 0n) {
+      return { payload: { top10Pct: null, breakdown: [] }, cacheable: true };
+    }
 
-    // Creator's ATA — lets us tag the dev's slot. DB miss is non-fatal.
+    // Creator's ATA — lets us tag the dev's slot. A malformed stored address
+    // just costs us the label, so the derivation failure is non-fatal.
     let devAta: string | null = null;
-    try {
-      const row = await prisma.tokenLaunch.findUnique({
-        where: { mint: mintPk.toBase58() },
-        select: { creatorAddress: true },
-      });
-      if (row?.creatorAddress) {
+    if (creatorAddress) {
+      try {
         devAta = getAssociatedTokenAddressSync(
           mintPk,
-          new PublicKey(row.creatorAddress)
+          new PublicKey(creatorAddress)
         ).toBase58();
+      } catch {
+        devAta = null;
       }
-    } catch {
-      devAta = null;
     }
 
     // The protocol's curve vault holds nearly the whole supply before
@@ -97,7 +144,9 @@ async function computeHolders(mintPk: PublicKey): Promise<HoldersPayload> {
       .filter((acc) => acc.address.toBase58() === vaultToken)
       .reduce((sum, acc) => sum + BigInt(acc.amount), 0n);
     const circulatingRaw = supplyRaw - vaultRaw;
-    if (circulatingRaw <= 0n) return { top10Pct: null, breakdown: [] };
+    if (circulatingRaw <= 0n) {
+      return { payload: { top10Pct: null, breakdown: [] }, cacheable: true };
+    }
 
     // Floor to basis points in bigint, then to a 2-dp percentage.
     const pctOf = (raw: string) =>
@@ -110,12 +159,12 @@ async function computeHolders(mintPk: PublicKey): Promise<HoldersPayload> {
     const top10Pct = Number(
       breakdown.reduce((sum, b) => sum + b.pct, 0).toFixed(2)
     );
-    return { top10Pct, breakdown };
+    return { payload: { top10Pct, breakdown }, cacheable: true };
   } catch (e) {
     console.warn(
       "[terminal/holders] RPC scan failed:",
       e instanceof Error ? e.message : e
     );
-    return { top10Pct: null, breakdown: [] };
+    return { payload: { top10Pct: null, breakdown: [] }, cacheable: false };
   }
 }

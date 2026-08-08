@@ -14,7 +14,33 @@ export async function GET(
   _: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
   const { id } = await params;
+
+  // Stage-side only. The rows carry the requester's identity, so an open
+  // GET let anyone holding a stream id enumerate who is trying to get on
+  // stage in any room — including private spaces they were never admitted
+  // to. Same creator-or-active-host check every host-gated endpoint in this
+  // directory runs (canonical pattern: /requests/[reqId]/route.ts).
+  const stream = await prisma.stream.findUnique({
+    where: { id },
+    include: { hosts: true },
+  });
+  if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  const isCreator = stream.creatorId === me.id;
+  const isStageMember = stream.hosts.some(
+    (h) => h.userId === me.id && h.leftAt === null
+  );
+  if (!isCreator && !isStageMember)
+    return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+
   const requests = await prisma.speakRequest.findMany({
     where: { streamId: id, status: "PENDING" },
     include: {
