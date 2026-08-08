@@ -579,6 +579,8 @@ export function ChartDrawingToolsDropdown({
   hideChevron,
   triggerClassName,
   menuClassName,
+  showTradeBubbles,
+  onToggleTradeBubbles,
 }: {
   activeTool: DrawingTool;
   onSelectTool: (tool: DrawingTool) => void;
@@ -587,6 +589,11 @@ export function ChartDrawingToolsDropdown({
   drawingColor: string;
   onChangeColor: (color: string) => void;
   onClearDrawings: () => void;
+  /** Buy/Sell bubble overlay state. OPTIONAL: omit both and the toggle row
+   *  is not rendered at all, so every existing launchpad mount of this
+   *  dropdown is byte-identical to before. Only the live room passes them. */
+  showTradeBubbles?: boolean;
+  onToggleTradeBubbles?: () => void;
   /** Hide the trailing dropdown-arrow glyph. Default shows it. */
   hideChevron?: boolean;
   /** Extra classes on the trigger button (e.g. opacity). */
@@ -660,6 +667,43 @@ export function ChartDrawingToolsDropdown({
           )}
           onPointerDown={(e) => e.stopPropagation()}
         >
+          {/* ── Buy/Sell bubbles — FIRST ROW, above the shape tools. A
+              checkbox, not a radio: it is a persistent overlay, not one of
+              the mutually-exclusive drawing modes below, and the menu stays
+              OPEN on click so it can be toggled and seen. Rendered only when
+              the host wires it (live room). ── */}
+          {onToggleTradeBubbles && (
+            <>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!!showTradeBubbles}
+                onClick={() => onToggleTradeBubbles()}
+                data-testid="chart-bubbles-toggle"
+                className={cn(
+                  "w-full flex items-center gap-2 px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition text-left",
+                  showTradeBubbles
+                    ? "bg-white/15 text-white"
+                    : "text-ink-300 hover:bg-white/10 hover:text-white"
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border text-[9px] leading-none",
+                    showTradeBubbles
+                      ? "border-green-400 bg-green-400/20 text-green-300"
+                      : "border-ink-600 text-transparent"
+                  )}
+                >
+                  ✓
+                </span>
+                Show Buy/Sell Bubbles
+              </button>
+              <div className="my-0.5 h-px bg-white/10" />
+            </>
+          )}
+
           {/* Shape tools — radio-style: clicking selects + closes. */}
           {DRAWING_TOOLS.map(({ id, label, Icon }) => {
             const selected = id === activeTool;
