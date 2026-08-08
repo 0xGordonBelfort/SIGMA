@@ -48,12 +48,16 @@ export function UserSearch({
   // DM-start failure (blocked, signed out, network) — surfaced inline with
   // the NewMessageModal.openDM error grammar instead of a silent dead end.
   const [dmError, setDmError] = useState<string | null>(null);
+  // Search-fetch failure. Without it a dead network renders as
+  // "Nothing matches" — an outage that reads as a genuine answer.
+  const [searchError, setSearchError] = useState(false);
   const router = useRouter();
 
   // Debounce 200ms
   useEffect(() => {
     if (!q.trim()) {
       setApiResults([]);
+      setSearchError(false);
       // Clearing the input can race a pending debounce timer whose
       // effect already flipped loading on — reset it here so the
       // spinner can't animate forever over an empty box.
@@ -68,8 +72,21 @@ export function UserSearch({
       setLoading(true);
       try {
         const res = await fetch(`/api/users/search?q=${encodeURIComponent(q)}`);
+        // The route only ever answers 200 { users } — anything else is an
+        // outage, and its body is a Next error page, not our shape.
+        if (!res.ok) throw new Error(`search ${res.status}`);
         const data = await res.json();
-        if (!stale) setApiResults(data.users ?? []);
+        if (!stale) {
+          setApiResults(data.users ?? []);
+          setSearchError(false);
+        }
+      } catch {
+        // Drop the stale rows but keep the DEMO_MODE persona/token layers
+        // rendering — only the account rows are lost.
+        if (!stale) {
+          setApiResults([]);
+          setSearchError(true);
+        }
       } finally {
         if (!stale) setLoading(false);
       }
@@ -173,11 +190,23 @@ export function UserSearch({
           </div>
         )}
 
-        {!loading && q.trim() && results.length === 0 && tokens.length === 0 && (
-          <div className="text-center text-ink-400 py-8 text-sm">
-            Nothing matches "{q}".
-          </div>
+        {/* Search outage — shown instead of (never alongside) the empty
+            state, so a failed lookup can't pass for "no such account". */}
+        {!loading && searchError && (
+          <p role="alert" className="px-4 pb-4 text-[12.5px] text-red-400">
+            Couldn't reach search. Check your connection and try again.
+          </p>
         )}
+
+        {!loading &&
+          !searchError &&
+          q.trim() &&
+          results.length === 0 &&
+          tokens.length === 0 && (
+            <div className="text-center text-ink-400 py-8 text-sm">
+              Nothing matches "{q}".
+            </div>
+          )}
 
         {/* ── Tokens ─────────────────────────────────────────────────
             DEMO_MODE only (demoSearchTokens / demoSearchSuggestions both

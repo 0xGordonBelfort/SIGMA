@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
 import { fanoutGoLive } from "@/lib/notifications";
 import { onStreamLive } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress, stopStreamEgress } from "@/lib/streams/egress";
@@ -52,7 +52,43 @@ export async function GET(
     },
   });
   if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
-  return NextResponse.json({ stream });
+
+  // …and the Stream's OWN scalars need the same treatment: anyone holding the
+  // id can read this route, including for a private / token-gated / subscriber
+  // -only room. `getCurrentUser` returns null rather than throwing, so an
+  // anonymous viewer simply lands in the non-host branch.
+  const viewer = await getCurrentUser();
+  const viewerId = viewer?.id ?? null;
+  const isHost =
+    !!viewerId &&
+    (viewerId === stream.creatorId ||
+      stream.hosts.some((h) => h.userId === viewerId));
+  if (isHost) return NextResponse.json({ stream });
+
+  // Host-private: the Max co-pilot seed prompt, the LiveKit egress handle, and
+  // the super-chat payout override. Everything else on the row (gate flags,
+  // hlsUrl, pinnedState, charityWalletAddress) is advertised to viewers by
+  // design — don't redact those or the room stops hydrating.
+  const {
+    coPilotContext: _coPilotContext,
+    egressId: _egressId,
+    superChatReceiverWallet: _superChatReceiverWallet,
+    ...publicStream
+  } = stream;
+  // Pending invites / speak requests are the host's moderation queue. A
+  // non-host sees only their OWN row, which is all the client needs for its
+  // "hand raised" / "invite pending" state.
+  return NextResponse.json({
+    stream: {
+      ...publicStream,
+      coHostInvites: viewerId
+        ? stream.coHostInvites.filter((i) => i.invitedUserId === viewerId)
+        : [],
+      speakRequests: viewerId
+        ? stream.speakRequests.filter((r) => r.userId === viewerId)
+        : [],
+    },
+  });
 }
 
 const PatchSchema = z.object({
@@ -118,7 +154,17 @@ export async function PATCH(
     if (!body.userId) return NextResponse.json({ error: "userId required" }, { status: 400 });
     if (stream.hosts.length >= 4)
       return NextResponse.json({ error: "MAX_HOSTS_REACHED" }, { status: 400 });
-    const slot = stream.hosts.length;
+    // Already on stage → @@unique([streamId,userId]) would P2002 into an
+    // opaque 500. Answer 409 so the host can tell "already up" from "broke".
+    if (stream.hosts.some((h) => h.userId === body.userId))
+      return NextResponse.json({ error: "ALREADY_HOST" }, { status: 409 });
+    // First EMPTY slot, not hosts.length: removing a middle host leaves a hole
+    // (slots [0,2,3] with length 3), and length would collide with the
+    // existing slot-3 row on @@unique([streamId,slot]). Same scan as the
+    // requests-promote and cohost-accept paths.
+    const taken = new Set(stream.hosts.map((h) => h.slot));
+    let slot = 0;
+    while (slot < 4 && taken.has(slot)) slot += 1;
     await prisma.streamHost.create({
       data: { streamId: id, userId: body.userId, slot },
     });

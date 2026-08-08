@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/Input";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 import { Button } from "@/components/ui/Button";
 import { LandingShell } from "@/components/landing/LandingShell";
+import { safeInternalPath } from "@/app/onboarding/onboarding-state";
 import {
   AuthLockup,
   AuthHeading,
@@ -40,13 +41,14 @@ function LoginInner() {
   const router = useRouter();
   const params = useSearchParams();
   // Only same-origin paths are honoured: `next` lands in router.replace()
-  // below, so an absolute or protocol-relative value would turn the login
-  // screen into an open redirect.
-  const nextParam = params.get("next");
-  const next =
-    nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
-      ? nextParam
-      : "/feed";
+  // below AND in the magic link's emailRedirectTo, so an absolute or
+  // protocol-relative value would turn the login screen into an open
+  // redirect. Delegated to the shared guard rather than an inline
+  // startsWith pair — it also rejects the backslash ("/\evil.com") and
+  // C0-control ("/\t/evil.com") variants that the URL parser rewrites
+  // back into a protocol-relative external URL, plus their
+  // percent-encoded forms.
+  const next = safeInternalPath(params.get("next"), "/feed");
   // /auth/callback bounces every failed code exchange back here as
   // ?error=auth_callback (expired / already-used magic link, failed OAuth
   // exchange). Surface it instead of dropping the user on a pristine form

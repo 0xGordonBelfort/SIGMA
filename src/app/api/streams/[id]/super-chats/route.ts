@@ -104,6 +104,15 @@ export async function POST(
       { status: 403 }
     );
   }
+  // A tip only means something while the space is running. On a SCHEDULED or
+  // ENDED stream there is no live room for it to surface in, yet the CARD path
+  // below would still open a real Stripe Checkout against it — refuse before
+  // any row is written or any payment is initiated. (The confirm route is
+  // deliberately NOT gated this way: a USDC tip signed while live must still be
+  // confirmable after the host ends the space.)
+  if (stream.status !== "LIVE") {
+    return NextResponse.json({ error: "STREAM_NOT_LIVE" }, { status: 409 });
+  }
 
   // Resolve the CREATOR-side destination wallet for USDC super chats.
   //   1. Per-stream override (e.g. host promoting a charity)

@@ -43,6 +43,7 @@ import {
 import { cn } from "@/lib/utils";
 import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
+import { applySlippage } from "@/lib/solana/dexPoolDecode";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { type LiquidityRepost } from "@/lib/liquidityReposts";
 import { PoolEngagementRow, PoolItemMenu } from "./PoolEngagementRow";
@@ -1413,6 +1414,11 @@ function PositionsTable({
 
 /* ── Add / Remove drawer (bottom sheet, preview-only) ────────────── */
 
+// Slippage tolerance applied to the on-chain LP min-outs. Matches the swap
+// path's default in useSigmaDex and the +1% ratio-drift buffer used on
+// max_token_in below, so both legs of a deposit tolerate the same drift.
+const LP_SLIPPAGE_PCT = 1;
+
 function LiquidityActionDrawer({
   mode,
   pool,
@@ -1507,9 +1513,17 @@ function LiquidityActionDrawer({
         }
         const needed = (solIn * onchain.tokenReserves) / onchain.solReserves;
         const maxTokenIn = needed + needed / 100n; // +1% ratio-drift buffer
-        const res = await dex.addLiquidity(mint, solIn, maxTokenIn, {
-          minLpOut: 0n,
-        });
+        // Floor the LP mint too. The program mints min(solIn·lpSupply/solRes,
+        // tokenIn·lpSupply/tokenRes) against the reserves AT FILL TIME, so
+        // min_lp_out: 0 accepts any amount — a reserve shift between this read
+        // and the fill silently under-mints. Derive it from the same snapshot.
+        const expectedLpOut = (solIn * onchain.lpSupply) / onchain.solReserves;
+        const minLpOut = applySlippage(expectedLpOut, LP_SLIPPAGE_PCT);
+        if (minLpOut <= 0n) {
+          setError("Deposit too small — it rounds below the protectable minimum.");
+          return;
+        }
+        const res = await dex.addLiquidity(mint, solIn, maxTokenIn, { minLpOut });
         setSignature(res.signature);
       } else {
         // Remove is a percentage of the wallet's actual LP position.
@@ -1524,7 +1538,31 @@ function LiquidityActionDrawer({
           setError("Increase the percentage — that rounds to zero LP.");
           return;
         }
-        const res = await dex.removeLiquidity(mint, lpIn, {});
+        // Both withdrawal legs need a floor. The program pays out
+        // lp_in × reserve / lp_supply at fill time, so zero min-outs make the
+        // exit sandwichable: an attacker imbalances the pool, the LP takes the
+        // skewed payout, the attacker restores it. Quote the pro-rata share off
+        // the live reserves and let the on-chain guard revert on a real skew.
+        const onchain = await dex.fetchPool(mint);
+        if (!onchain || onchain.lpSupply <= 0n) {
+          setError("No on-chain pool for this token yet.");
+          return;
+        }
+        const minSolOut = applySlippage(
+          (lpIn * onchain.solReserves) / onchain.lpSupply,
+          LP_SLIPPAGE_PCT
+        );
+        const minTokenOut = applySlippage(
+          (lpIn * onchain.tokenReserves) / onchain.lpSupply,
+          LP_SLIPPAGE_PCT
+        );
+        // Fail closed rather than submit an unprotected withdrawal — a leg that
+        // rounds to zero is dust anyway.
+        if (minSolOut <= 0n || minTokenOut <= 0n) {
+          setError("Increase the percentage — that rounds below the protectable minimum.");
+          return;
+        }
+        const res = await dex.removeLiquidity(mint, lpIn, { minSolOut, minTokenOut });
         setSignature(res.signature);
       }
       setDone(true);

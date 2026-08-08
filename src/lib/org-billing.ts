@@ -41,16 +41,50 @@ export async function resolveOrgDiscountCode(
   };
 }
 
-/** Bump the redemption counter once the org checkout actually completes. */
-export async function bumpDiscountRedemption(id: string) {
-  await prisma.orgDiscountCode.update({
-    where: { id },
-    data: { redemptionCount: { increment: 1 } },
-    // Return only the id: a default update SELECTs every column, which would
-    // throw P2022 (and silently no-op behind the .catch) until the migration
-    // adding kind/amountOffCents/label/maxPerUser lands.
-    select: { id: true },
-  }).catch(() => {});
+/**
+ * Bump the redemption counter once the org checkout actually completes.
+ *
+ * The increment is GUARDED, not blind. resolveDiscountCode only ever compares
+ * a snapshot of redemptionCount taken at validation time, so two concurrent
+ * checkouts of a maxRedemptions:1 code both pass that gate; re-stating the cap
+ * inside the UPDATE (WHERE redemptionCount < maxRedemptions) is what actually
+ * enforces it, because Postgres re-evaluates the predicate under the row lock
+ * and the loser updates zero rows. Do not simplify this back to a plain
+ * increment.
+ *
+ * updateMany also has no RETURNING list, so unlike a default `update` it
+ * cannot trip P2022 on a column the DB doesn't have yet.
+ *
+ * Returns false when the redemption was NOT consumed — cap already exhausted,
+ * code gone, or the write failed — so a caller can decline to hand out the
+ * discount. Never throws: the counter must not 500 a checkout.
+ */
+export async function bumpDiscountRedemption(id: string): Promise<boolean> {
+  try {
+    const row = await prisma.orgDiscountCode.findUnique({
+      where: { id },
+      // maxRedemptions predates the 2026-07-31 migration, so this read is safe
+      // whatever the schema state.
+      select: { maxRedemptions: true },
+    });
+    if (!row) return false;
+    const { count } = await prisma.orgDiscountCode.updateMany({
+      where:
+        row.maxRedemptions === null
+          ? { id }
+          : { id, redemptionCount: { lt: row.maxRedemptions } },
+      data: { redemptionCount: { increment: 1 } },
+    });
+    return count > 0;
+  } catch (err) {
+    // Logged rather than swallowed: a silently-failing bump under-enforces the
+    // cap forever, which is exactly the failure this function exists to stop.
+    console.error(
+      "[org-billing] discount redemption bump failed:",
+      err instanceof Error ? err.message : err
+    );
+    return false;
+  }
 }
 
 /** Whitelist gate — true if this userId gets free org-badge access. */

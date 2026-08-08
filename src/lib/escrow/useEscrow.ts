@@ -18,6 +18,7 @@ import {
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { getComputeUnitPriceMicroLamports } from "@/lib/priorityFee";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import {
   ESCROW_USDC_MINT,
   fetchConfig,
@@ -81,13 +82,12 @@ export interface BetResult {
 
 export function useEscrow() {
   const wallet = useSigmaWallet();
+  // RPC comes from solanaConfig, never a local env read: its fallback is
+  // NETWORK-AWARE, so a mainnet build without an explicit RPC override still
+  // lands on mainnet. A hardcoded devnet default here would keep sending real
+  // bets to devnet while the rest of the app moved clusters.
   const connection = useMemo(
-    () =>
-      new Connection(
-        process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-          "https://api.devnet.solana.com",
-        "confirmed"
-      ),
+    () => new Connection(SOLANA_RPC_URL, "confirmed"),
     []
   );
 

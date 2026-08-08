@@ -114,9 +114,9 @@ export async function POST(
   // 2) Optional discount code → mint a one-shot Stripe coupon at the
   //    resolved percent OR flat amount off (createDiscountCoupon owns the
   //    kind→Stripe-field translation) and pass it to the Checkout session.
-  //    The redemption counter on our side increments here; we trust the
-  //    customer to complete the session (a Stripe webhook should
-  //    decrement on session.expired if you want strictness).
+  //    The redemption counter on our side increments once the session
+  //    exists (see below); we trust the customer to complete it (a Stripe
+  //    webhook should decrement on session.expired if you want strictness).
   let discountSession: { id: string } | null = null;
   let appliedDiscount: {
     id: string;
@@ -152,68 +152,83 @@ export async function POST(
       percentOff: resolved.percentOff,
       amountOffCents: resolved.amountOffCents,
     };
-    bumpDiscountRedemption(resolved.id).catch(() => {});
   }
 
-  const session = await stripe.checkout.sessions.create({
-    mode: "subscription",
-    customer_email: user.email,
-    client_reference_id: user.id,
-    line_items: [
-      { price: basePrice, quantity: 1 },
-      { price: seatPrice, quantity: seats },
-    ],
-    metadata: {
-      orgId: org.id,
-      ownerId: user.id,
-      kind: "org_subscription",
-      // Purchase-time referral — attached by the webhook's org branch
-      // before the first invoice's payout lookup.
-      purchaseReferrerId: purchaseReferrer?.id ?? "",
-      purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
-      ...(appliedDiscount
-        ? {
-            sigmaDiscountCode: appliedDiscount.code,
-            // Kept under its original key so nothing reading the old
-            // metadata shape breaks. For a FIXED code this is "0" and the
-            // real value is sigmaDiscountAmountOffCents.
-            sigmaDiscountPercent: String(appliedDiscount.percentOff),
-            sigmaDiscountKind: appliedDiscount.kind,
-            ...(appliedDiscount.amountOffCents !== null
-              ? {
-                  sigmaDiscountAmountOffCents: String(
-                    appliedDiscount.amountOffCents
-                  ),
-                }
-              : {}),
-          }
-        : {}),
-    },
-    subscription_data: {
+  // Wrapped so a Stripe-side failure (bad key mode, deleted price between
+  // verification and use, API outage) answers in this route's JSON contract
+  // instead of leaking an unstructured 500 the OrgDashboard's fetch can't
+  // read — same treatment the Matrix rail gives its session create.
+  let session;
+  try {
+    session = await stripe.checkout.sessions.create({
+      mode: "subscription",
+      customer_email: user.email,
+      client_reference_id: user.id,
+      line_items: [
+        { price: basePrice, quantity: 1 },
+        { price: seatPrice, quantity: seats },
+      ],
       metadata: {
         orgId: org.id,
         ownerId: user.id,
-        // Duplicated onto the subscription so redeliveries/renewal
-        // events can re-attach idempotently.
+        kind: "org_subscription",
+        // Purchase-time referral — attached by the webhook's org branch
+        // before the first invoice's payout lookup.
         purchaseReferrerId: purchaseReferrer?.id ?? "",
         purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
+        ...(appliedDiscount
+          ? {
+              sigmaDiscountCode: appliedDiscount.code,
+              // Kept under its original key so nothing reading the old
+              // metadata shape breaks. For a FIXED code this is "0" and the
+              // real value is sigmaDiscountAmountOffCents.
+              sigmaDiscountPercent: String(appliedDiscount.percentOff),
+              sigmaDiscountKind: appliedDiscount.kind,
+              ...(appliedDiscount.amountOffCents !== null
+                ? {
+                    sigmaDiscountAmountOffCents: String(
+                      appliedDiscount.amountOffCents
+                    ),
+                  }
+                : {}),
+            }
+          : {}),
       },
-    },
-    ...(discountSession
-      ? { discounts: [{ coupon: discountSession.id }] }
-      : {}),
-    success_url: `${process.env.NEXT_PUBLIC_APP_URL}/orgs/${slug}/dashboard?sub=success`,
-    cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/orgs/${slug}/dashboard?sub=cancel`,
-  });
+      subscription_data: {
+        metadata: {
+          orgId: org.id,
+          ownerId: user.id,
+          // Duplicated onto the subscription so redeliveries/renewal
+          // events can re-attach idempotently.
+          purchaseReferrerId: purchaseReferrer?.id ?? "",
+          purchaseReferralCode: purchaseReferrer?.referralCode ?? "",
+        },
+      },
+      ...(discountSession
+        ? { discounts: [{ coupon: discountSession.id }] }
+        : {}),
+      success_url: `${process.env.NEXT_PUBLIC_APP_URL}/orgs/${slug}/dashboard?sub=success`,
+      cancel_url: `${process.env.NEXT_PUBLIC_APP_URL}/orgs/${slug}/dashboard?sub=cancel`,
+    });
+  } catch (err) {
+    console.error("[orgs/checkout] stripe session create failed:", err);
+    return NextResponse.json(
+      { error: "Card checkout is temporarily unavailable — please try again." },
+      { status: 503 }
+    );
+  }
 
-  // Ledger the redemption using the cents STRIPE itself discounted on the
-  // session, so the row can never drift from the invoice — no local price
-  // math to keep in sync with the price ids. Written here rather than on
-  // payment success so it means the same thing as the redemptionCount bump
-  // above (both are consumed-at-quote, both over-count abandoned
-  // checkouts). .catch keeps a ledger hiccup from 500-ing a response whose
-  // Checkout session already exists and is payable.
+  // Redemption accounting runs only once a payable session EXISTS: bumping
+  // before the create burned a code's remaining capacity on every Stripe
+  // outage, for a checkout the customer never got. Ledger the cents STRIPE
+  // itself discounted on the session, so the row can never drift from the
+  // invoice — no local price math to keep in sync with the price ids.
+  // Written here rather than on payment success so it means the same thing
+  // as the redemptionCount bump (both are consumed-at-quote, both
+  // over-count abandoned checkouts). .catch keeps a ledger hiccup from
+  // 500-ing a response whose Checkout session already exists and is payable.
   if (appliedDiscount) {
+    bumpDiscountRedemption(appliedDiscount.id).catch(() => {});
     await recordDiscountRedemption({
       codeId: appliedDiscount.id,
       userId: user.id,

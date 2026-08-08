@@ -603,20 +603,23 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
         liquidityUsdc: m.liquidityUsdc ?? undefined,
         createdById: creatorId,
       },
+      // PRESENTATION FIELDS ONLY on an existing row. The lifecycle
+      // (status / closesAt / resolvesAt) and the accumulated counters
+      // (volumeUsdc / betCount / liquidityUsdc) are deliberately absent
+      // here: this seed is also run ad-hoc against a drifted DB (see the
+      // file header), where rewriting them re-OPENS markets that have
+      // since CLOSED or RESOLVED — destroying settlement state — and
+      // replaces accumulated bet volume with demo numbers. Idempotent has
+      // to mean data-preserving, not "reset to the fixture". A fresh DB
+      // still gets every value: that is what the `create` branch is for.
       update: {
         question: m.question,
         description: m.description,
         imageUrl: m.imageUrl,
         category: m.category,
         marketType: m.marketType,
-        status: "OPEN",
-        closesAt,
-        resolvesAt,
-        volumeUsdc: m.volumeUsdc,
-        betCount: m.betCount,
-        liquidityUsdc: m.liquidityUsdc ?? undefined,
       },
-      select: { id: true },
+      select: { id: true, status: true },
     });
 
     // Outcomes — unique on (marketId, order) so re-runs update in
@@ -636,10 +639,11 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
           sportsTeamLogoUrl: o.sportsTeamLogoUrl ?? null,
           sportsTeamColorHex: o.sportsTeamColorHex,
         },
+        // Labels/branding refresh; currentPrice and volumeUsdc do NOT —
+        // they are live trading state written by the bet route, and the
+        // same-run market row above no longer resets its counters either.
         update: {
           label: o.label,
-          currentPrice: o.currentPrice,
-          volumeUsdc: o.volumeUsdc,
           sportsTeamName: o.sportsTeamName,
           sportsTeamLogoUrl: o.sportsTeamLogoUrl ?? null,
           sportsTeamColorHex: o.sportsTeamColorHex,
@@ -665,11 +669,19 @@ async function seedPredictionMarkets(creatorId: string): Promise<void> {
       // bet route writes one per fill), so a healthy market with
       // real activity is far above the watermark — we don't disturb
       // outcomes that have real history behind them.
+      //
+      // OPEN only. The walk ends at "now" at the fixture's price, which
+      // is a lie about a market that has already CLOSED or RESOLVED —
+      // and on a re-run against a drifted DB it would overwrite the tail
+      // of history that settlement was decided on.
       const HISTORY_LOW_WATERMARK = 10;
-      const existingSnapshots = await prisma.predictionPriceSnapshot.count(
-        { where: { outcomeId: outcome.id } }
-      );
-      if (existingSnapshots < HISTORY_LOW_WATERMARK) {
+      const existingSnapshots = await prisma.predictionPriceSnapshot.count({
+        where: { outcomeId: outcome.id },
+      });
+      if (
+        market.status === "OPEN" &&
+        existingSnapshots < HISTORY_LOW_WATERMARK
+      ) {
         if (existingSnapshots > 0) {
           await prisma.predictionPriceSnapshot.deleteMany({
             where: { outcomeId: outcome.id },

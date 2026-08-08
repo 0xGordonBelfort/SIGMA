@@ -331,23 +331,34 @@ async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
   //   2. update the launch's cached aggregates
   // Both keyed on `mint`, which is unique on TokenLaunch and indexed
   // on TokenTrade.
-  await prisma.$transaction([
-    prisma.tokenTrade.upsert({
-      where: { txHash },
-      create: {
-        mint: ev.mint,
-        traderAddress: ev.trader,
-        side: ev.isBuy ? "BUY" : "SELL",
-        solLamports: ev.solDelta,
-        tokensRaw: ev.tokenDelta,
-        pricePerToken: pricePerToken.toString(),
-        txHash,
-      },
-      // Idempotent — duplicate emits from RPC retries hit the same
-      // primary key and become no-ops.
-      update: {},
-    }),
-    prisma.tokenLaunch.update({
+  //
+  // The aggregates are DELTAS, so they may only be applied when the trade row
+  // is genuinely new — otherwise a duplicate emit (RPC retry, websocket
+  // re-emit, catch-up replay of an already-indexed tx) silently double-counts
+  // raisedLamports / circulatingRaw, which drive the curve-fill bar and
+  // market cap and have no reconciliation path. `createMany({ skipDuplicates })`
+  // is the guard: the unique txHash makes a replay resolve to count 0 with no
+  // throw and no read-then-write race, and we bail before the increment.
+  // Skipping the virtualSol/virtualToken snapshots on that path is correct too
+  // — they're absolute, so the stored pair is either identical or already
+  // advanced by a later trade we'd otherwise regress.
+  await prisma.$transaction(async (tx) => {
+    const inserted = await tx.tokenTrade.createMany({
+      data: [
+        {
+          mint: ev.mint,
+          traderAddress: ev.trader,
+          side: ev.isBuy ? "BUY" : "SELL",
+          solLamports: ev.solDelta,
+          tokensRaw: ev.tokenDelta,
+          pricePerToken: pricePerToken.toString(),
+          txHash,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    if (inserted.count === 0) return;
+    await tx.tokenLaunch.update({
       where: { mint: ev.mint },
       data: {
         virtualSolLamports: ev.virtualSol,
@@ -361,8 +372,8 @@ async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
           ? { increment: ev.tokenDelta }
           : { decrement: ev.tokenDelta },
       },
-    }),
-  ]);
+    });
+  });
 }
 
 async function handleGraduated(

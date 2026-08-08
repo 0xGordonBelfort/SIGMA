@@ -1,10 +1,13 @@
 // Trending posts — top posts in the last 7 days, ranked by engagement.
-// Engagement = bookmark count (only signal we currently track in MVP).
+// Engagement is the platform's shared feed score (likes + 2·reposts +
+// 1.5·replies + bookmarks, decayed by age) so trending agrees with the
+// For You ranking instead of counting bookmarks alone.
 // Ties broken by recency.
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { blockedAuthorIdsFor } from "@/lib/posts";
+import { computeFeedScore } from "@/lib/feed/scoring";
 import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
@@ -21,8 +24,12 @@ export async function GET(req: Request) {
   // across every feed path. Anonymous viewers skip it.
   const blockedAuthorIds = me ? await blockedAuthorIdsFor(me.id) : [];
 
-  // Pull a candidate window then sort by engagement.
-  // For real scale you'd materialize a `trending_score` column.
+  // Candidate window ordered by the MATERIALIZED feedScore (indexed) — a
+  // heavily-engaged post now makes the window even when it isn't among the
+  // newest 200, which the old createdAt-only window excluded outright. The
+  // column is refreshed by /api/feed/cron/score, so it only SELECTS
+  // candidates; the ranking below is recomputed from live counts and stays
+  // correct (identical to the old newest-first window) if the cron is behind.
   const posts = await prisma.post.findMany({
     where: {
       parentPostId: null,
@@ -37,19 +44,36 @@ export async function GET(req: Request) {
       },
       media: { orderBy: { position: "asc" } },
       bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-      _count: { select: { bookmarks: true } },
+      _count: {
+        select: { likes: true, reposts: true, replies: true, bookmarks: true },
+      },
     },
-    orderBy: [{ createdAt: "desc" }],
+    orderBy: [{ feedScore: "desc" }, { createdAt: "desc" }],
     take: 200, // candidate window
   });
 
+  // One `now` for the whole page so the age decay can't shift mid-sort.
+  // No promoted boost here (unlike For You): trending stays organic.
+  const now = Date.now();
   const ranked = posts
+    .map((p) => ({
+      post: p,
+      score: computeFeedScore({
+        likes: p._count.likes,
+        reposts: p._count.reposts,
+        replies: p._count.replies,
+        bookmarks: p._count.bookmarks,
+        createdAt: p.createdAt,
+        now,
+      }),
+    }))
     .sort((a, b) => {
-      const diff = b._count.bookmarks - a._count.bookmarks;
+      const diff = b.score - a.score;
       if (diff !== 0) return diff;
-      return b.createdAt.getTime() - a.createdAt.getTime();
+      return b.post.createdAt.getTime() - a.post.createdAt.getTime();
     })
-    .slice(cursor * limit, cursor * limit + limit);
+    .slice(cursor * limit, cursor * limit + limit)
+    .map((entry) => entry.post);
 
   // Subscriber-only redaction — this route serializes body/media
   // OUTSIDE shapePosts, so it applies the same fetch-layer gate

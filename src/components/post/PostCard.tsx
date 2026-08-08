@@ -191,6 +191,18 @@ export interface PostCardData {
   onQuotePost?: never; // not on data; handled via prop on PostCard
 }
 
+/** Id prefixes that mark a post as a DEMO_MODE fixture with no Post row —
+ *  see the isFixturePost block inside the component for what each shape is
+ *  and why the list keeps growing. ADD NEW SEED SHAPES HERE, not inline:
+ *  every prefix missing from this list ships as "hearts don't work". */
+const FIXTURE_POST_ID_PREFIXES = [
+  "__fake_",
+  "p_fy_",
+  "p_tr_",
+  "demo-",
+  "clip-post-",
+];
+
 // Memo boundary (perf, 2026-07-26): feed pagination re-renders the whole
 // column 2-3x per appended page; post objects keep their identity across
 // appends and FeedTabs pins onDeleted, so memo limits those renders to
@@ -400,12 +412,22 @@ export const PostCard = memo(function PostCard({
   // /api/posts/demo-profile-…/like, which answers 404 (401 on the
   // unauthenticated /preview), so the heart lit up and then bounced
   // straight back: "hearts don't work on my profile", third variant.
+  // FOURTH and FIFTH shapes, both merged into the For You / Following seed
+  // by FeedTabs' DEMO_TIMELINE_TAIL: MOCK_TRENDING_POSTS ("p_tr_…") and the
+  // MOCK_CLIPS timeline posts ("clip-post-…"). Same 404-then-rollback as the
+  // three above — src/lib/bookmarks/demoBookmarks.ts had been re-issuing its
+  // trending picks under "__fake_bm_" ids purely to dodge this gap.
   // Real Post ids are Prisma cuids, so no genuine row can collide with
-  // these prefixes.
-  const isFixturePost =
-    post.id.startsWith("__fake_") ||
-    post.id.startsWith("p_fy_") ||
-    post.id.startsWith("demo-");
+  // these prefixes (a cuid is [a-z0-9] only — no underscore, no hyphen).
+  const isFixturePost = FIXTURE_POST_ID_PREFIXES.some((p) =>
+    post.id.startsWith(p)
+  );
+
+  /** Destination of every "open this post" affordance (Reply, and the quote
+   *  embed's own frame). Null on a fixture post: /posts/[id] resolves the id
+   *  against the Post table and notFound()s when it misses, so a link there
+   *  is a guaranteed 404 on the seeded feed. */
+  const replyHref = isFixturePost ? null : `/posts/${post.id}`;
 
   /** Set the viewer's reaction to `next` — replaces the current emoji
    *  if any. The total like count only changes when going from no-react
@@ -498,10 +520,39 @@ export const PostCard = memo(function PostCard({
 
   // Embedded variant — used inside a quote post. Skip action buttons.
   if (embedded) {
+    const openQuoted = () => {
+      if (replyHref) router.push(replyHref);
+    };
     return (
-      <Link
-        href={`/profile/${post.author.username}`}
-        className="block mt-3 rounded-2xl border border-ink-600 px-3 py-2.5 hover:bg-ink-800/40 transition"
+      // role="link" rather than an <a>: the embed can contain a <video> with
+      // native controls, and inside an anchor every play/pause/scrub click
+      // bubbles into a navigation instead. Same seam the quoted-launch cue
+      // card above uses — inner controls stop propagation, the frame doesn't.
+      // Target is the QUOTED POST (X convention), not its author's profile;
+      // a fixture quote has no detail page, so it stays inert there.
+      <div
+        role={replyHref ? "link" : undefined}
+        tabIndex={replyHref ? 0 : undefined}
+        aria-label={
+          replyHref
+            ? `Open @${post.author.username}'s quoted post`
+            : undefined
+        }
+        onClick={replyHref ? openQuoted : undefined}
+        onKeyDown={
+          replyHref
+            ? (e) => {
+                // Only Enter pressed ON the frame itself — a keypress aimed at
+                // the embedded video's controls bubbles here too.
+                if (e.key === "Enter" && e.target === e.currentTarget)
+                  openQuoted();
+              }
+            : undefined
+        }
+        className={cn(
+          "block mt-3 rounded-2xl border border-ink-600 px-3 py-2.5 transition",
+          replyHref && "cursor-pointer hover:bg-ink-800/40"
+        )}
       >
         <div className="flex items-center gap-2 text-xs">
           <Avatar src={post.author.avatarUrl} alt={post.author.username} size={32} />
@@ -536,6 +587,10 @@ export const PostCard = memo(function PostCard({
                 className="w-full h-full object-cover"
                 controls
                 playsInline
+                // Play/pause/scrub clicks land on the <video>; keep them out of
+                // the frame's navigation handler. (Tapping the image branch
+                // still opens the quoted post — only the controls are exempt.)
+                onClick={(e) => e.stopPropagation()}
               />
             ) : (
               <Image
@@ -548,7 +603,7 @@ export const PostCard = memo(function PostCard({
             )}
           </div>
         )}
-      </Link>
+      </div>
     );
   }
 
@@ -718,17 +773,20 @@ export const PostCard = memo(function PostCard({
                     post — replies, and the full ⋮ post menu with delete,
                     live there). The strip's other actions stay subject-
                     scoped; an in-row post-⋮ needs a design call (two
-                    kebabs in one row) — flagged. */}
+                    kebabs in one row) — flagged.
+                    Fixture Q-cards have no Post row, so the detail page
+                    notFound()s — leave onReply unset there rather than
+                    routing the demo feed's pinned cards into a 404. */}
                 {quotedLaunch ? (
                   <MarketEngagementRow
                     market={launchToPredictionShape(quotedLaunch)}
-                    onReply={() => router.push(`/posts/${post.id}`)}
+                    onReply={replyHref ? () => router.push(replyHref) : undefined}
                     getCreatorRect={getCreatorRect}
                   />
                 ) : quotedMarket ? (
                   <MarketEngagementRow
                     market={quotedMarket}
-                    onReply={() => router.push(`/posts/${post.id}`)}
+                    onReply={replyHref ? () => router.push(replyHref) : undefined}
                     getCreatorRect={getCreatorRect}
                   />
                 ) : null}
@@ -835,12 +893,18 @@ export const PostCard = memo(function PostCard({
                   onQuote={() => handleQuoteRequest(post)}
                   onReact={() => setReactSource(reactionSourceFromPost(post))}
                 />
+                {/* Reply → the post detail page, EXCEPT on a fixture post,
+                    which has no Post row for /posts/[id] to find: it goes
+                    inert there (same treatment as 📣 below) rather than
+                    handing the seeded feed a link that always 404s. */}
                 <ActionButton
                   icon={<MessageCircle size={16} />}
                   count={initialCounts.comments}
                   hoverClass="hover:text-blue-400"
                   label="Reply"
-                  href={`/posts/${post.id}`}
+                  href={replyHref ?? undefined}
+                  disabled={!replyHref}
+                  disabledTitle="Replies aren't available on demo posts"
                 />
                 {/* 📣 Callout — RENDERED on every post so the six-slot
                     rhythm never breaks, but INERT on a regular post: a
@@ -1017,6 +1081,8 @@ function ActionButton({
   hoverClass,
   label,
   href,
+  disabled,
+  disabledTitle,
 }: {
   icon: React.ReactNode;
   count: number;
@@ -1027,13 +1093,17 @@ function ActionButton({
   label: string;
   /** When provided, the action renders as a Link (e.g. comments → /posts/[id]) */
   href?: string;
+  /** Keeps the slot rendered — the engagement bar's rhythm depends on a
+   *  fixed slot count — but drops the link/handler and dims it. */
+  disabled?: boolean;
+  disabledTitle?: string;
 }) {
   const inner = (
     <>
       <span
         className={cn(
           "h-8 w-8 rounded-full inline-flex items-center justify-center transition",
-          hoverClass && "group-hover:bg-ink-800/60"
+          hoverClass && !disabled && "group-hover:bg-ink-800/60"
         )}
       >
         {icon}
@@ -1044,8 +1114,23 @@ function ActionButton({
   const className = cn(
     "flex items-center gap-1.5 text-sm transition group",
     active ? activeClass : "text-ink-400",
-    hoverClass
+    !disabled && hoverClass,
+    disabled && "text-ink-600 cursor-not-allowed"
   );
+  if (disabled) {
+    return (
+      <button
+        type="button"
+        disabled
+        aria-disabled="true"
+        aria-label={label}
+        title={disabledTitle}
+        className={className}
+      >
+        {inner}
+      </button>
+    );
+  }
   if (href) {
     return (
       <Link href={href} aria-label={label} className={className}>

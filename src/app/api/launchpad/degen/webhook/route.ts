@@ -16,7 +16,11 @@
 // unset we reject all calls (fail closed) so a misconfigured deploy
 // can't accept unauthenticated events.
 
+import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
+
+// Uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
 
 /** Event envelope the agent posts. `event` is an open string for now —
  *  the concrete set (e.g. "agent.connected", "trade.executed",
@@ -29,13 +33,26 @@ interface DegenWebhookEvent {
 
 const MINT_BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
+/** Constant-time, exact-case secret compare — the codebase standard (see
+ *  webhooks/solana, diamonds/cron/reconcile-vault). `===` short-circuits at the
+ *  first differing byte, leaking the secret prefix-by-prefix to a caller who can
+ *  time this route, and case-folding the secret before comparing would discard
+ *  the case bit of every alphabetic character. Length is compared first because
+ *  timingSafeEqual throws on a length mismatch; the length itself is not the
+ *  secret. */
+function secretMatches(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 function isAuthorized(req: Request): boolean {
   const secret = process.env.DEGEN_WEBHOOK_SECRET;
   if (!secret) return false; // fail closed when unconfigured
   const sig = req.headers.get("x-degen-signature");
-  if (sig && sig === secret) return true;
+  if (sig && secretMatches(sig, secret)) return true;
   const auth = (req.headers.get("authorization") ?? "").trim();
-  return auth.toLowerCase() === `bearer ${secret.toLowerCase()}`;
+  return secretMatches(auth, `Bearer ${secret}`);
 }
 
 export async function POST(req: Request) {

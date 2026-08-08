@@ -113,6 +113,26 @@ export async function POST(
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
 
+  if (target.authorId !== me.id) {
+    // Blocks refuse reactions in BOTH directions, same as replies / follows /
+    // DMs. createNotification only does preference-gating, so without this a
+    // blocked account could keep ringing the author's bell with LIKE
+    // notifications forever by re-toggling. DELETE stays open — clearing an
+    // existing reaction must never be trapped by a later block.
+    const blocked = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: target.authorId, blockedId: me.id },
+          { blockerId: me.id, blockedId: target.authorId },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blocked) {
+      return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+    }
+  }
+
   // Detect first-time-like so we only notify once per (liker, post)
   // pair, regardless of how many times they swap emoji.
   const existing = await prisma.like.findUnique({

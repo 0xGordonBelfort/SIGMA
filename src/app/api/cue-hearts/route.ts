@@ -13,9 +13,23 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
+import { rateLimit } from "@/lib/rateLimit";
 
 const HEART_COOLDOWN_MS = 60 * 60 * 1000;
 const MAX_BATCH = 120;
+
+// Flood cap ACROSS subjects. The 1h cooldown below is per-subject, so nothing
+// stopped a scripted client from minting rows against unlimited distinct ids.
+// Sized like the other social toggles (rateLimit.ts SOCIAL_LIMITS.like) — far
+// above any human tap rate, so it only bounds runaway/scripted clients.
+const HEART_FLOOD_LIMIT = { max: 120, windowMs: 60_000 } as const;
+// Race backstop for the read-then-write cooldown below. CueHeart has no
+// uniqueness constraint to lean on, so N parallel POSTs for one subject can all
+// read "no recent row" and all insert. This short in-process window closes that
+// (concurrent requests land milliseconds apart) WITHOUT owning the cooldown —
+// the DB check remains the 1h authority, and a short window means a failed
+// insert doesn't lock the subject out for an hour.
+const HEART_RACE_WINDOW_MS = 10_000;
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -71,6 +85,23 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+  const flood = rateLimit(`cue-heart:${user.id}`, HEART_FLOOD_LIMIT);
+  if (!flood.ok) {
+    // Carries `remainingMs` as well as the house `retryAfterMs`: useCardEngagement
+    // re-aligns its local heart stamp from `remainingMs` on ANY 429, and would
+    // otherwise assume the full hour and lock the tapped card out for it.
+    return NextResponse.json(
+      {
+        error: "RATE_LIMITED",
+        retryAfterMs: flood.retryAfterMs,
+        remainingMs: flood.retryAfterMs,
+      },
+      {
+        status: 429,
+        headers: { "retry-after": String(Math.ceil(flood.retryAfterMs / 1000)) },
+      }
+    );
+  }
   const last = await prisma.cueHeart.findFirst({
     where: { userId: user.id, subjectId: body.id },
     orderBy: { createdAt: "desc" },
@@ -84,6 +115,16 @@ export async function POST(req: Request) {
         { status: 429 }
       );
     }
+  }
+  const inflight = rateLimit(`cue-heart:${user.id}:${body.id}`, {
+    max: 1,
+    windowMs: HEART_RACE_WINDOW_MS,
+  });
+  if (!inflight.ok) {
+    return NextResponse.json(
+      { error: "COOLDOWN", remainingMs: inflight.retryAfterMs },
+      { status: 429 }
+    );
   }
   await prisma.cueHeart.create({
     data: { userId: user.id, subjectId: body.id },
