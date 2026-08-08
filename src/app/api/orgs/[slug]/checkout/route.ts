@@ -109,6 +109,26 @@ export async function POST(
 
   // Initial seat count = max(1, current ACTIVE members) — the _count
   // above is status-filtered, so removed members never bill a seat.
+  //
+  // The floor of 1 is LOAD-BEARING and deliberately diverges from every
+  // other quote surface (usdc/route.ts, members/route.ts, the renewals cron,
+  // /api/me/subscriptions), all of which use the raw ACTIVE count with no
+  // floor. Orgs are created with no owner member row (api/orgs/route.ts), so
+  // 0 ACTIVE members is the normal state at purchase — and a Checkout Session
+  // line item at quantity 0 is treated as REMOVED, not as a zero-quantity
+  // item. Without the floor the subscription would come back with no
+  // ORG_SEAT item at all, so the webhook stores seatSubscriptionItem: null
+  // (lib/stripe-webhook.ts) and both members routes skip their
+  // stripe.subscriptionItems.update — nothing in this codebase ever creates
+  // that item afterwards, so the org would silently never be billed for a
+  // seat again. Quantity 0 is fine on an item that already EXISTS (the
+  // member-removal route sets exactly that), which is why only this
+  // create-time call needs the floor.
+  //
+  // Cost of the floor: a memberless org's first month is $108, not the $99
+  // the UI quotes. Removing it requires lazily creating the seat
+  // subscription item when the first member is added — do that first, not
+  // this line.
   const seats = Math.max(1, org._count.members);
 
   // 2) Optional discount code → mint a one-shot Stripe coupon at the

@@ -178,6 +178,22 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── Degen Mode gate ──
+  // Degen Mode is "Coming soon": the Create card renders disabled and the
+  // form hard-codes the flag to false, so no first-party client sends true.
+  // Refuse it server-side as well, because the three lifecycle actions in
+  // lib/launchpad/degen.ts are non-executing stubs that return
+  // `skipped: true`. An armed row still gets walked PENDING_MINT → TRADING →
+  // BURNING → COMPLETE by the 5-minute cron, so the DB — and every surface
+  // reading degenState — would narrate a mint, 24h of agent trading and a
+  // burn that never touched the chain. Drop this check only when those seams
+  // actually execute, not merely when the UI card is re-enabled.
+  if (body.degenMode) {
+    issues.push(
+      "degenMode is not available yet — Degen Mode is coming soon"
+    );
+  }
+
   // ── Whitelist-Only Bonding Curve validation ──
   // Presale (PUMP_MAX) only; needs at least one valid @handle; the
   // optional custom graduation date must parse to a future moment.
