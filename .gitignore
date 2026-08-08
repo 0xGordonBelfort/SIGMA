@@ -5,9 +5,16 @@ node_modules/
 .vercel/
 out/
 dist/
+# Env files: match EVERY variant, including backups/copies. A previous
+# `.env.bak-orgs-badges` slipped past `.env` / `.env.local` / `.env.*.local`
+# and was committed with live secrets — these two globs close that gap.
 .env
-.env.local
-.env.*.local
+.env.*
+*.env
+# ...but keep the checked-in, secret-free templates tracked.
+!.env.example
+!.env.*.example
+!**/.env.example
 .secrets/
 *.log
 .DS_Store
