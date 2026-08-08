@@ -5615,107 +5615,32 @@ export function ChartSurface({
         </div>
       )}
 
-      <div
-        className={cn(
-          // ONE EYE LINE LOWER when the metric header is showing (founder):
-          // the arrow used to share top-2 with it and would have sat on top
-          // of the MCap figure. 30px is that header's own line box, so the
-          // control bar clears it exactly and covers nothing.
-          "absolute left-2 right-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
-          chart?.marketCapUsd != null ? "top-[38px]" : "top-2",
-          // A Super Chat owns the top eyeline while it slides/types — fade the
-          // whole control bar out (and make it inert) until it clears, then fade
-          // back in.
-          superChatActive && "opacity-0 pointer-events-none"
-        )}
-        inert={superChatActive}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Arrow toggle — far left, ALWAYS visible. Points right when collapsed
-            (expand right), rotates 180° when open. */}
-        <button
-          type="button"
-          onClick={() => setControlsOpen((v) => !v)}
-          aria-label={
-            controlsOpen ? "Hide chart controls" : "Show chart controls"
-          }
-          aria-expanded={controlsOpen}
-          title={controlsOpen ? "Hide controls" : "Show controls"}
-          className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-lg bg-black/85 backdrop-blur-md border border-ink-700 text-ink-200 hover:text-white hover:border-white/30 transition pointer-events-auto"
-        >
-          <ChevronRight
-            size={15}
-            className="transition-transform duration-300"
-            style={{
-              transform: controlsOpen ? "rotate(180deg)" : "rotate(0deg)",
-            }}
-          />
-        </button>
+      {/* ── SEARCH ROW — its OWN eye line, ABOVE the toolbar (founder).
+          It used to be the toolbar's last flex child (ml-auto pinned it
+          right on the same line as the arrow and the three tools). It now
+          sits one line up, right-anchored, so the toolbar row is just the
+          arrow + the tools.
 
-        {/* LEFT group: crosshair (drawing tools) + RSI/indicators + candle/line
-            chart-type & timeframe. Expand right from the arrow (max-w); hidden
-            on collapse. */}
+          It still RETRACTS WITH THE ARROW: the gating is unchanged —
+          `inert={!controlsOpen}` plus the same opacity/pointer-events pair
+          the toolbar's own groups use — so the arrow hides both rows
+          together, exactly as before. Moving it did not give it an
+          independent open state. ── */}
         <div
+          data-testid="liveroom-chart-search"
           inert={!controlsOpen}
           className={
-            "flex items-center gap-1.5 min-w-0 transition-all duration-300 ease-out " +
-            (controlsOpen
-              ? "max-w-[380px] opacity-100 pointer-events-auto"
-              : "max-w-0 opacity-0 pointer-events-none")
-          }
-        >
-          {showDrawing && (
-            <ChartDrawingToolsDropdown
-              activeTool={drawingTool}
-              onSelectTool={setDrawingTool}
-              magnet={magnet}
-              onToggleMagnet={() => setMagnet((v) => !v)}
-              drawingColor={drawingColor}
-              onChangeColor={setDrawingColor}
-              onClearDrawings={() => setDrawings([])}
-              hideChevron
-              triggerClassName="opacity-100"
-              menuClassName="opacity-100"
-            />
-          )}
-          <ChartToolsSelector
-            value={indicators}
-            onChange={setIndicators}
-            hideChevron
-            triggerClassName="opacity-100"
-            menuClassName="opacity-100"
-          />
-          {/* Chart type (candle/line) + timeframe — kept in the LEFT cluster so
-              its dropdown opens with room to the right instead of running off
-              the edge (the bar is narrow inside the DEX drawer). */}
-          <ChartTypeSelector
-            value={chartType}
-            onChange={setChartType}
-            hideChevron
-            timeframes={TIMEFRAMES.map((t) => ({
-              label: t.label,
-              value: t.tf,
-            }))}
-            timeframeValue={tf}
-            onTimeframeChange={setTf}
-            triggerClassName="opacity-100"
-            menuClassName="opacity-100"
-          />
-        </div>
-
-        {/* RIGHT group: ticker search — pinned to the far right (ml-auto creates
-            the large gap). Hidden on collapse (and when hideSearch is set). */}
-        <div
-          inert={!controlsOpen}
-          className={
-            "ml-auto flex items-center gap-1.5 shrink-0 transition-opacity duration-300 " +
+          // Right-anchored on the line ABOVE the toolbar. When a metric
+          // header is showing, that header is left-packed on this same
+          // line, so the two share it without overlapping.
+          "absolute right-2 top-2 z-[111] flex items-center gap-1.5 justify-end transition-opacity duration-300 " +
             (controlsOpen
               ? "opacity-100 pointer-events-auto"
               : "opacity-0 pointer-events-none")
           }
         >
           {!hideSearch && (
-            <div
+      <div
               className="relative flex items-center gap-1.5 h-8 shrink-0 rounded-lg pl-2.5 pr-2.5 backdrop-blur-sm opacity-100"
               style={{
                 background: "rgba(0,0,0,0.4)",
@@ -5762,7 +5687,7 @@ export function ChartSurface({
 
               {/* Typeahead results — any token across the DEX / Launchpad. */}
               {searchMatches.length > 0 && (
-                <div
+      <div
                   role="listbox"
                   className="absolute top-full right-0 mt-1.5 w-64 max-w-[70vw] rounded-xl border border-white/15 bg-ink-900/95 backdrop-blur-md shadow-2xl py-1 overflow-hidden z-[120]"
                 >
@@ -5807,6 +5732,96 @@ export function ChartSurface({
             </div>
           )}
         </div>
+      <div
+        className={cn(
+          // ALWAYS one eye line below the top row, which now carries the
+          // metric header (left) and the ticker search (right). 42px, not
+          // 38: the search pill is 32px tall against the header's 21px line
+          // box, so 38 left its bottom edge 2px inside this row (measured).
+          // 42 clears the taller of the two.
+          "absolute left-2 right-2 top-[42px] z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
+          // A Super Chat owns the top eyeline while it slides/types — fade the
+          // whole control bar out (and make it inert) until it clears, then fade
+          // back in.
+          superChatActive && "opacity-0 pointer-events-none"
+        )}
+        inert={superChatActive}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Arrow toggle — far left, ALWAYS visible. Points right when collapsed
+            (expand right), rotates 180° when open. */}
+        <button
+          type="button"
+          onClick={() => setControlsOpen((v) => !v)}
+          aria-label={
+            controlsOpen ? "Hide chart controls" : "Show chart controls"
+          }
+          aria-expanded={controlsOpen}
+          title={controlsOpen ? "Hide controls" : "Show controls"}
+          className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-lg bg-black/85 backdrop-blur-md border border-ink-700 text-ink-200 hover:text-white hover:border-white/30 transition pointer-events-auto"
+        >
+          <ChevronRight
+            size={15}
+            className="transition-transform duration-300"
+            style={{
+              transform: controlsOpen ? "rotate(180deg)" : "rotate(0deg)",
+            }}
+          />
+        </button>
+
+        {/* TOOL group: crosshair (drawing tools) + RSI/indicators + candle/line
+            chart-type & timeframe. `ml-auto` pins these to the RIGHT of the
+            row (founder: "keep the left expand arrow and the three tools on
+            the right") — the search that used to hold that edge now lives on
+            the line above. Hidden on collapse, same as before. */}
+        <div
+          inert={!controlsOpen}
+          className={
+            "ml-auto flex items-center gap-1.5 min-w-0 justify-end transition-all duration-300 ease-out " +
+            (controlsOpen
+              ? "max-w-[380px] opacity-100 pointer-events-auto"
+              : "max-w-0 opacity-0 pointer-events-none")
+          }
+        >
+          {showDrawing && (
+            <ChartDrawingToolsDropdown
+              activeTool={drawingTool}
+              onSelectTool={setDrawingTool}
+              magnet={magnet}
+              onToggleMagnet={() => setMagnet((v) => !v)}
+              drawingColor={drawingColor}
+              onChangeColor={setDrawingColor}
+              onClearDrawings={() => setDrawings([])}
+              hideChevron
+              triggerClassName="opacity-100"
+              menuClassName="opacity-100"
+            />
+          )}
+          <ChartToolsSelector
+            value={indicators}
+            onChange={setIndicators}
+            hideChevron
+            triggerClassName="opacity-100"
+            menuClassName="opacity-100"
+          />
+          {/* Chart type (candle/line) + timeframe — kept in the LEFT cluster so
+              its dropdown opens with room to the right instead of running off
+              the edge (the bar is narrow inside the DEX drawer). */}
+          <ChartTypeSelector
+            value={chartType}
+            onChange={setChartType}
+            hideChevron
+            timeframes={TIMEFRAMES.map((t) => ({
+              label: t.label,
+              value: t.tf,
+            }))}
+            timeframeValue={tf}
+            onTimeframeChange={setTf}
+            triggerClassName="opacity-100"
+            menuClassName="opacity-100"
+          />
+        </div>
+
       </div>
 
       {/* Pin-chart dot — bottom-right, on the volume-numbers line. Blue = not
