@@ -2305,7 +2305,15 @@ export function DockTokenSemiView({
           fourth gap, and 6px is what pays for it without touching a fact. */}
       <div
         ref={frameRef}
-        className={cn("flex min-h-0 flex-col gap-1.5", DOCK_FRAME_H)}
+        // py-1.5 is the EVEN cushion (founder). The column's height is fixed
+        // and box-sizing is border-box, so this does not grow the view — the
+        // 12px comes straight off the flex-1 chart/raise card, which is
+        // exactly where the founder asked for it ("remove five to ten pixels
+        // from the price chart"). It also stops the first and last CARDS
+        // butting against the shell's border: the hero's own pt-2 made the
+        // top look padded while the engagement bar sat flush, which is the
+        // asymmetry being reported. Horizontal padding is untouched.
+        className={cn("flex min-h-0 flex-col gap-1.5 py-1.5", DOCK_FRAME_H)}
         style={frameH != null ? { height: frameH } : undefined}
         data-testid="dock-semi-token"
       >
@@ -2720,7 +2728,10 @@ export function DockMarketSemiView({
     // engagement strip. Everything else is shrink-0 and unchanged.
     <div
       ref={frameRef}
-      className={cn("flex min-h-0 flex-col gap-2", DOCK_FRAME_H)}
+      // Same even cushion as the launch column, same source: the fixed
+      // height means these 12px come off the flex-1 price chart, giving the
+      // density block + engagement row at the bottom room to breathe.
+      className={cn("flex min-h-0 flex-col gap-2 py-1.5", DOCK_FRAME_H)}
       style={frameH != null ? { height: frameH } : undefined}
       data-testid="dock-semi-market"
     >
