@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
+// isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
 
 // GET|POST /api/bagwork/cron/reopen — expire stale claims (multi-winner).
 //
@@ -14,16 +15,6 @@ export const dynamic = "force-dynamic";
 // deadline. Idempotent, capped at 500/run. Same GET+POST + bearer-token auth
 // pattern as /api/callouts/cron/resolve.
 // vercel.json: { "path": "/api/bagwork/cron/reopen", "schedule": "*/15 * * * *" }
-
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = (req.headers.get("authorization") ?? "").toLowerCase();
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET]
-    .filter((t): t is string => !!t)
-    .map((t) => `bearer ${t.toLowerCase()}`);
-  if (tokens.includes(authHeader)) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
-}
 
 async function runExpire() {
   const now = new Date();

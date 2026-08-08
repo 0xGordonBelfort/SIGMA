@@ -1,7 +1,5 @@
-import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { settleEndedAuctions } from "@/lib/auctions/settle";
 
 export const dynamic = "force-dynamic";
@@ -17,28 +15,6 @@ export const runtime = "nodejs";
 // Same GET+POST + bearer-token auth shape as the other crons (constant-time
 // compare per /api/diamonds/cron/reconcile-vault), with an admin fallback.
 // vercel.json: { "path": "/api/auctions/cron/close", "schedule": "* * * * *" }
-
-// Constant-time, exact-case bearer match — the codebase standard (see
-// diamonds/cron/reconcile-vault). Case-folding the header AND the secret before
-// comparing would make the token case-insensitive, throwing away the case bit of
-// every alphabetic character; `includes`/`===` also short-circuits at the first
-// differing byte. Length is compared first because timingSafeEqual throws on a
-// length mismatch; the length itself is not the secret.
-function bearerTokenMatches(authHeader: string, token: string): boolean {
-  const provided = Buffer.from(authHeader);
-  const expected = Buffer.from(`Bearer ${token}`);
-  return provided.length === expected.length && timingSafeEqual(provided, expected);
-}
-
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = req.headers.get("authorization") ?? "";
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET].filter(
-    (t): t is string => !!t
-  );
-  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
-}
 
 async function run() {
   const summary = await settleEndedAuctions();
