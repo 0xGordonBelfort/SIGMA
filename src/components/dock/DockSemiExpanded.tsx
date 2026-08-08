@@ -755,7 +755,20 @@ function DockHeroHeader({
           by a hand-picked -mt-6 — put the art's centre 25.5px ABOVE the
           title's (measured, 1440×900: art cy 130, title cy 155.5). That is
           the misalignment the founder is describing. */}
-      <div className="flex items-start gap-2.5 px-3 pb-2">
+      <div
+        className={cn(
+          "flex gap-2.5 px-3 pb-2",
+          // WITH a band the row is items-start and the tile is PULLED UP into
+          // the band (HERO_ART_LIFT) to reach the title's eye line. With no
+          // band there is nothing above to lift into: the same negative
+          // margin put the tile 18px above the card — and, once the shell
+          // stopped scrolling, above the shell's own top edge, where
+          // overflow-hidden simply cut the top off the graphic (measured: art
+          // top 71 vs shell top 76). Bandless centres the row instead, which
+          // reaches the same eye line without leaving the card.
+          headerRight ? "items-center pt-2" : "items-start"
+        )}
+      >
         {/* `relative z-10` is REQUIRED, not decorative. The tile is pulled
             up into the band above it, so its top physically overlaps the
             band — and the band is a POSITIONED element (`relative`, because
@@ -777,7 +790,7 @@ function DockHeroHeader({
             ended up 25.5px off. */}
         <div
           className={cn("relative z-10 shrink-0 rounded-2xl ring-2", t.ring)}
-          style={{ marginTop: -HERO_ART_LIFT }}
+          style={headerRight ? undefined : { marginTop: -HERO_ART_LIFT }}
         >
           {art}
         </div>
