@@ -628,7 +628,13 @@ export function DockColumn({
             // locked target on tall viewports; shorter screens shrink the
             // shell instead of scrolling the page (round 30, item 1).
             className={cn(
-              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 p-3 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              // Horizontal padding is untouched. The VERTICAL padding is
+              // dropped for a semi-view: that view is a fixed-height column
+              // sized to this box, so 12px top + 12px bottom was 24px the
+              // ticket could not use and the chart/engagement stack was
+              // paying for. The module stack keeps its cushion.
+              dockOverride != null ? "px-3 py-0" : "p-3",
               // The MODULE STACK scrolls — it is an arbitrary, user-ordered
               // list and always has. A SEMI-EXPANDED view does not: it is a
               // fixed-height flex column sized to this shell by
