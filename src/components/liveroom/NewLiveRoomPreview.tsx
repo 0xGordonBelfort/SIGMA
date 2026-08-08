@@ -263,14 +263,22 @@ const INCOMING_SUPERCHATS: {
 // the Bonding Curve or Graduated top-bar WITHOUT going through the Link Token
 // picker. Bonding uses a realistic sub-$69K cap; graduated a large DEX cap.
 const _fairSeed = liveFairLaunches()[0] as FakeSigmaLaunch;
+/** Bench-only host wallet (see the preview tokens below). */
+const PREVIEW_HOST_WALLET = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
 const BONDING_PREVIEW_TOKEN: FakeSigmaLaunch = {
   ..._fairSeed,
   ticker: "SIGMA",
   marketCapUsd: 42_000,
+  // Gives the bench's preview host a wallet so the Buy/Sell bubble overlay's
+  // path is reviewable here. It seeds IDENTITY only — the bubbles themselves
+  // still come from the real /trades endpoint, so this fixture shows none
+  // until that table has fills for this address.
+  creatorWallet: PREVIEW_HOST_WALLET,
 };
 const GRADUATED_PREVIEW_TOKEN: FakeSigmaLaunch = {
   ..._fairSeed,
   ticker: "SIGMA",
+  creatorWallet: PREVIEW_HOST_WALLET,
   marketCapUsd: 1_420_000,
 };
 
@@ -1301,6 +1309,15 @@ export function NewLiveRoomPreview({
         change24h: attachedToken.change24h,
         volumeUsd24h: attachedToken.volumeUsd24h,
         holders: attachedToken.holders,
+        // Buy/Sell bubbles read the trades endpoint by mint and keep only the
+        // HOST's fills. The host of a token's room is its creator, so their
+        // wallet is the launch's creatorWallet, with the mock host's solWallet
+        // as the demo-cohort stand-in. Null → the overlay does not fetch.
+        mint: attachedToken.mint,
+        hostWallet:
+          attachedToken.creatorWallet ??
+          attachedToken.mockHost?.solWallet ??
+          null,
       }
     : null;
 

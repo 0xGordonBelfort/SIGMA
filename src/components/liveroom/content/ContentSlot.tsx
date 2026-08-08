@@ -182,7 +182,150 @@ export type ChartToken = {
   change24h?: number;
   volumeUsd24h?: number;
   holders?: number;
+  /** Mint of the attached launch — the key the trades endpoint is keyed on.
+   *  Absent for a pinned custom ticker, which is why the bubble overlay
+   *  simply does not fetch for one. */
+  mint?: string;
+  /** The HOST's wallet (their Privy/embedded address, else the launch's
+   *  creator address). The bubble overlay renders ONLY this wallet's
+   *  trades — it is "the host's buys and sells", not the whole tape. */
+  hostWallet?: string | null;
 };
+
+/** One of the host's fills, as the bubble overlay needs it. */
+type HostTrade = {
+  id: string;
+  side: "buy" | "sell";
+  /** SOL size of the fill — what the hover tooltip states. */
+  sol: number;
+  usd: number | null;
+  at: number;
+};
+
+/**
+ * The host's buys and sells over the chart (founder).
+ *
+ * ⚠️ REAL FILLS ONLY. It reads GET /api/launchpad/[mint]/trades — the same
+ * endpoint the token page's trade tape uses — and keeps only rows whose
+ * traderAddress matches the host's wallet. There is no fallback: no mint, no
+ * wallet, an empty table or a failed request all render NOTHING. A chart that
+ * invented a green bubble would be asserting the host bought something.
+ *
+ * ⚠️ BUBBLES ARE PLACED BY TIME, NOT BY PRICE. The room's chart is
+ * TradingViewCandles and this overlay sits outside it, so it has no access to
+ * the price scale — x is the fill's position across the fetched window, y is a
+ * fixed band. It is a timeline of the host's fills over the chart, and the
+ * tooltip carries the number; it does not claim to mark the candle it filled
+ * at.
+ */
+function HostTradeBubbles({
+  mint,
+  hostWallet,
+}: {
+  mint: string;
+  hostWallet: string;
+}) {
+  const [trades, setTrades] = useState<HostTrade[]>([]);
+  const [hover, setHover] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setTrades([]);
+    fetch(`/api/launchpad/${encodeURIComponent(mint)}/trades`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { solUsd?: number | null; trades?: unknown[] } | null) => {
+        if (cancelled || !d?.trades) return;
+        const want = hostWallet.toLowerCase();
+        const solUsd = typeof d.solUsd === "number" ? d.solUsd : null;
+        const rows: HostTrade[] = [];
+        for (const raw of d.trades) {
+          const t = raw as Record<string, unknown>;
+          if (String(t.traderAddress ?? "").toLowerCase() !== want) continue;
+          const side = String(t.side ?? "").toLowerCase();
+          if (side !== "buy" && side !== "sell") continue;
+          const sol = Number(t.solLamports ?? 0) / 1e9;
+          if (!Number.isFinite(sol) || sol <= 0) continue;
+          const at = new Date(String(t.createdAt ?? "")).getTime();
+          if (!Number.isFinite(at)) continue;
+          rows.push({
+            id: String(t.id ?? `${side}-${at}`),
+            side,
+            sol,
+            usd: solUsd != null ? sol * solUsd : null,
+            at,
+          });
+        }
+        setTrades(rows);
+      })
+      .catch(() => {
+        /* leave it empty — an outage must not draw a fill that did not happen */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mint, hostWallet]);
+
+  if (trades.length === 0) return null;
+  const times = trades.map((t) => t.at);
+  const min = Math.min(...times);
+  const max = Math.max(...times);
+  const span = max - min || 1;
+
+  return (
+    <div
+      className="absolute inset-0 z-[109] pointer-events-none"
+      data-testid="liveroom-trade-bubbles"
+    >
+      {trades.map((t) => {
+        const pct = ((t.at - min) / span) * 100;
+        const buy = t.side === "buy";
+        return (
+          <div
+            key={t.id}
+            // FOCUSABLE, not hover-only: a tooltip that is the sole carrier of
+            // the fill size has to be reachable without a pointer. Focus and
+            // blur mirror enter and leave exactly.
+            tabIndex={0}
+            role="button"
+            className="absolute -translate-x-1/2 pointer-events-auto rounded-full outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            style={{ left: `${4 + pct * 0.92}%`, top: buy ? "58%" : "72%" }}
+            onMouseEnter={() => setHover(t.id)}
+            onMouseLeave={() => setHover((h) => (h === t.id ? null : h))}
+            onFocus={() => setHover(t.id)}
+            onBlur={() => setHover((h) => (h === t.id ? null : h))}
+          >
+            <span
+              data-testid={`trade-bubble-${t.side}`}
+              className={cn(
+                "flex h-5 w-5 items-center justify-center rounded-full border text-[12px] font-extrabold leading-none shadow-[0_1px_4px_rgba(0,0,0,0.6)]",
+                buy
+                  ? "border-green-300/70 bg-green-500/85 text-black"
+                  : "border-rose-300/70 bg-rose-500/85 text-black"
+              )}
+              aria-label={`${buy ? "Buy" : "Sell"} ${t.sol.toFixed(3)} SOL`}
+            >
+              {buy ? "+" : "−"}
+            </span>
+            {hover === t.id && (
+              <div
+                role="tooltip"
+                data-testid="trade-bubble-tooltip"
+                className="absolute bottom-full left-1/2 mb-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-ink-700 bg-black/95 px-2 py-1 text-[10px] font-bold text-white shadow-xl"
+              >
+                {buy ? "Buy" : "Sell"} {t.sol.toFixed(3)} SOL
+                {t.usd != null && (
+                  <span className="ml-1 text-ink-400">
+                    (${t.usd.toLocaleString(undefined, { maximumFractionDigits: 2 })})
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 // Taller video box: the top cluster now sits in normal flow directly
 // above this panel (small pt-2 cushion), so a bigger height closes the
@@ -5432,6 +5575,10 @@ export function ChartSurface({
   // Is the current chart pinned to the drawer? (drives the pin-dot color)
   const pinnedHere = pinnedCharts.includes(ticker);
 
+  // Buy/Sell bubbles — DEFAULT OFF (founder). Deliberately not persisted:
+  // it is an inspection overlay, not a chart preference.
+  const [showTradeBubbles, setShowTradeBubbles] = useState(false);
+
   return (
     // isolate: contain the reused controls' z-[100]/z-[110] within this
     // surface so the content drawer (z-30 in the panel) still covers them.
@@ -5615,6 +5762,12 @@ export function ChartSurface({
         </div>
       )}
 
+      {/* Host buys/sells over the chart — only when the toggle is on AND the
+          chart is a real launch with a known host wallet. */}
+      {showTradeBubbles && chart?.mint && chart?.hostWallet && (
+        <HostTradeBubbles mint={chart.mint} hostWallet={chart.hostWallet} />
+      )}
+
       {/* ── SEARCH ROW — its OWN eye line, ABOVE the toolbar (founder).
           It used to be the toolbar's last flex child (ml-auto pinned it
           right on the same line as the arrow and the three tools). It now
@@ -5790,6 +5943,8 @@ export function ChartSurface({
             <ChartDrawingToolsDropdown
               activeTool={drawingTool}
               onSelectTool={setDrawingTool}
+              showTradeBubbles={showTradeBubbles}
+              onToggleTradeBubbles={() => setShowTradeBubbles((v) => !v)}
               magnet={magnet}
               onToggleMagnet={() => setMagnet((v) => !v)}
               drawingColor={drawingColor}
