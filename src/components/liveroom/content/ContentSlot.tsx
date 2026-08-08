@@ -77,6 +77,19 @@ import {
   type ChartType,
   type ChartIndicators,
 } from "@/components/charts/TradingViewCandles";
+// The creator-token semi-view's OWN metric primitives, imported rather than
+// re-implemented so the two surfaces cannot format the same number two ways.
+import {
+  // ALIASED: this file already has a local fmtUsdCompact with different
+  // rules ($45 vs $45.00, and no "—" guard) feeding nine pre-existing cells
+  // on the pinned bubbles. Those keep their formatter; the NEW metric row
+  // uses the modal's, which is what "match its metrics layout exactly"
+  // requires — and which is why this is an alias rather than a merge.
+  fmtUsdCompact as dockFmtUsdCompact,
+  fmtCount,
+  StripStat,
+} from "@/components/dock/DockSemiExpanded";
+import { tv2FmtPrice } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 // The EXACT launchpad chart controls reused verbatim: the three top-left
 // dropdowns (drawing tools / chart type / indicators) + the interactive
 // drawing overlay.
@@ -160,6 +173,15 @@ export type ChartToken = {
   up: boolean;
   priceUsd?: number;
   ticker: string;
+  /* ── The creator-token modal's metric set, carried onto the room's chart
+     (founder 2026-08-07: "match its metrics layout exactly"). All four are
+     the attached launch row's OWN figures — the room fabricates none of
+     them, and each cell renders "—" through the shared formatters when its
+     field is absent (a pinned custom ticker has no launch row). ── */
+  marketCapUsd?: number;
+  change24h?: number;
+  volumeUsd24h?: number;
+  holders?: number;
 };
 
 // Taller video box: the top cluster now sits in normal flow directly
@@ -5533,9 +5555,74 @@ export function ChartSurface({
           can't bleed through it; the EXPANDED icons, search bar, and their
           menus also render at full opacity so they read clearly over any
           chart / video / timeframe. */}
+      {/* ── METRIC HEADER — the creator-token modal's row, verbatim ────────
+          MCap · value · 24h change, same sizes, same weights, same green/red
+          hexes (#4ade80 / #fb7185), reading the attached launch row's own
+          figures. Absolutely positioned so the VIDEO PANE IS NOT RESIZED —
+          PANEL_HEIGHT_PX is untouched and this rides over the chart canvas.
+          pointer-events-none so drawing/pan still work underneath. */}
+      {chart?.marketCapUsd != null && (
+        <div
+          className={cn(
+            "absolute left-2 right-2 top-2 z-[112] flex items-baseline gap-1.5 pointer-events-none transition-opacity duration-300",
+            superChatActive && "opacity-0"
+          )}
+          data-testid="liveroom-chart-metrics"
+        >
+          <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
+            MCap
+          </span>
+          <span className="truncate text-[19px] font-extrabold leading-none tabular-nums text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
+            {dockFmtUsdCompact(chart.marketCapUsd)}
+          </span>
+          {chart.change24h != null && (
+            <span
+              className={cn(
+                "shrink-0 text-[12px] font-extrabold tabular-nums [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]",
+                chart.change24h >= 0 ? "text-[#4ade80]" : "text-[#fb7185]"
+              )}
+            >
+              {chart.change24h >= 0 ? "+" : ""}
+              {chart.change24h.toFixed(1)}%
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* ── STAT STRIP — the same three cells under the chart: Price, 24h Vol,
+          Holders, through the modal's own StripStat. Sits above the chart's
+          volume/time axis rather than in flow, again so the pane keeps its
+          exact height. ── */}
+      {chart?.marketCapUsd != null && (
+        <div
+          className={cn(
+            "absolute inset-x-2 bottom-2 z-[112] grid grid-cols-3 divide-x divide-white/[0.05] rounded-lg border border-white/[0.06] bg-black/70 px-1 backdrop-blur-sm pointer-events-none transition-opacity duration-300",
+            superChatActive && "opacity-0"
+          )}
+          data-testid="liveroom-chart-strip"
+        >
+          <StripStat label="Price" value={tv2FmtPrice(chart.priceUsd ?? 0)} />
+          <StripStat
+            label="24h Vol"
+            value={
+              chart.volumeUsd24h != null ? dockFmtUsdCompact(chart.volumeUsd24h) : "—"
+            }
+          />
+          <StripStat
+            label="Holders"
+            value={chart.holders != null ? fmtCount(chart.holders) : "—"}
+          />
+        </div>
+      )}
+
       <div
         className={cn(
-          "absolute left-2 right-2 top-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
+          // ONE EYE LINE LOWER when the metric header is showing (founder):
+          // the arrow used to share top-2 with it and would have sat on top
+          // of the MCap figure. 30px is that header's own line box, so the
+          // control bar clears it exactly and covers nothing.
+          "absolute left-2 right-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
+          chart?.marketCapUsd != null ? "top-[38px]" : "top-2",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
           // back in.
@@ -5737,7 +5824,12 @@ export function ChartSurface({
           title={pinnedHere ? "Chart pinned to drawer" : "Pin chart to drawer"}
           // Tight hit box (no padding) so it blocks as little of the chart's
           // drag-to-rescale right price axis as possible in this corner.
-          className="absolute bottom-[11px] right-[11px] z-[110] leading-none pointer-events-auto"
+          // Lifted clear of the metric strip when one is showing — the strip
+          // owns the bottom inset now, and the dot used to share it.
+          className={cn(
+            "absolute right-[11px] z-[110] leading-none pointer-events-auto",
+            chart?.marketCapUsd != null ? "bottom-[42px]" : "bottom-[11px]"
+          )}
         >
           <span
             className="block rounded-full transition-all duration-200"

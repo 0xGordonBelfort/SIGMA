@@ -1294,6 +1294,13 @@ export function NewLiveRoomPreview({
         up: attachedToken.change24h >= 0,
         priceUsd: attachedToken.priceUsd,
         ticker: attachedToken.ticker,
+        // The metric row the chart pane now renders (founder): the attached
+        // launch row's OWN figures, straight through — the pane fabricates
+        // nothing and hides a cell whose field is missing.
+        marketCapUsd: attachedToken.marketCapUsd,
+        change24h: attachedToken.change24h,
+        volumeUsd24h: attachedToken.volumeUsd24h,
+        holders: attachedToken.holders,
       }
     : null;
 
