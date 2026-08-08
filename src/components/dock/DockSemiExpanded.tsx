@@ -462,7 +462,9 @@ const NO_CALLOUTS: Tv2CalloutRow[] = [];
 
 /* ── Formatting ─────────────────────────────────────────────────── */
 
-function fmtUsdCompact(n: number): string {
+/** Shared with the live room's chart pane (ContentSlot) so the two
+ *  surfaces cannot print the same figure two ways. */
+export function fmtUsdCompact(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "—";
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
@@ -470,7 +472,7 @@ function fmtUsdCompact(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-function fmtCount(n: number): string {
+export function fmtCount(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "—";
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
@@ -1777,7 +1779,9 @@ function DockFact({
  *  tabular-nums — 27px cheaper, which on the Creators view is the
  *  difference between the trade ticket sitting above the fold and below
  *  it. `title` carries the long form for the cells that have one. */
-function StripStat({
+/** The chart card's hairline stat cell. Exported for the live room, which
+ *  renders the identical strip under its chart. */
+export function StripStat({
   label,
   value,
   tone,
