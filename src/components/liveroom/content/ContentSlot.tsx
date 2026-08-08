@@ -5770,14 +5770,17 @@ export function ChartSurface({
         </button>
 
         {/* TOOL group: crosshair (drawing tools) + RSI/indicators + candle/line
-            chart-type & timeframe. `ml-auto` pins these to the RIGHT of the
-            row (founder: "keep the left expand arrow and the three tools on
-            the right") — the search that used to hold that edge now lives on
-            the line above. Hidden on collapse, same as before. */}
+            chart-type & timeframe. They EXPAND RIGHT OUT OF THE ARROW and
+            stay grouped with it on the LEFT — that adjacency is the point of
+            the control (the arrow opens the icons next to itself), so there
+            is no ml-auto here. A previous pass read "the three tools on the
+            right" as the row's right edge and pinned them there, which broke
+            the arrow-to-icons relationship; the search is what holds the
+            right edge, one line up. Hidden on collapse, same as before. */}
         <div
           inert={!controlsOpen}
           className={
-            "ml-auto flex items-center gap-1.5 min-w-0 justify-end transition-all duration-300 ease-out " +
+            "flex items-center gap-1.5 min-w-0 transition-all duration-300 ease-out " +
             (controlsOpen
               ? "max-w-[380px] opacity-100 pointer-events-auto"
               : "max-w-0 opacity-0 pointer-events-none")
