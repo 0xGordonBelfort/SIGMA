@@ -12,10 +12,21 @@
 
 import { useEffect } from "react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
+import { useTopBarSlots } from "@/components/chrome/TopBarContext";
 import { Tv2TokenProvider, type Tv2TokenData } from "./tokenContext";
 import { TradeViewV2 } from "./TradeViewV2";
 
+// Module-level so the identity is stable (useTopBarSlots re-registers on any
+// object change). TradeViewV2 mounts its OWN SigmaTopBar copy, so the routes
+// this wrapper hosts (/trade-view-v2 and /trade-view-v2/[mint]) rendered TWO
+// stacked platform bars — TopBarContext's doctrine is that full-frame views
+// that bring their own chrome register `hidden` instead. The Terminal's ?v2=
+// path renders <TradeViewV2/> directly and keeps LaunchpadPageLayout's own
+// registration, so the two registrants never overlap.
+const OWN_CHROME_SLOTS = { hidden: true } as const;
+
 export function TradeViewV2Preview({ token }: { token: Tv2TokenData }) {
+  useTopBarSlots(OWN_CHROME_SLOTS);
   const { setRightRail, setWideMode } = useRightRailOverride();
   useEffect(() => {
     setRightRail(<div aria-hidden />);

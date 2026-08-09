@@ -2565,10 +2565,18 @@ export function DexScreener({
 
             pointer-events-none on the grid so the empty cells never swallow a
             click meant for the bar; re-enabled on the button alone. */}
+        {/* Clip box: the min-w grid below is WIDER than the nav row on
+            laptop viewports (<~1740px) and used to ride over the right
+            cluster. Clipping here makes the teardrop pan and disappear
+            in lockstep with its table column — the same behavior the
+            scroller gives the column itself. */}
         <div
           aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 h-10 overflow-hidden"
+        >
+        <div
           className={cn(
-            "pointer-events-none absolute left-0 top-0 h-10 w-full",
+            "pointer-events-none h-10 w-full",
             compact ? "min-w-[1520px]" : "min-w-[1440px]"
           )}
           // paddingRight reserves the scrollbar the table gives up, so this
@@ -2605,18 +2613,24 @@ export function DexScreener({
             </div>
           </div>
         </div>
+        </div>
 
         {/* Time Range — sits directly under the top-nav "DEX" tab (where the
-            sub-tabs used to start) and controls the whole table. */}
+            sub-tabs used to start) and controls the whole table. ml-[221px]
+            also CLEARS the absolute far-left cluster (40px slot + toggle +
+            Filter ≈ 218px), so it cannot shrink — narrow widths compress the
+            flowing content to its right instead. */}
         <div className="ml-[221px] shrink-0">
           <TimeRangeSelector value={volWindow} onChange={setVolWindow} />
         </div>
 
-        {/* sub-tab pill — flows right from the Time Range selector. */}
+        {/* sub-tab pill — flows right from the Time Range selector.
+            min-w-0 + overflow-x-auto: on laptop widths the strip compresses
+            and pans instead of shoving the right cluster off-screen. */}
         <div
           role="tablist"
           aria-label="DEX views"
-          className="inline-flex gap-1 rounded-xl border border-ink-700 bg-ink-800 p-1"
+          className="inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
         >
           {DEX_SUBTABS.map((t) => {
             const Icon = SUBTAB_ICON[t.key];
@@ -2635,11 +2649,14 @@ export function DexScreener({
         {/* RIGHT cluster — evenly spaced (gap-3): Volume → TXNS. (Round 27:
             the Liquidity teardrop moved to the FAR-LEFT group.) The bubbles
             update with the selected Time Range. */}
-        <div className="ml-auto inline-flex items-center gap-3">
-          {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled to
-              the selected Time Range. */}
-          <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
-          <NavStat label={`${volWindow} TXNS`} value={fmtCompact(totalTxns)} />
+        <div className="ml-auto inline-flex shrink-0 items-center gap-3">
+          {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled
+              to the selected Time Range. Informational, so they yield first:
+              hidden below 1440px where the row runs out of width. */}
+          <span className="hidden items-center gap-3 min-[1440px]:inline-flex">
+            <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
+            <NavStat label={`${volWindow} TXNS`} value={fmtCompact(totalTxns)} />
+          </span>
 
           {/* Round 20: the Instant Buy toggle + amount cluster is GONE —
               the header ⚡ Trade Settings panel is the single Quick Buy

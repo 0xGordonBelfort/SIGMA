@@ -576,7 +576,12 @@ function TokenHeader() {
   }
   return (
     <div className={cx(CARD, "p-4")}>
-      <div className="flex items-start gap-4">
+      {/* flex-wrap + the identity column's 260px floor: when the header's
+          fixed companions (163px pfp + 354px CommunityCard) leave the
+          flexible identity column less than ~260px, the CommunityCard wraps
+          to its own row instead of crushing the title to a vertical sliver
+          (measured 81px at a 1280 viewport). Wide layouts never wrap. */}
+      <div className="flex flex-wrap items-start gap-4">
         {/* Profile picture — larger so it fills the header height (with the p-4
             card padding giving consistent 16px top/bottom spacing). Retains the
             Sigma Terminal DEX hover-preview (ported from DexAvatar) — on hover a
@@ -628,7 +633,7 @@ function TokenHeader() {
 
         {/* Identity — CHANGE #1: compact; the title, creator line, icon row and
             actions all fit within the pfp height (spread via justify-between). */}
-        <div className="flex min-w-0 flex-1 flex-col justify-between self-stretch py-0.5">
+        <div className="flex min-w-[260px] flex-1 flex-col justify-between self-stretch py-0.5">
           {/* Line 1 — title + ticker + Solana badge (CHANGE #2: Solana moved here) */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <h1 className="text-[24px] font-bold leading-none text-white">{TOKEN.name}</h1>
@@ -738,7 +743,9 @@ function TokenHeader() {
 function MarketCapBlock() {
   const TOKEN = useTv2Display();
   return (
-    <div className="flex items-start justify-between gap-6">
+    // flex-wrap: the fixed 400px BondingBar drops to its own line when the
+    // squeezed left column can't hold it beside the ~215px headline.
+    <div className="flex flex-wrap items-start justify-between gap-6">
       <div>
         <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#8b938b]">
           Market cap. <ArrowLeftRight size={12} />
@@ -1920,7 +1927,12 @@ function HoldersPanel() {
             </div>
 
             {/* Table */}
-            <div className="mt-4">
+            {/* overflow-x-auto + a 520px floor: the seven-track grid's label
+                min-content (~490px) spilled out of the squeezed left column
+                below ~1310px viewports with no scroll. Header and rows share
+                the min-w so the sticky column alignment can't drift. */}
+            <div className="mt-4 overflow-x-auto">
+              <div className="min-w-[520px]">
               <div className="grid grid-cols-[minmax(150px,1.3fr)_1fr_1fr_1fr_1fr_1fr_32px] items-center border-b border-[#1e211e] pb-2 text-[12.5px] font-medium text-[#8b938b]">
                 <span>Holder</span>
                 <span className="text-center">% of supply</span>
@@ -2027,6 +2039,7 @@ function HoldersPanel() {
                     : `Live from chain, top ${holders.rows.length} by balance (curve vault excluded). Entry mcap, PnL, diamonds and hearts aren't indexed per-holder yet.`}
                 </p>
               )}
+              </div>
             </div>
           </>
         ) : (
