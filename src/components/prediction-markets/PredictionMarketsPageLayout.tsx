@@ -399,7 +399,9 @@ export function PredictionMarketsPageLayout({
           hasPaperMarkets={markets.some(isPaperMarket)}
         />
       )}
-      {/* Card grid */}
+      {/* Card grid — the @container wrapper anchors the grid classes'
+          @[...]px column tiers to this column's width. */}
+      <div className="@container">
       <div
         data-testid="predictions-cue-grid"
         // Round 42: three tiers, not two — dock open + narrow = 3, dock
@@ -576,6 +578,7 @@ export function PredictionMarketsPageLayout({
           </div>
         );
       })}
+      </div>
       </div>
       <CreatePredictionComposer
         open={suggestOpen}

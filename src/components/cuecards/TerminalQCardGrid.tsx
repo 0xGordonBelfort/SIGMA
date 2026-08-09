@@ -96,6 +96,10 @@ export function TerminalQCardGrid({
           (see DOCK_GRID_4COL_MIN_PX for the measurement) — at 1440 the
           old flat 4/row was rendering 98.75px tracks against the locked
           card grammar's 200px minimum. */}
+      {/* @container anchors the grid classes' @[...]px column tiers to THIS
+          column's width (works identically inside AppShell's main and the
+          standalone preview shells). */}
+      <div className="@container">
       <div
         className={cn(
           "py-3",
@@ -160,6 +164,7 @@ export function TerminalQCardGrid({
             </div>
           );
         })}
+      </div>
       </div>
       {toastPortal}
     </>

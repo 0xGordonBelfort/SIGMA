@@ -52,7 +52,14 @@ export const CUE_GRID_CLASS =
  *  only users); the token-pages-preview grids (CUE_GRID_CLASS) and the
  *  board are untouched. */
 export const CUE_GRID_5COL_CLASS =
-  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 min-[1100px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[60px]";
+  // CONTAINER-query tiers (round: responsive audit). The old viewport tiers
+  // ignored the ~333px the left nav + gutters take from this grid's column,
+  // so 1100–1439px viewports held 5 tracks at ~117–160px — far under the
+  // 200px minimum the locked grammar declares. Thresholds are the exact
+  // column widths where N tracks clear 200px (N·200 + (N−1)·16 + 120px
+  // cushion). Hosts must sit under an `@container` ancestor — both grid
+  // consumers declare one on their board column.
+  "grid grid-cols-2 @[752px]:grid-cols-3 @[968px]:grid-cols-4 @[1184px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[60px]";
 
 /** The DOCK-OPEN variant of the Terminal cue grid (round 42; replaces
  *  round 29/35's flat CUE_GRID_4COL_CLASS, which had no consumers left).
@@ -80,7 +87,15 @@ export const CUE_GRID_5COL_CLASS =
  *  tracks clear 200px. Same gaps and the same px-[60px] cushion as its
  *  siblings, so only the column count differs. */
 export const CUE_GRID_DOCK_OPEN_CLASS =
-  "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-3 min-[1850px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px]";
+  // Same container-query math as CUE_GRID_5COL_CLASS above. @[968px] lands
+  // where 4 tracks clear the 200px minimum — with the dock extended
+  // (column = viewport − 877) that resolves at a ~1845px viewport, i.e.
+  // the same threshold DOCK_GRID_4COL_MIN_PX documented, now expressed in
+  // the coordinate system that stays correct if the dock or nav change
+  // width. Divergence from the round-42 note: below a 752px column this
+  // steps to 2 (not 3) — three sub-160px cards violate the locked 200px
+  // card minimum, which wins over the tier count.
+  "grid grid-cols-2 @[752px]:grid-cols-3 @[968px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px]";
 
 /** The 3-per-row variant, for the For You feed's Creators tab (founder
  *  2026-08-05: match the Terminal's Creators tab; 2026-08-06: three to a row,
