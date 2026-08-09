@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/Button";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { FundWalletModal } from "@/components/wallet/FundWalletModal";
+import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
 import { DEMO_MODE } from "@/lib/demoMode";
 
 /**
@@ -116,6 +117,7 @@ export function SigmaWalletSection({
   // explicitly-Sigma funding flow with both Apple Pay/Card (when
   // Privy is wired) and a direct send-to-address fallback.
   const [fundOpen, setFundOpen] = useState(false);
+  const [changeOpen, setChangeOpen] = useState(false);
 
   // ── Address resolution ─────────────────────────────────────
   // Privy live → Prisma persisted. The synthetic demo address only
@@ -218,6 +220,29 @@ export function SigmaWalletSection({
           View Wallet Address
         </Button>
       </div>
+
+      {/* Re-pairing. An account and a wallet are 1:1 and the pairing used to
+          be write-once in practice: signup set it and no surface could ever
+          change it, stranding anyone who lost access to a wallet or wanted
+          payouts elsewhere. Kept visually quieter than Fund / View because
+          it is the rare, deliberate action — and it is a payout destination,
+          so the modal makes the user read the new address back before it
+          writes. Not gated on an existing address: an account that somehow
+          has none still needs a way to pair one. */}
+      <button
+        type="button"
+        onClick={() => setChangeOpen(true)}
+        className="mt-2 w-full rounded-lg border border-ink-700 px-3 py-2 text-[12px] font-semibold text-ink-300 transition hover:border-ink-600 hover:text-white"
+      >
+        Change wallet address
+      </button>
+
+      {changeOpen && (
+        <ChangeWalletModal
+          currentAddress={realAddress}
+          onClose={() => setChangeOpen(false)}
+        />
+      )}
 
       {addressOpen && (
         <AddressModal
