@@ -227,6 +227,15 @@ export function useOptionalLiveRoom(): LiveRoomContextValue | null {
 }
 
 /** The persistent room mount + all three surfaces. Mounted once by AppShell. */
+// The LOCKED room composition (520×910 modal-parity shell) and the height of
+// the surface-chrome strip above it. The dock surface scales this fixed
+// composition rather than reflowing it; AppShell's dockRoomActive column
+// width is derived from the same numbers (520/910 = 0.5714286, +24px gutter)
+// — keep them in sync.
+const DOCK_ROOM_W = 520;
+const DOCK_ROOM_H = 910;
+const DOCK_STRIP_H = 36;
+
 export function LiveRoomHost({
   currentUser,
 }: {
@@ -250,6 +259,10 @@ export function LiveRoomHost({
     width: number;
     height: number;
   } | null>(null);
+  // The room's fullscreen/theater state, reported upward. While true the dock
+  // stage drops its scale transform — a transform ancestor would trap the
+  // frame's `fixed inset-0` fullscreen inside the dock box.
+  const [roomFullscreen, setRoomFullscreen] = useState(false);
   useEffect(() => {
     if (surface !== "dock" || !dockSlotEl) {
       setDockRect(null);
@@ -309,27 +322,44 @@ export function LiveRoomHost({
   };
   let wrapCls = "fixed flex flex-col";
   let wrapStyle: React.CSSProperties = centeredBoxStyle;
+  // Dock surface: the room keeps its LOCKED 520×910 composition and the whole
+  // thing transform-scales to fit the column (AppShell narrows the column to
+  // hug this same scale — see the aside's dockRoomActive width). 1 on tall
+  // viewports; height-driven below ~1022px tall. Width term guards rounding.
+  let dockScale = 1;
+  if (surface === "dock" && dockRect) {
+    dockScale = Math.min(
+      1,
+      (dockRect.width - 16) / DOCK_ROOM_W,
+      (dockRect.height - 16 - DOCK_STRIP_H) / DOCK_ROOM_H
+    );
+  }
   if (surface === "modal") {
     wrapCls = "fixed z-[119] flex flex-col";
     wrapStyle = centeredBoxStyle;
   } else if (surface === "dock") {
-    // Positioned over the measured dock column. Hidden until measured.
+    // Positioned over the measured dock column, hugging the scaled room
+    // exactly (strip + 910·s) so there is nothing left over to scroll.
+    // Hidden until measured.
     wrapCls = "fixed z-[85] flex flex-col";
-    wrapStyle = dockRect
-      ? {
-          left: dockRect.left + 8,
-          top: dockRect.top + 8,
-          width: dockRect.width - 16,
-          height: dockRect.height - 16,
-        }
-      : {
-          ...centeredBoxStyle,
-          opacity: 0,
-          // visibility:hidden is INHERITED, so (unlike pointer-events:none) a
-          // descendant can't re-enable hit-testing — the parked box never
-          // becomes an invisible click trap over the page.
-          visibility: "hidden",
-        };
+    if (dockRect) {
+      const scaledW = Math.round(DOCK_ROOM_W * dockScale);
+      wrapStyle = {
+        left: dockRect.left + (dockRect.width - scaledW) / 2,
+        top: dockRect.top + 8,
+        width: scaledW,
+        height: DOCK_STRIP_H + Math.round(DOCK_ROOM_H * dockScale),
+      };
+    } else {
+      wrapStyle = {
+        ...centeredBoxStyle,
+        opacity: 0,
+        // visibility:hidden is INHERITED, so (unlike pointer-events:none) a
+        // descendant can't re-enable hit-testing — the parked box never
+        // becomes an invisible click trap over the page.
+        visibility: "hidden",
+      };
+    }
   } else {
     // minimized → park the room (mounted, but visibility:hidden so it's fully
     // non-interactive AND can't trap clicks) so audio and state survive; the
@@ -393,21 +423,42 @@ export function LiveRoomHost({
           </div>
         </div>
         <div className="flex-1 min-h-0">
-          {/* key={roomId} forces a FRESH room instance only on a genuine room
-              SWITCH (A → B). It deliberately does NOT include `surface`, so
-              minimize / dock / modal transitions keep the SAME instance mounted
-              — that's what preserves state (and, once wired, audio). */}
-          <NewLiveRoomPreview
-            key={roomId}
-            currentUser={currentUser}
-            embedded
-            roomId={roomId}
-            roomMeta={meta}
-            openChatSignal={openChatSignal}
-            paused={surface === "minimized"}
-            onMinimize={minimize}
-            onClose={close}
-          />
+          {/* Scale stage — ALWAYS in the tree (every surface), so the room's
+              tree position never changes and surface switches never remount
+              it. Only its style varies: on the dock surface the room lays out
+              at its locked 520×910 and the stage transform-scales the whole
+              composition to fit — full bleed, no internal reflow, nothing to
+              scroll. Everywhere else (and while the room reports fullscreen,
+              which must escape to the viewport) it is a plain 100% box. */}
+          <div
+            style={
+              surface === "dock" && dockRect && !roomFullscreen
+                ? {
+                    width: DOCK_ROOM_W,
+                    height: DOCK_ROOM_H,
+                    transform: `scale(${dockScale})`,
+                    transformOrigin: "top left",
+                  }
+                : { width: "100%", height: "100%" }
+            }
+          >
+            {/* key={roomId} forces a FRESH room instance only on a genuine room
+                SWITCH (A → B). It deliberately does NOT include `surface`, so
+                minimize / dock / modal transitions keep the SAME instance mounted
+                — that's what preserves state (and, once wired, audio). */}
+            <NewLiveRoomPreview
+              key={roomId}
+              currentUser={currentUser}
+              embedded
+              roomId={roomId}
+              roomMeta={meta}
+              openChatSignal={openChatSignal}
+              paused={surface === "minimized"}
+              onMinimize={minimize}
+              onClose={close}
+              onFullscreenChange={setRoomFullscreen}
+            />
+          </div>
         </div>
       </div>
 

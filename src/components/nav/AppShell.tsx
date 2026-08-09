@@ -593,8 +593,19 @@ export function DockColumn({
       className={cn(
         "hidden min-[1440px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-hidden",
         "transition-[width] duration-300 ease-out",
-        showExtended ? "w-[544px]" : "w-0"
+        !dockRoomActive && (showExtended ? "w-[544px]" : "w-0")
       )}
+      // A docked live room keeps its locked 520×910 composition and
+      // transform-scales to the column height (LiveRoomHost). The column
+      // hugs that scaled width — full bleed, no letterbox gutters — using
+      // the same arithmetic: room width 520·min(1,(100vh−112px)/910), plus
+      // a 24px gutter. 112 = 60px shell bar + 16px insets + 36px strip;
+      // 0.5714286 = 520/910. ≥1022px-tall viewports resolve to today's 544.
+      style={
+        dockRoomActive
+          ? { width: "calc(min(520px, (100vh - 112px) * 0.5714286) + 24px)" }
+          : undefined
+      }
     >
       {/* Inner box: the column's old chrome (padding + left border +
           internal scroll) at a FIXED 544px, plus a transform tween that
