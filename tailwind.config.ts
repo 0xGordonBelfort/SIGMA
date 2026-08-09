@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import containerQueries from "@tailwindcss/container-queries";
 
 const config: Config = {
   content: ["./src/**/*.{ts,tsx}"],
@@ -45,7 +46,11 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  // container-queries was in package.json but never registered, so every
+  // `@container` / `@[...px]:` class in the tree (AppShell's main column,
+  // TokenTradingView's wide tiers, the cue-grid column tiers) was silently
+  // inert. The cue grids' column counts depend on it.
+  plugins: [containerQueries],
 };
 
 export default config;
