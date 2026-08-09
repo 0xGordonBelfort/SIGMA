@@ -54,7 +54,7 @@ import {
   Users,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
-import { useDockUx } from "@/components/dock/DockUxContext";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
@@ -817,6 +817,10 @@ export function LaunchpadPageLayout({
     setDockOverride,
     setDockExtended: setDockExtendedUx,
   } = useDockUx();
+  // The dock column only mounts at >=1440px — below that a cue-card click
+  // must fall back to the V2 trade view instead of populating a column
+  // that isn't there (useDockOrModal's principle: never do nothing).
+  const wideDesktop = useWideDesktop();
   // Predictions' in-embed MarketViewV2 takeover (child state) — the OPEN
   // MARKET is reported up (round 36: not just a boolean) so the dock bows
   // out beside the full market page AND the Live Spaces drawer can scope
@@ -1648,6 +1652,13 @@ export function LaunchpadPageLayout({
                 // effect above renders it from this selection). The full
                 // view is the semi-view's ⤢ Expand.
                 onOpenLaunch={(l) => {
+                  // No dock column below 1440px — the in-dock ticket has
+                  // nowhere to render, so route straight to the V2 trade
+                  // view instead of silently setting dock state.
+                  if (!wideDesktop) {
+                    openToken(terminalEntryFromLaunch(l));
+                    return;
+                  }
                   setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
                   setDockExtendedUx(true);
                 }}
