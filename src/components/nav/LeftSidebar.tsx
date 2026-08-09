@@ -85,6 +85,8 @@ import {
   Megaphone,
   Wallet,
   Gem,
+  ChevronsLeft,
+  ChevronsRight,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
@@ -186,6 +188,43 @@ export function LeftSidebar({
   // nothing.
   const [maxOpen, setMaxOpen] = useState(false);
   const wideDesktop = useWideDesktop();
+  // ── Icons-only collapse below 1440px (founder-directed 2026-08-09) ──
+  // At laptop widths the 288px labeled rail is what starves wide surfaces
+  // (Trenches board + dock, the DEX screener). Below 1440 the rail drops
+  // to a 76px icon column; the top-right chevron toggle pins it back open
+  // (persisted). At >=1440 nothing changes — the toggle doesn't render and
+  // the rail is the exact w-72 it has always been.
+  const [navPinned, setNavPinned] = useState(false);
+  useEffect(() => {
+    try {
+      setNavPinned(localStorage.getItem("sigma:nav-pinned") === "1");
+    } catch {
+      /* private mode — session-only default. */
+    }
+  }, []);
+  // Collapse at <=1440 INCLUSIVE (own query, not useWideDesktop's
+  // min-width:1440): a fullscreen 13" MacBook viewport is exactly 1440,
+  // and that's the device this exists for — at 1440 with the 288px rail
+  // the DEX row can't fit, with the 76px rail it does.
+  const [navWide, setNavWide] = useState(true);
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1441px)");
+    const apply = () => setNavWide(mql.matches);
+    apply();
+    mql.addEventListener("change", apply);
+    return () => mql.removeEventListener("change", apply);
+  }, []);
+  const navCollapsed = !navWide && !navPinned;
+  const toggleNavPinned = () =>
+    setNavPinned((p) => {
+      const next = !p;
+      try {
+        localStorage.setItem("sigma:nav-pinned", next ? "1" : "0");
+      } catch {
+        /* private mode — session-only. */
+      }
+      return next;
+    });
   const { pageDock, dockOverride, setDockOverride, setDockExtended } =
     useDockUx();
   const dockAvailable = wideDesktop && (isDockPath(pathname ?? "") || pageDock);
@@ -309,21 +348,60 @@ export function LeftSidebar({
 
   return (
     <aside
-      className="hidden lg:flex flex-col w-72 shrink-0 sticky top-0 h-screen bg-ink-900 overflow-hidden"
+      className={cn(
+        "hidden lg:flex relative flex-col shrink-0 sticky top-0 h-screen bg-ink-900 overflow-hidden",
+        navCollapsed ? "w-[76px] sigma-nav-collapsed" : "w-72"
+      )}
       aria-label="Primary navigation"
     >
+      {navCollapsed && (
+        // Collapsed-mode label/badge suppression, scoped by the root class.
+        // Targeting span.flex-1 (every nav row's label) + its trailing
+        // siblings (count pills, chips) keeps the icon tiles — whatever
+        // element they render as — untouched.
+        <style
+          dangerouslySetInnerHTML={{
+            __html: `
+.sigma-nav-collapsed nav span.flex-1, .sigma-nav-collapsed nav span.flex-1 ~ * { display: none }
+.sigma-nav-collapsed nav :is(a,button) { justify-content: center; padding-left: 0.25rem; padding-right: 0.25rem; gap: 0 }
+`,
+          }}
+        />
+      )}
+      {/* Top-right collapse/expand toggle — laptop widths only. */}
+      {!navWide && (
+        <button
+          type="button"
+          onClick={toggleNavPinned}
+          aria-label={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+          title={navCollapsed ? "Expand navigation" : "Collapse navigation"}
+          className="absolute right-1.5 top-1.5 z-20 inline-flex h-7 w-7 items-center justify-center rounded-lg border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
+        >
+          {navCollapsed ? <ChevronsRight size={14} /> : <ChevronsLeft size={14} />}
+        </button>
+      )}
       {/* ── FIXED HEADER — identity tile ──────────────────────────── */}
-      <div className="shrink-0 px-4 pt-4 pb-3 border-b border-ink-700/60">
+      <div
+        className={cn(
+          "shrink-0 border-b border-ink-700/60",
+          navCollapsed ? "px-2 pt-10 pb-3" : "px-4 pt-4 pb-3"
+        )}
+      >
         <Link
           href={`/profile/${username}`}
-          className="flex items-center gap-3 min-w-0 -mx-2 px-2 py-2 rounded-2xl transition-all duration-150 ease-out hover:bg-white/[0.08] active:scale-[0.99]"
+          title={navCollapsed ? `@${username}` : undefined}
+          className={cn(
+            "flex items-center gap-3 min-w-0 -mx-2 px-2 py-2 rounded-2xl transition-all duration-150 ease-out hover:bg-white/[0.08] active:scale-[0.99]",
+            navCollapsed && "justify-center gap-0"
+          )}
         >
           <Avatar
             src={avatarUrl ?? null}
             alt={username}
-            size={48}
+            size={navCollapsed ? 40 : 48}
             className="!rounded-2xl shrink-0"
           />
+          {!navCollapsed && (
           <div className="min-w-0">
             <div className="flex items-center gap-1 text-[15px] font-extrabold text-white">
               <span className="truncate">
@@ -351,6 +429,7 @@ export function LeftSidebar({
               </span>
             </div>
           </div>
+          )}
         </Link>
       </div>
 
@@ -367,6 +446,7 @@ export function LeftSidebar({
               <Fragment key={item.href}>
                 <Link
                   href={item.href}
+                  title={navCollapsed ? item.label : undefined}
                   // Premium hover idiom shared across every nav row:
                   // - `transition-all duration-150 ease-out` for a
                   //   snappy, not-sluggish reveal
@@ -568,6 +648,25 @@ export function LeftSidebar({
           surface does after a linked-account switch — server
           components re-fetch with the new session cookies. */}
       <div className="shrink-0 px-3 pt-3 pb-4 border-t border-ink-700/60">
+        {navCollapsed ? (
+          // Collapsed footer: one green "+" that EXPANDS the rail (creating
+          // is a two-step below 1440 — expand, then Create). The full
+          // CreateMenu/AccountSwitcherFooter/utility-grid cluster renders
+          // only expanded, so none of those frozen internals need a
+          // compact variant.
+          <div className="flex flex-col items-center">
+            <button
+              type="button"
+              onClick={toggleNavPinned}
+              aria-label="Expand navigation to create"
+              title="Create — expands navigation"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-green-400 text-black transition hover:bg-green-300 active:scale-95"
+            >
+              <Plus size={18} strokeWidth={2.5} />
+            </button>
+          </div>
+        ) : (
+        <>
         {/* Universal Create button — pinned at the bottom of the rail,
             directly above the footer counter. Visible on every page.
             Opens a dropdown of the four creation flows (opens UPWARD
@@ -687,6 +786,8 @@ export function LeftSidebar({
           </button>
           <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
         </div>
+        </>
+        )}
       </div>
     </aside>
   );

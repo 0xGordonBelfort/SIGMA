@@ -21,6 +21,13 @@
       "runtimeArgs": ["run", "dev", "--", "-p", "3060"],
       "port": 3060,
       "autoPort": false
+    },
+    {
+      "name": "sigma-3070",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--", "-p", "3070"],
+      "port": 3070,
+      "autoPort": false
     }
   ]
 }
