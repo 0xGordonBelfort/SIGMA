@@ -35,10 +35,10 @@ function assert(cond: boolean, label: string) {
 
 async function main() {
   const indexer = await import(
-    "/Users/maxgains/Documents/Claude/Projects/sigma app 1/scripts/sigma-indexer"
+    "./scripts/sigma-indexer"
   );
   const dex = await import(
-    "/Users/maxgains/Documents/Claude/Projects/sigma app 1/src/lib/solana/dexPrograms"
+    "./src/lib/solana/dexPrograms"
   );
 
   // ── Build the borsh buffer by hand, exact Rust field order ──
