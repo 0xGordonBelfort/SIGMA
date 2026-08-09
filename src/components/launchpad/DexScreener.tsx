@@ -118,6 +118,35 @@ const DEX_GRID =
 // (the icon grid flattens to a single row of 8).
 const DEX_GRID_COMPACT =
   "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+// NARROW variants (13" MacBooks): the full templates' minimums sum to the
+// 1440/1520px floors, so any column under that h-scrolls — and compact is
+// the DEFAULT view. These trim mins + gap so the whole row fits a ~1330px
+// column (1440 viewport − 76px collapsed rail − gutters). Engaged whenever
+// the measured table column is under 1520px; ≥1520 columns keep the full
+// templates byte-identical.
+const DEX_GRID_NARROW =
+  "grid grid-cols-[minmax(196px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+const DEX_GRID_COMPACT_NARROW =
+  "grid grid-cols-[minmax(196px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+/** The one template picker every aligned surface (rows, header, teardrop
+ *  overlay) must share — mixing full/narrow between them breaks column x. */
+function dexGridClass(compact: boolean, narrow: boolean): string {
+  return compact
+    ? narrow
+      ? DEX_GRID_COMPACT_NARROW
+      : DEX_GRID_COMPACT
+    : narrow
+      ? DEX_GRID_NARROW
+      : DEX_GRID;
+}
+const dexMinWClass = (compact: boolean, narrow: boolean) =>
+  compact
+    ? narrow
+      ? "min-w-[1318px]"
+      : "min-w-[1520px]"
+    : narrow
+      ? "min-w-[1278px]"
+      : "min-w-[1440px]";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
 /** 1-based index of the teardrop (LiqIcon) column in DEX_GRID — the 88px cell
@@ -1524,6 +1553,8 @@ interface RowHandlers {
   priceUnit: PriceUnit;
   volWindow: VolWindow;
   compact: boolean;
+  /** Narrow grid variant active (measured column < 1520px). */
+  narrow: boolean;
 }
 
 function DexRowItem({
@@ -1699,7 +1730,7 @@ function DexRowItem({
         h.compact ? "py-1" : "py-1.5"
       )}
     >
-      <div className={h.compact ? DEX_GRID_COMPACT : DEX_GRID}>
+      <div className={dexGridClass(h.compact, h.narrow)}>
         {/* Token cell — comfortable: big rank-star + 2 lines; compact: rank
             number OUTSIDE a small star + small logo + a single line. */}
         {h.compact ? (
@@ -2416,12 +2447,15 @@ export function DexScreener({
   // would not: measured -180px off after a 180px scroll. Mirroring scrollLeft
   // keeps it locked to its column through the scroll.
   const [tableScrollLeft, setTableScrollLeft] = useState(0);
+  // Measured column width drives the narrow grid variant — see DEX_GRID_NARROW.
+  const [tableW, setTableW] = useState(0);
   useLayoutEffect(() => {
     const el = tableScrollRef.current;
     if (!el) return;
     const sync = () => {
       setScrollbarPx(el.offsetWidth - el.clientWidth);
       setTableScrollLeft(el.scrollLeft);
+      setTableW(el.clientWidth);
     };
     sync();
     const ro = new ResizeObserver(sync);
@@ -2432,6 +2466,26 @@ export function DexScreener({
       el.removeEventListener("scroll", sync);
     };
   }, []);
+  // Narrow templates whenever the measured column can't hold the full
+  // 1520px compact floor (13" MacBooks, dock-open Terminals). tableW===0
+  // (pre-measure) keeps the full template to avoid a narrow flash at 1920.
+  const narrow = tableW > 0 && tableW < 1520;
+  // Teardrop-overlay guard: the overlay button tracks its table column via
+  // translateX, so with the table scrolled it can slide LEFT into the nav
+  // row's own controls (the 13" report: "the liquidity icon overlays the
+  // navigation"). Hide it whenever its measured x would cross the sub-tab
+  // strip; it reappears as the column scrolls back under the empty band.
+  const liqBtnRef = useRef<HTMLButtonElement | null>(null);
+  const subTabsRef = useRef<HTMLDivElement | null>(null);
+  const [liqHidden, setLiqHidden] = useState(false);
+  useLayoutEffect(() => {
+    const btn = liqBtnRef.current;
+    const tabs = subTabsRef.current;
+    if (!btn || !tabs) return;
+    const b = btn.getBoundingClientRect();
+    const t = tabs.getBoundingClientRect();
+    setLiqHidden(b.width > 0 && b.left < t.right + 8);
+  }, [tableScrollLeft, tableW, narrow, compact]);
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -2523,6 +2577,7 @@ export function DexScreener({
     priceUnit,
     volWindow,
     compact,
+    narrow,
   };
 
   return (
@@ -2544,8 +2599,34 @@ export function DexScreener({
           {/* Reserved 40px slot. The Liquidity teardrop is no longer the first
               item here — it renders from the grid overlay below, out at the
               teardrop column — but the toggle and filter keep the x positions
-              they have always had rather than sliding 46px left. */}
-          <span aria-hidden className="h-10 w-10 shrink-0" />
+              they have always had rather than sliding 46px left.
+
+              The slot doubles as the KEYBOARD/AT entry to Liquidity pools:
+              the overlay teardrop is aria-hidden + tabIndex={-1} (its clip
+              box could hide a focused button entirely), so this button is
+              the real one for non-mouse users. pointer-events-none keeps
+              mouse clicks on the "empty" slot from doing anything invisible;
+              it stays transparent until focus lands on it, then shows the
+              teardrop in place. */}
+          <button
+            type="button"
+            onClick={() => onOpenLiquidity?.()}
+            aria-label="Liquidity pools"
+            title="Liquidity pools"
+            // Two modes: while the ALIGNED overlay teardrop is hidden
+            // (narrow columns / scrolled tables — see liqHidden), this slot
+            // button is the visible Liquidity entry for everyone, restoring
+            // the teardrop's pre-round-27 home. Otherwise it stays the
+            // invisible keyboard/AT-only affordance.
+            className={cn(
+              "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline-none",
+              liqHidden
+                ? "border border-ink-700 bg-ink-800 text-ink-200 hover:-translate-y-0.5 hover:border-green-400/50 hover:bg-green-400/10 hover:text-green-300 active:scale-[0.96] focus-visible:border-green-400/50"
+                : "pointer-events-none border border-transparent text-ink-200 opacity-0 focus-visible:border-green-400/50 focus-visible:bg-green-400/10 focus-visible:text-green-300 focus-visible:opacity-100"
+            )}
+          >
+            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
+          </button>
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
           <DexFilterMenu filters={filters} onChange={setFilters} />
         </div>
@@ -2580,7 +2661,7 @@ export function DexScreener({
         <div
           className={cn(
             "pointer-events-none h-10 w-full",
-            compact ? "min-w-[1520px]" : "min-w-[1440px]"
+            dexMinWClass(compact, narrow)
           )}
           // paddingRight reserves the scrollbar the table gives up, so this
           // grid resolves its fr columns over the exact width the rows do;
@@ -2592,7 +2673,7 @@ export function DexScreener({
         >
           <div
             className={cn(
-              compact ? DEX_GRID_COMPACT : DEX_GRID,
+              dexGridClass(compact, narrow),
               // border-X only. The rows' 1px border shifts their grid box in
               // horizontally, which this must reproduce to land on the column
               // — but a top border would also push the button 1px BELOW the
@@ -2605,6 +2686,7 @@ export function DexScreener({
             ))}
             <div className="pointer-events-auto flex justify-center">
               <button
+                ref={liqBtnRef}
                 type="button"
                 onClick={() => onOpenLiquidity?.()}
                 aria-label="Liquidity pools"
@@ -2612,9 +2694,10 @@ export function DexScreener({
                 // Mouse affordance only (consistent with the aria-hidden
                 // alignment wrapper): the clip box is overflow-x-clip, so
                 // keyboard focus could land on a fully clipped button with
-                // no way to reveal it. FLAGGED: Liquidity pools has no
-                // keyboard-reachable entry while this is the only trigger.
+                // no way to reveal it. Keyboard/AT users get the focusable
+                // button in the far-left cluster's reserved 40px slot.
                 tabIndex={-1}
+                style={liqHidden ? { visibility: "hidden" } : undefined}
                 className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-ink-200 transition hover:-translate-y-0.5 hover:border-green-400/50 hover:bg-green-400/10 hover:text-green-300 active:scale-[0.96]"
               >
                 <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
@@ -2637,6 +2720,7 @@ export function DexScreener({
             min-w-0 + overflow-x-auto: on laptop widths the strip compresses
             and pans instead of shoving the right cluster off-screen. */}
         <div
+          ref={subTabsRef}
           role="tablist"
           aria-label="DEX views"
           className="no-scrollbar [scrollbar-width:none] inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
@@ -2678,12 +2762,12 @@ export function DexScreener({
         ref={tableScrollRef}
         className="min-h-0 flex-1 overflow-y-auto overflow-x-auto"
       >
-        <div className={compact ? "min-w-[1520px]" : "min-w-[1440px]"}>
+        <div className={dexMinWClass(compact, narrow)}>
           {/* Sticky header — Price + Age carry dropdowns; Volume reflects the
               second-nav Time Range. */}
           <div
             className={cn(
-              compact ? DEX_GRID_COMPACT : DEX_GRID,
+              dexGridClass(compact, narrow),
               // border-transparent is LOAD-BEARING, not decoration. Every data
               // row below is `border ... px-3`, so its grid box starts 1px
               // further in and is 2px narrower than this header's was. Because
