@@ -37,6 +37,37 @@ function isUsernameConflict(err: unknown): boolean {
   return names.some((n) => n.toLowerCase().includes("username"));
 }
 
+/** Which unique WALLET column a P2002 names, or null when it names none.
+ *  Wallet addresses are 1:1 with accounts (every wallet column on User is
+ *  @unique), so re-pairing an address that another account already holds is
+ *  a legitimate, reachable outcome — a user pasting the address they use
+ *  elsewhere, or re-pairing after signing up twice. It used to bubble as an
+ *  unhandled P2002 and surface as a generic 500, which reads as "the app is
+ *  broken" rather than "that wallet belongs to another account". Same
+ *  substring matching as isUsernameConflict, for the same connector reasons. */
+const WALLET_FIELD_LABELS: Record<string, string> = {
+  embeddedwalletaddress: "Sigma Wallet address",
+  walletaddress: "Solana wallet",
+  bitcoinaddress: "Bitcoin address",
+  ethereumaddress: "Ethereum address",
+  dogecoinaddress: "Dogecoin address",
+};
+
+function walletConflictLabel(err: unknown): string | null {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return null;
+  if (err.code !== "P2002") return null;
+  const target = (err.meta as { target?: unknown } | undefined)?.target;
+  const names = Array.isArray(target)
+    ? target.map((t) => String(t))
+    : typeof target === "string"
+      ? [target]
+      : [];
+  for (const [field, label] of Object.entries(WALLET_FIELD_LABELS)) {
+    if (names.some((n) => n.toLowerCase().includes(field))) return label;
+  }
+  return null;
+}
+
 export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
@@ -210,6 +241,19 @@ export async function PATCH(req: Request) {
     if (data.username !== undefined && isUsernameConflict(err)) {
       return NextResponse.json(
         { error: "That handle is already taken." },
+        { status: 409 }
+      );
+    }
+    // A wallet address is 1:1 with an account. Re-pairing one that another
+    // account already holds is a normal thing for a user to attempt, so it
+    // gets a 409 the UI can render, not the 500 it used to bubble as.
+    const walletLabel = walletConflictLabel(err);
+    if (walletLabel) {
+      return NextResponse.json(
+        {
+          error: `That ${walletLabel} is already paired with another Sigma account. Unpair it there first, or pair a different wallet.`,
+          code: "WALLET_TAKEN",
+        },
         { status: 409 }
       );
     }
