@@ -600,7 +600,13 @@ export function SigmaTopBar({
             className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
           >
             <Mic size={18} className="shrink-0 text-white" />
-            <span className="whitespace-nowrap">Live Spaces</span>
+            {/* Label collapses below 1360px: every element in this bar is
+                shrink-0, so at laptop widths the labels are what pushed the
+                right cluster past the viewport (page-wide h-scroll ≤1200px).
+                The mic + count badge carry the meaning alone. */}
+            <span className="hidden whitespace-nowrap min-[1360px]:inline">
+              Live Spaces
+            </span>
           </button>
           {liveSpacesCount > 0 && (
             <span className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-[22px] min-w-[22px] items-center justify-center">
@@ -618,7 +624,8 @@ export function SigmaTopBar({
           className="inline-flex h-full shrink-0 items-center gap-2 rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
         >
           <Radio size={15} className="text-green-300" />
-          Go Live
+          {/* Same tier rule as Live Spaces — icon-only below 1240px. */}
+          <span className="hidden min-[1240px]:inline">Go Live</span>
         </button>
       </div>
     </div>

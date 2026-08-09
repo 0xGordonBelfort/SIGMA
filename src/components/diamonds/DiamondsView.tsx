@@ -248,7 +248,10 @@ export function DiamondsView({
             />
 
             {visible.length > 0 ? (
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+              // 6-up waits for 1600px: at xl (1280) six tracks are ~147px
+              // against the card price row's ~162px min-content, which
+              // clipped "0.45 SOL" against the buy button.
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 min-[1600px]:grid-cols-6">
                 {visible.map((b) => (
                   <DiamondBundleCard
                     key={b.id}
