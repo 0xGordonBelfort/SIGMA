@@ -14,10 +14,10 @@ process.env.INDEXER_HARNESS = "1";
 
 async function main() {
   const indexer = await import(
-    "/Users/maxgains/Documents/Claude/Projects/sigma app 1/scripts/sigma-indexer"
+    "./scripts/sigma-indexer"
   );
   const { DEX_PROGRAM_ID } = await import(
-    "/Users/maxgains/Documents/Claude/Projects/sigma app 1/src/lib/solana/dexPrograms"
+    "./src/lib/solana/dexPrograms"
   );
 
   if (DEX_PROGRAM_ID.equals(PublicKey.default)) {
