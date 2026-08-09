@@ -1702,7 +1702,12 @@ export function DiamondVault({
       {compact ? (
         chamberBubble
       ) : (
-        <div className="grid items-stretch gap-4 lg:grid-cols-[380px_minmax(0,1fr)_400px]">
+        // Rails are bounded-fluid, not fixed: 380px+400px of hard rail crushed
+        // the CENTER chamber (the page's primary interactive) to ~148px at a
+        // 1280 viewport. Maxes keep the wide layout byte-identical (380/400
+        // resolve whenever there's room); mins keep the chamber >=340px — it
+        // holds the 224px scanner visual — down to ~1150px viewports.
+        <div className="grid items-stretch gap-4 lg:grid-cols-[minmax(220px,380px)_minmax(340px,1fr)_minmax(240px,400px)]">
           {rarityBubble}
           {chamberBubble}
           {recentBubble}
