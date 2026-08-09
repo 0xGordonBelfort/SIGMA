@@ -2572,7 +2572,10 @@ export function DexScreener({
             scroller gives the column itself. */}
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 top-0 h-10 overflow-hidden"
+          // overflow-x-clip (not hidden): clip is not a scroll container, so
+          // keyboard focus on the teardrop can't secretly scroll this box,
+          // and y stays visible so the button's 2px hover lift isn't cut.
+          className="pointer-events-none absolute inset-x-0 top-0 h-10 overflow-x-clip"
         >
         <div
           className={cn(
@@ -2630,7 +2633,7 @@ export function DexScreener({
         <div
           role="tablist"
           aria-label="DEX views"
-          className="inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
+          className="no-scrollbar inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
         >
           {DEX_SUBTABS.map((t) => {
             const Icon = SUBTAB_ICON[t.key];

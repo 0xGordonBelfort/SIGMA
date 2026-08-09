@@ -990,7 +990,9 @@ export function LaunchDetailModal({
           is gone — Recent Calls now lives in the right column's
           data-view dropdown. Trading and Full Video keep the
           original 2-column layout (main + right). */}
-      {viewMode === "voice" && <ModalLeftColumn launch={launch} />}
+      {viewMode === "voice" && (
+        <ModalLeftColumn launch={launch} widened={widened} />
+      )}
 
       {/* Frame — matches the live audio space modal envelope:
           520px wide × 920px tall phone-shape. Keeps the

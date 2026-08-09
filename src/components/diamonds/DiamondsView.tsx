@@ -248,10 +248,10 @@ export function DiamondsView({
             />
 
             {visible.length > 0 ? (
-              // 6-up waits for 1600px: at xl (1280) six tracks are ~147px
-              // against the card price row's ~162px min-content, which
-              // clipped "0.45 SOL" against the buy button.
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 min-[1600px]:grid-cols-6">
+              // Tiers keyed to the ~162px min-content of the card price
+              // row inside the nav-flanked column: 5-up needs ~1200px of
+              // viewport (lg's 1024 gave ~150px tracks), 6-up needs 1600.
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 min-[1200px]:grid-cols-5 min-[1600px]:grid-cols-6">
                 {visible.map((b) => (
                   <DiamondBundleCard
                     key={b.id}

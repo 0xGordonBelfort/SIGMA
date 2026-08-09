@@ -489,12 +489,16 @@ export function LiveChatTab({
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
-      const openUp = rect.bottom + menuH > p.bottom;
+      // Effective render scale: the docked room scales the whole panel, so
+      // rect deltas arrive in scaled viewport px while this style applies in
+      // the panel's local px — divide deltas (not local constants) by s.
+      const s = panel.offsetWidth ? p.width / panel.offsetWidth : 1;
+      const openUp = rect.bottom + menuH * s > p.bottom;
       style = {
-        right: Math.max(6, p.right - rect.right),
+        right: Math.max(6, (p.right - rect.right) / s),
         top: openUp
-          ? Math.max(6, rect.top - p.top - menuH - 4)
-          : rect.bottom - p.top + 4,
+          ? Math.max(6, (rect.top - p.top) / s - menuH - 4)
+          : (rect.bottom - p.top) / s + 4,
       };
     }
     setMsgMenu({ id, style });
@@ -768,12 +772,16 @@ export function StageChatTab({
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
-      const openUp = rect.bottom + menuH > p.bottom;
+      // Effective render scale: the docked room scales the whole panel, so
+      // rect deltas arrive in scaled viewport px while this style applies in
+      // the panel's local px — divide deltas (not local constants) by s.
+      const s = panel.offsetWidth ? p.width / panel.offsetWidth : 1;
+      const openUp = rect.bottom + menuH * s > p.bottom;
       style = {
-        right: Math.max(6, p.right - rect.right),
+        right: Math.max(6, (p.right - rect.right) / s),
         top: openUp
-          ? Math.max(6, rect.top - p.top - menuH - 4)
-          : rect.bottom - p.top + 4,
+          ? Math.max(6, (rect.top - p.top) / s - menuH - 4)
+          : (rect.bottom - p.top) / s + 4,
       };
     }
     setMsgMenu({ id, style });

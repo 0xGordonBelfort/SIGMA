@@ -462,10 +462,12 @@ export function SigmaTopBar({
     ));
   };
   return (
-    // @container: the label tiers below key off THE BAR's own width, so a
-    // bar beside the 288px nav sheds labels sooner than one spanning the
-    // full viewport (standalone marketplace/preview shells keep theirs).
-    <div className="@container flex h-[60px] items-center gap-3 bg-[#0e100e] px-4">
+    // Deliberately NOT an @container: inline-size containment would make
+    // this 60px bar the containing block for its own dropdowns'
+    // `fixed inset-0` click-away scrims (Watchlist, Wallet), confining
+    // them to the bar. The label tiers below use viewport breakpoints
+    // instead — see their notes.
+    <div className="flex h-[60px] items-center gap-3 bg-[#0e100e] px-4">
       <button
         type="button"
         aria-label="Back"
@@ -603,12 +605,14 @@ export function SigmaTopBar({
             className="relative inline-flex h-full items-center gap-2.5 whitespace-nowrap rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
           >
             <Mic size={18} className="shrink-0 text-white" />
-            {/* Label collapses when the BAR drops under 1072px of width:
-                every element here is shrink-0, so at laptop widths the labels
-                are what pushed the right cluster past the viewport
-                (page-wide h-scroll ≤1200px). The mic + count badge carry the
-                meaning alone. */}
-            <span className="hidden whitespace-nowrap @[1072px]:inline">
+            {/* Label collapses below a 1360px viewport (≈1072px of bar
+                beside the 288px nav): every element here is shrink-0, so at
+                laptop widths the labels are what pushed the right cluster
+                past the viewport (page-wide h-scroll ≤1200px). Viewport
+                breakpoint, not a container tier — the bar can't be an
+                @container (see the root note). Standalone no-nav shells
+                shed the label a little early; acceptable. */}
+            <span className="hidden whitespace-nowrap min-[1360px]:inline">
               Live Spaces
             </span>
           </button>
@@ -628,9 +632,8 @@ export function SigmaTopBar({
           className="inline-flex h-full shrink-0 items-center gap-2 rounded-lg border border-[#232723] bg-[#161916] px-4 text-[14px] font-bold text-white transition hover:border-white/20 active:scale-[0.98]"
         >
           <Radio size={15} className="text-green-300" />
-          {/* Same tier rule as Live Spaces — icon-only when the bar drops
-              under 952px. */}
-          <span className="hidden @[952px]:inline">Go Live</span>
+          {/* Same tier rule as Live Spaces — icon-only below 1240px. */}
+          <span className="hidden min-[1240px]:inline">Go Live</span>
         </button>
       </div>
     </div>

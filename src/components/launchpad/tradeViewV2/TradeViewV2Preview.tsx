@@ -20,9 +20,12 @@ import { TradeViewV2 } from "./TradeViewV2";
 // object change). TradeViewV2 mounts its OWN SigmaTopBar copy, so the routes
 // this wrapper hosts (/trade-view-v2 and /trade-view-v2/[mint]) rendered TWO
 // stacked platform bars — TopBarContext's doctrine is that full-frame views
-// that bring their own chrome register `hidden` instead. The Terminal's ?v2=
-// path renders <TradeViewV2/> directly and keeps LaunchpadPageLayout's own
-// registration, so the two registrants never overlap.
+// that bring their own chrome register `hidden` instead. NOTE: the Terminal's
+// ?v2= path ALSO renders this wrapper (LaunchpadPageLayout renders
+// <TradeViewV2Preview/> in v2 mode), so there BOTH registrants are live —
+// that's fine precisely because both say `hidden: true`; last-mounted wins
+// and unmount hands back to the survivor. If either registration ever stops
+// meaning "hidden", revisit both.
 const OWN_CHROME_SLOTS = { hidden: true } as const;
 
 export function TradeViewV2Preview({ token }: { token: Tv2TokenData }) {

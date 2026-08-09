@@ -181,12 +181,15 @@ export function MaxChatModal({
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
-      const openUp = rect.bottom + menuH > p.bottom;
+      // Effective render scale — the docked room is transform-scaled, so
+      // gBCR deltas are in scaled px while this style applies in local px.
+      const s = panel.offsetWidth ? p.width / panel.offsetWidth : 1;
+      const openUp = rect.bottom + menuH * s > p.bottom;
       style = {
-        right: Math.max(6, p.right - rect.right),
+        right: Math.max(6, (p.right - rect.right) / s),
         top: openUp
-          ? Math.max(6, rect.top - p.top - menuH - 4)
-          : rect.bottom - p.top + 4,
+          ? Math.max(6, (rect.top - p.top) / s - menuH - 4)
+          : (rect.bottom - p.top) / s + 4,
       };
     }
     setMsgMenu({ id, style });

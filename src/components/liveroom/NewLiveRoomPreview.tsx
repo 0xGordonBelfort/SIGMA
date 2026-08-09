@@ -15,7 +15,7 @@
 //
 // No LiveKit connection — tiles fall back to avatar/initials.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
 // ONE CAST, ONE STORY — the eight canonical demo personas (and the audience
 // extras) that the feed, the leaderboard, the callout board and the live-space
@@ -710,10 +710,13 @@ export function NewLiveRoomPreview({
   // because they are positioned as fractions of the board.
   const [fullscreen, setFullscreen] = useState(false);
   // Ref'd so the report effect below never re-fires on a mere parent
-  // re-render handing down a new callback identity.
+  // re-render handing down a new callback identity. useLayoutEffect, not
+  // useEffect: the host must drop/restore its scale transform in the SAME
+  // paint as the frame's fixed-fullscreen flip, or fullscreen exit shows a
+  // one-frame unscaled reflow in the dock.
   const onFullscreenChangeRef = useRef(onFullscreenChange);
   onFullscreenChangeRef.current = onFullscreenChange;
-  useEffect(() => {
+  useLayoutEffect(() => {
     onFullscreenChangeRef.current?.(fullscreen);
   }, [fullscreen]);
   // Kick-style Fast Chat overlay on the video — toggled by the + in the Live

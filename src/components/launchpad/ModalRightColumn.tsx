@@ -439,16 +439,25 @@ function ModalRightColumnVoiceRail({
  *  metric strip regardless of which chat treatment is active. */
 export function ModalLeftColumn({
   launch,
+  widened = false,
 }: {
   launch: FakeSigmaLaunch;
+  /** The frame's Expand Modal state — 676px instead of 520, so this
+   *  column needs ~156px more viewport before it fits beside the trio. */
+  widened?: boolean;
 }) {
   return (
     <div
       // min-[1250px], not lg: in Voice Chat mode this column joins a
       // 320+520+320 shrink-0 trio (~1216px min with gaps) — at lg widths
-      // the three clipped both edges. Chat stays reachable below 1250 via
-      // the room's own drawer.
-      className="hidden min-[1250px]:flex relative shrink-0 flex-col"
+      // the three clipped both edges. With the widened (676px) frame the
+      // trio needs ~1372px, hence the higher tier. Chat stays reachable
+      // below either tier via the room's own drawer.
+      className={
+        widened
+          ? "hidden min-[1410px]:flex relative shrink-0 flex-col"
+          : "hidden min-[1250px]:flex relative shrink-0 flex-col"
+      }
       style={{ width: 320, height: "min(920px, 96vh)" }}
       aria-label="Live chat"
     >

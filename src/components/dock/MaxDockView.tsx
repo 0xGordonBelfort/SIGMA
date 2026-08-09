@@ -30,11 +30,12 @@ import { MaxConsole } from "@/components/max/MaxAIModal";
 
 export function MaxDockView({ onClose }: { onClose: () => void }) {
   return (
-    // Height is STATED (DOCK_FRAME_H arithmetic): the dock-semi-view host is
+    // Height is STATED (override box: shell minus 2px border, py-0 shell —
+    // min(908px,100vh−94px)): the dock-semi-view host is
     // auto-height, so h-full collapsed and the thread grew past the shell's
     // clip — the composer input drifted off-screen once a conversation ran
     // longer than the frame.
-    <div className="flex h-[min(884px,calc(100vh-118px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
+    <div className="flex h-[min(908px,calc(100vh-94px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
       {/* Dock chrome strip — matches GoLiveDockView so every takeover
           in the column wears the same hat: tracker label left, exit
           right. MaxConsole's own header (identity + voice + new chat)

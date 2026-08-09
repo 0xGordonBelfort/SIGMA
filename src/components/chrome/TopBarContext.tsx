@@ -108,7 +108,7 @@ import {
 function DockChunkSkeleton({ label }: { label: string }) {
   return (
     <div
-      className="flex h-[min(884px,calc(100vh-118px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-900"
+      className="flex h-[min(908px,calc(100vh-94px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-900"
       aria-busy="true"
       data-testid="dock-chunk-skeleton"
     >
@@ -204,7 +204,7 @@ function ChunkErrorPanel({
     <div
       className={cn(
         "flex min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-900",
-        compact ? "w-full" : "h-[min(884px,calc(100vh-118px))]"
+        compact ? "w-full" : "h-[min(908px,calc(100vh-94px))]"
       )}
     >
       <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">

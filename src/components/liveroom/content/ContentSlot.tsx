@@ -598,12 +598,15 @@ export function ContentSlot({
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
-      const openUp = rect.bottom + menuH > p.bottom;
+      // Effective render scale — see ChatDrawer.openMsgMenuAt: the docked
+      // room is transform-scaled, so gBCR deltas are in scaled px.
+      const s = panel.offsetWidth ? p.width / panel.offsetWidth : 1;
+      const openUp = rect.bottom + menuH * s > p.bottom;
       style = {
-        right: Math.max(6, p.right - rect.right),
+        right: Math.max(6, (p.right - rect.right) / s),
         top: openUp
-          ? Math.max(6, rect.top - p.top - menuH - 4)
-          : rect.bottom - p.top + 4,
+          ? Math.max(6, (rect.top - p.top) / s - menuH - 4)
+          : (rect.bottom - p.top) / s + 4,
       };
     }
     setCardMenu({ item, style });
@@ -1772,8 +1775,11 @@ function DraggableOverlay({
     const p = panel.getBoundingClientRect();
     // Visual size (offset* is the pre-transform layout size; multiply by the
     // fullscreen scale so the clamp keeps the SCALED bubble fully in-frame).
-    const w = el.offsetWidth * scale;
-    const h = el.offsetHeight * scale;
+    // dockS: the docked room's whole-panel transform scale — p is measured in
+    // that scaled space, so the bubble's visual size must be too.
+    const dockS = panel.offsetWidth ? p.width / panel.offsetWidth : 1;
+    const w = el.offsetWidth * scale * dockS;
+    const h = el.offsetHeight * scale * dockS;
     const nx = Math.max(
       4,
       Math.min(e.clientX - p.left - drag.current.grabX, p.width - w - 4)

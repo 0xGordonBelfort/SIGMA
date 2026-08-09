@@ -460,7 +460,11 @@ export function PredictionMarketsPageLayout({
           // semi-view's ⤢ Expand. Standalone keeps the direct V2 landing.
           const select = () => {
             setSelectedId(m.id);
-            if (wide) {
+            // `wide` is the Terminal-embed PROP; the dock COLUMN itself
+            // only exists at >=1440px. Below that a dock-semi selection
+            // renders nowhere — fall through to the full V2 market view
+            // (the same fallback the token cue grids use).
+            if (wide && wideDesktop) {
               setDockSemiId(m.id);
               setDockExtendedUx(true);
             } else {
