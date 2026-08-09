@@ -18,8 +18,12 @@ export default function MessagesLayout({
   const pathname = usePathname();
   const isThread = pathname !== "/messages";
 
+  // lg subtracts the 60px ShellTopBar (SigmaTopBar h-[60px]) exactly like the
+  // mobile branch subtracts its 56px bar — lg:h-screen overflowed the
+  // viewport by the bar height, hiding the composer's bottom band at every
+  // desktop size.
   return (
-    <div className="-mx-4 -mb-20 -mt-4 flex h-[calc(100vh-3.5rem)] overflow-hidden lg:-mb-6 lg:h-screen">
+    <div className="-mx-4 -mb-20 -mt-4 flex h-[calc(100vh-3.5rem)] overflow-hidden lg:-mb-6 lg:h-[calc(100vh-60px)]">
       {/* Middle column — conversation list (≈40% wider than the w-72 nav). */}
       <aside
         className={cn(

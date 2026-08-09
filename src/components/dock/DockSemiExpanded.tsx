@@ -1970,7 +1970,11 @@ function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
           every container change, so this needs no plumbing on its side —
           the canvas simply gets bigger. Measured: 108px at 1440×900,
           214px at 1680×1000, against a flat 104 before. */}
-      <div className="min-h-0 flex-1 px-1.5">
+      {/* overflow-hidden: below ~860px-tall viewports the flex slack goes
+          negative and the inner box's DOCK_CHART_H minimum would otherwise
+          ride OVER the stat strip below — clipping the canvas bottom is the
+          honest degradation. */}
+      <div className="min-h-0 flex-1 overflow-hidden px-1.5">
         <div
           className="relative h-full w-full select-none"
           style={{ minHeight: DOCK_CHART_H }}
