@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { PrivyAppProvider } from "@/lib/privy/PrivyAppProvider";
 import { SigmaWalletBridge } from "@/lib/solana/SigmaWalletBridge";
+import { EmbeddedWalletLinker } from "@/lib/privy/EmbeddedWalletLinker";
 
 export const metadata: Metadata = {
   title: "Sigma — The Social Σxchange",
@@ -49,6 +50,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               Privy SDK isn't installed (the inner useWallets() stub
               returns [] and the bridge stays dormant). */}
           <SigmaWalletBridge />
+          {/* EmbeddedWalletLinker backfills User.embeddedWalletAddress on any
+              page, not just the money surfaces that happen to call
+              useSigmaWallet(). Privy provisions asynchronously, so onboarding
+              often submits before an address exists and the account is created
+              without one; this is what eventually links it. Renders nothing. */}
+          <EmbeddedWalletLinker />
           {children}
         </PrivyAppProvider>
       </body>
