@@ -30,14 +30,17 @@
 //
 // Why there is a session-backed address fallback
 // ----------------------------------------------
-// Sigma authenticates with Supabase, not with Privy. Nothing in the app
-// ever calls Privy's `login()` (grep: there is no `useLogin`, no
-// `login(`, no `useLoginWithEmail` anywhere in src/), so
-// `usePrivy().authenticated` is permanently false and Privy's
-// `embeddedWallets.createOnLogin` never fires. The SDK boots fine — it's
-// just never signed in. That is why the wallet used to need a manual
-// trigger: the only paths that produced anything were the user-initiated
-// connect/import actions.
+// Sigma authenticates with Supabase, not with Privy, and nothing in the
+// app calls Privy's `login()` (grep: no `useLogin`, no `login(`, no
+// `useLoginWithEmail` anywhere in src/). That used to mean
+// `usePrivy().authenticated` was permanently false and
+// `embeddedWallets.createOnLogin` never fired — the SDK booted fine and
+// was simply never signed in, so the only addresses that ever existed came
+// from user-initiated connect/import.
+//
+// Privy is now signed in with the Supabase session instead (customAuth, in
+// PrivySdkHost), so that no longer holds. This fallback stays for the cases
+// it still covers — see the note at the bottom of this file.
 //
 // Until Privy is wired to the Supabase session (see the note at the
 // bottom of this file), the authoritative address for a signed-in user
@@ -474,20 +477,21 @@ export function PrivyAppProvider({ children }: { children: ReactNode }) {
   );
 }
 
-// ── The real fix, which needs work outside this file ──────────────────
-// To make Privy itself authenticate on mount (and therefore actually
-// provision + expose a signable embedded wallet with no user action), it
-// has to be handed the existing Supabase session instead of running its
-// own login. That is Privy's `customAuth` config:
+// ── customAuth is now ENABLED (see PrivySdkHost) ──────────────────────
+// Privy is handed the existing Supabase session instead of running its own
+// login, via `customAuth` in PrivySdkHost's config. `usePrivy()
+// .authenticated` therefore flips for a signed-in user and
+// `embeddedWallets.createOnLogin` fires, so a wallet is provisioned with no
+// user action — which is what the fallback below was standing in for.
 //
-//   customAuth: {
-//     enabled: true,
-//     isLoading: <supabase session still loading>,
-//     getCustomAccessToken: async () =>
-//       (await supabase.auth.getSession()).data.session?.access_token,
-//   }
+// This depends on the Privy dashboard for NEXT_PUBLIC_PRIVY_APP_ID being
+// configured with Supabase's JWKS endpoint + issuer. That was done on
+// 2026-08-09. If it is ever removed or the Supabase project's JWKS/issuer
+// changes, every token is rejected and Privy silently returns to
+// unauthenticated — the symptom is accounts reaching the app with no
+// embedded wallet again.
 //
-// It cannot be switched on from the client alone: the Privy dashboard for
-// app id NEXT_PUBLIC_PRIVY_APP_ID must first be configured with Supabase's
-// JWKS endpoint + issuer, or every token is rejected and the SDK ends up
-// worse off than it is today. Deliberately NOT enabled here.
+// The session-backed address fallback below is deliberately KEPT. It still
+// covers the window before Privy resolves on a cold load, an account whose
+// address predates this wiring, and any environment where the dashboard
+// config is absent.

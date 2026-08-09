@@ -9,6 +9,11 @@
 //
 // Privy config
 // ------------
+// • customAuth  — Privy authenticates with the SUPABASE session rather than
+//   its own login (see the block in PrivySdkHost below). This is what makes
+//   createOnLogin below actually fire; without it Privy is never signed in
+//   and provisions nothing. Requires the Privy dashboard to carry Supabase's
+//   JWKS endpoint + issuer.
 // • loginMethods: ["email"]  — email + password is our auth surface.
 // • embeddedWallets.createOnLogin: "users-without-wallets" — every
 //   user who doesn't already have a wallet at login gets one created
@@ -20,9 +25,10 @@
 //   icons during signup; users can connect them later from /settings.
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import * as PrivySdkModule from "@privy-io/react-auth";
+import { createClient } from "@/lib/supabase/client";
 import type { PrivySnapshot, PrivyWalletEntry } from "./PrivyAppProvider";
 
 // Same loose structural typing the old module-scope `require()` casts
@@ -164,9 +170,64 @@ export default function PrivySdkHost({
   appId: string;
   onSnapshot: (snapshot: PrivySnapshot) => void;
 }) {
+  // ── customAuth: hand Privy the Supabase session ──────────────────────
+  // Sigma authenticates with Supabase; nothing ever calls Privy's login().
+  // Without this, `usePrivy().authenticated` stays permanently false and
+  // `embeddedWallets.createOnLogin` never fires — the SDK boots and sits
+  // there, which is why accounts reached the app with no wallet at all.
+  //
+  // Feeding Privy the Supabase access token makes it authenticate as the
+  // same user, so it provisions (and can sign with) an embedded wallet with
+  // no extra login. Requires the Privy dashboard for this app id to be
+  // configured with Supabase's JWKS endpoint + issuer; without that every
+  // token is rejected and the SDK ends up worse off than not enabling it.
+  const supabase = useMemo(() => createClient(), []);
+  // `isLoading` must be TRUE until we know whether a session exists.
+  // Reporting "not loading, no token" during the initial async read would
+  // tell Privy the user is signed out, and it would settle unauthenticated
+  // instead of waiting the few ms for the session to resolve.
+  const [authLoading, setAuthLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    void supabase.auth.getSession().then(() => {
+      if (!cancelled) setAuthLoading(false);
+    });
+    // Keep following sign-in / sign-out / token-refresh so Privy re-reads the
+    // token instead of holding the one it saw at mount.
+    const { data } = supabase.auth.onAuthStateChange(() => {
+      if (!cancelled) setAuthLoading(false);
+    });
+    return () => {
+      cancelled = true;
+      data.subscription.unsubscribe();
+    };
+  }, [supabase]);
+
+  // Memoised on `authLoading` alone: a new config object identity on every
+  // render would churn the provider. getCustomAccessToken deliberately reads
+  // the session fresh on each call rather than closing over one, so a
+  // refreshed token is picked up without rebuilding the config.
+  const config = useMemo(
+    () => ({
+      ...PRIVY_CONFIG,
+      customAuth: {
+        enabled: true,
+        isLoading: authLoading,
+        getCustomAccessToken: async () => {
+          const { data } = await supabase.auth.getSession();
+          // undefined (not "") when signed out — Privy treats an empty string
+          // as a token and would try, and fail, to verify it.
+          return data.session?.access_token ?? undefined;
+        },
+      },
+    }),
+    [authLoading, supabase]
+  );
+
   if (!RealPrivyProvider) return null;
   return (
-    <RealPrivyProvider appId={appId} config={PRIVY_CONFIG}>
+    <RealPrivyProvider appId={appId} config={config}>
       <SnapshotPublisher onSnapshot={onSnapshot} />
     </RealPrivyProvider>
   );
