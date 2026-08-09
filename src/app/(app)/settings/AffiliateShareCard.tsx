@@ -305,14 +305,16 @@ function ShareComposer({
             {previewBody}
           </div>
 
-          {error && (
-            <div className="text-xs text-red-400">{error}</div>
-          )}
         </div>
 
         {/* Pinned footer — OUTSIDE the scroll body, so Cancel/Post never
-            leave the screen no matter how tall the preview grows. */}
+            leave the screen no matter how tall the preview grows. The error
+            lives HERE too: the button that produces it is always visible,
+            so its feedback must be. */}
         <div className="shrink-0 border-t border-ink-700 px-5 py-3">
+          {error && (
+            <div className="mb-2 text-xs text-red-400">{error}</div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <span
               className={

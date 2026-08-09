@@ -151,7 +151,7 @@ export function GoLiveDockView({ onClose }: { onClose: () => void }) {
  *  SIZE, AND THE SCROLL THAT COMES WITH IT. The shell is 560 × min(720px,
  *  90vh). That is 40px WIDER than the 520px dock column the composer was
  *  tuned for (so the fields are, if anything, less cramped than in the dock)
- *  and shorter than the dock's min(884px, 100vh−118px) frame. The composer
+ *  and shorter than the dock's min(908px, 100vh−94px) frame. The composer
  *  fits the dock without scrolling when Advanced is collapsed; in a 720px
  *  modal it does not, so this body scrolls — deliberately, and only here.
  *  The alternative was a bespoke taller shell, i.e. a sixth copy of a modal

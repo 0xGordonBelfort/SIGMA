@@ -330,15 +330,18 @@ const DOCK_CHART_H = 104;
 /** The dock's inner content box, stated as a height so the semi views can
  *  be flex COLUMNS instead of auto-height stacks.
  *
- *  This is not a new number — it is the identical derivation
- *  DockTakeoverFrame already carries, and it must stay in step with
- *  AppShell's dock-shell class:
+ *  NOTE this deliberately DIFFERS from DockTakeoverFrame's stated
+ *  min(908px, 100vh − 94px): the semi views mount as dock OVERRIDES too,
+ *  but this class is only the pre-measure CSS fallback — useDockFrameHeight
+ *  replaces it with the runtime-measured box one paint later, so a
+ *  conservative (24px short) first paint is harmless. Derivation, kept in
+ *  step with AppShell's dock-shell class:
  *
  *      min(910px, 100vh − 92px)   AppShell's dock-shell (border-box)
  *    −  2px                       its 1px border, top + bottom
- *    − 24px                       its p-3
+ *    − 24px                       the p-3 the MODULE-stack branch keeps
  *    ─────────────────────────────
- *    = min(884px, 100vh − 118px)  this frame
+ *    = min(884px, 100vh − 118px)  this fallback
  *
  *  WHY A FIXED HEIGHT AND NOT h-full: AppShell renders the override into a
  *  plain auto-height `<div data-testid="dock-semi-view">`, and a percentage

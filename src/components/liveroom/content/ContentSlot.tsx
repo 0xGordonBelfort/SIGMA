@@ -1832,8 +1832,13 @@ function DraggableOverlay({
     if (!el || !panel) return;
     const p = panel.getBoundingClientRect();
     if (!p.width || !p.height) return;
-    const w = el.offsetWidth * scale;
-    const h = el.offsetHeight * scale;
+    // Same dockS factor as the drag handler: p is measured in the docked
+    // room's transform-scaled space, so the bubble's visual size must be
+    // too, or this effect re-clamps against phantom bounds and commits a
+    // wrongly-yanked position.
+    const dockS = panel.offsetWidth ? p.width / panel.offsetWidth : 1;
+    const w = el.offsetWidth * scale * dockS;
+    const h = el.offsetHeight * scale * dockS;
     const maxX = Math.max(0, (p.width - w - 4) / p.width);
     const maxY = Math.max(0, (p.height - h - 4) / p.height);
     const cx = Math.min(x, maxX);
