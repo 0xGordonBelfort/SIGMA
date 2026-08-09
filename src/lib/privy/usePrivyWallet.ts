@@ -50,6 +50,7 @@ import {
   type PrivyWalletEntry,
 } from "@/lib/privy/PrivyAppProvider";
 import type { SigmaWallet } from "@/lib/privy/types";
+import { isValidSolana } from "@/lib/wallets";
 
 const NOT_READY: SigmaWallet = {
   ready: false,
@@ -172,10 +173,31 @@ export function useSigmaWallet(): SigmaWallet {
    * unique collision, so the worst case is a no-op.
    */
   const backfilledRef = useRef<string | null>(null);
+  // Separate from backfilledRef so a rejected address is warned about once,
+  // not once per render, and never blocks a later valid one.
+  const rejectedAddrRef = useRef<string | null>(null);
   useEffect(() => {
     if (!privyAddress) return;
     if (session.status !== "resolved" || session.address) return;
     if (backfilledRef.current === privyAddress) return;
+    // embeddedWalletAddress is validated as Solana base58 server-side, so
+    // posting anything else is a guaranteed 400. Privy hands out EVM
+    // wallets too, and when its Solana config was mis-nested it handed out
+    // ONLY an EVM wallet — every backfill then failed as
+    // 400 INVALID_BODY and was swallowed by the catch below, so accounts
+    // stayed walletless with nothing in any log to say why. Refuse the
+    // write here and say so, rather than retry a request that cannot work.
+    if (!isValidSolana(privyAddress)) {
+      if (rejectedAddrRef.current !== privyAddress) {
+        rejectedAddrRef.current = privyAddress;
+        console.warn(
+          "[sigma-wallet] Privy returned a non-Solana address; not linking it. " +
+            "Check embeddedWallets.solana.createOnLogin in PrivySdkHost.",
+          { length: privyAddress.length, prefix: privyAddress.slice(0, 4) }
+        );
+      }
+      return;
+    }
     backfilledRef.current = privyAddress;
     let cancelled = false;
     void fetch("/api/me", {
@@ -184,13 +206,28 @@ export function useSigmaWallet(): SigmaWallet {
       credentials: "same-origin",
       body: JSON.stringify({ embeddedWalletAddress: privyAddress }),
     })
-      .then((res) => {
-        if (cancelled || !res.ok) return;
+      .then(async (res) => {
+        if (cancelled) return;
+        if (!res.ok) {
+          // Previously a silent `return`. A rejected link is the difference
+          // between an account that earns diamonds and one that silently
+          // does not, so it belongs in the console.
+          const body = await res.text().catch(() => "");
+          console.warn(
+            `[sigma-wallet] linking the embedded wallet failed (${res.status})`,
+            body.slice(0, 200)
+          );
+          // Allow a later attempt: the address itself may be fine and the
+          // failure transient (a 409 is answered by the UI, not retried).
+          if (res.status >= 500) backfilledRef.current = null;
+          return;
+        }
         noteEmbeddedWalletBackfilled(privyAddress);
       })
       .catch(() => {
         // Never block a wallet surface on the repair; the next page load
         // retries, and the address is still usable from Privy meanwhile.
+        backfilledRef.current = null;
       });
     return () => {
       cancelled = true;
