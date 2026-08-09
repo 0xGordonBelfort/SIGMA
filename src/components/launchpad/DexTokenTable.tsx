@@ -100,9 +100,12 @@ export function DexTokenTable({
 
   return (
     <div className="rounded-2xl border border-ink-700 bg-ink-900/40 backdrop-blur-sm overflow-hidden">
-      {/* Header row — sticky inside the table so column labels stay
-          visible while the user scrolls long lists. */}
-      <div className="overflow-x-auto">
+      {/* Header row — sticky inside the table so column labels stay visible
+          while the user scrolls long lists. max-h + overflow-auto is what
+          makes that true: sticky binds to the nearest scroll container, and
+          an x-only scroller never scrolls vertically, so the header used to
+          ride out of view with the page. */}
+      <div className="max-h-[70vh] overflow-auto">
         <table className="w-full text-[12px]">
           <thead className="bg-ink-950/70 border-b border-ink-700/80 sticky top-0 z-10">
             <tr className="text-left text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
