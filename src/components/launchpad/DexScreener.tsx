@@ -2609,6 +2609,12 @@ export function DexScreener({
                 onClick={() => onOpenLiquidity?.()}
                 aria-label="Liquidity pools"
                 title="Liquidity pools"
+                // Mouse affordance only (consistent with the aria-hidden
+                // alignment wrapper): the clip box is overflow-x-clip, so
+                // keyboard focus could land on a fully clipped button with
+                // no way to reveal it. FLAGGED: Liquidity pools has no
+                // keyboard-reachable entry while this is the only trigger.
+                tabIndex={-1}
                 className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-ink-200 transition hover:-translate-y-0.5 hover:border-green-400/50 hover:bg-green-400/10 hover:text-green-300 active:scale-[0.96]"
               >
                 <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
@@ -2633,7 +2639,7 @@ export function DexScreener({
         <div
           role="tablist"
           aria-label="DEX views"
-          className="no-scrollbar inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
+          className="no-scrollbar [scrollbar-width:none] inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
         >
           {DEX_SUBTABS.map((t) => {
             const Icon = SUBTAB_ICON[t.key];

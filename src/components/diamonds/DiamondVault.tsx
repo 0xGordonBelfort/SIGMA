@@ -1705,7 +1705,7 @@ export function DiamondVault({
         // Rails are bounded-fluid, not fixed: 380px+400px of hard rail crushed
         // the CENTER chamber (the page's primary interactive) to ~148px at a
         // 1280 viewport. Maxes keep the wide layout byte-identical (380/400
-        // resolve whenever there's room); mins keep the chamber >=340px — it
+        // resolve whenever there's room); mins keep the chamber >=336px — it
         // holds the 224px scanner visual — down to ~1150px viewports.
         <div className="grid items-stretch gap-4 lg:grid-cols-[minmax(216px,380px)_minmax(336px,1fr)_minmax(236px,400px)]">
           {rarityBubble}

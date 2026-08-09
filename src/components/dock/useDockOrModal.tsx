@@ -212,9 +212,12 @@ export function useDockOrModal(): DockOrModalSurface {
  *
  *      min(910px, 100vh − 92px)    AppShell's dock-shell (border-box)
  *    −  2px                        its 1px border, top + bottom
- *    − 24px                        its p-3
+ *    −  0px                        its padding: the shell runs px-3 py-0
+ *                                  while an OVERRIDE is mounted (module
+ *                                  stacks keep p-3 — that box is
+ *                                  min(884px, 100vh − 118px) instead)
  *    ─────────────────────────────
- *    = min(884px, 100vh − 118px)   this frame
+ *    = min(908px, 100vh − 94px)    this frame
  *
  *  Keep this in step with dock-shell's own class if that ever changes; the
  *  failure mode is a few px of slack or dock scroll, never broken layout. */

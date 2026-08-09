@@ -103,8 +103,9 @@ import {
 
 /** Placeholder for a takeover that brings its OWN dock chrome
  *  (GoLiveDockView's header strip). Height is DockTakeoverFrame's stated
- *  frame height — min(884px, 100vh − 118px) — so the column holds its
- *  shape between the click and the chunk. */
+ *  frame height — min(908px, 100vh − 94px), the override box under the
+ *  shell's px-3 py-0 — so the column holds its shape between the click
+ *  and the chunk. */
 function DockChunkSkeleton({ label }: { label: string }) {
   return (
     <div
