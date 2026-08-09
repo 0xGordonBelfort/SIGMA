@@ -487,16 +487,27 @@ function MainColumn({
   onOpenDrawer: () => void;
   children: React.ReactNode;
 }) {
+  const bannerPathname = usePathname();
   const content = (
     <>
-      {showFollowFounderPrompt && <FollowFounderBanner />}
+      {/* Not on /messages: its shell is a 100vh−60px fixed-height pane pair
+          that budgets for the top bar ONLY — the banner above it would push
+          the composer below the fold again. */}
+      {showFollowFounderPrompt && !bannerPathname?.startsWith("/messages") && (
+        <FollowFounderBanner />
+      )}
       {children}
     </>
   );
   return (
     <main
       className={cn(
-        "@container flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pt-4 lg:border-l lg:border-ink-700/60",
+        // NO @container here: with the container-queries plugin registered,
+        // inline-size containment would make <main> the containing block for
+        // every position:fixed descendant (modal backdrops, dropdown scrims)
+        // — they'd anchor to the column instead of the viewport. Components
+        // that need container tiers declare their own nearer wrapper.
+        "flex-1 min-w-0 w-full px-4 pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pt-4 lg:border-l lg:border-ink-700/60",
         // Fixed panes: the column is exactly the row's height and never
         // scrolls itself — the page content's internal region does. The
         // lg bottom padding goes to 0 so the scroll region reaches the

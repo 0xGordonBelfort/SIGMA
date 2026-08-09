@@ -247,7 +247,7 @@ export function DockTakeoverFrame({
   bare?: boolean;
 }) {
   return (
-    <div className="flex h-[min(884px,calc(100vh-118px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
+    <div className="flex h-[min(908px,calc(100vh-94px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
       {!bare && (
         <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
           <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">

@@ -121,11 +121,12 @@ export function DockStation() {
     return (
       <div
         className="relative rounded-2xl border border-ink-700 bg-black overflow-hidden"
-        // Sized to the dock shell's content box (shell h = min(910px,100vh−92px)
-        // minus its p-3): calc(100dvh−2rem) was the old full-height column's
-        // arithmetic and overran the shell by ≥86px at every viewport, cutting
-        // the reel's bottom chrome and fighting its vertical snap paging.
-        style={{ height: "min(886px, calc(100vh - 116px))" }}
+        // Sized to the dock shell's content box (shell h = min(910px,
+        // 100vh−92px) minus its p-3 AND its 2px border — the DOCK_FRAME_H
+        // derivation): calc(100dvh−2rem) was the old full-height column's
+        // arithmetic and overran the shell by ≥86px at every viewport,
+        // cutting the reel's bottom chrome and fighting its snap paging.
+        style={{ height: "min(884px, calc(100vh - 118px))" }}
       >
         <button
           type="button"

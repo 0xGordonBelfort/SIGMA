@@ -1653,10 +1653,13 @@ export function LaunchpadPageLayout({
                 // view is the semi-view's ⤢ Expand.
                 onOpenLaunch={(l) => {
                   // No dock column below 1440px — the in-dock ticket has
-                  // nowhere to render, so route straight to the V2 trade
-                  // view instead of silently setting dock state.
+                  // nowhere to render, so open the IN-PAGE ?v2= trade view
+                  // instead of silently setting dock state. openTokenV2 (not
+                  // openToken): the in-page view resolves fixture AND live
+                  // entries, while the /trade-view-v2/[mint] route 404s on
+                  // fixture-only mints.
                   if (!wideDesktop) {
-                    openToken(terminalEntryFromLaunch(l));
+                    openTokenV2(terminalEntryFromLaunch(l));
                     return;
                   }
                   setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));

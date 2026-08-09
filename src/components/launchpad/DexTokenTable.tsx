@@ -107,7 +107,10 @@ export function DexTokenTable({
           ride out of view with the page. */}
       <div className="max-h-[70vh] overflow-auto">
         <table className="w-full text-[12px]">
-          <thead className="bg-ink-950/70 border-b border-ink-700/80 sticky top-0 z-10">
+          {/* Opaque bg + inset-shadow divider: collapsed table borders don't
+              travel with sticky cells, and a translucent header let rows
+              ghost through while it floats. */}
+          <thead className="bg-ink-950 shadow-[inset_0_-1px_0_0_rgba(35,39,35,0.8)] sticky top-0 z-10">
             <tr className="text-left text-[10px] uppercase font-extrabold tracking-wider text-ink-400">
               <th className="px-2 py-2.5 w-8" aria-label="Favorite" />
               <th className="px-1 py-2.5 w-8 text-right tabular-nums">#</th>

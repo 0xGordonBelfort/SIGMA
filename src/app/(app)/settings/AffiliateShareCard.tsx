@@ -308,7 +308,11 @@ function ShareComposer({
           {error && (
             <div className="text-xs text-red-400">{error}</div>
           )}
+        </div>
 
+        {/* Pinned footer — OUTSIDE the scroll body, so Cancel/Post never
+            leave the screen no matter how tall the preview grows. */}
+        <div className="shrink-0 border-t border-ink-700 px-5 py-3">
           <div className="flex items-center justify-between gap-2">
             <span
               className={

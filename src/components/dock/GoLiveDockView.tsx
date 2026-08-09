@@ -100,10 +100,12 @@ export function GoLiveDockView({ onClose }: { onClose: () => void }) {
     // Height is STATED, not inherited: AppShell's dock-semi-view host is an
     // auto-height div, so h-full collapsed to content height and the shell's
     // overflow-hidden cut the composer's CTA off-screen with no scrollbar.
-    // min(884px, 100vh−118px) is DockSemiExpanded's DOCK_FRAME_H arithmetic.
+    // min(908px, 100vh−94px): the shell drops to px-3 py-0 under overrides,
+    // so the override box is shell height minus only the 2px border — 24px
+    // taller than the module-stack DOCK_FRAME_H arithmetic.
     // Bleed is horizontal only (-mx-3): the shell runs py-0 under overrides,
     // so a vertical -m-3 pulled the header strip 12px above the clip edge.
-    <div className="-mx-3 flex h-[min(884px,calc(100vh-118px))] min-h-0 flex-col overflow-hidden bg-ink-900 p-[13px]">
+    <div className="-mx-3 flex h-[min(908px,calc(100vh-94px))] min-h-0 flex-col overflow-hidden bg-ink-900 p-[13px]">
       <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
         <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
           Go Live

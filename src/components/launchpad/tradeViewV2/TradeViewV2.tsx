@@ -712,7 +712,7 @@ function TokenHeader() {
 
         {/* Community — 20% wider (295→354px) and shifted 30px left (mr-[30px]);
             vertically centered. */}
-        <div className="mr-[30px] flex w-[354px] shrink-0 flex-col justify-center self-stretch">
+        <div className="mr-[30px] flex w-[354px] max-w-full shrink-0 flex-col justify-center self-stretch">
           <CommunityCard />
         </div>
       </div>
@@ -772,7 +772,10 @@ function MarketCapBlock() {
           % + graduate metrics). It supports mode="ath" to flip to ATH state. The
           real BondingCurveBar keeps its milestone diamond animations. */}
       {/* CHANGE #5: bonding section shifted 20px left. */}
-      <div className="mr-5 w-[400px] shrink-0">
+      {/* max-w-full: when flex-wrap drops the bar to its own line inside a
+          squeezed column (<~1204px viewports), the fixed 400px must clamp
+          to the card instead of overflowing it. */}
+      <div className="mr-5 w-[400px] max-w-full shrink-0">
         {/* Bonding while the curve is live; once the token has graduated to the
             DEX the same bar flips to its ATH treatment (gold fill, full). */}
         <BondingBar

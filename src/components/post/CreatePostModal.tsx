@@ -573,7 +573,16 @@ export function CreatePostModal({
           )}
 
           {media.length > 0 && (
-            <div className="mt-3 grid grid-cols-1 @[440px]:grid-cols-2 gap-2">
+            // 2-up only for MULTIPLE attachments — a single image keeps its
+            // full-width preview (the @[440px] tier was dormant until the
+            // container-queries plugin registration and would otherwise
+            // halve the most common single-attachment case).
+            <div
+              className={cn(
+                "mt-3 grid grid-cols-1 gap-2",
+                media.length > 1 && "@[440px]:grid-cols-2"
+              )}
+            >
               {media.map((m, i) => (
                 <div
                   key={i}

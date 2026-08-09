@@ -263,7 +263,9 @@ function PreviewShell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col">
           <ShellTopBar fullBleed />
           <div className="flex min-w-0 flex-1">
-            <main className="@container flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
+            {/* No @container — same fixed-descendant trap as AppShell's main
+                (see the note there). */}
+            <main className="flex-1 min-w-0 w-full px-4 pb-6 lg:pt-4 lg:border-l lg:border-ink-700/60">
               {children}
             </main>
             {/* Round 35 (item 4): the page-requested dock column — null

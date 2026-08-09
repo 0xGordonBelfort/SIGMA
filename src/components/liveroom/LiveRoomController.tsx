@@ -263,6 +263,11 @@ export function LiveRoomHost({
   // stage drops its scale transform — a transform ancestor would trap the
   // frame's `fixed inset-0` fullscreen inside the dock box.
   const [roomFullscreen, setRoomFullscreen] = useState(false);
+  // A closed-while-fullscreen room must not leave the NEXT room's stage
+  // unscaled: the fresh instance only reports false after mount.
+  useEffect(() => {
+    setRoomFullscreen(false);
+  }, [roomId]);
   useEffect(() => {
     if (surface !== "dock" || !dockSlotEl) {
       setDockRect(null);
@@ -328,10 +333,16 @@ export function LiveRoomHost({
   // viewports; height-driven below ~1022px tall. Width term guards rounding.
   let dockScale = 1;
   if (surface === "dock" && dockRect) {
-    dockScale = Math.min(
-      1,
-      (dockRect.width - 16) / DOCK_ROOM_W,
-      (dockRect.height - 16 - DOCK_STRIP_H) / DOCK_ROOM_H
+    // Floor at 0.05: mid-retract-tween (or any transient sliver) the aside
+    // can measure narrower than the insets, and an unclamped ratio goes
+    // negative — scale(-x) renders the room mirrored for a frame.
+    dockScale = Math.max(
+      0.05,
+      Math.min(
+        1,
+        (dockRect.width - 16) / DOCK_ROOM_W,
+        (dockRect.height - 16 - DOCK_STRIP_H) / DOCK_ROOM_H
+      )
     );
   }
   if (surface === "modal") {
@@ -432,8 +443,12 @@ export function LiveRoomHost({
               which must escape to the viewport) it is a plain 100% box. */}
           <div
             style={
-              surface === "dock" && dockRect && !roomFullscreen
+              surface === "dock" && dockRect && !roomFullscreen && dockScale < 1
                 ? {
+                    // dockScale < 1 only: an IDENTITY transform would still
+                    // make this stage the containing block for the room's
+                    // fixed-position descendants (backdrops, fullscreen) on
+                    // tall viewports where no scaling is needed at all.
                     width: DOCK_ROOM_W,
                     height: DOCK_ROOM_H,
                     transform: `scale(${dockScale})`,
