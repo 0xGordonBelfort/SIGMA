@@ -11,6 +11,7 @@ import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { unstable_cache } from "next/cache";
+import { WalletProvisionGate } from "@/components/onboarding/WalletProvisionGate";
 import {
   ONBOARDING_PATH,
   isOnboarded,
@@ -202,6 +203,31 @@ export default async function AppLayout({
         ? ONBOARDING_PATH
         : `${ONBOARDING_PATH}?next=${encodeURIComponent(from)}`
     );
+  }
+
+  // ── Wallet gate ──────────────────────────────────────────────
+  // Nobody is inside the app without a wallet on their row: one they
+  // connected, or the Privy embedded wallet minted for them at signup.
+  //
+  // Privy already mints it automatically (embeddedWallets.createOnLogin =
+  // "users-without-wallets"), but creation is async and finishes after login,
+  // and the only write path for the column is a client PATCH /api/me. So an
+  // account could reach the app walletless and stay that way — which drops it
+  // out of every wallet-to-user lookup (bounty payouts, super chats, whitelist
+  // checks, referral attribution) and earns it zero trading diamonds, all
+  // silently. Both accounts on this database were in exactly that state.
+  //
+  // WalletProvisionGate holds this entry point until the address exists and is
+  // persisted, then refreshes so this layout re-runs and renders the app. The
+  // wait is normally imperceptible; it is bounded, and on timeout the user
+  // gets retry / connect-existing rather than a spinner or a silent bypass.
+  //
+  // Gated on Privy being configured: without NEXT_PUBLIC_PRIVY_APP_ID nothing
+  // can mint a wallet, so enforcing here would lock every user out of an app
+  // that otherwise works.
+  const hasWallet = !!user.embeddedWalletAddress || !!user.walletAddress;
+  if (process.env.NEXT_PUBLIC_PRIVY_APP_ID && !hasWallet) {
+    return <WalletProvisionGate />;
   }
 
   // ── Access gate RETIRED 2026-07-01 ───────────────────────────
