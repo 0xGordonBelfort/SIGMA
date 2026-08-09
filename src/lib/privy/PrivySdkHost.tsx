@@ -15,12 +15,12 @@
 //   and provisions nothing. Requires the Privy dashboard to carry Supabase's
 //   JWKS endpoint + issuer.
 // • loginMethods: ["email"]  — email + password is our auth surface.
-// • embeddedWallets.createOnLogin: "users-without-wallets" — every
-//   user who doesn't already have a wallet at login gets one created
-//   silently in the background. This is the key to the Pump.fun-style
-//   "invisible crypto" experience.
-// • embeddedWallets.solana.createOnLogin: "users-without-wallets" —
-//   same, but for Solana (Privy treats Solana + EVM separately).
+// • embeddedWallets.solana.createOnLogin: "users-without-wallets" — every
+//   user who doesn't already have a wallet at login gets a SOLANA one
+//   created silently in the background. This is the key to the Pump.fun-
+//   style "invisible crypto" experience. Solana only: the app settles in
+//   SOL/USDC and the address column is validated as Solana base58. The EVM
+//   `embeddedWallets.createOnLogin` was removed — see the block below.
 // • appearance: walletList = []  — we don't show external-wallet
 //   icons during signup; users can connect them later from /settings.
 "use client";
@@ -72,17 +72,35 @@ const PRIVY_CONFIG = {
   // existing wallet gets one provisioned silently. The user
   // never sees a recovery phrase or signs anything during
   // onboarding.
+  //
+  // SOLANA ONLY. Sigma settles in SOL and USDC end to end: the launchpad
+  // curve, the DEX, super chats, bounty escrow and the diamond vault are
+  // all Solana programs, and User.embeddedWalletAddress is validated as
+  // Solana base58 server-side (isValidSolana, src/lib/wallets.ts).
+  //
+  // The bare `createOnLogin` that used to sit here was the EVM one, and it
+  // was the ONLY one Privy honoured: the Solana config was written as a
+  // TOP-LEVEL `solana` key behind an `as unknown as object` cast, which put
+  // it somewhere Privy never reads and hid the mismatch from tsc. So every
+  // account got an Ethereum wallet and no Solana wallet. The linker then
+  // posted that 0x… address into embeddedWalletAddress and every write died
+  // as 400 INVALID_BODY, silently, because the backfill swallowed non-OK
+  // responses — which is why accounts sat walletless with nothing in any log
+  // to explain it. The Solana RPC balance calls failed the same way
+  // ("Non-base58 character").
+  //
+  // Re-adding EVM later is deliberately NOT just restoring `createOnLogin`
+  // here: embeddedWalletAddress can only hold one address, so multi-chain
+  // needs a per-chain column (or a wallets table) first, plus a chain-aware
+  // picker in usePrivyWallet — which currently, and correctly, refuses any
+  // non-Solana address.
   embeddedWallets: {
-    createOnLogin: "users-without-wallets",
     requireUserPasswordOnCreate: false,
     noPromptOnSignature: true,
+    solana: {
+      createOnLogin: "users-without-wallets",
+    },
   },
-  // Solana embedded wallets are configured separately from
-  // EVM in Privy. We prefer Solana as the default chain for
-  // Sigma since USDC + SOL settle there.
-  solana: {
-    createOnLogin: "users-without-wallets",
-  } as unknown as object,
 };
 
 /**
