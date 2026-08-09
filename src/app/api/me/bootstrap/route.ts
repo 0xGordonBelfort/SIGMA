@@ -404,28 +404,47 @@ export async function POST(req: Request) {
     }
   }
 
-  // Auto-follow the founder — first-time only (the upsert is idempotent
-  // anyway, but a retry shouldn't spend the extra queries). Skip if the
-  // new user IS the founder.
+  // Auto-follow the founder. Runs on EVERY bootstrap, not just `firstTime`.
+  //
+  // It used to be gated on `firstTime`, which requires the account to have
+  // NO wallet and NO referrer. Both are wrong gates for this:
+  //   • every signup is supposed to end up with a Privy embedded wallet, so
+  //     the wallet term makes the gate progressively harder to satisfy as
+  //     provisioning gets more reliable — the better wallet linking works,
+  //     the less often the follow fires;
+  //   • referral signups carry `referredByCode` and were excluded outright,
+  //     which is precisely the cohort you most want following the founder.
+  // The upsert is idempotent, so running it unconditionally costs one
+  // no-op query on repeat calls and cannot produce a duplicate follow.
+  //
+  // Failures are logged rather than swallowed: this used to end in a bare
+  // `.catch(() => {})`, so a founder row that never resolved (unset
+  // FOUNDER_EMAIL, founder account not yet created) looked identical to
+  // success and left `followedFounder: false` as the only, unexamined clue.
   let followedFounder = false;
-  if (firstTime) {
-    const founder = await getFounderUser();
-    if (founder && founder.id !== user.id) {
-      await prisma.follow
-        .upsert({
-          where: {
-            followerId_followingId: {
-              followerId: user.id,
-              followingId: founder.id,
-            },
+  const founder = await getFounderUser();
+  if (!founder) {
+    console.warn(
+      "[bootstrap] no founder resolved (FOUNDER_EMAIL unset, or no user with that email) — skipping auto-follow"
+    );
+  } else if (founder.id !== user.id) {
+    try {
+      await prisma.follow.upsert({
+        where: {
+          followerId_followingId: {
+            followerId: user.id,
+            followingId: founder.id,
           },
-          update: {},
-          create: { followerId: user.id, followingId: founder.id },
-        })
-        .then(() => {
-          followedFounder = true;
-        })
-        .catch(() => {});
+        },
+        update: {},
+        create: { followerId: user.id, followingId: founder.id },
+      });
+      followedFounder = true;
+    } catch (e) {
+      console.error(
+        `[bootstrap] founder auto-follow failed for user ${user.id}:`,
+        e instanceof Error ? e.message : e
+      );
     }
   }
 
