@@ -447,7 +447,11 @@ export function CreatePostModal({
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
       onClick={(e) => e.target === e.currentTarget && attemptClose()}
     >
-      <div className="@container relative w-full max-w-xl rounded-3xl bg-ink-800 border border-ink-700 shadow-2xl overflow-hidden">
+      {/* Height-capped flex column: quote embeds + media grids grow the card
+          past short laptop viewports, and the backdrop doesn't scroll — so
+          the composer section scrolls INSIDE while header/dock/footer stay
+          pinned (the Post button must never leave the screen). */}
+      <div className="@container relative w-full max-w-xl rounded-3xl bg-ink-800 border border-ink-700 shadow-2xl overflow-hidden flex flex-col max-h-[calc(100dvh-5rem)]">
         {/* ------------------------------ header ------------------------ */}
         <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-ink-700/60 bg-ink-800/95">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -540,7 +544,7 @@ export function CreatePostModal({
         </div>
 
         {/* ------------------------------ composer ---------------------- */}
-        <div className="px-4 pt-4 pb-2">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-4 pb-2">
           <textarea
             value={body}
             onChange={(e) => setBody(e.target.value)}

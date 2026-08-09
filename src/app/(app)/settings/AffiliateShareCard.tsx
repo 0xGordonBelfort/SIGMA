@@ -250,8 +250,11 @@ function ShareComposer({
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
       />
-      <div className="relative w-full max-w-xl rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-ink-700">
+      {/* Height-capped flex column (house modal recipe): the live preview
+          grows one line per newline and the textarea is user-resizable, so
+          without a cap the footer buttons walk off short viewports. */}
+      <div className="relative w-full max-w-xl rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl flex flex-col max-h-[min(85vh,calc(100dvh-2rem))] overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-ink-700">
           <h3 className="text-base font-bold">Share to Timeline</h3>
           <button
             type="button"
@@ -263,7 +266,7 @@ function ShareComposer({
           </button>
         </div>
 
-        <div className="px-5 py-4 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3">
           <textarea
             ref={textareaRef}
             value={body}

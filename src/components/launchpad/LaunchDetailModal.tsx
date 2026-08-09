@@ -1415,7 +1415,13 @@ export function LaunchDetailModal({
               // Callouts) in the same container chrome as the non-live
               // data panel.
               liveDataView === "chart" ? (
-                <div className="shrink-0 px-4 pt-1 pb-2">
+                // Default-shrink + own scroll (NOT shrink-0): every other
+                // section in the fixed-height column is rigid, so on short
+                // viewports (96vh < ~865px of stacked content) this branch
+                // absorbs the deficit and scrolls instead of the chart's
+                // bottom being clipped with no scrollbar. With room to
+                // spare it lays out at natural height — wide is unchanged.
+                <div className="min-h-0 overflow-y-auto px-4 pt-1 pb-2">
                   <LaunchCandleChart
                     // Main chart follows the DEX selection: when the user
                     // picks a token in the Sigma DEX drawer (sets
@@ -1452,7 +1458,8 @@ export function LaunchDetailModal({
             ) : (
               // ── PRESALE ──
               // Chart in its normal lower position, beneath the video.
-              <div className="shrink-0 px-4 pt-1 pb-2">
+              // Same short-viewport rule as the live chart branch above.
+              <div className="min-h-0 overflow-y-auto px-4 pt-1 pb-2">
                 <LaunchCandleChart
                   mint={launch.mint}
                   height={280}

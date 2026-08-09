@@ -444,7 +444,11 @@ export function ModalLeftColumn({
 }) {
   return (
     <div
-      className="hidden lg:flex relative shrink-0 flex-col"
+      // min-[1250px], not lg: in Voice Chat mode this column joins a
+      // 320+520+320 shrink-0 trio (~1216px min with gaps) — at lg widths
+      // the three clipped both edges. Chat stays reachable below 1250 via
+      // the room's own drawer.
+      className="hidden min-[1250px]:flex relative shrink-0 flex-col"
       style={{ width: 320, height: "min(920px, 96vh)" }}
       aria-label="Live chat"
     >
