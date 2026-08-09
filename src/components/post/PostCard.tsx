@@ -1362,7 +1362,11 @@ export function LiveSpaceCardOverlay({
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
                 openRoom(stream.id, {
-                  surface: "modal",
+                  // Platform rule (same as Go Live / the drawer): populate the
+                  // Docking Station where a dock column exists — the
+                  // controller's effectiveHome falls back to the modal when it
+                  // doesn't — instead of always modal.
+                  surface: "dock",
                   meta: {
                     title: stream.title,
                     hostName:

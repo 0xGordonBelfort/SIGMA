@@ -121,7 +121,11 @@ export function DockStation() {
     return (
       <div
         className="relative rounded-2xl border border-ink-700 bg-black overflow-hidden"
-        style={{ height: "calc(100dvh - 2rem)" }}
+        // Sized to the dock shell's content box (shell h = min(910px,100vh−92px)
+        // minus its p-3): calc(100dvh−2rem) was the old full-height column's
+        // arithmetic and overran the shell by ≥86px at every viewport, cutting
+        // the reel's bottom chrome and fighting its vertical snap paging.
+        style={{ height: "min(886px, calc(100vh - 116px))" }}
       >
         <button
           type="button"

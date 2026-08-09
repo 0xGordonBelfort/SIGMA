@@ -115,7 +115,9 @@ export function useOpenSpaceRoom() {
         listenerCount: space.listenerEstimate,
       };
       openRoom(space.id, {
-        surface: opts?.surface ?? "modal",
+        // Dock-if-available (controller falls back to modal when no dock
+        // column is mounted) — the same rule every other join path follows.
+        surface: opts?.surface ?? "dock",
         meta,
         openChat: opts?.openChat,
       });
@@ -337,7 +339,10 @@ export function LiveSpaceCard({
   const diamonds = seedDiamonds(space.id) + heartBump;
   const join = () =>
     openSpaceRoom(space, {
-      surface: context === "dock" ? "dock" : "modal",
+      // Dock-if-available from every context — the controller's
+      // effectiveHome falls back to the modal when no dock column is
+      // mounted, so this IS "dock where a dock exists, modal elsewhere".
+      surface: "dock",
     });
 
   // ── Metric cluster (round 37): ♥ first · ◆ second-to-last · ⋮ vertical

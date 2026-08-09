@@ -323,6 +323,7 @@ export function NewLiveRoomPreview({
   superChatPing,
   onMinimize,
   onClose,
+  onFullscreenChange,
 }: {
   currentUser?: PreviewCurrentUser | null;
   /** The OPENED room's id (from LiveRoomController) — builds the room's real
@@ -387,6 +388,12 @@ export function NewLiveRoomPreview({
   onMinimize?: () => void;
   /** Fully leave/close the room (the ⋯ → End Space action when embedded). */
   onClose?: () => void;
+  /** Reports the room's fullscreen/theater state to the hosting surface.
+   *  LiveRoomHost's dock surface scales the room with a CSS transform, and a
+   *  transform ancestor would trap the frame's `fixed inset-0` fullscreen
+   *  inside the dock box — so the host drops the transform while this reports
+   *  true. Omitted → nothing changes. */
+  onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   // Is the signed-in viewer this room's creator? The standalone preview page
   // defaults to the Host toggle; EMBEDDED rooms (opened via openRoom) are
@@ -702,6 +709,13 @@ export function NewLiveRoomPreview({
   // board expands to fill it. Overlays (Fast Chat + pinned bubbles) reflow
   // because they are positioned as fractions of the board.
   const [fullscreen, setFullscreen] = useState(false);
+  // Ref'd so the report effect below never re-fires on a mere parent
+  // re-render handing down a new callback identity.
+  const onFullscreenChangeRef = useRef(onFullscreenChange);
+  onFullscreenChangeRef.current = onFullscreenChange;
+  useEffect(() => {
+    onFullscreenChangeRef.current?.(fullscreen);
+  }, [fullscreen]);
   // Kick-style Fast Chat overlay on the video — toggled by the + in the Live
   // Chat drawer header; lives here so it survives the drawer opening/closing.
   const [fastChatOpen, setFastChatOpen] = useState(false);
