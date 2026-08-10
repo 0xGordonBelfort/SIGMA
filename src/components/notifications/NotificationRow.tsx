@@ -249,7 +249,11 @@ function decorate(n: NotificationRowData, viewerId: string): Decorated {
         summary: n.meta?.tokenTicker
           ? `aped your $${n.meta.tokenTicker}.`
           : "bought your token.",
-        href: "/launchpad",
+        // Deep-link the token itself when the row carries its mint; the bare
+        // board is only the no-mint fallback (legacy rows).
+        href: n.meta?.tokenMint
+          ? `/trade-view-v2/${encodeURIComponent(n.meta.tokenMint)}`
+          : "/launchpad",
         chip: n.meta?.tokenAmount ? (
           <ValueChip rgb="134,239,172">+{n.meta.tokenAmount}</ValueChip>
         ) : undefined,

@@ -62,6 +62,9 @@ export interface NotificationRowData {
     amountUsd?: number;
     tokenTicker?: string;
     tokenAmount?: string;
+    /** The bought token's mint — lets TOKEN_BUY rows deep-link to the token
+     *  page instead of the bare board. */
+    tokenMint?: string;
     pointsAmount?: number;
     outcome?: string;
     streamTitle?: string;
@@ -247,8 +250,14 @@ const ROWS: DemoRowSpec[] = [
       subjectKind: "TOKEN",
       subjectName: "$FWOG · presale 62% filled",
     },
-    meta: { tokenTicker: "FWOG", tokenAmount: "1.2M" },
-    hrefOverride: "/launchpad",
+    meta: {
+      tokenTicker: "FWOG",
+      tokenAmount: "1.2M",
+      tokenMint: "FwOg7Q8KGNFsT2PXjwMmKR5jL3VqHbpJaXkY1Apsigma",
+    },
+    // Straight to the token that was bought (the fixture mint renders on the
+    // no-404 TV2 route) — the bare board made the user hunt for it.
+    hrefOverride: "/trade-view-v2/FwOg7Q8KGNFsT2PXjwMmKR5jL3VqHbpJaXkY1Apsigma",
   },
   {
     id: "demo-n-mention-ash",

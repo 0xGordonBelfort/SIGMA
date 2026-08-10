@@ -138,11 +138,22 @@ export function LiveSpacesModule() {
     void load();
   }, [load]);
 
-  // Auto-refresh — same 20s cadence as LiveSpacesGrid; a failed tick
-  // keeps the previous list rather than blanking the grid.
+  // Auto-refresh — same 20s cadence as LiveSpacesGrid, and the same
+  // document.hidden gate: a backgrounded tab shouldn't hammer the route
+  // all night. A skipped tick catches up on visibilitychange.
   useEffect(() => {
-    const t = setInterval(() => void load(), REFRESH_MS);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      void load();
+    }, REFRESH_MS);
+    const onVisible = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [load]);
 
   // The canonical join: the dock module opens the room INSIDE the dock

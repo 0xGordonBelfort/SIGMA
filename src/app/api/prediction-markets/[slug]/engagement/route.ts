@@ -279,6 +279,24 @@ export async function GET(
     },
   });
   if (!market) {
+    // Client-synthesized demo markets — token-attached shapes from
+    // launchToPredictionShape (`t-<ticker>-<mint8>`) and the seeded fixtures
+    // (`demo-market-*`) — have no PredictionMarket row. Every mounted cue
+    // card does one cold-load GET here, so a 404 turns the For You feed into
+    // console spam. Zero counts are the honest answer for them.
+    if (slug.startsWith("demo-market-") || /^t-[a-z0-9]+-/.test(slug)) {
+      return NextResponse.json({
+        ok: true,
+        counts: {
+          heartCount: 0,
+          replyCount: 0,
+          repostCount: 0,
+          bookmarkCount: 0,
+          shareCount: 0,
+        },
+        activeKinds: [],
+      });
+    }
     return NextResponse.json({ error: "MARKET_NOT_FOUND" }, { status: 404 });
   }
 

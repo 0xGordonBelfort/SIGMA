@@ -26,6 +26,7 @@
 import { DEMO_MODE } from "@/lib/demoMode";
 import { PERSONAS } from "@/lib/mock-content";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
 export interface DemoSearchPerson {
@@ -128,9 +129,10 @@ export function demoSearchTokens(q: string, limit = 6): DemoSearchToken[] {
       marketCapUsd: l.marketCapUsd,
       phase: l.phase,
       isLive: !!l.isLive,
-      // The Terminal is the real board these tokens live on. Presales open on
-      // the Presale tab, everything else on Trending. Neither can 404.
-      href: l.kind === "max" ? "/launchpad?tab=presale" : "/launchpad?tab=trending",
+      // Straight to the token: the mint route renders fixture mints since
+      // e0f1d8f (no-404 + fixture-aware TV2), so a $TICKER result no longer
+      // dumps the user on the full board to hunt the token down again.
+      href: tokenHref(l.mint),
       demo: true as const,
     }));
 }
@@ -168,7 +170,7 @@ export function demoSearchSuggestions(): {
       marketCapUsd: l.marketCapUsd,
       phase: l.phase,
       isLive: !!l.isLive,
-      href: "/launchpad?tab=trending",
+      href: tokenHref(l.mint),
       demo: true as const,
     }));
   const people = PERSONAS.slice()
