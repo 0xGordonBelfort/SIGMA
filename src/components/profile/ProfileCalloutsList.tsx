@@ -2,7 +2,10 @@
 // tab body. Presentational: the real page feeds it the user's Callout
 // rows (prisma.callout, newest first); the dev replica feeds demo rows.
 // Each row: 📣 subject · market cap at call · status chip · when.
+// Rows with an `href` deep-link to their subject (audit 2026-08-10:
+// every row was an inert div).
 
+import Link from "next/link";
 import { Megaphone } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatRelative } from "@/lib/utils";
@@ -16,6 +19,9 @@ export interface ProfileCalloutRow {
   lastMultipleAwarded: number;
   status: "OPEN" | "RESOLVED" | string;
   createdAt: string;
+  /** Deep link to the called subject — the token's trading view or the
+   *  market's page. Omit/null → the row renders inert (subject gone). */
+  href?: string | null;
 }
 
 function fmtUsd(n: number): string {
@@ -36,8 +42,9 @@ export function ProfileCalloutsList({ rows }: { rows: ProfileCalloutRow[] }) {
   }
   return (
     <div className="divide-y divide-ink-700/50" data-testid="profile-callouts">
-      {rows.map((r) => (
-        <div key={r.id} className="flex items-center gap-3 px-4 py-3">
+      {rows.map((r) => {
+        const body = (
+          <>
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
             <Megaphone size={15} />
           </span>
@@ -76,8 +83,23 @@ export function ProfileCalloutsList({ rows }: { rows: ProfileCalloutRow[] }) {
           >
             {r.status.toLowerCase()}
           </span>
-        </div>
-      ))}
+          </>
+        );
+        const rowCls = "flex items-center gap-3 px-4 py-3";
+        return r.href ? (
+          <Link
+            key={r.id}
+            href={r.href}
+            className={cn(rowCls, "transition hover:bg-white/[0.04]")}
+          >
+            {body}
+          </Link>
+        ) : (
+          <div key={r.id} className={rowCls}>
+            {body}
+          </div>
+        );
+      })}
     </div>
   );
 }

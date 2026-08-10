@@ -625,6 +625,7 @@ function quietCallsFor(handle: string): ProfileCalloutRow[] {
         ),
         status: c.resolved ? "RESOLVED" : "OPEN",
         createdAt: daysBack(c.daysAgo),
+        href: `/trade-view-v2/${encodeURIComponent(live.mint)}`,
       },
     ];
   });
@@ -644,6 +645,9 @@ function buildProfileCallouts(handle: string): ProfileCalloutRow[] {
         lastMultipleAwarded: Math.max(1, Math.floor(c.multiple ?? 1)),
         status: c.status,
         createdAt: c.calledAt,
+        // Fixture launches render in /trade-view-v2 (search deep-links
+        // prove the route), so the row can link like a real callout.
+        href: `/trade-view-v2/${encodeURIComponent(l.mint)}`,
       }))
   );
 
@@ -722,6 +726,9 @@ function buildProfileHoldings(handle: string): DemoHoldingRow[] {
         amount: Math.round(amount),
         valueUsd: Math.round(amount) * l.priceUsd,
         change24h: l.change24h,
+        // Fixture launches render in /trade-view-v2 — the row deep-links
+        // like a real holding (audit 2026-08-10: rows were inert).
+        href: `/trade-view-v2/${encodeURIComponent(l.mint)}`,
       },
     ];
   });

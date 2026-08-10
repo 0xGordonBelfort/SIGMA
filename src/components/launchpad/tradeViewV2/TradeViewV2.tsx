@@ -717,6 +717,7 @@ function TokenHeader() {
 
           {/* Line 3 — social / action icon row (back inside the identity). */}
           <HeaderActionRow
+            mint={TOKEN.mint}
             xHandle={TOKEN.xHandle}
             xHref={
               TOKEN.xHandle
@@ -955,9 +956,10 @@ function ChartControls({ ui }: { ui: ChartUi }) {
     // paint ON TOP of this header row (the chart-settings dropdown still lifts
     // itself with its own z-50).
     <div className="flex items-center gap-5 text-[13px] font-semibold">
-      <button type="button" className="text-white">
-        {ui.rangeLabel}
-      </button>
+      {/* Active timeframe — mirrors the footer selector's choice. A <span>,
+          not a <button>: it was drawn as an interactive control that did
+          nothing (the footer range row is where the timeframe changes). */}
+      <span className="text-white">{ui.rangeLabel}</span>
       {/* Chart settings — the chart-type button now opens a working dropdown. */}
       <div className="relative">
         <button

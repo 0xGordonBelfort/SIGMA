@@ -19,6 +19,8 @@ import { Bell, Droplet, Globe, HandCoins, Heart, Send, Star } from "lucide-react
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Popover, XLogo } from "@/components/launchpad/TerminalTokenRow";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { cn } from "@/lib/utils";
 
 /* ── number formatting (verbatim from TokenTradingView) ─────────────────────── */
@@ -176,6 +178,7 @@ export function HeaderGridIcon({
 }
 
 export function HeaderActionRow({
+  mint,
   xHandle,
   xHref,
   website,
@@ -183,6 +186,9 @@ export function HeaderActionRow({
   telegram,
   creatorRef,
 }: {
+  /** Token mint — keys the Watchlist star into the app's real favorites
+   *  store (the same set the bottom bar's Watchlist drawer lists). */
+  mint: string;
   xHandle: string | null;
   /** Real destination, or null when the launch linked no X account. */
   xHref: string | null;
@@ -193,6 +199,10 @@ export function HeaderActionRow({
 }) {
   const rewards = useDiamondRewards();
   const [hearted, setHearted] = useState(false);
+  // Real watchlist membership — shared with the DEX star column, cue-card
+  // stars and the Watchlist drawer (localStorage-synced across the tree).
+  const favorites = useLocalFavorites();
+  const watched = favorites.has(mint);
 
   // Per-token heart + diamond TOTALS have no backing store: serializeForCard
   // pins heartCount/diamondReward to null for real rows, and MarketEngagement is
@@ -218,17 +228,30 @@ export function HeaderActionRow({
 
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
+      {/* No per-token alert engine exists yet — say so (house grammar)
+          rather than swallowing the click (audit 2026-08-10). */}
       <HeaderGridIcon
         tone="neutral"
         label="Alerts"
         desc="Get price & activity alerts for this token."
         icon={<Bell size={15} />}
+        onClick={() => flashItemToast("Price & activity alerts — coming soon")}
       />
       <HeaderGridIcon
-        tone="neutral"
-        label="Watchlist"
-        desc="Add this token to your watchlist."
-        icon={<Star size={15} />}
+        tone={watched ? "yellow" : "neutral"}
+        label={watched ? "On your watchlist" : "Watchlist"}
+        desc={
+          watched
+            ? "Remove this token from your watchlist."
+            : "Add this token to your watchlist."
+        }
+        icon={<Star size={15} fill={watched ? "currentColor" : "none"} />}
+        onClick={() => {
+          const nowOn = favorites.toggle(mint);
+          flashItemToast(
+            nowOn ? "Added to your watchlist" : "Removed from your watchlist"
+          );
+        }}
       />
       {telegram && (
         <HeaderGridIcon
