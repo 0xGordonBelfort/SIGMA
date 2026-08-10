@@ -39,6 +39,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import {
@@ -901,6 +902,9 @@ export function DiscoveryCard({
   // injected suggestion inside the For You timeline, and its contract is
   // "tapping this opens the token" — so it always routes, exactly as before.
   const handOffLiveRoom = useHandOffLiveRoom();
+  // Founder 2026-08-10: Discover token cards open the semi-expanded ticket
+  // first (dock on /feed, modal fallback); Expand goes to the full view.
+  const { openTokenSemi, portal: tokenSemiPortal } = useOpenTokenSemi();
   // The live-space slot's engagement subject. Memoised on the space id so the
   // row below the card keeps ONE stable subject across re-renders (its
   // hydrate / realtime / viewport effects key off `market.slug`). Computed
@@ -935,7 +939,7 @@ export function DiscoveryCard({
             // legacy in-page ?v2= branch behind it.
             onClick={() => {
               handOffLiveRoom();
-              router.push(tokenHref(item.launch.mint));
+              openTokenSemi(item.launch);
             }}
             onKeyDown={(e) => {
               // Only act on Enter pressed ON the wrapper itself —
@@ -945,12 +949,19 @@ export function DiscoveryCard({
               // AND navigate in the same keypress.
               if (e.key === "Enter" && e.target === e.currentTarget) {
                 handOffLiveRoom();
-                router.push(tokenHref(item.launch.mint));
+                openTokenSemi(item.launch);
               }
             }}
             className="rounded-2xl border border-ink-700 cursor-pointer p-3"
           >
-            <TimelineLaunchCard launch={item.launch} />
+            <TimelineLaunchCard
+              launch={item.launch}
+              onOpen={() => {
+                handOffLiveRoom();
+                openTokenSemi(item.launch);
+              }}
+            />
+            {tokenSemiPortal}
           </div>
           <div className="mt-1 px-3">
             {/* COMMENT — SURFACED (was `hideReply`). The founder's rule is

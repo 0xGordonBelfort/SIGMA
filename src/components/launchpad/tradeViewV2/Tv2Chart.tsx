@@ -64,6 +64,11 @@ function tv2CalledAgo(iso: string | undefined): string | null {
 
 const AVATAR = 26; // callout avatar size (px)
 const STACK_GAP = 36; // vertical gap between same-candle stacked bubbles (#3: roomier)
+// Bubbles render ABOVE their anchor (-100% - stack*GAP), so an unclamped
+// near-peak anchor pushed them over the OHLC legend block (~64px tall) and
+// clean off the pane. Clamp anchors so the highest rendered pixel stays
+// below the legend (founder 2026-08-10).
+const TOP_GUARD = 64;
 const BAR_INTERVAL = 3600; // synthetic seconds/candle — the time axis is hidden
 // Up = the exact left-sidebar-nav green (Tailwind green-400). Down = red with
 // the brightness toned down (softer than #fb7185). Volume bars get lower opacity
@@ -122,6 +127,7 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
   // Re-map every callout (+ the creator perch) to pixel coordinates on the real
   // chart. Reads from dataRef so it stays correct when called from the chart's
   // range/resize subscriptions after a timeframe change.
+  const lastFitRef = useRef<unknown>(null);
   const reposition = useCallback(() => {
     const chart = chartRef.current;
     const priceSeries = priceRef.current;
@@ -141,10 +147,23 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
     for (const { i, co, stack } of callouts) {
       if (!candles[i]) continue; // defensive: index must be in range
       const p = at(i, candles[i].high);
-      if (p) next.push({ co, i, stack, x: p.x, y: p.y, calledAt: candles[i].high });
+      if (p)
+        next.push({
+          co,
+          i,
+          stack,
+          x: p.x,
+          // Anchor floor: rendered top = y − AVATAR − stack·GAP must clear
+          // the legend block.
+          y: Math.max(p.y, TOP_GUARD + AVATAR + stack * STACK_GAP),
+          calledAt: candles[i].high,
+        });
     }
     setPlaced(next);
-    setCreator(candles[peak] ? at(peak, candles[peak].high) : null);
+    const perch = candles[peak] ? at(peak, candles[peak].high) : null;
+    setCreator(
+      perch ? { x: perch.x, y: Math.max(perch.y, TOP_GUARD + AVATAR) } : null
+    );
   }, []);
 
   // Build the chart engine. Rebuilt only when the series TYPE or volume toggle
@@ -181,8 +200,22 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
             vertLine: { visible: false, labelVisible: false },
             horzLine: { visible: false, labelVisible: false },
           },
-      handleScroll: false,
-      handleScale: false,
+      // Wheel/touch pan + zoom ON (founder 2026-08-10: the chart wasn't
+      // scrollable at all — both were hard-disabled). vertTouchDrag stays
+      // off so touch page-scrolling over the chart still works; mirrors
+      // TradingViewCandles' working config.
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        mouseWheel: true,
+        pinch: true,
+        axisPressedMouseMove: true,
+        axisDoubleClickReset: true,
+      },
       localization: { priceFormatter },
     });
     chartRef.current = chart;
@@ -301,8 +334,14 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
         volRef.current.setData(vols);
       }
     }
-    chart.timeScale().fitContent();
-    // Coordinates are valid after fitContent lays the series out.
+    // fitContent only when the SERIES itself changes — with zoom enabled
+    // (2026-08-10) an unconditional fit reset the user's view on every
+    // Volume/Candles toggle.
+    if (lastFitRef.current !== series) {
+      lastFitRef.current = series;
+      chart.timeScale().fitContent();
+    }
+    // Coordinates are valid after the series lays out.
     reposition();
   }, [series, chartType, showVolume, reposition]);
 
@@ -412,9 +451,9 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
   };
 
   return (
-    <div className="absolute inset-0">
+    <div className="pointer-events-none absolute inset-0">
       {/* Real lightweight-charts canvas */}
-      <div ref={wrapRef} className="absolute inset-0 h-full w-full" />
+      <div ref={wrapRef} className="pointer-events-auto absolute inset-0 h-full w-full" />
 
       {/* Creator avatar perched on the peak candle (part of the Bubbles toggle).
           THIS token's art (imageUrl, else its emoji) — it used to be a hardcoded
@@ -451,12 +490,14 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
         return (
           <div
             key={p.co.id}
-            className="absolute"
+            className="pointer-events-auto absolute"
             style={{
               left: p.x,
               top: p.y,
               transform: `translate(-50%, calc(-100% - ${p.stack * STACK_GAP}px))`,
-              zIndex: hovered ? 20 : 6 + p.stack,
+              // Capped below the legend's z-10 so the OHLC row always wins
+              // the paint order.
+              zIndex: hovered ? 9 : Math.min(9, 6 + p.stack),
             }}
           >
             <button
@@ -488,7 +529,7 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
               // Enhanced hover tooltip (#2): banner + square-rounded pfp, BLUE
               // @handle, ◆ diamond count, when-called + multiple, and whether the
               // caller is still holding.
-              <div className="pointer-events-none absolute bottom-full left-1/2 z-[21] mb-2 w-[240px] -translate-x-1/2 overflow-hidden rounded-xl border border-violet-400/25 bg-ink-900/95 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.92)] backdrop-blur-xl animate-sigma-pop-in">
+              <div className="pointer-events-none absolute bottom-full left-1/2 z-[9] mb-2 w-[240px] -translate-x-1/2 overflow-hidden rounded-xl border border-violet-400/25 bg-ink-900/95 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.92)] backdrop-blur-xl animate-sigma-pop-in">
                 {/* banner background */}
                 {/* No banner: a caller's profile banner isn't part of the
                     callout payload and has no backing store here. This used to

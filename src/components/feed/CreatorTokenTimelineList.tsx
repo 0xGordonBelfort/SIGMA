@@ -172,6 +172,7 @@ import {
   toQuotedLaunch,
   tokenHref,
 } from "@/components/cuecards/CreatorTokenCueCard";
+import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
@@ -500,6 +501,10 @@ export function CreatorTokenTimelineList({
     },
     [onOpenToken, router]
   );
+  // Founder 2026-08-10: every branch that used to NAVIGATE now opens the
+  // semi-expanded ticket first (dock or TakeoverModalShell per the
+  // platform rule); Expand inside the ticket does the navigation.
+  const { openTokenSemi, portal: tokenSemiPortal } = useOpenTokenSemi();
 
   /** The mint whose ticket is currently in the dock. Drives the SELECTED tile
    *  raise, matching the Terminal grid, where the tile whose ticket you are
@@ -588,19 +593,26 @@ export function CreatorTokenTimelineList({
       // surface on the destination, so there is no flash of a sheet over the
       // trading view); on the dock branch its RETURN VALUE is the decision.
       const roomHandedOff = handOffLiveRoom();
-      if (isGrid && !roomHandedOff && dockAvailable && !onOpenToken) {
+      // 2026-10-08 → 2026-08-10: the grid-only scoping is gone — timeline
+      // rows get the same semi-first flow as grid tiles.
+      if (!roomHandedOff && dockAvailable && !onOpenToken) {
         dockSemiView(launch);
         return;
       }
-      routeToToken(launch.mint);
+      if (onOpenToken) {
+        onOpenToken(launch.mint);
+        return;
+      }
+      // No dock (or a just-handed-off room): the shared hook opens the
+      // ticket in its modal shell — never a bare navigation.
+      openTokenSemi(launch);
     },
     [
       dockAvailable,
       dockSemiView,
       handOffLiveRoom,
-      isGrid,
       onOpenToken,
-      routeToToken,
+      openTokenSemi,
     ]
   );
 
@@ -845,6 +857,7 @@ export function CreatorTokenTimelineList({
                     onStar={onStar}
                     onDemoProfile={onDemoProfile}
                     onToast={showToast}
+                    onOpen={open}
                     hideBond={hideBond}
                     // Only a resolvable identity may use the card's own
                     // creator row: "profile" links a real /profile, "demo"
@@ -1002,6 +1015,7 @@ export function CreatorTokenTimelineList({
       )}
 
       {toastPortal}
+      {tokenSemiPortal}
     </div>
   );
 }

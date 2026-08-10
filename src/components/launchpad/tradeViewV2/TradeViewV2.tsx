@@ -1936,6 +1936,22 @@ function HoldersPanel() {
   const [tab, setTab] = useState<"holders" | "trades">("holders");
   const [holderIdx, setHolderIdx] = useState<number | null>(null);
   const holders = useTv2Holders(TOKEN.mint);
+  // Paginated holders (founder 2026-08-10: the list scrolled endlessly on
+  // 13" screens). Client-side pages over the fetched top set; absolute
+  // indices are preserved so ranks and the profile-modal hook stay honest.
+  const HOLDERS_PAGE = 20;
+  const [holderPage, setHolderPage] = useState(0);
+  const holderPageCount = Math.max(
+    1,
+    Math.ceil(holders.rows.length / HOLDERS_PAGE)
+  );
+  useEffect(() => {
+    setHolderPage(0);
+  }, [TOKEN.mint]);
+  const pagedHolders = holders.rows.slice(
+    holderPage * HOLDERS_PAGE,
+    (holderPage + 1) * HOLDERS_PAGE
+  );
   const trades = useTv2Trades(TOKEN.mint, "all");
   // Row ⋮ actions — one composer/DM-modal mount for the whole panel
   // (HoldersList's pattern), handlers built per row.
@@ -2020,7 +2036,9 @@ function HoldersPanel() {
               ) : holders.rows.length === 0 ? (
                 <TableState text={`No holders found for ${TOKEN.ticker} yet.`} />
               ) : (
-                holders.rows.map((h, hi) => (
+                pagedHolders.map((h, pageIdx) => {
+                const hi = holderPage * HOLDERS_PAGE + pageIdx;
+                return (
                 // Clicking a holder opens their profile modal (#4).
                 <div
                   key={h.key}
@@ -2096,7 +2114,35 @@ function HoldersPanel() {
                     />
                   </span>
                 </div>
-              ))
+              );
+              })
+              )}
+              {holderPageCount > 1 && (
+                <div className="mt-3 flex items-center justify-between">
+                  <button
+                    type="button"
+                    disabled={holderPage === 0}
+                    onClick={() => setHolderPage((p) => Math.max(0, p - 1))}
+                    className="rounded-lg border border-[#232723] bg-[#161916] px-3 py-1.5 text-[12px] font-semibold text-[#c9d1c9] transition enabled:hover:border-white/20 enabled:hover:text-white disabled:opacity-40"
+                  >
+                    ← Prev
+                  </button>
+                  <span className="text-[11.5px] tabular-nums text-[#8b938b]">
+                    {holderPage * HOLDERS_PAGE + 1}–
+                    {Math.min((holderPage + 1) * HOLDERS_PAGE, holders.rows.length)} of{" "}
+                    {holders.rows.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={holderPage >= holderPageCount - 1}
+                    onClick={() =>
+                      setHolderPage((p) => Math.min(holderPageCount - 1, p + 1))
+                    }
+                    className="rounded-lg border border-[#232723] bg-[#161916] px-3 py-1.5 text-[12px] font-semibold text-[#c9d1c9] transition enabled:hover:border-white/20 enabled:hover:text-white disabled:opacity-40"
+                  >
+                    Next →
+                  </button>
+                </div>
               )}
               {holders.rows.length > 0 && (
                 <p className="mt-3 text-[11.5px] leading-relaxed text-[#5f665f]">
