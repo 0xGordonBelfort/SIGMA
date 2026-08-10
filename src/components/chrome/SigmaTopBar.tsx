@@ -150,9 +150,12 @@ function TopBarMenuPortal({
       if (e.key === "Escape") onClose();
     };
     // Some hosts mount the bar static (TradeViewV2), so a fixed panel would
-    // detach from a scrolled-away trigger — any outside scroll dismisses.
+    // detach from a scrolled-away trigger — PAGE scroll dismisses. Document
+    // scroll ONLY: inner scrollers fire capture-phase scroll constantly
+    // (the trending carousel auto-scrolls), and dismissing on those closed
+    // the panel the instant it opened.
     const onScroll = (e: Event) => {
-      if (panelRef.current && e.target instanceof Node && panelRef.current.contains(e.target)) return;
+      if (e.target !== document && e.target !== document.documentElement) return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
