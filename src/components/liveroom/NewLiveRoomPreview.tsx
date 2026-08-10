@@ -648,8 +648,7 @@ export function NewLiveRoomPreview({
     // excluded too: their POST /token is GUARANTEED to fail, which lit the
     // red "audio couldn't connect" notice on every demo-room open and
     // spammed a failed request per join (founder 2026-08-10).
-    enabled:
-      embedded && Boolean(roomId) && !roomId.startsWith("space-"),
+    enabled: embedded && roomId != null && !roomId.startsWith("space-"),
   });
 
   // The viewer's own mic. THE connection's publish intent is the only source
