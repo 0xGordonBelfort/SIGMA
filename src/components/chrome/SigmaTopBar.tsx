@@ -595,6 +595,12 @@ export function SigmaTopBar({
 
       {/* Quick Buy + Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
+        {/* Minimized live-room bubble lands HERE — immediately left of the
+            gold Σ (founder 2026-08-10). `display: contents` so the slot
+            itself generates no box: while empty it adds neither width nor a
+            gap, and when the room portals its bubble in, the bubble becomes
+            the cluster's first flex item. */}
+        <div data-liveroom-bubble-slot className="contents" />
         {/* Gold Σ DEX Boost — LEFT of ⚡ (round-15 user ask; moved up from
             the Terminal's row 2, same PurchaseDexBoostsModal behavior via
             the host's onBoost). Divergence from e4d3cfc. */}

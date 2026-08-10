@@ -28,6 +28,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { X, Radio } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -261,6 +262,62 @@ export function LiveRoomHost({
   // stage drops its scale transform — a transform ancestor would trap the
   // frame's `fixed inset-0` fullscreen inside the dock box.
   const [roomFullscreen, setRoomFullscreen] = useState(false);
+  // CLICK ANYWHERE OFF THE ROOM → MINIMIZE (founder 2026-08-10). The modal
+  // surface already had this via its backdrop; the dock has no backdrop, so
+  // it needs a document listener. Guarded so the room's OWN portaled UI does
+  // not count as "outside": menus/dialogs render to <body> (the ⋯ menu, Super
+  // Chat, Decks, Ads…), and the app header owns its own click targets — the
+  // room must not vanish when reaching for Live Spaces or Go Live.
+  const dockWrapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (surface !== "dock" || !roomId) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!t) return;
+      if (dockWrapRef.current?.contains(t)) return;
+      // Portaled room chrome + any app overlay.
+      if (t.closest('[role="dialog"],[role="menu"],[role="alertdialog"],[role="listbox"]'))
+        return;
+      // The app header strip (its buttons open drawers the user expects to
+      // use WITH the room still up).
+      if (e.clientY < 60) return;
+      minimize();
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [surface, roomId, minimize]);
+  // The header slot the minimized bubble flies to (SigmaTopBar renders it
+  // immediately left of the gold Σ DEX Boost). Resolved while minimized;
+  // several bars can be mounted at once (the shell's plus a page's own), so
+  // take the one that is actually VISIBLE — a `display: contents` slot has no
+  // box of its own, hence measuring its parent.
+  const [bubbleSlot, setBubbleSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (surface !== "minimized") {
+      setBubbleSlot(null);
+      return;
+    }
+    const find = () => {
+      const slots = [
+        ...document.querySelectorAll<HTMLElement>("[data-liveroom-bubble-slot]"),
+      ];
+      const visible =
+        slots.find((el) => {
+          const p = el.parentElement;
+          return !!p && p.getBoundingClientRect().width > 0;
+        }) ?? null;
+      setBubbleSlot(visible);
+    };
+    find();
+    // The bar can mount a frame later (lazy chunks / route change), so retry
+    // on the next frame rather than falling back forever.
+    const raf = requestAnimationFrame(find);
+    window.addEventListener("resize", find);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", find);
+    };
+  }, [surface]);
   // A closed-while-fullscreen room must not leave the NEXT room's stage
   // unscaled: the fresh instance only reports false after mount.
   useEffect(() => {
@@ -430,7 +487,7 @@ export function LiveRoomHost({
           ⚠️ Consequence: minimize-to-bubble now has NO trigger on the dock
           surface (the modal still minimizes on backdrop click). Leaving is
           still reachable from the room's own ⋯ menu (Leave / End Space). */}
-      <div className={wrapCls} style={wrapStyle}>
+      <div ref={dockWrapRef} className={wrapCls} style={wrapStyle}>
         <div className="flex-1 min-h-0">
           {/* Scale stage — ALWAYS in the tree (every surface), so the room's
               tree position never changes and surface switches never remount
@@ -490,14 +547,29 @@ export function LiveRoomHost({
           the little ✕ fully closes. Only rendered while minimized (it is not an
           ancestor of the room, so mounting/unmounting it can't remount the
           room). */}
-      {surface === "minimized" && (
-        <MinimizedBubble
-          meta={meta}
-          hostAvatarUrl={currentUser?.avatarUrl ?? null}
-          onRestore={restore}
-          onClose={close}
-        />
-      )}
+      {surface === "minimized" &&
+        (bubbleSlot ? (
+          // Docked INTO the app header, immediately left of the gold Σ.
+          createPortal(
+            <MinimizedBubble
+              inHeader
+              meta={meta}
+              hostAvatarUrl={currentUser?.avatarUrl ?? null}
+              onRestore={restore}
+              onClose={close}
+            />,
+            bubbleSlot
+          )
+        ) : (
+          // No header on this route (or not mounted yet) — keep the floating
+          // fallback so a minimized room can never become unreachable.
+          <MinimizedBubble
+            meta={meta}
+            hostAvatarUrl={currentUser?.avatarUrl ?? null}
+            onRestore={restore}
+            onClose={close}
+          />
+        ))}
     </>
   );
 }
@@ -507,34 +579,55 @@ export function MinimizedBubble({
   hostAvatarUrl,
   onRestore,
   onClose,
+  inHeader = false,
 }: {
   meta: LiveRoomMeta | null;
   hostAvatarUrl: string | null;
   onRestore: () => void;
   onClose: () => void;
+  /** Rendered INSIDE the app header's right cluster (portaled into
+   *  SigmaTopBar's slot, left of the gold Σ) — an inline h-10 pill instead of
+   *  a floating card, so it sits on the bar's own baseline. */
+  inHeader?: boolean;
 }) {
   const title = meta?.title ?? "Live Room";
   const avatar = meta?.hostAvatarUrl ?? hostAvatarUrl;
   return (
     <div
       className={cn(
-        "fixed z-[120]",
-        // Mobile: a bottom bubble that clears the bottom nav (h-[3.5rem]+gap).
-        "right-4 bottom-[calc(4.25rem_+_env(safe-area-inset-bottom))]",
-        // Desktop (lg+): below the FIXED 60px shell bar (top-4 parked the
-        // z-[120] bubble ON the bar's right cluster — Go Live / Live Spaces /
-        // Wallet were unclickable while minimized) and left of MaxShellOrb's
-        // top-[60px] right-3 slot so the orb stays reachable too.
-        "lg:right-16 lg:top-[68px] lg:bottom-auto"
+        inHeader
+          ? // In-bar: a normal flex item, so the cluster's gap-2 spaces it
+            // from the Σ exactly like every other control.
+            "relative flex h-full items-center"
+          : "fixed z-[120]",
+        !inHeader && [
+          // Mobile: a bottom bubble that clears the bottom nav (h-[3.5rem]+gap).
+          "right-4 bottom-[calc(4.25rem_+_env(safe-area-inset-bottom))]",
+          // Desktop (lg+): below the FIXED 60px shell bar (top-4 parked the
+          // z-[120] bubble ON the bar's right cluster — Go Live / Live Spaces /
+          // Wallet were unclickable while minimized) and left of MaxShellOrb's
+          // top-[60px] right-3 slot so the orb stays reachable too.
+          "lg:right-16 lg:top-[68px] lg:bottom-auto",
+        ]
       )}
     >
       <button
         type="button"
         onClick={onRestore}
         aria-label="Restore live room"
-        className="group flex items-center gap-2.5 rounded-2xl border border-green-400/40 bg-ink-900/95 pl-2 pr-3 py-2 shadow-2xl shadow-black/60 backdrop-blur-md transition hover:border-green-400/70"
+        className={cn(
+          "group flex items-center border border-green-400/40 bg-ink-900/95 transition hover:border-green-400/70",
+          inHeader
+            ? "h-10 gap-2 rounded-lg pl-1.5 pr-2.5"
+            : "gap-2.5 rounded-2xl pl-2 pr-3 py-2 shadow-2xl shadow-black/60 backdrop-blur-md"
+        )}
       >
-        <span className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-ink-800 ring-1 ring-green-400/50">
+        <span
+          className={cn(
+            "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-ink-800 ring-1 ring-green-400/50",
+            inHeader ? "h-7 w-7" : "h-9 w-9"
+          )}
+        >
           {avatar ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
@@ -554,7 +647,12 @@ export function MinimizedBubble({
             <span className="h-1.5 w-1.5 rounded-full bg-green-400 animate-pulse" />
             Live
           </span>
-          <span className="max-w-[130px] truncate text-[12px] font-bold text-white">
+          <span
+            className={cn(
+              "truncate text-[12px] font-bold text-white",
+              inHeader ? "max-w-[104px]" : "max-w-[130px]"
+            )}
+          >
             {title}
           </span>
         </span>
@@ -577,7 +675,12 @@ export function MinimizedBubble({
         type="button"
         onClick={onClose}
         aria-label="Leave live room"
-        className="absolute -right-1.5 -top-1.5 h-5 w-5 inline-flex items-center justify-center rounded-full border border-ink-600 bg-ink-950 text-ink-300 hover:text-white hover:bg-rose-500/30 transition"
+        className={cn(
+          "absolute h-5 w-5 inline-flex items-center justify-center rounded-full border border-ink-600 bg-ink-950 text-ink-300 hover:text-white hover:bg-rose-500/30 transition",
+          // In-bar the pill is only 40px tall, so the badge tucks INSIDE the
+          // top-right corner rather than hanging off it into the bar's edge.
+          inHeader ? "-right-1 top-0" : "-right-1.5 -top-1.5"
+        )}
       >
         <X size={11} />
       </button>
