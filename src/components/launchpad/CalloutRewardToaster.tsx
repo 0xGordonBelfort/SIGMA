@@ -72,7 +72,7 @@ export function CalloutRewardToaster({ userId }: { userId: string }) {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className="pointer-events-auto max-w-xs rounded-2xl border border-green-400/50 bg-black/90 backdrop-blur px-4 py-3 animate-sigma-fade-in"
+          className="pointer-events-auto max-w-xs rounded-2xl border border-green-400/50 bg-black/90 backdrop-blur px-4 py-3 animate-sigma-pop-in"
           style={{
             boxShadow:
               "0 0 18px rgba(74,222,128,0.3), 0 12px 40px rgba(0,0,0,0.6)",

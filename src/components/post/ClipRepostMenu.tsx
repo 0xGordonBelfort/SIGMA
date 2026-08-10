@@ -99,7 +99,7 @@ export function ClipRepostMenu({
           role="menu"
           aria-label="Repost options"
           className={cn(
-            "absolute z-40 right-0 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in",
+            "absolute z-40 right-0 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-pop-in",
             onReact ? "-top-[124px]" : "-top-[88px]"
           )}
         >

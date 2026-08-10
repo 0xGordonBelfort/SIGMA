@@ -234,7 +234,7 @@ function PortalDropdown({
         visibility: pos ? "visible" : "hidden",
       }}
       className={cn(
-        "z-[210] rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in",
+        "z-[210] rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-pop-in",
         widthClass
       )}
     >

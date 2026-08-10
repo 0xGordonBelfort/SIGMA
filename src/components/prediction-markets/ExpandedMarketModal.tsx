@@ -131,13 +131,18 @@ export function ExpandedMarketModal({
       }
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setRepostMenuOpen(false);
+      if (e.key === "Escape") {
+        // Capture + stopImmediatePropagation so the modal's own Escape
+        // handler doesn't ALSO fire — one press closes just this menu.
+        e.stopImmediatePropagation();
+        setRepostMenuOpen(false);
+      }
     }
     document.addEventListener("pointerdown", onPointer);
-    window.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, { capture: true });
     return () => {
       document.removeEventListener("pointerdown", onPointer);
-      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, { capture: true });
     };
   }, [repostMenuOpen]);
 
@@ -263,7 +268,7 @@ export function ExpandedMarketModal({
                 <div
                   role="menu"
                   aria-label="Repost options"
-                  className="absolute z-50 top-full right-0 mt-1.5 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+                  className="absolute z-50 top-full right-0 mt-1.5 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-pop-in"
                 >
                   <button
                     type="button"
