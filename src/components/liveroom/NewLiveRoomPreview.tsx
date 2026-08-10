@@ -967,49 +967,6 @@ export function NewLiveRoomPreview({
   // lift left ~110px of dead space beneath the nav (the "giant empty
   // footer") because the frame still ran to 910. Do not reintroduce it.
   const frameRef = useRef<HTMLDivElement | null>(null);
-  // ── Whole-row snap for the avatar grid (founder 2026-08-10) ───────────
-  // The speaker area is 424 authored px and a row's pitch is ~167, so it
-  // fits 2.24 rows: two full rows plus a sliver of a third peeking under
-  // them. Snap the scroller down to a WHOLE number of rows so a partial row
-  // is never shown — on the 13-inch that lands on exactly two. Measured off
-  // the PARENT's height (not the scroller's own, which this effect caps) so
-  // it converges instead of oscillating.
-  useEffect(() => {
-    const frame = frameRef.current;
-    if (!frame) return;
-    const snap = () => {
-      const sc = frame.querySelector<HTMLElement>("[data-speaker-scroller]");
-      const grid = sc?.firstElementChild as HTMLElement | undefined;
-      const parent = sc?.parentElement;
-      if (!sc || !grid || !parent) return;
-      const kids = [...grid.children] as HTMLElement[];
-      if (kids.length < 2) return;
-      // Row pitch = the vertical distance between two tiles on different rows.
-      const tops = [...new Set(kids.map((k) => Math.round(k.offsetTop)))].sort(
-        (a, b) => a - b
-      );
-      if (tops.length < 2) return;
-      const pitch = tops[1] - tops[0];
-      if (!(pitch > 0)) return;
-      const cs = getComputedStyle(sc);
-      const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
-      const avail = parent.clientHeight - padY;
-      // pitch = rowHeight + gap, so N rows occupy N*pitch - gap (no trailing
-      // gap). Solve for the largest N that still fits, then size to exactly
-      // that — never to a fraction of a row.
-      const rowH = kids[0].offsetHeight || pitch;
-      const gap = Math.max(0, pitch - rowH);
-      const rows = Math.max(1, Math.floor((avail + gap) / pitch));
-      const target = Math.round(rows * pitch - gap + padY);
-      const next = `${target}px`;
-      if (sc.style.maxHeight !== next) sc.style.maxHeight = next;
-    };
-    snap();
-    const ro = new ResizeObserver(snap);
-    ro.observe(frame);
-    return () => ro.disconnect();
-  });
-
   const isHost = role === "host";
 
   // ── Derived stage / host model ────────────────────────────────────────

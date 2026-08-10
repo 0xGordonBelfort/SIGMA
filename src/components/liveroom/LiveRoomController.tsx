@@ -232,14 +232,18 @@ export function useOptionalLiveRoom(): LiveRoomContextValue | null {
 // strip any more (founder 2026-08-10), so the box is exactly 520×910 scaled
 // uniformly to fit. The column itself stays a constant 544px (founder
 // 2026-08-09: joining from Live Spaces must not reflow the feed).
-// AUTHORED COMPOSITION WIDTH. Raised 520 -> 600 (founder 2026-08-10, +80 in
-// one step). On a 13-inch the scale is height-driven (698/910 = 0.767), and
-// painted width = authoredW * scale — so at 520 the room painted only 399px
-// into a 520px column, wasting 121px. At 600 it paints 460, and on a tall
-// column it fills the full 520. Everything inside gets that width too: the
-// 4-col avatar grid, video panel and drawers all lay out wider, which is the
-// point — use the real estate rather than hide a partial row.
-const DOCK_ROOM_W = 600;
+// The authored composition width. LARGE SCREENS KEEP THIS UNTOUCHED at 520
+// (founder 2026-08-10): there the column can host the room 1:1, so s = 1 and
+// every element paints at its designed size. Widening the authored width
+// there would only push s below 1 and shrink all the type.
+const DOCK_ROOM_W = 520;
+// SMALL SCREENS ONLY. When the column is too short for 910 the scale becomes
+// height-driven (e.g. 698/910 = 0.767) and painted width = authoredW * scale
+// — so a 520 composition painted just 399px into a 520px column, wasting
+// 121px. Authoring WIDER on those screens converts that waste into real
+// pixels: the 4-col grid, video panel and drawers all lay out wider, and the
+// painted room grows to 460. +80 in one step, per the founder's increment.
+const DOCK_ROOM_W_COMPACT = 600;
 const DOCK_ROOM_H = 910;
 
 export function LiveRoomHost({
@@ -401,23 +405,29 @@ export function LiveRoomHost({
   //   s          = min(1, availW/600, availH/910)   — uniform, never > 1
   //   stage      = 600 x (availH / s)               — authored space
   //   painted    = 600*s x availH                   — always fills the height
-  // The stage height is derived so availH/s is never below the authored 910,
-  // which means the layout never compresses; spare height goes to the
-  // speaker area (flex-1) exactly as the design intends. Width is driven by
-  // the authored 600: on a 13-inch the height binds (s=0.767) and the room
-  // paints 460 wide instead of 399; on a tall column the width binds
-  // (s=0.867) and it paints the full 520 with no gap top or bottom.
+  // GEOMETRY (founder 2026-08-10).
+  //   LARGE column (can host 910 at 1:1) -> authored 520, s = 1. UNTOUCHED:
+  //   every element paints at its designed size, type included.
+  //   SHORT column -> authored 600. The scale is height-driven either way, so
+  //   the wider authoring turns wasted column width into painted pixels
+  //   (399 -> 460 at 1440x790) and the avatar grid/video/drawers all get it.
+  //   stage = roomW x max(910, availH/s), so the layout never compresses and
+  //   the room always fills the column's height (no dead space beneath).
   let dockScale = 1;
   let dockStageH = DOCK_ROOM_H;
   let dockFillH = 0;
+  let dockRoomW = DOCK_ROOM_W;
   if (surface === "dock" && dockRect) {
     const availW = Math.max(0, dockRect.width - 24);
     const availH = Math.max(0, dockRect.height - 32);
+    // The compact composition applies ONLY where the column cannot host the
+    // room at 1:1 — i.e. exactly the screens that were wasting width.
+    dockRoomW = availH < DOCK_ROOM_H ? DOCK_ROOM_W_COMPACT : DOCK_ROOM_W;
     // Floor at 0.05: mid-tween the aside can measure a transient sliver, and
     // an unclamped ratio going negative renders the room mirrored for a frame.
     dockScale = Math.max(
       0.05,
-      Math.min(1, availW / DOCK_ROOM_W, availH / DOCK_ROOM_H)
+      Math.min(1, availW / dockRoomW, availH / DOCK_ROOM_H)
     );
     dockStageH = Math.max(DOCK_ROOM_H, Math.round(availH / dockScale));
     dockFillH = availH;
@@ -455,7 +465,7 @@ export function LiveRoomHost({
       // Wrapper hugs the painted composition: 600*s wide by the column's
       // full inner height (the stage height was derived from that height, so
       // there is never dead space under the room).
-      const scaledW = Math.round(DOCK_ROOM_W * dockScale);
+      const scaledW = Math.round(dockRoomW * dockScale);
       wrapStyle = {
         left: dockRect.left + (dockRect.width - scaledW) / 2,
         top: dockRect.top + 16,
@@ -531,7 +541,7 @@ export function LiveRoomHost({
             style={
               surface === "dock" && dockRect && !roomFullscreen && dockScale < 1
                 ? {
-                    width: DOCK_ROOM_W,
+                    width: dockRoomW,
                     height: dockStageH,
                     transform: `scale(${dockScale})`,
                     transformOrigin: "top left",
