@@ -248,6 +248,8 @@ export function CueCardArt({
           src={imageUrl}
           alt=""
           aria-hidden
+          loading="lazy"
+          decoding="async"
           className={className ?? "absolute inset-0 h-full w-full object-cover"}
         />
         {/* Same vignette finish as the painted art so overlays stay legible. */}

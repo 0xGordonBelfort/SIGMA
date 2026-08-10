@@ -27,6 +27,7 @@
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { getConnection } from "@/lib/solanaConfig";
 import { deriveSigmaVault, isSigmaConfigured } from "@/lib/solana/programs";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
@@ -84,6 +85,18 @@ export async function GET(
 ) {
   const { mint } = await ctx.params;
   if (!mint || !MINT_RE.test(mint)) {
+    // Terminal-board fixture mints fail base58 by design (…sigma suffixes,
+    // no on-chain key — new PublicKey(mint) below would throw anyway). The
+    // empty-valid shape lets useTv2Tables' DEMO_MODE fallback own the table
+    // instead of the page 400-spamming the console on every poll.
+    if (mint && getTerminalEntryByMint(mint)) {
+      return NextResponse.json({
+        mint,
+        top10Pct: null,
+        holders: [],
+        fetchedAt: new Date().toISOString(),
+      } satisfies Payload);
+    }
     return NextResponse.json(
       { error: "BAD_MINT", message: "Path param must be a base58 mint." },
       { status: 400 }

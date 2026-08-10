@@ -17,6 +17,7 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,25 @@ export async function GET(
 ) {
   const { mint } = await ctx.params;
   if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+    // Terminal-board fixture mints (…sigma suffixes) fail base58 BY DESIGN —
+    // they're not on-chain keys, but every fixture surface still links here
+    // and TV2 polls the endpoint. Answer them with the no-trades shape (the
+    // client's DEMO_MODE tables fill the visuals from that empty branch)
+    // instead of a 400 the console re-logs on every poll cycle.
+    if (mint && getTerminalEntryByMint(mint)) {
+      const { searchParams } = new URL(req.url);
+      return NextResponse.json({
+        mint,
+        range: searchParams.get("range") ?? "24h",
+        points: [],
+        summary: {
+          firstPriceUsd: null,
+          lastPriceUsd: null,
+          volumeUsd: 0,
+          tradeCount: 0,
+        },
+      });
+    }
     return NextResponse.json(
       { error: "BAD_MINT", message: "Path param must be a base58 mint." },
       { status: 400 }

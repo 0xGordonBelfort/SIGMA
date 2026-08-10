@@ -35,6 +35,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { demoCalloutsForMint } from "@/lib/mock-content";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +46,12 @@ const DEFAULT_LIMIT = 24;
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const mint = searchParams.get("mint") ?? "";
-  if (!MINT_RE.test(mint)) {
+  // Terminal-board fixture mints (…sigma suffixes) fail MINT_RE by design
+  // but are still queried from every fixture trade surface. Let them fall
+  // through: the DEMO_MODE branch below answers seeded personas where one
+  // exists, and the Callout table query returns an honest empty set
+  // otherwise — either way a 200, not poll-loop console spam.
+  if (!MINT_RE.test(mint) && !getTerminalEntryByMint(mint)) {
     return NextResponse.json(
       { error: "BAD_MINT", message: "?mint= must be a base58 mint." },
       { status: 400 }

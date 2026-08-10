@@ -62,6 +62,16 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
     const el = ref.current;
     if (!el) return;
     let paused = false;
+    // Off-screen/backgrounded gate: three of these run on the landing at
+    // 60Hz — without it they keep forcing scroll work while scrolled out
+    // of view or in a hidden tab (TerminalRailAlternator solves the same
+    // problem with IO-paused CSS marquees).
+    let visible = true;
+    const io = new IntersectionObserver(
+      ([entry]) => (visible = entry?.isIntersecting ?? true),
+      { threshold: 0 }
+    );
+    io.observe(el);
     // Fractional accumulator — el.scrollLeft reads back as an integer, so
     // adding sub-pixel steps to it directly truncates to zero forever.
     let pos = el.scrollLeft;
@@ -70,7 +80,7 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
     el.addEventListener("mouseenter", over);
     el.addEventListener("mouseleave", out);
     const t = window.setInterval(() => {
-      if (paused) return;
+      if (paused || !visible || document.hidden) return;
       const half = el.scrollWidth / 2;
       if (half <= el.clientWidth) return; // nothing to marquee
       // Resync after manual scrolling (wheel / rail arrows).
@@ -81,6 +91,7 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
     }, 16);
     return () => {
       window.clearInterval(t);
+      io.disconnect();
       el.removeEventListener("mouseenter", over);
       el.removeEventListener("mouseleave", out);
     };

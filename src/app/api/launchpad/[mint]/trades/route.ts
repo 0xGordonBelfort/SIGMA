@@ -26,6 +26,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +54,33 @@ export async function GET(
 ) {
   const { mint } = await ctx.params;
   if (!mint || !MINT_RE.test(mint)) {
+    // Terminal-board fixture mints fail base58 by design — answer the
+    // no-trades shape (useTv2Tables' DEMO_MODE fallback fills the tab)
+    // instead of 400-spamming the console on every poll.
+    if (mint && getTerminalEntryByMint(mint)) {
+      const windowMs =
+        STATS_WINDOWS[new URL(req.url).searchParams.get("window") ?? "24h"] ??
+        STATS_WINDOW_MS;
+      return NextResponse.json({
+        mint,
+        solUsd: null,
+        trades: [],
+        stats: {
+          windowHours: windowMs / 3_600_000,
+          truncated: false,
+          buys: 0,
+          sells: 0,
+          buyers: 0,
+          sellers: 0,
+          buySol: 0,
+          sellSol: 0,
+          volumeSol: 0,
+          buyUsd: null,
+          sellUsd: null,
+          volumeUsd: null,
+        },
+      });
+    }
     return NextResponse.json(
       { error: "BAD_MINT", message: "Path param must be a base58 mint." },
       { status: 400 }

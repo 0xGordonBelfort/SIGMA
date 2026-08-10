@@ -9,7 +9,12 @@ export async function updateSession(request: NextRequest) {
   // the current path via `headers()`. Layouts in the App Router don't
   // get the pathname natively, and reading the URL inside an Edge
   // middleware is the cleanest place to stash it.
-  request.headers.set("x-pathname", pathname);
+  // Query string included: the app's canonical deep links are query-driven
+  // (/launchpad?tab=…, ?v2=…) and every auth-wall bounce rebuilt from this
+  // header was silently stripping them. Both consumers handle it: the (app)
+  // layout URL-encodes the whole value into ?next=, and safeInternalPath /
+  // isOnboardingTarget split on "?" before comparing paths.
+  request.headers.set("x-pathname", pathname + request.nextUrl.search);
 
   let supabaseResponse = NextResponse.next({ request });
 
@@ -85,7 +90,10 @@ export async function updateSession(request: NextRequest) {
   if (isProtected && !user) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
-    url.searchParams.set("next", pathname);
+    // Fresh query: the clone carried the protected URL's own params onto
+    // /login; the deep link (path + query) belongs INSIDE ?next= instead.
+    url.search = "";
+    url.searchParams.set("next", pathname + request.nextUrl.search);
     return NextResponse.redirect(url);
   }
 
