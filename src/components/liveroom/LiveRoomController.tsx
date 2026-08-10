@@ -229,9 +229,9 @@ export function useOptionalLiveRoom(): LiveRoomContextValue | null {
 /** The persistent room mount + all three surfaces. Mounted once by AppShell. */
 // The LOCKED room composition (520×910 modal-parity shell) and the height of
 // the surface-chrome strip above it. The dock surface scales this fixed
-// composition rather than reflowing it; AppShell's dockRoomActive column
-// width is derived from the same numbers (520/910 = 0.5714286, +24px gutter)
-// — keep them in sync.
+// composition rather than reflowing it, centered in the column — the column
+// itself stays a constant 544px (founder 2026-08-09: joining from Live
+// Spaces must not reflow the feed).
 const DOCK_ROOM_W = 520;
 const DOCK_ROOM_H = 910;
 const DOCK_STRIP_H = 36;

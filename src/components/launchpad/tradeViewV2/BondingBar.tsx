@@ -74,6 +74,7 @@ export function BondingBar({
   raisedSol,
   graduationSol,
   progress,
+  fliers = true,
 }: {
   seed: string;
   /** "bonding" (curve climbing) or "ath" (graduated — shows the all-time high). */
@@ -90,6 +91,10 @@ export function BondingBar({
   /** REAL curve progress 0..100. Passing it makes the bar controlled; omitting
    *  it keeps the seeded demo climb. */
   progress?: number | null;
+  /** Milestone diamond fliers + the tv2:diamond-credit dispatch — both aim at
+   *  the TradeViewV2 header (body portal at z-[300]). Hosts outside that
+   *  header (the live room's metrics panel) pass false. */
+  fliers?: boolean;
 }) {
   const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
   const flyIdRef = useRef(0);
@@ -160,9 +165,9 @@ export function BondingBar({
             // Only the seeded demo climb loops; a controlled bar sits at the
             // token's real position.
             loop={barProgress == null}
-            portalBursts
+            portalBursts={fliers}
             onMilestone={(_milestone, diamonds, originRect) =>
-              flyMilestoneToBalance(diamonds, originRect)
+              fliers && flyMilestoneToBalance(diamonds, originRect)
             }
             percentClassName={
               isAth
