@@ -3251,8 +3251,13 @@ export function ActionBar({
               "h-9 w-9 rounded-full inline-flex items-center justify-center transition border",
               isHost
                 ? micOn
-                  ? "bg-white text-black border-white"
-                  : "bg-red-500 text-white border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.5)]"
+                  ? // Green outline = live — the v2 bar's BAR_ACTIVE recipe
+                    // (founder 2026-08-10: this LEGACY bar still ships in
+                    // production via LaunchDetailModal + /streams/[id] and
+                    // never got the 97d7b16 green pass; white-active and
+                    // solid-red-muted here were the "old red buttons").
+                    "bg-ink-800 text-white border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.35)]"
+                  : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
                 : // Listeners "request to join" — never the muted-mic
                   // slash. A pending request lights the button green
                   // (request is live); resting is a neutral ink chip.
@@ -4206,7 +4211,10 @@ function RoundIconButton({
         "rounded-full inline-flex items-center justify-center transition border",
         dim,
         active
-          ? "bg-white text-black border-white"
+          ? // Green outline = engaged, matching the v2 bar's BAR_ACTIVE
+            // (the white fill was the pre-97d7b16 look this legacy bar
+            // kept shipping through LaunchDetailModal + /streams/[id]).
+            "bg-ink-800 text-white border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.35)]"
           : "bg-ink-800 text-ink-200 border-ink-600 hover:bg-ink-700",
         disabled && "opacity-40 cursor-not-allowed"
       )}
