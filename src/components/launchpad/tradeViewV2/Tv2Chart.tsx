@@ -275,6 +275,10 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
       priceRef.current = null;
       volRef.current = null;
       indRef.current = {};
+      // The next chart INSTANCE must fit once even when the series object is
+      // unchanged (Volume/Candles toggle rebuilds the chart; without this the
+      // fresh instance sat at library-default zoom, right-anchored).
+      lastFitRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // eslint-disable-next-line react-hooks/exhaustive-deps

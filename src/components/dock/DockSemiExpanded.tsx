@@ -645,6 +645,7 @@ function DockHeroHeader({
    *  entirely: this header then opens on the artwork and the title, with
    *  no strip above them at all. */
   headerRight,
+  onClose,
 }: {
   tone: keyof typeof HERO_TONES;
   banner?: string | null;
@@ -661,6 +662,10 @@ function DockHeroHeader({
   onExpand: () => void;
   eyelineChip?: React.ReactNode;
   headerRight?: React.ReactNode;
+  /** Band surfaces only (market/pre-sale): a ✕ beside the band's ⤢ so the
+   *  docked ticket can hand the column back. headerRight surfaces render
+   *  their own ✕ in the cluster instead. */
+  onClose?: () => void;
 }) {
   const t = HERO_TONES[tone];
   return (
@@ -734,8 +739,19 @@ function DockHeroHeader({
             is pure graphic and shrank 64 -> HERO_BAND_H (36px) on all three
             surfaces.
             Nothing was deleted; the chip renders the same text and icon. */}
-        <div className="absolute right-2 top-1">
+        <div className="absolute right-2 top-1 flex items-center gap-1">
           <ExpandButton onExpand={onExpand} />
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              title="Close"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/70 transition hover:text-white"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
         {/* ⚠️ `bandMeta` NO LONGER RENDERS ON THE BAND — round 43, and this
             is forced rather than stylistic. It used to sit bottom-right of a
@@ -2370,7 +2386,23 @@ export function DockTokenSemiView({
             isPresale ? undefined : <DockTokenCurveChip token={token} />
           }
           headerRight={
-            isPresale ? undefined : (
+            // The pre-sale keeps its clean header (no diamond chip / ⤢),
+            // but the ✕ must survive: every caller wires onClose for
+            // presales too, and without it the docked ticket could only be
+            // dismissed by switching Terminal tabs.
+            isPresale ? (
+              onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close"
+                  title="Close"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-400 transition hover:text-white"
+                >
+                  <X size={14} />
+                </button>
+              )
+            ) : (
               <>
                 <DockTokenDiamondChip />
                 <ExpandButton onExpand={onExpand} />
@@ -2700,12 +2732,17 @@ export function DockMarketSemiView({
   market,
   hidePaper = false,
   onExpand,
+  onClose,
 }: {
   market: LivePredictionCardData;
   /** Terminal embed reads paper-free (round 18). */
   hidePaper?: boolean;
   /** Take over the embed with the full MarketViewV2. */
   onExpand: () => void;
+  /** Dismiss the docked ticket (the token semi's ✕ for the same job) —
+   *  without it the dock module stack stayed evicted for the whole tab
+   *  visit. */
+  onClose?: () => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
@@ -2823,6 +2860,7 @@ export function DockMarketSemiView({
         }
         actions={<DockMarketActionRow market={market} closesIn={closesIn} />}
         onExpand={onExpand}
+        onClose={onClose}
       />
       </div>
 

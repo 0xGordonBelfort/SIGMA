@@ -234,6 +234,9 @@ export function PredictionMarketsPageLayout({
         market={dockSemiMarket}
         hidePaper
         onExpand={() => setV2MarketId(dockSemiMarket.id)}
+        // ✕ hands the dock back to the module stack — without it the
+        // override stayed for the rest of the tab visit.
+        onClose={() => setDockSemiId(null)}
       />
     );
     return () => setDockOverride(null);

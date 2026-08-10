@@ -745,7 +745,14 @@ export const PostCard = memo(function PostCard({
                   // open the semi-expanded ticket first (dock where a dock
                   // column exists, TakeoverModalShell elsewhere); the
                   // ticket's Expand lands on the V2 trade view.
-                  onClick={() => openTokenSemi(quotedLaunch)}
+                  onClick={(e) => {
+                    // {tokenSemiPortal} mounts TakeoverModalShell on <body>,
+                    // but its clicks (✕, backdrop) bubble through the REACT
+                    // tree back to this wrapper — without this guard every
+                    // dismiss instantly reopened the ticket.
+                    if (!e.currentTarget.contains(e.target as Node)) return;
+                    openTokenSemi(quotedLaunch);
+                  }}
                   onKeyDown={(e) => {
                     // Only act on Enter pressed ON the wrapper itself —
                     // inner controls (the cue card's star button) stop

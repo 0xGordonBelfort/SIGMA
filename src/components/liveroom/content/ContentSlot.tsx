@@ -891,6 +891,7 @@ export function ContentSlot({
           onReadSuperChat={onReadSuperChat}
           onExpandSuperChat={setExpandedSuperChat}
           onOpenDeck={onOpenDeck}
+          canBroadcast={canPin}
         />
 
         {/* Public "someone else sent a Super Chat" notification — slides across
@@ -3752,11 +3753,18 @@ function TokenItemMenu({
   style,
   onAction,
   onClose,
+  canBroadcast,
 }: {
   style: CSSProperties;
   onAction: (key: string) => void;
   onClose: () => void;
+  /** Audience-gating rule: Pin + Overlay are broadcast grammar — host/mod
+   *  only, same as CardActionSheet's canBroadcast wiring. */
+  canBroadcast: boolean;
 }) {
+  const rows = canBroadcast
+    ? TOKEN_ROW_ACTIONS
+    : TOKEN_ROW_ACTIONS.filter((a) => a.key !== "pin");
   return (
     <>
       <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
@@ -3765,7 +3773,7 @@ function TokenItemMenu({
         className="absolute z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
         style={{ ...style, background: "#242429" }}
       >
-        {TOKEN_ROW_ACTIONS.map(({ key, label, icon: Icon }) => (
+        {rows.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
             type="button"
@@ -3777,16 +3785,20 @@ function TokenItemMenu({
             {label}
           </button>
         ))}
-        <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => onAction("overlay")}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
-        >
-          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
-          Overlay
-        </button>
+        {canBroadcast && (
+          <>
+            <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => onAction("overlay")}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+            >
+              <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
+              Overlay
+            </button>
+          </>
+        )}
       </div>
     </>
   );
@@ -4023,9 +4035,13 @@ function ContentDrawer({
   onReadSuperChat,
   onExpandSuperChat,
   onOpenDeck,
+  canBroadcast = false,
 }: {
   open: boolean;
   onToggle?: () => void;
+  /** Host/mod only — gates the token-row ⋮ menu's Pin + Overlay broadcast
+   *  actions (locked audience-gating rule). */
+  canBroadcast?: boolean;
   /** The room's attached token. When set, the drawer shows the Drawer /
    *  Callouts / Recent Trades / Metrics tab strip (top-right). */
   token?: FakeSigmaLaunch | null;
@@ -4323,6 +4339,7 @@ function ContentDrawer({
           style={itemMenu.style}
           onAction={runItemAction}
           onClose={() => setItemMenu(null)}
+          canBroadcast={canBroadcast}
         />
       )}
 
