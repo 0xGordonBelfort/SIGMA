@@ -333,7 +333,11 @@ export function LiveRoomHost({
   let dockStageW = 0;
   if (surface === "dock" && dockRect) {
     const boxW = Math.max(0, dockRect.width - 24);
-    const boxH = Math.min(DOCK_ROOM_H + DOCK_STRIP_H, dockRect.height - 32);
+    // Cap at the LOCKED 910 for the whole box (strip + room), not 910+strip:
+    // the room must never exceed the 520x910 dock spec, so on tall viewports
+    // it renders at 520x910 with the composition scaled into the 874px left
+    // under the strip, rather than growing to 946.
+    const boxH = Math.min(DOCK_ROOM_H, dockRect.height - 32);
     const contentH = Math.max(0, boxH - DOCK_STRIP_H);
     // Floor at 0.05: mid-tween the aside can measure a transient sliver, and
     // an unclamped ratio going negative renders the room mirrored for a frame.
@@ -374,7 +378,7 @@ export function LiveRoomHost({
         left: dockRect.left + 8,
         top: dockRect.top + 16,
         width: Math.max(0, dockRect.width - 24),
-        height: Math.min(DOCK_ROOM_H + DOCK_STRIP_H, dockRect.height - 32),
+        height: Math.min(DOCK_ROOM_H, dockRect.height - 32),
       };
     } else {
       wrapStyle = {
