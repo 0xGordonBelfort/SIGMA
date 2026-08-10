@@ -527,7 +527,7 @@ export function LiveChatTab({
     <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto px-2 py-1 space-y-2"
+        className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 space-y-3"
       >
         {messages.map((m) => (
           <div key={m.id} className="group flex items-start gap-2">
@@ -538,12 +538,12 @@ export function LiveChatTab({
                   avatarUrl: m.avatarUrl,
                   isSystemAI: false,
                 }}
-                size={28}
+                size={34}
               />
             </span>
             <div className="flex-1 min-w-0">
               {m.replyTo && (
-                <div className="mb-0.5 flex items-center gap-1 text-[10px] text-ink-400 leading-tight truncate">
+                <div className="mb-1 flex items-center gap-1 text-[12px] text-ink-400 leading-tight truncate">
                   <span aria-hidden>↳</span>
                   <span className="font-semibold text-ink-300">
                     @{m.replyTo.username}
@@ -553,7 +553,7 @@ export function LiveChatTab({
                   </span>
                 </div>
               )}
-              <div className="flex items-center gap-1 text-[11px] font-bold text-white">
+              <div className="flex items-center gap-1 text-[13px] font-bold text-white">
                 <span className="truncate">@{m.username}</span>
                 {m.badges && m.badges.length > 0 && (
                   <span className="inline-flex items-center shrink-0">
@@ -561,7 +561,7 @@ export function LiveChatTab({
                   </span>
                 )}
               </div>
-              <div className="text-[12px] text-ink-100 leading-snug">
+              <div className="text-[15px] text-ink-100 leading-relaxed">
                 {m.body}
               </div>
             </div>
