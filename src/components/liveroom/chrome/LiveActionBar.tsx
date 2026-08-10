@@ -122,6 +122,7 @@ export function LiveActionBar({
   onCycleSpamMode,
   onHeart,
   transparent,
+  bottomInset,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -169,6 +170,11 @@ export function LiveActionBar({
    *  floating hover-state overlay instead of a hard footer band).
    *  Default false — the standard solid black band the live room uses. */
   transparent?: boolean;
+  /** Distance from the frame's bottom edge, in px (default 16). The live
+   *  room raises this by the empty space under the last avatar row so the
+   *  bar sits directly below it instead of at the very bottom of the
+   *  520×910 frame — which, on a short window, was below the fold. */
+  bottomInset?: number;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
 
@@ -216,7 +222,9 @@ export function LiveActionBar({
       )}
       style={{
         height: ACTION_BAR_PX,
-        bottom: `calc(env(safe-area-inset-bottom) + ${ACTION_BAR_BOTTOM_INSET_PX}px)`,
+        bottom: `calc(env(safe-area-inset-bottom) + ${
+          bottomInset ?? ACTION_BAR_BOTTOM_INSET_PX
+        }px)`,
         paddingTop: 8,
         paddingBottom: 8,
       }}

@@ -959,6 +959,40 @@ export function NewLiveRoomPreview({
   // Audience quick-invite: the tapped listener → Invite to Speak / Co-Host.
   const [inviteTarget, setInviteTarget] = useState<MobileHost | null>(null);
 
+  // ── Action bar lift (founder 2026-08-10) ──────────────────────────────
+  // The bar is pinned to the bottom of the 520×910 frame, which on a short
+  // window is below the fold — and even on a tall one it floats ~98px under
+  // the last avatar row. Measure the EMPTY space left inside the speaker
+  // scroller and raise the bar by exactly that, so it lands directly under
+  // the final row of avatars + names. Only ever consumes blank space, so it
+  // can never cover a tile; falls back to the default when the mode has no
+  // speaker grid (video / chart) or the rows already fill the column.
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [barLift, setBarLift] = useState(0);
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const measure = () => {
+      const sc = frame.querySelector<HTMLElement>("[data-speaker-scroller]");
+      const grid = sc?.firstElementChild;
+      // NOT scrollHeight — that is clamped to clientHeight, so a
+      // shorter-than-the-box grid reports zero slack. Measure the grid's own
+      // bottom against the scroller's.
+      const slack =
+        sc && grid
+          ? sc.getBoundingClientRect().bottom - grid.getBoundingClientRect().bottom
+          : 0;
+      setBarLift((prev) => {
+        const next = Math.max(0, Math.round(slack));
+        return Math.abs(prev - next) < 2 ? prev : next;
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(frame);
+    return () => ro.disconnect();
+  });
+
   const isHost = role === "host";
 
   // ── Derived stage / host model ────────────────────────────────────────
@@ -1729,7 +1763,11 @@ export function NewLiveRoomPreview({
             of the frame and rides UP together as the video grows. No magic
             padding-top offset, no gap above the LIVE pill. paddingBottom
             reserves room for the transparent (absolute) action bar. */}
-        <div className="h-full flex flex-col" style={{ paddingBottom: 96 }}>
+        <div
+          ref={frameRef}
+          className="h-full flex flex-col"
+          style={{ paddingBottom: 96 }}
+        >
           <LiveTopBar
             title={roomTitle}
             token={activeToken}
@@ -1955,8 +1993,10 @@ export function NewLiveRoomPreview({
           />
         )}
 
-        {/* Bottom action bar (absolute, transparent variant). */}
+        {/* Bottom action bar (absolute, transparent variant), lifted to sit
+            directly beneath the last row of avatars. */}
         <LiveActionBar
+          bottomInset={16 + barLift}
           isHost={isHost}
           micOn={micOn}
           toggleMic={() => {

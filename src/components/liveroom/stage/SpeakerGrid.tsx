@@ -61,7 +61,13 @@ export function SpeakerGrid({
   const raised = raisedHandUserIds ?? new Set<string>();
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-2">
+    <div
+      // Tagged so the room can measure the EMPTY space under the last avatar
+      // row and lift the action bar by exactly that much (founder
+      // 2026-08-10: the bar sits right below the second row).
+      data-speaker-scroller
+      className="flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-2"
+    >
       <div className="grid grid-cols-4 gap-x-3 gap-y-4">
         {(() => {
           // Split the combined list so we can slot Max right
