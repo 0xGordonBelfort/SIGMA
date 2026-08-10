@@ -282,20 +282,28 @@ function chunk2<T>(arr: T[]): T[][] {
    used to be clipped by `content-center`. Capping the pair keeps the art
    SQUARE and the cards side by side; they just don't run edge to edge.
 
-   Two layers, on purpose:
-     • `max-w-[452px]` (class) — the measured cap for today's band: art 221px
-       + the tallest card stack (Predictions, 99px) = 320px inside 332px.
-     • DECK_CARD_ROW_FIT (inline, wins when supported) — the same cap, but
+   The old flat 452px cap is GONE (founder 2026-08-10: the squares looked
+   smushed and floated off the edges; they must reach for the drawer edge like
+   the Diamond Marketplace grid does). The pair now runs to the full drawer
+   width and the HEIGHT is the only thing that limits the art:
+     • `max-w-full` (class) — no artificial width cap; the fallback if the
+       browser lacks `cqh` is simply "fill the drawer".
+     • DECK_CARD_ROW_FIT (inline, wins when supported) — the real constraint,
        re-derived from the band's ACTUAL height via container-query units, so
-       a shorter speaker band shrinks the art instead of clipping the ♥/◆ row
-       again. At today's 332px the min() picks 452px, i.e. it is a no-op; it
-       only bites when the band is shorter. If `cqh` is unsupported the value
-       is invalid, the inline style is dropped, and the class cap applies. */
-const DECK_CARD_ROW_FIT = "min(452px, calc((100cqh - 105px) * 2 + 10px))";
+       a shorter speaker band shrinks the art instead of clipping the ♥/◆ row.
+       At the 362px band it yields 524px (art ~257, matching Diamond's 256);
+       when a linked token's strip shortens the band it tightens automatically,
+       which is what protects the ♥/◆ row now that the flat cap is gone. */
+// 112px reserved for the stack under the art (title / ticker / price /
+// creator / ♥◆). Measured 2026-08-10: at the 362px band the `100%` term wins
+// (488 < 510) so this costs NOTHING in the normal case; it only bites on the
+// SHORT band you get with a token linked, where 105 left Predictions — the
+// tallest stack — clearing by just 3px. 112 restores ~10px there.
+const DECK_CARD_ROW_FIT = "min(100%, calc((100cqh - 112px) * 2 + 10px))";
 const DECK_CARD_SCROLLER =
   "flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3 [container-type:size]";
 const DECK_CARD_ROW =
-  "mx-auto grid h-full w-full max-w-[452px] snap-start snap-always grid-cols-2 content-center gap-x-2.5";
+  "mx-auto grid h-full w-full max-w-full snap-start snap-always grid-cols-2 content-center gap-x-2.5";
 
 /* ── A tapped subject (drives the in-drawer detail view). ─────────────── */
 
