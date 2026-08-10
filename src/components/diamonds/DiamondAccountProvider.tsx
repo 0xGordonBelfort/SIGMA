@@ -149,21 +149,27 @@ export function DiamondAccountProvider({
 
   // Poll for the connected wallet address. The bridge publishes it imperatively
   // (no event to subscribe to), so a light poll picks up connect/disconnect.
+  // Hidden-tab ticks are skipped (house poller rule) — the first tick after
+  // refocus catches any reconnect that happened while backgrounded.
   useEffect(() => {
     if (!onchainLive) return;
-    const tick = () => setWalletAddr(readWalletAddress());
-    tick();
-    const id = setInterval(tick, 2000);
+    setWalletAddr(readWalletAddress());
+    const id = setInterval(() => {
+      if (!document.hidden) setWalletAddr(readWalletAddress());
+    }, 2000);
     return () => clearInterval(id);
   }, [onchainLive]);
 
   // Whenever the connected wallet changes, fetch its balance; keep it fresh on a
-  // slow interval so externally-funded SOL shows up without a reload.
+  // slow interval so externally-funded SOL shows up without a reload. Hidden-tab
+  // ticks skip the RPC round-trip entirely.
   useEffect(() => {
     if (!onchainLive) return;
     void refreshBalance();
     if (!walletAddr) return;
-    const id = setInterval(() => void refreshBalance(), 30000);
+    const id = setInterval(() => {
+      if (!document.hidden) void refreshBalance();
+    }, 30000);
     return () => clearInterval(id);
   }, [onchainLive, walletAddr, refreshBalance]);
 
