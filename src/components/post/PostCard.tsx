@@ -751,7 +751,28 @@ export const PostCard = memo(function PostCard({
                     // tree back to this wrapper — without this guard every
                     // dismiss instantly reopened the ticket.
                     if (!e.currentTarget.contains(e.target as Node)) return;
+                    // Cmd/Ctrl/Shift-click = open-in-new-tab muscle memory;
+                    // a div role=link has no href to honor it, so do it by
+                    // hand with the full trade view.
+                    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+                      window.open(
+                        tokenHref(quotedLaunch.mint),
+                        "_blank",
+                        "noopener"
+                      );
+                      return;
+                    }
                     openTokenSemi(quotedLaunch);
+                  }}
+                  onAuxClick={(e) => {
+                    // Middle-click — same new-tab intent.
+                    if (e.button !== 1) return;
+                    if (!e.currentTarget.contains(e.target as Node)) return;
+                    window.open(
+                      tokenHref(quotedLaunch.mint),
+                      "_blank",
+                      "noopener"
+                    );
                   }}
                   onKeyDown={(e) => {
                     // Only act on Enter pressed ON the wrapper itself —

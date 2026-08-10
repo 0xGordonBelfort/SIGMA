@@ -1,6 +1,7 @@
 // Supabase session refresh — wired into the root middleware.ts
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { safeInternalPath } from "@/app/onboarding/onboarding-state";
 
 export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
@@ -98,9 +99,18 @@ export async function updateSession(request: NextRequest) {
   }
 
   if (isAuthRoute && user && !wantsSwitch) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/feed";
-    return NextResponse.redirect(url);
+    // Honor the deep link a signed-in user arrived with: /login?next=/x
+    // reaches here whenever the session already exists (a re-clicked
+    // magic link, a shared login URL, back-button). The old bounce sent
+    // them to a bare /feed — discarding the target the ?next= flow just
+    // promised to restore (and, via clone(), leaving the dangling
+    // ?next= ON /feed). safeInternalPath is the same guard the login
+    // form itself runs, so this cannot become an open redirect.
+    const next = safeInternalPath(
+      request.nextUrl.searchParams.get("next"),
+      "/feed"
+    );
+    return NextResponse.redirect(new URL(next, request.url));
   }
 
   return supabaseResponse;

@@ -192,6 +192,36 @@ export function PredictionMarketsPageLayout({
       ? null
       : markets.find((m) => m.id === v2MarketId) ?? null;
   const v2Active = v2Market != null;
+  // Browser Back collapses the takeover instead of leaving the page
+  // (audit 2026-08-10). Opening pushes ONE history marker (spreading the
+  // router's own state so Next's internals survive the entry); popstate
+  // closes the takeover; a UI close (back square / Esc) consumes the
+  // marker — but only when it is still the CURRENT entry, so a close that
+  // rides a real navigation can't cancel that navigation. The URL itself
+  // stays put — deep-link OUT remains the flagged follow-up above.
+  const v2PoppedRef = useRef(false);
+  useEffect(() => {
+    if (!v2Active) return;
+    v2PoppedRef.current = false;
+    window.history.pushState(
+      { ...window.history.state, sigmaMarketTakeover: true },
+      ""
+    );
+    const onPop = () => {
+      v2PoppedRef.current = true;
+      setV2MarketId(null);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      const state = window.history.state as {
+        sigmaMarketTakeover?: boolean;
+      } | null;
+      if (!v2PoppedRef.current && state?.sigmaMarketTakeover) {
+        window.history.back();
+      }
+    };
+  }, [v2Active]);
   // Round 35/36 (Terminal embed): report the open V2 market up so the
   // Terminal can drop the dock column beside the full market page and
   // scope the Live Spaces drawer to it.

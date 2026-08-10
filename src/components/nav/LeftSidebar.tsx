@@ -23,7 +23,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 // ── Click-only surfaces are LAZY ────────────────────────────────────────
 // The left rail is mounted by AppShell on EVERY authed route, so a static
@@ -154,6 +161,16 @@ interface NavItem {
   showUnreadMessages?: boolean;
 }
 
+// The icons-only collapse breakpoint (see the navWide comment inside the
+// component). Module-level so the subscribe identity is stable across renders
+// — an inline closure would resubscribe the MediaQueryList every render.
+const NAV_WIDE_QUERY = "(min-width: 1441px)";
+function subscribeNavWide(onChange: () => void) {
+  const mql = window.matchMedia(NAV_WIDE_QUERY);
+  mql.addEventListener("change", onChange);
+  return () => mql.removeEventListener("change", onChange);
+}
+
 export function LeftSidebar({
   username,
   displayName,
@@ -194,26 +211,34 @@ export function LeftSidebar({
   // to a 76px icon column; the top-right chevron toggle pins it back open
   // (persisted). At >=1440 nothing changes — the toggle doesn't render and
   // the rail is the exact w-72 it has always been.
-  const [navPinned, setNavPinned] = useState(false);
-  useEffect(() => {
+  // Lazy initializer, not a mount effect: with navWide now resolving during
+  // hydration (below), an effect-read pin would hydrate a pinned laptop rail
+  // COLLAPSED and snap it open a frame later — the inverse of the snap this
+  // pair of changes removes. Reading here is hydration-safe: the SSR render
+  // uses navWide's server snapshot (wide), where navPinned can't change the
+  // markup.
+  const [navPinned, setNavPinned] = useState(() => {
+    if (typeof window === "undefined") return false;
     try {
-      setNavPinned(localStorage.getItem("sigma:nav-pinned") === "1");
+      return localStorage.getItem("sigma:nav-pinned") === "1";
     } catch {
-      /* private mode — session-only default. */
+      return false; // private mode — session-only default
     }
-  }, []);
+  });
   // Collapse at <=1440 INCLUSIVE (own query, not useWideDesktop's
   // min-width:1440): a fullscreen 13" MacBook viewport is exactly 1440,
   // and that's the device this exists for — at 1440 with the 288px rail
   // the DEX row can't fit, with the 76px rail it does.
-  const [navWide, setNavWide] = useState(true);
-  useEffect(() => {
-    const mql = window.matchMedia("(min-width: 1441px)");
-    const apply = () => setNavWide(mql.matches);
-    apply();
-    mql.addEventListener("change", apply);
-    return () => mql.removeEventListener("change", apply);
-  }, []);
+  // useSyncExternalStore, not useState+mount-effect: the snapshot is read
+  // synchronously during hydration, so at laptop widths the rail commits
+  // collapsed with the FIRST hydrated frame. The old effect version
+  // hydrated to the SSR default (wide) and visibly snapped 288→76 a frame
+  // later on every full load at 1024–1440.
+  const navWide = useSyncExternalStore(
+    subscribeNavWide,
+    () => window.matchMedia(NAV_WIDE_QUERY).matches,
+    () => true // SSR has no viewport — serve the wide rail
+  );
   const navCollapsed = !navWide && !navPinned;
   const toggleNavPinned = () =>
     setNavPinned((p) => {
