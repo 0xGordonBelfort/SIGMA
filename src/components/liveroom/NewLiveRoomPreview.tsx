@@ -959,39 +959,14 @@ export function NewLiveRoomPreview({
   // Audience quick-invite: the tapped listener → Invite to Speak / Co-Host.
   const [inviteTarget, setInviteTarget] = useState<MobileHost | null>(null);
 
-  // ── Action bar lift (founder 2026-08-10) ──────────────────────────────
-  // The bar is pinned to the bottom of the 520×910 frame, which on a short
-  // window is below the fold — and even on a tall one it floats ~98px under
-  // the last avatar row. Measure the EMPTY space left inside the speaker
-  // scroller and raise the bar by exactly that, so it lands directly under
-  // the final row of avatars + names. Only ever consumes blank space, so it
-  // can never cover a tile; falls back to the default when the mode has no
-  // speaker grid (video / chart) or the rows already fill the column.
+  // ⚠️ NO ACTION-BAR LIFT (founder 2026-08-10). A previous build measured the
+  // slack under the last avatar row and raised the bar into it — that was a
+  // workaround for the era when the room was NOT scaled and the bar fell
+  // below the fold. With one uniform scale on the whole composition the bar
+  // belongs where it was authored: at the BOTTOM of the 520×910 frame. The
+  // lift left ~110px of dead space beneath the nav (the "giant empty
+  // footer") because the frame still ran to 910. Do not reintroduce it.
   const frameRef = useRef<HTMLDivElement | null>(null);
-  const [barLift, setBarLift] = useState(0);
-  useEffect(() => {
-    const frame = frameRef.current;
-    if (!frame) return;
-    const measure = () => {
-      const sc = frame.querySelector<HTMLElement>("[data-speaker-scroller]");
-      const grid = sc?.firstElementChild;
-      // NOT scrollHeight — that is clamped to clientHeight, so a
-      // shorter-than-the-box grid reports zero slack. Measure the grid's own
-      // bottom against the scroller's.
-      const slack =
-        sc && grid
-          ? sc.getBoundingClientRect().bottom - grid.getBoundingClientRect().bottom
-          : 0;
-      setBarLift((prev) => {
-        const next = Math.max(0, Math.round(slack));
-        return Math.abs(prev - next) < 2 ? prev : next;
-      });
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(frame);
-    return () => ro.disconnect();
-  });
 
   const isHost = role === "host";
 
@@ -1993,10 +1968,9 @@ export function NewLiveRoomPreview({
           />
         )}
 
-        {/* Bottom action bar (absolute, transparent variant), lifted to sit
-            directly beneath the last row of avatars. */}
+        {/* Bottom action bar (absolute, transparent variant) — pinned to the
+            BOTTOM of the 520×910 composition, as authored. */}
         <LiveActionBar
-          bottomInset={16 + barLift}
           isHost={isHost}
           micOn={micOn}
           toggleMic={() => {
