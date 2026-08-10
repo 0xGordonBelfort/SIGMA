@@ -232,12 +232,21 @@ export function useOptionalLiveRoom(): LiveRoomContextValue | null {
 // strip any more (founder 2026-08-10), so the box is exactly 520×910 scaled
 // uniformly to fit. The column itself stays a constant 544px (founder
 // 2026-08-09: joining from Live Spaces must not reflow the feed).
-// THE AUTHORED COMPOSITION — the original design values, restored.
-// The room is ALWAYS authored 520 x 910. It is never re-authored wider on
-// any screen (the 600 experiment is gone); a single uniform scale shrinks
-// the whole thing as the column gets smaller, so the design's pixel ratios
-// are identical at every size.
+// THE AUTHORED COMPOSITION.
+// Large screens keep the original 520 UNTOUCHED: there the column hosts the
+// room at 1:1 (s = 1) and every element paints at its designed size.
 const DOCK_ROOM_W = 520;
+// SMALL SCREENS ONLY: +30 (founder 2026-08-10). When the column is too short
+// for 910 the scale is height-driven (698/910 = 0.767 on a 13-inch), so the
+// painted width is authoredW * s and a 520 composition painted just 399px
+// into a 520px column. Authoring 30px wider turns that slack into real
+// layout pixels — the 4-col grid, video panel and drawers all lay out at 550
+// and the painted room grows 399 -> 422 — WITHOUT changing the scale, because
+// 520/550 = 0.945 is still looser than the 0.767 the height imposes. So the
+// type does not shrink; this only buys width. Keep this well under the
+// column: once 520/W drops below availH/910 the width would start binding
+// and shrink the type, which is what the rejected 600 did on tall columns.
+const DOCK_ROOM_W_COMPACT = 550;
 const DOCK_ROOM_H = 910;
 
 export function LiveRoomHost({
@@ -391,29 +400,37 @@ export function LiveRoomHost({
   // which also keeps the stage from becoming a containing block for the
   // room's own fixed-position descendants (fullscreen, backdrops).
   //
-  // GEOMETRY — the original design, restored (founder 2026-08-10).
-  //   authored   = 520 x 910, on every screen. Never re-authored wider.
-  //   s          = min(1, availW/520, availH/910)  — one uniform scale
-  //   stage      = 520 x max(910, availH/s)
-  //   painted    = 520*s x availH                  — fills header to footer
+  // GEOMETRY (founder 2026-08-10).
+  //   authored   = roomW x 910, where roomW is 520 on a column that can host
+  //                the room at 1:1 and 550 on a SHORT column (+30).
+  //   s          = min(1, availW/roomW, availH/910)  — one uniform scale
+  //   stage      = roomW x max(910, availH/s)
+  //   painted    = roomW*s x availH                  — fills header to footer
   //
-  // On a 13-inch the height binds (698/910 = 0.767): the stage is EXACTLY
-  // 520x910 and the room paints 399x698, filling the column's height. The
-  // max(910, …) only engages on a column TALLER than 910, where it lets the
-  // height grow so there is no dead space under the room — the spare height
-  // goes to the speaker area (flex-1), which is what the authored layout
-  // already does with extra room. Width is 520-authored throughout.
+  // The HEIGHT is 910 on every screen — only the width has the compact step.
+  // On a 13-inch the height binds (698/910 = 0.767): the stage is exactly
+  // 550x910 and the room paints 422x698, filling the column's height. The
+  // scale is identical to the 520 authoring (0.767) because 520/550 = 0.945
+  // never becomes the smaller ratio there, so the +30 is pure layout width —
+  // no type shrinkage. The max(910, …) only engages on a column TALLER than
+  // 910, where it lets the height grow so there is no dead space under the
+  // room — that spare height goes to the speaker area (flex-1), which is what
+  // the authored layout already does with extra room.
   let dockScale = 1;
   let dockStageH = DOCK_ROOM_H;
   let dockFillH = 0;
+  let dockRoomW = DOCK_ROOM_W;
   if (surface === "dock" && dockRect) {
     const availW = Math.max(0, dockRect.width - 24);
     const availH = Math.max(0, dockRect.height - 32);
+    // The compact authoring applies ONLY where the column cannot host the
+    // room at 1:1 — i.e. exactly the screens that were wasting column width.
+    dockRoomW = availH < DOCK_ROOM_H ? DOCK_ROOM_W_COMPACT : DOCK_ROOM_W;
     // Floor at 0.05: mid-tween the aside can measure a transient sliver, and
     // an unclamped ratio going negative renders the room mirrored for a frame.
     dockScale = Math.max(
       0.05,
-      Math.min(1, availW / DOCK_ROOM_W, availH / DOCK_ROOM_H)
+      Math.min(1, availW / dockRoomW, availH / DOCK_ROOM_H)
     );
     dockStageH = Math.max(DOCK_ROOM_H, Math.round(availH / dockScale));
     dockFillH = availH;
@@ -448,10 +465,10 @@ export function LiveRoomHost({
     // Hidden until measured.
     wrapCls = "fixed z-[85] flex flex-col";
     if (dockRect) {
-      // Wrapper hugs the painted composition: 520*s wide by the column's
+      // Wrapper hugs the painted composition: roomW*s wide by the column's
       // full inner height (the stage height was derived from that height, so
       // there is never dead space under the room).
-      const scaledW = Math.round(DOCK_ROOM_W * dockScale);
+      const scaledW = Math.round(dockRoomW * dockScale);
       wrapStyle = {
         left: dockRect.left + (dockRect.width - scaledW) / 2,
         top: dockRect.top + 16,
@@ -504,7 +521,7 @@ export function LiveRoomHost({
           {/* Scale stage — ALWAYS in the tree (every surface), so the room's
               tree position never changes and surface switches never remount
               it. Only its style varies: on the dock surface the room lays out
-              at its locked 520×910 and the stage transform-scales the whole
+              at its authored width × 910 and the stage transform-scales it
               composition to fit — full bleed, no internal reflow, nothing to
               scroll. Everywhere else (and while the room reports fullscreen,
               which must escape to the viewport) it is a plain 100% box. */}
@@ -513,7 +530,8 @@ export function LiveRoomHost({
             // room's tree position never changes and surface switches never
             // remount it; only its style varies.
             //
-            // THE SCALE STAGE. Measures the authored 520 × dockStageH and is
+            // THE SCALE STAGE. Measures the authored dockRoomW × dockStageH
+            // (520 wide at 1:1, 550 on a short column) and is
             // zoomed by one uniform scale(s), so every element keeps its
             // designed size and position relative to the others. dockStageH
             // is derived from the column height (availH / s, floored at 910)
@@ -527,7 +545,7 @@ export function LiveRoomHost({
             style={
               surface === "dock" && dockRect && !roomFullscreen && dockScale < 1
                 ? {
-                    width: DOCK_ROOM_W,
+                    width: dockRoomW,
                     height: dockStageH,
                     transform: `scale(${dockScale})`,
                     transformOrigin: "top left",
