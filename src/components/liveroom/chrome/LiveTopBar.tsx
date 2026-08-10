@@ -44,6 +44,7 @@ import {
   Video,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { bondingPctOf } from "@/lib/clip-studio";
 // House bottom-centre toast chip — the SAME helper every other unwired action
 // in the app uses. The scene items below are a SCAFFOLD and say so on click.
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
@@ -412,7 +413,12 @@ export function LiveTopBar({
                     showPercent
                     compactBurst
                     sparkler
-                    loop
+                    // CONTROLLED at the token's real curve position (house
+                    // bonding formula) — the old uncontrolled `loop` climbed
+                    // 0→100 and "graduated" forever, ticking bonus diamonds
+                    // for a move the token never made (audit finding). A
+                    // linked token now shows where its curve actually is.
+                    progress={bondingPctOf(token)}
                     // Diamonds fly UP-AND-RIGHT toward the diamond counter, and
                     // each milestone ticks that counter up by its payout.
                     driftTopRight

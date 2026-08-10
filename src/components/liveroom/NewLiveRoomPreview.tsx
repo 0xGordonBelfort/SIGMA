@@ -16,6 +16,7 @@
 // No LiveKit connection — tiles fall back to avatar/initials.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
 // ONE CAST, ONE STORY — the eight canonical demo personas (and the audience
 // extras) that the feed, the leaderboard, the callout board and the live-space
@@ -690,6 +691,16 @@ export function NewLiveRoomPreview({
     },
     []
   );
+  // Audio-failure pill dismissal — reset whenever the connection state
+  // changes (a fresh failure should re-announce), and auto-hide after 10s
+  // so the pill never lingers over the room.
+  const [audioNoticeDismissed, setAudioNoticeDismissed] = useState(false);
+  useEffect(() => {
+    setAudioNoticeDismissed(false);
+    if (connection.status !== "failed") return;
+    const t = window.setTimeout(() => setAudioNoticeDismissed(true), 10000);
+    return () => window.clearTimeout(t);
+  }, [connection.status]);
   // Bottom chat drawer (Live Chat / Stage Chat / Requests).
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   // Bottom Decks drawer (DEX / Swap / Creator Tokens / Pre-Sales / Predictions),
@@ -1506,24 +1517,36 @@ export function NewLiveRoomPreview({
         " relative"
       }
     >
-      {/* Audio failure notice. The locked room design has no slot for
-          connection state and the happy path stays untouched — but a room
-          that cannot connect used to fail SILENTLY (you joined, heard
-          nothing, and nothing said why). Only rendered on a hard failure.
-          Suppressed when the subscriber gate renders: that overlay says the
-          same thing with a price and a way to act on it. */}
-      {connection.status === "failed" && !subscriberGate && (
+      {/* Audio failure notice — NON-BLOCKING (founder 2026-08-09: the old
+          full-width red bar sat over the room's top edge). Now a compact
+          floating pill low in the frame: dismissible, auto-hides after 10s,
+          and never covers the top bar or controls. Only rendered on a hard
+          failure; suppressed when the subscriber gate renders (that overlay
+          says the same thing with a price and a way to act on it). */}
+      {connection.status === "failed" && !subscriberGate && !audioNoticeDismissed && (
         <div
           role="status"
-          className="absolute inset-x-0 top-0 z-50 bg-rose-950/85 px-3 py-1.5 text-center text-[11px] font-semibold text-rose-100 backdrop-blur-sm"
+          className="pointer-events-none absolute inset-x-0 bottom-28 z-50 flex justify-center px-4"
         >
-          {connection.error === "SUBSCRIBER_ONLY"
-            ? "This space is for subscribers only."
-            : connection.error === "ACCESS_REQUEST_REQUIRED"
-              ? "Request access to listen to this space."
-              : connection.error === "TOKEN_GATE_FAILED"
-                ? "You need the required token to enter this space."
-                : "Audio couldn't connect — you won't hear this space."}
+          <div className="pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-full border border-rose-400/30 bg-rose-950/85 py-1.5 pl-3.5 pr-1.5 text-[11px] font-semibold text-rose-100 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.8)] backdrop-blur-sm">
+            <span className="truncate">
+              {connection.error === "SUBSCRIBER_ONLY"
+                ? "This space is for subscribers only."
+                : connection.error === "ACCESS_REQUEST_REQUIRED"
+                  ? "Request access to listen to this space."
+                  : connection.error === "TOKEN_GATE_FAILED"
+                    ? "You need the required token to enter this space."
+                    : "Audio couldn't connect — you won't hear this space."}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAudioNoticeDismissed(true)}
+              aria-label="Dismiss audio notice"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-rose-200/80 transition hover:bg-rose-100/10 hover:text-white"
+            >
+              <X size={11} />
+            </button>
+          </div>
         </div>
       )}
       {/* Subscribers-only room — the blurred lock card over the room, with

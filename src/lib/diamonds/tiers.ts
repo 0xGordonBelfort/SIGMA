@@ -25,6 +25,10 @@ export interface TierMeta {
    *  back to the placeholder diamond if neither plays. Shipped assets are H.264 .mp4 at
    *  public/diamonds/vault/{tier}.mp4 (see that folder's README). */
   video: string;
+  /** Still frame of the SAME clip (public/diamonds/posters/{tier}.png,
+   *  extracted from the mp4) — the <video poster> and the fallback layer,
+   *  so a card that can't play still shows the REAL diamond. */
+  poster: string;
   /** Rarity rank, 0 = rarest. */
   order: number;
 }
@@ -40,6 +44,7 @@ export const TIERS: Record<DiamondTier, TierMeta> = {
       "radial-gradient(58% 64% at 50% 44%, rgba(251,191,36,0.26), transparent 72%)," +
       "linear-gradient(155deg, rgba(217,119,6,0.20) 0%, rgba(26,18,3,0.55) 42%, rgba(0,0,0,0.84) 100%)",
     video: "/diamonds/vault/gold",
+    poster: "/diamonds/posters/gold.png",
     order: 0,
   },
   blue: {
@@ -52,6 +57,7 @@ export const TIERS: Record<DiamondTier, TierMeta> = {
       "radial-gradient(58% 64% at 50% 44%, rgba(96,165,250,0.24), transparent 72%)," +
       "linear-gradient(155deg, rgba(37,99,235,0.20) 0%, rgba(8,14,26,0.55) 42%, rgba(0,0,0,0.84) 100%)",
     video: "/diamonds/vault/blue",
+    poster: "/diamonds/posters/blue.png",
     order: 1,
   },
   green: {
@@ -64,6 +70,7 @@ export const TIERS: Record<DiamondTier, TierMeta> = {
       "radial-gradient(58% 64% at 50% 44%, rgba(74,222,128,0.22), transparent 72%)," +
       "linear-gradient(155deg, rgba(34,197,94,0.17) 0%, rgba(7,18,11,0.55) 42%, rgba(0,0,0,0.84) 100%)",
     video: "/diamonds/vault/green",
+    poster: "/diamonds/posters/green.png",
     order: 2,
   },
 };

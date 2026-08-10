@@ -83,10 +83,12 @@ export function TierMediaVideo({ tier }: { tier: TierMeta }) {
 
   return (
     <div ref={ioRef} className="absolute inset-0">
-      {/* REAL diamond art behind the clip — the rail's big glowing gem on the
-          tier tone (was a small framed icon that read as a placeholder on
-          rows the clip hadn't reached yet). Shown until the clip decodes,
-          while paused off-screen, under reduced motion, or on failure. */}
+      {/* REAL diamond art behind the clip — the actual tier still (a frame
+          of the same mp4), so a card whose clip hasn't decoded, is paused
+          off-screen, runs under reduced motion, or failed playback shows
+          the REAL diamond instead of a glyph (founder 2026-08-09: "actual
+          diamond images instead of placeholders"). The glowing Gem remains
+          only as the last resort if the still itself can't load. */}
       <div className="absolute inset-0 grid place-items-center">
         <span
           className={reducedMotion ? undefined : "animate-diamond-float"}
@@ -95,6 +97,17 @@ export function TierMediaVideo({ tier }: { tier: TierMeta }) {
           <Gem size={96} />
         </span>
       </div>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={tier.poster}
+        alt=""
+        aria-hidden
+        draggable={false}
+        onError={(e) => {
+          (e.currentTarget as HTMLImageElement).style.display = "none";
+        }}
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+      />
       {mountVideo && (
         <video
           ref={videoRef}
@@ -103,6 +116,7 @@ export function TierMediaVideo({ tier }: { tier: TierMeta }) {
           loop
           playsInline
           preload="auto"
+          poster={tier.poster}
           aria-hidden
           onError={() => setFailed(true)}
           className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${showVideo ? "opacity-100" : "opacity-0"}`}

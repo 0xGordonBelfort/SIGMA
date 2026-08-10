@@ -20,6 +20,8 @@
 // (Pinned + Super Chat content now live in the pull-down ContentDrawer.)
 
 import { DEMO_MODE } from "@/lib/demoMode";
+import { BondingBar } from "@/components/launchpad/tradeViewV2/BondingBar";
+import { bondingPctOf } from "@/lib/clip-studio";
 import {
   memo,
   useEffect,
@@ -3521,6 +3523,29 @@ function TokenMetricsPanel({
   const changePos = m.change24h >= 0;
   return (
     <div className="h-full overflow-y-auto pr-0.5 space-y-3">
+      {/* Curve / ATH — the real BondingBar (TradeViewV2's), controlled by
+          the house bonding formula, flipping to its gold ATH treatment once
+          graduated. fliers=false: its milestone diamond portal targets the
+          TV2 header and would paint over the room at z-[300]. athValue only
+          renders when the token carries a REAL ATH — never fabricated. */}
+      <section>
+        <SectionLabel>
+          {token.phase === "graduated" ? "All-time high" : "Bonding curve"}
+        </SectionLabel>
+        <BondingBar
+          seed={token.mint}
+          mode={token.phase === "graduated" ? "ath" : "bonding"}
+          progress={token.phase === "graduated" ? null : bondingPctOf(token)}
+          raisedSol={token.raisedSol}
+          graduationSol={token.graduationSol}
+          athValue={
+            token.athUsd != null && token.athUsd > 0
+              ? fmtUsdCompact(token.athUsd)
+              : undefined
+          }
+          fliers={false}
+        />
+      </section>
       {/* Market row */}
       <section>
         <SectionLabel>Market</SectionLabel>
