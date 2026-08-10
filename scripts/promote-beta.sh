@@ -5,38 +5,53 @@
 #
 #   ./scripts/promote-beta.sh
 #
-# Waits for the newest sigma-beta deployment to go Ready (the Git
-# integration starts it on push), then promotes it to the production
-# domain. Exists because the sigma-beta project's production branch can't
-# be re-pointed at this branch via the API — once the branch merges to
-# main, production deploys happen on their own and this script retires.
-set -euo pipefail
+# Polls the project's NEWEST deployment (the Git integration creates it a
+# few seconds after the push) until it reports Ready, then promotes it to
+# the production domain. Exists because the sigma-beta project's production
+# branch can't be re-pointed at this branch via the API — once the branch
+# merges to main, production deploys happen on their own and this script
+# retires.
+set -uo pipefail
 
 SCOPE="sigmasocial"
 PROJECT="sigma-beta"
 DEADLINE=$((SECONDS + 900))
 
-latest() {
+top_line() {
+  # First deployment row of `vercel ls` — newest first. Carries both the
+  # URL and the ● status word.
   npx vercel ls "$PROJECT" --scope "$SCOPE" 2>/dev/null |
-    grep -oE "https://${PROJECT}-[a-z0-9]+-${SCOPE}\.vercel\.app" | head -1
+    grep -E "https://${PROJECT}-" | head -1
 }
 
-state_of() {
-  npx vercel inspect "$1" --scope "$SCOPE" 2>/dev/null |
-    grep -E '^\s+status' | grep -oE 'Ready|Error|Building|Queued' | head -1
-}
+# Give the Git integration a moment to register the new build so we don't
+# promote the PREVIOUS deployment that is already Ready.
+sleep 15
 
-DEPLOY="$(latest)"
-[ -n "$DEPLOY" ] || { echo "no $PROJECT deployments found" >&2; exit 1; }
-echo "waiting on $DEPLOY"
 while :; do
-  S="$(state_of "$DEPLOY")"
-  case "$S" in
-    Ready) break ;;
-    Error) echo "deployment errored — not promoting" >&2; exit 1 ;;
-    *) [ $SECONDS -lt $DEADLINE ] || { echo "timed out waiting for Ready" >&2; exit 1; }
-       sleep 20 ;;
-  esac
+  LINE="$(top_line)"
+  if [ -z "$LINE" ]; then
+    echo "no ${PROJECT} deployments visible yet…"
+  else
+    URL="$(printf '%s' "$LINE" | grep -oE "https://${PROJECT}-[a-z0-9]+-${SCOPE}\.vercel\.app" | head -1)"
+    case "$LINE" in
+      *Ready*)
+        echo "y" | npx vercel promote "$URL" --scope "$SCOPE" || exit 1
+        echo "promoted ${URL} -> https://${PROJECT}-${SCOPE}.vercel.app"
+        exit 0
+        ;;
+      *Error*)
+        echo "newest deployment errored (${URL}) — not promoting" >&2
+        exit 1
+        ;;
+      *)
+        echo "waiting (${URL:-unknown})…"
+        ;;
+    esac
+  fi
+  if [ "$SECONDS" -ge "$DEADLINE" ]; then
+    echo "timed out waiting for a Ready deployment" >&2
+    exit 1
+  fi
+  sleep 20
 done
-echo "y" | npx vercel promote "$DEPLOY" --scope "$SCOPE"
-echo "promoted $DEPLOY -> https://${PROJECT}-${SCOPE}.vercel.app"
