@@ -27,7 +27,7 @@
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
-import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 import { getConnection } from "@/lib/solanaConfig";
 import { deriveSigmaVault, isSigmaConfigured } from "@/lib/solana/programs";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
@@ -89,7 +89,7 @@ export async function GET(
     // no on-chain key — new PublicKey(mint) below would throw anyway). The
     // empty-valid shape lets useTv2Tables' DEMO_MODE fallback own the table
     // instead of the page 400-spamming the console on every poll.
-    if (mint && getTerminalEntryByMint(mint)) {
+    if (mint && isFixtureMint(mint)) {
       return NextResponse.json({
         mint,
         top10Pct: null,
