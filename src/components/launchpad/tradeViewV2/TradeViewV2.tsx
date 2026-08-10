@@ -1958,7 +1958,24 @@ function HoldersPanel() {
     holderPage * HOLDERS_PAGE,
     (holderPage + 1) * HOLDERS_PAGE
   );
-  const trades = useTv2Trades(TOKEN.mint, "all");
+  // 200 = the trades route's MAX_LIMIT — paged locally below (the tab used
+  // to render its 50-row default as one unpaginated scroll).
+  const trades = useTv2Trades(TOKEN.mint, "all", 200);
+  const TRADES_PAGE = 20;
+  const [tradePage, setTradePage] = useState(0);
+  const tradePageCount = Math.max(
+    1,
+    Math.ceil(trades.rows.length / TRADES_PAGE)
+  );
+  // Same shrink clamp as holders: the demo→real swap can drop the row set
+  // under the current page.
+  useEffect(() => {
+    setTradePage((p) => Math.min(p, tradePageCount - 1));
+  }, [tradePageCount]);
+  const pagedTrades = trades.rows.slice(
+    tradePage * TRADES_PAGE,
+    (tradePage + 1) * TRADES_PAGE
+  );
   // Row ⋮ actions — one composer/DM-modal mount for the whole panel
   // (HoldersList's pattern), handlers built per row.
   const rowMenu = useRowMenuActions();
@@ -2175,7 +2192,7 @@ function HoldersPanel() {
               ) : trades.rows.length === 0 ? (
                 <TableState text={`No trades recorded for ${TOKEN.ticker} yet.`} />
               ) : (
-                trades.rows.map((t) => (
+                pagedTrades.map((t) => (
                 <div
                   key={t.key}
                   className="grid grid-cols-[36px_minmax(0,1.6fr)_1fr_1fr_auto_auto] items-center gap-x-2.5 border-b border-[#191c19] py-3 last:border-0"
@@ -2233,6 +2250,33 @@ function HoldersPanel() {
                   />
                 </div>
               ))
+              )}
+              {tradePageCount > 1 && (
+                <div className="mt-3 flex items-center justify-between">
+                  <button
+                    type="button"
+                    disabled={tradePage === 0}
+                    onClick={() => setTradePage((p) => Math.max(0, p - 1))}
+                    className="rounded-lg border border-[#232723] bg-[#161916] px-3 py-1.5 text-[12px] font-semibold text-[#c9d1c9] transition enabled:hover:border-white/20 enabled:hover:text-white disabled:opacity-40"
+                  >
+                    ← Prev
+                  </button>
+                  <span className="text-[11.5px] tabular-nums text-[#8b938b]">
+                    {tradePage * TRADES_PAGE + 1}–
+                    {Math.min((tradePage + 1) * TRADES_PAGE, trades.rows.length)} of{" "}
+                    {trades.rows.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={tradePage >= tradePageCount - 1}
+                    onClick={() =>
+                      setTradePage((p) => Math.min(tradePageCount - 1, p + 1))
+                    }
+                    className="rounded-lg border border-[#232723] bg-[#161916] px-3 py-1.5 text-[12px] font-semibold text-[#c9d1c9] transition enabled:hover:border-white/20 enabled:hover:text-white disabled:opacity-40"
+                  >
+                    Next →
+                  </button>
+                </div>
               )}
             </div>
           </>

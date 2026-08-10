@@ -806,7 +806,19 @@ export function CreatorTokenTimelineList({
                 // Portaled menus/modals from inside the card bubble
                 // through the React tree — only open on real in-DOM hits.
                 if (!e.currentTarget.contains(e.target as Node)) return;
+                // Cmd/Ctrl/Shift-click = open-in-new-tab muscle memory; a
+                // div role=link has no href to honor it, so do it by hand.
+                if (e.metaKey || e.ctrlKey || e.shiftKey) {
+                  window.open(tokenHref(vm.mint), "_blank", "noopener");
+                  return;
+                }
                 open();
+              }}
+              onAuxClick={(e) => {
+                // Middle-click — same new-tab intent as the modifier guard.
+                if (e.button !== 1) return;
+                if (!e.currentTarget.contains(e.target as Node)) return;
+                window.open(tokenHref(vm.mint), "_blank", "noopener");
               }}
               onKeyDown={(e) => {
                 // Only when the wrapper itself is focused: inner controls

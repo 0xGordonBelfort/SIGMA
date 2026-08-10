@@ -942,8 +942,21 @@ export function DiscoveryCard({
               // through the React tree — without this guard dismissing the
               // ticket instantly reopened it (and re-fired handOffLiveRoom).
               if (!e.currentTarget.contains(e.target as Node)) return;
+              // Cmd/Ctrl/Shift-click = the browser's open-in-new-tab muscle
+              // memory. A div role=link has no href to honor it, so hand the
+              // FULL trade view to a new tab and leave this one alone.
+              if (e.metaKey || e.ctrlKey || e.shiftKey) {
+                window.open(tokenHref(item.launch.mint), "_blank", "noopener");
+                return;
+              }
               handOffLiveRoom();
               openTokenSemi(item.launch);
+            }}
+            onAuxClick={(e) => {
+              // Middle-click — same new-tab intent as the modifier guard.
+              if (e.button !== 1) return;
+              if (!e.currentTarget.contains(e.target as Node)) return;
+              window.open(tokenHref(item.launch.mint), "_blank", "noopener");
             }}
             onKeyDown={(e) => {
               // Only act on Enter pressed ON the wrapper itself —
