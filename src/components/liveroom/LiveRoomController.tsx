@@ -263,6 +263,20 @@ export function LiveRoomHost({
   // stage drops its scale transform — a transform ancestor would trap the
   // frame's `fixed inset-0` fullscreen inside the dock box.
   const [roomFullscreen, setRoomFullscreen] = useState(false);
+  // Viewport height — the MODAL surface's scale-to-fit input (the dock reads
+  // its column rect instead). Seeded synchronously on the client so the first
+  // paint is already correct: a null-then-measure would flash an unscaled
+  // room. This component only ever renders client-side (roomId is null on the
+  // server), so the typeof guard is belt-and-braces for SSR safety.
+  const [viewportH, setViewportH] = useState<number | null>(() =>
+    typeof window !== "undefined" ? window.innerHeight : null
+  );
+  useEffect(() => {
+    const onResize = () => setViewportH(window.innerHeight);
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   // A closed-while-fullscreen room must not leave the NEXT room's stage
   // unscaled: the fresh instance only reports false after mount.
   useEffect(() => {
@@ -331,6 +345,17 @@ export function LiveRoomHost({
   // which also keeps the stage from becoming a containing block for the
   // room's own fixed-position descendants (fullscreen, backdrops).
   let dockScale = 1;
+  // MODAL scale-to-fit — the same uniform zoom the dock uses, for the same
+  // reason. Without it the modal handed the 910-tall composition whatever the
+  // viewport left (e.g. 792px at 900px tall) and the room COMPRESSED: the
+  // speaker grid's scroller shrank until the SECOND ROW OF AVATARS was cut
+  // off (founder 2026-08-10). `- 76` reserves the strip + a margin so the
+  // header, which now floats ABOVE the room, never lands off-screen.
+  let modalScale = 1;
+  if (surface === "modal" && viewportH != null) {
+    const availH = Math.min(DOCK_ROOM_H, viewportH - 76);
+    modalScale = Math.max(0.05, Math.min(1, availH / DOCK_ROOM_H));
+  }
   if (surface === "dock" && dockRect) {
     // Space the ROOM itself may occupy: the column minus its p-4 (32) and the
     // surface strip above the room.
@@ -344,8 +369,18 @@ export function LiveRoomHost({
     );
   }
   if (surface === "modal") {
+    // The box is the ROOM ONLY — the strip floats above it (see stripCls), so
+    // the composition gets the full height instead of paying 36px for chrome.
     wrapCls = "fixed z-[119] flex flex-col";
-    wrapStyle = centeredBoxStyle;
+    wrapStyle = {
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      margin: "auto",
+      width: Math.round(DOCK_ROOM_W * modalScale),
+      height: Math.round(DOCK_ROOM_H * modalScale),
+    };
   } else if (surface === "dock") {
     // EXACTLY 520×910, UNIFORMLY SCALED (founder 2026-08-10, final).
     //
@@ -415,7 +450,18 @@ export function LiveRoomHost({
           minimize/close controls). Geometry changes per surface; the room
           never unmounts. */}
       <div className={wrapCls} style={wrapStyle}>
-        <div className="shrink-0 h-9 flex items-center gap-1.5 px-2 rounded-t-2xl border border-b-0 border-ink-700 bg-ink-950/95 backdrop-blur">
+        <div
+          className={cn(
+            "h-9 flex items-center gap-1.5 px-2 rounded-t-2xl border border-b-0 border-ink-700 bg-ink-950/95 backdrop-blur",
+            surface === "modal"
+              ? // MOVED UP (founder 2026-08-10): floats directly above the room
+                // over the backdrop instead of stacking inside the box, so the
+                // 36px it used to take is returned to the composition — that
+                // reclaimed space is what stops the second avatar row being cut.
+                "absolute inset-x-0 -top-9"
+              : "shrink-0"
+          )}
+        >
           <Radio size={13} className="text-green-400 shrink-0" />
           {/* STATIC product label, never the room title (founder 2026-08-05).
               This strip is the DOCKING STATION's chrome, not the room's header:
@@ -471,14 +517,18 @@ export function LiveRoomHost({
             // would still make this stage the containing block for the room's
             // fixed-position descendants.
             style={
-              surface === "dock" && dockRect && !roomFullscreen && dockScale < 1
+              !roomFullscreen &&
+              ((surface === "dock" && dockRect && dockScale < 1) ||
+                (surface === "modal" && modalScale < 1))
                 ? {
                     // ALWAYS the authored 520×910 — the layout never changes,
                     // only the zoom. (Compensating this width to fill the
                     // column is what altered the design; do not reintroduce.)
                     width: DOCK_ROOM_W,
                     height: DOCK_ROOM_H,
-                    transform: `scale(${dockScale})`,
+                    transform: `scale(${
+                      surface === "dock" ? dockScale : modalScale
+                    })`,
                     transformOrigin: "top left",
                   }
                 : { width: "100%", height: "100%" }
