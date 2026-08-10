@@ -23,7 +23,14 @@
 //   Right:  <TradePanel/> · <StatsCard/> · <AuditCard/> · <CalloutsCard/>
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
@@ -512,6 +519,29 @@ function TokenHeader() {
   const TOKEN = useTv2Display();
   const launch = useTv2Launch();
   const creatorRef = useRef<HTMLSpanElement>(null);
+  // COMPACT header (founder 2026-08-10: on 13" screens — especially with the
+  // nav rail pinned expanded — the fixed 163px pfp + 354px CommunityCard
+  // overflowed the row and the Join button wrapped below the art). Measured
+  // on the card itself (a ResizeObserver, NOT a container query — the header
+  // hosts fixed-position dropdowns that inline-size containment would trap):
+  // under 880px of card width the pfp drops to 120px and the CommunityCard
+  // becomes flexible, so the whole header stays ONE compact row down to
+  // ~640px of card width; the flex-wrap below survives only as the
+  // last-resort fallback beneath that.
+  const headerRef = useRef<HTMLDivElement>(null);
+  // 0 = full (>=880px card), 1 = compact (<880), 2 = tight (<700).
+  const [headerTier, setHeaderTier] = useState(0);
+  useLayoutEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      setHeaderTier(w < 700 ? 2 : w < 880 ? 1 : 0);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const headerCompact = headerTier >= 1;
   // 📣 Call — the quote-first flow (same composer + rules as the cue-card
   // engagement strip): composer first, the call records on submit only.
   const [callOpen, setCallOpen] = useState(false);
@@ -576,17 +606,36 @@ function TokenHeader() {
   }
   return (
     <div className={cx(CARD, "p-4")}>
-      {/* flex-wrap + the identity column's 260px floor: when the header's
-          fixed companions (163px pfp + 354px CommunityCard) leave the
-          flexible identity column less than ~260px, the CommunityCard wraps
-          to its own row instead of crushing the title to a vertical sliver
-          (measured 81px at a 1280 viewport). Wide layouts never wrap. */}
-      <div className="flex flex-wrap items-start gap-4">
+      {/* ONE compact row at all desktop widths: headerCompact (measured,
+          <880px card) shrinks the pfp and frees the CommunityCard to flex,
+          so nothing wraps on 13" screens in either rail state. flex-wrap +
+          the identity column's 260px floor survive ONLY as the last-resort
+          fallback below ~640px of card width. */}
+      <div
+        ref={headerRef}
+        className={cx(
+          "flex items-start gap-4",
+          // NOWRAP on compact tiers — flex-wrap places items by CONTENT
+          // size before shrinking, so the community card wrapped even when
+          // the shrink floors fit. Wrap survives only at the full tier,
+          // where it never actually fires.
+          headerCompact ? "flex-nowrap" : "flex-wrap"
+        )}
+      >
         {/* Profile picture — larger so it fills the header height (with the p-4
             card padding giving consistent 16px top/bottom spacing). Retains the
             Sigma Terminal DEX hover-preview (ported from DexAvatar) — on hover a
             512px panel scales in showing the enlarged pfp + banner to its right. */}
-        <div className="group/pfp relative h-[163px] w-[163px] shrink-0">
+        <div
+          className={cx(
+            "group/pfp relative shrink-0",
+            headerTier === 2
+              ? "h-[96px] w-[96px]"
+              : headerCompact
+                ? "h-[120px] w-[120px]"
+                : "h-[163px] w-[163px]"
+          )}
+        >
           <div className="h-full w-full overflow-hidden rounded-2xl bg-[#151815] ring-1 ring-inset ring-white/10 transition-transform duration-200 ease-out group-hover/pfp:scale-[1.04]">
             <Tv2Img
               src={TOKEN.imageUrl}
@@ -633,7 +682,12 @@ function TokenHeader() {
 
         {/* Identity — CHANGE #1: compact; the title, creator line, icon row and
             actions all fit within the pfp height (spread via justify-between). */}
-        <div className="flex min-w-[260px] flex-1 flex-col justify-between self-stretch py-0.5">
+        <div
+          className={cx(
+            "flex flex-1 flex-col justify-between self-stretch py-0.5",
+            headerTier === 2 ? "min-w-[236px]" : "min-w-[260px]"
+          )}
+        >
           {/* Line 1 — title + ticker + Solana badge (CHANGE #2: Solana moved here) */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <h1 className="text-[24px] font-bold leading-none text-white">{TOKEN.name}</h1>
@@ -712,7 +766,19 @@ function TokenHeader() {
 
         {/* Community — 20% wider (295→354px) and shifted 30px left (mr-[30px]);
             vertically centered. */}
-        <div className="mr-[30px] flex w-[354px] max-w-full shrink-0 flex-col justify-center self-stretch">
+        <div
+          className={cx(
+            "flex max-w-full flex-col justify-center self-stretch",
+            headerTier === 2
+              ? "min-w-[248px] flex-1 shrink"
+              : headerCompact
+                ? // Flexible on compact: shares the row with the identity
+                  // column instead of forcing a wrap; floor keeps the Join
+                  // CTA usable.
+                  "min-w-[264px] flex-1 shrink"
+                : "mr-[30px] w-[354px] shrink-0"
+          )}
+        >
           <CommunityCard />
         </div>
       </div>
@@ -3261,21 +3327,30 @@ export function TradeViewV2() {
             Same 2-col template as the content grid below; items-stretch makes the
             ad card match the header's height. Header stays chart-width because it
             occupies the same left column as the chart. */}
+        {/* The HEADER is the row-height driver (founder 2026-08-10: the ad
+            was stretching the header on 13" screens). The ad cell has ZERO
+            natural height — relative shell + absolute fill — so the row is
+            exactly as tall as the compact header and the ad crops to match,
+            never the other way around. */}
         <div className="grid grid-cols-[minmax(0,1fr)_400px] items-stretch gap-5">
           <TokenHeader />
           {/* Top-right: rotating founder-ad carousel, overridden by the creator's
               live video feed when they're live on camera (#1). */}
-          <Tv2AdPanel
-            mint={TOKEN.mint}
-            creator={TOKEN.creator}
-            creatorWallet={TOKEN.creatorWallet}
-            ticker={TOKEN.ticker.replace(/^\$/, "")}
-            // Ads have no backing store. The fixture is shown ONLY on the demo
-            // route; a real token renders the panel's empty state rather than a
-            // carousel labelled "Sponsored · sigma.xyz" for products that don't
-            // exist. (Tv2AdPanel still shows a real creator's live feed here.)
-            adMedia={TOKEN.mint === TV2_DEMO_TOKEN.launch.mint ? TV2_DEMO_ADS : []}
-          />
+          <div className="relative min-h-0">
+            <div className="absolute inset-0 [&>*]:h-full">
+              <Tv2AdPanel
+                mint={TOKEN.mint}
+                creator={TOKEN.creator}
+                creatorWallet={TOKEN.creatorWallet}
+                ticker={TOKEN.ticker.replace(/^\$/, "")}
+                // Ads have no backing store. The fixture is shown ONLY on the demo
+                // route; a real token renders the panel's empty state rather than a
+                // carousel labelled "Sponsored · sigma.xyz" for products that don't
+                // exist. (Tv2AdPanel still shows a real creator's live feed here.)
+                adMedia={TOKEN.mint === TV2_DEMO_TOKEN.launch.mint ? TV2_DEMO_ADS : []}
+              />
+            </div>
+          </div>
         </div>
 
         {/* CONTENT ROW — chart (left) and trade panel (right) share a top edge. */}
