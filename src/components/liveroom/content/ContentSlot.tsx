@@ -4110,12 +4110,16 @@ function ContentDrawer({
     let style: CSSProperties = { right: 8, top: 8 };
     if (root) {
       const p = root.getBoundingClientRect();
-      const openUp = rect.bottom + menuH > p.bottom;
+      // Effective render scale — see openMenuAt above: the docked room is
+      // transform-scaled, so gBCR deltas are in scaled px but this style
+      // lands in the drawer's unscaled space.
+      const s = root.offsetWidth ? p.width / root.offsetWidth : 1;
+      const openUp = rect.bottom + menuH * s > p.bottom;
       style = {
-        right: Math.max(6, p.right - rect.right),
+        right: Math.max(6, (p.right - rect.right) / s),
         top: openUp
-          ? Math.max(6, rect.top - p.top - menuH - 4)
-          : rect.bottom - p.top + 4,
+          ? Math.max(6, (rect.top - p.top) / s - menuH - 4)
+          : (rect.bottom - p.top) / s + 4,
       };
     }
     setItemMenu({ style, label });

@@ -464,7 +464,12 @@ function PlusMenuButton({
   const dim = size === "sm" ? "h-9 w-9" : "h-11 w-11";
   const close = () => setPhase("closed");
   return (
-    <div className="relative">
+    // Deliberately NOT position:relative — the popover below anchors
+    // `absolute` to the bar ROOT (the nearest positioned ancestor), which
+    // spans the room's full width. Making this wrapper the containing block
+    // would center the popover on the '+' button and push the emoji grid
+    // past the room's right edge.
+    <div>
       <button
         type="button"
         onClick={() => setPhase((p) => (p === "closed" ? "menu" : "closed"))}
@@ -489,15 +494,20 @@ function PlusMenuButton({
         <>
           {/* Backdrop — full-screen click target to dismiss. */}
           <div className="fixed inset-0 z-40" onClick={close} aria-hidden />
-          {/* Popover — anchored above the action bar, centered
-              horizontally on the viewport. Width adapts to phase
-              (menu is narrow; emoji grid is wider). */}
+          {/* Popover — anchored 12px above the action bar, centered on the
+              ROOM (absolute against the bar root, which spans inset-x-0 of
+              the room frame). Was `fixed` + a viewport-bottom formula, which
+              only lines up when the room fills the viewport: in the DOCK at
+              dockScale=1 there is no scale transform to re-root fixed
+              descendants, so the popover centered on the whole browser
+              window, floating over the feed. Width adapts to phase (menu is
+              narrow; emoji grid is wider). */}
           <div
-            className="fixed left-1/2 -translate-x-1/2 z-50 rounded-2xl border border-white/10 bg-black/90 backdrop-blur-md shadow-2xl p-2"
+            className="absolute left-1/2 -translate-x-1/2 z-50 rounded-2xl border border-white/10 bg-black/90 backdrop-blur-md shadow-2xl p-2"
             style={{
               width:
                 phase === "emoji" ? "min(92vw, 360px)" : "min(70vw, 240px)",
-              bottom: `calc(env(safe-area-inset-bottom) + ${ACTION_BAR_BOTTOM_INSET_PX}px + ${ACTION_BAR_PX}px + 12px)`,
+              bottom: "calc(100% + 12px)",
             }}
             role="dialog"
             aria-label={

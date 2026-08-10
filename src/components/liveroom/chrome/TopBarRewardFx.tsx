@@ -95,7 +95,13 @@ export function TopBarRewardFx({
     if (root && hrt) {
       const r = root.getBoundingClientRect();
       const h = hrt.getBoundingClientRect();
-      at = { x: h.left + h.width / 2 - r.left, y: h.top - r.top };
+      // Effective render scale — the docked room is transform-scaled, so
+      // gBCR deltas are in scaled px but these land as unscaled left/top.
+      const s = root.offsetWidth ? r.width / root.offsetWidth : 1;
+      at = {
+        x: (h.left + h.width / 2 - r.left) / s,
+        y: (h.top - r.top) / s,
+      };
     }
     setBurst({ n: burstAccum.current, key: burstKey.current, at });
     if (burstTimer.current) window.clearTimeout(burstTimer.current);
@@ -124,13 +130,15 @@ export function TopBarRewardFx({
     if (!root || !dmd) return;
     const r = root.getBoundingClientRect();
     const d = dmd.getBoundingClientRect();
+    // Same scale correction as the "+N" burst above (docked-room transform).
+    const s = root.offsetWidth ? r.width / root.offsetWidth : 1;
     const target: Pt = {
-      x: d.left + d.width / 2 - r.left,
-      y: d.top + d.height / 2 - r.top,
+      x: (d.left + d.width / 2 - r.left) / s,
+      y: (d.top + d.height / 2 - r.top) / s,
     };
     // Explosion origin — high + toward the counters, so a diamond flutters
-    // DOWN onto the counter.
-    const origin: Pt = { x: r.width * 0.52, y: 22 };
+    // DOWN onto the counter. Local (unscaled) space, hence offsetWidth.
+    const origin: Pt = { x: root.offsetWidth * 0.52, y: 22 };
     setAward({ key: diamondAwardKey, origin, target });
 
     const landT = window.setTimeout(() => {
