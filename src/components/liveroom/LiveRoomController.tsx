@@ -385,22 +385,15 @@ export function LiveRoomHost({
   // Dock scale-to-fit (see the dock branch below). 1 = no transform needed,
   // which also keeps the stage from becoming a containing block for the
   // room's own fixed-position descendants (fullscreen, backdrops).
-  let dockScale = 1;
-  if (surface === "dock" && dockRect) {
-    // Space the ROOM itself may occupy: the column minus its p-4 (32) and the
-    // surface strip above the room.
-    const availW = Math.max(0, dockRect.width - 24);
-    // No chrome strip any more — the room gets the column's full inner height
-    // (its 36px is reclaimed), so a true 1:1 520×910 now needs ~1002px of
-    // browser height instead of ~1038.
-    const availH = Math.max(0, dockRect.height - 32);
-    // Floor at 0.05: mid-tween the aside can measure a transient sliver, and
-    // an unclamped ratio going negative renders the room mirrored for a frame.
-    dockScale = Math.max(
-      0.05,
-      Math.min(1, availW / DOCK_ROOM_W, availH / DOCK_ROOM_H)
-    );
-  }
+  // EXACT 520×910, NEVER SCALED (founder 2026-08-10, final). Uniform
+  // scale-to-fit shrank the WIDTH along with the height — at a 900px-tall
+  // window the room rendered 462px wide, which is the "isn't 520 wide"
+  // report. The room is now pinned to its authored size on every viewport.
+  //
+  // ⚠️ The trade-off this makes explicit: 520×910 cannot fit a window
+  // shorter than ~1002px (910 + the 60px shell bar + the column's 32px
+  // padding). Below that the room keeps its exact size and its bottom
+  // extends past the viewport rather than shrinking.
   if (surface === "modal") {
     // Box UNCHANGED (founder 2026-08-10: no width/scale edits on this
     // surface). The strip floats above it (see the header's class below), so
@@ -416,35 +409,27 @@ export function LiveRoomHost({
     wrapCls = "fixed z-[119] flex flex-col";
     wrapStyle = centeredBoxStyle;
   } else if (surface === "dock") {
-    // EXACTLY 520×910, UNIFORMLY SCALED (founder 2026-08-10, final).
+    // EXACTLY 520×910, NEVER SCALED (founder 2026-08-10, final).
     //
-    // The composition is authored at 520×910 and is NEVER re-laid-out: the
-    // stage below always measures exactly that, and a single uniform
-    // `scale(s)` zooms the whole thing. So the design is pixel-proportional
-    // at every size — nothing reflows, nothing distorts, nothing clips.
+    // The room is pinned to its authored size on every viewport — no
+    // transform, no clamping. Uniform scale-to-fit was rejected because it
+    // shrinks the WIDTH along with the height: at a 900px-tall window the
+    // room came out 462px wide, which is the "isn't 520 wide" report.
     //
-    //   s = min(1, availW/520, availH/910)
-    //
-    // At s = 1 the room IS 520×910 with no transform at all. Below that it
-    // shrinks as one piece and is CENTERED in the column, which is why a
-    // short viewport shows side margins: preserving the 520:910 aspect and
-    // the layout makes narrower-than-520 unavoidable — the alternative
-    // (stretching the layout width to fill) is exactly the thing that
-    // changes the design, so it is deliberately not done here.
-    //
-    // Reaching a true 1:1 needs 910 + strip 36 + column padding 32 + bar 60
-    // ≈ 1038px of browser height; below that the room zooms out.
+    // ⚠️ The trade-off, stated plainly: 520×910 cannot fit inside a window
+    // shorter than ~1002px (910 + the 60px shell bar + the column's 32px
+    // padding). Below that the room keeps its exact size and its lower edge
+    // runs past the bottom of the viewport instead of shrinking. That is the
+    // deliberate consequence of "exact 520×910, full bleed".
     // Hidden until measured.
     wrapCls = "fixed z-[85] flex flex-col";
     if (dockRect) {
-      const scaledW = Math.round(DOCK_ROOM_W * dockScale);
-      const scaledH = Math.round(DOCK_ROOM_H * dockScale);
       wrapStyle = {
-        // Centered in the column so the margins are symmetric when s < 1.
-        left: dockRect.left + (dockRect.width - scaledW) / 2,
+        // Centered in the 544px column (12px either side).
+        left: dockRect.left + (dockRect.width - DOCK_ROOM_W) / 2,
         top: dockRect.top + 16,
-        width: scaledW,
-        height: scaledH,
+        width: DOCK_ROOM_W,
+        height: DOCK_ROOM_H,
       };
     } else {
       wrapStyle = {
@@ -501,27 +486,12 @@ export function LiveRoomHost({
             // room's tree position never changes and surface switches never
             // remount it; only its style varies.
             //
-            // Dock: lay out at (boxW/s)×910 and scale by s, so the painted
-            // result is exactly boxW × contentH — full width, nothing clipped.
-            // Everywhere else (and while the room reports fullscreen, which
-            // must escape to the viewport) it is a plain 100% box.
-            //
-            // The `dockScale < 1` guard is load-bearing: an IDENTITY transform
-            // would still make this stage the containing block for the room's
-            // fixed-position descendants.
-            style={
-              surface === "dock" && dockRect && !roomFullscreen && dockScale < 1
-                ? {
-                    // ALWAYS the authored 520×910 — the layout never changes,
-                    // only the zoom. (Compensating this width to fill the
-                    // column is what altered the design; do not reintroduce.)
-                    width: DOCK_ROOM_W,
-                    height: DOCK_ROOM_H,
-                    transform: `scale(${dockScale})`,
-                    transformOrigin: "top left",
-                  }
-                : { width: "100%", height: "100%" }
-            }
+            // A plain 100% box on every surface now: the dock wrapper is
+            // already exactly 520×910, so there is nothing to scale. No
+            // transform anywhere also means this stage never becomes the
+            // containing block for the room's own fixed-position descendants
+            // (fullscreen, backdrops, portaled menus).
+            style={{ width: "100%", height: "100%" }}
           >
             {/* key={roomId} forces a FRESH room instance only on a genuine room
                 SWITCH (A → B). It deliberately does NOT include `surface`, so
