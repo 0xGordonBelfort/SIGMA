@@ -361,7 +361,7 @@ export function useCardEngagement(items: EngagementBaseline[]) {
             className="pointer-events-none fixed inset-x-0 bottom-6 z-[600] flex justify-center px-4"
             role="status"
           >
-            <div className="animate-sigma-fade-in flex max-w-[88vw] items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-2xl">
+            <div className="animate-sigma-pop-in flex max-w-[88vw] items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-2xl">
               {toast}
             </div>
           </div>,

@@ -451,7 +451,7 @@ function PinnedDetailSection({
                 <div
                   role="menu"
                   aria-label="Pinned market actions"
-                  className="absolute z-50 top-full right-0 mt-1.5 w-48 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+                  className="absolute z-50 top-full right-0 mt-1.5 w-48 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-pop-in"
                 >
                   {onExpand && (
                     <button

@@ -349,7 +349,7 @@ export function CalloutPopover({
             <div
               role="menu"
               aria-label="Repost options"
-              className="absolute right-0 top-full z-[40] mt-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)] animate-sigma-fade-in"
+              className="absolute right-0 top-full z-[40] mt-1 w-40 rounded-xl border border-ink-700 bg-ink-800 p-1 shadow-[0_20px_50px_-16px_rgba(0,0,0,0.85)] animate-sigma-pop-in"
             >
               {/* Repost / Quote Post / React — the platform's repost window,
                   the same three the PostCard RepostMenu and RepostEntryMenu
