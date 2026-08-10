@@ -1927,7 +1927,7 @@ cache.set(key, { at: Date.now(), payload }); // caches error payloads too`,
     file: "src/app/api/launchpad/[mint]/live-rooms/route.ts",
     lines: "182-188",
     evidence: `live-rooms/route.ts:39 imports \`listLiveKitParticipants\` (raw) while liveParticipantsCache.ts:20-31 provides the cached variant; useLiveRooms.ts:79-104 one fetch+setInterval per mount with no shared cache`,
-    dispositionNote: `Swapped the raw \`listLiveKitParticipants\` fan-out (up to MAX_ROOMS=12 uncached calls per request) for the shared \`listParticipantsCached\` from src/lib/streams/liveParticipantsCache.ts, so the 12s TTL plus in-flight promise dedupe collapses duplicate pollers into one LiveKit call per room per window.`,
+    dispositionNote: `Swapped the raw \`listLiveKitParticipants\` fan-out (up to MAX_ROOMS=12 uncached calls per request) for the shared \`listParticipantsCached\` from src/lib/streams/liveParticipantsCache.ts, so the 12s TTL plus in-flight promise dedupe collapses duplicate pollers into one LiveKit call per room per window. Client half closed 2026-08-10: useLiveRooms now runs ONE refcounted module-level poller per endpoint URL (document.hidden-gated, in-flight-deduped) shared by every subscriber, so TradeViewV2's double mount no longer doubles the request stream.`,
   },
   {
     id: "F132",
