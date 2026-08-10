@@ -428,8 +428,14 @@ export function LiveRoomHost({
         // Centered in the 544px column (12px either side).
         left: dockRect.left + (dockRect.width - DOCK_ROOM_W) / 2,
         top: dockRect.top + 16,
+        // WIDTH IS ALWAYS EXACTLY 520 — never scaled, never compensated.
         width: DOCK_ROOM_W,
-        height: DOCK_ROOM_H,
+        // Height is 910 whenever the column can give it, and clamped to what
+        // IS available otherwise. A hard 910 ran the bottom of the room —
+        // including the nav bar — past the fold of any window under ~1002px
+        // (a 13-inch is ~800-900). The room's sections now flex to fill
+        // whatever height this resolves to, so clamping costs no content.
+        height: Math.min(DOCK_ROOM_H, Math.max(0, dockRect.height - 32)),
       };
     } else {
       wrapStyle = {
