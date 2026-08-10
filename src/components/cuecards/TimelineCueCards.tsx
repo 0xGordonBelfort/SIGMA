@@ -27,7 +27,16 @@ import { useCardEngagement } from "./useCardEngagement";
 /** A token OR pre-sale reposted in the timeline → the horizontal cue card
  *  (CreatorTokenCueCard / PreSaleCueCard, layout="timeline"). Drop-in for the
  *  old `<LaunchCueCard launch={…} compact />`. */
-export function TimelineLaunchCard({ launch }: { launch: FakeSigmaLaunch }) {
+export function TimelineLaunchCard({
+  launch,
+  onOpen,
+}: {
+  launch: FakeSigmaLaunch;
+  /** When supplied, card taps call this instead of the cards' own
+   *  /trade-view-v2 <Link> — hosts wire it to useOpenTokenSemi so every
+   *  timeline surface gets the semi-expanded-first flow. */
+  onOpen?: () => void;
+}) {
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const vm = isPresale
     ? launchToPresaleCueVM(launch)
@@ -47,6 +56,7 @@ export function TimelineLaunchCard({ launch }: { launch: FakeSigmaLaunch }) {
   ]);
 
   const shared = {
+    onOpen,
     hearts: heartsOf(vm.mint, vm.hearts),
     diamonds: diamondsOf(vm.mint, vm.diamonds),
     hearted: isHearted(vm.mint),

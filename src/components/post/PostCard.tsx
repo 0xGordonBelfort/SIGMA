@@ -45,6 +45,7 @@ import { reactionSourceFromPost } from "@/lib/reaction-sources";
 import { seedFrom } from "@/lib/cuecards/seeds";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { CuePill, tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import {
   CalloutTimelineHeader,
   useTimelineCallout,
@@ -269,6 +270,9 @@ export const PostCard = memo(function PostCard({
   // onClick (not a <Link>) so the cue card's inner star button can
   // stopPropagation without triggering a native anchor navigation.
   const router = useRouter();
+  // Founder 2026-08-10: Q-card taps open the SEMI-EXPANDED ticket first
+  // (dock or modal per the platform rule); its Expand goes to the full view.
+  const { openTokenSemi, portal: tokenSemiPortal } = useOpenTokenSemi();
 
   // TIMELINE CALLOUT HEADER — when the author of this token Q-card genuinely
   // CALLED that token, the generic byline above the bubble is replaced by the
@@ -737,10 +741,11 @@ export const PostCard = memo(function PostCard({
                   role="link"
                   tabIndex={0}
                   aria-label={`Open ${quotedLaunch.ticker} on the launchpad`}
-                  // Round 28 (user): quoted Q-cards land on the V2 trade
-                  // view — the shared tokenHref builder (real route on
-                  // live data, in-page ?v2= on the mock seam).
-                  onClick={() => router.push(tokenHref(quotedLaunch.mint))}
+                  // Round 28 (user) → amended 2026-08-10: quoted Q-cards
+                  // open the semi-expanded ticket first (dock where a dock
+                  // column exists, TakeoverModalShell elsewhere); the
+                  // ticket's Expand lands on the V2 trade view.
+                  onClick={() => openTokenSemi(quotedLaunch)}
                   onKeyDown={(e) => {
                     // Only act on Enter pressed ON the wrapper itself —
                     // inner controls (the cue card's star button) stop
@@ -748,12 +753,16 @@ export const PostCard = memo(function PostCard({
                     // here, and acting on it would toggle the favorite
                     // AND navigate in the same keypress.
                     if (e.key === "Enter" && e.target === e.currentTarget) {
-                      router.push(tokenHref(quotedLaunch.mint));
+                      openTokenSemi(quotedLaunch);
                     }
                   }}
                   className="rounded-2xl border border-ink-700 cursor-pointer p-3"
                 >
-                  <TimelineLaunchCard launch={quotedLaunch} />
+                  <TimelineLaunchCard
+                    launch={quotedLaunch}
+                    onOpen={() => openTokenSemi(quotedLaunch)}
+                  />
+                  {tokenSemiPortal}
                 </div>
               ) : quotedMarket ? (
                 <div className="rounded-2xl border border-ink-700 p-3">

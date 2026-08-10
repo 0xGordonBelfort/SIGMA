@@ -12,13 +12,26 @@
 // only carries `creator: creatorAddress`, which downstream UI wrongly treats as a
 // handle (see lib/cuecards/data.ts for the same join).
 //
-// Honesty contract: a missing mint is a real 404 (notFound()), never a fixture
-// fallback. Fields the indexer doesn't aggregate (ATH, per-launch diamond/heart
-// totals) stay null and the UI hides them.
+// Honesty contract, amended (founder 2026-08-10 — "creator token clicks must
+// never hit page-not-found"): a mint the DB doesn't know is resolved against
+// the demo fixture pools when the demo seams are on (DEMO_MODE /
+// LAUNCHPAD_FALLBACK_FAKE — the exact exception /c/[mint] already ships), and
+// anything STILL unknown redirects to the Terminal's ?v2= in-page resolver,
+// which fetches /api/launchpad/[mint] and degrades to an honest in-page
+// "Token not found" panel with a way back — never a bare 404 page. notFound()
+// remains only for malformed input. Fields the indexer doesn't aggregate
+// (ATH, per-launch diamond/heart totals) stay null and the UI hides them.
 
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { serializeForCard } from "@/lib/launchpad/serialize";
+import { serializeForCard, type LaunchCardData } from "@/lib/launchpad/serialize";
+import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  FAKE_SIGMA_LAUNCHES,
+  liveFairLaunches,
+  activePresales,
+} from "@/components/launchpad/fakeLaunches";
+import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 import { TradeViewV2Preview } from "@/components/launchpad/tradeViewV2/TradeViewV2Preview";
 import type {
   Tv2Creator,
@@ -44,9 +57,36 @@ export async function generateMetadata({
   const row = await prisma.tokenLaunch
     .findUnique({ where: { mint }, select: { name: true, ticker: true } })
     .catch(() => null);
+  if (row) return { title: `${row.name} (${row.ticker}) — Sigma` };
+  const fixture = resolveFixtureLaunch(mint);
   return {
-    title: row ? `${row.name} (${row.ticker}) — Sigma` : "Token — Sigma",
+    title: fixture
+      ? `${fixture.name} (${fixture.ticker}) — Sigma`
+      : "Token — Sigma",
   };
+}
+
+/** Demo-seam fixture resolver — the same exception /c/[mint] ships. Raw
+ *  fixture arrays ONLY: terminalData is off-limits here (its module scope
+ *  calls seedDiamonds(), which lives in a client-marked module and throws
+ *  in an RSC — learned the hard way), and so is entryToTv2Token (reads a
+ *  const from the client-marked TradeViewV2). Terminal-board POOL mints
+ *  that aren't in these arrays fall through to the ?v2= redirect below,
+ *  whose client-side resolver covers them. Off-flag this resolves nothing
+ *  and production behavior is byte-identical. */
+function resolveFixtureLaunch(mint: string) {
+  const seamOn =
+    DEMO_MODE || process.env.LAUNCHPAD_FALLBACK_FAKE === "1";
+  if (!seamOn) return null;
+  return (
+    [
+      ...FAKE_SIGMA_LAUNCHES,
+      ...liveFairLaunches(),
+      ...activePresales(),
+      ...demoFairLaunches(),
+      ...demoPresales(),
+    ].find((l) => l.mint === mint) ?? null
+  );
 }
 
 export default async function TradeViewV2MintPage({
@@ -75,7 +115,40 @@ export default async function TradeViewV2MintPage({
       },
     })
     .catch(() => null);
-  if (!row) notFound();
+  if (!row) {
+    const fixture = resolveFixtureLaunch(mint);
+    if (fixture) {
+      // FakeSigmaLaunch is LaunchCardData's fixture twin; patch only the
+      // aggregates the indexer owns so the UI's hide-when-null contracts
+      // hold exactly as they do for real rows.
+      const launch = {
+        ...fixture,
+        diamondReward: null,
+        heartCount: null,
+      } as unknown as LaunchCardData;
+      const handle = fixture.creator?.replace(/^@/, "") ?? null;
+      const token: Tv2TokenData = {
+        launch,
+        creator: {
+          wallet: fixture.creatorWallet ?? "",
+          handle,
+          displayName: handle,
+          avatarUrl: null,
+          bannerUrl: null,
+          followers: 0,
+          following: 0,
+        },
+        communityMembers: null,
+        raisedSol: fixture.raisedSol ?? null,
+        description: null,
+      };
+      return <TradeViewV2Preview token={token} />;
+    }
+    // Unknown to the DB and the fixture pools: hand off to the Terminal's
+    // in-page ?v2= resolver (it API-fetches the mint and shows an honest
+    // in-page "Token not found" panel with a way back) — never a 404 page.
+    redirect(`/launchpad?tab=dex&v2=${encodeURIComponent(mint)}`);
+  }
 
   const launch = serializeForCard(row);
 
