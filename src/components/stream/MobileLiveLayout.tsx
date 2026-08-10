@@ -3024,6 +3024,7 @@ export function ActionBar({
   myRequestPending,
   toggleSpeakRequest,
   busy,
+  hideMic,
   viewMode,
   onOpenChat,
   onOpenSuperChat,
@@ -3041,6 +3042,12 @@ export function ActionBar({
   myRequestPending: boolean;
   toggleSpeakRequest: () => void | Promise<void>;
   busy?: boolean;
+  /** Hide the mic / request-to-speak button but keep its slot as an
+   *  invisible spacer, so the other four buttons don't redistribute
+   *  across the justify-between row. For surfaces with NO live mic
+   *  session behind the bar (e.g. LaunchDetailModal for the token's
+   *  creator) — without this the host sees a MicOff wired to a no-op. */
+  hideMic?: boolean;
   /** Active room view mode — drives the listener's middle-button
    *  label: Audio → "Request to Speak", Video → "Request Video".
    *  Hosts ignore this and stay on Mute / Unmute. */
@@ -3231,13 +3238,18 @@ export function ActionBar({
           />
         </span>
 
-        {/* Mic — between Chat and Σ. */}
+        {/* Mic — between Chat and Σ. `hideMic` keeps the slot as an
+            invisible spacer (visibility, not display, so the flex
+            geometry is untouched) instead of rendering a button that
+            has no session to act on. */}
         <span
           className={cn(
             "transition-opacity duration-300",
-            controlsVisible
-              ? "opacity-100"
-              : "opacity-0 pointer-events-none"
+            hideMic
+              ? "invisible pointer-events-none"
+              : controlsVisible
+                ? "opacity-100"
+                : "opacity-0 pointer-events-none"
           )}
         >
           <button

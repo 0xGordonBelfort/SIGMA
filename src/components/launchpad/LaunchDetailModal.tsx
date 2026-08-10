@@ -1507,6 +1507,15 @@ export function LaunchDetailModal({
               // Chat for hosts, Sigma DEX for viewers). Clip/emoji/presale
               // stay stubbed pending the methodical wiring pass.
               isHost={isCreator}
+              // No view in this modal has a mic session behind the bar —
+              // Trading / Full Video have no live session at all, and
+              // Voice Chat is the self-contained SigmaVoiceCenter (its
+              // LiveKit wrapper is remote-audio playback only, never
+              // publish). So the creator's Mute/Unmute would be a MicOff
+              // wired to nothing: hide the slot for hosts rather than
+              // fake a mic state. The audience keeps the request-to-speak
+              // toggle below, same as the live room.
+              hideMic={isCreator}
               micOn={false}
               toggleMic={() => {}}
               myRequestPending={liveRequestPending}
