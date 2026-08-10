@@ -232,6 +232,7 @@ export function useOptionalLiveRoom(): LiveRoomContextValue | null {
 // h-[min(910px,calc(100vh-92px))] exactly. The column itself stays a
 // constant 544px (founder 2026-08-09: joining from Live Spaces must not
 // reflow the feed).
+const DOCK_ROOM_W = 520;
 const DOCK_ROOM_H = 910;
 const DOCK_STRIP_H = 36;
 
@@ -330,55 +331,51 @@ export function LiveRoomHost({
   // which also keeps the stage from becoming a containing block for the
   // room's own fixed-position descendants (fullscreen, backdrops).
   let dockScale = 1;
-  let dockStageW = 0;
   if (surface === "dock" && dockRect) {
-    const boxW = Math.max(0, dockRect.width - 24);
-    // Cap at the LOCKED 910 for the whole box (strip + room), not 910+strip:
-    // the room must never exceed the 520x910 dock spec, so on tall viewports
-    // it renders at 520x910 with the composition scaled into the 874px left
-    // under the strip, rather than growing to 946.
-    const boxH = Math.min(DOCK_ROOM_H, dockRect.height - 32);
-    const contentH = Math.max(0, boxH - DOCK_STRIP_H);
+    // Space the ROOM itself may occupy: the column minus its p-4 (32) and the
+    // surface strip above the room.
+    const availW = Math.max(0, dockRect.width - 24);
+    const availH = Math.max(0, dockRect.height - 32 - DOCK_STRIP_H);
     // Floor at 0.05: mid-tween the aside can measure a transient sliver, and
     // an unclamped ratio going negative renders the room mirrored for a frame.
-    dockScale = Math.max(0.05, Math.min(1, contentH / DOCK_ROOM_H));
-    // Compensate the layout width so the SCALED width still fills the box.
-    dockStageW = boxW / dockScale;
+    dockScale = Math.max(
+      0.05,
+      Math.min(1, availW / DOCK_ROOM_W, availH / DOCK_ROOM_H)
+    );
   }
   if (surface === "modal") {
     wrapCls = "fixed z-[119] flex flex-col";
     wrapStyle = centeredBoxStyle;
   } else if (surface === "dock") {
-    // FULL-BLEED **AND** FULLY VISIBLE (founder 2026-08-10, amended).
+    // EXACTLY 520×910, UNIFORMLY SCALED (founder 2026-08-10, final).
     //
-    // Two requirements that pull against each other:
-    //   1. The room must fill the shell's exact 520px width — no side
-    //      gutters (the r1 full-bleed ask).
-    //   2. Nothing may clip. The composition is authored at a FIXED
-    //      520×910 and does not reflow, so any box shorter than 910 cuts
-    //      the bottom off (title → bonding curve → ATH → video/chart →
-    //      drawer). The 36px chrome strip guarantees the content box is
-    //      ALWAYS < 910, so a transform-free layout clipped at EVERY
-    //      viewport — including tall ones.
+    // The composition is authored at 520×910 and is NEVER re-laid-out: the
+    // stage below always measures exactly that, and a single uniform
+    // `scale(s)` zooms the whole thing. So the design is pixel-proportional
+    // at every size — nothing reflows, nothing distorts, nothing clips.
     //
-    // Both are satisfiable at once. Scale to fit the available HEIGHT, then
-    // lay the composition out WIDER by exactly 1/scale so the scaled result
-    // lands back on the full 520:
+    //   s = min(1, availW/520, availH/910)
     //
-    //   layout  = (boxW / s) × 910   →   painted = boxW × (910·s) = the box
+    // At s = 1 the room IS 520×910 with no transform at all. Below that it
+    // shrinks as one piece and is CENTERED in the column, which is why a
+    // short viewport shows side margins: preserving the 520:910 aspect and
+    // the layout makes narrower-than-520 unavoidable — the alternative
+    // (stretching the layout width to fill) is exactly the thing that
+    // changes the design, so it is deliberately not done here.
     //
-    // Uniform scale, so no distortion; the room simply renders at s (~0.96)
-    // with everything inside it visible — which is the "dynamic fit" the
-    // earlier build had, minus the side gutters it also had (it scaled the
-    // WRAPPER down to 507px instead of compensating the layout width).
+    // Reaching a true 1:1 needs 910 + strip 36 + column padding 32 + bar 60
+    // ≈ 1038px of browser height; below that the room zooms out.
     // Hidden until measured.
     wrapCls = "fixed z-[85] flex flex-col";
     if (dockRect) {
+      const scaledW = Math.round(DOCK_ROOM_W * dockScale);
+      const scaledH = Math.round(DOCK_ROOM_H * dockScale);
       wrapStyle = {
-        left: dockRect.left + 8,
+        // Centered in the column so the margins are symmetric when s < 1.
+        left: dockRect.left + (dockRect.width - scaledW) / 2,
         top: dockRect.top + 16,
-        width: Math.max(0, dockRect.width - 24),
-        height: Math.min(DOCK_ROOM_H, dockRect.height - 32),
+        width: scaledW,
+        height: DOCK_STRIP_H + scaledH,
       };
     } else {
       wrapStyle = {
@@ -476,7 +473,10 @@ export function LiveRoomHost({
             style={
               surface === "dock" && dockRect && !roomFullscreen && dockScale < 1
                 ? {
-                    width: dockStageW,
+                    // ALWAYS the authored 520×910 — the layout never changes,
+                    // only the zoom. (Compensating this width to fill the
+                    // column is what altered the design; do not reintroduce.)
+                    width: DOCK_ROOM_W,
                     height: DOCK_ROOM_H,
                     transform: `scale(${dockScale})`,
                     transformOrigin: "top left",
