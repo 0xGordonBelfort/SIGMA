@@ -15,6 +15,31 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
+import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  FAKE_SIGMA_LAUNCHES,
+  liveFairLaunches,
+  activePresales,
+} from "@/components/launchpad/fakeLaunches";
+import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
+
+/** Demo-seam fixture resolver — the same pools (and the same gating) the
+ *  /trade-view-v2/[mint] page ships. Server-safe: these arrays are plain
+ *  data (terminalData is the client-tainted one — keep it out of here). */
+function resolveFixtureLaunch(mint: string) {
+  const seamOn = DEMO_MODE || process.env.LAUNCHPAD_FALLBACK_FAKE === "1";
+  if (!seamOn) return null;
+  return (
+    [
+      ...FAKE_SIGMA_LAUNCHES,
+      ...liveFairLaunches(),
+      ...activePresales(),
+      ...demoFairLaunches(),
+      ...demoPresales(),
+    ].find((l) => l.mint === mint) ?? null
+  );
+}
 
 export const dynamic = "force-dynamic";
 
@@ -23,8 +48,17 @@ export async function GET(
   ctx: { params: Promise<{ mint: string }> }
 ) {
   const { mint } = await ctx.params;
-  // Same base58 guard the sibling chart route uses.
+  // Same base58 guard the sibling chart route uses — with the same fixture
+  // escape: …sigma fixture mints fail base58 by design but are the exact
+  // cold-deep-link inputs this route exists for on a demo build (feed
+  // Q-cards, dock tickets, ?v2= resolvers). Behind the seam they answer
+  // the fixture row; a REAL mint is never contaminated (the pools only
+  // hold branded fixture mints, and off-flag this resolves nothing).
   if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+    if (mint && isFixtureMint(mint)) {
+      const fixture = resolveFixtureLaunch(mint);
+      if (fixture) return NextResponse.json({ launch: fixture });
+    }
     return NextResponse.json(
       { error: "BAD_MINT", message: "Path param must be a base58 mint." },
       { status: 400 }
@@ -33,6 +67,12 @@ export async function GET(
   try {
     const row = await prisma.tokenLaunch.findUnique({ where: { mint } });
     if (!row) {
+      // DB miss → the same fixture pools the /trade-view-v2 page resolves
+      // against, so a fixture mint that happens to fit base58's length
+      // (wif3…sigma is 43 chars) answers data here instead of a 404 the
+      // caller renders as "Token not found".
+      const fixture = resolveFixtureLaunch(mint);
+      if (fixture) return NextResponse.json({ launch: fixture });
       return NextResponse.json(
         { error: "NOT_FOUND", message: "No launch for this mint." },
         { status: 404 }
