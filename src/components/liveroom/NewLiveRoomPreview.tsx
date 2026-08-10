@@ -407,6 +407,15 @@ export function NewLiveRoomPreview({
   const viewerIsRoomHost =
     !embedded ||
     Boolean(roomMeta?.viewerIsHost) ||
+    // DEMO showcase (founder 2026-08-10): fixture spaces — drawer/board rows
+    // with no real stream behind them open under the synthesized
+    // `space-<handle>` id — run with FULL host chrome, the way the
+    // standalone preview always demoed, so the ⋯ menu shows the complete
+    // broadcast set (Advanced, Overlays, OBS, Max AI, Mute All, …; all
+    // stubs in these mock rooms). Real streams (DB ids) keep the
+    // deny-by-default audience gate, and the flag keeps this out of any
+    // non-demo build.
+    (DEMO_MODE && typeof roomId === "string" && roomId.startsWith("space-")) ||
     Boolean(
       currentUser &&
         ((roomMeta?.hostUserId && roomMeta.hostUserId === currentUser.id) ||

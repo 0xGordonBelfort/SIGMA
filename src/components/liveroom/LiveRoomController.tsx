@@ -227,14 +227,13 @@ export function useOptionalLiveRoom(): LiveRoomContextValue | null {
 }
 
 /** The persistent room mount + all three surfaces. Mounted once by AppShell. */
-// The LOCKED room composition (520×910 modal-parity shell) and the height of
-// the surface-chrome strip above it. The dock surface scales this fixed
-// composition rather than reflowing it, centered in the column — the column
-// itself stays a constant 544px (founder 2026-08-09: joining from Live
-// Spaces must not reflow the feed).
-const DOCK_ROOM_W = 520;
+// The dock room's height ceiling — matches the module shell's
+// h-[min(910px,calc(100vh-92px))] so the room (strip + content) fills the
+// exact same box, full-bleed (founder 2026-08-10: no more scale-to-fit; the
+// room reflows at the shell's size like the modal surface always has). The
+// column itself stays a constant 544px (founder 2026-08-09: joining from
+// Live Spaces must not reflow the feed).
 const DOCK_ROOM_H = 910;
-const DOCK_STRIP_H = 36;
 
 export function LiveRoomHost({
   currentUser,
@@ -327,39 +326,27 @@ export function LiveRoomHost({
   };
   let wrapCls = "fixed flex flex-col";
   let wrapStyle: React.CSSProperties = centeredBoxStyle;
-  // Dock surface: the room keeps its LOCKED 520×910 composition and the whole
-  // thing transform-scales to fit the column (AppShell narrows the column to
-  // hug this same scale — see the aside's dockRoomActive width). 1 on tall
-  // viewports; height-driven below ~1022px tall. Width term guards rounding.
-  let dockScale = 1;
-  if (surface === "dock" && dockRect) {
-    // Floor at 0.05: mid-retract-tween (or any transient sliver) the aside
-    // can measure narrower than the insets, and an unclamped ratio goes
-    // negative — scale(-x) renders the room mirrored for a frame.
-    dockScale = Math.max(
-      0.05,
-      Math.min(
-        1,
-        (dockRect.width - 16) / DOCK_ROOM_W,
-        (dockRect.height - 16 - DOCK_STRIP_H) / DOCK_ROOM_H
-      )
-    );
-  }
   if (surface === "modal") {
     wrapCls = "fixed z-[119] flex flex-col";
     wrapStyle = centeredBoxStyle;
   } else if (surface === "dock") {
-    // Positioned over the measured dock column, hugging the scaled room
-    // exactly (strip + 910·s) so there is nothing left over to scroll.
+    // FULL-BLEED (founder 2026-08-10): the room occupies the EXACT box the
+    // module shell does — 520 wide inside the aside's pl-2/pr-4 padding,
+    // height min(910, column − p-4 top/bottom) — and lays out responsively
+    // at that size, the same way the modal surface already does at
+    // min(880px, 92vh). The old uniform scale-to-fit shrank the whole
+    // composition on any viewport under ~1022px inner height, rendering
+    // 490-505px wide with gutters next to a 520px shell. No transform:
+    // the room reflows, and fixed-position descendants (fullscreen,
+    // backdrops, portaled menus) keep escaping to the viewport.
     // Hidden until measured.
     wrapCls = "fixed z-[85] flex flex-col";
     if (dockRect) {
-      const scaledW = Math.round(DOCK_ROOM_W * dockScale);
       wrapStyle = {
-        left: dockRect.left + (dockRect.width - scaledW) / 2,
-        top: dockRect.top + 8,
-        width: scaledW,
-        height: DOCK_STRIP_H + Math.round(DOCK_ROOM_H * dockScale),
+        left: dockRect.left + 8,
+        top: dockRect.top + 16,
+        width: Math.max(0, dockRect.width - 24),
+        height: Math.min(DOCK_ROOM_H, dockRect.height - 32),
       };
     } else {
       wrapStyle = {
@@ -442,20 +429,11 @@ export function LiveRoomHost({
               scroll. Everywhere else (and while the room reports fullscreen,
               which must escape to the viewport) it is a plain 100% box. */}
           <div
-            style={
-              surface === "dock" && dockRect && !roomFullscreen && dockScale < 1
-                ? {
-                    // dockScale < 1 only: an IDENTITY transform would still
-                    // make this stage the containing block for the room's
-                    // fixed-position descendants (backdrops, fullscreen) on
-                    // tall viewports where no scaling is needed at all.
-                    width: DOCK_ROOM_W,
-                    height: DOCK_ROOM_H,
-                    transform: `scale(${dockScale})`,
-                    transformOrigin: "top left",
-                  }
-                : { width: "100%", height: "100%" }
-            }
+            // Full-bleed dock (2026-08-10): no scale stage on ANY surface any
+            // more — the dock box above is the room's real layout size, so
+            // this is always a plain 100% box and never becomes a containing
+            // block for the room's fixed-position descendants.
+            style={{ width: "100%", height: "100%" }}
           >
             {/* key={roomId} forces a FRESH room instance only on a genuine room
                 SWITCH (A → B). It deliberately does NOT include `surface`, so
