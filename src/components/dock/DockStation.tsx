@@ -120,13 +120,16 @@ export function DockStation() {
   if (docked.some((d) => d.id === "clips")) {
     return (
       <div
-        className="relative rounded-2xl border border-ink-700 bg-black overflow-hidden"
-        // Sized to the dock shell's content box (shell h = min(910px,
-        // 100vh−92px) minus its p-3 AND its 2px border — the DOCK_FRAME_H
-        // derivation): calc(100dvh−2rem) was the old full-height column's
-        // arithmetic and overran the shell by ≥86px at every viewport,
-        // cutting the reel's bottom chrome and fighting its snap paging.
-        style={{ height: "min(884px, calc(100vh - 118px))" }}
+        // FULL-BLEED (the takeover's stated intent): -m-3 swallows the dock
+        // shell's p-3 so the reel owns the whole 520-wide column edge to
+        // edge — the same escape GoLiveDockView does with -mx-3. The shell
+        // draws the border, so this box draws none (the old inner
+        // rounded-2xl border read as a frame-in-frame with a 12px gutter);
+        // rounded-[23px] hugs the shell's 24px corner from inside its 1px
+        // border, and the height is the shell's INNER box (908/94 = 910/92
+        // minus the border) rather than the padded 884/118 arithmetic.
+        className="relative -m-3 rounded-[23px] bg-black overflow-hidden"
+        style={{ height: "min(908px, calc(100vh - 94px))" }}
       >
         <button
           type="button"

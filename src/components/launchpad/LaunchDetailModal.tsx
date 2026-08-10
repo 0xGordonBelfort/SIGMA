@@ -2238,13 +2238,19 @@ function ChartTimeframeDropdown({
       }
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        // Capture phase + stopImmediatePropagation: the modal's own
+        // document-level Escape closes the WHOLE modal — one press must
+        // dismiss just this dropdown, not both layers.
+        e.stopImmediatePropagation();
+        setOpen(false);
+      }
     }
     document.addEventListener("pointerdown", onDocPointer);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, { capture: true });
     return () => {
       document.removeEventListener("pointerdown", onDocPointer);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, { capture: true });
     };
   }, [open]);
 
@@ -4247,7 +4253,7 @@ function LayoutMenu({
         <div
           role="menu"
           aria-label="Layout options"
-          className="absolute top-full right-0 mt-1.5 z-50 w-52 rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-fade-in"
+          className="absolute top-full right-0 mt-1.5 z-50 w-52 rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1 animate-sigma-pop-in"
         >
           {/* Action item — Expand / Collapse modal width */}
           <button
@@ -5309,13 +5315,19 @@ function SigmaVoiceTileMenu({
       }
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        // Capture phase + stopImmediatePropagation: the modal's own
+        // document-level Escape closes the WHOLE modal — one press must
+        // dismiss just this dropdown, not both layers.
+        e.stopImmediatePropagation();
+        setOpen(false);
+      }
     }
     document.addEventListener("pointerdown", onDocPointer);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, { capture: true });
     return () => {
       document.removeEventListener("pointerdown", onDocPointer);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, { capture: true });
     };
   }, [open]);
 

@@ -512,8 +512,11 @@ export function MinimizedBubble({
         "fixed z-[120]",
         // Mobile: a bottom bubble that clears the bottom nav (h-[3.5rem]+gap).
         "right-4 bottom-[calc(4.25rem_+_env(safe-area-inset-bottom))]",
-        // Desktop (lg+): top-right corner.
-        "lg:right-4 lg:top-4 lg:bottom-auto"
+        // Desktop (lg+): below the FIXED 60px shell bar (top-4 parked the
+        // z-[120] bubble ON the bar's right cluster — Go Live / Live Spaces /
+        // Wallet were unclickable while minimized) and left of MaxShellOrb's
+        // top-[60px] right-3 slot so the orb stays reachable too.
+        "lg:right-16 lg:top-[68px] lg:bottom-auto"
       )}
     >
       <button

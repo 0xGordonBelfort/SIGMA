@@ -1762,7 +1762,18 @@ export function NewLiveRoomPreview({
             onRemoveToken={isCreator ? () => setAttachedToken(null) : undefined}
             drawerOpen={drawerOpen}
             onToggleDrawer={toggleDrawer}
-            onOpenTicker={noop}
+            // The chip's title is "Trade $TICKER" — deep-link the Decks
+            // drawer to the attached token's chart (the same route the
+            // pinned/overlay bubbles use for in-stream buys).
+            onOpenTicker={
+              attachedToken
+                ? () =>
+                    openDeckAt({
+                      kind: "token",
+                      ticker: attachedToken.ticker,
+                    })
+                : noop
+            }
             hasAd={isCreator && enabledAds.length > 0}
             onOpenAds={() => setAdManagerOpen(true)}
             onManageAds={isCreator ? () => setAdManagerOpen(true) : undefined}

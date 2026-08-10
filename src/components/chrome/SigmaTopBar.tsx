@@ -14,7 +14,8 @@
 // Pass `search`/`onSearchChange` to wire the field; omit them and the bar
 // keeps its own local state.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -107,11 +108,80 @@ function fmtCompactUsd(n: number): string {
   return `$${Math.round(n)}`;
 }
 
+/* ── Anchored portal panel for top-bar dropdowns ─────────────────────────
+   The bar is `sticky z-50`, which caps every inline child at layer 50 — the
+   docked live room (fixed z-[85], LiveRoomController) paints AND hit-tests
+   over both the panel and its inset-0 scrim: the menu is hidden and clicks
+   over the room can't even dismiss it. Portal to <body> at the shared menu
+   tier (scrim z-[209], panel z-[210]) like the bar's other surfaces
+   (LiveSpacesDrawer z-[320], WithdrawModal z-[130]). */
+function TopBarMenuPortal({
+  anchor,
+  open,
+  onClose,
+  align,
+  width,
+  children,
+}: {
+  anchor: HTMLElement | null;
+  open: boolean;
+  onClose: () => void;
+  align: "left" | "right";
+  width: number;
+  children: React.ReactNode;
+}) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+
+  useEffect(() => {
+    if (!open || !anchor) {
+      setPos(null);
+      return;
+    }
+    const r = anchor.getBoundingClientRect();
+    const raw = align === "right" ? r.right - width : r.left;
+    const left = Math.min(Math.max(8, raw), window.innerWidth - width - 8);
+    setPos({ left, top: r.bottom + 8 });
+  }, [open, anchor, align, width]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    // Some hosts mount the bar static (TradeViewV2), so a fixed panel would
+    // detach from a scrolled-away trigger — any outside scroll dismisses.
+    const onScroll = (e: Event) => {
+      if (panelRef.current && e.target instanceof Node && panelRef.current.contains(e.target)) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, { capture: true } as EventListenerOptions);
+    };
+  }, [open, onClose]);
+
+  if (!open || !pos) return null;
+  return createPortal(
+    <>
+      <button type="button" aria-hidden tabIndex={-1} onClick={onClose} className="fixed inset-0 z-[209] cursor-default" />
+      <div ref={panelRef} className="fixed z-[210]" style={{ left: pos.left, top: pos.top, width }}>
+        {children}
+      </div>
+    </>,
+    document.body,
+  );
+}
+
 function WatchlistDropdown({ watchlist }: { watchlist: TopBarWatchlist }) {
   const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   return (
     <div className="relative shrink-0">
       <button
+        ref={btnRef}
         type="button"
         aria-label="Watchlist"
         aria-expanded={open}
@@ -125,10 +195,8 @@ function WatchlistDropdown({ watchlist }: { watchlist: TopBarWatchlist }) {
         <Star size={16} />
       </button>
 
-      {open && (
-        <>
-          <button type="button" aria-hidden tabIndex={-1} onClick={() => setOpen(false)} className="fixed inset-0 z-40 cursor-default" />
-          <div className="absolute left-0 top-[calc(100%+8px)] z-50 w-[290px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-2 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+      <TopBarMenuPortal anchor={btnRef.current} open={open} onClose={() => setOpen(false)} align="left" width={290}>
+          <div className="overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-2 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
             <div className="flex items-center gap-1.5 px-1.5 pb-1.5 pt-1 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">
               <Star size={11} className="text-yellow-300" />
               Watchlist
@@ -202,8 +270,7 @@ function WatchlistDropdown({ watchlist }: { watchlist: TopBarWatchlist }) {
               </div>
             )}
           </div>
-        </>
-      )}
+      </TopBarMenuPortal>
     </div>
   );
 }
@@ -217,6 +284,7 @@ function WalletDropdown() {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
   // REAL balances — the kit used to hardcode $3,687 / 24.50 SOL / a fake
   // address for every user. Null-safe outside the app providers (previews):
   // the hook reports ready:false and the pill shows an em dash.
@@ -270,6 +338,7 @@ function WalletDropdown() {
   return (
     <div className="relative shrink-0">
       <button
+        ref={btnRef}
         type="button"
         aria-expanded={open}
         aria-label="Wallet balance and holdings"
@@ -285,10 +354,8 @@ function WalletDropdown() {
         <ChevronDown size={14} className={`text-[#8b938b] transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
 
-      {open && (
-        <>
-          <button type="button" aria-hidden tabIndex={-1} onClick={() => setOpen(false)} className="fixed inset-0 z-40 cursor-default" />
-          <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[320px] overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-4 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+      <TopBarMenuPortal anchor={btnRef.current} open={open} onClose={() => setOpen(false)} align="right" width={320}>
+          <div className="overflow-hidden rounded-xl border border-[#232723] bg-[#151815] p-4 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
             {/* Identity first — whose wallet this is, before what is in it.
                 Absent (signed out / 401) the panel renders exactly as before. */}
             {me && <WalletIdentityHeader me={me} />}
@@ -358,8 +425,7 @@ function WalletDropdown() {
               </button>
             </div>
           </div>
-        </>
-      )}
+      </TopBarMenuPortal>
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
     </div>
   );

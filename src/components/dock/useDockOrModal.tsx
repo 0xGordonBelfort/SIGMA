@@ -78,6 +78,7 @@ import { cn } from "@/lib/utils";
 import { useDockUx, useWideDesktop } from "./DockUxContext";
 import { isDockPath } from "./constants";
 import { PortalRootProvider } from "@/components/nav/PortalRootContext";
+import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 
 export interface DockOrModalSurface {
   /** True when a Docking Station column can exist here (the orb is
@@ -106,8 +107,21 @@ export function useDockOrModal(): DockOrModalSurface {
   const { pageDock, dockOverride, setDockOverride, setDockExtended } =
     useDockUx();
 
+  // A DOCKED live room CSS-hides the whole dock shell (AppShell renders the
+  // room's fixed z-[85] overlay over the column and `hidden`s the module
+  // stack + semi-view slot behind it). Docking a takeover there mounts it
+  // invisibly — a dead click that later pops in when the room closes. While
+  // the room owns the column, dockAvailable reports false so EVERY consumer
+  // (open(), useOpenTokenSemi's direct openInDock branch, the timeline
+  // list, Go Live's forced-dock path) falls back to its modal.
+  const liveRoom = useOptionalLiveRoom();
+  const dockHiddenByRoom =
+    liveRoom != null && liveRoom.roomId != null && liveRoom.surface === "dock";
   // (1) The gate — AppShell's own condition, not a looser lookalike.
-  const dockAvailable = wideDesktop && (isDockPath(pathname ?? "") || pageDock);
+  const dockAvailable =
+    wideDesktop &&
+    (isDockPath(pathname ?? "") || pageDock) &&
+    !dockHiddenByRoom;
 
   // (3) The exact node we handed to the shared slot.
   const ownNodeRef = useRef<ReactNode>(null);
@@ -400,8 +414,14 @@ export function TakeoverModalShell({
             </button>
           </div>
 
-          {/* Body — the ONE content component, same as the dock frame hosts. */}
-          {children}
+          {/* Body — the ONE content component, same as the dock frame hosts.
+              Scrolls: dock-sized content (the token ticket's fixed
+              h-[min(884px,100vh-118px)] column) is taller than this frame's
+              720px/90vh cap — without a scroll region the engagement bar and
+              the buy slider were clipped off unreachable on laptop heights. */}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            {children}
+          </div>
         </PortalRootProvider>
       </div>
     </div>,

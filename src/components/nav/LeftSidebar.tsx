@@ -363,7 +363,13 @@ export function LeftSidebar({
           dangerouslySetInnerHTML={{
             __html: `
 .sigma-nav-collapsed nav span.flex-1, .sigma-nav-collapsed nav span.flex-1 ~ * { display: none }
-.sigma-nav-collapsed nav :is(a,button) { justify-content: center; padding-left: 0.25rem; padding-right: 0.25rem; gap: 0 }
+.sigma-nav-collapsed nav :is(a,button) { justify-content: center; padding-left: 0.25rem; padding-right: 0.25rem; gap: 0; position: relative }
+/* The unread count pill must SURVIVE the collapse — this rail is the app's
+   ONLY desktop unread surface (no bell in the top bar), and the sibling
+   sweep above was hiding it. Re-show it as a corner mini-badge on the icon
+   tile; the "Soon" chip stays hidden. Same specificity as the sweep, later
+   in source, so it wins. */
+.sigma-nav-collapsed nav span[aria-label$=" unread"] { display: inline-flex; position: absolute; top: 4px; right: 10px; margin-left: 0; min-width: 16px; height: 16px; font-size: 9px }
 `,
           }}
         />

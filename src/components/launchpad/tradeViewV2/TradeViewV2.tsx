@@ -1948,6 +1948,12 @@ function HoldersPanel() {
   useEffect(() => {
     setHolderPage(0);
   }, [TOKEN.mint]);
+  // Clamp when the row set SHRINKS under the current page (the demo→real
+  // holder swap goes 24 rows → ≤20): an out-of-range page rendered an empty
+  // table with the pager gone — no way back.
+  useEffect(() => {
+    setHolderPage((p) => Math.min(p, holderPageCount - 1));
+  }, [holderPageCount]);
   const pagedHolders = holders.rows.slice(
     holderPage * HOLDERS_PAGE,
     (holderPage + 1) * HOLDERS_PAGE
@@ -3315,8 +3321,12 @@ export function TradeViewV2() {
           to the SHELL (AppShell + the preview clients' own trees) — every
           render path of this view already sits under one, so the local mount
           was redundant. The SigmaTopBar wrapper's -mx-4/lg:-mt-4 cancels
-          <main>'s px-4/lg:pt-4 so the bar sits flush edge-to-edge at the top. */}
-      <div className="-mx-4 lg:-mt-4">
+          <main>'s px-4/lg:pt-4 so the bar sits flush edge-to-edge at the top.
+          Sticky: the app shell's bar is sticky top-0 z-50 — this page's copy
+          scrolled away with the content (search/wallet/Go Live gone the
+          moment you looked at holders), the only surface in the app where
+          the header didn't pin. */}
+      <div className="sticky top-0 z-50 -mx-4 lg:-mt-4">
         {/* DIVERGENCE from origin/main (trenches-preview round 15): the bar's
             back square is wired so the in-Terminal mount (DEX-tab click →
             this view) can exit back to the board; upstream mounts it unwired.

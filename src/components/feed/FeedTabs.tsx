@@ -937,7 +937,11 @@ export function DiscoveryCard({
             // the wrapper owns the click. tokenHref = the shared builder
             // for the new expanded trading view; there is no longer a
             // legacy in-page ?v2= branch behind it.
-            onClick={() => {
+            onClick={(e) => {
+              // {tokenSemiPortal}'s modal clicks (✕, backdrop) bubble back
+              // through the React tree — without this guard dismissing the
+              // ticket instantly reopened it (and re-fired handOffLiveRoom).
+              if (!e.currentTarget.contains(e.target as Node)) return;
               handOffLiveRoom();
               openTokenSemi(item.launch);
             }}
