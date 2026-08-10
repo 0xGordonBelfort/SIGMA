@@ -274,7 +274,13 @@ export function LiveActionBar({
               isHost
                 ? micOn
                   ? BAR_ACTIVE
-                  : "bg-red-500 text-white border-red-400 shadow-[0_0_10px_rgba(239,68,68,0.5)]"
+                  : // Muted — NEUTRAL ink chip, never solid red (founder
+                    // 2026-08-10: bar buttons read green-outline when
+                    // engaged; the red fill looked like an error state and
+                    // survived the 97d7b16 green-means-live pass because it
+                    // was this separate branch). The MicOff slash carries
+                    // the muted signal; green stays reserved for "live".
+                    "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
                 : // Listeners "request to join" — never the muted-mic
                   // slash. A pending request lights the button green
                   // (request is live); resting is a neutral ink chip.

@@ -643,8 +643,13 @@ export function NewLiveRoomPreview({
   const connection = useRoomConnection(roomId, "AUDIO", {
     asHost: viewerIsRoomHost,
     // Don't mint a token for the standalone design preview (no real stream
-    // row behind it) — only for rooms actually opened in the app.
-    enabled: embedded && Boolean(roomId),
+    // row behind it) — only for rooms actually opened in the app. Fixture
+    // spaces (`space-<handle>` — drawer/board rows with no Stream row) are
+    // excluded too: their POST /token is GUARANTEED to fail, which lit the
+    // red "audio couldn't connect" notice on every demo-room open and
+    // spammed a failed request per join (founder 2026-08-10).
+    enabled:
+      embedded && Boolean(roomId) && !roomId.startsWith("space-"),
   });
 
   // The viewer's own mic. THE connection's publish intent is the only source
