@@ -18,9 +18,11 @@ PROJECT="sigma-beta"
 DEADLINE=$((SECONDS + 900))
 
 top_line() {
-  # First deployment row of `vercel ls` — newest first. Carries both the
-  # URL and the ● status word.
-  npx vercel ls "$PROJECT" --scope "$SCOPE" 2>/dev/null |
+  # First deployment row of `vercel ls` — newest first. 2>&1 is LOAD-BEARING:
+  # when piped, the CLI writes the human table (the only place the ● status
+  # word appears) to STDERR and bare URLs to stdout — silencing stderr
+  # leaves nothing to match Ready/Error against.
+  npx vercel ls "$PROJECT" --scope "$SCOPE" 2>&1 |
     grep -E "https://${PROJECT}-" | head -1
 }
 
