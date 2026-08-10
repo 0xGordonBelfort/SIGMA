@@ -616,19 +616,11 @@ export function ContentSlot({
 
   return (
     <div
-      // DYNAMIC FIT (founder 2026-08-10): was `shrink-0` at a hard 288px, so
-      // on a short frame nothing could give and the avatar rows + nav got
-      // pushed out. It now PREFERS 288 (flex-basis) but yields first —
-      // shrink factor 3 vs the speaker grid's 1, so the video gives up space
-      // three times faster and the two avatar rows survive longest.
-      className={
-        fullscreen ? "absolute inset-0 z-[55]" : "px-4 pt-3 min-h-0"
-      }
-      style={
-        fullscreen
-          ? undefined
-          : { flexGrow: 0, flexShrink: 3, flexBasis: PANEL_HEIGHT_PX + 12 }
-      }
+      // ORIGINAL LAYOUT (founder 2026-08-10): the panel is a fixed 288 and
+      // does NOT flex. Fitting a small screen is handled by ONE uniform
+      // scale on the whole 520×910 composition (LiveRoomController), so
+      // nothing here ever reflows.
+      className={fullscreen ? "absolute inset-0 z-[55]" : "px-4 pt-3 shrink-0"}
     >
       <div
         ref={panelRef}
@@ -637,12 +629,7 @@ export function ContentSlot({
           fullscreen ? "h-full rounded-none" : "rounded-xl"
         )}
         style={{
-          // Fills whatever the wrapper ended up with, capped at the authored
-          // 288 so a tall frame never stretches it, floored so it can't
-          // collapse to nothing on a very short one.
-          height: fullscreen ? "100%" : "100%",
-          maxHeight: fullscreen ? undefined : PANEL_HEIGHT_PX,
-          minHeight: fullscreen ? undefined : 132,
+          height: fullscreen ? "100%" : PANEL_HEIGHT_PX,
           background: INK_900,
           border: fullscreen ? "none" : `1px solid ${INK_700}80`, // ink-700 @ ~50%
         }}
