@@ -82,6 +82,7 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import { BondingCurveBar, DiamondGlyph as BondDiamondGlyph } from "./BondingCurveBar";
 import { LaunchCandleChart } from "./LaunchCandleChart";
+import { flashItemToast } from "./standardItemActions";
 import { LaunchDetailModal } from "./LaunchDetailModal";
 import {
   CreatorBadges,
@@ -215,6 +216,45 @@ export function TokenTradingView({
   const { launch } = entry;
   const [bottomTab, setBottomTab] = useState<BottomTab>("trades");
 
+  // ── Chart toolbar actions (audit 2026-08-10: all four buttons were
+  //    drawn dead — no onClick at all). Screenshot + Fullscreen follow
+  //    SwapChartPanel's working recipes; Indicators + settings say
+  //    "coming soon" honestly (house grammar) until the chart grows them.
+  const chartCardRef = useRef<HTMLDivElement>(null);
+  const [chartFullscreen, setChartFullscreen] = useState(false);
+  useEffect(() => {
+    const onChange = () =>
+      setChartFullscreen(document.fullscreenElement === chartCardRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+  const toggleChartFullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else chartCardRef.current?.requestFullscreen?.();
+  };
+  // SwapChartPanel's screenshot recipe — the largest canvas is the price
+  // pane (lightweight-charts stacks several); export it as a PNG download.
+  const screenshotChart = () => {
+    const root = chartCardRef.current;
+    const canvases = root ? Array.from(root.querySelectorAll("canvas")) : [];
+    if (canvases.length === 0) {
+      flashItemToast("Chart is still rendering — try again in a second");
+      return;
+    }
+    const best = canvases.reduce((a, b) =>
+      a.width * a.height >= b.width * b.height ? a : b
+    );
+    try {
+      const url = best.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${launch.ticker}-chart.png`;
+      a.click();
+    } catch {
+      flashItemToast("Couldn't export the chart image");
+    }
+  };
+
   // Chart callouts (PFP bubbles) + the detail popover they open.
   const callouts = useMemo(
     () => generateChartCallouts(launch.mint),
@@ -311,24 +351,54 @@ export function TokenTradingView({
                 {pct(launch.change24h)}
               </span>
 
-              {/* Standard chart toolbar tools (timeframe + indicators + type
-                  + drawing live on the chart itself; these surface the rest). */}
+              {/* Standard chart toolbar tools (timeframe + type live on the
+                  chart itself). Screenshot + Fullscreen are real; the other
+                  two say so honestly until the chart grows them. */}
               <div className="ml-auto flex items-center gap-1">
-                <ChartToolBtn label="Indicators" desc="Add RSI, EMAs & more overlays.">
+                <ChartToolBtn
+                  label="Indicators"
+                  desc="Add RSI, EMAs & more overlays."
+                  onClick={() => flashItemToast("Indicator overlays — coming soon")}
+                >
                   <span className="text-[11px] font-bold italic">f(x)</span>
                 </ChartToolBtn>
-                <ChartToolBtn label="Chart settings" desc="Timeframe, chart type & display options.">
+                <ChartToolBtn
+                  label="Chart settings"
+                  desc="Timeframe & chart type are on the chart; more options soon."
+                  onClick={() =>
+                    flashItemToast(
+                      "Timeframe & chart type live on the chart — more settings coming soon"
+                    )
+                  }
+                >
                   <Settings2 size={13} />
                 </ChartToolBtn>
-                <ChartToolBtn label="Screenshot chart" desc="Capture the current chart view.">
+                <ChartToolBtn
+                  label="Screenshot chart"
+                  desc="Download the current chart as a PNG."
+                  onClick={screenshotChart}
+                >
                   <Camera size={13} />
                 </ChartToolBtn>
-                <ChartToolBtn label="Fullscreen" desc="Expand the chart to fill the screen.">
+                <ChartToolBtn
+                  label={chartFullscreen ? "Exit fullscreen" : "Fullscreen"}
+                  desc="Expand the chart to fill the screen."
+                  onClick={toggleChartFullscreen}
+                >
                   <Maximize2 size={13} />
                 </ChartToolBtn>
               </div>
             </div>
-            <div className="rounded-xl border border-ink-800 bg-ink-800 p-1.5">
+            <div
+              ref={chartCardRef}
+              className={cn(
+                "rounded-xl border border-ink-800 bg-ink-800 p-1.5",
+                // Fullscreened element: keep the card chrome, center the
+                // fixed-height chart in the black letterbox.
+                chartFullscreen &&
+                  "flex h-screen w-screen flex-col justify-center rounded-none"
+              )}
+            >
               <LaunchCandleChart
                 mint={launch.mint}
                 height={520}
@@ -807,6 +877,10 @@ function TopBar({
             <button
               type="button"
               aria-label="Add Liquidity"
+              // Same action as the hover card's CTA below — the icon used
+              // to be click-dead (hover-only reveal), which also left
+              // keyboard users with no path to the liquidity flow.
+              onClick={() => onAddLiquidity?.(launch.mint)}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg ring-1 ring-inset transition bg-sky-500/15 ring-sky-400/40 text-sky-300 hover:bg-sky-500/25"
             >
               <Droplet size={16} fill="currentColor" strokeWidth={1.5} />
@@ -1311,16 +1385,19 @@ function ChartToolBtn({
   children,
   label,
   desc,
+  onClick,
 }: {
   children: React.ReactNode;
   label: string;
   desc?: string;
+  onClick?: () => void;
 }) {
   return (
     <Tip label={label} desc={desc}>
       <button
         type="button"
         aria-label={label}
+        onClick={onClick}
         className="inline-flex h-7 min-w-7 items-center justify-center rounded-md border border-ink-700 bg-ink-900 px-1.5 text-ink-300 transition hover:border-white/30 hover:text-white"
       >
         {children}

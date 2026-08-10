@@ -466,6 +466,13 @@ export default async function ProfilePage({
                     lastMultipleAwarded: c.lastMultipleAwarded,
                     status: c.status,
                     createdAt: c.createdAt.toISOString(),
+                    // Deep link to the called subject — subjectId is the
+                    // mint for tokens, the market id for markets (the
+                    // ?market= param is the market page's deep-link IN).
+                    href:
+                      c.subjectKind === "TOKEN"
+                        ? `/trade-view-v2/${encodeURIComponent(c.subjectId)}`
+                        : `/prediction-markets?market=${encodeURIComponent(c.subjectId)}`,
                   }))
                 : demoCallouts
             }
