@@ -1902,7 +1902,22 @@ export function NewLiveRoomPreview({
           {/* Speaker grid + the bottom chat drawer share this region so the
               drawer slides up over the speakers, stopping just above the top
               row (the grid's pt-3 is the cushion). */}
-          <div className="relative flex-1 min-h-0 flex flex-col">
+          <div
+            className="relative min-h-0 flex flex-col"
+            // DYNAMIC FIT (founder 2026-08-10). Was `flex-1` (basis 0), which
+            // made THIS area absorb every squeeze: on a short frame it
+            // collapsed and the two avatar rows scrolled while the video sat
+            // at a fixed 288. Now it reserves the two rows (basis 320) and
+            // never shrinks below them (shrink 0), so the over-constraint
+            // falls on the video panel instead — which yields down to its
+            // 132px floor. It still GROWS to take spare height on a tall
+            // frame, exactly as before.
+            // 344 = two 4-col avatar rows (315) + the scroller's own pt-3/pb-2
+            // (20) + 9px slack. Reserving only the rows themselves left the
+            // grid overflowing its padded box by ~15px, which is what put the
+            // nav bar 3px over the last row.
+            style={{ flexGrow: 1, flexShrink: 0, flexBasis: 344 }}
+          >
             <SpeakerGrid
               hosts={hosts}
               speakerIds={speakerIds}
