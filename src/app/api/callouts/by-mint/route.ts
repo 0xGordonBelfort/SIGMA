@@ -35,7 +35,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { demoCalloutsForMint } from "@/lib/mock-content";
-import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
 export const dynamic = "force-dynamic";
 
@@ -51,7 +51,7 @@ export async function GET(req: Request) {
   // through: the DEMO_MODE branch below answers seeded personas where one
   // exists, and the Callout table query returns an honest empty set
   // otherwise — either way a 200, not poll-loop console spam.
-  if (!MINT_RE.test(mint) && !getTerminalEntryByMint(mint)) {
+  if (!MINT_RE.test(mint) && !isFixtureMint(mint)) {
     return NextResponse.json(
       { error: "BAD_MINT", message: "?mint= must be a base58 mint." },
       { status: 400 }

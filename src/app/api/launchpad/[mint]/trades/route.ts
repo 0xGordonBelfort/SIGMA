@@ -26,7 +26,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
-import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +57,7 @@ export async function GET(
     // Terminal-board fixture mints fail base58 by design — answer the
     // no-trades shape (useTv2Tables' DEMO_MODE fallback fills the tab)
     // instead of 400-spamming the console on every poll.
-    if (mint && getTerminalEntryByMint(mint)) {
+    if (mint && isFixtureMint(mint)) {
       const windowMs =
         STATS_WINDOWS[new URL(req.url).searchParams.get("window") ?? "24h"] ??
         STATS_WINDOW_MS;

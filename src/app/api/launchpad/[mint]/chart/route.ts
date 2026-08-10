@@ -17,7 +17,7 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
 export const dynamic = "force-dynamic";
 
@@ -59,7 +59,7 @@ export async function GET(
     // and TV2 polls the endpoint. Answer them with the no-trades shape (the
     // client's DEMO_MODE tables fill the visuals from that empty branch)
     // instead of a 400 the console re-logs on every poll cycle.
-    if (mint && getTerminalEntryByMint(mint)) {
+    if (mint && isFixtureMint(mint)) {
       const { searchParams } = new URL(req.url);
       return NextResponse.json({
         mint,
