@@ -400,15 +400,30 @@ export function LiveRoomHost({
   // sizes and positions — and a single `scale(s)` shrinks the entire thing
   // together as the column gets smaller. Nothing reflows, nothing clips.
   let dockScale = 1;
+  let dockFillH = 0;
   if (surface === "dock" && dockRect) {
     const availW = Math.max(0, dockRect.width - 24);
     const availH = Math.max(0, dockRect.height - 32);
-    // Floor at 0.05: mid-tween the aside can measure a transient sliver, and
-    // an unclamped ratio going negative renders the room mirrored for a frame.
-    dockScale = Math.max(
-      0.05,
-      Math.min(1, availW / DOCK_ROOM_W, availH / DOCK_ROOM_H)
-    );
+    if (availH >= DOCK_ROOM_H) {
+      // TALLER COLUMN THAN THE COMPOSITION → FILL IT, don't scale up.
+      // Scaling up to fill 1108px of height at the 520:910 aspect would need
+      // a 633px-wide room and the column only has 520, so it would either
+      // overflow the feed or distort. Instead the room stays 520 wide at
+      // 1:1 and its height grows to the full column — the speaker area
+      // (flex-1) takes the extra, which is exactly what the authored layout
+      // does with spare height. Flush top to bottom, no gap, no distortion.
+      dockScale = 1;
+      dockFillH = availH;
+    } else {
+      // Shorter column → ONE uniform scale on the whole composition, so
+      // nothing reflows or clips on the way down.
+      // Floor at 0.05: mid-tween the aside can measure a transient sliver,
+      // and an unclamped ratio going negative renders the room mirrored.
+      dockScale = Math.max(
+        0.05,
+        Math.min(1, availW / DOCK_ROOM_W, availH / DOCK_ROOM_H)
+      );
+    }
   }
   if (surface === "modal") {
     // Box UNCHANGED (founder 2026-08-10: no width/scale edits on this
@@ -443,12 +458,14 @@ export function LiveRoomHost({
       // The wrapper hugs the SCALED composition, so at s = 1 it is exactly
       // 520×910 and below that it is 520s × 910s — same aspect, centered.
       const scaledW = Math.round(DOCK_ROOM_W * dockScale);
-      const scaledH = Math.round(DOCK_ROOM_H * dockScale);
+      // Fill mode uses the column's full inner height; scale mode hugs the
+      // scaled composition so the wrapper never leaves dead space.
+      const boxH = dockFillH || Math.round(DOCK_ROOM_H * dockScale);
       wrapStyle = {
         left: dockRect.left + (dockRect.width - scaledW) / 2,
         top: dockRect.top + 16,
         width: scaledW,
-        height: scaledH,
+        height: boxH,
       };
     } else {
       wrapStyle = {
