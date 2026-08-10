@@ -29,7 +29,7 @@ import {
   useState,
 } from "react";
 import dynamic from "next/dynamic";
-import { X, Minus, Radio } from "lucide-react";
+import { X, Radio } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { PreviewCurrentUser } from "./NewLiveRoomPreview";
 
@@ -227,14 +227,12 @@ export function useOptionalLiveRoom(): LiveRoomContextValue | null {
 }
 
 /** The persistent room mount + all three surfaces. Mounted once by AppShell. */
-// The LOCKED room composition height, and the surface-chrome strip above it.
-// The dock box = strip + scaled room, matching the module shell's
-// h-[min(910px,calc(100vh-92px))] exactly. The column itself stays a
-// constant 544px (founder 2026-08-09: joining from Live Spaces must not
-// reflow the feed).
+// The LOCKED room composition. The dock box IS the room — there is no chrome
+// strip any more (founder 2026-08-10), so the box is exactly 520×910 scaled
+// uniformly to fit. The column itself stays a constant 544px (founder
+// 2026-08-09: joining from Live Spaces must not reflow the feed).
 const DOCK_ROOM_W = 520;
 const DOCK_ROOM_H = 910;
-const DOCK_STRIP_H = 36;
 
 export function LiveRoomHost({
   currentUser,
@@ -335,7 +333,10 @@ export function LiveRoomHost({
     // Space the ROOM itself may occupy: the column minus its p-4 (32) and the
     // surface strip above the room.
     const availW = Math.max(0, dockRect.width - 24);
-    const availH = Math.max(0, dockRect.height - 32 - DOCK_STRIP_H);
+    // No chrome strip any more — the room gets the column's full inner height
+    // (its 36px is reclaimed), so a true 1:1 520×910 now needs ~1002px of
+    // browser height instead of ~1038.
+    const availH = Math.max(0, dockRect.height - 32);
     // Floor at 0.05: mid-tween the aside can measure a transient sliver, and
     // an unclamped ratio going negative renders the room mirrored for a frame.
     dockScale = Math.max(
@@ -356,7 +357,7 @@ export function LiveRoomHost({
     // header sat at -8px at 1200x700). No transform, so the room's own
     // fixed-position fullscreen still escapes to the viewport.
     wrapCls = "fixed z-[119] flex flex-col";
-    wrapStyle = { ...centeredBoxStyle, top: DOCK_STRIP_H };
+    wrapStyle = centeredBoxStyle;
   } else if (surface === "dock") {
     // EXACTLY 520×910, UNIFORMLY SCALED (founder 2026-08-10, final).
     //
@@ -386,7 +387,7 @@ export function LiveRoomHost({
         left: dockRect.left + (dockRect.width - scaledW) / 2,
         top: dockRect.top + 16,
         width: scaledW,
-        height: DOCK_STRIP_H + scaledH,
+        height: scaledH,
       };
     } else {
       wrapStyle = {
@@ -422,55 +423,14 @@ export function LiveRoomHost({
         )}
       />
 
-      {/* The persistent room + its surface chrome (a slim title bar with the
-          minimize/close controls). Geometry changes per surface; the room
-          never unmounts. */}
+      {/* The persistent room. NO surface chrome (founder 2026-08-10): the
+          "Sigma Live Spaces" strip and its minimize / ✕ buttons are gone, so
+          the room is the ENTIRE box — exactly 520×910, full bleed, with its
+          own rounded frame as the only edge.
+          ⚠️ Consequence: minimize-to-bubble now has NO trigger on the dock
+          surface (the modal still minimizes on backdrop click). Leaving is
+          still reachable from the room's own ⋯ menu (Leave / End Space). */}
       <div className={wrapCls} style={wrapStyle}>
-        <div
-          className={cn(
-            "h-9 flex items-center gap-1.5 px-2 rounded-t-2xl border border-b-0 border-ink-700 bg-ink-950/95 backdrop-blur",
-            surface === "modal"
-              ? // MOVED UP (founder 2026-08-10): floats directly above the room
-                // over the backdrop instead of stacking inside the box, so the
-                // 36px it used to take is returned to the composition — that
-                // reclaimed space is what stops the second avatar row being cut.
-                "absolute inset-x-0 -top-9"
-              : "shrink-0"
-          )}
-        >
-          <Radio size={13} className="text-green-400 shrink-0" />
-          {/* STATIC product label, never the room title (founder 2026-08-05).
-              This strip is the DOCKING STATION's chrome, not the room's header:
-              the room's own LiveTopBar renders the title directly below, so
-              binding meta?.title here printed it twice, one line apart. The
-              title has exactly one home — inside the room — and this bar says
-              what the surface is instead. Do NOT re-add a meta fallback. */}
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-white/85 truncate">
-            Sigma Live Spaces
-          </span>
-          <div className="ml-auto flex items-center gap-1 shrink-0">
-            {/* X = minimize to the floating bubble (audio keeps playing). */}
-            <button
-              type="button"
-              onClick={minimize}
-              aria-label="Minimize live room"
-              title="Minimize (keeps playing)"
-              className="h-6 w-6 inline-flex items-center justify-center rounded-md text-ink-300 hover:text-white hover:bg-white/10 transition"
-            >
-              <Minus size={15} />
-            </button>
-            {/* Full leave/close. */}
-            <button
-              type="button"
-              onClick={close}
-              aria-label="Leave live room"
-              title="Leave room"
-              className="h-6 w-6 inline-flex items-center justify-center rounded-md text-ink-300 hover:text-white hover:bg-rose-500/25 transition"
-            >
-              <X size={15} />
-            </button>
-          </div>
-        </div>
         <div className="flex-1 min-h-0">
           {/* Scale stage — ALWAYS in the tree (every surface), so the room's
               tree position never changes and surface switches never remount
