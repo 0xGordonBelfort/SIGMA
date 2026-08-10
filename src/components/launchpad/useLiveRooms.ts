@@ -74,12 +74,14 @@ type StoreEntry = {
 };
 const store = new Map<string, StoreEntry>();
 
-async function pollUrl(url: string) {
+async function pollUrl(url: string, initial = false) {
   const entry = store.get(url);
   if (!entry || entry.inFlight) return;
-  // Hidden tab → skip the round-trip (house poller rule); the interval keeps
-  // ticking and fetching resumes on the first tick after refocus.
-  if (typeof document !== "undefined" && document.hidden) return;
+  // Hidden tab → skip the INTERVAL round-trips (house poller rule); the
+  // interval keeps ticking and fetching resumes on the first tick after
+  // refocus. The initial fetch goes through regardless — a background tab
+  // (cmd-clicked open) must still have data when the user switches to it.
+  if (!initial && typeof document !== "undefined" && document.hidden) return;
   entry.inFlight = true;
   try {
     const res = await fetch(url, { cache: "no-store" });
@@ -118,7 +120,7 @@ function subscribeLiveRooms(
       inFlight: false,
     };
     store.set(url, entry);
-    void pollUrl(url);
+    void pollUrl(url, true);
   } else if (entry.info !== EMPTY) {
     fn(entry.info); // late subscriber gets the cached value immediately
   }
