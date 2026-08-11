@@ -5640,6 +5640,43 @@ export function ChartSurface({
   // across the whole DEX/Launchpad token universe, shown while the field is
   // focused so the user can pick a real token instead of guessing a symbol.
   const [searchFocused, setSearchFocused] = useState(false);
+
+  /* ── FOLLOW THE ROOM'S TOKEN WHEN IT CHANGES ─────────────────────────────
+     `defaultTicker` is a PROP-DERIVED value but `ticker` is STATE seeded from
+     it, and in the room those two are seeded at different moments. The room's
+     ChartSurface is mounted once, for the life of the room, with NO key and no
+     remount on mode changes (see the wrapper comment at the room call site) —
+     deliberately, so the searched symbol / timeframe / drawings survive a
+     Chart → Video → Chart round-trip. But at that first mount the room has no
+     attached token yet, so `chart` is null and this seeds to the "SIGMA"
+     string fallback. Linking a token later moved `defaultTicker` and left
+     `ticker` behind, which is the bug this fixes: `isDefault` went FALSE, so
+     `cardLaunch` below stopped reading the room's own launch row and instead
+     looked the stale symbol up in FAKE_SIGMA_LAUNCHES — where "SIGMA" does not
+     exist (the room's $SIGMA is DecksDrawer's local SIGMA_TOKEN clone, never
+     in that array). Result: null → no card → bare candles, on a room whose top
+     bar was reading $BONK. Every ticker but the coincidental "SIGMA" hit it.
+
+     Follow the default ONLY while the viewer is still ON the default. Someone
+     who searched their own symbol keeps it — the canvas (seed/up/priceUsd all
+     key off `isDefault`) is showing THAT token, so re-charting under them
+     would be the same wrong-numbers-on-a-trading-surface hazard in reverse.
+     Comparing against the PREVIOUS default, not the new one, is what makes
+     that distinction possible at all.
+     Adjusting state during render (rather than in an effect) is React's own
+     prescription for derived state: it re-renders before committing, so the
+     card and the canvas never paint one frame of the stale symbol. */
+  const [syncedDefault, setSyncedDefault] = useState(defaultTicker);
+  if (syncedDefault !== defaultTicker) {
+    const following = ticker === syncedDefault;
+    setSyncedDefault(defaultTicker);
+    if (following) {
+      setTicker(defaultTicker);
+      // Don't stomp a half-typed search: the field is the viewer's, and
+      // applyTicker() on blur will commit whatever they meant.
+      if (!searchFocused) setDraft(defaultTicker);
+    }
+  }
   const searchMatches =
     searchFocused && draft.trim()
       ? FAKE_SIGMA_LAUNCHES.filter((l) => {
@@ -5859,8 +5896,41 @@ export function ChartSurface({
           stay usable ON TOP of it — the founder's call over a bare swap. */}
       {cardActive && cardToken && (
         <div
-          className="absolute inset-0 z-[104] flex [&>*]:rounded-none [&>*]:border-0"
+          className={cn(
+            "absolute inset-0 z-[104] flex [&>*]:rounded-none [&>*]:border-0",
+            // ⚠️ THE TWO CHART MODES ARE NOT THE SAME SURFACE (founder
+            // 2026-08-11: "i do want the chart visible on the video").
+            //
+            // Chart      → the card IS the surface. It keeps its own opaque
+            //              #151815 plate, edge to edge: nothing is behind it
+            //              worth seeing, and an opaque plate is what makes it
+            //              read as the chart rather than as a tile.
+            // Video+Chart→ the card is an OVERLAY DRAWN OVER LIVE VIDEO. The
+            //              video must stay visible THROUGH it, so the plate
+            //              cannot paint. `bg-transparent` on the direct child
+            //              neutralises CARD's bg-[#151815] (the same
+            //              direct-child mechanism that already squares the
+            //              corners and drops the border two utilities up).
+            //              It is the ONLY opaque layer the card owns: Tv2Chart
+            //              already mounts with `background: { color:
+            //              "transparent" }`, the stat strip and price header
+            //              are text on nothing, and the range pills' own
+            //              bg-ink-950/60 is alpha — so killing this one plate
+            //              is all it takes for the cameras to read through the
+            //              whole card.
+            //
+            // Legibility is NOT left to chance and NOT re-invented here: the
+            // readability scrim two blocks up (a tuned 0.23 → 0.09 → 0.36
+            // black gradient, heavier at exactly the top and bottom eye lines
+            // this card puts its MCap header and its Price/24h Vol/Holders
+            // strip on) already sits between the video and everything at
+            // z-[104]. That is the same scrim under which this identical MCap
+            // readout — the surface's own metric header, which stands down
+            // while the card is up — was signed off over video.
+            overlay && "[&>*]:bg-transparent"
+          )}
           data-testid="liveroom-chart-dock-card"
+          data-overlay={overlay ? "true" : "false"}
         >
           <Tv2TokenProvider value={cardToken}>
             <DockTokenChartCard token={cardToken} />
