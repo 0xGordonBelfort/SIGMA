@@ -294,12 +294,15 @@ function chunk2<T>(arr: T[]): T[][] {
        At the 362px band it yields 524px (art ~257, matching Diamond's 256);
        when a linked token's strip shortens the band it tightens automatically,
        which is what protects the ♥/◆ row now that the flat cap is gone. */
-// 112px reserved for the stack under the art (title / ticker / price /
+// 119px reserved for the stack under the art (title / ticker / price /
 // creator / ♥◆). Measured 2026-08-10: at the 362px band the `100%` term wins
-// (488 < 510) so this costs NOTHING in the normal case; it only bites on the
-// SHORT band you get with a token linked, where 105 left Predictions — the
-// tallest stack — clearing by just 3px. 112 restores ~10px there.
-const DECK_CARD_ROW_FIT = "min(100%, calc((100cqh - 112px) * 2 + 10px))";
+// (488 < 496) so this costs NOTHING in the normal case; it only bites on the
+// SHORT band you get with a token linked, where too small a reserve leaves
+// Predictions — the tallest stack — a few px from clipping.
+// 105 -> 112 when Predictions measured 3px; 112 -> 119 on 2026-08-11 to pay
+// for the art→metrics gap widening (mt-[5px] -> mt-[12px]), which grows every
+// stack by 7px. Keep this in lockstep with that gap.
+const DECK_CARD_ROW_FIT = "min(100%, calc((100cqh - 119px) * 2 + 10px))";
 const DECK_CARD_SCROLLER =
   "flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory px-3 [container-type:size]";
 const DECK_CARD_ROW =
@@ -1947,16 +1950,10 @@ function CueStats({
       data-cue-stats
       className="mt-1 flex items-center justify-between gap-1.5 leading-none"
     >
-      <span
-        data-cue-diamond
-        className="inline-flex items-center gap-1 text-[11px] font-bold text-green-300"
-        title={`${fmtCount(diamondCount)} diamonds`}
-      >
-        <Gem size={11} />
-        <span key={diamondCount} className="sigma-count-pop tabular-nums">
-          {fmtCount(diamondCount)}
-        </span>
-      </span>
+      {/* ♥ LEFT, ◆ RIGHT (founder 2026-08-11). This is the reverse of the
+          app-wide cue-card convention (◆ left, ♥ right) and is deliberately
+          scoped to the deck drawers — `justify-between` pins each to its
+          corner, so the ORDER of these two children is the whole swap. */}
       <button
         type="button"
         onClick={tap}
@@ -1979,6 +1976,16 @@ function CueStats({
           {fmtCount(heartCount)}
         </span>
       </button>
+      <span
+        data-cue-diamond
+        className="inline-flex items-center gap-1 text-[11px] font-bold text-green-300"
+        title={`${fmtCount(diamondCount)} diamonds`}
+      >
+        <Gem size={11} />
+        <span key={diamondCount} className="sigma-count-pop tabular-nums">
+          {fmtCount(diamondCount)}
+        </span>
+      </span>
     </div>
   );
 }
@@ -2510,7 +2517,7 @@ export function TokenCard({
       </div>
 
       {/* Title · ⋮ */}
-      <div className="mt-[5px] flex min-w-0 items-center gap-1.5">
+      <div className="mt-[12px] flex min-w-0 items-center gap-1.5">
         <span
           className={cn(
             "min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors",
@@ -2726,7 +2733,7 @@ export function PredictionCard({
 
       {/* Question · ⋮ — hovering the question reveals a tooltip with the FULL
           (un-clamped) question plus the odds split & resolution facts. */}
-      <div className="mt-[5px] flex min-w-0 items-start gap-1.5">
+      <div className="mt-[12px] flex min-w-0 items-start gap-1.5">
         <div className="group/q relative min-w-0 flex-1">
           {/* NO `block` here: `line-clamp-2` needs display:-webkit-box, and a
               `block` alongside it silently won the display cascade — the
@@ -2887,7 +2894,7 @@ export function PoolCard({
       </div>
 
       {/* Pair · ⋮ */}
-      <div className="mt-[5px] flex min-w-0 items-center gap-1.5">
+      <div className="mt-[12px] flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-[12.5px] font-bold leading-[1.3] text-white transition-colors group-hover:text-sky-300">
           ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
         </span>
