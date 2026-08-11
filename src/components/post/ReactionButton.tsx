@@ -244,7 +244,22 @@ export function ReactionButton({
           // `-translate-x-1/2` alone left the picker exactly where it was.
           // `animate-sigma-pop-in` is the translate-free variant that exists
           // for precisely this case. Do not swap it back.
-          className="absolute z-30 -top-12 left-0 -ml-2 px-2 py-1.5 rounded-full border border-ink-500 bg-ink-800 shadow-2xl flex items-center gap-1 animate-sigma-pop-in"
+          //
+          // MOBILE (<768px): the 410px single row runs off a 375px viewport —
+          // it starts ~64px in, so the trailing emoji land past the right edge
+          // with no scroller to reach them (and the page gains horizontal
+          // overflow). max-md: wraps the row onto a second line instead.
+          //
+          // ⚠️ `w-72` IS LOAD-BEARING, NOT DECORATION. This box is `absolute`
+          // with no `right`, so its width is shrink-to-fit against the
+          // containing block — the `relative inline-flex` heart wrapper, which
+          // is only ~67px wide. `max-w` alone CANNOT widen it: with wrapping on
+          // it collapsed to one 32px chip per row (11 rows, 406px tall). An
+          // explicit width is the only thing that gives wrapping room. 288px
+          // fits 7 chips per row → 2 rows (~82px), which is what the -top-[92px]
+          // offset is sized for, and 64px + 288px = 352px still clears 375.
+          // The max-w stays as a belt-and-braces clamp for deeper indents.
+          className="absolute z-30 -top-12 left-0 -ml-2 px-2 py-1.5 rounded-full border border-ink-500 bg-ink-800 shadow-2xl flex items-center gap-1 animate-sigma-pop-in max-md:w-72 max-md:max-w-[calc(100vw-1.5rem)] max-md:flex-wrap max-md:justify-start max-md:rounded-2xl max-md:-top-[92px]"
         >
           {REACTION_EMOJIS.map((e) => (
             <button

@@ -623,7 +623,10 @@ function EditModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      // z-[210] — the overlay tier this file's PortalDropdown already uses.
+      // z-[100] TIED the mobile bottom nav and lost on DOM order, leaving the
+      // nav live and tappable on top of an open Edit-post dialog.
+      className="fixed inset-0 z-[210] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div

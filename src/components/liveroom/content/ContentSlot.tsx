@@ -874,7 +874,10 @@ export function ContentSlot({
                 "h-8 w-8 rounded-lg inline-flex items-center justify-center bg-black/55 text-white/85 backdrop-blur-sm transition hover:bg-black/75 hover:text-white active:scale-95 focus-visible:opacity-100 focus-visible:pointer-events-auto",
                 fullscreen
                   ? "opacity-100"
-                  : "opacity-0 pointer-events-none group-hover/panel:opacity-100 group-hover/panel:pointer-events-auto"
+                  // Touch never fires hover, and this is the ONLY control that
+                  // expands the panel — without the hover:none escape hatch it
+                  // is unreachable on a phone. Hover devices are unchanged.
+                  : "opacity-0 pointer-events-none group-hover/panel:opacity-100 group-hover/panel:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto"
               )}
             >
               {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
@@ -4446,8 +4449,10 @@ function VideoPanel({
           title={cameraOn ? "Turn camera off" : "Turn camera on"}
           className={cn(
             // Only appears on hover of the owner's own video (opacity gate);
-            // focus-visible keeps it keyboard-reachable.
-            "absolute bottom-3 left-3 z-10 h-9 w-9 rounded-full inline-flex items-center justify-center border backdrop-blur transition opacity-0 group-hover/vpanel:opacity-100 focus-visible:opacity-100",
+            // focus-visible keeps it keyboard-reachable. On touch there is no
+            // hover, but pointer-events stay live — so without the hover:none
+            // escape hatch this is an INVISIBLE but tappable camera toggle.
+            "absolute bottom-3 left-3 z-10 h-9 w-9 rounded-full inline-flex items-center justify-center border backdrop-blur transition opacity-0 group-hover/vpanel:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
             cameraOn
               ? "bg-green-500/25 border-green-400 text-green-100"
               : "bg-black/60 border-white/25 text-white hover:bg-black/75"

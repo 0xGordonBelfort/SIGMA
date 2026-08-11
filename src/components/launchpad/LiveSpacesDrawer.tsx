@@ -368,7 +368,13 @@ export function LiveSpacesDrawer({
     const el = anchorRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
-    const half = PANEL_WIDTH / 2;
+    // Below ~416px the panel is WIDER than the viewport, so the clamp below
+    // degenerates (min > max) and pins the panel's centre at half a 400px
+    // panel — it spanned 8 → 408px at 375 and cut the "+" Start-a-Space
+    // button off the right edge. Clamp against the width the panel will
+    // ACTUALLY render at (same min() as the inline width below).
+    const w = Math.min(PANEL_WIDTH, window.innerWidth - 16);
+    const half = w / 2;
     const min = half + 8;
     const max = Math.max(min, window.innerWidth - half - 8);
     const center = r.left + r.width / 2;
@@ -468,7 +474,9 @@ export function LiveSpacesDrawer({
       style={{
         top: pos.top,
         left: pos.left,
-        width: PANEL_WIDTH,
+        // Identical to the flat PANEL_WIDTH at >=416px; below that the panel
+        // no longer overhangs the viewport (see `measure`).
+        width: `min(${PANEL_WIDTH}px, calc(100vw - 16px))`,
         maxHeight: "min(62vh, 540px)",
         boxShadow: [
           "0 24px 64px -12px rgba(0, 0, 0, 0.8)",

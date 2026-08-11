@@ -353,8 +353,10 @@ function AddressModal({
   }
 
   return (
+    // z-[200]: below the z-[100] mobile BottomMobileNav this dialog was
+    // painted over — and the nav stayed tappable — at 375px.
     <div
-      className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
+      className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center px-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="w-full max-w-md rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl">

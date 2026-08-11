@@ -82,21 +82,9 @@ export function ExpandedMarketModal({
     document.addEventListener("keydown", handler);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    // This shell is lg-gated — below the breakpoint the whole modal
-    // (close button included) is hidden while this lock keeps the page
-    // unscrollable. Close on the breakpoint change so a resize/rotate
-    // can't strand the user behind invisible UI (same guard as the clip
-    // reel + viewer modals).
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const onBreakpoint = () => {
-      if (!mq.matches) onClose();
-    };
-    mq.addEventListener("change", onBreakpoint);
-    onBreakpoint();
     return () => {
       document.removeEventListener("keydown", handler);
       document.body.style.overflow = prev;
-      mq.removeEventListener("change", onBreakpoint);
     };
   }, [onClose]);
 
@@ -199,10 +187,13 @@ export function ExpandedMarketModal({
   return (
     <>
       <div
-        // Same z + viewport gate the live-room modal uses, so the
-        // two modals coexist on the same layer once the stackable-
-        // workspace phase lands.
-        className="fixed inset-0 z-[120] hidden lg:flex items-center justify-center px-4 py-6"
+        // Same z the live-room modal uses, so the two modals coexist on
+        // the same layer once the stackable-workspace phase lands.
+        // NOT lg-gated: FeedTabs wires the market post's COMMENT button
+        // here, so at 375px an `hidden lg:flex` shell made that button do
+        // nothing. The frame is already phone-shaped (max-w-[520px],
+        // min(960px,96vh)), so it fits 375 as-is.
+        className="fixed inset-0 z-[120] flex items-center justify-center px-4 py-6"
         role="dialog"
         aria-modal="true"
         aria-label={`Expanded market: ${market.question}`}

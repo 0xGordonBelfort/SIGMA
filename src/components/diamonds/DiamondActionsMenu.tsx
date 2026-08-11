@@ -79,6 +79,21 @@ export function DiamondActionsMenu({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { shareViaDM, dmModal } = useShareDM();
 
+  // Post-open vertical clamp (the ItemActionsMenu pattern): `top` was only
+  // ever `trigger.bottom + 4`, so a kebab low on a short viewport (a phone at
+  // 812px) opened the fixed menu below the fold with no way to scroll to it.
+  // Flip it above the trigger when it would spill.
+  useEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    const r = ref.current?.getBoundingClientRect();
+    if (!menu || !r) return;
+    const menuH = menu.offsetHeight;
+    let top = r.bottom + 4;
+    if (top + menuH > window.innerHeight - 8) top = Math.max(8, r.top - menuH - 4);
+    setPos((p) => (p && p.top === top ? p : p ? { ...p, top } : p));
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -211,7 +226,8 @@ export function DiamondActionsMenu({
       {dmModal}
       {notice
         ? createPortal(
-            <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[320] flex justify-center px-4" role="status">
+            // bottom-6 puts the pill under the ~68px BottomMobileNav below lg.
+            <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[320] flex justify-center px-4 max-lg:bottom-[calc(5rem_+_env(safe-area-inset-bottom))]" role="status">
               <div className="rounded-full border border-ink-700 bg-ink-800 px-4 py-2 text-sm font-semibold text-white shadow-2xl">
                 {notice}
               </div>

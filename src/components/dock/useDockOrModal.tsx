@@ -380,7 +380,10 @@ export function TakeoverModalShell({
           // Inline as a safety net in case Tailwind's arbitrary-value
           // classes didn't compile for this file (stale JIT state).
           maxWidth: 560,
-          maxHeight: "min(720px, 90vh)",
+          // dvh, not vh: on iOS 90vh measures the LARGE viewport, so the frame
+          // was sized ~730px inside a ~680px visible box and the header — which
+          // carries the only in-frame ✕ — was pushed off the top.
+          maxHeight: "min(720px, 90dvh)",
           transform: "translateZ(0)",
           contain: "layout style paint",
           isolation: "isolate",
@@ -408,7 +411,10 @@ export function TakeoverModalShell({
               type="button"
               aria-label={`Close ${ariaLabel}`}
               onClick={onClose}
-              className="-mr-1 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 text-ink-300 transition hover:bg-black/70 hover:text-white"
+              // 32px is under the ~40px touch minimum, and this modal branch IS
+              // the mobile presentation of every dock takeover — this ✕ is its
+              // primary dismiss. Grow the target below lg; the glyph stays 14.
+              className="-mr-1 -mt-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 text-ink-300 transition hover:bg-black/70 hover:text-white max-lg:h-10 max-lg:w-10"
             >
               <X size={14} />
             </button>

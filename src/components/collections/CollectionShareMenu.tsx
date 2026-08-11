@@ -156,7 +156,8 @@ function ActiveMenu({ collection: c }: { collection: CollectionVM }) {
       {dmModal}
       {notice
         ? createPortal(
-            <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[320] flex justify-center px-4" role="status">
+            // bottom-6 puts the pill under the ~68px BottomMobileNav below lg.
+            <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[320] flex justify-center px-4 max-lg:bottom-[calc(5rem_+_env(safe-area-inset-bottom))]" role="status">
               <div className="rounded-full border border-ink-700 bg-ink-800 px-4 py-2 text-sm font-semibold text-white shadow-2xl">
                 {notice}
               </div>

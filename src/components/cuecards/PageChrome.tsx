@@ -59,7 +59,12 @@ export const CUE_GRID_5COL_CLASS =
   // column widths where N tracks clear 200px (N·200 + (N−1)·16 + 120px
   // cushion). Hosts must sit under an `@container` ancestor — both grid
   // consumers declare one on their board column.
-  "grid grid-cols-2 @[752px]:grid-cols-3 @[968px]:grid-cols-4 @[1184px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[60px]";
+  // max-md tier: the BASE tier was never scoped for phones — the
+  // unconditional px-[60px] eats 120px of a 343px column, leaving ~87px per
+  // card against the 200px minimum this file's grammar declares, so the
+  // MC/bond line overflows its track into the neighbouring card. Every
+  // @[...] tier keeps its exact current geometry.
+  "grid grid-cols-2 @[752px]:grid-cols-3 @[968px]:grid-cols-4 @[1184px]:grid-cols-5 gap-x-4 gap-y-[26px] px-[60px] max-md:px-0 max-md:grid-cols-1";
 
 /** The DOCK-OPEN variant of the Terminal cue grid (round 42; replaces
  *  round 29/35's flat CUE_GRID_4COL_CLASS, which had no consumers left).
@@ -95,7 +100,10 @@ export const CUE_GRID_DOCK_OPEN_CLASS =
   // width. Divergence from the round-42 note: below a 752px column this
   // steps to 2 (not 3) — three sub-160px cards violate the locked 200px
   // card minimum, which wins over the tier count.
-  "grid grid-cols-2 @[752px]:grid-cols-3 @[968px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px]";
+  // max-md tier: same phone repair as CUE_GRID_5COL_CLASS above — the base
+  // tier's px-[60px] leaves ~87px tracks at 375px, well under the locked
+  // 200px card minimum, and the card's metric line overflows.
+  "grid grid-cols-2 @[752px]:grid-cols-3 @[968px]:grid-cols-4 gap-x-4 gap-y-[26px] px-[60px] max-md:px-0 max-md:grid-cols-1";
 
 /** The 3-per-row variant, for the For You feed's Creators tab (founder
  *  2026-08-05: match the Terminal's Creators tab; 2026-08-06: three to a row,
@@ -105,6 +113,10 @@ export const CUE_GRID_DOCK_OPEN_CLASS =
  *  NO px-[60px] cushion, deliberately. That padding exists to pull cards
  *  toward the centre of the Terminal's FULL-WIDTH column; the feed column is
  *  already narrow and padded by the timeline, so 120px of extra inset there
- *  would squeeze three cards to well under the Terminal's own card width. */
+ *  would squeeze three cards to well under the Terminal's own card width.
+ *
+ *  Two-up below md (768px): hard three columns rendered ~87px-wide cards in
+ *  the feed column at 375px. The founder's three-to-a-row holds everywhere
+ *  it does today. */
 export const CUE_GRID_3COL_CLASS =
-  "grid grid-cols-3 gap-x-4 gap-y-[26px]";
+  "grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-[26px]";

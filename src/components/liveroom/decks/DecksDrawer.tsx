@@ -3888,9 +3888,12 @@ export function NftCard({
 
       {/* Hover reveal — full metrics + Buy, OVERLAID on the card (never adds
           height, so nothing is cut off). pointer-events are gated so the hidden
-          Buy isn't clickable while the card is clean. */}
+          Buy isn't clickable while the card is clean.
+          On touch there is no hover and the card root has no onClick, so price,
+          seller and Buy would be unreachable entirely — hover:none pins the
+          overlay open on phones. Hover devices are unchanged. */}
       <div
-        className="absolute inset-0 z-20 flex flex-col justify-end p-2 opacity-0 pointer-events-none transition-opacity duration-200 group-hover:opacity-100 group-hover:pointer-events-auto"
+        className="absolute inset-0 z-20 flex flex-col justify-end p-2 opacity-0 pointer-events-none transition-opacity duration-200 group-hover:opacity-100 group-hover:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto"
         style={{
           background:
             "linear-gradient(0deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.55) 42%, rgba(0,0,0,0) 74%)",

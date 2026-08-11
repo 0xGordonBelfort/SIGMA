@@ -1413,7 +1413,12 @@ export function LaunchpadPageLayout({
         // sub-tabs), then renders the section CHROMELESS below it — no second
         // header / tab bar. The left nav (AppShell) stays put; the DEX tab
         // returns to the board.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        // MOBILE (applies to all four of these shells + the matching skeleton
+        // in launchpad/loading.tsx): the BASE height is dvh, not vh. These are
+        // full-height shells whose last child is the only scroller, and on
+        // mobile 100vh is the LARGE viewport — the bottom of that scroller sat
+        // permanently under the browser chrome. The lg: values stay vh.
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
           {/* Round 12: the alternating carousel is UNIVERSAL — it mounts
               below the nav on every tab, Swap included (above the swap
@@ -1542,7 +1547,7 @@ export function LaunchpadPageLayout({
         // not the viewport, so the two never fight. `-mx-4 px-4` lets
         // the child's `-mx-4` sticky bar bleed edge-to-edge inside the
         // scroll container without triggering a horizontal scrollbar.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
           {/* Round 12: the UNIVERSAL alternating carousel replaces the old
               standalone Dex Boost rail — every tab gets the identical
@@ -1574,7 +1579,7 @@ export function LaunchpadPageLayout({
         // Perps (round 16) — perpetual futures. Universal chrome (header +
         // alternating carousel) over a clean placeholder in the DEX tab's
         // empty-state idiom. Content direction TBD by the user.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
           {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
               flow the DEX screener uses) — was the classic ?token= view. */}
@@ -1599,7 +1604,7 @@ export function LaunchpadPageLayout({
         // Fixed-height flex column so the Terminal header + Top
         // Communities carousel stay pinned while ONLY the Q-card grid
         // scrolls beneath them — matching the board tabs' behaviour.
-        <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
           {/* Round 12: the UNIVERSAL alternating carousel replaces the old
               standalone Dex Boost rail on Creators / Pre-Sales — the same

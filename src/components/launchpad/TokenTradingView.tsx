@@ -322,7 +322,10 @@ export function TokenTradingView({
 
   return (
     <>
-    <div className="@container flex h-[calc(100vh-5.5rem)] flex-col overflow-hidden rounded-2xl border border-ink-800 bg-ink-900 lg:h-[calc(100vh-2.5rem)]">
+    {/* Base height is dvh, not vh: 100vh is the LARGE mobile viewport, and with
+        `overflow-hidden` on this shell the part that fell under the browser
+        chrome was clipped outright rather than merely scrolled past. lg: stays vh. */}
+    <div className="@container flex h-[calc(100dvh-5.5rem)] flex-col overflow-hidden rounded-2xl border border-ink-800 bg-ink-900 lg:h-[calc(100vh-2.5rem)]">
       <TopBar
         entry={entry}
         supply={supply}
@@ -333,9 +336,21 @@ export function TokenTradingView({
       />
 
       {/* Body — chart + tables on the left, trade rail on the right */}
-      <div className="flex min-h-0 flex-1">
+      {/* MOBILE: the rail is a 280px shrink-0 sibling, so at 375 the chart
+          and data tables were left with ~95px. Stack below md instead.
+          max-md: (not `flex-col md:flex-row`) so the desktop cascade is
+          byte-identical — flex-row is already the default. */}
+      {/* max-md:overflow-y-auto — the shell above is a FIXED height with
+          overflow-hidden, so once the rail stacks under the chart the two
+          together exceed it and the rail's bottom half was simply clipped
+          away. The body becomes the scroller on mobile; unchanged in a row. */}
+      <div className="flex min-h-0 flex-1 max-md:flex-col max-md:overflow-y-auto">
         {/* LEFT: chart (top) + data tables (bottom) */}
-        <div className="@container flex min-w-0 flex-1 flex-col border-r border-ink-800">
+        {/* max-md:flex-none — stacked, `flex-1` resolves its 0% basis against a
+            column with no free space left (the shrink-0 rail takes it all) and
+            this whole column collapsed to 0px, hiding the chart and the data
+            tables outright. flex-none makes it size to its content instead. */}
+        <div className="@container flex min-w-0 flex-1 flex-col border-r border-ink-800 max-md:flex-none">
           <div className="shrink-0 p-2">
             <div className="flex items-center gap-2 px-1 pb-1.5">
               <span className="text-[12px] font-extrabold text-white">
@@ -2134,7 +2149,11 @@ function TradeRail({
   }
 
   return (
-    <div className="flex w-[280px] shrink-0 flex-col overflow-y-auto bg-ink-900 @[1000px]:w-[300px] @[1300px]:w-[320px]">
+    // max-md:w-full — the body row stacks below md (see the shell above), so
+    // the rail spans the column instead of holding a 280px track that left the
+    // chart ~95px at 375. max-md: rather than `w-full md:w-[280px]` so the
+    // @[1000px]/@[1300px] container tiers keep winning unchanged at >=md.
+    <div className="flex w-[280px] shrink-0 flex-col overflow-y-auto bg-ink-900 max-md:w-full @[1000px]:w-[300px] @[1300px]:w-[320px]">
       {/* Trade profiles + tools */}
       <div className="flex items-center justify-between border-b border-ink-800 px-3 py-2">
         <div className="flex items-center gap-1">

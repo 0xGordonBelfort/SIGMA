@@ -104,8 +104,11 @@ export function ChangeWalletModal({
   }, [pending, router, onClose]);
 
   return (
+    // items-start + overflow-y-auto + py-6 below sm: with the address input
+    // focused the keyboard halves the viewport, and with no vertical padding
+    // and no scroll path the card's bottom (Save) was unreachable at 375px.
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 px-4"
+      className="fixed inset-0 z-[200] flex items-start justify-center overflow-y-auto bg-black/70 px-4 py-6 sm:items-center"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="w-full max-w-md rounded-2xl border border-ink-700 bg-ink-950 p-5">
@@ -122,7 +125,10 @@ export function ChangeWalletModal({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-lg p-1 text-ink-400 transition hover:text-white"
+            // -m-1 + h-10 w-10: `p-1` around an 18px glyph is a 26×26 hit box,
+            // well under the ~40px touch floor. The negative margin keeps the
+            // X painted exactly where it was.
+            className="-m-1 inline-flex h-10 w-10 items-center justify-center rounded-lg p-1 text-ink-400 transition hover:text-white"
           >
             <X size={18} />
           </button>

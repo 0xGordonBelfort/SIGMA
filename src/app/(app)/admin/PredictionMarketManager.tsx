@@ -263,8 +263,13 @@ export function PredictionMarketManager() {
           ))}
         </div>
 
+        {/* Intentional horizontal scroller: the row grid needs ~624px and the
+            Card above is `overflow-hidden` (not auto), so below ~680px the
+            140px Actions column — approve / resolve / delete — was clipped
+            away with no gesture able to reveal it. Never engages ≥680px. */}
+        <div className="overflow-x-auto">
         {/* Table header */}
-        <div className="grid grid-cols-[60px_1fr_120px_120px_100px_140px] gap-3 px-3 py-2 border-b border-ink-700/60 text-[10px] uppercase font-bold tracking-wider text-ink-400">
+        <div className="grid min-w-[680px] grid-cols-[60px_1fr_120px_120px_100px_140px] gap-3 px-3 py-2 border-b border-ink-700/60 text-[10px] uppercase font-bold tracking-wider text-ink-400">
           <SortHeader
             label="#"
             active={sortKey === "marketNumber"}
@@ -306,7 +311,7 @@ export function PredictionMarketManager() {
           pageMarkets.map((m) => (
             <div
               key={m.id}
-              className="grid grid-cols-[60px_1fr_120px_120px_100px_140px] gap-3 px-3 py-2.5 border-b border-ink-700/40 items-center text-[12px] hover:bg-ink-800/40 transition"
+              className="grid min-w-[680px] grid-cols-[60px_1fr_120px_120px_100px_140px] gap-3 px-3 py-2.5 border-b border-ink-700/40 items-center text-[12px] hover:bg-ink-800/40 transition"
             >
               <span className="font-mono text-ink-300 tabular-nums">
                 #{m.marketNumber ?? "—"}
@@ -367,6 +372,7 @@ export function PredictionMarketManager() {
             </div>
           ))
         )}
+        </div>
 
         {/* Pagination */}
         {pageCount > 1 && (

@@ -166,7 +166,10 @@ export function PrimaryWalletCard({
           the chrome minimal so the wallet card doesn't crowd the
           profile header. */}
       {variant === "settings" && !readOnly && (
-        <div className="grid grid-cols-3 gap-2 pt-1">
+        // Stack below sm: at 375px three columns are ~85px each while
+        // "Connect" needs ~113px, so the labels overflowed their own pill and
+        // painted across the neighbouring button. ≥640px is unchanged.
+        <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
           <Button
             variant="primary"
             onClick={() => void wallet.fundWallet()}

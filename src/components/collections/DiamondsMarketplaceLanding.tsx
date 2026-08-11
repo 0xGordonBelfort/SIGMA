@@ -79,6 +79,22 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
     const out = () => (paused = false);
     el.addEventListener("mouseenter", over);
     el.addEventListener("mouseleave", out);
+    // Touch has no mouseenter/mouseleave, so on a phone the rail never paused
+    // AND the per-tick `el.scrollLeft` write below killed iOS momentum — the
+    // cards were permanently-moving tap targets you couldn't flick. Pause on
+    // touch, and stay paused past the lift so the fling can coast out.
+    let resume = 0;
+    const touchOn = () => {
+      window.clearTimeout(resume);
+      paused = true;
+    };
+    const touchOff = () => {
+      window.clearTimeout(resume);
+      resume = window.setTimeout(() => (paused = false), 1500);
+    };
+    el.addEventListener("touchstart", touchOn, { passive: true });
+    el.addEventListener("touchend", touchOff);
+    el.addEventListener("touchcancel", touchOff);
     const t = window.setInterval(() => {
       if (paused || !visible || document.hidden) return;
       const half = el.scrollWidth / 2;
@@ -91,9 +107,13 @@ function useAutoScroll(ref: React.RefObject<HTMLDivElement | null>, pxPerTick = 
     }, 16);
     return () => {
       window.clearInterval(t);
+      window.clearTimeout(resume);
       io.disconnect();
       el.removeEventListener("mouseenter", over);
       el.removeEventListener("mouseleave", out);
+      el.removeEventListener("touchstart", touchOn);
+      el.removeEventListener("touchend", touchOff);
+      el.removeEventListener("touchcancel", touchOff);
     };
   }, [ref, pxPerTick]);
 }
@@ -144,13 +164,16 @@ function AuctionCueCard({
           </span>
         ) : null}
         {/* hover — top strip: title + seller (graphic stays visible) */}
-        <div className="absolute inset-x-0 top-0 z-[5] flex flex-col gap-1 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+        {/* [@media(hover:none)] = touch, where nothing reveals these — the rail
+            would be unlabeled squares and the kebab invisible-but-tappable.
+            The Auctions tab's own AuctionCard shows all of it permanently. */}
+        <div className="absolute inset-x-0 top-0 z-[5] flex flex-col gap-1 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
           <span className="truncate text-[11px] font-extrabold leading-snug text-white">{a.title}</span>
           <span className="truncate text-[10px] font-semibold text-blue-400">@{a.seller.username}</span>
         </div>
         {/* current bid — bottom-left on hover */}
         <span
-          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[12px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
+          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[12px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
           style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
           title="Current bid"
         >
@@ -158,7 +181,7 @@ function AuctionCueCard({
           <span className="text-[8px] font-bold uppercase tracking-wider text-ink-400">bid</span>
         </span>
         {/* share kebab — bottom-right on hover */}
-        <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
+        <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
           <CollectionShareMenu collection={shareVM} />
         </span>
         {/* Whole-card click — the AuctionCard stretched-Link grammar (kebab +

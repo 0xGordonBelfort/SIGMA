@@ -63,8 +63,13 @@ export function FundWalletModal({
   }
 
   return (
+    // z-[300]: the mobile BottomMobileNav is z-[100] and renders after the
+    // page, so at z-[60] it painted over this dialog and stayed tappable.
+    // items-start + overflow-y-auto below sm: at 375×812 (and again with the
+    // keyboard up) the card is taller than the viewport and centering
+    // clipped both ends with no scroll path to the CTA.
     <div
-      className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center px-4 py-6"
+      className="fixed inset-0 z-[300] bg-black/85 backdrop-blur-md flex items-start justify-center overflow-y-auto sm:items-center px-4 py-6"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       {/* Outer card. Larger max-width, deeper shadow, subtle emerald

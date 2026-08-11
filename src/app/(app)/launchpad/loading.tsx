@@ -61,8 +61,11 @@ function ScreenerRowSkeleton() {
 export default function LaunchpadLoading() {
   return (
     // Same fixed-height flex column as the real board tabs, so the page
-    // never parallax-scrolls during the swap.
-    <div className="flex h-[calc(100vh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+    // never parallax-scrolls during the swap. Base height is dvh to match
+    // LaunchpadPageLayout's four shells (100vh = the LARGE mobile viewport,
+    // which buried the bottom of the scroller under the browser chrome);
+    // the lg: value stays vh, exactly as there.
+    <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
       {/* ── Terminal nav ghost — the CURRENT row-2 chrome only (round 31).
           Row 1 (search / trending / Σ / wallet) is the shell-level
           SigmaTopBar, rendered by AppShell around this fallback, so the

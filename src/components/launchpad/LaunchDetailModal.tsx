@@ -305,6 +305,9 @@ export function LaunchDetailModal({
   // its width by ~30% (520 → 676px). Toggled via the "Expand
   // Modal" item inside the layout dropdown. Resets on close.
   const [widened, setWidened] = useState(false);
+  // Uniform scale-to-fit factor for narrow viewports (see the effect just
+  // above the render return). 1 = no-op, which is every desktop width.
+  const [fitScale, setFitScale] = useState(1);
   useEffect(() => {
     if (!open) setWidened(false);
   }, [open]);
@@ -953,6 +956,28 @@ export function LaunchDetailModal({
     setViewMode(initialViewMode);
   }, [open, initialViewMode]);
 
+  // ── Scale-to-fit for narrow viewports ──────────────────────────
+  // The frame's composition is AUTHORED at 520 (676 widened) × 920 and
+  // must never be reflowed. But the overlay is `fixed inset-0 flex
+  // items-center justify-center px-4` with NO scroll, so at 375 the
+  // 520px frame was clipped ~88px on BOTH edges — taking the
+  // `absolute top-3 right-3` header cluster, which owns the only close
+  // path (the ⋯ menu's "Close Modal"), completely off-screen with no
+  // way to dismiss the modal. Fix is the live-room idiom: measure and
+  // apply ONE uniform scale, never above 1, never a re-layout.
+  // Transform only — the frame keeps its authored layout box, and a
+  // fixed-position ancestor's overflow does not extend document scroll.
+  const frameW = widened ? 676 : 520;
+  useEffect(() => {
+    if (!open) return;
+    const fit = () =>
+      // 32 = the overlay's px-4 on both edges.
+      setFitScale(Math.min(1, (window.innerWidth - 32) / frameW));
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [open, frameW]);
+
   if (!open || !launch || !mounted) return null;
 
   const isPresale = launch.kind === "max" && launch.phase === "presale";
@@ -982,7 +1007,18 @@ export function LaunchDetailModal({
           main modal centers on its own. */}
       <PinnedItemsProvider value={pinnedApi}>
       <OverlayItemsProvider value={overlayApi}>
-      <div className="relative flex items-stretch justify-center gap-3 max-w-full">
+      <div
+        className="relative flex items-stretch justify-center gap-3 max-w-full"
+        // Uniform scale-to-fit — applied to the PAIR wrapper, not the frame,
+        // so the authored 520/676 composition inside is untouched. The frame
+        // keeps its own translateZ(0), so it is still the containing block
+        // for the drawers that portal into it. No-op (scale(1)) at >=568px.
+        style={
+          fitScale < 1
+            ? { transform: `scale(${fitScale})`, transformOrigin: "center" }
+            : undefined
+        }
+      >
 
       {/* Left column — only mounted in Voice Chat mode. Carries the
           full-height Live Chat with a chat-STYLE dropdown
@@ -1011,8 +1047,10 @@ export function LaunchDetailModal({
           // pinned to the companion's 920px. width transition
           // smooths the expand/collapse so internal content
           // (chart, video, ATH bar, etc.) reflows in step.
-          width: widened ? 676 : 520,
-          height: "min(920px, 96vh)",
+          width: frameW,
+          // dvh, not vh: on mobile browsers 96vh measures the LARGE viewport,
+          // so the frame's bottom sat under the retracted URL bar.
+          height: "min(920px, 96dvh)",
           transition: "width 220ms ease-out",
           transform: "translateZ(0)",
           // `layout style` (NOT `paint`): paint containment forced the

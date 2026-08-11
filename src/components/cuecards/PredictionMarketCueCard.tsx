@@ -185,12 +185,16 @@ export function PredictionMarketCueCard({
             {/* YES/NO (flip to $ on hover) + winning-side odds LCD (moved
                 off the art onto this eyeline, mirroring the token bond%) */}
             <div className="mt-[7px] flex items-center justify-between gap-2">
+              {/* before:-inset = invisible hit area only. The painted chip is
+                  ~21px tall and the pair sits 6px apart, so these are
+                  under-size tap targets on a phone; the pseudo-element grows
+                  the target without moving a single painted pixel. */}
               <div className="flex gap-1.5">
                 <button
                   type="button"
                   onClick={() => onBet("YES")}
                   data-testid="bet-yes"
-                  className="group/yes rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
+                  className="group/yes relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
                 >
                   <span className="group-hover/yes:hidden">YES</span>
                   <span className="hidden group-hover/yes:inline">
@@ -201,7 +205,7 @@ export function PredictionMarketCueCard({
                   type="button"
                   onClick={() => onBet("NO")}
                   data-testid="bet-no"
-                  className="group/no rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
+                  className="group/no relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
                 >
                   <span className="group-hover/no:hidden">NO</span>
                   <span className="hidden group-hover/no:inline">
@@ -333,13 +337,15 @@ export function PredictionMarketCueCard({
         <CueAgeStamp createdAt={vm.createdAt} />
       </div>
 
-      {/* YES / NO — flip to real $ prices on hover */}
+      {/* YES / NO — flip to real $ prices on hover. before:-inset is an
+          invisible hit area (the painted ~21px chip is an under-size tap
+          target); it moves no painted pixel. */}
       <div className="mt-2 flex gap-1.5 px-0.5">
         <button
           type="button"
           onClick={() => onBet("YES")}
           data-testid="bet-yes"
-          className="group/yes rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
+          className="group/yes relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
         >
           <span className="group-hover/yes:hidden">YES</span>
           <span className="hidden group-hover/yes:inline">
@@ -350,7 +356,7 @@ export function PredictionMarketCueCard({
           type="button"
           onClick={() => onBet("NO")}
           data-testid="bet-no"
-          className="group/no rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
+          className="group/no relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
         >
           <span className="group-hover/no:hidden">NO</span>
           <span className="hidden group-hover/no:inline">

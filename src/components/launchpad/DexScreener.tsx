@@ -2588,7 +2588,14 @@ export function DexScreener({
           from it; the Liquidity quick-link follows; the right cluster holds the
           Instant Buy controls + the Volume / TXNS totals (which track the
           selected Time Range and sit at the table's right edge). */}
-      <div className="relative flex shrink-0 items-center gap-3 pb-3">
+      {/* max-lg:flex-wrap — even with the reduced ml below, the far-left
+          cluster (170px, absolute) + the Time Range selector (175px) use the
+          whole 375px line, leaving the sub-tab strip ~10px and pushing the
+          document into horizontal scroll. Wrapping drops the strip onto its
+          own full-width line (where its existing overflow-x-auto pans it)
+          instead of squeezing it into an untappable sliver. The absolute
+          cluster is h-10 and line 1 is h-10, so it can't reach line 2. */}
+      <div className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
         {/* FAR LEFT — Liquidity teardrop → layout toggle → Filter. Absolute so
             the Time Range lines up under the top-nav "DEX" tab (the ~221px
             logo + gap offset). Round 27: the Liquidity Pools quick-link moved
@@ -2712,7 +2719,15 @@ export function DexScreener({
             also CLEARS the absolute far-left cluster (40px slot + toggle +
             Filter ≈ 218px), so it cannot shrink — narrow widths compress the
             flowing content to its right instead. */}
-        <div className="ml-[221px] shrink-0">
+        {/* MOBILE: 221px of hard margin + a ~166px shrink-0 selector in a
+            plain flex row (nothing up the chain has overflow-x) pushed the
+            whole page into horizontal scroll at 375. The margin only exists
+            to clear the far-left absolute cluster (40px slot + toggle +
+            Filter ≈ 170px) — it does NOT need the top-nav "DEX" tab
+            alignment below lg, where that nav isn't on screen. 176px still
+            clears the cluster; ml-0 would put the selector straight on top
+            of the Filter button. */}
+        <div className="ml-[176px] shrink-0 lg:ml-[221px]">
           <TimeRangeSelector value={volWindow} onChange={setVolWindow} />
         </div>
 

@@ -1182,13 +1182,18 @@ export function MarketEngagementRow({
         callNotice &&
         createPortal(
           <div
-            className="fixed inset-x-0 bottom-6 z-[260] flex justify-center px-4 pointer-events-none"
+            // bottom-6 alone lands this on top of BottomMobileNav (lg:hidden,
+            // fixed bottom-0, ~56px tall) — it both covers the nav and, with
+            // pointer-events-auto on the pill, swallows taps meant for it.
+            // Lifted clear of the bar + safe area below lg; desktop keeps
+            // bottom-6.
+            className="fixed inset-x-0 bottom-[calc(1.5rem+3.5rem+0.75rem+env(safe-area-inset-bottom))] lg:bottom-6 z-[260] flex justify-center px-4 pointer-events-none"
             role="status"
             aria-live="polite"
           >
             <div
               className={cn(
-                "pointer-events-auto max-w-sm rounded-2xl border px-4 py-2.5 text-[13px] font-bold text-center backdrop-blur",
+                "max-w-sm rounded-2xl border px-4 py-2.5 text-[13px] font-bold text-center backdrop-blur",
                 callNotice.tone === "ok"
                   ? "border-green-400/50 bg-black/90 text-green-200"
                   : "border-amber-400/50 bg-black/90 text-amber-200"
@@ -1245,6 +1250,12 @@ export function EngagementButton({
       title={label}
       className={cn(
         "inline-flex items-center select-none transition-all duration-150 active:scale-[0.92]",
+        // Hit area only. The icon is 13/15px, so without this every
+        // control in this strip is a ~15px tap target on a phone (the ♥
+        // also carries a long-press handler). The negative margins cancel
+        // the padding's layout effect, so the row's justify-between/gap
+        // geometry is pixel-identical on every viewport.
+        "py-3 -my-3 px-1.5 -mx-1.5",
         compact ? "gap-1" : "gap-1.5",
         active ? activeClass : "text-ink-400 hover:text-white"
       )}
