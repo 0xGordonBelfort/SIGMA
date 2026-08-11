@@ -433,8 +433,12 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const busy = step === "sending";
 
   return createPortal(
+    // items-start + overflow-y-auto below sm: at 375×812 this card is taller
+    // than the viewport (and the software keyboard halves it again), so
+    // centering clipped both ends and stranded the "Review withdrawal" CTA
+    // with no scroll path to it.
     <div
-      className="fixed inset-0 z-[130] bg-black/85 backdrop-blur-md flex items-center justify-center px-4 py-6"
+      className="fixed inset-0 z-[130] bg-black/85 backdrop-blur-md flex items-start justify-center overflow-y-auto sm:items-center px-4 py-6"
       onClick={(e) => e.target === e.currentTarget && !busy && onClose()}
     >
       <div

@@ -392,7 +392,11 @@ export function LiveRoomHost({
     left: 0,
     margin: "auto",
     width: "min(520px, calc(100vw - 2rem))",
-    height: "min(880px, 92vh)",
+    // dvh, NOT vh: on iOS Safari 92vh resolves against the LARGE viewport, so at
+    // 375x812 the box runs ~56px under the browser toolbar and the LiveActionBar
+    // (Super Chat / Chat / Mic / Plus / Decks) sits below the fold, untappable.
+    // dvh == vh on desktop, so >=lg is unchanged.
+    height: "min(880px, 92dvh)",
   };
   let wrapCls = "fixed flex flex-col";
   let wrapStyle: React.CSSProperties = centeredBoxStyle;

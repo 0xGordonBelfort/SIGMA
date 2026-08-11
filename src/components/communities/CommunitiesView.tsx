@@ -227,7 +227,7 @@ export function CommunitiesView({
           </div>
           {/* Communities grid filter — relocated here from the old page
               header (the top bar's search is the app-wide global search). */}
-          <div className="relative min-w-0 flex-1 sm:max-w-[250px]">
+          <div className="relative min-w-0 max-sm:basis-full flex-1 sm:max-w-[250px]">
             <Search
               size={15}
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-400"
@@ -240,7 +240,10 @@ export function CommunitiesView({
               className="h-[42px] w-full rounded-xl border border-ink-600 bg-ink-800 pl-9 pr-3 text-[13px] font-semibold text-white placeholder:text-ink-400 transition focus:border-white focus:outline-none"
             />
           </div>
-          <div className="flex-1" />
+          {/* Spacer only from sm up. At 375 this flex-1 competed with the
+              search wrapper for ~77px of free space, resolving the input to
+              ~38px against its own 48px of pl-9/pr-3 padding — unusable. */}
+          <div className="hidden flex-1 sm:block" />
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value as Sort)}

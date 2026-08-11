@@ -641,7 +641,14 @@ export function FeedTabs({
     // /feed), the tab strip + carousel pin as normal flex rows, and the
     // tab content below scrolls in its own internal region. Mobile keeps
     // the flowing page (all lg:-scoped).
-    <div ref={swipeRef} className="lg:flex lg:flex-1 lg:min-h-0 lg:flex-col">
+    // `pt-14` reserves the mobile tab bar's height. The bar below is `fixed`
+    // (out of flow) and AppShell suppresses its own MobileTopBar padding on
+    // /feed, so without this the first feed row renders at top=0 — underneath
+    // the bar's 0–56px band. `lg:pt-0` keeps desktop untouched.
+    <div
+      ref={swipeRef}
+      className="pt-14 lg:pt-0 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col"
+    >
       {/* Mobile fixed header — Sigma logo on the far left, the three
           tabs filling the remaining width on the same horizontal
           eyeline. Replaces the standalone MobileTopBar on this page

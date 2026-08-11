@@ -114,6 +114,14 @@ export function CueCardReactions({
       title={`${hearts.toLocaleString()} hearts · tap to earn a diamond`}
       className={cn(
         "pointer-events-auto inline-flex items-center gap-[5px] rounded p-0.5 text-[12px] font-bold tabular-nums transition-transform duration-150 hover:scale-105 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/70",
+        // Hit area only. p-0.5 around a 12px icon is a ~18px target, and
+        // this is the diamond-earning tap on every square cue card.
+        // A pseudo-element, NOT padding + negative margin: Tailwind emits
+        // p-0.5 before px-*/py-*, so padding utilities here would REPLACE
+        // the 2px rather than add to it and the negative margins would then
+        // over-cancel, shrinking this locked card's row box by 2px a side.
+        // before:-inset costs zero layout at every width.
+        "relative before:absolute before:-inset-x-2 before:-inset-y-2.5 before:content-['']",
         hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
       )}
     >

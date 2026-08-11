@@ -40,7 +40,10 @@ export function ProfileTabs({
 }) {
   const tileClass = (isActive: boolean) =>
     cn(
-      "group flex items-center justify-center rounded-xl border px-1 py-2.5 sm:py-3 text-center transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
+      // min-h-[40px]: at 375px five tiles across land at ~64×33px, under the
+      // touch floor, and these are the profile's primary content switchers.
+      // sm:+ already clears 40px, so this only bites on mobile.
+      "group flex items-center justify-center rounded-xl border min-h-[40px] px-1 py-2.5 sm:py-3 text-center transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black",
       isActive
         ? "border-green-400/40 bg-ink-800 -translate-y-px"
         : "border-ink-700/70 bg-ink-950 hover:border-green-400/40 hover:bg-ink-800 hover:-translate-y-px"

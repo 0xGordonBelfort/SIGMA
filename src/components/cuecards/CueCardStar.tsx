@@ -169,7 +169,13 @@ export function CueCardStar({
                   ? "right-1.5 top-1.5"
                   : "bottom-1.5 right-1.5"),
               appearOnHover &&
-                "opacity-0 transition-[opacity,color] duration-200 focus-visible:opacity-100 group-hover:opacity-100"
+                // pointer-events must track opacity: with none, this
+                // invisible 24px button still hit-tests over the card art's
+                // top-right corner on touch, so tapping the art silently
+                // toggles the watchlist instead of opening the token/market.
+                // max-md keeps it visible AND tappable on phones, where
+                // there is no hover to reveal it.
+                "opacity-0 pointer-events-none transition-[opacity,color] duration-200 focus-visible:opacity-100 focus-visible:pointer-events-auto group-hover:opacity-100 group-hover:pointer-events-auto max-md:opacity-100 max-md:pointer-events-auto"
             ),
         starred
           ? "text-yellow-300 hover:text-yellow-200"

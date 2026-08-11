@@ -25,7 +25,11 @@ export function DiamondMarketTabs({
     <div
       role="tablist"
       aria-label="Diamond marketplace sections"
-      className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1"
+      // overflow-x-auto + shrink-0 pills (the PortfolioTabs/DashboardTabs
+      // pattern): the four pills measure ~429px natural, wider than the 343px
+      // mobile column, so without the scroller they push the whole /diamonds
+      // document sideways at 375px.
+      className="inline-flex items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
     >
       {TABS.map((t) => {
         const active = t.key === value;
@@ -39,7 +43,7 @@ export function DiamondMarketTabs({
             title={t.disabled ? "Coming soon" : undefined}
             onClick={() => onChange(t.key)}
             className={cn(
-              "h-9 rounded-xl px-4 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+              "h-9 shrink-0 rounded-xl px-4 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
               t.disabled
                 ? "cursor-not-allowed text-ink-600 opacity-60"
                 : cn(

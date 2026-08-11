@@ -93,7 +93,10 @@ export function MarketViewV2({
 
   return (
     <div
-      className="min-h-screen bg-[#0e100e] font-sans text-white antialiased"
+      // 100dvh below lg: AppShell's <main> already adds pt-[64px] and
+      // pb-[calc(5rem+env(safe-area-inset-bottom))], so a full 100vh child
+      // leaves ~145px of permanent dead scroll on every market page.
+      className="min-h-[100dvh] lg:min-h-screen bg-[#0e100e] font-sans text-white antialiased"
       data-testid="market-view-v2"
     >
       {/* Slim back row — NOT the full kit bar: both mounts (the Terminal

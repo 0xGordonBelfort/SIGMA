@@ -536,7 +536,16 @@ export function SigmaTopBar({
     // `fixed inset-0` click-away scrims (Watchlist, Wallet), confining
     // them to the bar. The label tiers below use viewport breakpoints
     // instead — see their notes.
-    <div className="flex h-[60px] items-center gap-3 bg-[#0e100e] px-4">
+    // MOBILE: every child except the search label is shrink-0, so the bar's
+    // min-content width is ~500px against a 343px box at 375 — it pushed the
+    // whole DOCUMENT into horizontal scroll (this bar is NOT desktop-only:
+    // TradeViewV2 mounts an ungated copy inside `sticky top-0 z-50`). Below
+    // lg the bar pans itself instead. Safe here because every dropdown this
+    // bar owns is portaled to body as `fixed z-[210]` (see line ~170), so
+    // the scroll container can't clip them. `no-scrollbar` is a plain
+    // globals.css class (not a Tailwind utility), so it takes no variant —
+    // it is inert at >=lg where nothing overflows.
+    <div className="no-scrollbar flex h-[60px] items-center gap-3 bg-[#0e100e] px-4 [scrollbar-width:none] max-lg:overflow-x-auto">
       <button
         type="button"
         aria-label="Back"
@@ -549,7 +558,10 @@ export function SigmaTopBar({
       {/* Search — live filter for the whole landing. max-w 385 (round 15:
           ~10% shorter than the kit's 430 so the fuller header — trending
           dropdown + Σ — fits cleanly; divergence from e4d3cfc). */}
-      <label className="flex h-10 w-full max-w-[385px] items-center gap-2.5 rounded-lg border border-[#232723] bg-[#161916] px-3">
+      {/* max-lg:min-w-[140px]: the bar is a horizontal scroller below lg, so
+          `w-full` resolves against a shrink-to-fit content box and the search
+          box would otherwise collapse to the icon. */}
+      <label className="flex h-10 w-full max-w-[385px] items-center gap-2.5 rounded-lg border border-[#232723] bg-[#161916] px-3 max-lg:min-w-[140px]">
         <Search size={15} className="shrink-0 text-[#8b938b]" />
         <input
           ref={searchInputRef}
@@ -564,7 +576,11 @@ export function SigmaTopBar({
           placeholder="Search for coins and users..."
           className="min-w-0 flex-1 truncate bg-transparent text-[13.5px] text-white placeholder:text-[#8b938b] focus:outline-none"
         />
-        <span className="flex shrink-0 items-center gap-1">
+        {/* MOBILE: shrink-0 chips inside the bar's ONLY shrinkable item — they
+            ate the label's whole width, so the sibling `min-w-0 flex-1` input
+            resolved to 0px and the search box could not be typed into at 375.
+            There is no ⌘K on touch anyway. */}
+        <span className="flex shrink-0 items-center gap-1 max-lg:hidden">
           <kbd className="rounded border border-[#2a2e2a] px-1 text-[11px] text-[#8b938b]">⌘</kbd>
           <kbd className="rounded border border-[#2a2e2a] px-1.5 text-[11px] text-[#8b938b]">K</kbd>
         </span>

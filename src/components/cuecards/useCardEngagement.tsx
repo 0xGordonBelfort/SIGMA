@@ -358,7 +358,11 @@ export function useCardEngagement(items: EngagementBaseline[]) {
     mounted && toast != null
       ? createPortal(
           <div
-            className="pointer-events-none fixed inset-x-0 bottom-6 z-[600] flex justify-center px-4"
+            // bottom-6 alone paints this over BottomMobileNav (lg:hidden,
+            // fixed bottom-0, ~56px tall). Every cue grid and /communities
+            // mount this hook, so the toast would hide the mobile nav on
+            // most of the app. Desktop keeps bottom-6.
+            className="pointer-events-none fixed inset-x-0 bottom-[calc(1.5rem+3.5rem+0.75rem+env(safe-area-inset-bottom))] lg:bottom-6 z-[600] flex justify-center px-4"
             role="status"
           >
             <div className="animate-sigma-pop-in flex max-w-[88vw] items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-2xl">

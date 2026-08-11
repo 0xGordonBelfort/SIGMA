@@ -435,13 +435,23 @@ export function CreateAuctionModal({
       <div className="relative flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-ink-600 bg-ink-800 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-ink-700 px-5 py-4">
-          <h3 className="text-base font-bold uppercase tracking-wide text-white">Create auction</h3>
-          {phase !== "done" ? <Stepper step={step} /> : <span />}
+          {/* Title + ~223px Stepper + close needs ~355px; the mobile modal's
+              content box is 303px and the wrapper is overflow-hidden, so at
+              375px the ✕ was clipped out of the card entirely. Hide the
+              Stepper and let the title truncate below sm. */}
+          <h3 className="min-w-0 truncate text-base font-bold uppercase tracking-wide text-white">Create auction</h3>
+          {phase !== "done" ? (
+            <div className="hidden sm:block">
+              <Stepper step={step} />
+            </div>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
             onClick={() => !busy && onClose()}
             aria-label="Close"
-            className="grid h-8 w-8 place-items-center rounded-full text-ink-400 transition hover:bg-ink-700 hover:text-white"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-ink-400 transition hover:bg-ink-700 hover:text-white"
           >
             <X size={16} />
           </button>

@@ -653,7 +653,11 @@ function PageChrome({
   hasPaperMarkets?: boolean;
 }) {
   return (
-    <div className="sticky top-0 z-20 -mx-4 border-b border-ink-700/60 bg-ink-800 px-4 pb-3 pt-3">
+    // top-14 below lg: the opaque MobileTopBar (lg:hidden, fixed top-0,
+    // h-14) sits above this chrome, so a top-0 sticky slides UNDER it on
+    // scroll — the title vanishes and the top 14px of the search pill is
+    // eaten. z-index can't fix that; the offset can.
+    <div className="sticky top-14 lg:top-0 z-20 -mx-4 border-b border-ink-700/60 bg-ink-800 px-4 pb-3 pt-3">
       <div className="mb-2.5 flex items-center justify-between">
         <h1 className="text-[15px] font-extrabold tracking-tight text-white inline-flex items-center gap-2">
           Predictions

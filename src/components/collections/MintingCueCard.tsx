@@ -75,13 +75,19 @@ export function MintingCueCard({
           {PILL[c.status].label}
         </span>
         {c.clockIso ? (
+          // Deliberately NOT pinned on touch: the clock and the ◆ chip share
+          // bottom-2 left-2 and swap, so forcing either one visible on touch
+          // stacks the two on top of each other at 375px.
           <span className="absolute bottom-2 left-2 z-10 transition-opacity duration-200 group-hover:opacity-0">
             <DigitalClock deadlineIso={c.clockIso} size="sm" />
           </span>
         ) : null}
 
         {/* hover sheet — everything else, ON the graphic */}
-        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-10 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+        {/* [@media(hover:none)] = touch: there is no hover to reveal this, so
+            without it the carousel is unlabeled squares AND the invisible Mint
+            button below still swallows taps. Pointer devices are unchanged. */}
+        <div className="absolute inset-x-0 bottom-0 z-[5] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-10 pt-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
           {/* title + kebab */}
           <div className="flex items-start gap-1.5">
             <h3 className="min-w-0 flex-1 truncate text-[14.5px] font-extrabold leading-snug text-white">{c.name}</h3>
@@ -144,7 +150,13 @@ export function MintingCueCard({
         <span
           ref={diamondChipRef}
           title="Diamonds earned from hearts"
-          className="absolute bottom-2 left-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
+          className={cn(
+            "absolute bottom-2 left-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100",
+            // On touch there is no hover to reveal this. Only pin it when the
+            // LED clock is absent — they share bottom-2 left-2 and would
+            // otherwise render stacked on top of each other at 375px.
+            !c.clockIso && "[@media(hover:none)]:opacity-100"
+          )}
           style={{ textShadow: "0 0 8px rgba(74,222,128,0.5)", filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
         >
           <DiamondGlyph size={14} className="shrink-0" />
@@ -161,7 +173,9 @@ export function MintingCueCard({
           onClick={onHeart}
           title="Heart this collection — once per hour"
           aria-label={`Heart ${c.name}`}
-          className="absolute bottom-2 right-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 opacity-0 transition-[transform,opacity] duration-200 hover:scale-110 active:scale-90 group-hover:opacity-100 group-focus-within:opacity-100"
+          // [@media(hover:none)]: the heart is a real control — on touch it was
+          // invisible yet tappable in the card's bottom-right corner.
+          className="absolute bottom-2 right-2 z-[6] inline-flex items-center gap-1.5 font-mono text-[13px] font-extrabold tabular-nums text-rose-300 opacity-0 transition-[transform,opacity] duration-200 hover:scale-110 active:scale-90 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
           style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}
         >
           <Heart size={13} fill="currentColor" strokeWidth={0} />

@@ -804,11 +804,14 @@ export function CreateClipModal({
           draggable elements (Soundwave, Host PFP, Auto Caption)
           active at once, and stops the per-element size sliders
           underneath from wrapping awkwardly on smaller laptops.
-          `max-h-[88vh]` leaves a breathing band of scrim above
+          `max-h-[88dvh]` leaves a breathing band of scrim above
           and below; the inner scroll handles the editor's
           vertical content while the body overflow lock keeps the
-          page beneath frozen. */}
-      <div className="relative w-full sm:max-w-[560px] max-h-[88vh] overflow-y-auto sm:rounded-3xl rounded-t-3xl bg-ink-800 border border-ink-700 shadow-2xl">
+          page beneath frozen. DYNAMIC vh, not `88vh`: on mobile
+          Safari `vh` is the LARGE viewport, so with the URL bar
+          expanded the sheet measured taller than the visible
+          area and its footer sat below the fold. */}
+      <div className="relative w-full sm:max-w-[560px] max-h-[88dvh] overflow-y-auto sm:rounded-3xl rounded-t-3xl bg-ink-800 border border-ink-700 shadow-2xl">
         {/* ─── Header ─────────────────────────────────────────────── */}
         <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-3 bg-ink-800/95 backdrop-blur border-b border-ink-700/60">
           <div className="flex items-center gap-2 min-w-0">

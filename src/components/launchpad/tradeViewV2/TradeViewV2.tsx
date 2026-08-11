@@ -646,7 +646,13 @@ function TokenHeader() {
           </div>
           <div
             aria-hidden
-            className="pointer-events-none absolute left-0 top-[calc(100%+8px)] z-50 w-[512px] origin-top scale-95 overflow-hidden rounded-xl bg-[#0e100e] opacity-0 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] transition-all duration-150 ease-out group-hover/pfp:scale-100 group-hover/pfp:opacity-100"
+            // max-lg:hidden — this hover preview is always in the DOM (opacity-0,
+            // not display:none), so its hard 512px width sat in the layout and
+            // pushed the DOCUMENT to ~548px of scrollWidth at 375 even though
+            // nothing was visible. It is a pointer-only affordance (aria-hidden,
+            // pointer-events-none, group-hover) with no touch equivalent, so
+            // there is nothing to lose by not rendering it below lg.
+            className="pointer-events-none absolute left-0 top-[calc(100%+8px)] z-50 w-[512px] origin-top scale-95 overflow-hidden rounded-xl bg-[#0e100e] opacity-0 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)] transition-all duration-150 ease-out max-lg:hidden group-hover/pfp:scale-100 group-hover/pfp:opacity-100"
           >
             <div className="flex h-32">
               {/* enlarged profile picture (left) */}
@@ -3424,7 +3430,10 @@ export function TradeViewV2() {
         }}
       />
 
-      <div className="mx-auto w-full max-w-[1720px] px-6 py-5">
+      {/* px-4 below lg so the stacked columns keep 343px of content at 375
+          — and so the Suspense skeleton (trade-view-v2/[mint]/loading.tsx)
+          stays geometrically identical and nothing jumps on swap. */}
+      <div className="mx-auto w-full max-w-[1720px] px-4 py-5 lg:px-6">
         {/* TOP ROW (CHANGE #4): token header (chart-column width) + ad slot.
             Same 2-col template as the content grid below; items-stretch makes the
             ad card match the header's height. Header stays chart-width because it
@@ -3434,12 +3443,26 @@ export function TradeViewV2() {
             natural height — relative shell + absolute fill — so the row is
             exactly as tall as the compact header and the ad crops to match,
             never the other way around. */}
-        <div className="grid grid-cols-[minmax(0,1fr)_400px] items-stretch gap-5">
+        {/* MOBILE: single column below lg. The two-track template has a
+            420px minimum (minmax(0,1fr) floors at 0, but the 400px rail +
+            gap-5 do not), so inside the 327px content box at 375 it forced
+            ~93px of document-level horizontal scroll AND collapsed the
+            left column to 0. Every non-wide-desktop token click lands
+            here (LaunchpadPageLayout onOpenLaunch), so this is THE mobile
+            trade surface. lg: restores the authored desktop template. */}
+        <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-[minmax(0,1fr)_400px]">
           <TokenHeader />
           {/* Top-right: rotating founder-ad carousel, overridden by the creator's
               live video feed when they're live on camera (#1). */}
           <div className="relative min-h-0">
-            <div className="absolute inset-0 [&>*]:h-full">
+            {/* max-lg:static — the desktop trick here is a ZERO-height cell with
+                an absolute fill, so the header alone drives the row height. Once
+                the grid stacks to one column that cell is its own row, so it
+                really was 0px tall and the ad painted straight over the bonding
+                bar / chart below it. Static below lg lets the panel flow at its
+                own height (Tv2AdPanel's roots carry min-h-[130px]); the h-full
+                then resolves to auto instead of 100% of nothing. */}
+            <div className="absolute inset-0 [&>*]:h-full max-lg:static">
               <Tv2AdPanel
                 mint={TOKEN.mint}
                 creator={TOKEN.creator}
@@ -3456,7 +3479,9 @@ export function TradeViewV2() {
         </div>
 
         {/* CONTENT ROW — chart (left) and trade panel (right) share a top edge. */}
-        <div className="mt-5 grid grid-cols-[minmax(0,1fr)_400px] items-start gap-5">
+        {/* MOBILE: same 420px-minimum overflow as the row above — chart and
+            trade rail stack below lg instead of scrolling the document. */}
+        <div className="mt-5 grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_400px]">
           {/* MAIN column */}
           <div className="min-w-0 space-y-5">
             <div className={cx(CARD, "space-y-3 p-4")}>

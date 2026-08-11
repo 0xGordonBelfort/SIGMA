@@ -148,13 +148,19 @@ export function SettingsModalCard({
           that scrolls — header and any future footer stay pinned. */}
       {open && (
         <div
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-stretch md:items-center justify-center md:px-4 md:py-6"
+          // z-[200]: below the z-[100] mobile BottomMobileNav this overlay —
+          // which hosts the whole /settings modal layer — was painted over,
+          // and the nav stayed tappable mid-flow at 375px.
+          className="fixed inset-0 z-[200] bg-black/85 backdrop-blur-md flex items-stretch md:items-center justify-center md:px-4 md:py-6"
           onClick={(e) => {
             if (e.target === e.currentTarget) setOpen(false);
           }}
         >
           <div
-            className="w-full md:max-w-2xl bg-ink-800 md:rounded-3xl md:border md:border-ink-700 md:shadow-[0_24px_70px_-20px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-screen md:max-h-[85vh]"
+            // max-h-[100dvh] (was max-h-screen/100vh): on mobile 100vh is the
+            // LARGE viewport, so with the browser chrome showing the card was
+            // taller than what's visible and its bottom band was unreachable.
+            className="w-full md:max-w-2xl bg-ink-800 md:rounded-3xl md:border md:border-ink-700 md:shadow-[0_24px_70px_-20px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col max-h-[100dvh] md:max-h-[85vh]"
             role="dialog"
             aria-modal="true"
             aria-labelledby={`${title}-modal-title`}

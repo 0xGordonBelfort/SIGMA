@@ -31,8 +31,9 @@ export default function PostDetailLoading() {
   return (
     <div className="-mx-4">
       {/* ── Sticky header: copied 1:1 from the page so it stays pinned
-          in place when the real post replaces this. ── */}
-      <header className="sticky top-0 z-10 bg-black/90 backdrop-blur border-b border-ink-600 px-3 h-14 flex items-center gap-3">
+          in place when the real post replaces this (top-14 below lg clears
+          the opaque h-14 MobileTopBar — see page.tsx). ── */}
+      <header className="sticky top-14 lg:top-0 z-10 bg-black/90 backdrop-blur border-b border-ink-600 px-3 h-14 flex items-center gap-3">
         <Link
           href="/feed"
           className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"

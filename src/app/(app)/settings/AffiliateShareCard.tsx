@@ -245,7 +245,9 @@ function ShareComposer({
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center px-4">
+    // z-[200]: below the z-[100] mobile BottomMobileNav this dialog was
+    // painted over — and the nav stayed tappable — at 375px.
+    <div className="fixed inset-0 z-[200] flex items-center justify-center px-4">
       <div
         className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}

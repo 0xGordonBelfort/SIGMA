@@ -489,7 +489,11 @@ export function EditProfileModal({
                 aria-label="Change profile picture"
                 onClick={() => avatarInputRef.current?.click()}
                 disabled={uploading !== null}
-                className="absolute inset-0 grid place-items-center rounded-2xl bg-black/40 text-white opacity-0 transition hover:opacity-100 focus-visible:opacity-100 disabled:opacity-60"
+                // Hover-reveal is DESKTOP-ONLY. This is the only avatar-edit
+                // affordance (the banner has always-visible buttons above), so
+                // on touch `opacity-0` left it invisible-but-hit-testable —
+                // an unreachable control. Mobile shows it outright.
+                className="absolute inset-0 grid place-items-center rounded-2xl bg-black/40 text-white opacity-100 md:opacity-0 transition md:hover:opacity-100 md:focus-visible:opacity-100 disabled:opacity-60"
               >
                 {uploading === "avatar" ? (
                   <Loader2 size={16} className="animate-spin" />

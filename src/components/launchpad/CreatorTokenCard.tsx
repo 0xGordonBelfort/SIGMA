@@ -275,7 +275,12 @@ export function CreatorTokenCard({
             dense ? "left-1.5" : "right-1.5",
             starred
               ? "opacity-100 bg-yellow-500/20 border-yellow-400/55 text-yellow-300"
-              : "opacity-0 group-hover:opacity-100 bg-black/45 border-white/15 text-ink-100 hover:bg-black/65"
+              // TOUCH: hover-reveal has no tap equivalent, so on a phone this
+              // button was invisible but still hit-testable — a tap anywhere
+              // near the card corner silently (un)favorited the token. Show it
+              // outright below md; the md: pair restores the exact hover
+              // behaviour on pointer devices.
+              : "opacity-100 md:opacity-0 md:group-hover:opacity-100 bg-black/45 border-white/15 text-ink-100 hover:bg-black/65"
           )}
         >
           <Star size={11} fill={starred ? "currentColor" : "none"} strokeWidth={1.8} />

@@ -241,8 +241,11 @@ function VideoStageTile({
           className={cn(
             // Black in BOTH states — the slash (VideoOff) is the only "off" cue.
             // Only appears on hover of the owner's OWN tile (opacity gate);
-            // focus-visible keeps it keyboard-reachable.
-            "absolute top-2 left-2 z-30 flex items-center justify-center rounded-full bg-black/55 text-white/90 hover:bg-black/70 backdrop-blur-sm transition active:scale-95 pointer-events-auto opacity-0 group-hover/vtile:opacity-100 focus-visible:opacity-100",
+            // focus-visible keeps it keyboard-reachable. On touch there is no
+            // hover, but pointer-events-auto is unconditional — so without the
+            // hover:none escape hatch tapping the top-left of your own tile
+            // silently toggles the camera via an invisible button.
+            "absolute top-2 left-2 z-30 flex items-center justify-center rounded-full bg-black/55 text-white/90 hover:bg-black/70 backdrop-blur-sm transition active:scale-95 pointer-events-auto opacity-0 group-hover/vtile:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
             isLg ? "h-8 w-8" : "h-7 w-7"
           )}
         >

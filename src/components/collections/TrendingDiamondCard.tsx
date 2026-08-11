@@ -82,7 +82,11 @@ export function TrendingDiamondCard({
 
         {/* hover — ONE clean strip at the TOP: creator + name/serial
             (graphic stays visible; nothing covers the diamond). */}
-        <div className="absolute inset-x-0 top-0 z-[5] flex items-center gap-1.5 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100">
+        {/* [@media(hover:none)] = touch, where nothing reveals these. Without
+            it the trending rail is unlabeled squares on a phone and the kebab
+            / heart below are invisible but still tappable. (The real board's
+            AuctionCard keeps this chrome permanently visible.) */}
+        <div className="absolute inset-x-0 top-0 z-[5] flex items-center gap-1.5 rounded-t-xl bg-gradient-to-b from-black/90 via-black/60 to-transparent px-2 pb-7 pt-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
           <span ref={creatorRef} className="relative h-[18px] w-[18px] shrink-0 overflow-hidden rounded-md bg-ink-800 ring-1 ring-inset ring-white/15">
             {d.creator.avatarUrl ? (
               <img src={d.creator.avatarUrl} alt={d.creator.username} className="h-full w-full object-cover" />
@@ -101,7 +105,7 @@ export function TrendingDiamondCard({
 
         {/* floor price — bottom-left ON the graphic */}
         <span
-          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[13px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
+          className="absolute bottom-2 left-2 z-10 inline-flex items-baseline gap-1 font-mono text-[13px] font-extrabold tabular-nums text-green-300 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
           style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
           title="Floor price"
         >
@@ -110,13 +114,13 @@ export function TrendingDiamondCard({
         </span>
 
         {/* share kebab — bottom-right ON the graphic */}
-        <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
+        <span className="absolute bottom-1.5 right-1.5 z-10 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100" style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))" }}>
           <CollectionShareMenu collection={vm} />
         </span>
       </div>
 
       {/* Below the graphic — ◆ count left, ♥ count right (hover-only; space reserved) */}
-      <div className="mt-2 flex items-center justify-between gap-2 px-0.5 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100">
+      <div className="mt-2 flex items-center justify-between gap-2 px-0.5 opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
         <span
           ref={diamondChipRef}
           title="Diamonds earned from hearts"

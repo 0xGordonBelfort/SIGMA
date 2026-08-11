@@ -444,7 +444,11 @@ export function CreatePostModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
+      // z-[200] = the app's modal tier. At z-50 the mobile bottom nav
+      // (z-[100], an inline sibling of this composer in AppShell with no
+      // transformed ancestor) painted OVER the backdrop and the pinned
+      // Save-to-Drafts/Post footer, and stayed tappable through them.
+      className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-start justify-center pt-10 px-4"
       onClick={(e) => e.target === e.currentTarget && attemptClose()}
     >
       {/* Height-capped flex column: quote embeds + media grids grow the card

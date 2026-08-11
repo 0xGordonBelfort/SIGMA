@@ -210,7 +210,11 @@ export function PurchaseDexBoostsModal({
           className={cn(
             inline
               ? "flex min-h-0 flex-1 flex-col"
-              : "grid grid-cols-[212px_1fr] gap-5"
+              // Stack below sm: the 212px board + gap-5 + the purchase
+              // column cannot fit the ~312px of content the w-[640px]
+              // max-w-[94vw] p-5 shell has at 375, so the purchase column
+              // spilled straight out of the card.
+              : "grid grid-cols-1 gap-5 sm:grid-cols-[212px_1fr]"
           )}
         >
           {/* ── LEFT (modal) / MIDDLE BAND (dock) — live Top 10 + the
@@ -592,7 +596,12 @@ export function PurchaseDexBoostsModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      // overflow-y-auto: once the two columns stack on mobile the card is
+      // taller than the viewport, and without a scroller the Purchase button
+      // at the bottom is unreachable. max-lg:items-start pairs with it —
+      // a centred flex item that overflows its scroll container has its TOP
+      // half permanently unreachable, so centring must yield on mobile.
+      className="fixed inset-0 z-[140] flex items-center justify-center overflow-y-auto bg-black/65 p-4 backdrop-blur-sm max-lg:items-start"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

@@ -197,7 +197,11 @@ export function AuctionsView({
 
       {/* ── Toolbar: filters + search + gated create ── */}
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1" role="tablist">
+        {/* max-w-full + overflow-x-auto (+ shrink-0 whitespace-nowrap pills):
+            the four count pills measure ~370px natural against a 343px mobile
+            column, so without the scroller the labels wrap out of their
+            fixed h-9 pills and the toolbar overflows the document. */}
+        <div className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1" role="tablist">
           {(
             [
               { key: "all", label: "All" },
@@ -213,7 +217,7 @@ export function AuctionsView({
               aria-selected={filter === f.key}
               onClick={() => setFilter(f.key)}
               className={cn(
-                "h-9 rounded-xl px-3.5 text-[13px] font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                "h-9 shrink-0 whitespace-nowrap rounded-xl px-3.5 text-[13px] font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
                 filter === f.key
                   ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
                   : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
@@ -292,7 +296,9 @@ export function AuctionsView({
 
       {/* flash — bagwork toast grammar */}
       {flash ? (
-        <div className="pointer-events-none fixed left-1/2 top-4 z-[90] -translate-x-1/2" role="status">
+        // top-4 lands the flash straight on top of the 56px MobileTopBar
+        // below lg — drop it clear of the bar there (desktop unchanged).
+        <div className="pointer-events-none fixed left-1/2 top-4 z-[90] -translate-x-1/2 max-lg:top-[68px]" role="status">
           <div className="rounded-full bg-green-500/15 px-4 py-2 text-[13px] font-bold text-green-200 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.8)] ring-1 ring-inset ring-green-400/40 backdrop-blur-md">
             {flash}
           </div>

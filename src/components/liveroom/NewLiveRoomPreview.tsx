@@ -1726,7 +1726,11 @@ export function NewLiveRoomPreview({
             ? undefined
             : embedded
               ? "100%"
-              : "min(880px, 92vh)",
+              // dvh, NOT vh: on iOS Safari 92vh resolves against the LARGE
+              // viewport, so at 375x812 the frame runs ~56px under the browser
+              // toolbar and the LiveActionBar is below the fold, untappable.
+              // dvh == vh on desktop, so >=lg is unchanged.
+              : "min(880px, 92dvh)",
           transform: "translateZ(0)",
           contain: "layout style paint",
           isolation: "isolate",

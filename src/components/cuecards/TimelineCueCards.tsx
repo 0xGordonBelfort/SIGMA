@@ -10,6 +10,8 @@
 // PreSaleCueCard / PredictionMarketCueCard, `layout="timeline"`) so the grammar
 // stays 1:1 with the grid — same primitives, same reward FX bus.
 
+import { useEffect, useState } from "react";
+
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import type { PresaleCueCardVM, TokenCueCardVM } from "@/lib/cuecards/types";
@@ -42,6 +44,16 @@ export function TimelineLaunchCard({
     ? launchToPresaleCueVM(launch)
     : launchToTokenCueVM(launch);
 
+  // NARROW-VIEWPORT GUARD (≤640px). CreatorTokenCueCard defaults to
+  // `chartMarginRight={74}` + a feature-glyph column, which the timeline
+  // column cannot afford at 375px: the text column collapses to width 0 and
+  // the glyph column lands ~38px past the viewport, so the whole page gains
+  // horizontal overflow (documentElement.scrollWidth 413 vs clientWidth 375).
+  // CreatorTokenTimelineList applies the identical guard for the grid; doing
+  // it here means every timeline mount (PostCard repost embed, DiscoveryCard,
+  // CreatePost Q-card) inherits it. >640px is unchanged.
+  const narrow = useMedia("(max-width: 640px)");
+
   const {
     heartsOf,
     diamondsOf,
@@ -65,6 +77,8 @@ export function TimelineLaunchCard({
     onDemoProfile,
     onToast: showToast,
     layout: "timeline" as const,
+    hideGlyphs: narrow,
+    chartMarginRight: narrow ? 0 : 74,
   };
 
   return (
@@ -124,4 +138,19 @@ export function TimelineMarketCard({
       {toastPortal}
     </>
   );
+}
+
+/** Local matchMedia subscription — the house pattern (each component owns its
+ *  own; there is no shared hook in this repo). SSR renders `false`. */
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia(query);
+    const sync = () => setMatches(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [query]);
+  return matches;
 }

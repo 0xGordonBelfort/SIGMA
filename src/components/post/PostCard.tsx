@@ -1215,11 +1215,15 @@ function RepostMenu({
       </button>
       {open && (
         <>
+          {/* z-[200]/z-[210]: at z-30/z-40 the mobile bottom nav (z-[100])
+              painted over this menu, so on a post near the bottom of the
+              viewport the Repost/Quote/React items were covered and
+              untappable. Scrim stays one tier below the panel. */}
           <div
-            className="fixed inset-0 z-30"
+            className="fixed inset-0 z-[200]"
             onClick={() => setOpen(false)}
           />
-          <div className="absolute z-40 mt-1 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 left-0">
+          <div className="absolute z-[210] mt-1 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 left-0">
             <button
               onClick={() => {
                 setOpen(false);
