@@ -5848,14 +5848,18 @@ export function ChartSurface({
           its own, with the SAME memoized object in both places.
 
           LAYOUT: an inset-0 FLEX layer so the card — a `flex-1 min-h-0` column
-          whose canvas absorbs slack — gets a real height to grow into. p-1.5
-          keeps its rounded border off the panel edge. z-[104] parks it above
-          the video/scrim and below the control bar (z-[110]) + the drawer,
-          which is how the collapse arrow and the Line/Candles toggle stay
-          usable ON TOP of it — the founder's call over a bare swap. */}
+          whose canvas absorbs slack — gets a real height to grow into.
+          FULL BLEED to the video window (founder 2026-08-11): no padding, so
+          the card meets the panel edge on all four sides in BOTH Chart and
+          Video + Chart. The card's own rounded corners are squared off here
+          for the same reason — a rounded card inside a square panel reads as
+          a floating tile, not as the chart surface itself. z-[104] parks it
+          above the video/scrim and below the control bar (z-[110]) + the
+          drawer, which is how the collapse arrow and the Line/Candles toggle
+          stay usable ON TOP of it — the founder's call over a bare swap. */}
       {cardActive && cardToken && (
         <div
-          className="absolute inset-0 z-[104] flex p-1.5"
+          className="absolute inset-0 z-[104] flex [&>*]:rounded-none [&>*]:border-0"
           data-testid="liveroom-chart-dock-card"
         >
           <Tv2TokenProvider value={cardToken}>
