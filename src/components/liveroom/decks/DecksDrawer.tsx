@@ -3130,6 +3130,9 @@ function DetailView({
               initialChartType="line"
               hideSearch
               scrollFriendly
+              // Collapse arrow in the very top-left corner, not one eye line
+              // down (founder 2026-08-11) — THIS chart only.
+              cornerControls
             />
 
             {/* Compact market readout — top-right corner. Market cap + 24h

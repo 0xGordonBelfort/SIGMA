@@ -5502,6 +5502,7 @@ export function ChartSurface({
   initialChartType = "candles",
   hideSearch = false,
   scrollFriendly = false,
+  cornerControls = false,
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
@@ -5518,6 +5519,13 @@ export function ChartSurface({
    *  keeping crosshair / drag-pan / pinch. The room's full-panel Chart mode
    *  leaves this off. */
   scrollFriendly?: boolean;
+  /** Park the control bar in the chart's very TOP-LEFT corner instead of one
+   *  eye line down (founder 2026-08-11). ONLY the deck drawer's detail chart
+   *  passes this — the room's Chart mode keeps the 42px drop, because there
+   *  the top row carries the metric header and the 32px ticker-search pill
+   *  that the drop exists to clear. The drawer hides that search and puts its
+   *  market readout top-RIGHT, so its top-left corner is free. */
+  cornerControls?: boolean;
   /** True only when this chart is the ACTIVE content mode (chart/videochart).
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
    *  the ticker input is a hide artifact — not a user commit. */
@@ -5948,12 +5956,16 @@ export function ChartSurface({
         </div>
       <div
         className={cn(
-          // ALWAYS one eye line below the top row, which now carries the
-          // metric header (left) and the ticker search (right). 42px, not
-          // 38: the search pill is 32px tall against the header's 21px line
-          // box, so 38 left its bottom edge 2px inside this row (measured).
-          // 42 clears the taller of the two.
-          "absolute left-2 right-2 top-[42px] z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
+          // One eye line below the top row, which carries the metric header
+          // (left) and the ticker search (right). 42px, not 38: the search
+          // pill is 32px tall against the header's 21px line box, so 38 left
+          // its bottom edge 2px inside this row (measured). 42 clears the
+          // taller of the two.
+          "absolute left-2 right-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
+          // …EXCEPT on the deck drawer's detail chart, which hides the search
+          // and puts its readout top-RIGHT, leaving the corner free. top-2
+          // matches left-2, so the arrow sits square in the corner.
+          cornerControls ? "top-2" : "top-[42px]",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
           // back in.
