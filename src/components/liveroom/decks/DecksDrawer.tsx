@@ -3135,20 +3135,19 @@ function DetailView({
               initialChartType="line"
               hideSearch
               scrollFriendly
-              // Collapse arrow in the very top-left corner, not one eye line
-              // down (founder 2026-08-11) — THIS chart only. On candles the
-              // MCap header takes that corner and the arrow drops back down.
+              // Collapse arrow 8px in, in the very top-left corner, not one eye
+              // line down (founder 2026-08-11) — THIS chart only. On candles
+              // the trading card's own MCap header takes that corner, so the
+              // arrow drops back down to 42px.
               cornerControls
-              // Candles-only chrome: MCap top-left + Price / 24h Vol /
-              // Holders strip along the bottom, same as the semi-expanded
-              // trading modal.
-              candleStats={{
-                marketCapUsd: subject.launch.marketCapUsd,
-                change24h: subject.launch.change24h,
-                priceUsd: subject.launch.priceUsd,
-                volumeUsd24h: subject.launch.volumeUsd24h,
-                holders: subject.launch.holders,
-              }}
+              // CANDLES → the Docking Station's own semi-expanded trading
+              // card, mounted whole: its MCap/24h price header, its range
+              // pills, its real chart canvas and its Price / 24h Vol / Holders
+              // strip. THE ROW, not five formatted figures — the card resolves
+              // its own series off the launch (founder 2026-08-11: reuse the
+              // existing implementation, do not build a new version). LINE is
+              // untouched: the green line chart is what this sheet opens on.
+              candleLaunch={subject.launch}
               onChartTypeChange={setDetailChartType}
             />
 
@@ -3156,10 +3155,12 @@ function DetailView({
                 change, kept subtle (small text on a faint blurred chip) so it
                 doesn't fight the chart. Non-interactive so it never blocks a
                 pan/scroll gesture over the chart.
-                LINE ONLY: on candles the surface prints the same two facts as
-                a proper MCap header in the top-LEFT (matching the
-                semi-expanded modal), so keeping this up would print market cap
-                twice on one chart. */}
+                LINE ONLY: on candles the surface swaps in the semi-expanded
+                trading card, whose own price header prints these same two
+                facts in the top-LEFT — so keeping this up would print market
+                cap twice on one chart. `detailChartType` is fed by the
+                surface's onChartTypeChange, which is the only reason this
+                component tracks the chart type at all. */}
             <div
               className={cn(
                 "pointer-events-none absolute right-[21px] top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm",
