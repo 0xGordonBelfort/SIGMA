@@ -1879,8 +1879,21 @@ function DockRangePills({
  *  own procedural per-mint demo series so mock/preview entries — which
  *  have no indexed trades — still chart instead of sitting empty. That
  *  fallback is unchanged from v2, but it is now LABELLED ("sample") so a
- *  procedural curve is never mistaken for this token's real history. */
-function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
+ *  procedural curve is never mistaken for this token's real history.
+ *
+ *  ⚠️ EXPORTED (2026-08-11, founder: the live room's candlestick chart must BE
+ *  this card, "do not build a new version"). The dock's own call site below is
+ *  unchanged — it renders inside this file's <Tv2TokenProvider>, so it never
+ *  had to think about the context. AN OUTSIDE CALLER DOES: the chart leg is
+ *  DockTokenChartCard → DockTv2Chart → Tv2Chart → useTv2Display →
+ *  useTv2TokenData, which reads CONTEXT rather than this `token` prop and
+ *  THROWS outside a provider. So any external mount must be
+ *      <Tv2TokenProvider value={t}><DockTokenChartCard token={t} /></…>
+ *  with the SAME object on both, or it dies at runtime (it already did once).
+ *  The card is a flex COLUMN with `flex-1 min-h-0`: give it a parent with a
+ *  real height (a flex/grid box or an inset-0 layer), not an auto-height div,
+ *  or the canvas has nothing to grow into. */
+export function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
   const l = token.launch;
   const [range, setRange] = useState<DockRange>("1D");
   const mcapScale =

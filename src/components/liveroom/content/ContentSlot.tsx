@@ -25,6 +25,7 @@ import { bondingPctOf } from "@/lib/clip-studio";
 import {
   memo,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -90,8 +91,29 @@ import {
   fmtUsdCompact as dockFmtUsdCompact,
   fmtCount,
   StripStat,
+  // THE dock's semi-expanded trading card — the fused MCap/24h price header +
+  // DockRangePills + the REAL lightweight-charts canvas + the Price/24h Vol/
+  // Holders strip, as ONE component. Founder 2026-08-11: the live room's
+  // CANDLESTICK chart must BE this card, not a look-alike ("Do not build a new
+  // version. Just reuse the existing implementation."). It is mounted below on
+  // candles for both live-room charts.
+  DockTokenChartCard,
 } from "@/components/dock/DockSemiExpanded";
 import { tv2FmtPrice } from "@/components/launchpad/tradeViewV2/TradeViewV2";
+// ⚠️ THE REASON THE FIRST ATTEMPT AT THIS THREW AT RUNTIME. DockTokenChartCard
+// takes a `token` prop, but its chart leg (→ Tv2Chart → useTv2Display →
+// useTv2TokenData) reads REACT CONTEXT, not that prop: unwrapped it dies with
+// "useTv2TokenData must be used inside <Tv2TokenProvider>". The dock modal
+// supplies the provider; the live room has to bring its own — hence both of
+// these, plus the fixture→context adapter beneath them.
+import {
+  Tv2TokenProvider,
+  type Tv2TokenData,
+} from "@/components/launchpad/tradeViewV2/tokenContext";
+// FakeSigmaLaunch → Tv2TokenData. Types-only imports, so this costs the room's
+// bundle nothing; see the file header for why it does NOT build on the
+// TV2_DEMO_TOKEN fixture the way its TerminalEntry sibling does.
+import { fakeLaunchToTv2Token } from "@/components/launchpad/fakeLaunchToTv2Token";
 // The EXACT launchpad chart controls reused verbatim: the three top-left
 // dropdowns (drawing tools / chart type / indicators) + the interactive
 // drawing overlay.
@@ -535,6 +557,36 @@ export function ContentSlot({
       prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]
     );
 
+  /* ── The launch row behind the room's CANDLESTICK view ─────────────────
+     `chart` is a ChartToken — a seed, a direction, a ticker and a handful of
+     loose metrics. The dock's trading card needs the WHOLE launch row.
+
+     `token` IS that row: the room's attached token, already passed here for
+     the drawer's Callouts / Trades / Metrics tabs, and the very object
+     `activeChart` is projected from — so it cannot disagree with the chart.
+     Prefer it, always.
+
+     Only when the room has no attached row do we fall back to resolving the
+     symbol against the SAME fixture universe the chart's own ticker search
+     reads (FAKE_SIGMA_LAUNCHES, imported here since that search shipped). By
+     ticker, because a ChartToken carries no mint for a pinned custom symbol.
+     ⚠️ THE FALLBACK IS NOT THE PRIMARY PATH ON PURPOSE. A lookup would find
+     the fixture the room's token was DERIVED from, not the token itself — the
+     bench's own preview rows override ticker + marketCapUsd on a fixture
+     clone, so a by-ticker (or by-mint) lookup would have printed the seed
+     fixture's market cap on a card sitting directly under the room's bonding
+     bar showing a different one.
+     No row either way → undefined → ChartSurface draws bare candles as before.
+     `.find` on a module-level constant returns a STABLE object reference, so
+     this needs no memo to keep the card's own useMemo from re-running. */
+  const chartLaunch =
+    token ??
+    (chart?.ticker
+      ? FAKE_SIGMA_LAUNCHES.find(
+          (l) => l.ticker.toUpperCase() === chart.ticker.toUpperCase()
+        )
+      : undefined);
+
   /* ── Host's branded overlay: the aspect-aware fit ──────────────────────
      The overlay must fill the panel 1:1 with no letterbox in the modal and
      dock, and scale to fullscreen without letterboxing OR distorting. Both at
@@ -740,6 +792,9 @@ export function ContentSlot({
             pinnedCharts={pinnedCharts}
             onToggleChartPin={canPin ? toggleChartPin : undefined}
             superChatActive={slideActive || !!overlaySuperChat}
+            // CANDLES → the Docking Station's own semi-expanded trading card,
+            // mounted whole (founder 2026-08-11). Line is untouched.
+            candleLaunch={chartLaunch}
           />
         </div>
 
@@ -5508,7 +5563,7 @@ export function ChartSurface({
   hideSearch = false,
   scrollFriendly = false,
   cornerControls = false,
-  candleStats,
+  candleLaunch,
   onChartTypeChange,
 }: {
   chart?: ChartToken | null;
@@ -5533,22 +5588,26 @@ export function ChartSurface({
    *  that the drop exists to clear. The drawer hides that search and puts its
    *  market readout top-RIGHT, so its top-left corner is free. */
   cornerControls?: boolean;
-  /** Token facts for the CANDLESTICK dressing (founder 2026-08-11). When
-   *  present AND the surface is on candles, the chart grows the same chrome
-   *  as the semi-expanded trading modal: MCap + 24h change top-LEFT, and a
-   *  three-cell Price / 24h Vol / Holders strip across the bottom (the very
-   *  same exported `StripStat` that modal uses). Omit it — as the room's
-   *  Chart mode does — and candles render bare, exactly as before. */
-  candleStats?: {
-    marketCapUsd: number;
-    change24h: number;
-    priceUsd: number;
-    volumeUsd24h: number;
-    holders: number;
-  };
+  /** The launch row backing the CANDLESTICK view (founder 2026-08-11).
+   *
+   *  When present AND the surface is on candles, this surface stops drawing
+   *  candles of its own and mounts the DOCK'S SEMI-EXPANDED TRADING CARD —
+   *  `DockTokenChartCard`, the real component, not a copy of its parts. An
+   *  earlier pass rebuilt that card's MCap header + StripStat strip here by
+   *  hand and was rejected ("Do not build a new version. Just reuse the
+   *  existing implementation."); the hand-rolled `candleStats` prop it took is
+   *  what this replaces.
+   *
+   *  A LAUNCH ROW, not a bag of numbers, because the card needs the whole
+   *  Tv2TokenData context (its chart resolves the mint against the real series
+   *  endpoint) — five formatted figures cannot feed it. LINE mode ignores this
+   *  entirely: the green line chart and its corner arrow are signed off and
+   *  untouched. Omit it — as a pinned custom ticker with no launch row does —
+   *  and candles render bare, exactly as before. */
+  candleLaunch?: FakeSigmaLaunch | null;
   /** Fires whenever the surface switches chart type, so the HOST can react.
    *  The deck drawer uses it to retire its own top-right MC readout when the
-   *  candles chrome takes over — otherwise market cap would print twice. */
+   *  card takes over — otherwise market cap would print twice. */
   onChartTypeChange?: (t: ChartType) => void;
   /** True only when this chart is the ACTIVE content mode (chart/videochart).
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
@@ -5611,12 +5670,9 @@ export function ChartSurface({
   // Chart-control state — mirrors LaunchCandleChart so the reused dropdowns +
   // drawing overlay drive the chart exactly as they do in the launchpad.
   const [chartType, setChartType] = useState<ChartType>(initialChartType);
-  // The candlestick dressing (MCap header + volume strip) is on only when the
-  // host handed us the facts AND we are actually drawing candles. The green
-  // line chart therefore renders exactly as it always has.
-  const candleChrome = chartType === "candles" && !!candleStats;
   // Tell the host which way the surface flipped, so it can stand down its own
-  // duplicate readout while our candles chrome is up.
+  // duplicate readout while the dock card is up. (`cardActive` itself is
+  // resolved further down — it needs the committed ticker.)
   useEffect(() => {
     onChartTypeChange?.(chartType);
   }, [chartType, onChartTypeChange]);
@@ -5672,8 +5728,38 @@ export function ChartSurface({
     setDrawingTool("crosshair");
   }, [ticker]);
 
-  // Drawing overlay + its dropdown only apply to candles (mirrors launchpad).
-  const showDrawing = chartType === "candles";
+  /* ── THE CANDLES CARD ────────────────────────────────────────────────────
+     Which launch row the dock card should show. It tracks the COMMITTED
+     ticker, not just the prop: the room's chart carries a ticker search, and a
+     card still reporting the room token's market cap while the canvas has been
+     re-charted onto $BONK would be stating the wrong token's numbers on a
+     trading surface. So — the host's row while we're on the default symbol,
+     otherwise the searched symbol's row from the same fixture universe the
+     typeahead itself searches, and NOTHING when the symbol has no launch row
+     (a hand-typed ticker), which falls through to bare candles as before. */
+  const cardLaunch = useMemo(() => {
+    if (isDefault) return candleLaunch ?? null;
+    return (
+      FAKE_SIGMA_LAUNCHES.find((l) => l.ticker.toUpperCase() === ticker) ?? null
+    );
+  }, [isDefault, candleLaunch, ticker]);
+  /* The context value AND the prop — deliberately ONE object, memoized on the
+     row. DockTokenChartCard takes `token`, but its chart leg reads the same
+     data back out of context via useTv2TokenData; handing the two different
+     objects would let the header and the canvas disagree. */
+  const cardToken: Tv2TokenData | null = useMemo(
+    () => (cardLaunch ? fakeLaunchToTv2Token(cardLaunch) : null),
+    [cardLaunch]
+  );
+  /** Candles + a resolved launch → the dock card replaces this surface's own
+   *  canvas. Line is never affected. */
+  const cardActive = chartType === "candles" && !!cardToken;
+
+  // Drawing overlay + its dropdown only apply to candles (mirrors launchpad) —
+  // and NOT while the dock card is up, because the card brings its own chart
+  // engine and this surface's drawing canvas is not mounted over it. Dropping
+  // the dropdown too keeps the control bar honest: no tool that cannot draw.
+  const showDrawing = chartType === "candles" && !cardActive;
   // Is the current chart pinned to the drawer? (drives the pin-dot color)
   const pinnedHere = pinnedCharts.includes(ticker);
 
@@ -5743,12 +5829,54 @@ export function ChartSurface({
         />
       )}
 
+      {/* ── THE DOCK'S SEMI-EXPANDED TRADING CARD ────────────────────────────
+          Candles + a resolved launch row → the live room does not draw its own
+          candlesticks at all. It mounts DockTokenChartCard: the SAME component
+          the Docking Station's token view renders, whole — its fused MCap/24h
+          price header, its 1D/5D/1M/3M/1Y range pills, its REAL
+          lightweight-charts canvas and its Price / 24h Vol / Holders strip.
+          Not a rebuild of those parts; the parts came from here once and were
+          rejected for exactly that reason (founder 2026-08-11).
+
+          ⚠️ THE PROVIDER IS NOT OPTIONAL. The card takes `token` as a prop, but
+          one level down Tv2Chart calls useTv2Display → useTv2TokenData, which
+          reads CONTEXT and THROWS when there is none:
+            "useTv2TokenData must be used inside <Tv2TokenProvider>"
+          That throw is what killed the previous attempt at this — narrowing the
+          prop's type did nothing, because the failure was never about the prop.
+          The dock's own mount is already inside a provider; this one supplies
+          its own, with the SAME memoized object in both places.
+
+          LAYOUT: an inset-0 FLEX layer so the card — a `flex-1 min-h-0` column
+          whose canvas absorbs slack — gets a real height to grow into. p-1.5
+          keeps its rounded border off the panel edge. z-[104] parks it above
+          the video/scrim and below the control bar (z-[110]) + the drawer,
+          which is how the collapse arrow and the Line/Candles toggle stay
+          usable ON TOP of it — the founder's call over a bare swap. */}
+      {cardActive && cardToken && (
+        <div
+          className="absolute inset-0 z-[104] flex p-1.5"
+          data-testid="liveroom-chart-dock-card"
+        >
+          <Tv2TokenProvider value={cardToken}>
+            <DockTokenChartCard token={cardToken} />
+          </Tv2TokenProvider>
+        </div>
+      )}
+
       {/* Chart + interactive drawing overlay. In overlay (Video + Chart) mode
           the chart data sits at FULL opacity over a fully-transparent chart
           canvas (bgColor="transparent" below) so the live video reads through
           cleanly behind the candles/volume/axes — no dark chart background.
           It stays non-interactive so taps pass down to the video (drawing is a
-          Chart-mode action). */}
+          Chart-mode action).
+
+          Skipped entirely while the dock card is up: two lightweight-charts
+          instances would be running for one visible chart, and the hidden one
+          would still be fetching + re-laying out on every resize. Flipping the
+          toggle back to Line unmounts the card and brings this back — the
+          green line chart itself is untouched. */}
+      {!cardActive && (
       <div
         className={
           overlay ? "absolute inset-0 pointer-events-none" : "absolute inset-0"
@@ -5792,6 +5920,7 @@ export function ChartSurface({
           />
         )}
       </div>
+      )}
 
       {/* Chart control bar spanning the FULL chart width. Collapsed shows ONLY
           the arrow (top-left) — everything else hides. Expanded: [arrow]
@@ -5809,8 +5938,11 @@ export function ChartSurface({
           hexes (#4ade80 / #fb7185), reading the attached launch row's own
           figures. Absolutely positioned so the VIDEO PANE IS NOT RESIZED —
           PANEL_HEIGHT_PX is untouched and this rides over the chart canvas.
-          pointer-events-none so drawing/pan still work underneath. */}
-      {chart?.marketCapUsd != null && (
+          pointer-events-none so drawing/pan still work underneath.
+          STANDS DOWN while the dock card is up: the card carries this exact
+          readout in its own price header, and two MCap figures on one chart is
+          the duplication this whole pass exists to remove. */}
+      {chart?.marketCapUsd != null && !cardActive && (
         <div
           className={cn(
             "absolute left-2 right-2 top-2 z-[112] flex items-baseline gap-1.5 pointer-events-none transition-opacity duration-300",
@@ -5841,8 +5973,9 @@ export function ChartSurface({
       {/* ── STAT STRIP — the same three cells under the chart: Price, 24h Vol,
           Holders, through the modal's own StripStat. Sits above the chart's
           volume/time axis rather than in flow, again so the pane keeps its
-          exact height. ── */}
-      {chart?.marketCapUsd != null && (
+          exact height. Same stand-down as the header above: the card ships its
+          own Price / 24h Vol / Holders strip. ── */}
+      {chart?.marketCapUsd != null && !cardActive && (
         <div
           className={cn(
             "absolute inset-x-2 bottom-2 z-[112] grid grid-cols-3 divide-x divide-white/[0.05] rounded-lg border border-white/[0.06] bg-black/70 px-1 backdrop-blur-sm pointer-events-none transition-opacity duration-300",
@@ -5865,8 +5998,13 @@ export function ChartSurface({
       )}
 
       {/* Host buys/sells over the chart — only when the toggle is on AND the
-          chart is a real launch with a known host wallet. */}
-      {showTradeBubbles && chart?.mint && chart?.hostWallet && (
+          chart is a real launch with a known host wallet.
+          Not over the dock card: this overlay places fills by TIME across THIS
+          surface's canvas, and the card's canvas is a different chart on a
+          different range, so the bubbles would land on candles they have no
+          relationship to. (The toggle lives in the drawing-tools dropdown,
+          which is itself hidden while the card is up.) */}
+      {showTradeBubbles && !cardActive && chart?.mint && chart?.hostWallet && (
         <HostTradeBubbles mint={chart.mint} hostWallet={chart.hostWallet} />
       )}
 
@@ -5987,48 +6125,12 @@ export function ChartSurface({
             </div>
           )}
         </div>
-      {/* CANDLES CHROME — market cap top-LEFT, matching the semi-expanded
-          trading modal's price header (MCap caption + value + 24h change).
-          Candles only: the green line chart keeps its own top-RIGHT readout
-          and is left exactly as it was (founder 2026-08-11). */}
-      {candleChrome && (
-        <div className="pointer-events-none absolute left-2 top-1.5 z-[105] flex min-w-0 items-baseline gap-1.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm">
-          <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
-            MCap
-          </span>
-          <span className="truncate text-[15px] font-extrabold leading-none tabular-nums text-white">
-            {dockFmtUsdCompact(candleStats!.marketCapUsd)}
-          </span>
-          <span
-            className={cn(
-              "shrink-0 text-[11px] font-extrabold tabular-nums",
-              candleStats!.change24h >= 0
-                ? "text-[#4ade80]"
-                : "text-[#fb7185]"
-            )}
-          >
-            {candleStats!.change24h >= 0 ? "+" : ""}
-            {candleStats!.change24h.toFixed(1)}%
-          </span>
-        </div>
-      )}
-
-      {/* CANDLES CHROME — the three-cell volume strip across the BOTTOM. The
-          SAME exported StripStat the semi-expanded modal renders, in the same
-          order (Price / 24h Vol / Holders), so the two surfaces read
-          identically. Overlaid rather than stacked because this chart is
-          h-full inside a scrollable sheet — a stacked row would shrink the
-          canvas — hence the blur plate, same trick as the MC readout. */}
-      {candleChrome && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[105] grid grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] bg-black/45 px-1 backdrop-blur-sm">
-          <StripStat label="Price" value={tv2FmtPrice(candleStats!.priceUsd)} />
-          <StripStat
-            label="24h Vol"
-            value={dockFmtUsdCompact(candleStats!.volumeUsd24h)}
-          />
-          <StripStat label="Holders" value={fmtCount(candleStats!.holders)} />
-        </div>
-      )}
+      {/* ⚠️ NOTHING HERE DRESSES THE CANDLES ANY MORE. Two blocks used to sit
+          at this spot — a hand-built MCap header and a hand-built three-cell
+          StripStat strip, both reconstructions of the dock card's own chrome
+          fed by a `candleStats` prop. That was the rejected approach ("Do not
+          build a new version"). The card itself now renders near the top of
+          this component and brings both with it, from one source. */}
 
       <div
         className={cn(
@@ -6041,9 +6143,10 @@ export function ChartSurface({
           // …EXCEPT on the deck drawer's detail chart, which hides the search
           // and puts its readout top-RIGHT, leaving the corner free. top-2
           // matches left-2, so the arrow sits square in the corner.
-          // On CANDLES the corner is taken by the MCap header above, so the
-          // arrow drops back one eye line (founder 2026-08-11).
-          cornerControls && !candleChrome ? "top-2" : "top-[42px]",
+          // On CANDLES the corner is taken by the dock card's own MCap price
+          // header, so the arrow drops back one eye line — 8px on line, 42px on
+          // candles (founder 2026-08-11).
+          cornerControls && !cardActive ? "top-2" : "top-[42px]",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
           // back in.
