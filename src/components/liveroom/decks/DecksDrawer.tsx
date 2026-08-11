@@ -65,6 +65,7 @@ import {
   ChartSurface,
   type ChartToken,
 } from "@/components/liveroom/content/ContentSlot";
+import { type ChartType } from "@/components/charts/TradingViewCandles";
 import {
   liveFairLaunches,
   activePresales,
@@ -3092,6 +3093,10 @@ function DetailView({
   const isToken = subject.kind === "token";
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
   const tone = isToken ? subject.tone : "green";
+  // Which way the detail chart is currently drawn. The surface owns the state
+  // and reports it up; we only need it to retire our top-right MC readout
+  // while the candles chrome prints the same figure top-left.
+  const [detailChartType, setDetailChartType] = useState<ChartType>("line");
   // Chart identity for the full ChartSurface (seed drives the synthetic OHLC/line
   // exactly like the room's Chart mode).
   const chartToken: ChartToken | null = isToken
@@ -3131,15 +3136,36 @@ function DetailView({
               hideSearch
               scrollFriendly
               // Collapse arrow in the very top-left corner, not one eye line
-              // down (founder 2026-08-11) — THIS chart only.
+              // down (founder 2026-08-11) — THIS chart only. On candles the
+              // MCap header takes that corner and the arrow drops back down.
               cornerControls
+              // Candles-only chrome: MCap top-left + Price / 24h Vol /
+              // Holders strip along the bottom, same as the semi-expanded
+              // trading modal.
+              candleStats={{
+                marketCapUsd: subject.launch.marketCapUsd,
+                change24h: subject.launch.change24h,
+                priceUsd: subject.launch.priceUsd,
+                volumeUsd24h: subject.launch.volumeUsd24h,
+                holders: subject.launch.holders,
+              }}
+              onChartTypeChange={setDetailChartType}
             />
 
             {/* Compact market readout — top-right corner. Market cap + 24h
                 change, kept subtle (small text on a faint blurred chip) so it
                 doesn't fight the chart. Non-interactive so it never blocks a
-                pan/scroll gesture over the chart. */}
-            <div className="pointer-events-none absolute right-[21px] top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm">
+                pan/scroll gesture over the chart.
+                LINE ONLY: on candles the surface prints the same two facts as
+                a proper MCap header in the top-LEFT (matching the
+                semi-expanded modal), so keeping this up would print market cap
+                twice on one chart. */}
+            <div
+              className={cn(
+                "pointer-events-none absolute right-[21px] top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm",
+                detailChartType === "candles" && "hidden"
+              )}
+            >
               <div className="flex items-baseline gap-1 leading-none">
                 <span className="text-[8px] font-bold uppercase tracking-wider text-ink-500">
                   MC

@@ -5503,6 +5503,8 @@ export function ChartSurface({
   hideSearch = false,
   scrollFriendly = false,
   cornerControls = false,
+  candleStats,
+  onChartTypeChange,
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
@@ -5526,6 +5528,23 @@ export function ChartSurface({
    *  that the drop exists to clear. The drawer hides that search and puts its
    *  market readout top-RIGHT, so its top-left corner is free. */
   cornerControls?: boolean;
+  /** Token facts for the CANDLESTICK dressing (founder 2026-08-11). When
+   *  present AND the surface is on candles, the chart grows the same chrome
+   *  as the semi-expanded trading modal: MCap + 24h change top-LEFT, and a
+   *  three-cell Price / 24h Vol / Holders strip across the bottom (the very
+   *  same exported `StripStat` that modal uses). Omit it — as the room's
+   *  Chart mode does — and candles render bare, exactly as before. */
+  candleStats?: {
+    marketCapUsd: number;
+    change24h: number;
+    priceUsd: number;
+    volumeUsd24h: number;
+    holders: number;
+  };
+  /** Fires whenever the surface switches chart type, so the HOST can react.
+   *  The deck drawer uses it to retire its own top-right MC readout when the
+   *  candles chrome takes over — otherwise market cap would print twice. */
+  onChartTypeChange?: (t: ChartType) => void;
   /** True only when this chart is the ACTIVE content mode (chart/videochart).
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
    *  the ticker input is a hide artifact — not a user commit. */
@@ -5587,6 +5606,15 @@ export function ChartSurface({
   // Chart-control state — mirrors LaunchCandleChart so the reused dropdowns +
   // drawing overlay drive the chart exactly as they do in the launchpad.
   const [chartType, setChartType] = useState<ChartType>(initialChartType);
+  // The candlestick dressing (MCap header + volume strip) is on only when the
+  // host handed us the facts AND we are actually drawing candles. The green
+  // line chart therefore renders exactly as it always has.
+  const candleChrome = chartType === "candles" && !!candleStats;
+  // Tell the host which way the surface flipped, so it can stand down its own
+  // duplicate readout while our candles chrome is up.
+  useEffect(() => {
+    onChartTypeChange?.(chartType);
+  }, [chartType, onChartTypeChange]);
   // Timeframe (a CANDLE_COUNT key), default 5m. Chosen inside the chart-type
   // dropdown now.
   const [tf, setTf] = useState("5m");
@@ -5954,6 +5982,49 @@ export function ChartSurface({
             </div>
           )}
         </div>
+      {/* CANDLES CHROME — market cap top-LEFT, matching the semi-expanded
+          trading modal's price header (MCap caption + value + 24h change).
+          Candles only: the green line chart keeps its own top-RIGHT readout
+          and is left exactly as it was (founder 2026-08-11). */}
+      {candleChrome && (
+        <div className="pointer-events-none absolute left-2 top-1.5 z-[105] flex min-w-0 items-baseline gap-1.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm">
+          <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            MCap
+          </span>
+          <span className="truncate text-[15px] font-extrabold leading-none tabular-nums text-white">
+            {dockFmtUsdCompact(candleStats!.marketCapUsd)}
+          </span>
+          <span
+            className={cn(
+              "shrink-0 text-[11px] font-extrabold tabular-nums",
+              candleStats!.change24h >= 0
+                ? "text-[#4ade80]"
+                : "text-[#fb7185]"
+            )}
+          >
+            {candleStats!.change24h >= 0 ? "+" : ""}
+            {candleStats!.change24h.toFixed(1)}%
+          </span>
+        </div>
+      )}
+
+      {/* CANDLES CHROME — the three-cell volume strip across the BOTTOM. The
+          SAME exported StripStat the semi-expanded modal renders, in the same
+          order (Price / 24h Vol / Holders), so the two surfaces read
+          identically. Overlaid rather than stacked because this chart is
+          h-full inside a scrollable sheet — a stacked row would shrink the
+          canvas — hence the blur plate, same trick as the MC readout. */}
+      {candleChrome && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[105] grid grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] bg-black/45 px-1 backdrop-blur-sm">
+          <StripStat label="Price" value={tv2FmtPrice(candleStats!.priceUsd)} />
+          <StripStat
+            label="24h Vol"
+            value={dockFmtUsdCompact(candleStats!.volumeUsd24h)}
+          />
+          <StripStat label="Holders" value={fmtCount(candleStats!.holders)} />
+        </div>
+      )}
+
       <div
         className={cn(
           // One eye line below the top row, which carries the metric header
@@ -5965,7 +6036,9 @@ export function ChartSurface({
           // …EXCEPT on the deck drawer's detail chart, which hides the search
           // and puts its readout top-RIGHT, leaving the corner free. top-2
           // matches left-2, so the arrow sits square in the corner.
-          cornerControls ? "top-2" : "top-[42px]",
+          // On CANDLES the corner is taken by the MCap header above, so the
+          // arrow drops back one eye line (founder 2026-08-11).
+          cornerControls && !candleChrome ? "top-2" : "top-[42px]",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
           // back in.
