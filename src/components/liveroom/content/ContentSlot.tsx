@@ -92,12 +92,20 @@ import {
   fmtCount,
   StripStat,
   // THE dock's semi-expanded trading card — the fused MCap/24h price header +
-  // DockRangePills + the REAL lightweight-charts canvas + the Price/24h Vol/
-  // Holders strip, as ONE component. Founder 2026-08-11: the live room's
-  // CANDLESTICK chart must BE this card, not a look-alike ("Do not build a new
-  // version. Just reuse the existing implementation."). It is mounted below on
-  // candles for both live-room charts.
+  // the REAL lightweight-charts canvas + the Price/24h Vol/Holders strip, as
+  // ONE component. Founder 2026-08-11: the live room's CANDLESTICK chart must
+  // BE this card, not a look-alike ("Do not build a new version. Just reuse the
+  // existing implementation."). It is mounted below on candles for both
+  // live-room charts. Its top-right DockRangePills are suppressed here
+  // (hideRangePills) — this surface owns the window instead, see cardRange.
   DockTokenChartCard,
+  // The card's OWN window vocabulary — and the only vocabulary its series
+  // resolves (TV2_RANGE_PARAM / TV2_TF / RANGE_BUCKETS are all keyed on
+  // exactly these five). ChartSurface now owns the value and offers this list
+  // in the top-left arrow tool while the card is up, so the label and the
+  // fetched window can never diverge.
+  DOCK_RANGES,
+  type DockRange,
 } from "@/components/dock/DockSemiExpanded";
 import { tv2FmtPrice } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 // ⚠️ THE REASON THE FIRST ATTEMPT AT THIS THREW AT RUNTIME. DockTokenChartCard
@@ -5715,7 +5723,30 @@ export function ChartSurface({
   }, [chartType, onChartTypeChange]);
   // Timeframe (a CANDLE_COUNT key), default 5m. Chosen inside the chart-type
   // dropdown now.
+  //
+  // ⚠️ `tf` DRIVES THIS SURFACE'S OWN <TradingViewCandles/> AND NOTHING ELSE —
+  // i.e. the signed-off green LINE chart and bare candles (a pinned ticker with
+  // no launch row). Those are the only states where that component is mounted.
+  // The moment the dock card takes over (`cardActive`) TradingViewCandles is
+  // unmounted and `tf` has no consumer at all; `cardRange` below is the window
+  // that matters there. Never feed a DockRange ("1D"/"1Y") into this: the
+  // CANDLE_COUNT / BAR_INTERVAL_SECS tables are keyed 1m…7d and an unknown key
+  // silently falls to `?? 60` bars at `?? 300`s — the label would say 1Y while
+  // the canvas drew an hour.
   const [tf, setTf] = useState("5m");
+  /* THE DOCK CARD'S WINDOW, hoisted here (founder 2026-08-11: "the time control
+     must be handled exclusively by the extendable arrow tool in the top-left").
+     The card's top-right DockRangePills are suppressed at this mount, so this
+     state — offered through the arrow tool's timeframe control below — is the
+     ONLY thing that can move the card's series. It feeds useTv2Series inside
+     the card verbatim.
+
+     Deliberately ONE state for the whole surface, not per-mode: the room mounts
+     a single ChartSurface for both Chart and Video + Chart (only `overlay`
+     flips), so the window you pick in one is still the window you are looking
+     at in the other. The drawer's mount is keyed by mint, so its window resets
+     per token — also correct. */
+  const [cardRange, setCardRange] = useState<DockRange>("1D");
   // Expandable control bar: collapsed (default) shows just an arrow; expanded
   // reveals the dropdowns + search. Keeps the chart clean when idle.
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -5797,6 +5828,44 @@ export function ChartSurface({
   // engine and this surface's drawing canvas is not mounted over it. Dropping
   // the dropdown too keeps the control bar honest: no tool that cannot draw.
   const showDrawing = chartType === "candles" && !cardActive;
+
+  /* ── THE ONE TIME CONTROL ─────────────────────────────────────────────────
+     Founder 2026-08-11: the card's top-right pills are gone and "the time
+     control must be handled exclusively by the extendable arrow tool in the
+     top-left". So the arrow tool's timeframe cycle drives BOTH engines — and
+     its VOCABULARY follows whichever engine is currently drawing, because the
+     two do not support the same windows and there is no honest translation
+     between them:
+
+       card up (cardActive) → DOCK_RANGES 1D/5D/1M/3M/1Y. These are literally
+         the keys of TV2_RANGE_PARAM (the /chart?range= fetch), of TV2_TF (the
+         procedural fallback) and of the demo RANGE_BUCKETS. Feeding "5m" into
+         that chain does NOT chart five minutes — all three tables miss and
+         fall back to 24h/1D, i.e. the control would say 5m over a day of
+         candles. That is exactly the "label says one period, series shows
+         another" failure, so the arrow tool PRESENTS THE RANGES THE SERIES
+         REALLY HAS rather than inventing a mapping.
+
+       card down (line, or bare candles with no launch row) → the original
+         TIMEFRAMES 1m…All, which are real CANDLE_COUNT / BAR_INTERVAL_SECS
+         keys for TradingViewCandles. Unchanged: the green line chart is
+         signed off, and handing it "1Y" would silently draw 60 bars at 300s.
+
+     The two value sets are DISJOINT (1m/5m/15m/1h/4h/24h/7d vs 1D/5D/1M/3M/1Y
+     — note TIMEFRAMES' "1D" is a *label* whose value is "24h"), so routing a
+     picked value by membership is unambiguous and stays correct even if the
+     menu is open across a chart-type flip. */
+  const timeframeOptions = cardActive
+    ? DOCK_RANGES.map((r) => ({ label: r, value: r as string }))
+    : TIMEFRAMES.map((t) => ({ label: t.label, value: t.tf }));
+  const timeframeValue = cardActive ? cardRange : tf;
+  const setTimeframe = (v: string) => {
+    if ((DOCK_RANGES as readonly string[]).includes(v)) {
+      setCardRange(v as DockRange);
+    } else {
+      setTf(v);
+    }
+  };
   // Is the current chart pinned to the drawer? (drives the pin-dot color)
   const pinnedHere = pinnedCharts.includes(ticker);
 
@@ -5933,7 +6002,18 @@ export function ChartSurface({
           data-overlay={overlay ? "true" : "false"}
         >
           <Tv2TokenProvider value={cardToken}>
-            <DockTokenChartCard token={cardToken} />
+            {/* NO TOP-RIGHT PILLS HERE (founder 2026-08-11) — and the window
+                they used to own is passed in from this surface instead, so
+                removing the control did not remove the ability to change the
+                range. `hideRangePills` without `range` is the failure mode the
+                card itself now console.errors about. The DOCK'S OWN modal
+                passes neither prop and keeps its pills. */}
+            <DockTokenChartCard
+              token={cardToken}
+              hideRangePills
+              range={cardRange}
+              onRangeChange={setCardRange}
+            />
           </Tv2TokenProvider>
         </div>
       )}
@@ -6292,17 +6372,17 @@ export function ChartSurface({
           />
           {/* Chart type (candle/line) + timeframe — kept in the LEFT cluster so
               its dropdown opens with room to the right instead of running off
-              the edge (the bar is narrow inside the DEX drawer). */}
+              the edge (the bar is narrow inside the DEX drawer).
+              This timeframe cycle is now the SOLE time control on every chart
+              this surface renders — see the timeframeOptions block above for
+              why the list it offers changes with the engine. */}
           <ChartTypeSelector
             value={chartType}
             onChange={setChartType}
             hideChevron
-            timeframes={TIMEFRAMES.map((t) => ({
-              label: t.label,
-              value: t.tf,
-            }))}
-            timeframeValue={tf}
-            onTimeframeChange={setTf}
+            timeframes={timeframeOptions}
+            timeframeValue={timeframeValue}
+            onTimeframeChange={setTimeframe}
             triggerClassName="opacity-100"
             menuClassName="opacity-100"
           />
