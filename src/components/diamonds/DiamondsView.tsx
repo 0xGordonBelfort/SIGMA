@@ -30,6 +30,8 @@ import { useDiamondAccount } from "./DiamondAccountProvider";
 import { DiamondCube } from "./DiamondCube";
 import { DiamondLeaderboard } from "./DiamondLeaderboard";
 import { DiamondMarketTabs, type DiamondTab } from "./DiamondMarketTabs";
+// Uniform scale-to-fit for the Vault tab (the LiveRoomController idiom).
+import { VaultFitStage } from "./VaultFitStage";
 // The SHARED Vault wiring (scan fetch + optimistic debit/restore + server-quoted
 // price + List/burst plumbing). Extracted from this file so the Live Room's DEX
 // drawer mounts the SAME DiamondVault against the SAME endpoint contract — there
@@ -300,8 +302,15 @@ export function DiamondsView({
 
       {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} />}
 
+      {/* The Vault tab is the one surface that overran the 1440x790 viewport
+          (measured: 740px of composition against 602px of column). It is fitted
+          by ONE uniform scale — no reflow, no smaller type utilities, no
+          dropped rows — exactly the way LiveRoomController fits the dock room.
+          See VaultFitStage for the geometry, the `s < 1` containing-block guard
+          and the gutter decision. Above ~1000px of viewport height s clamps to
+          1 and the transform disappears entirely. */}
       {tab === "vault" && (
-        <div className="space-y-5">
+        <VaultFitStage>
           <DiamondLeaderboard />
           <DiamondVault
             balance={vault.balance ?? 0}
@@ -312,7 +321,7 @@ export function DiamondsView({
             // Vault win → open the modal pre-selected to the won tier
             onSell={vault.openList}
           />
-        </div>
+        </VaultFitStage>
       )}
 
       {/* Buy flow: SOL debit + ownership + acquisition burst, then an in-modal success
