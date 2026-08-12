@@ -93,6 +93,7 @@ import {
   type StageParticipant,
 } from "./chat/ChatDrawer";
 import type { VideoParticipant } from "./stage/VideoStageGrid";
+import { setSpeakingVideoId } from "./stage/speakingVideoStore";
 import { useCustomOverlays } from "@/lib/liveroom/useCustomOverlays";
 import {
   useLiveAds,
@@ -942,7 +943,12 @@ export function NewLiveRoomPreview({
   // (below) cycles this among the on-camera tiles so the X-style name bubbles
   // demo their speak→show / idle→fade behavior. The real room feeds
   // StageTile.speaking instead of this simulation.
-  const [speakingVideoId, setSpeakingVideoId] = useState<string | null>(null);
+  //
+  // Deliberately NOT useState: this component's render output is the whole
+  // room, with no memo boundary between it and the leaves, so a 2.8s tick used
+  // to re-render ~14k lines to move one name bubble. It lives in
+  // speakingVideoStore and is read by the ONE leaf that needs it
+  // (VideoStageTile), so a tick now re-renders only the video tiles.
   // Per-tile camera on/off in the video grid — the set of userIds whose camera
   // is ON. Empty by default, so every tile STARTS OFF (profile picture shown,
   // slash icon). Only the LOCAL user gets a toggle (see videoGridParticipants),
@@ -1063,9 +1069,11 @@ export function NewLiveRoomPreview({
   const videoTileKey = videoTileIds.join("|");
   const videoGridParticipants: VideoParticipant[] = showHostTile
     ? [
+        // `speaking` is deliberately omitted — each tile subscribes to
+        // speakingVideoStore itself, so the rotator's 2.8s tick no longer
+        // rebuilds this array (and the whole room with it).
         {
           host: currentHost,
-          speaking: speakingVideoId === currentHost.userId,
           cameraOn: cameraOnIds.has(currentHost.userId),
           // Toggle ONLY on the local user's own tile.
           onToggleCamera:
@@ -1076,7 +1084,6 @@ export function NewLiveRoomPreview({
         ...onVideo.map((p) => ({
           host: p.host,
           role: (p.cohost ? "cohost" : "speaker") as "cohost" | "speaker",
-          speaking: speakingVideoId === p.host.userId,
           cameraOn: cameraOnIds.has(p.host.userId),
           onToggleCamera:
             p.host.userId === currentUserId

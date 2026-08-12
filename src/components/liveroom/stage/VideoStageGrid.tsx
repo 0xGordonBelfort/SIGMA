@@ -20,6 +20,7 @@ import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { CamAvatar } from "./CamAvatar";
 import { useSpeakerBubbles } from "@/lib/liveroom/useSpeakerBubbles";
+import { useIsSpeakingVideo } from "./speakingVideoStore";
 import { cn } from "@/lib/utils";
 
 export type VideoParticipant = {
@@ -28,7 +29,10 @@ export type VideoParticipant = {
   role?: "cohost" | "speaker";
   /** Live "is this person talking" signal — LiveKit `Participant.isSpeaking`,
    *  normalized to `StageTile.speaking` in the real room. Reveals the name
-   *  bubbles and holds them up while true; going quiet fades them after 4s. */
+   *  bubbles and holds them up while true; going quiet fades them after 4s.
+   *  OMIT to let the tile read the signal from `speakingVideoStore` instead —
+   *  that is what the preview room's rotator writes, and reading it here keeps
+   *  a rotation from re-rendering the whole room to move one bubble. */
   speaking?: boolean;
   /** Camera on/off for THIS tile. false → the live feed drops back to the
    *  person's profile picture while they stay on stage. Defaults OFF — cameras
@@ -128,10 +132,17 @@ function VideoStageTile({
 }) {
   const {
     host,
-    speaking = false,
+    speaking: speakingProp,
     cameraOn = false,
     onToggleCamera,
   } = participant;
+  // Prop wins when the caller supplies one (the real room normalizes LiveKit's
+  // isSpeaking into it). When it is omitted the tile subscribes to the shared
+  // store, which is what the preview room's rotator writes — the subscription
+  // is a boolean for THIS user, so a rotation only re-renders the two tiles
+  // whose speaking state actually flipped, instead of the whole room.
+  const storeSpeaking = useIsSpeakingVideo(host.userId);
+  const speaking = speakingProp ?? storeSpeaking;
   const isLg = chipSize === "lg";
   const isXs = chipSize === "xs";
   // "Show Speaker Bubbles" (⋯ → main page, host-only). OFF → the @handle bubble
