@@ -23,6 +23,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,6 +31,9 @@ import {
   type ReactNode,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+// Mount only what is on screen — the panel + its slide stay put, the CONTENT
+// unmounts once the close animation has finished. See the module's header.
+import { useDrawerContentMounted } from "../drawerContentMount";
 import { DEMO_MODE } from "@/lib/demoMode";
 import {
   CandlestickChart,
@@ -525,6 +529,52 @@ export function DecksDrawer({
     };
   }, []);
 
+  // ── Closed drawer = no work. ────────────────────────────────────────────
+  // The sliding panel (and its transform) is ALWAYS mounted so the open/close
+  // animation is untouched; everything INSIDE it is mounted only while the
+  // drawer is open or still sliding shut. A closed drawer used to keep the
+  // whole active deck — every cue card, its canvas art and its 7-seg tickers —
+  // rendering behind the room.
+  const contentMounted = useDrawerContentMounted(open);
+
+  // ── Deck scroll memory ──────────────────────────────────────────────────
+  // The body unmounts on close, which would otherwise drop the reader back to
+  // the top of the deck on every reopen. Scroll events do not bubble, so listen
+  // in the CAPTURE phase on the always-mounted shell: one block here instead of
+  // threading a ref through all four card panels. Keyed by tab — the sub-views
+  // (detail / Link Token / Diamonds / Vault) are already reset on close, so the
+  // tab is the whole key.
+  const shellRef = useRef<HTMLDivElement>(null);
+  const deckScroll = useRef<Record<string, number>>({});
+  const scrollKeyRef = useRef<Tab>(tab);
+  useEffect(() => {
+    scrollKeyRef.current = tab;
+  }, [tab]);
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el) return;
+    const onScroll = (e: Event) => {
+      const t = e.target;
+      if (t instanceof HTMLElement && t.dataset.deckScroll !== undefined) {
+        deckScroll.current[scrollKeyRef.current] = t.scrollTop;
+      }
+    };
+    el.addEventListener("scroll", onScroll, true);
+    return () => el.removeEventListener("scroll", onScroll, true);
+  }, []);
+  // Put the offset back on the remount that follows a REOPEN only (before
+  // paint). Switching tabs while open still starts at the top, exactly as it
+  // did before.
+  const wasMounted = useRef(contentMounted);
+  useLayoutEffect(() => {
+    const justRemounted = contentMounted && !wasMounted.current;
+    wasMounted.current = contentMounted;
+    if (!justRemounted) return;
+    const el = shellRef.current?.querySelector<HTMLElement>("[data-deck-scroll]");
+    const saved = deckScroll.current[tab];
+    if (el && typeof saved === "number") el.scrollTop = saved;
+  }, [contentMounted, tab]);
+
   const openDetail = (s: Subject) => setDetail(s);
   const goSwap = (launch: FakeSigmaLaunch | null) => {
     setSwapToken(launch);
@@ -535,11 +585,13 @@ export function DecksDrawer({
   return (
     <DeckHeartContext.Provider value={onHeart ?? null}>
       <div
+        ref={shellRef}
         className="absolute inset-0 z-30 overflow-hidden"
         aria-hidden={!open}
         // inert (React 19): when closed, the off-screen drawer is fully removed
         // from the tab order + hit-testing — not just aria-hidden — so its
-        // controls can't be Tab-focused behind the room.
+        // controls can't be Tab-focused behind the room. Still needed during the
+        // 320ms slide-out, while the content is on its way out but present.
         inert={!open}
         style={{ pointerEvents: open ? "auto" : "none" }}
       >
@@ -550,279 +602,283 @@ export function DecksDrawer({
             transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
           }}
         >
-          {/* Charcoal blurred gradient scrim — matches ChatDrawer. */}
-          <div
-            className="absolute inset-0 pointer-events-none"
-            aria-hidden
-            style={{
-              zIndex: -1,
-              background:
-                "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
-              backdropFilter: "blur(6px)",
-              WebkitBackdropFilter: "blur(6px)",
-            }}
-          />
+          {contentMounted && (
+            <>
+              {/* Charcoal blurred gradient scrim — matches ChatDrawer. */}
+              <div
+                className="absolute inset-0 pointer-events-none"
+                aria-hidden
+                style={{
+                  zIndex: -1,
+                  background:
+                    "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+                  backdropFilter: "blur(6px)",
+                  WebkitBackdropFilter: "blur(6px)",
+                }}
+              />
 
-          {/* Header — grab handle strip, then the single tab row spanning the
-            width: + (Create / Link Token popup) · the six content tabs · ◆
-            (Diamond Marketplace). The + is FIRST, the ◆ is LAST. */}
-          <div className="relative shrink-0 px-2.5 pt-1.5 pb-1.5">
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close decks"
-              className="mx-auto mb-1 block py-0.5 cursor-pointer"
-            >
-              <span className="block h-1 w-10 rounded-full bg-white/35" />
-            </button>
-            {/* Icons stay LEFT-packed on every tab/view so hiding the search
-                field (on Swap / Predictions / sub-views) never slides them —
-                no header reflow when switching tabs. */}
-            <div className="flex items-center gap-1">
-              {/* + — FIRST. Opens the Create Token / Link Token popup. */}
-              <div className="relative shrink-0">
+              {/* Header — grab handle strip, then the single tab row spanning the
+                width: + (Create / Link Token popup) · the six content tabs · ◆
+                (Diamond Marketplace). The + is FIRST, the ◆ is LAST. */}
+              <div className="relative shrink-0 px-2.5 pt-1.5 pb-1.5">
                 <button
                   type="button"
-                  onClick={() => setPlusMenuOpen((v) => !v)}
-                  aria-label="Create or link a token"
-                  aria-expanded={plusMenuOpen}
-                  aria-haspopup="menu"
-                  title="Create or link a token"
-                  className={cn(
-                    "h-[38px] w-[38px] rounded-lg inline-flex items-center justify-center border transition",
-                    plusMenuOpen
-                      ? "bg-ink-700 text-green-200 border-green-400/50"
-                      : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700"
-                  )}
+                  onClick={onClose}
+                  aria-label="Close decks"
+                  className="mx-auto mb-1 block py-0.5 cursor-pointer"
                 >
-                  <Plus size={20} />
+                  <span className="block h-1 w-10 rounded-full bg-white/35" />
                 </button>
-                {plusMenuOpen && (
-                  <PlusMenu
-                    onClose={() => setPlusMenuOpen(false)}
-                    onCreateToken={() => {
-                      setPlusMenuOpen(false);
-                      setCreateTokenOpen(true);
-                    }}
-                    onCreatePreSale={() => {
-                      setPlusMenuOpen(false);
-                      setCreatePresaleOpen(true);
-                    }}
-                    onCreatePrediction={() => {
-                      setPlusMenuOpen(false);
-                      setCreatePredictionOpen(true);
-                    }}
-                    onLinkToken={() => {
-                      setPlusMenuOpen(false);
-                      setDetail(null);
-                      setLinkView(true);
-                    }}
-                    canLinkToken={isHost}
-                  />
-                )}
-              </div>
-              {/* The six content tabs. */}
-              {TABS.map((t) => {
-                const isActive = !linkView && !diamondsView && tab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      setDetail(null);
-                      setLinkView(false);
-                      setDiamondsView(false);
-                      setVaultView(false);
-                      setTab(t.id);
-                      setQuery("");
-                    }}
-                    aria-label={t.label}
-                    aria-pressed={isActive}
-                    title={t.label}
-                    className={cn(
-                      "relative h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
-                      isActive
-                        ? "bg-green-500 text-black border-green-400"
-                        : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
+                {/* Icons stay LEFT-packed on every tab/view so hiding the search
+                    field (on Swap / Predictions / sub-views) never slides them —
+                    no header reflow when switching tabs. */}
+                <div className="flex items-center gap-1">
+                  {/* + — FIRST. Opens the Create Token / Link Token popup. */}
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPlusMenuOpen((v) => !v)}
+                      aria-label="Create or link a token"
+                      aria-expanded={plusMenuOpen}
+                      aria-haspopup="menu"
+                      title="Create or link a token"
+                      className={cn(
+                        "h-[38px] w-[38px] rounded-lg inline-flex items-center justify-center border transition",
+                        plusMenuOpen
+                          ? "bg-ink-700 text-green-200 border-green-400/50"
+                          : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700"
+                      )}
+                    >
+                      <Plus size={20} />
+                    </button>
+                    {plusMenuOpen && (
+                      <PlusMenu
+                        onClose={() => setPlusMenuOpen(false)}
+                        onCreateToken={() => {
+                          setPlusMenuOpen(false);
+                          setCreateTokenOpen(true);
+                        }}
+                        onCreatePreSale={() => {
+                          setPlusMenuOpen(false);
+                          setCreatePresaleOpen(true);
+                        }}
+                        onCreatePrediction={() => {
+                          setPlusMenuOpen(false);
+                          setCreatePredictionOpen(true);
+                        }}
+                        onLinkToken={() => {
+                          setPlusMenuOpen(false);
+                          setDetail(null);
+                          setLinkView(true);
+                        }}
+                        canLinkToken={isHost}
+                      />
                     )}
-                  >
-                    <t.icon size={19} />
-                  </button>
-                );
-              })}
-              {/* ◆ — LAST. Opens the Diamond Marketplace IN the drawer (no nav). */}
-              <button
-                type="button"
-                onClick={() => {
-                  if (vaultBusy) return; // scan in flight — see vaultBusy
-                  setDetail(null);
-                  setLinkView(false);
-                  setDiamondsView(true);
-                  // ◆ always lands on the diamond LIST — it is also how you get
-                  // back out of the Vault.
-                  setVaultView(false);
-                  setQuery("");
-                }}
-                disabled={vaultBusy}
-                aria-label="Diamond Marketplace"
-                aria-pressed={diamondsView}
-                title="Diamond Marketplace"
-                className={cn(
-                  "h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
-                  diamondsView
-                    ? "bg-green-500 text-black border-green-400"
-                    : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
-                )}
-              >
-                <Gem size={18} />
-              </button>
-              {/* Shared search — SAME row as the icons, fills the remaining width.
-                Removing the per-panel search rows gives the cue cards more
-                vertical room. */}
-              {showSearch && (
-                <div className="flex-1 min-w-0 pl-0.5">
-                  <SearchField
-                    value={query}
-                    onChange={setQuery}
-                    placeholder={searchPlaceholder}
-                    dense
-                  />
-                </div>
-              )}
-              {/* VAULT — takes the search field's exact slot (the same flex-1
-                  remainder to the RIGHT of the ◆ diamond icon), and ONLY in the
-                  diamonds view, where the search field is hidden. Same 38px height,
-                  so the left-packed icon row cannot shift either way. Toggles the
-                  real in-drawer Vault; ◆ also takes you back to the list. */}
-              {showVaultButton && (
-                <div className="flex-1 min-w-0 pl-0.5">
+                  </div>
+                  {/* The six content tabs. */}
+                  {TABS.map((t) => {
+                    const isActive = !linkView && !diamondsView && tab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setDetail(null);
+                          setLinkView(false);
+                          setDiamondsView(false);
+                          setVaultView(false);
+                          setTab(t.id);
+                          setQuery("");
+                        }}
+                        aria-label={t.label}
+                        aria-pressed={isActive}
+                        title={t.label}
+                        className={cn(
+                          "relative h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                          isActive
+                            ? "bg-green-500 text-black border-green-400"
+                            : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
+                        )}
+                      >
+                        <t.icon size={19} />
+                      </button>
+                    );
+                  })}
+                  {/* ◆ — LAST. Opens the Diamond Marketplace IN the drawer (no nav). */}
                   <button
                     type="button"
                     onClick={() => {
                       if (vaultBusy) return; // scan in flight — see vaultBusy
-                      setVaultView((v) => !v);
+                      setDetail(null);
+                      setLinkView(false);
+                      setDiamondsView(true);
+                      // ◆ always lands on the diamond LIST — it is also how you get
+                      // back out of the Vault.
+                      setVaultView(false);
+                      setQuery("");
                     }}
                     disabled={vaultBusy}
-                    aria-pressed={vaultView}
-                    title="The Vault — spend Green Diamonds to scan for a collectible"
+                    aria-label="Diamond Marketplace"
+                    aria-pressed={diamondsView}
+                    title="Diamond Marketplace"
                     className={cn(
-                      "h-[38px] w-full rounded-lg inline-flex items-center justify-center gap-1.5 border text-[12px] font-extrabold uppercase tracking-[0.18em] transition",
-                      vaultView
+                      "h-[38px] w-[38px] shrink-0 rounded-lg inline-flex items-center justify-center border transition",
+                      diamondsView
                         ? "bg-green-500 text-black border-green-400"
                         : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
                     )}
                   >
-                    <Gem size={15} className="shrink-0" />
-                    Vault
+                    <Gem size={18} />
                   </button>
+                  {/* Shared search — SAME row as the icons, fills the remaining width.
+                    Removing the per-panel search rows gives the cue cards more
+                    vertical room. */}
+                  {showSearch && (
+                    <div className="flex-1 min-w-0 pl-0.5">
+                      <SearchField
+                        value={query}
+                        onChange={setQuery}
+                        placeholder={searchPlaceholder}
+                        dense
+                      />
+                    </div>
+                  )}
+                  {/* VAULT — takes the search field's exact slot (the same flex-1
+                      remainder to the RIGHT of the ◆ diamond icon), and ONLY in the
+                      diamonds view, where the search field is hidden. Same 38px height,
+                      so the left-packed icon row cannot shift either way. Toggles the
+                      real in-drawer Vault; ◆ also takes you back to the list. */}
+                  {showVaultButton && (
+                    <div className="flex-1 min-w-0 pl-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (vaultBusy) return; // scan in flight — see vaultBusy
+                          setVaultView((v) => !v);
+                        }}
+                        disabled={vaultBusy}
+                        aria-pressed={vaultView}
+                        title="The Vault — spend Green Diamonds to scan for a collectible"
+                        className={cn(
+                          "h-[38px] w-full rounded-lg inline-flex items-center justify-center gap-1.5 border text-[12px] font-extrabold uppercase tracking-[0.18em] transition",
+                          vaultView
+                            ? "bg-green-500 text-black border-green-400"
+                            : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                        )}
+                      >
+                        <Gem size={15} className="shrink-0" />
+                        Vault
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Body (positioned so the card menu can anchor to it). */}
+              <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
+                {detail ? (
+                  detail.kind === "pool" ? (
+                    <AddLiquidityView
+                      pool={detail.pool}
+                      onBack={() => setDetail(null)}
+                    />
+                  ) : (
+                    <DetailView subject={detail} onTrade={goSwap} />
+                  )
+                ) : linkView ? (
+                  <LinkTokenPanel
+                    onBack={() => setLinkView(false)}
+                    onSelect={(t) => {
+                      setLinkView(false);
+                      onLinkToken?.(t);
+                    }}
+                  />
+                ) : diamondsView ? (
+                  vaultView ? (
+                    // The REAL Vault, compact — not a room-local copy. See DeckVaultPanel.
+                    <DeckVaultPanel onBusyChange={setVaultBusy} />
+                  ) : (
+                    // Diamond cards used to wire the ⋮ items to a fake "Posted /
+                    // Sent via DM / Pinned" success toast with no action behind it —
+                    // now they share the honest not-available fallback below.
+                    <DiamondsPanel onMenu={(rect) => openCardMenuAt(rect)} />
+                  )
+                ) : tab === "dex" ? (
+                  <DexPanel
+                    query={query}
+                    onOpen={openDetail}
+                    onMenu={openCardMenuAt}
+                  />
+                ) : tab === "swap" ? (
+                  <SwapPanel token={swapToken} />
+                ) : tab === "liquidity" ? (
+                  <LiquidityPanel
+                    query={query}
+                    onOpen={openDetail}
+                    onMenu={openCardMenuAt}
+                  />
+                ) : tab === "creator" ? (
+                  <CardGridPanel
+                    launches={DEX_TOKENS}
+                    tone="green"
+                    query={query}
+                    onOpen={openDetail}
+                    onMenu={openCardMenuAt}
+                  />
+                ) : tab === "presales" ? (
+                  <CardGridPanel
+                    launches={PRESALES}
+                    tone="blue"
+                    query={query}
+                    onOpen={openDetail}
+                    onMenu={openCardMenuAt}
+                  />
+                ) : (
+                  <PredictionsPanel onOpen={openDetail} onMenu={openCardMenuAt} />
+                )}
+
+                {cardMenu && (
+                  <CardActionMenu
+                    style={cardMenu.style}
+                    onClose={() => setCardMenu(null)}
+                    // No card action is wired to a real engine yet — tell the user
+                    // so instead of closing silently (or faking a confirmation).
+                    onAction={
+                      cardMenu.onAction ??
+                      ((action) => showToast(`${action} isn't available in rooms yet`))
+                    }
+                    canModerate={isHost}
+                  />
+                )}
+              </div>
+
+              {/* Action confirmation toast — bottom-center, auto-dismisses. */}
+              {toast && (
+                <div
+                  className="pointer-events-none absolute bottom-3 left-1/2 z-[70] -translate-x-1/2"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
+                    <Check size={14} className="text-green-300" />
+                    {toast}
+                  </span>
                 </div>
               )}
-            </div>
-          </div>
 
-          {/* Body (positioned so the card menu can anchor to it). */}
-          <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
-            {detail ? (
-              detail.kind === "pool" ? (
-                <AddLiquidityView
-                  pool={detail.pool}
-                  onBack={() => setDetail(null)}
+              {/* Creation sheets — opened by the + action icon; cover the drawer. */}
+              {createTokenOpen && (
+                <CreateTokenModal onClose={() => setCreateTokenOpen(false)} />
+              )}
+              {createPresaleOpen && (
+                <CreatePreSaleModal onClose={() => setCreatePresaleOpen(false)} />
+              )}
+              {createPredictionOpen && (
+                <CreatePredictionModal
+                  onClose={() => setCreatePredictionOpen(false)}
                 />
-              ) : (
-                <DetailView subject={detail} onTrade={goSwap} />
-              )
-            ) : linkView ? (
-              <LinkTokenPanel
-                onBack={() => setLinkView(false)}
-                onSelect={(t) => {
-                  setLinkView(false);
-                  onLinkToken?.(t);
-                }}
-              />
-            ) : diamondsView ? (
-              vaultView ? (
-                // The REAL Vault, compact — not a room-local copy. See DeckVaultPanel.
-                <DeckVaultPanel onBusyChange={setVaultBusy} />
-              ) : (
-                // Diamond cards used to wire the ⋮ items to a fake "Posted /
-                // Sent via DM / Pinned" success toast with no action behind it —
-                // now they share the honest not-available fallback below.
-                <DiamondsPanel onMenu={(rect) => openCardMenuAt(rect)} />
-              )
-            ) : tab === "dex" ? (
-              <DexPanel
-                query={query}
-                onOpen={openDetail}
-                onMenu={openCardMenuAt}
-              />
-            ) : tab === "swap" ? (
-              <SwapPanel token={swapToken} />
-            ) : tab === "liquidity" ? (
-              <LiquidityPanel
-                query={query}
-                onOpen={openDetail}
-                onMenu={openCardMenuAt}
-              />
-            ) : tab === "creator" ? (
-              <CardGridPanel
-                launches={DEX_TOKENS}
-                tone="green"
-                query={query}
-                onOpen={openDetail}
-                onMenu={openCardMenuAt}
-              />
-            ) : tab === "presales" ? (
-              <CardGridPanel
-                launches={PRESALES}
-                tone="blue"
-                query={query}
-                onOpen={openDetail}
-                onMenu={openCardMenuAt}
-              />
-            ) : (
-              <PredictionsPanel onOpen={openDetail} onMenu={openCardMenuAt} />
-            )}
-
-            {cardMenu && (
-              <CardActionMenu
-                style={cardMenu.style}
-                onClose={() => setCardMenu(null)}
-                // No card action is wired to a real engine yet — tell the user
-                // so instead of closing silently (or faking a confirmation).
-                onAction={
-                  cardMenu.onAction ??
-                  ((action) => showToast(`${action} isn't available in rooms yet`))
-                }
-                canModerate={isHost}
-              />
-            )}
-          </div>
-
-          {/* Action confirmation toast — bottom-center, auto-dismisses. */}
-          {toast && (
-            <div
-              className="pointer-events-none absolute bottom-3 left-1/2 z-[70] -translate-x-1/2"
-              role="status"
-              aria-live="polite"
-            >
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
-                <Check size={14} className="text-green-300" />
-                {toast}
-              </span>
-            </div>
-          )}
-
-          {/* Creation sheets — opened by the + action icon; cover the drawer. */}
-          {createTokenOpen && (
-            <CreateTokenModal onClose={() => setCreateTokenOpen(false)} />
-          )}
-          {createPresaleOpen && (
-            <CreatePreSaleModal onClose={() => setCreatePresaleOpen(false)} />
-          )}
-          {createPredictionOpen && (
-            <CreatePredictionModal
-              onClose={() => setCreatePredictionOpen(false)}
-            />
+              )}
+            </>
           )}
         </div>
       </div>
@@ -2242,7 +2298,10 @@ export function DexPanel({
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Exactly TWO cards visible — each card is half the viewport height
           (minus half the gap) with snap, so a third never peeks at the bottom. */}
-      <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5">
+      <div
+        data-deck-scroll
+        className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5"
+      >
         {rows.map((t) => {
           const vm = launchToTokenCueVM(t);
           return (
@@ -2423,7 +2482,7 @@ function CardGridPanel({
             pad so the first row aligns cleanly; no half-cards left resting at
             the top). The per-panel search row moved to the header, freeing
             this vertical space so the cards get a comfortable cushion. */}
-        <div className={DECK_CARD_SCROLLER}>
+        <div data-deck-scroll className={DECK_CARD_SCROLLER}>
           {rows.map((pair, i) => (
             <div
               key={i}
@@ -2594,7 +2653,7 @@ function PredictionsPanel({
   );
   return (
     <CardEngagementScope items={engagementBaseline}>
-      <div className={DECK_CARD_SCROLLER}>
+      <div data-deck-scroll className={DECK_CARD_SCROLLER}>
         {rows.map((pair, i) => (
           <div
             key={i}
@@ -2824,7 +2883,7 @@ function LiquidityPanel({
   return (
     <CardEngagementScope items={engagementBaseline}>
       <div className="flex-1 min-h-0 flex flex-col">
-        <div className={DECK_CARD_SCROLLER}>
+        <div data-deck-scroll className={DECK_CARD_SCROLLER}>
           {rows.map((pair, i) => (
             <div
               key={i}

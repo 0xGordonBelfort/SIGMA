@@ -73,6 +73,16 @@ import { getPersonaByHandle } from "@/lib/mock-content";
 // Real "Send via DM" engine — recipient picker + the conversations API,
 // portaled to <body> (z-[200]) so it sits above the room surface.
 import { useShareDM } from "@/components/launchpad/useShareDM";
+// Mount only what is on screen. The drawer's panel (and its slide) stays put;
+// the CONTENT unmounts once the close animation has finished, and the state it
+// owned is checkpointed in a bag held by this always-mounted shell.
+import {
+  useDrawerContentMounted,
+  useStickyBag,
+  useStickyScrollTop,
+  useStickyState,
+  type StickyBag,
+} from "../drawerContentMount";
 import { AuthorAvatar } from "@/components/ui/AuthorAvatar";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -234,6 +244,8 @@ export function ChatDrawer({
   onToggleMute: (userId: string) => void;
   onRemoveFromStage: (userId: string) => void;
 }) {
+  // The selected tab lives HERE, in the shell that never unmounts, so it
+  // survives a close/open cycle unchanged.
   const [tab, setTab] = useState<Tab>("live");
 
   // Keep the active tab legal as roles change (e.g. host → audience).
@@ -241,6 +253,26 @@ export function ChatDrawer({
     if (tab === "requests" && !isHost) setTab("live");
     if (tab === "stage" && !canSeeStage) setTab("live");
   }, [tab, isHost, canSeeStage]);
+
+  // ── Closed drawer = no work. ────────────────────────────────────────────
+  // The panel below (and its transform) is ALWAYS mounted, so the slide is
+  // untouched; its contents are mounted only while the drawer is open or still
+  // sliding shut. A closed drawer therefore holds no chat rows, no roster and —
+  // crucially — no useLiveChat subscription, which is what let the 2.4s ambient
+  // stream re-render 60 invisible rows for the whole session.
+  const contentMounted = useDrawerContentMounted(open);
+  // Everything the unmounted tabs own (drafts, stage-chat log, scroll offsets)
+  // is checkpointed in here — see useStickyState.
+  const bag = useStickyBag();
+
+  // The Stage tab's Public/Private switch writes the module-global maxVoice
+  // "privateMode" axis. That tab is now unmounted whenever the drawer is shut,
+  // so releasing the axis moved UP here, to the shell that lives as long as the
+  // room does: closing the drawer must not silently give Max its voice back,
+  // but leaving the room must not leave it muted app-wide either.
+  useEffect(() => {
+    return () => setVoiceGate({ privateMode: false });
+  }, []);
 
   const tabs: { id: Tab; label: string; show: boolean }[] = [
     { id: "live", label: "Live Chat", show: true },
@@ -252,6 +284,10 @@ export function ChatDrawer({
     <div
       className="absolute inset-0 z-30 overflow-hidden"
       aria-hidden={!open}
+      // inert (React 19) — matches DecksDrawer. During the 320ms slide-out the
+      // content is still mounted, so keep it out of the tab order the instant
+      // the drawer is dismissed rather than when it finally unmounts.
+      inert={!open}
       style={{ pointerEvents: open ? "auto" : "none" }}
     >
       <div
@@ -261,181 +297,188 @@ export function ChatDrawer({
           transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
         }}
       >
-        {/* Charcoal, blurred gradient scrim BEHIND the drawer content — dims
-            the speakers underneath, same treatment as the top ContentDrawer,
-            just weighted darker toward the bottom for composer readability. */}
-        <div
-          className="absolute inset-0 pointer-events-none"
-          aria-hidden
-          style={{
-            zIndex: -1,
-            background:
-              "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
-            backdropFilter: "blur(6px)",
-            WebkitBackdropFilter: "blur(6px)",
-          }}
-        />
+        {contentMounted && (
+          <>
+            {/* Charcoal, blurred gradient scrim BEHIND the drawer content — dims
+                the speakers underneath, same treatment as the top ContentDrawer,
+                just weighted darker toward the bottom for composer readability. */}
+            <div
+              className="absolute inset-0 pointer-events-none"
+              aria-hidden
+              style={{
+                zIndex: -1,
+                background:
+                  "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+                backdropFilter: "blur(6px)",
+                WebkitBackdropFilter: "blur(6px)",
+              }}
+            />
 
-        {/* Header — grab handle centered (tap to close); the three tabs are
-            small square-rounded ICON buttons pinned to the top-right corner.
-            On the Stage tab, the Max-AI identity sits in the top-LEFT corner on
-            the same eye line as the tab icons (its own banner row is gone, so
-            the stage messages start right below this header). */}
-        <div className="relative shrink-0 flex items-center justify-end gap-1.5 px-2 pt-2 pb-2">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close chat"
-            className="absolute left-1/2 top-2 -translate-x-1/2 py-1 cursor-pointer"
-          >
-            <span className="block h-1 w-10 rounded-full bg-white/35" />
-          </button>
-          {tab === "live" && (
-            <div
-              className="absolute left-2.5 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
-              style={{ maxWidth: "calc(50% - 44px)" }}
-            >
-              {/* + = toggle the Kick-style Fast Chat overlay on the video. Stays
-                  highlighted (green) while the overlay is active. Replaces the
-                  old Σ logo that used to sit here. HOST / CO-HOST ONLY — the
-                  overlay is a broadcast control, so audience members (isHost
-                  false) don't get the toggle; the "Live Chat" label still shows
-                  for everyone. */}
-              {isHost && (
-                <button
-                  type="button"
-                  onClick={onToggleFastChat}
-                  aria-label="Toggle Fast Chat overlay"
-                  aria-pressed={fastChatOn}
-                  title={fastChatOn ? "Hide Fast Chat" : "Show Fast Chat"}
-                  className={cn(
-                    "shrink-0 h-7 w-7 rounded-lg inline-flex items-center justify-center border transition",
-                    fastChatOn
-                      ? "bg-green-500 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.55)]"
-                      : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
-                  )}
-                >
-                  <Plus size={16} />
-                </button>
-              )}
-              <div className="text-[13px] font-extrabold text-white leading-none truncate">
-                Live Chat
-              </div>
-            </div>
-          )}
-          {tab === "stage" && (
-            <div
-              className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
-              style={{ maxWidth: "calc(50% - 44px)" }}
-            >
-              <span
-                className="shrink-0 inline-flex items-center justify-center"
-                style={{
-                  filter: "brightness(1.25) saturate(2.4) contrast(1.25)",
-                }}
+            {/* Header — grab handle centered (tap to close); the three tabs are
+                small square-rounded ICON buttons pinned to the top-right corner.
+                On the Stage tab, the Max-AI identity sits in the top-LEFT corner on
+                the same eye line as the tab icons (its own banner row is gone, so
+                the stage messages start right below this header). */}
+            <div className="relative shrink-0 flex items-center justify-end gap-1.5 px-2 pt-2 pb-2">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close chat"
+                className="absolute left-1/2 top-2 -translate-x-1/2 py-1 cursor-pointer"
               >
-                <MaxOrb size={20} glow breathing />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="text-[12px] font-extrabold text-white leading-none truncate">
-                  Stage chat with MAX{" "}
+                <span className="block h-1 w-10 rounded-full bg-white/35" />
+              </button>
+              {tab === "live" && (
+                <div
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
+                  style={{ maxWidth: "calc(50% - 44px)" }}
+                >
+                  {/* + = toggle the Kick-style Fast Chat overlay on the video. Stays
+                      highlighted (green) while the overlay is active. Replaces the
+                      old Σ logo that used to sit here. HOST / CO-HOST ONLY — the
+                      overlay is a broadcast control, so audience members (isHost
+                      false) don't get the toggle; the "Live Chat" label still shows
+                      for everyone. */}
+                  {isHost && (
+                    <button
+                      type="button"
+                      onClick={onToggleFastChat}
+                      aria-label="Toggle Fast Chat overlay"
+                      aria-pressed={fastChatOn}
+                      title={fastChatOn ? "Hide Fast Chat" : "Show Fast Chat"}
+                      className={cn(
+                        "shrink-0 h-7 w-7 rounded-lg inline-flex items-center justify-center border transition",
+                        fastChatOn
+                          ? "bg-green-500 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.55)]"
+                          : "bg-ink-800 text-green-300 border-ink-700 hover:bg-ink-700 hover:text-white"
+                      )}
+                    >
+                      <Plus size={16} />
+                    </button>
+                  )}
+                  <div className="text-[13px] font-extrabold text-white leading-none truncate">
+                    Live Chat
+                  </div>
+                </div>
+              )}
+              {tab === "stage" && (
+                <div
+                  className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-2 min-w-0"
+                  style={{ maxWidth: "calc(50% - 44px)" }}
+                >
                   <span
-                    className="text-green-300"
+                    className="shrink-0 inline-flex items-center justify-center"
                     style={{
-                      textShadow:
-                        "0 0 6px rgba(74,222,128,0.85), 0 0 14px rgba(74,222,128,0.45)",
+                      filter: "brightness(1.25) saturate(2.4) contrast(1.25)",
                     }}
                   >
-                    AI
+                    <MaxOrb size={20} glow breathing />
                   </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-extrabold text-white leading-none truncate">
+                      Stage chat with MAX{" "}
+                      <span
+                        className="text-green-300"
+                        style={{
+                          textShadow:
+                            "0 0 6px rgba(74,222,128,0.85), 0 0 14px rgba(74,222,128,0.45)",
+                        }}
+                      >
+                        AI
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-ink-400 leading-none mt-1 truncate">
+                      Shared with every stage member.
+                    </div>
+                  </div>
                 </div>
-                <div className="text-[10px] text-ink-400 leading-none mt-1 truncate">
-                  Shared with every stage member.
+              )}
+              {/* Requests tab — "Current Stage" sits on the tabs' eyeline (top-left),
+                  with the capacity counts as its subtitle, so the tab content starts
+                  straight at the roster and no longer wastes a header row. */}
+              {tab === "requests" && (
+                <div
+                  className="absolute left-3 top-1/2 -translate-y-1/2 min-w-0"
+                  style={{ maxWidth: "calc(50% - 44px)" }}
+                >
+                  <div className="text-[13px] font-extrabold text-white leading-none truncate">
+                    Current Stage
+                  </div>
+                  <div className="text-[10px] tabular-nums font-bold text-ink-400 leading-none mt-1 truncate">
+                    {speakerCount}/{MAX_SPEAKERS} spk · {cohostCount}/{MAX_COHOSTS}{" "}
+                    co · {videoCount}/{MAX_VIDEO_GUESTS} vid
+                  </div>
                 </div>
-              </div>
+              )}
+              {tabs
+                .filter((t) => t.show)
+                .map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTab(t.id)}
+                    aria-label={t.label}
+                    aria-pressed={tab === t.id}
+                    title={t.label}
+                    className={cn(
+                      "relative h-8 w-8 rounded-lg inline-flex items-center justify-center border transition",
+                      tab === t.id
+                        ? "bg-green-500 text-black border-green-400"
+                        : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
+                    )}
+                  >
+                    {t.id === "live" && <MessageCircle size={16} />}
+                    {t.id === "stage" && (
+                      <SigmaMark
+                        size={16}
+                        fill="transparent"
+                        stroke="transparent"
+                        glyphFill="currentColor"
+                        title="Sigma"
+                      />
+                    )}
+                    {t.id === "requests" && <Hand size={16} />}
+                    {/* Pending-count pip — only while NOT on the Requests tab (so a
+                        green badge doesn't blend into the active green icon). */}
+                    {t.id === "requests" &&
+                      requests.length > 0 &&
+                      tab !== "requests" && (
+                        <span className="absolute -top-1 -right-1 inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-green-500 text-black text-[9px] font-extrabold tabular-nums ring-1 ring-ink-900">
+                          {requests.length}
+                        </span>
+                      )}
+                  </button>
+                ))}
             </div>
-          )}
-          {/* Requests tab — "Current Stage" sits on the tabs' eyeline (top-left),
-              with the capacity counts as its subtitle, so the tab content starts
-              straight at the roster and no longer wastes a header row. */}
-          {tab === "requests" && (
-            <div
-              className="absolute left-3 top-1/2 -translate-y-1/2 min-w-0"
-              style={{ maxWidth: "calc(50% - 44px)" }}
-            >
-              <div className="text-[13px] font-extrabold text-white leading-none truncate">
-                Current Stage
-              </div>
-              <div className="text-[10px] tabular-nums font-bold text-ink-400 leading-none mt-1 truncate">
-                {speakerCount}/{MAX_SPEAKERS} spk · {cohostCount}/{MAX_COHOSTS}{" "}
-                co · {videoCount}/{MAX_VIDEO_GUESTS} vid
-              </div>
-            </div>
-          )}
-          {tabs
-            .filter((t) => t.show)
-            .map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                aria-label={t.label}
-                aria-pressed={tab === t.id}
-                title={t.label}
-                className={cn(
-                  "relative h-8 w-8 rounded-lg inline-flex items-center justify-center border transition",
-                  tab === t.id
-                    ? "bg-green-500 text-black border-green-400"
-                    : "bg-ink-800 text-ink-300 border-ink-700 hover:text-white"
-                )}
-              >
-                {t.id === "live" && <MessageCircle size={16} />}
-                {t.id === "stage" && (
-                  <SigmaMark
-                    size={16}
-                    fill="transparent"
-                    stroke="transparent"
-                    glyphFill="currentColor"
-                    title="Sigma"
-                  />
-                )}
-                {t.id === "requests" && <Hand size={16} />}
-                {/* Pending-count pip — only while NOT on the Requests tab (so a
-                    green badge doesn't blend into the active green icon). */}
-                {t.id === "requests" &&
-                  requests.length > 0 &&
-                  tab !== "requests" && (
-                    <span className="absolute -top-1 -right-1 inline-flex items-center justify-center h-4 min-w-[16px] px-1 rounded-full bg-green-500 text-black text-[9px] font-extrabold tabular-nums ring-1 ring-ink-900">
-                      {requests.length}
-                    </span>
-                  )}
-              </button>
-            ))}
-        </div>
 
-        {/* Tab content. */}
-        {tab === "live" && <LiveChatTab currentUser={currentUser} open={open} />}
-        {tab === "stage" && canSeeStage && (
-          <StageChatTab
-            currentUser={currentUser}
-            canPost={isHost}
-            open={open}
-          />
-        )}
-        {tab === "requests" && isHost && (
-          <RequestsTab
-            requests={requests}
-            stage={stage}
-            speakerCount={speakerCount}
-            cohostCount={cohostCount}
-            videoCount={videoCount}
-            onAccept={onAccept}
-            onDecline={onDecline}
-            onToggleCohost={onToggleCohost}
-            onToggleVideo={onToggleVideo}
-            onToggleMute={onToggleMute}
-            onRemoveFromStage={onRemoveFromStage}
-          />
+            {/* Tab content. */}
+            {tab === "live" && (
+              <LiveChatTab currentUser={currentUser} open={open} bag={bag} />
+            )}
+            {tab === "stage" && canSeeStage && (
+              <StageChatTab
+                currentUser={currentUser}
+                canPost={isHost}
+                open={open}
+                bag={bag}
+              />
+            )}
+            {tab === "requests" && isHost && (
+              <RequestsTab
+                requests={requests}
+                stage={stage}
+                speakerCount={speakerCount}
+                cohostCount={cohostCount}
+                videoCount={videoCount}
+                onAccept={onAccept}
+                onDecline={onDecline}
+                onToggleCohost={onToggleCohost}
+                onToggleVideo={onToggleVideo}
+                onToggleMute={onToggleMute}
+                onRemoveFromStage={onRemoveFromStage}
+              />
+            )}
+          </>
         )}
       </div>
     </div>
@@ -447,17 +490,27 @@ export function ChatDrawer({
 export function LiveChatTab({
   currentUser,
   open,
+  bag,
 }: {
   currentUser: CurrentUser;
   open: boolean;
+  /** The drawer shell's checkpoint. This tab is UNMOUNTED while the drawer is
+   *  closed (that is how a closed drawer stops rendering + stops subscribing to
+   *  the live-chat stream), so the draft, the reply target and the scroll
+   *  offset are parked here instead of dying with the subtree. Omitted when the
+   *  tab is mounted standalone (the cue-card review catalog) — then it is plain
+   *  local state, exactly as before. */
+  bag?: StickyBag;
 }) {
   // Shared with the Fast Chat overlay — sends here appear there and vice-versa.
+  // The LOG itself needs no bag: it lives in the module-level liveChatStore, so
+  // unmounting only drops the subscription, never the history.
   const messages = useLiveChat();
-  const [draft, setDraft] = useState("");
-  const [reply, setReply] = useState<{
+  const [draft, setDraft] = useStickyState(bag, "live.draft", "");
+  const [reply, setReply] = useStickyState<{
     username: string;
     bodySnippet: string;
-  } | null>(null);
+  } | null>(bag, "live.reply", null);
   // A single shared per-message ⋮ menu (Send via DM) — same infra as the Stage
   // tab: one state so opening one closes any other, anchored in panel
   // coordinates + rendered at panel level so it is never clipped by the
@@ -470,14 +523,26 @@ export function LiveChatTab({
   const { shareViaDM, dmModal } = useShareDM();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  // Where the reader was in the log — restored before paint on reopen. Nothing
+  // saved (first-ever open) → the bottom, i.e. where the auto-scroll below used
+  // to leave it.
+  const onScroll = useStickyScrollTop(bag, "live.scroll", scrollRef, "bottom");
 
+  // Stick to the newest message — but NOT on the mount pass, where the restore
+  // above owns the offset (otherwise every reopen yanked the log to the bottom
+  // and threw away where the reader was).
+  const scrolledOnce = useRef(false);
   useEffect(() => {
+    if (!scrolledOnce.current) {
+      scrolledOnce.current = true;
+      return;
+    }
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages.length]);
-  // The tab stays mounted when the drawer closes (it only slides away), so clear
-  // any open menu on close — otherwise it reappears stale, anchored to an
-  // outdated rect, on reopen.
+  // A stale anchored menu must never come back, so this one is deliberately NOT
+  // sticky: closing the drawer drops it (and the unmount that follows the slide
+  // drops it again).
   useEffect(() => {
     if (!open) setMsgMenu(null);
   }, [open]);
@@ -527,6 +592,7 @@ export function LiveChatTab({
     <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
       <div
         ref={scrollRef}
+        onScroll={onScroll}
         className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 space-y-3"
       >
         {messages.map((m) => (
@@ -709,16 +775,29 @@ export function StageChatTab({
   currentUser,
   canPost,
   open,
+  bag,
 }: {
   currentUser: CurrentUser;
   canPost: boolean;
   open: boolean;
+  /** The drawer shell's checkpoint — see LiveChatTab. Unlike the live chat,
+   *  THIS log is component state, so without the bag closing the drawer would
+   *  throw the whole stage conversation away. */
+  bag?: StickyBag;
 }) {
-  const [messages, setMessages] = useState<StageMsg[]>(SEED_STAGE);
-  const [draft, setDraft] = useState("");
+  const [messages, setMessages] = useStickyState<StageMsg[]>(
+    bag,
+    "stage.messages",
+    SEED_STAGE
+  );
+  const [draft, setDraft] = useStickyState(bag, "stage.draft", "");
   // Old stage-chat mechanic: each message is Public (Max replies) or Private
   // (stage-only, rendered blue, Max stays silent).
-  const [visibility, setVisibility] = useState<"public" | "private">("public");
+  const [visibility, setVisibility] = useStickyState<"public" | "private">(
+    bag,
+    "stage.visibility",
+    "public"
+  );
   const [visMenuOpen, setVisMenuOpen] = useState(false);
 
   // ⚠️ PUSH THE AUTHORITATIVE PRIVATE STATE INTO THE VOICE LAYER.
@@ -728,17 +807,24 @@ export function StageChatTab({
   // through private mode. `setVoiceGate` is the one place that answers "may Max
   // speak?", and flipping to private cancels anything mid-utterance.
   //
-  // On unmount we clear OUR axis rather than blanket-unsilencing: leaving
+  // On teardown we clear OUR axis rather than blanket-unsilencing: leaving
   // privateMode stuck true would mute Max everywhere once this drawer closed.
   useEffect(() => {
     setVoiceGate({ privateMode: visibility === "private" });
   }, [visibility]);
+  // ⚠️ WHO RELEASES THE GATE. This tab now unmounts every time the drawer
+  // finishes sliding shut, and a merely-closed drawer must NOT un-silence Max
+  // behind the host's back — so when the drawer shell is there (it passes a
+  // bag), IT owns the release and clears the axis when the room goes away.
+  // Standalone (the review catalog, no bag) this tab is the only owner, so it
+  // keeps the original unmount cleanup.
   useEffect(() => {
+    if (bag) return;
     return () => setVoiceGate({ privateMode: false });
-  }, []);
+  }, [bag]);
   // Mic = Max speech-to-speech. Real STT/TTS lives in the room (useStageVoice
   // + speakText); the preview toggles a listening state so the flow reads.
-  const [listening, setListening] = useState(false);
+  const [listening, setListening] = useStickyState(bag, "stage.listening", false);
   // A single shared per-message ⋯ menu: which message it belongs to + where to
   // anchor it (panel coordinates). One state ⇒ opening one closes any other in
   // a single click, and rendering it at the panel level dodges the scroll clip.
@@ -751,13 +837,21 @@ export function StageChatTab({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const isPrivate = visibility === "private";
+  // Same deal as the Live tab: this tab is unmounted while the drawer is
+  // closed, so the reader's offset is parked in the shell's bag.
+  const onScroll = useStickyScrollTop(bag, "stage.scroll", scrollRef, "bottom");
 
+  const scrolledOnce = useRef(false);
   useEffect(() => {
+    if (!scrolledOnce.current) {
+      scrolledOnce.current = true;
+      return;
+    }
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages.length, listening]);
-  // Clear any open ⋮ menu when the drawer closes (the tab stays mounted), so it
-  // never reappears stale on reopen.
+  // Deliberately NOT sticky — a stale menu anchored to an outdated rect must
+  // never come back on reopen.
   useEffect(() => {
     if (!open) setMsgMenu(null);
   }, [open]);
@@ -829,6 +923,7 @@ export function StageChatTab({
           line as the tab icons), so the messages begin right at the top here. */}
       <div
         ref={scrollRef}
+        onScroll={onScroll}
         className="flex-1 min-h-0 overflow-y-auto px-3 pt-2 pb-2 space-y-3"
       >
         {messages.map((m) =>
