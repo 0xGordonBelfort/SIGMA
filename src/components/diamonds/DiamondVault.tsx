@@ -17,7 +17,7 @@
 // and handed in via `cost`. This component never derives or defaults a price.
 // The reveal placeholder is the green Gem glyph (per-tier animated NFT videos drop in later).
 // Honors prefers-reduced-motion (beam/flash/reveal animations no-op; flow still runs).
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Coins, Gem, Info, PenSquare, PictureInPicture2, Plus, Quote, RotateCcw, ScanLine, Share2, X, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -203,6 +203,45 @@ function typingPosition(elapsed: number): { line: number; chars: number; done: b
     rem -= gap;
   }
   return { line: SCAN_LINES.length, chars: 0, done: true };
+}
+
+// ── The scan clock ──────────────────────────────────────────────────────────
+// ONE timer drives every time-derived part of the scan (the typing console AND the
+// Hold-Potential meter) instead of one 30ms interval per component. Subscribers get
+// the raw `performance.now()` and keep their OWN start time, so they stay
+// independent — the only thing they share is the wakeup.
+//
+// The rule for subscribers: map the clock to the value you actually RENDER and only
+// commit state when THAT changes. The console renders a character position and the
+// meter renders an integer percent; both change far more slowly than any tick rate,
+// so React work tracks what is visibly different rather than the timer's frequency.
+//
+// A plain timer, not rAF, on purpose: a background tab suspends rAF outright, and the
+// scan's completion (onTypingDone → the fade → the beam → the reveal) hangs off this
+// clock. A throttled timer still lands; a suspended frame callback does not.
+// Deliberately the same 30ms cadence the scan has always ticked at, so the typing is
+// SAMPLED exactly as it is today (same characters land on the same frames). The saving
+// is not a slower clock — it is one timer instead of two, plus the commit gating below.
+const SCAN_TICK_MS = 30;
+const scanClockSubs = new Set<(now: number) => void>();
+let scanClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeScanClock(fn: (now: number) => void): () => void {
+  scanClockSubs.add(fn);
+  if (!scanClockTimer) {
+    scanClockTimer = setInterval(() => {
+      const now = performance.now();
+      // Snapshot: a subscriber may unsubscribe from inside its own tick (on completion).
+      for (const sub of Array.from(scanClockSubs)) sub(now);
+    }, SCAN_TICK_MS);
+  }
+  return () => {
+    scanClockSubs.delete(fn);
+    if (!scanClockSubs.size && scanClockTimer) {
+      clearInterval(scanClockTimer);
+      scanClockTimer = null;
+    }
+  };
 }
 
 function rarityPct(o: VaultOutcome): string {
@@ -2019,10 +2058,12 @@ function VaultScanConfirmModal({
 // "linesOut" the whole log cross-fades away. aria-hidden — the outcome is announced
 // via the parent's live region.
 //
-// The cursor is derived from ELAPSED TIME (not one timer per char), so the typing
-// stays time-accurate even when a background tab throttles the interval. The log
-// scroller is pinned to the bottom each render so the active line stays visible
-// once the lines overflow the stage (they sit at the top until then).
+// The cursor is derived from ELAPSED TIME (not one timer per char) off the shared
+// scan clock, so the typing stays time-accurate even when a background tab throttles
+// the timer. State is committed only when the cursor actually moves, and the log
+// scroller is re-pinned to the bottom only when a LINE is added — the active line
+// stays visible once the lines overflow the stage (they sit at the top until then)
+// without paying a forced synchronous layout per character.
 function ScanConsole({
   outcome,
   phase,
@@ -2040,32 +2081,64 @@ function ScanConsole({
   const logRef = useRef<HTMLDivElement>(null);
   const doneRef = useRef(onTypingDone);
   doneRef.current = onTypingDone;
+  // The cursor position already COMMITTED to state, packed as line*1e4+chars. The clock
+  // ticks faster than characters appear (and does not stop during the between-line
+  // gaps), so this gates the commit: `elapsed` only enters state when the rendered
+  // position actually moves. Everything downstream reads `elapsed` exactly as before.
+  const shownRef = useRef(-1);
 
   useEffect(() => {
     if (phase !== "typing") return;
     startRef.current = performance.now();
+    shownRef.current = -1;
     setElapsed(0);
-    const iv = setInterval(() => {
-      const e = performance.now() - startRef.current;
+    let stop = () => {};
+    stop = subscribeScanClock((now) => {
+      const e = now - startRef.current;
       if (e >= TYPE_TOTAL_MS) {
+        stop();
         setElapsed(TYPE_TOTAL_MS);
-        clearInterval(iv);
         doneRef.current();
-      } else {
-        setElapsed(e);
+        return;
       }
-    }, 30);
-    return () => clearInterval(iv);
+      const p = typingPosition(e);
+      const key = p.line * 10000 + p.chars;
+      if (key === shownRef.current) return;
+      shownRef.current = key;
+      setElapsed(e);
+    });
+    return () => stop();
   }, [phase]);
 
   const pos = phase === "typing" ? typingPosition(elapsed) : { line: SCAN_LINES.length, chars: 0, done: true };
   const visibleCount = phase === "typing" ? Math.min(pos.line + 1, SCAN_LINES.length) : SCAN_LINES.length;
+  // The one line still being typed (-1 = none: the scan is done, or we are fading out).
+  // Everything before it is finished text and never changes again.
+  const activeLine = phase === "typing" && !pos.done && pos.line < SCAN_LINES.length ? pos.line : -1;
+  const doneCount = activeLine >= 0 ? activeLine : visibleCount;
+
+  // The finished lines are static, so build them once per COMPLETED LINE (21 times)
+  // rather than once per character (626 times) — a per-character commit then
+  // reconciles one <div>, not the whole log.
+  const doneLines = useMemo(
+    () =>
+      SCAN_LINES.slice(0, doneCount).map((text, i) => (
+        <div key={i} className="whitespace-pre text-green-300/90">
+          <span className="mr-1.5 text-green-400/45">›</span>
+          {text}
+        </div>
+      )),
+    [doneCount]
+  );
 
   // Keep the newest line in view once the log overflows (no-op while it fits → the
-  // lines stay anchored to the top, so typing reads top-down).
+  // lines stay anchored to the top, so typing reads top-down). Depends on the LINE
+  // COUNT, not on every render: the lines are `whitespace-pre` (never wrap), so
+  // scrollHeight can only change when a line is added. Without the dependency this
+  // read-then-write forced a synchronous layout on every character.
   useLayoutEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  });
+  }, [visibleCount]);
 
   return (
     <div
@@ -2091,17 +2164,14 @@ function ScanConsole({
         }`}
       >
         <div className="flex flex-col gap-[3px]">
-          {SCAN_LINES.slice(0, visibleCount).map((text, i) => {
-            const typing = phase === "typing" && i === pos.line && !pos.done;
-            const shownText = typing ? text.slice(0, pos.chars) : text;
-            return (
-              <div key={i} className="whitespace-pre text-green-300/90">
-                <span className="mr-1.5 text-green-400/45">›</span>
-                {shownText}
-                {typing && <span className="ml-0.5 animate-sigma-caret text-green-200">▋</span>}
-              </div>
-            );
-          })}
+          {doneLines}
+          {activeLine >= 0 && (
+            <div key={activeLine} className="whitespace-pre text-green-300/90">
+              <span className="mr-1.5 text-green-400/45">›</span>
+              {SCAN_LINES[activeLine].slice(0, pos.chars)}
+              <span className="ml-0.5 animate-sigma-caret text-green-200">▋</span>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -2111,8 +2181,9 @@ function ScanConsole({
 // The Hold-Potential meter. During the typing scan it fills in real time toward the
 // outcome's score (the % counting up); once the scan finishes it LOCKS at the final
 // percentage, and at the reveal it reads "Max AI Analysis Complete". Self-contained (its
-// own elapsed timer) so its ~30ms ticks don't re-render the whole Vault, and time-driven
-// (performance.now) so it stays accurate under background-tab throttling. A premium bar:
+// own elapsed state, off the shared scan clock) so its ticks don't re-render the whole
+// Vault, and time-driven (performance.now) so it stays accurate under background-tab
+// throttling. A premium bar:
 // gradient fill + glow + glassy top highlight + a glowing scan-head + a shimmer sweep.
 function HoldPotentialMeter({
   phase,
@@ -2128,17 +2199,30 @@ function HoldPotentialMeter({
 }) {
   const [elapsed, setElapsed] = useState(0);
   const startRef = useRef(0);
+  // The bar renders one INTEGER percent, which moves ~5×/second at most — so commit
+  // `elapsed` only when that integer changes, not on every tick. `pct` is read through
+  // a ref because it flips mid-scan (neutral "analyzing" target → the server's real
+  // score) and the gate has to be judged against the current target.
+  const pctRef = useRef(pct);
+  pctRef.current = pct;
+  const shownRef = useRef(-1);
 
   useEffect(() => {
     if (phase !== "typing") return;
     startRef.current = performance.now();
+    shownRef.current = -1;
     setElapsed(0);
-    const iv = setInterval(() => {
-      const e = performance.now() - startRef.current;
-      setElapsed(Math.min(e, TYPE_TOTAL_MS));
-      if (e >= TYPE_TOTAL_MS) clearInterval(iv);
-    }, 30);
-    return () => clearInterval(iv);
+    let stop = () => {};
+    stop = subscribeScanClock((now) => {
+      const e = Math.min(now - startRef.current, TYPE_TOTAL_MS);
+      const next = Math.round(pctRef.current * Math.min(1, e / TYPE_TOTAL_MS));
+      if (next !== shownRef.current) {
+        shownRef.current = next;
+        setElapsed(e);
+      }
+      if (e >= TYPE_TOTAL_MS) stop();
+    });
+    return () => stop();
   }, [phase]);
 
   // Ramp to pct over the typing duration; locked at pct once typing is done.
