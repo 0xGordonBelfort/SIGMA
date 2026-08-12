@@ -90,7 +90,24 @@ interface Placed {
   calledAt: number;
 }
 
-export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }) {
+export default function Tv2Chart({
+  series,
+  ui,
+  wheelScrollsPage = false,
+}: {
+  series: Series;
+  ui: ChartUi;
+  /** Set on a mount that lives inside a SCROLLING page (the expanded
+   *  /trade-view-v2 view). lightweight-charts calls preventDefault() on every
+   *  wheel event over the chart while its mouseWheel handlers are on, so on a
+   *  page whose chart card fills most of the fold the wheel is swallowed and
+   *  the document cannot scroll to the cards below it. This frees the wheel —
+   *  and ONLY the wheel: drag-to-pan, pinch, axis-drag scaling and
+   *  double-click reset all stay on. Default false, so the fixed-height
+   *  mounts (dock ticket, live room, swap panel) keep wheel zoom exactly as
+   *  it is. Same opt-in TradingViewCandles carries as `wheelScrollsPage`. */
+  wheelScrollsPage?: boolean;
+}) {
   const TOKEN = useTv2Display();
   // Emoji fallback for the creator-perch bubble when the token has no art.
   const launch = useTv2Launch();
@@ -202,16 +219,28 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
           },
       // Wheel/touch pan + zoom ON (founder 2026-08-10: the chart wasn't
       // scrollable at all — both were hard-disabled). vertTouchDrag stays
-      // off so touch page-scrolling over the chart still works; mirrors
-      // TradingViewCandles' working config.
+      // off so touch page-scrolling over the chart still works.
+      //
+      // `wheelScrollsPage` is the ONE amendment (founder 2026-08-12: "make
+      // the page scrollable so all features and metrics are visible"). A
+      // pane widget preventDefault()s any wheel event it handles, so with
+      // BOTH mouseWheel flags on the chart ate every wheel tick over its
+      // canvas — 46% of the fold at 1440×790 — and the document could not
+      // reach About / Holders / Audit / Recent callouts. Both flags have to
+      // drop together: lightweight-charts routes deltaX through
+      // handleScroll.mouseWheel and deltaY through handleScale.mouseWheel,
+      // and a trackpad swipe carries both, so leaving either on re-arms the
+      // preventDefault. This is exactly TradingViewCandles' wheelScrollsPage
+      // config; every other pan/zoom affordance is untouched, and the
+      // fixed-height mounts (default false) keep wheel zoom.
       handleScroll: {
-        mouseWheel: true,
+        mouseWheel: !wheelScrollsPage,
         pressedMouseMove: true,
         horzTouchDrag: true,
         vertTouchDrag: false,
       },
       handleScale: {
-        mouseWheel: true,
+        mouseWheel: !wheelScrollsPage,
         pinch: true,
         axisPressedMouseMove: true,
         axisDoubleClickReset: true,
@@ -282,7 +311,7 @@ export default function Tv2Chart({ series, ui }: { series: Series; ui: ChartUi }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chartType, showVolume]);
+  }, [chartType, showVolume, wheelScrollsPage]);
 
   // `crosshairMarkerVisible` is baked in at series-construction time above, so
   // toggling the crosshair in line mode did nothing until the chart happened to

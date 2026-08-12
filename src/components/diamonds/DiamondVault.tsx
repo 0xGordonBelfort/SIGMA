@@ -1032,7 +1032,33 @@ export function DiamondVault({
   const recentBubble = compact ? null : (
     <aside className={`hidden flex-col ${BUBBLE} lg:flex`}>
       <PanelTitle>Recent Reveals</PanelTitle>
-      <div className="mt-3 flex flex-col gap-1.5">
+      {/* THE FEED SCROLLS INSIDE ITS OWN BUBBLE — it does not set the page's height.
+          This rail is the only cell in the vault grid whose height is DATA-driven: the
+          grid is `items-stretch`, so the row is as tall as its tallest cell, and one
+          more reveal made the whole page taller. Measured at 1440×790 before this: the
+          seeded 15 rows gave the rail an 835px natural height (the other two cells are
+          637.5 and 147.5), which set the grid to 835 and the document to 1130px against
+          a 790px viewport. Decoupled, the grid falls to the Rarity Table's 637.5 and the
+          document to 932 — 198px of page scroll removed without touching a single row.
+          It is also the only cell that can never fit by construction: the list grows
+          with every scan (and the running cap is 13 while the seed ships 15), so no
+          fixed height could ever show "all" of it.
+
+          WHY absolute-inside-relative and not just `flex-1 min-h-0 overflow-y-auto`:
+          verified in Chrome, the plain flex version leaves the grid at 835. A flex
+          container's max-content height still counts each item's content height, so an
+          in-flow list keeps inflating the row it is supposed to be scrolling inside; it
+          only scrolls once something else has already decided the height. Taking the
+          list out of flow is what actually breaks that circularity.
+
+          The min-height is a floor, not a target (well under the 637.5 the Rarity Table
+          already imposes, so it never becomes the thing dictating the row): it stops the
+          rail collapsing to an unusable sliver if the layout beside it ever shrinks.
+          Both popovers a row can open — DiamondProfileCard and DiamondActionsMenu — are
+          portaled to <body> with position:fixed, so the new scroll container clips
+          neither. */}
+      <div className="relative mt-3 min-h-[180px] flex-1">
+      <div className="absolute inset-0 flex flex-col gap-1.5 overflow-y-auto">
         {/* Honest prod empty state (no demo seed rows) — the DiamondsRail
             empty-strip grammar. The viewer's wins still prepend live. */}
         {reveals.length === 0 ? (
@@ -1084,6 +1110,7 @@ export function DiamondVault({
             </DiamondProfileCard>
           );
         })}
+      </div>
       </div>
     </aside>
   );

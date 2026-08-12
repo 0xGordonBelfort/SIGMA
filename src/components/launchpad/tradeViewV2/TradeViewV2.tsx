@@ -1328,8 +1328,14 @@ function ChartPanel({
         )}
       </div>
 
-      {/* Real TradingView chart + coordinate-mapped callout bubbles */}
-      <Tv2Chart series={series} ui={ui} />
+      {/* Real TradingView chart + coordinate-mapped callout bubbles.
+          wheelScrollsPage: this is the one mount that lives inside a
+          SCROLLING document — the 430px chart pane covers the whole lower
+          half of the fold at 1440×790, and while the chart handled the wheel
+          it preventDefault()ed every tick there, so About / Holders / Audit /
+          Recent callouts were unreachable by scrolling. Drag-to-pan, pinch,
+          axis-drag and double-click-reset are unchanged. */}
+      <Tv2Chart series={series} ui={ui} wheelScrollsPage />
     </div>
   );
 }
