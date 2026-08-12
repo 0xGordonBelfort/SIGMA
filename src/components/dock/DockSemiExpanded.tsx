@@ -446,9 +446,17 @@ const HERO_BAND_H = 36;
 
 /** The windows the full V2 offers (TV2_TF / TV2_RANGE_PARAM keys). The
  *  dock exposes the same set so expanding never changes the window under
- *  the user. */
-const DOCK_RANGES = ["1D", "5D", "1M", "3M", "1Y"] as const;
-type DockRange = (typeof DOCK_RANGES)[number];
+ *  the user.
+ *
+ *  ⚠️ EXPORTED (2026-08-11, founder: the live room / DEX drawer chart's time
+ *  control must live ONLY in the top-left arrow tool). This array IS the
+ *  vocabulary the card's series actually supports — every key here is a key
+ *  of TV2_RANGE_PARAM (useTv2Series), of TV2_TF (the procedural fallback) and
+ *  of the demo RANGE_BUCKETS. An outside owner of the range must therefore
+ *  pick from THIS list; anything else silently falls back to 24h/1D and the
+ *  control would be labelling a window the series is not drawing. */
+export const DOCK_RANGES = ["1D", "5D", "1M", "3M", "1Y"] as const;
+export type DockRange = (typeof DOCK_RANGES)[number];
 
 /** Stable empty callouts array — the dock chart doesn't render callout
  *  bubbles, and a fresh [] each render would re-run useTv2Series' layer
@@ -1892,10 +1900,55 @@ function DockRangePills({
  *  with the SAME object on both, or it dies at runtime (it already did once).
  *  The card is a flex COLUMN with `flex-1 min-h-0`: give it a parent with a
  *  real height (a flex/grid box or an inset-0 layer), not an auto-height div,
- *  or the canvas has nothing to grow into. */
-export function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
+ *  or the canvas has nothing to grow into.
+ *
+ *  ⚠️ THE RANGE IS OPTIONALLY CONTROLLED (2026-08-11, founder: "remove the
+ *  redundant time selector in the top-right corner of the chart panels … the
+ *  time control must be handled exclusively by the extendable arrow tool in
+ *  the top-left"). The two new props are a PAIR and must be passed together:
+ *
+ *    hideRangePills  — drop DockRangePills from the price header.
+ *    range/onRangeChange — hand the window to an OUTSIDE owner.
+ *
+ *  Passing `hideRangePills` WITHOUT `range` strands this card on a permanent
+ *  "1D" with no reachable setter: the pills were the only thing calling
+ *  setRange, and `range` feeds useTv2Series directly. That is the whole trap —
+ *  hiding the control without moving it makes the chart's window
+ *  UNCONTROLLABLE, which is strictly worse than the redundancy it removes.
+ *  The dev-time invariant below shouts if anyone does it anyway.
+ *
+ *  BOTH DEFAULT TO TODAY'S BEHAVIOUR — pills shown, range owned here — so the
+ *  DOCK'S OWN semi-expanded modal (which passes neither, one call site below)
+ *  is untouched: there the pills are the only time control and must stay. */
+export function DockTokenChartCard({
+  token,
+  hideRangePills = false,
+  range: controlledRange,
+  onRangeChange,
+}: {
+  token: Tv2TokenData;
+  /** Suppress the top-right range pills. Live-room / DEX-drawer mounts only —
+   *  they move the window onto ChartSurface's top-left arrow tool. */
+  hideRangePills?: boolean;
+  /** Externally-owned window. Same controlled/uncontrolled idiom
+   *  LaunchMiniChart already uses (`controlledRange ?? internalRange`). */
+  range?: DockRange;
+  onRangeChange?: (r: DockRange) => void;
+}) {
   const l = token.launch;
-  const [range, setRange] = useState<DockRange>("1D");
+  const [internalRange, setInternalRange] = useState<DockRange>("1D");
+  const range = controlledRange ?? internalRange;
+  const setRange = onRangeChange ?? setInternalRange;
+  if (
+    process.env.NODE_ENV !== "production" &&
+    hideRangePills &&
+    controlledRange == null
+  ) {
+    console.error(
+      "[DockTokenChartCard] hideRangePills without `range`: the chart window " +
+        "is now stuck on 1D with no control anywhere. Pass range + onRangeChange."
+    );
+  }
   const mcapScale =
     l.priceUsd > 0 && l.marketCapUsd > 0 ? l.marketCapUsd : null;
   const real = useTv2Series(l.mint, range, mcapScale, NO_CALLOUTS);
@@ -1909,7 +1962,8 @@ export function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
   // Static, control-less ChartUi for the compact mount: V2's default look
   // (candles + grid + volume + crosshair, MCap axis), no indicator/callout
   // chrome — the ⤢ Expand is where the full controls live. Only the active
-  // range label tracks the pills.
+  // range label tracks the selected window — wherever that window is owned
+  // (these pills in the dock's own modal, ChartSurface's arrow tool elsewhere).
   const ui = useMemo<ChartUi>(
     () => ({
       chartType: "candles",
@@ -1991,7 +2045,14 @@ export function DockTokenChartCard({ token }: { token: Tv2TokenData }) {
             </span>
           )}
         </div>
-        <DockRangePills value={range} onChange={setRange} />
+        {/* THE window control — top-right — for the DOCK'S OWN modal, where it
+            is the only one there is. Suppressed at the live-room and DEX-drawer
+            mounts (hideRangePills), which hand the same window to
+            ChartSurface's top-left arrow tool instead so one chart never
+            carries two time selectors. */}
+        {!hideRangePills && (
+          <DockRangePills value={range} onChange={setRange} />
+        )}
       </div>
 
       {/* CHART — the real lightweight-charts engine, and the ONE element in

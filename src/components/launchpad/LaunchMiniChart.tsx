@@ -160,7 +160,8 @@ export function LaunchMiniChart({
   // of the candlestick fallback. The line/area render lives in the shared
   // <TokenAreaSparkline/> so the launch rail, detail modal, and live-room DEX
   // trade sheet all draw the exact same chart.
-  const seriesToUse = series && series.length >= 2 ? series : live.priceSeries;
+  const usingCallerSeries = !!(series && series.length >= 2);
+  const seriesToUse = usingCallerSeries ? series! : live.priceSeries;
   const hasSeries = !!seriesToUse && seriesToUse.length >= 2;
 
   const isInteractive = !!onExpand;
@@ -209,8 +210,15 @@ export function LaunchMiniChart({
 
         {/* Range badge — small, bottom-right corner. Hidden when
             the timeframe-tabs row below is visible (the active tab
-            already communicates the current range). */}
-        {hasSeries && !showTimeframeTabs && (
+            already communicates the current range).
+            ALSO hidden when the caller supplied the series (2026-08-11): then
+            `range` did NOT fetch what is drawn — useTokenChart's result is
+            discarded — so the badge would be asserting a window nothing
+            computed. The live DEX drawer's prediction-market chart is exactly
+            that case: eight hard-coded yes-probability samples with no
+            timestamps, printed under a "24H" that means nothing. A chart with
+            no time control must not claim a period. */}
+        {hasSeries && !showTimeframeTabs && !usingCallerSeries && (
           <span
             className="absolute bottom-1.5 right-2 text-[9px] uppercase font-extrabold tracking-wider text-ink-400 tabular-nums pointer-events-none"
             aria-hidden
