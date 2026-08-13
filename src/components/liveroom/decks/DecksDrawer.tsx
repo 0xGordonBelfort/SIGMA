@@ -77,7 +77,6 @@ import {
   ChartSurface,
   type ChartToken,
 } from "@/components/liveroom/content/ContentSlot";
-import { type ChartType } from "@/components/charts/TradingViewCandles";
 import {
   liveFairLaunches,
   activePresales,
@@ -3464,18 +3463,33 @@ function DetailView({
   const fullBleed = isToken && chartOnly;
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
   const tone = isToken ? subject.tone : "green";
-  // Which way the detail chart is currently drawn. The surface owns the state
-  // and reports it up; we only need it to retire our top-right MC readout
-  // while the candles chrome prints the same figure top-left.
-  const [detailChartType, setDetailChartType] = useState<ChartType>("line");
-  // Chart identity for the full ChartSurface (seed drives the synthetic OHLC/line
-  // exactly like the room's Chart mode).
+  /* Chart identity for the full ChartSurface (seed drives the synthetic
+     OHLC/line exactly like the room's Chart mode) — PLUS the four metric
+     fields ChartToken already carries.
+     ⚠️ THOSE FOUR ARE WHAT DRESSES THE LINE CHART (founder 2026-08-13: "MCap in
+     the top-left, and the three small metrics (Price, 24h Vol, Holders) in a
+     neat strip along the bottom … applies to BOTH the default green line chart
+     AND when switched to candles"). ChartSurface has carried that exact chrome
+     for the room since 2026-08-07 — the MCap header and a Price / 24h Vol /
+     Holders strip built from DockTokenChartCard's OWN exported StripStat and
+     its own formatters (fmtUsdCompact / tv2FmtPrice / fmtCount) — and it was
+     dormant here for one reason only: this object omitted the figures, so the
+     `chart?.marketCapUsd != null` gate never opened. Supplying them is the
+     whole fix; nothing about that chrome is rebuilt, re-styled or re-formatted
+     locally, which is the instruction ("Do not build a new version").
+     The same gate ALSO stands the chrome down on candles (`!cardActive`),
+     where DockTokenChartCard prints the identical header + strip itself — so
+     market cap renders exactly ONCE in either mode. */
   const chartToken: ChartToken | null = isToken
     ? {
         seed: subject.launch.mint,
         up: subject.launch.change24h >= 0,
         priceUsd: subject.launch.priceUsd,
         ticker: subject.launch.ticker,
+        marketCapUsd: subject.launch.marketCapUsd,
+        change24h: subject.launch.change24h,
+        volumeUsd24h: subject.launch.volumeUsd24h,
+        holders: subject.launch.holders,
       }
     : null;
 
@@ -3483,41 +3497,34 @@ function DetailView({
     <div className="flex-1 min-h-0 flex flex-col">
       {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles. */}
       {subject.kind === "token" ? (
-        // CTA layout  → single scroll region: the chart fills the initial
-        //               viewport, the stats grid sits BELOW the fold.
-        // FULL BLEED  → no scroller at all. The chart is the only child and it
-        //               takes the whole region; the numbers ride ON it. A
-        //               scroller here would be dead weight — there is nothing
-        //               left below the fold to scroll to — and it was the
-        //               reason the chart used to render as a sliver: its
-        //               min-h-[200px] box was TALLER than the 78px the drawer
-        //               can give it at 1440×790, so the visible part was the
-        //               top third of a chart and every metric was off-screen.
-        <div
-          className={cn(
-            "flex-1 min-h-0",
-            fullBleed ? "flex flex-col" : "overflow-y-auto"
-          )}
-        >
+        // ONE layout for both routes now — a plain flex column, no scroller.
+        // It used to fork: FULL BLEED took the whole region, while the CTA
+        // route was an `overflow-y-auto` scroller with the chart pinned to the
+        // visible height and a 206px stats grid parked below the fold
+        // (measured: clientHeight 263 vs scrollHeight 469 at 1440×790).
+        // That grid is gone — its Market cap / 24h / Price / 24h volume /
+        // Holders cells are the very figures the chart now prints in its own
+        // header and strip, and keeping both would have stated the same six
+        // numbers twice through two different formatter sets. With nothing
+        // left below the fold the scroller is dead weight, so both routes are
+        // the same non-scrolling column and the chart takes the region.
+        <div className="flex-1 min-h-0 flex flex-col">
           {/* Chart — the app's FULL ChartSurface: green line + grid + the same
               top-bar tools (drawing / indicators / chart type + timeframe) as
               the room's expanded chart view. Opens on the green line
               (initialChartType="line").
-              CTA layout: h-full pins it to EXACTLY the visible height so the
-              whole chart (incl. its bottom axis) is in view and the metrics
-              below start off-screen; min-h is a small floor only.
-              FULL BLEED: `flex-1 min-h-0` instead — it takes the region's real
+              `flex-1 min-h-0` on BOTH routes: it takes the region's real
               height, whatever that is, and NO min-height floor, because a floor
               taller than the drawer is exactly what clipped the chart before.
+              The CTA route's old `h-full min-h-[200px]` measured the SAME 263px
+              here at 1440×790 (it was h-full of the scroller) but carried that
+              200px floor, so on a short viewport it could out-size its box
+              again — and it only ever needed a fixed height to push the stats
+              grid below the fold, which no longer exists.
               pl-2.5 gives the chart the SAME 10px left cushion as the + icon in
               the toolbar above (the toolbar row is px-2.5) so the line doesn't
               bleed into the drawer edge and lines up with the other UI. */}
-          <div
-            className={cn(
-              "relative pl-2.5",
-              fullBleed ? "flex-1 min-h-0" : "w-full h-full min-h-[200px]"
-            )}
-          >
+          <div className="relative pl-2.5 flex-1 min-h-0">
             {/* key by mint so switching tokens (incl. deep-links) remounts the
                 chart on the new symbol instead of keeping the prior ticker. */}
             <ChartSurface
@@ -3531,30 +3538,33 @@ function DetailView({
               // line down (founder 2026-08-11) — THIS chart only. On candles
               // the trading card's own MCap header takes that corner, so the
               // arrow drops back down to 42px.
+              // ⚠️ UNMOVED by the 2026-08-13 pass. The MCap header the LINE
+              // chart just gained does NOT push the arrow down: `cornerControls`
+              // also tells the surface to hang that header off the arrow's own
+              // row (last child, so the tools slide it right when they open).
+              // Stacking them was tried and is impossible here — 21px header +
+              // 28px arrow + 23px strip does not fit the 78px this chart gets
+              // on the CTA route at 1440×790, and the arrow landed on the strip.
               cornerControls
               // The chart-type dropdown PORTALS out of this sheet (fixed,
-              // z-[210]). It has to: this chart sits in the sheet's
-              // `overflow-y-auto` region and the Buy CTA is a `shrink-0`
-              // footer directly below it, so the panel's bottom row (the
-              // timeframe cycle) was both clipped by the scroller and covered
-              // by the Buy button — elementFromPoint on it returned the CTA.
-              // The footer is untouched; only the panel moved out of its way.
-              // STILL REQUIRED on the full-bleed route, where neither the
-              // scroller nor the CTA exists: the drawer SHELL is
-              // `overflow-hidden` and the room frame clips everything, so an
-              // in-flow panel opening off a 147px-tall chart would be cut off
-              // by the shell instead. Portaling is what makes the timeframe
-              // row reachable at all at that height.
+              // z-[210]). It has to: the drawer SHELL is `overflow-hidden` and
+              // the room frame clips everything, so an in-flow panel opening
+              // off a 147px-tall chart is cut off by the shell. On the CTA
+              // route the Buy button — a `shrink-0` footer directly below the
+              // chart — also covered the panel's bottom row (the timeframe
+              // cycle); elementFromPoint on it returned the CTA. Portaling is
+              // what makes the timeframe row reachable at all at that height.
               portalMenus
               // CANDLES → the Docking Station's own semi-expanded trading
               // card, mounted whole: its MCap/24h price header, its range
               // pills, its real chart canvas and its Price / 24h Vol / Holders
               // strip. THE ROW, not five formatted figures — the card resolves
               // its own series off the launch (founder 2026-08-11: reuse the
-              // existing implementation, do not build a new version). LINE is
-              // untouched: the green line chart is what this sheet opens on.
+              // existing implementation, do not build a new version). LINE now
+              // wears the SAME header + strip, from ChartSurface's own copy of
+              // that chrome (the exported StripStat and the exact same
+              // formatters) — see the chartToken note above.
               candleLaunch={subject.launch}
-              onChartTypeChange={setDetailChartType}
             />
 
             {/* The bolt's CONFIRMED fill, marked on the chart it was made
@@ -3606,144 +3616,38 @@ function DetailView({
               </div>
             )}
 
-            {/* Compact market readout — top-right corner. Market cap + 24h
-                change, kept subtle (small text on a faint blurred chip) so it
-                doesn't fight the chart. Non-interactive so it never blocks a
-                pan/scroll gesture over the chart.
-                LINE ONLY: on candles the surface swaps in the semi-expanded
-                trading card, whose own price header prints these same two
-                facts in the top-LEFT — so keeping this up would print market
-                cap twice on one chart. `detailChartType` is fed by the
-                surface's onChartTypeChange, which is the only reason this
-                component tracks the chart type at all. */}
-            <div
-              className={cn(
-                "pointer-events-none absolute right-[21px] top-1.5 z-[60] flex flex-col items-end gap-0.5 rounded-lg bg-black/40 px-2 py-1 backdrop-blur-sm",
-                detailChartType === "candles" && "hidden"
-              )}
-            >
-              <div className="flex items-baseline gap-1 leading-none">
-                <span className="text-[8px] font-bold uppercase tracking-wider text-ink-500">
-                  MC
-                </span>
-                <span className="text-[11px] font-extrabold tabular-nums text-white">
-                  {fmtCompactUsd(subject.launch.marketCapUsd)}
-                </span>
-              </div>
-              <span
-                className={cn(
-                  "text-[10px] font-extrabold leading-none tabular-nums",
-                  subject.launch.change24h >= 0
-                    ? "text-green-400"
-                    : "text-rose-400"
-                )}
-              >
-                {fmtPct(subject.launch.change24h)}
-              </span>
-            </div>
+            {/* ── EVERY BESPOKE READOUT THAT USED TO SIT ON THIS CHART IS GONE
+                (founder 2026-08-13: "Remove all the messy metrics and UI that
+                are currently cluttering the bottom of the chart. Make the chart
+                look clean and full.") Four things were deleted here, and the
+                fact each carried is either on the chart's own chrome now or one
+                tap back on the card that opened this view:
 
-            {/* ── KEY METRICS, OVERLAID — full-bleed only ──────────────────
-                The founder's "keep the market cap, volume and other key
-                metrics visible" with the grid's 206px of real estate given
-                back to the chart. Same blurred-plate grammar as the MC chip
-                directly above it and as the room chart's own overlays: a
-                floating chip, not a bar — BOTTOM-LEFT, mirroring the MC
-                readout's top-right, so together they frame the plot instead
-                of boxing it in.
-                It is deliberately NOT full width: the chart's time axis runs
-                along this edge and its newest (right-hand) labels are the
-                ones anyone reads, so the plate shrink-wraps its four cells
-                and leaves that end of the axis — and the whole right-hand
-                price scale — uncovered.
-                pointer-events-none: this sits over a pannable chart and must
-                never eat a drag. z-[60] matches the MC chip (under the buy
-                marker's z-[65], which is a record of a real fill and outranks
-                a readout).
-                MC and 24h are NOT repeated here — they are the chip above.
-                LINE ONLY, for the same reason the chip is: on candles the
-                dock card underneath prints Price / 24h Vol / Holders in its
-                own stat strip. */}
-            {fullBleed && (
-              <div
-                className={cn(
-                  "pointer-events-none absolute bottom-1.5 left-1.5 z-[60] flex items-stretch divide-x divide-white/10 rounded-lg bg-black/45 backdrop-blur-sm",
-                  detailChartType === "candles" && "hidden"
-                )}
-                data-testid="deck-chart-stat-rail"
-              >
-                <ChartStat
-                  label="Price"
-                  value={fmtPrice(subject.launch.priceUsd)}
-                />
-                <ChartStat
-                  label="24h vol"
-                  value={fmtCompactUsd(subject.launch.volumeUsd24h)}
-                />
-                <ChartStat
-                  label="Holders"
-                  value={subject.launch.holders.toLocaleString()}
-                />
-                <ChartStat
-                  label="Bonding"
-                  value={`${bondingPct(subject.launch)}%`}
-                />
-              </div>
-            )}
+                  · top-RIGHT MC + 24h chip  → the MCap header, top-LEFT, in
+                    BOTH modes. That chip existed only because the line chart
+                    had no header; it was already `hidden` on candles to stop
+                    market cap printing twice, and with the line chart now
+                    carrying the same header it would have printed twice in the
+                    OTHER mode instead. One readout, one corner, one mode-
+                    independent position.
+                  · bottom-LEFT four-cell rail (Price / 24h vol / Holders /
+                    Bonding) → the Price / 24h Vol / Holders strip along the
+                    bottom, in BOTH modes.
+                  · candles-only Bonding chip, top-right → the founder's list is
+                    MCap + those three, and the two modes must look the same;
+                    bonding is still on the cue card you tapped to get here (the
+                    CueLcd on its MC eyeline) and in the pool/presale views.
+                  · the 206px below-the-fold Metric grid on the CTA route → all
+                    six of its cells are now either on the chart or, for
+                    Bonding, on that card.
 
-            {/* CANDLES — the dock card mounted underneath already carries
-                MCap + 24h in its price header and Price / 24h Vol / Holders in
-                its stat strip. The ONE figure it has no cell for is BONDING,
-                so that is the one — and only — plate that stays up, in the
-                top-right corner the card leaves empty (its range pills are
-                suppressed at this mount). Printing the other five again is the
-                exact duplication the LINE-only rules above exist to prevent. */}
-            {fullBleed && detailChartType === "candles" && (
-              <div
-                className="pointer-events-none absolute right-[21px] top-1.5 z-[60] flex items-baseline gap-1 rounded-lg bg-black/40 px-2 py-1 leading-none backdrop-blur-sm"
-                data-testid="deck-chart-bonding-chip"
-              >
-                <span className="text-[8px] font-bold uppercase tracking-wider text-ink-500">
-                  Bonding
-                </span>
-                <span className="text-[11px] font-extrabold tabular-nums text-white">
-                  {bondingPct(subject.launch)}%
-                </span>
-              </div>
-            )}
+                Formatting is no longer done twice, either: the surviving chrome
+                is ChartSurface's, which formats through fmtUsdCompact /
+                tv2FmtPrice / fmtCount — the dock card's OWN helpers — so line
+                and candles cannot disagree about a figure. The drawer's local
+                fmtCompactUsd / fmtPrice / fmtPct stay for the list rows, pool
+                and prediction views that still use them. ── */}
           </div>
-
-          {/* Metrics — below the fold; scroll down to reveal. Full bleed has
-              no fold and no scroller: these same figures are on the chart. */}
-          {!fullBleed && (
-          <div className="px-3 pt-3 pb-1">
-            <div className="grid grid-cols-2 gap-2">
-              <Metric
-                label="Market cap"
-                value={fmtCompactUsd(subject.launch.marketCapUsd)}
-                big
-              />
-              <Metric
-                label="24h"
-                value={fmtPct(subject.launch.change24h)}
-                tone={subject.launch.change24h >= 0 ? "green" : "rose"}
-                big
-              />
-              <Metric label="Price" value={fmtPrice(subject.launch.priceUsd)} />
-              <Metric
-                label="24h volume"
-                value={fmtCompactUsd(subject.launch.volumeUsd24h)}
-              />
-              <Metric
-                label="Holders"
-                value={subject.launch.holders.toLocaleString()}
-              />
-              <Metric
-                label="Bonding"
-                value={`${bondingPct(subject.launch)}%`}
-              />
-            </div>
-          </div>
-          )}
         </div>
       ) : (
         // Market (prediction) — a simple green probability line + its metrics.
@@ -3816,24 +3720,11 @@ function DetailView({
   );
 }
 
-/** One cell of the full-bleed chart's overlaid metric plate. Deliberately NOT
- *  <Metric>: that one is a bordered ink-950 CARD, and four of those floating on
- *  a chart would read as a row of tiles parked on top of it. This is text on
- *  the shared blurred plate — label over value, hairline-divided from its
- *  neighbours — the same shape DockTokenChartCard's stat strip uses under its
- *  own chart. */
-function ChartStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="px-2 py-1">
-      <div className="text-[8px] font-bold uppercase tracking-wider leading-none text-ink-500">
-        {label}
-      </div>
-      <div className="mt-0.5 text-[11px] font-extrabold tabular-nums leading-none text-white">
-        {value}
-      </div>
-    </div>
-  );
-}
+/* ⚠️ The private `ChartStat` cell is GONE (2026-08-13). It was a local
+   approximation of DockTokenChartCard's stat cell, drawn on a blurred plate
+   over the full-bleed chart. The chart now renders the card's ACTUAL exported
+   StripStat, so a second cell component that merely resembled it was the exact
+   "do not build a new version" duplication this pass removes. */
 
 function Metric({
   label,
