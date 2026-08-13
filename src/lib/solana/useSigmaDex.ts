@@ -24,6 +24,10 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { NoWalletError, NotConfiguredError, TxError, type SigmaTxResult } from "./useSigma";
 import {
+  priorityFeeSolToMicroLamportsPerCu,
+  type TradeExecutionOverrides,
+} from "@/lib/launchpad/sniperMode";
+import {
   isDexConfigured,
   missingDexEnvKeys,
   deriveDexConfig,
@@ -81,11 +85,20 @@ async function fetchDexConfigCached(
 }
 
 /** Sign + send + confirm, reusing the window signer. Mirrors useSigma's
- *  sendInstructions (standard path, no sniper fan-out). */
+ *  sendInstructions (standard path, no sniper fan-out).
+ *
+ *  `execution.priorityFeeSol` pins the compute-unit price for this one trade
+ *  (the ⚡ Quick Buy panel's figure); omitted, the modest module default is
+ *  used exactly as before. `execution.mevProtection` is deliberately NOT
+ *  consulted here: this sender broadcasts over the public RPC and has no
+ *  bundle/relay route at all, so there is no honest way to act on it — and
+ *  charging a relay tip on a path that cannot protect the trade would be the
+ *  same lie sniperMode.ts already refuses to tell. */
 async function sendDexTx(
   connection: Connection,
   instructions: TransactionInstruction[],
-  payerAddress: string
+  payerAddress: string,
+  execution?: TradeExecutionOverrides
 ): Promise<string> {
   let blockhash: { blockhash: string; lastValidBlockHeight: number };
   try {
@@ -99,7 +112,10 @@ async function sendDexTx(
   });
   tx.add(
     ComputeBudgetProgram.setComputeUnitPrice({
-      microLamports: DEX_PRIORITY_FEE_MICROLAMPORTS,
+      microLamports:
+        execution?.priorityFeeSol !== undefined
+          ? priorityFeeSolToMicroLamportsPerCu(execution.priorityFeeSol)
+          : DEX_PRIORITY_FEE_MICROLAMPORTS,
     }),
     ...instructions
   );
@@ -147,6 +163,9 @@ export interface DexSwapOpts {
   minOut?: bigint;
   /** Slippage tolerance % used to derive min-out from the quote (default 1). */
   slippagePct?: number;
+  /** Execution preferences for THIS swap. Only `priorityFeeSol` is actionable
+   *  on the AMM path — see sendDexTx. */
+  execution?: TradeExecutionOverrides;
   /** Referrer SOL recipient (app-supplied). Omit → folds to House on-chain. */
   referrer?: PublicKey | null;
 }
@@ -317,7 +336,7 @@ export function useSigmaDex(): UseSigmaDexApi {
           solToToken,
         }),
       ];
-      const signature = await sendDexTx(connection, ixs, payer);
+      const signature = await sendDexTx(connection, ixs, payer, opts.execution);
       return { signature, mint: mint.toBase58() };
     },
     [connection, requirePayer, requirePool, requireTreasury]

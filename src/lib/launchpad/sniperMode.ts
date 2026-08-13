@@ -74,12 +74,49 @@ function solToMicroLamportsPerCu(sol: number): number {
   return Math.round((Math.max(0, sol) * MICROLAMPORTS_PER_SOL) / ASSUMED_COMPUTE_UNITS);
 }
 
+/** A per-trade SOL priority-fee budget as a compute-unit price. Floors at 1
+ *  µLamport/CU — the same floor getComputeUnitPriceMicroLamports() applies —
+ *  so a budget of 0 means "pay the network minimum", never "fall back to a
+ *  tier price the user didn't ask for". */
+export function priorityFeeSolToMicroLamportsPerCu(sol: number): number {
+  return Math.max(1, solToMicroLamportsPerCu(sol));
+}
+
+/* ── Per-trade execution overrides ────────────────────────────────────
+ *
+ * The execution settings a user picks in the ⚡ Quick Buy panel belong to the
+ * TRADE THEY ARE ABOUT TO MAKE, not to a global the tx builder happens to
+ * read on its way past. A surface that owns a one-tap purchase (the live
+ * room's bolt) passes them down explicitly, so what the panel says is what
+ * the transaction does.
+ *
+ * Every field is optional and OMITTING THE OBJECT ENTIRELY REPRODUCES THE
+ * EXISTING BEHAVIOUR EXACTLY — the global priorityFee store for the fee, the
+ * global quickbuy read for MEV. Existing callers are unchanged. */
+export interface TradeExecutionOverrides {
+  /** Priority-fee budget for THIS trade, in SOL. Replaces the value the
+   *  priorityFee store would have derived. */
+  priorityFeeSol?: number;
+  /** MEV-protection preference for THIS trade. Replaces the global quickbuy
+   *  read — but is still subject to the relay check below: an unconfigured
+   *  relay cannot protect anything and must not be tipped as though it had. */
+  mevProtection?: boolean;
+}
+
 /** Resolve the execution plan for a trade. With no preset (or a non-sniper
  *  preset) this returns the EXACT current behaviour — single RPC send at the
- *  user's configured priority fee — so normal trades are unchanged. */
+ *  user's configured priority fee — so normal trades are unchanged.
+ *  `overrides` lets the calling surface pin the fee / MEV preference for one
+ *  specific trade; omitted, both fall back to the global stores as before. */
 export function resolveSniperPlan(
-  preset: TradePreset = getActivePreset()
+  preset: TradePreset = getActivePreset(),
+  overrides: TradeExecutionOverrides = {}
 ): SniperExecutionPlan {
+  // The caller's per-trade budget wins over the global priorityFee store.
+  const baseComputeUnitPrice =
+    overrides.priorityFeeSol !== undefined
+      ? priorityFeeSolToMicroLamportsPerCu(overrides.priorityFeeSol)
+      : getComputeUnitPriceMicroLamports();
   if (!preset.sniper) {
     // MEV protection (⚡ dropdown) — a SEPARATE intent from sniping.
     //
@@ -101,10 +138,11 @@ export function resolveSniperPlan(
     // public RPC, charging 0.001 SOL for no protection at all. Unconfigured
     // ⇒ fall through to the standard plan (no tip, no false promise).
     const jitoConfigured = Boolean(process.env.NEXT_PUBLIC_JITO_RELAY_URL);
-    if (jitoConfigured && readQuickBuy().mevProtection) {
+    const mevProtection = overrides.mevProtection ?? readQuickBuy().mevProtection;
+    if (jitoConfigured && mevProtection) {
       return {
         sniper: false,
-        computeUnitPriceMicroLamports: getComputeUnitPriceMicroLamports(),
+        computeUnitPriceMicroLamports: baseComputeUnitPrice,
         tipLamports: SNIPER_BASE_TIP_LAMPORTS,
         skipPreflight: false,
         maxRetries: 1,
@@ -113,23 +151,25 @@ export function resolveSniperPlan(
     }
     return {
       sniper: false,
-      computeUnitPriceMicroLamports: getComputeUnitPriceMicroLamports(),
+      computeUnitPriceMicroLamports: baseComputeUnitPrice,
       tipLamports: 0,
       skipPreflight: false,
       maxRetries: 0,
       builders: ["rpc"],
     };
   }
-  // Aggressive: take the preset's fee, multiply, and floor it.
-  const fromPreset = solToMicroLamportsPerCu(preset.priorityFeeSol) * SNIPER_FEE_MULTIPLIER;
+  // Aggressive: take the fee budget (the caller's, else the preset's),
+  // multiply, and floor it.
+  const feeBudgetSol = overrides.priorityFeeSol ?? preset.priorityFeeSol;
+  const fromPreset = solToMicroLamportsPerCu(feeBudgetSol) * SNIPER_FEE_MULTIPLIER;
   const computeUnitPriceMicroLamports = Math.max(
     SNIPER_MIN_MICROLAMPORTS,
     fromPreset || 0
   );
-  // Tip scales with the preset's fee budget but never below the base tip.
+  // Tip scales with the fee budget but never below the base tip.
   const tipLamports = Math.max(
     SNIPER_BASE_TIP_LAMPORTS,
-    Math.round(preset.priorityFeeSol * LAMPORTS_PER_SOL * 0.5)
+    Math.round(feeBudgetSol * LAMPORTS_PER_SOL * 0.5)
   );
   return {
     sniper: true,

@@ -51,8 +51,10 @@ import {
   pickJitoTipAccount,
   resolveSniperPlan,
   type SniperExecutionPlan,
+  type TradeExecutionOverrides,
   type TxBuilder,
 } from "@/lib/launchpad/sniperMode";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import {
   LAUNCH_MODE_FAIR_LAUNCH,
   LAUNCH_MODE_PRESALE_FIXED,
@@ -220,6 +222,9 @@ export interface SigmaTxResult {
  *  below it with SlippageExceeded. */
 export interface BuyOpts {
   minTokensOut?: bigint;
+  /** Execution preferences for THIS buy (priority fee, MEV). Omitted, the
+   *  builder reads the global stores exactly as before. */
+  execution?: TradeExecutionOverrides;
 }
 
 /** Optional slippage guard for `sell` — on-chain `min_sol_out`. */
@@ -370,7 +375,8 @@ export function useSigma(): UseSigmaApi {
     async (
       instructions: TransactionInstruction[],
       payerAddress: string,
-      extraSigners: Keypair[] = []
+      extraSigners: Keypair[] = [],
+      execution?: TradeExecutionOverrides
     ): Promise<string> => {
       // Grab a fresh blockhash inside the same call so we don't
       // cache a stale one across user retries.
@@ -391,7 +397,10 @@ export function useSigma(): UseSigmaApi {
       // (non-sniper) preset yields the EXACT previous behaviour; a Sniper
       // preset returns an aggressive plan — elevated compute-unit price, a
       // builder tip, skip-preflight, retries, and multi-builder routing.
-      const plan = resolveSniperPlan();
+      // `execution` lets the calling surface pin the fee / MEV preference for
+      // this one trade (the live room's bolt passes the ⚡ panel's values);
+      // undefined keeps the global-store behaviour byte-for-byte.
+      const plan = resolveSniperPlan(getActivePreset(), execution);
       const budgetIxs = [
         ComputeBudgetProgram.setComputeUnitPrice({
           microLamports: plan.computeUnitPriceMicroLamports,
@@ -635,7 +644,9 @@ export function useSigma(): UseSigmaApi {
       });
       const signature = await sendInstructions(
         [...setupIxs, ix],
-        wallet.address
+        wallet.address,
+        [],
+        opts.execution
       );
       return { signature, mint: mint.toBase58() };
     },
