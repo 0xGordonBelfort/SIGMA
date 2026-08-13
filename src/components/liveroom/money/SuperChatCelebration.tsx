@@ -7,9 +7,15 @@
 // (radial green glow + neon-diamond burst + a big center number) using the
 // shared `sigma-celebrate-*` keyframes already defined in globals.css. Each
 // new award remounts a fresh burst; it auto-clears after ~6s.
+//
+// The burst itself now lives in CelebrationBurst below so a SECOND room beat —
+// the Fast Buy bolt's confirmed-purchase celebration — can reuse the exact
+// same particle field, glow and timing instead of growing a near-copy of it.
+// Super Chat's own markup, classes and copy are unchanged; it just passes its
+// headline + caption in.
 
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Gem } from "lucide-react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Gem, Zap } from "lucide-react";
 
 export interface SuperChatAward {
   /** Monotonic id — bump it on every send so a fresh burst mounts. */
@@ -53,33 +59,49 @@ function buildParticles(intensity: number): Particle[] {
   return out;
 }
 
-export function SuperChatCelebration({
-  award,
+/* ── The shared burst ─────────────────────────────────────────────────
+ * Glow + diamond field + a big centre readout, frame-scoped, auto-clearing.
+ * `id` is the monotonic trigger (a NEW value re-fires); `headline` and
+ * `caption` are whatever the calling beat is truthfully announcing. */
+function CelebrationBurst({
+  id,
+  intensity,
+  ariaLabel,
+  headline,
+  caption,
+  holdMs = 6000,
 }: {
-  award: SuperChatAward | null;
+  id: number | null;
+  intensity: number;
+  ariaLabel: string;
+  headline: ReactNode;
+  caption: ReactNode;
+  holdMs?: number;
 }) {
-  const [active, setActive] = useState<SuperChatAward | null>(null);
+  const [activeId, setActiveId] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!award) return;
-    setActive(award);
-    const t = setTimeout(() => setActive(null), 6000);
+    if (id == null) return;
+    setActiveId(id);
+    const t = setTimeout(() => setActiveId(null), holdMs);
     return () => clearTimeout(t);
-  }, [award]);
+  }, [id, holdMs]);
 
   const particles = useMemo(() => {
-    if (!active) return [];
-    const intensity = Math.min(1.8, 1 + active.diamonds / 400);
+    if (activeId == null) return [];
     return buildParticles(intensity);
-  }, [active]);
+    // Rebuilt per burst, not per intensity change — the field belongs to the
+    // firing, and re-randomising mid-animation would restart every gem.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
 
-  if (!active) return null;
+  if (activeId == null) return null;
 
   return (
     <div
       className="absolute inset-0 z-[90] pointer-events-none overflow-hidden"
       aria-live="polite"
-      aria-label={`Super Chat diamonds from @${active.senderUsername}`}
+      aria-label={ariaLabel}
     >
       {/* Radial green glow, biased toward the top (over the bonding curve). */}
       <div
@@ -116,7 +138,7 @@ export function SuperChatCelebration({
         </span>
       ))}
 
-      {/* Center readout — the big diamond number + the 1:1 caption. */}
+      {/* Center readout — the big number + its caption. */}
       <div
         className="absolute inset-0 flex flex-col items-center justify-center sigma-celebrate-center"
         style={{ marginTop: "-6%" }}
@@ -131,13 +153,102 @@ export function SuperChatCelebration({
             letterSpacing: "-0.02em",
           }}
         >
-          <Gem size={44} fill="currentColor" />
-          {active.diamonds.toLocaleString()}
+          {headline}
         </div>
         <div className="mt-3 text-[12px] font-extrabold uppercase tracking-widest text-green-200/90">
-          @{active.senderUsername} &amp; @{active.creatorUsername} each earned
+          {caption}
         </div>
       </div>
     </div>
+  );
+}
+
+export function SuperChatCelebration({
+  award,
+}: {
+  award: SuperChatAward | null;
+}) {
+  // The award object carries the copy, so it has to survive the 6s hold even
+  // if the parent clears it — mirror it here and let the burst own the timer.
+  const [active, setActive] = useState<SuperChatAward | null>(null);
+  useEffect(() => {
+    if (!award) return;
+    setActive(award);
+    const t = setTimeout(() => setActive(null), 6000);
+    return () => clearTimeout(t);
+  }, [award]);
+
+  if (!active) return null;
+
+  return (
+    <CelebrationBurst
+      id={active.key}
+      intensity={Math.min(1.8, 1 + active.diamonds / 400)}
+      ariaLabel={`Super Chat diamonds from @${active.senderUsername}`}
+      headline={
+        <>
+          <Gem size={44} fill="currentColor" />
+          {active.diamonds.toLocaleString()}
+        </>
+      }
+      caption={
+        <>
+          @{active.senderUsername} &amp; @{active.creatorUsername} each earned
+        </>
+      }
+    />
+  );
+}
+
+/* ── Fast Buy celebration ─────────────────────────────────────────────
+ *
+ * ⚠️ CONFIRMED FILLS ONLY. This is fired by the bottom-bar bolt and ONLY
+ * after `sigma.buy` / `dex.swap` has RESOLVED — i.e. the transaction was
+ * signed, submitted AND confirmed on-chain, and we hold its signature. A
+ * failed, rejected, unconfigured or demo-fixture tap must never reach here:
+ * a celebration is a claim that money moved, and this app already has one
+ * surface that fakes a purchase success. Don't make it two.
+ *
+ * The copy states only what the chain confirms — the SOL that went in and the
+ * signature. It deliberately does NOT print a fill price, a token amount or a
+ * position: the buy path doesn't read those back, so any figure here would be
+ * invented. */
+export interface FastBuyFill {
+  /** Monotonic id — bump per confirmed fill so a fresh burst mounts. */
+  key: number;
+  /** Ticker of the token that was bought. */
+  ticker: string;
+  /** SOL that went IN. The one number the submitted transaction guarantees. */
+  solIn: number;
+  /** Confirmed transaction signature. */
+  signature: string;
+}
+
+export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
+  const [active, setActive] = useState<FastBuyFill | null>(null);
+  useEffect(() => {
+    if (!fill) return;
+    setActive(fill);
+    const t = setTimeout(() => setActive(null), 6000);
+    return () => clearTimeout(t);
+  }, [fill]);
+
+  if (!active) return null;
+
+  return (
+    <CelebrationBurst
+      id={active.key}
+      // Same curve shape as the tip burst, keyed off the spend instead of the
+      // diamonds: 0.1 SOL throws a modest field, 5 SOL throws the full one.
+      intensity={Math.min(1.8, 1 + active.solIn / 4)}
+      ariaLabel={`Buy confirmed — ${active.solIn} SOL of $${active.ticker}`}
+      headline={
+        <>
+          <Zap size={44} fill="currentColor" />
+          {String(Number(active.solIn.toFixed(4)))}
+        </>
+      }
+      caption={<>SOL bought of ${active.ticker} — confirmed on-chain</>}
+    />
   );
 }

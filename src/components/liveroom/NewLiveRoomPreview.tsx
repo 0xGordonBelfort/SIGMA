@@ -40,12 +40,24 @@ import {
 } from "@/components/launchpad/fakeLaunches";
 import { LiveTopBar } from "./chrome/LiveTopBar";
 import { LiveActionBar, type SpamMode } from "./chrome/LiveActionBar";
+// ── Fast Buy bolt (bottom bar, centre) ────────────────────────────────
+// The REAL trade stack the Sigma Terminal's Fast Buy runs on — same hooks,
+// same venue routing, same slippage source, same mock-entry detector. The
+// bolt is a second entry point into that one path, never a second
+// implementation of it, and never a simulation of it.
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
+import { useSigmaDex } from "@/lib/solana/useSigmaDex";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { useQuickBuy } from "@/lib/quickbuy";
 import { SpeakerGrid } from "./stage/SpeakerGrid";
 import {
   ReactionsOverlay,
   type FloatingReaction,
 } from "./stage/ReactionsOverlay";
-import { DecksDrawer } from "./decks/DecksDrawer";
+import { DecksDrawer, type DeckBuyMarker } from "./decks/DecksDrawer";
 import type { DeckTarget } from "./decks/deckTarget";
 import {
   ClipRecBubble,
@@ -71,7 +83,9 @@ import {
 import { SuperChatModal, type SuperChatSend } from "./money/SuperChatModal";
 import {
   SuperChatCelebration,
+  FastBuyCelebration,
   type SuperChatAward,
+  type FastBuyFill,
 } from "./money/SuperChatCelebration";
 import type { IncomingSuperChat } from "./money/SuperChatSlideIn";
 // Max AI Super Chat read-aloud — the EXACT old-room voice engine (browser Web
@@ -765,6 +779,204 @@ export function NewLiveRoomPreview({
     setDecksTarget(target);
     setDecksOpen(true);
   };
+
+  /* ── Fast Buy bolt (bottom bar, centre) ─────────────────────────────────
+   *
+   * Founder 2026-08-13. With a token linked, the centre Σ becomes a bolt:
+   *
+   *   TAP 1  opens the Decks drawer straight onto the linked token's chart
+   *          and ARMS the bolt. Navigation only — nothing is spent.
+   *   TAP 2  submits a Quick Buy for the preset SOL amount.
+   *
+   * ⚠️ TWO TAPS SPEND MONEY WITH NO CONFIRMATION DIALOG, so the armed state
+   * is the confirmation: the button inverts to a solid green fill and prints
+   * the SOL figure it is about to spend (see BoltButton). It is disarmed the
+   * moment the context it was armed in goes away — see the two effects below.
+   *
+   * ⚠️ THE BUY IS THE REAL ONE OR IT IS NOTHING. This runs the Sigma
+   * Terminal's `handleFastBuy` path verbatim in shape: venue by phase
+   * (graduated → AMM swap, otherwise the bonding curve), the same
+   * `getActivePreset().slippagePct` guard, the same `getTerminalEntryByMint`
+   * mock detector, the same wallet gate. When any of those say "not a real
+   * market", the tap does NOT buy and does NOT celebrate — it says so in
+   * plain words and stops. The celebration and the chart marker are wired to
+   * the RESOLVED transaction and its signature, so neither can ever fire for
+   * a purchase that did not happen. */
+  const quickBuy = useQuickBuy();
+  const sigma = useSigma();
+  const dex = useSigmaDex();
+  // Armed = tap 1 has landed and the NEXT tap submits.
+  const [boltArmed, setBoltArmed] = useState(false);
+  // A submitted buy is in flight. State (not a ref) because the button has a
+  // visible inert state — a second tap mid-flight must not submit twice.
+  const [boltBusy, setBoltBusy] = useState(false);
+  // The bolt's own words, shown just above the action bar. This is the ONLY
+  // place the bolt reports a non-purchase, so it must never be decorative.
+  const [boltNotice, setBoltNotice] = useState<string | null>(null);
+  const boltNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sayBolt = (msg: string) => {
+    setBoltNotice(msg);
+    if (boltNoticeTimer.current) clearTimeout(boltNoticeTimer.current);
+    boltNoticeTimer.current = setTimeout(() => setBoltNotice(null), 4200);
+  };
+  useEffect(() => {
+    return () => {
+      if (boltNoticeTimer.current) clearTimeout(boltNoticeTimer.current);
+    };
+  }, []);
+  // Set ONLY from a resolved transaction. `fastBuyFill` fires the celebration
+  // burst; `buyMarker` is the persistent mark on that token's deck chart.
+  const [fastBuyFill, setFastBuyFill] = useState<FastBuyFill | null>(null);
+  const [buyMarker, setBuyMarker] = useState<DeckBuyMarker | null>(null);
+  const fastBuyKey = useRef(0);
+
+  // ── Disarm scope #1: the drawer closed. ──
+  // Tap 1's whole meaning is "you are now looking at this token's chart". The
+  // moment that view is gone — the viewer closed Decks, tapped Chat (which
+  // closes Decks), or clicked the backdrop — the armed tap has lost its
+  // context and must not survive as a live spend.
+  useEffect(() => {
+    if (!decksOpen) setBoltArmed(false);
+  }, [decksOpen]);
+  // ── Disarm scope #2: the linked token changed at all. ──
+  // Keyed on the token OBJECT plus `graduated`, deliberately WIDER than the
+  // mint. Two things decide what an armed tap actually does — which mint it
+  // buys AND which venue it routes to — and the second can move without the
+  // first: a token that graduates keeps its mint but switches from the
+  // bonding curve to the AMM pool. Arming against the curve and firing
+  // against the pool is exactly the stale-armed-bolt failure this exists to
+  // prevent, so ANY change to either re-locks the button.
+  useEffect(() => {
+    setBoltArmed(false);
+  }, [attachedToken, graduated]);
+  // The chart marker is a record of a fill and outlives an arm/disarm — but
+  // it is cleared when the MINT changes, because it has no business on a
+  // different token's chart.
+  const linkedMint = attachedToken?.mint ?? null;
+  useEffect(() => {
+    setBuyMarker(null);
+  }, [linkedMint]);
+
+  // Mints with a buy already in flight — the same latch the Terminal keeps,
+  // for the same reason: this button is fire-and-forget, so without it a
+  // double-tap submits two real purchases.
+  const boltInFlight = useRef<Set<string>>(new Set());
+
+  const handleBolt = () => {
+    const token = attachedToken;
+    if (!token) return; // the bolt isn't rendered without one
+    // ── TAP 1 — open the linked token's chart. Navigation only. ──
+    if (!boltArmed) {
+      // A FRESH target object every time: the drawer's deep-link effect keys
+      // on object identity, so a memoized one would silently no-op.
+      openDeckAt({ kind: "token", ticker: token.ticker });
+      setBoltArmed(true);
+      return;
+    }
+    // ── TAP 2 — submit. ──
+    // Re-issue the deep link first so what you are LOOKING at is what you are
+    // buying: the viewer may have browsed to another token inside the drawer
+    // since tap 1, and the buy always targets the token linked to the ROOM.
+    openDeckAt({ kind: "token", ticker: token.ticker });
+    setBoltArmed(false);
+
+    const solAmount = quickBuy.amountSol;
+    const isAmm = token.phase === "graduated" || graduated;
+    const venue = isAmm ? dex : sigma;
+    // Fixture rows carry invented prices and no market. Two independent
+    // checks because either alone can miss: the board's own mock register,
+    // and whether the mint is even a valid on-chain address (the room's
+    // flagship fixture mint is "sigma-room-flagship", which is not).
+    let mintPk: PublicKey | null = null;
+    try {
+      mintPk = new PublicKey(token.mint);
+    } catch {
+      mintPk = null;
+    }
+    const isMockEntry = getTerminalEntryByMint(token.mint) !== null;
+    if (!venue.configured || isMockEntry || !mintPk || !(solAmount > 0)) {
+      // NOT A PURCHASE. No celebration, no marker, no "bought" — say what
+      // actually happened and stop.
+      sayBolt(
+        !mintPk || isMockEntry
+          ? `$${token.ticker} is a demo token — Fast Buy isn't live for it. Nothing was charged.`
+          : !venue.configured
+            ? `Fast Buy isn't configured in this environment. Nothing was charged.`
+            : `Set a Quick Buy amount first. Nothing was charged.`
+      );
+      return;
+    }
+    if (boltInFlight.current.has(token.mint)) {
+      sayBolt(`$${token.ticker} — a buy is already in progress.`);
+      return;
+    }
+    boltInFlight.current.add(token.mint);
+    setBoltBusy(true);
+    const mint = mintPk;
+    void (async () => {
+      // Wallet gate — same as the Terminal's and the DEX screener's: never
+      // fire a buy that is guaranteed to throw NoWalletError. Deliberately
+      // NOT auto-buying after the connect resolves: that would move real
+      // money on a tap made before the wallet existed.
+      if (!venue.ready) {
+        await venue.connect();
+        sayBolt(
+          `Wallet connected — tap the bolt again to buy $${token.ticker}.`
+        );
+        return;
+      }
+      sayBolt(`Buying ${solAmount} SOL of $${token.ticker}…`);
+      const slippagePct = getActivePreset().slippagePct;
+      const res = isAmm
+        ? await dex.swap(
+            mint,
+            BigInt(Math.round(solAmount * LAMPORTS_PER_SOL)),
+            true,
+            { slippagePct }
+          )
+        : await (async () => {
+            const quote = await sigma.quoteBuy(mint, solAmount);
+            const minTokensOut = applySlippage(quote, slippagePct);
+            return sigma.buy(mint, solAmount, { minTokensOut });
+          })();
+      // Past this line the transaction is CONFIRMED and we hold its
+      // signature — the only point at which the room may celebrate.
+      fastBuyKey.current += 1;
+      setFastBuyFill({
+        key: fastBuyKey.current,
+        ticker: token.ticker,
+        solIn: solAmount,
+        signature: res.signature,
+      });
+      setBuyMarker({
+        mint: token.mint,
+        ticker: token.ticker,
+        solIn: solAmount,
+        signature: res.signature,
+      });
+      sayBolt(
+        `Buy confirmed — ${solAmount} SOL of $${token.ticker} (${res.signature.slice(0, 8)}…).`
+      );
+    })()
+      .catch((err) => {
+        console.error("[Live Room] Bolt fast buy failed:", err);
+        // Same error branching the Terminal's Fast Buy surfaces.
+        sayBolt(
+          err instanceof NoWalletError
+            ? "Buy failed — wallet not ready. Reconnect and try again."
+            : err instanceof TxError
+              ? `Buy failed — ${err.code}: ${err.message}`
+              : err instanceof Error && err.message
+                ? `Buy failed — ${err.message}`
+                : "Buy failed — the trade did not go through."
+        );
+      })
+      .finally(() => {
+        boltInFlight.current.delete(token.mint);
+        setBoltBusy(false);
+      });
+  };
+
   // "Create Clip" flow: the Video/Screen mode is picked inside the Plus popover
   // → record (~2 min, bottom-right bubble) → review in the real editor.
   const [clipPhase, setClipPhase] = useState<"idle" | "recording" | "review">(
@@ -1967,6 +2179,12 @@ export function NewLiveRoomPreview({
                     }
                   : undefined
               }
+              // A CONFIRMED bolt fill, marked on that token's detail chart.
+              // Null until one resolves on-chain.
+              buyMarker={buyMarker}
+              // The bolt deep-links here and then buys THIS row, so the deck
+              // must chart this row and not a same-ticker fixture.
+              linkedToken={attachedToken}
             />
             {/* Floating emoji reactions rise over the speaker PFPs (z-35, over
                 the drawers so a burst is always visible). */}
@@ -1989,6 +2207,30 @@ export function NewLiveRoomPreview({
             }}
             className="absolute inset-0 z-[25] cursor-default"
           />
+        )}
+
+        {/* The bolt's plain-words receipt, docked directly above the action
+            bar so it reads as that button's own output.
+
+            ⚠️ This is the surface that has to be believed. It carries "demo
+            token — nothing was charged", "wallet connected — tap again",
+            "buy failed", and the confirmed signature. It sits ABOVE the
+            drawers (z-[46] vs their z-30) because the drawer is open in
+            exactly the case the bolt reports on — a notice hidden behind it
+            would be a silent tap on a money button. Non-interactive so it
+            never eats the next tap. */}
+        {boltNotice && (
+          <div
+            className="pointer-events-none absolute inset-x-0 z-[46] flex justify-center px-6"
+            style={{ bottom: "calc(env(safe-area-inset-bottom) + 98px)" }}
+            role="status"
+            aria-live="polite"
+            data-testid="liveroom-bolt-notice"
+          >
+            <div className="max-w-[300px] rounded-xl border border-green-400/35 bg-black/90 px-3 py-2 text-center text-[11px] font-bold leading-snug text-white shadow-[0_6px_24px_rgba(0,0,0,0.7)] backdrop-blur-sm">
+              {boltNotice}
+            </div>
+          </div>
         )}
 
         {/* Bottom action bar (absolute, transparent variant) — pinned to the
@@ -2024,6 +2266,19 @@ export function NewLiveRoomPreview({
           onCycleSpamMode={cycleSpamMode}
           onHeart={onHeart}
           transparent
+          // Token linked → the centre Σ becomes the Fast Buy bolt. No token →
+          // both props are absent and the bar renders the Σ, unchanged.
+          bolt={
+            attachedToken
+              ? {
+                  ticker: attachedToken.ticker,
+                  armed: boltArmed,
+                  amountSol: quickBuy.amountSol,
+                  busy: boltBusy,
+                }
+              : null
+          }
+          onBolt={attachedToken ? handleBolt : undefined}
         />
 
         {/* Super Chat modal — the redesigned Live Room v2 composer (SOL/USDC +
@@ -2084,6 +2339,12 @@ export function NewLiveRoomPreview({
             curve / top of the frame. Sits below the modal (which closes first)
             and above the room; pointer-events-none. */}
         <SuperChatCelebration award={superChatAward} />
+
+        {/* The bolt's confirmed-purchase burst — the SAME frame-scoped
+            celebration the Super Chat send fires, with the buy's own true
+            copy. Driven by a resolved transaction, so it cannot play for a
+            purchase that did not happen. */}
+        <FastBuyCelebration fill={fastBuyFill} />
 
         {/* Create-Clip flow. The Video/Screen mode is picked inside the Plus
             popover; the REC bubble + timer live on the video
