@@ -68,9 +68,9 @@ import {
   Image as ImageIcon,
   Check,
   Loader2,
+  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatCount } from "@/lib/streams/format";
 import { Sparkline } from "@/components/streams/Sparkline";
 import { LaunchMiniChart } from "@/components/launchpad/LaunchMiniChart";
 import {
@@ -83,11 +83,11 @@ import {
   activePresales,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
-// The LOCKED, approved timeline creator-token cue card (shipped in the For You
-// post-embed) + its VM adapter — reused verbatim in the DEX rows so the design
-// stays byte-identical, only proportionally scaled to the narrower panel.
-import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
-import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
+// The shared cue-card art painter + its VM adapter. The DEX list rows reuse the
+// EXACT art treatment the cue cards use (same motif/hue/"thumb" seed) so a token
+// paints identically in the list and on its card — square + rounded, never a
+// circular avatar.
+import { CueCardArt } from "@/components/cuecards/CueCardArt";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
 import {
   useCardEngagement,
@@ -264,6 +264,12 @@ function fmtPrice(n: number): string {
   if (n < 0.01) return `$${n.toPrecision(2)}`;
   return `$${n.toFixed(n < 1 ? 4 : 2)}`;
 }
+/** Signed 24h change. ONE implementation, shared by the DEX list rows and the
+ *  DetailView they open — a token's 24h must never read two ways between the
+ *  row you tapped and the panel it opened. */
+function fmtPct(n: number): string {
+  return `${n >= 0 ? "+" : ""}${n.toFixed(1)}%`;
+}
 function bondingPct(l: FakeSigmaLaunch): number {
   if (l.phase === "presale" && l.raisedSol != null && l.graduationSol > 0) {
     return Math.min(100, Math.round((l.raisedSol / l.graduationSol) * 100));
@@ -321,6 +327,29 @@ const DECK_CARD_SCROLLER =
 const DECK_CARD_ROW =
   "mx-auto grid h-full w-full max-w-full snap-start snap-always grid-cols-2 content-center gap-x-2.5";
 
+/* ── A confirmed Fast Buy, marked on the token's chart. ────────────────
+ *
+ * Produced by the room's bottom-bar bolt and handed down so the chart the
+ * bolt opened carries a record of the fill it just made.
+ *
+ * ⚠️ CONFIRMED FILLS ONLY, and ⚠️ PLACED BY TIME, NOT BY PRICE — the same two
+ * rules HostTradeBubbles carries. The room's charts are TradingViewCandles /
+ * DockTokenChartCard and this marker sits OUTSIDE them, with no access to the
+ * price scale, so it is anchored to the right edge (the newest point on the
+ * time axis, which is when the fill happened) at a fixed band. It reports the
+ * SOL that went in and the signature that confirmed it, and claims nothing
+ * about the candle it filled at — the buy path never reads a fill price back,
+ * so any price printed here would be invented. */
+export interface DeckBuyMarker {
+  /** Mint the fill was made against — the marker only draws on THIS chart. */
+  mint: string;
+  ticker: string;
+  /** SOL that went in. */
+  solIn: number;
+  /** Confirmed transaction signature. */
+  signature: string;
+}
+
 /* ── A tapped subject (drives the in-drawer detail view). ─────────────── */
 
 type Subject =
@@ -337,6 +366,8 @@ export function DecksDrawer({
   isHost = false,
   onHeart,
   onLinkToken,
+  buyMarker,
+  linkedToken,
 }: {
   open: boolean;
   onClose: () => void;
@@ -354,6 +385,23 @@ export function DecksDrawer({
   /** + → Link Token → "Link": attaches the picked token to the ROOM (the room
    *  flips to its token top bar + token drawer tabs). Host/co-host only. */
   onLinkToken?: (token: FakeSigmaLaunch) => void;
+  /** A CONFIRMED Fast Buy from the room's bottom-bar bolt — drawn on the
+   *  detail chart of the mint it was made against, and only that one. Null
+   *  (the default) → no marker. */
+  buyMarker?: DeckBuyMarker | null;
+  /** The token linked to the ROOM. A deep-link for ITS ticker resolves to
+   *  THIS row rather than to the deck's own inventory.
+   *
+   *  Two reasons, both load-bearing now that the bottom-bar bolt deep-links
+   *  here before it buys:
+   *    1. WHAT YOU SEE IS WHAT YOU BUY. The bolt buys the room's linked row;
+   *       if the drawer charted a same-ticker fixture instead, the chart under
+   *       the confirm tap would be a different token's.
+   *    2. The deck's own universes are `DEMO_MODE ? … : []` (deliberately — see
+   *       DEX_TOKENS), so outside demo a ticker lookup finds nothing and the
+   *       deep link lands on a bare tab. The room's linked token is not fixture
+   *       inventory, so it resolves in every mode. */
+  linkedToken?: FakeSigmaLaunch | null;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
@@ -411,6 +459,11 @@ export function DecksDrawer({
     }
   }, [open]);
 
+  // Always-current linked token for the deep-link resolver below, which runs
+  // only on a fresh `target` and so must not close over a stale one.
+  const linkedTokenRef = useRef<FakeSigmaLaunch | null>(null);
+  linkedTokenRef.current = linkedToken ?? null;
+
   // Deep-link: when a bubble on the video is clicked, jump straight to the
   // matching tab (+ that token's chart), resetting any open sub-view/search.
   // Runs once per fresh `target` object (a new click = a new object).
@@ -423,10 +476,17 @@ export function DecksDrawer({
     // never on a leftover filter that hides it.
     setQueryByTab({});
     setDetail(null);
-    const findTok = (tk?: string) =>
-      tk
-        ? DEX_TOKENS.find((x) => x.ticker.toLowerCase() === tk.toLowerCase())
-        : undefined;
+    // The ROOM's linked token wins its own ticker (see the `linkedToken`
+    // prop). Read through a ref so a token swapped between deep-links can't
+    // leave this effect resolving the previous one — the effect deliberately
+    // runs only on a fresh `target`.
+    const findTok = (tk?: string) => {
+      if (!tk) return undefined;
+      const linked = linkedTokenRef.current;
+      if (linked && linked.ticker.toLowerCase() === tk.toLowerCase())
+        return linked;
+      return DEX_TOKENS.find((x) => x.ticker.toLowerCase() === tk.toLowerCase());
+    };
     switch (target.kind) {
       case "diamonds":
         setDiamondsView(true);
@@ -685,7 +745,14 @@ export function DecksDrawer({
     return stop;
   }, [contentMounted, tab]);
 
-  const openDetail = (s: Subject) => setDetail(s);
+  // The DEX list's "current" row. It lives HERE, not in DexPanel, because the
+  // panel is unmounted the moment its DetailView takes over — panel-local state
+  // would be gone by the time the reader comes back to the list.
+  const [dexSelectedMint, setDexSelectedMint] = useState<string | null>(null);
+  const openDetail = (s: Subject) => {
+    if (s.kind === "token") setDexSelectedMint(s.launch.mint);
+    setDetail(s);
+  };
   const goSwap = (launch: FakeSigmaLaunch | null) => {
     setSwapToken(launch);
     setDetail(null);
@@ -897,7 +964,19 @@ export function DecksDrawer({
                       onBack={() => setDetail(null)}
                     />
                   ) : (
-                    <DetailView subject={detail} onTrade={goSwap} />
+                    <DetailView
+                      subject={detail}
+                      onTrade={goSwap}
+                      // Only ever the marker for the token ON SCREEN — a fill
+                      // against one mint must not draw over another's chart.
+                      buyMarker={
+                        detail.kind === "token" &&
+                        buyMarker &&
+                        buyMarker.mint === detail.launch.mint
+                          ? buyMarker
+                          : null
+                      }
+                    />
                   )
                 ) : linkView ? (
                   <LinkTokenPanel
@@ -921,8 +1000,8 @@ export function DecksDrawer({
                   <DexPanel
                     query={query}
                     onOpen={openDetail}
-                    onMenu={openCardMenuAt}
                     bag={bag}
+                    selectedMint={dexSelectedMint}
                   />
                 ) : tab === "swap" ? (
                   <SwapPanel token={swapToken} />
@@ -2331,60 +2410,9 @@ function SearchField({
 
 /* ── DEX — search + rows (Market Cap most prominent) ──────────────────── */
 
-// Scales its child DOWN to fit the available width while preserving EVERY ratio
-// (a uniform CSS transform, not a re-layout) — used to drop the full-size,
-// LOCKED timeline creator-token cue card into the narrower decks-panel row so
-// its layout, metrics and proportions stay byte-identical, just smaller. The
-// child renders at `naturalWidth` (absolutely positioned so it never widens the
-// row); the wrapper's height tracks the scaled child height.
-function ScaleToFit({
-  naturalWidth,
-  children,
-}: {
-  naturalWidth: number;
-  children: ReactNode;
-}) {
-  const outerRef = useRef<HTMLDivElement>(null);
-  const innerRef = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(0);
-  const [height, setHeight] = useState<number | undefined>(undefined);
-  useEffect(() => {
-    const outer = outerRef.current;
-    const inner = innerRef.current;
-    if (!outer || !inner) return;
-    const measure = () => {
-      const w = outer.clientWidth;
-      const s = w > 0 ? Math.min(1, w / naturalWidth) : 1;
-      setScale(s);
-      setHeight(inner.offsetHeight * s);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(outer);
-    ro.observe(inner);
-    return () => ro.disconnect();
-  }, [naturalWidth]);
-  return (
-    <div ref={outerRef} className="relative w-full" style={{ height }}>
-      <div
-        ref={innerRef}
-        className="absolute left-0 top-0"
-        style={{
-          width: naturalWidth,
-          transform: `scale(${scale || 1})`,
-          transformOrigin: "top left",
-          visibility: scale ? "visible" : "hidden",
-        }}
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
 /** How long the deck has to go without a row resizing before the restore below
- *  calls it done. Two idle frames' worth — long enough to ride out ScaleToFit's
- *  measure pass, short enough that the reader is never held. */
+ *  calls it done. Two idle frames' worth — long enough to ride out the panel's
+ *  own measure pass, short enough that the reader is never held. */
 const DECK_RESTORE_IDLE_MS = 120;
 
 /**
@@ -2396,17 +2424,18 @@ const DECK_RESTORE_IDLE_MS = 120;
  * are in the way, and both need the restore to be held open rather than fired
  * once:
  *
- *   • The rows have no height yet. Each one sizes itself from a ResizeObserver
- *     (see ScaleToFit), so at layout-effect time the deck is a fraction of its
- *     real height and the browser clamps the offset to the little there is to
- *     scroll — for a fresh mount, usually zero. So watch the first row and
- *     re-assert every time the deck grows.
- *   • The deck snaps MANDATORILY. Every one of those resizes makes the browser
+ *   • The rows may have no height yet. Until every row has measured, the deck is
+ *     a fraction of its real height and the browser clamps the offset to the
+ *     little there is to scroll — for a fresh mount, usually zero. So watch the
+ *     first row and re-assert every time the deck grows.
+ *   • A deck may snap MANDATORILY. Every one of those resizes makes the browser
  *     re-snap, and mid-measure the offset we are restoring is nearest a
  *     DIFFERENT card than it will be once the rows are full height — which
  *     landed the reader a whole card past where they left off. So snapping is
  *     switched off for the length of the restore and put back at the end, over
- *     an offset that is already a snap position.
+ *     an offset that is already a snap position. (The DEX list itself no longer
+ *     snaps — it is a plain row list now — but the park/restore is kept so this
+ *     hook stays correct for any snapping deck that adopts it.)
  *
  * The reader always wins: a real scroll gesture ends the restore on the spot.
  *
@@ -2538,17 +2567,27 @@ function useDeckScrollMemory(
 export function DexPanel({
   query,
   onOpen,
-  onMenu,
   bag,
+  selectedMint = null,
 }: {
   query: string;
   onOpen: (s: Subject) => void;
-  onMenu: (rect: DOMRect) => void;
+  /** No longer read by the row. The clean list carries no ⋮: every action that
+   *  menu offered on a DEX row resolved to the drawer's "isn't available in
+   *  rooms yet" toast (DexPanel passed `onMenu` a bare rect, so `onAction` was
+   *  always undefined). Kept in the type so the existing call sites — the
+   *  drawer shell and the cue-card review catalog — still type-check. */
+  onMenu?: (rect: DOMRect) => void;
   /** The drawer shell's checkpoint. This panel is unmounted by every tab change,
    *  so its scroller offset lives up there — see useDeckScrollMemory. Absent when
    *  the review catalog mounts the panel standalone, where it degrades to the
    *  old behaviour (always start at the top). */
   bag?: StickyBag;
+  /** The row the reader last drilled into — subtly highlighted so the list
+   *  reads like a rail with a current token. Owned by the drawer shell because
+   *  this panel is UNMOUNTED while its DetailView is up, so panel-local state
+   *  could never survive the round trip. */
+  selectedMint?: string | null;
 }) {
   const q = query.trim().toLowerCase();
   const rows = DEX_TOKENS.filter(
@@ -2557,152 +2596,92 @@ export function DexPanel({
       t.ticker.toLowerCase().includes(q) ||
       t.name.toLowerCase().includes(q)
   );
-  // Star/diamond engagement on the shared DiamondRewards bus (null-safe without
-  // a provider) — powers the on-art hover ★ reward + ◆ counter.
-  const engagementBaseline = useMemo(
-    () =>
-      DEX_TOKENS.map((t) => {
-        const vm = launchToTokenCueVM(t);
-        return { id: vm.mint, hearts: vm.hearts, diamonds: vm.diamonds };
-      }),
-    []
-  );
-  const eng = useCardEngagement(engagementBaseline);
   // Where the reader had this deck when the panel was last torn down.
   const scrollRef = useRef<HTMLDivElement>(null);
   const onScroll = useDeckScrollMemory(bag, "dex.scroll", scrollRef);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Exactly TWO cards visible — each card is half the viewport height
-          (minus half the gap) with snap, so a third never peeks at the bottom. */}
+      {/* The list scrolls INSIDE the drawer band — the room's authored 520x910
+          composition is untouched and nothing here can widen it. No snap: these
+          are ~64px rows, not the two full-height cue-card bubbles this list
+          replaced, so free scrolling reads better than a mandatory landing.
+          (useDeckScrollMemory still parks/restores scrollSnapType around its
+          restore, which is a no-op with no snap class — the offset memory is
+          unaffected.) */}
       <div
         ref={scrollRef}
         onScroll={onScroll}
         data-deck-scroll
-        className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5"
+        className="flex-1 min-h-0 overflow-y-auto"
       >
         {rows.map((t) => {
+          // Same adapter the cue cards use — the row's ART is therefore the
+          // EXACT cue-card art for this mint (same motif, same hue, same
+          // "thumb" seed), so a token paints identically here and on its card.
           const vm = launchToTokenCueVM(t);
+          const selected = selectedMint === t.mint;
+          const up = t.change24h >= 0;
           return (
-            <div
+            <button
               key={t.mint}
+              type="button"
               data-dex-row
-              role="button"
-              tabIndex={0}
               onClick={() =>
                 onOpen({ kind: "token", launch: t, tone: "green" })
               }
-              onKeyDown={(e) => {
-                // Only when the ROW itself is focused — not a nested button.
-                if (e.target !== e.currentTarget) return;
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onOpen({ kind: "token", launch: t, tone: "green" });
-                }
-              }}
-              className="relative w-full flex snap-start items-stretch gap-2 rounded-2xl border border-white/[0.07] bg-ink-800 px-3 py-2.5 cursor-pointer hover:border-white/20 transition"
+              title={`${t.name} ($${t.ticker})`}
+              aria-label={`${t.name}, $${t.ticker}`}
+              aria-current={selected ? "true" : undefined}
+              className={cn(
+                "relative flex w-full items-center gap-3 border-b border-white/[0.06] px-3 py-2.5 text-left transition last:border-b-0",
+                selected
+                  ? "bg-green-400/[0.07] shadow-[inset_2px_0_0_0_rgba(74,222,128,0.75)]"
+                  : "hover:bg-white/[0.04]"
+              )}
             >
-              {/* The LOCKED, approved timeline creator-token cue card (For You
-                  post-embed), scaled to fit — but with the in-card creator row,
-                  contract glyphs + bond LCD hidden and the middle chart nudged
-                  right; the row renders those chrome bits itself (right cluster),
-                  bigger + unscaled for legibility. Ratios of what remains stay
-                  identical. */}
-              <div className="min-w-0 flex-1 self-center">
-                <ScaleToFit naturalWidth={420}>
-                  <CreatorTokenCueCard
-                    vm={vm}
-                    hearts={eng.heartsOf(vm.mint, vm.hearts)}
-                    diamonds={eng.diamondsOf(vm.mint, vm.diamonds)}
-                    hearted={eng.isHearted(vm.mint)}
-                    onHeart={eng.onHeart}
-                    onDemoProfile={eng.onDemoProfile}
-                    onToast={eng.showToast}
-                    onStar={eng.onStar}
-                    onOpen={() =>
-                      onOpen({ kind: "token", launch: t, tone: "green" })
-                    }
-                    layout="timeline"
-                    hideCreator
-                    prominent
-                    artOverlays
-                    chartMarginRight={14}
-                  />
-                </ScaleToFit>
-              </div>
-              {/* Right rail: the borderless ⋮ menu on top, and the ALWAYS-
-                  visible ♥ heart + counter directly below it — pinned to the
-                  row's true bottom-right corner (no hover reveal, no background
-                  bubble). The contract glyph + bond % overlay the LEFT ART on
-                  hover (with the watchlist ★ + ◆ diamond counter). */}
-              <div className="flex shrink-0 flex-col items-end justify-between self-stretch">
-                {/* Top-right corner: days-since-launch age directly LEFT of the
-                    ⋮ menu (moved off the eyeline for legibility). */}
-                <div className="flex items-center gap-1.5">
-                  <CueAgeStamp
-                    createdAt={vm.launchedAt}
-                    sizeClass="text-[12px]"
-                    staleClass="text-ink-400"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Card options"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onMenu(e.currentTarget.getBoundingClientRect());
-                    }}
-                    className="grid h-6 w-6 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
-                  >
-                    <MoreVertical size={16} />
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  aria-label={`Heart $${vm.ticker} — earn a diamond`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    // The burst + both flyers originate at the ♥ that was
-                    // tapped; one diamond lands on this row's own ◆ counter
-                    // (the bottom-left art overlay) and one on the footer PTS
-                    // counter (041d584 inverted the bus — creatorRect is still
-                    // accepted but is no longer a flight target). Both rects
-                    // are located via SCOPED data-attrs inside THIS row so the
-                    // FX target its real on-screen (scaled) positions and can
-                    // never resolve a neighbouring row's.
-                    const row = e.currentTarget.closest("[data-dex-row]");
-                    const dEl = row?.querySelector("[data-cue-diamond]");
-                    const aEl = row?.querySelector("[data-cue-art]");
-                    eng.onHeart(
-                      vm.mint,
-                      {
-                        heartRect: e.currentTarget.getBoundingClientRect(),
-                        diamondRect: dEl?.getBoundingClientRect() ?? null,
-                      },
-                      aEl?.getBoundingClientRect() ?? null
-                    );
-                  }}
+              {/* ART — hard left, SQUARE + rounded. Deliberately NOT the
+                  reference rail's circular avatar: this is our own cue-card art
+                  treatment (aspect-square, rounded-xl, black plate, the shared
+                  <CueCardArt/> painter) so the list still reads as Sigma. */}
+              <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-xl bg-black">
+                <CueCardArt
+                  ticker={vm.ticker}
+                  motif={vm.motif}
+                  hue={vm.hue}
+                  imageUrl={vm.imageUrl}
+                  tag="thumb"
+                />
+              </span>
+              {/* NAME over PRICE — left-aligned beside the art. */}
+              <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span className="truncate text-[13px] font-extrabold text-white">
+                  {t.name}
+                </span>
+                <span className="mt-0.5 truncate text-[12px] font-semibold tabular-nums text-ink-400">
+                  {fmtPrice(t.priceUsd)}
+                </span>
+              </span>
+              {/* MARKET CAP over 24h CHANGE — right-aligned at the row end.
+                  Both formatters are the drawer's own (fmtCompactUsd/fmtPct), so
+                  the numbers are byte-identical to the DetailView this row
+                  opens. */}
+              <span className="flex shrink-0 flex-col items-end text-right leading-tight">
+                <span className="text-[13px] font-extrabold tabular-nums text-white">
+                  {fmtCompactUsd(t.marketCapUsd)}
+                  <span className="ml-1 align-[1px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-ink-500">
+                    MC
+                  </span>
+                </span>
+                <span
                   className={cn(
-                    "inline-flex items-center gap-[3px] rounded-md px-0.5 text-[11px] font-bold tabular-nums transition active:scale-95",
-                    eng.isHearted(vm.mint)
-                      ? "text-rose-300"
-                      : "text-ink-400 hover:text-rose-300"
+                    "mt-0.5 text-[12px] font-extrabold tabular-nums",
+                    up ? "text-green-400" : "text-rose-400"
                   )}
                 >
-                  <Heart
-                    size={14}
-                    fill={eng.isHearted(vm.mint) ? "currentColor" : "none"}
-                    strokeWidth={2}
-                    className="shrink-0"
-                  />
-                  <span
-                    key={eng.heartsOf(vm.mint, vm.hearts)}
-                    className="sigma-count-pop"
-                  >
-                    {formatCount(eng.heartsOf(vm.mint, vm.hearts))}
-                  </span>
-                </button>
-              </div>
-            </div>
+                  {fmtPct(t.change24h)}
+                </span>
+              </span>
+            </button>
           );
         })}
         {rows.length === 0 &&
@@ -2714,7 +2693,6 @@ export function DexPanel({
             </div>
           ))}
       </div>
-      {eng.toastPortal}
     </div>
   );
 }
@@ -3421,12 +3399,15 @@ function AddLiquidityView({
 function DetailView({
   subject,
   onTrade,
+  buyMarker,
 }: {
   // Pools route to AddLiquidityView, so this view only handles token / market.
   subject: Exclude<Subject, { kind: "pool" }>;
   // Receives the token being bought (or null for a market) so the Swap it opens
   // is pre-filled with THIS token, not a hardcoded default.
   onTrade: (launch: FakeSigmaLaunch | null) => void;
+  /** A CONFIRMED bolt buy against THIS token — pre-matched by the drawer. */
+  buyMarker?: DeckBuyMarker | null;
 }) {
   const isToken = subject.kind === "token";
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
@@ -3497,6 +3478,55 @@ function DetailView({
               onChartTypeChange={setDetailChartType}
             />
 
+            {/* The bolt's CONFIRMED fill, marked on the chart it was made
+                from. Anchored to the RIGHT edge — the newest point on the time
+                axis, which is when the fill happened — at a fixed band, in the
+                same "placed by time, not by price" grammar HostTradeBubbles
+                uses over the room chart. It prints the SOL that went in and
+                the signature that confirmed it; no fill price, no token
+                amount, no position, because the buy path never reads those
+                back and printing one would be a fabricated number on a chart.
+                Non-interactive so it can't eat a pan/scroll over the chart. */}
+            {buyMarker && (
+              <div
+                className="pointer-events-none absolute inset-y-0 z-[65]"
+                // 40px in, not flush: the chart's price scale owns the right
+                // ~30px, and the marker belongs over the PLOT — the newest
+                // point of the drawn series — not on top of the axis labels.
+                style={{ right: 40 }}
+                data-testid="deck-buy-marker"
+              >
+                {/* The time anchor — a hairline at "now". */}
+                <div
+                  className="absolute inset-y-6 w-px"
+                  aria-hidden
+                  style={{
+                    right: 0,
+                    background:
+                      "repeating-linear-gradient(to bottom, rgba(74,222,128,0.85) 0 3px, transparent 3px 7px)",
+                  }}
+                />
+                {/* whitespace-nowrap on both rows: the wrapper is a zero-width
+                    anchor, so without it the chip shrink-wraps to nothing and
+                    "+0.5 SOL" breaks across three lines. */}
+                <div className="absolute right-0 top-[58%] flex flex-col items-end gap-0.5 whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-green-200/70 bg-green-500/90 px-1.5 py-[3px] shadow-[0_1px_6px_rgba(0,0,0,0.65)]">
+                    <Zap
+                      size={9}
+                      fill="currentColor"
+                      className="shrink-0 text-black"
+                    />
+                    <span className="text-[10px] font-extrabold leading-none tabular-nums text-black">
+                      +{String(Number(buyMarker.solIn.toFixed(4)))} SOL
+                    </span>
+                  </span>
+                  <span className="whitespace-nowrap rounded bg-black/70 px-1 py-[2px] text-[8px] font-bold uppercase tracking-wider leading-none text-green-200/90 backdrop-blur-sm">
+                    Your buy · {buyMarker.signature.slice(0, 6)}…
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* Compact market readout — top-right corner. Market cap + 24h
                 change, kept subtle (small text on a faint blurred chip) so it
                 doesn't fight the chart. Non-interactive so it never blocks a
@@ -3529,8 +3559,7 @@ function DetailView({
                     : "text-rose-400"
                 )}
               >
-                {subject.launch.change24h >= 0 ? "+" : ""}
-                {subject.launch.change24h.toFixed(1)}%
+                {fmtPct(subject.launch.change24h)}
               </span>
             </div>
           </div>
@@ -3545,7 +3574,7 @@ function DetailView({
               />
               <Metric
                 label="24h"
-                value={`${subject.launch.change24h >= 0 ? "+" : ""}${subject.launch.change24h.toFixed(1)}%`}
+                value={fmtPct(subject.launch.change24h)}
                 tone={subject.launch.change24h >= 0 ? "green" : "rose"}
                 big
               />

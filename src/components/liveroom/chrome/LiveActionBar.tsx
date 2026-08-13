@@ -26,6 +26,7 @@ import {
   Pin,
   Plus,
   Video as VideoIcon,
+  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ViewMode } from "@/components/stream/ViewModeSelector";
@@ -101,6 +102,35 @@ const SPAM_TITLE: Record<SpamMode, string> = {
 const BAR_ACTIVE =
   "bg-ink-800 text-white border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.35)]";
 
+/* ── The centre button's Fast Buy face ────────────────────────────────
+ * Founder 2026-08-13: when a token is LINKED to the room, the centre Σ
+ * becomes a lightning bolt — tap 1 opens the Decks drawer on that token's
+ * chart, tap 2 submits the Quick Buy. With no token linked the button is the
+ * Σ Super Chat launcher it has always been, untouched.
+ *
+ * The 52×52 box, the rounded-2xl radius and the resting green ring + glow are
+ * the SAME as Σ's: the bar's composition is authored geometry and the bolt is
+ * a face swap inside it, never a re-layout. Only the glyph and — once armed —
+ * the fill change.
+ *
+ * ⚠️ ARMED IS A SPEND STATE. The second tap moves real SOL with no further
+ * confirmation, so the armed face is deliberately loud (solid green fill,
+ * black glyph, double glow) and PRINTS THE AMOUNT it is about to spend inside
+ * the button. Nobody should be able to arm this and not know it. */
+export interface BoltState {
+  /** Ticker of the token linked to the room (drives the label + copy). */
+  ticker: string;
+  /** True once tap 1 has opened the drawer on this token — the NEXT tap
+   *  submits the buy. */
+  armed: boolean;
+  /** SOL the armed tap will spend (the Quick Buy preset). Rendered on the
+   *  armed face so the figure is visible BEFORE the tap that spends it. */
+  amountSol: number;
+  /** True while a submitted buy is in flight — the button is inert so a
+   *  double-tap can't submit twice. */
+  busy?: boolean;
+}
+
 /* ── Action bar (in-room) ─────────────────────────────────────────── */
 
 export function LiveActionBar({
@@ -123,6 +153,8 @@ export function LiveActionBar({
   onHeart,
   transparent,
   bottomInset,
+  bolt,
+  onBolt,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -175,8 +207,19 @@ export function LiveActionBar({
    *  bar sits directly below it instead of at the very bottom of the
    *  520×910 frame — which, on a short window, was below the fold. */
   bottomInset?: number;
+  /** Present ONLY when a token is linked to the room — swaps the centre Σ for
+   *  the Fast Buy bolt. Omit (the default, and what every other ActionBar host
+   *  does) and the button is the Σ Super Chat launcher, unchanged. */
+  bolt?: BoltState | null;
+  /** Tap handler for the bolt face. The parent owns the one-tap-opens /
+   *  two-taps-buys state machine — this component only reports the tap. */
+  onBolt?: () => void;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
+  // The bolt only takes the centre slot when BOTH the linked-token state and
+  // its handler are supplied, so a half-wired host can never render a bolt
+  // that does nothing.
+  const boltActive = !!bolt && !!onBolt;
 
   // The five nav buttons stay ALWAYS visible in the live room — NO idle
   // auto-hide — so Chat / Mic / Σ / Plus / Decks are always reachable. (The
@@ -322,35 +365,39 @@ export function LiveActionBar({
             Inline flex child #3 so justify-between positions it
             naturally near center — 5 evenly-distributed items at
             this container width land at the bar's midpoint. */}
-        <button
-          type="button"
-          onClick={onOpenSuperChat}
-          aria-label="Send a Super Chat"
-          title="Super Chat"
-          className={cn(
-            "rounded-2xl bg-transparent border-2 border-green-400 text-green-400 inline-flex items-center justify-center transition active:scale-95 hover:bg-green-400/10 shrink-0"
-          )}
-          style={{
-            height: 52,
-            width: 52,
-            boxShadow:
-              "0 0 12px rgba(74, 222, 128, 0.75), 0 0 26px rgba(74, 222, 128, 0.5)",
-          }}
-        >
-          <span
-            className="font-black leading-none select-none"
+        {boltActive ? (
+          <BoltButton bolt={bolt!} onBolt={onBolt!} />
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenSuperChat}
+            aria-label="Send a Super Chat"
+            title="Super Chat"
+            className={cn(
+              "rounded-2xl bg-transparent border-2 border-green-400 text-green-400 inline-flex items-center justify-center transition active:scale-95 hover:bg-green-400/10 shrink-0"
+            )}
             style={{
-              fontSize: 26,
-              lineHeight: 1,
-              fontFamily:
-                "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
-              textShadow:
-                "0 0 6px rgba(74, 222, 128, 0.95), 0 0 14px rgba(74, 222, 128, 0.6)",
+              height: 52,
+              width: 52,
+              boxShadow:
+                "0 0 12px rgba(74, 222, 128, 0.75), 0 0 26px rgba(74, 222, 128, 0.5)",
             }}
           >
-            Σ
-          </span>
-        </button>
+            <span
+              className="font-black leading-none select-none"
+              style={{
+                fontSize: 26,
+                lineHeight: 1,
+                fontFamily:
+                  "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+                textShadow:
+                  "0 0 6px rgba(74, 222, 128, 0.95), 0 0 14px rgba(74, 222, 128, 0.6)",
+              }}
+            >
+              Σ
+            </span>
+          </button>
+        )}
 
         {/* Plus — between Σ and Presale. */}
         <span
@@ -368,6 +415,13 @@ export function LiveActionBar({
             spamMode={spamMode}
             onCycleSpamMode={onCycleSpamMode}
             onHeart={onHeart}
+            // Σ is the room's ONLY Super Chat launcher — the ⋯ menu, the chat
+            // drawer and the composer carry no send route (they only DISPLAY
+            // incoming ones). So the moment the bolt takes the centre slot,
+            // Super Chat would have no way in at all. It moves here for
+            // exactly that window; with no token linked the Σ is still on the
+            // bar and this item stays hidden rather than duplicating it.
+            onSuperChat={boltActive ? onOpenSuperChat : undefined}
           />
         </span>
 
@@ -388,6 +442,79 @@ export function LiveActionBar({
         </span>
       </div>
     </div>
+  );
+}
+
+/* ── BoltButton — the centre button's Fast Buy face ───────────────────
+ *
+ * Two visual states inside ONE 52×52 box (the Σ's exact geometry, so the bar
+ * never reflows when the room links or unlinks a token):
+ *
+ *   RESTING  transparent body, green ring + glow, hollow bolt. Identical
+ *            weight to the Σ it replaces. Tap = open the chart. No spend.
+ *   ARMED    SOLID green fill, BLACK bolt, doubled glow, and the SOL figure
+ *            printed under the glyph. Tap = submit the buy. The fill inverts
+ *            because a spend state must not be a subtle variation of a
+ *            navigation state — at a glance across a 520px frame the two have
+ *            to be unmistakably different objects.
+ *
+ * The amount is rendered, not just announced, because the armed tap has no
+ * confirmation step: the number on the button IS the confirmation. */
+function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
+  const { ticker, armed, amountSol, busy } = bolt;
+  // Trim the preset to its shortest true form: 0.5 → "0.5", 1 → "1". Never
+  // rounded — this is the figure the next tap spends.
+  const amountLabel = String(Number(amountSol.toFixed(4)));
+  const label = busy
+    ? `Buying ${amountLabel} SOL of $${ticker} — in progress`
+    : armed
+      ? `Confirm Fast Buy — the next tap spends ${amountLabel} SOL on $${ticker}`
+      : `Fast Buy $${ticker} — opens its chart`;
+  return (
+    <button
+      type="button"
+      onClick={onBolt}
+      disabled={busy}
+      aria-label={label}
+      aria-pressed={armed}
+      aria-busy={busy || undefined}
+      title={label}
+      data-testid="liveroom-bolt"
+      data-armed={armed ? "true" : "false"}
+      className={cn(
+        "rounded-2xl border-2 inline-flex flex-col items-center justify-center transition active:scale-95 shrink-0",
+        armed
+          ? "bg-green-400 border-green-200 text-black hover:bg-green-300"
+          : "bg-transparent border-green-400 text-green-400 hover:bg-green-400/10",
+        busy && "opacity-60 cursor-not-allowed"
+      )}
+      style={{
+        height: 52,
+        width: 52,
+        boxShadow: armed
+          ? "0 0 18px rgba(74, 222, 128, 0.95), 0 0 40px rgba(74, 222, 128, 0.65)"
+          : "0 0 12px rgba(74, 222, 128, 0.75), 0 0 26px rgba(74, 222, 128, 0.5)",
+      }}
+    >
+      <Zap
+        size={armed ? 20 : 26}
+        fill="currentColor"
+        strokeWidth={armed ? 1.5 : 2}
+        style={
+          armed
+            ? undefined
+            : {
+                filter:
+                  "drop-shadow(0 0 6px rgba(74, 222, 128, 0.95)) drop-shadow(0 0 14px rgba(74, 222, 128, 0.6))",
+              }
+        }
+      />
+      {armed && (
+        <span className="mt-0.5 text-[9px] font-black leading-none tabular-nums tracking-tight">
+          {amountLabel} SOL
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -445,6 +572,7 @@ function PlusMenuButton({
   spamMode,
   onCycleSpamMode,
   onHeart,
+  onSuperChat,
 }: {
   onPickEmoji: (emoji: string) => void;
   onCreateClip: (mode: ClipMode) => void;
@@ -463,6 +591,10 @@ function PlusMenuButton({
   /** Send a heart — the parent bumps the room heart counter + diamond rewards
    *  (25 hearts = 1 diamond to sender + 1 to host). */
   onHeart: () => void;
+  /** Opens the Super Chat composer. Supplied ONLY while the Fast Buy bolt has
+   *  taken the centre Σ slot — otherwise Super Chat would lose its one and
+   *  only launcher. Undefined → the item isn't rendered. */
+  onSuperChat?: () => void;
 }) {
   const [phase, setPhase] = useState<"closed" | "menu" | "emoji" | "clip">(
     "closed"
@@ -557,6 +689,31 @@ function PlusMenuButton({
                   <Clapperboard size={15} className="text-red-400" />
                   <span>Create Clip</span>
                 </button>
+                {onSuperChat && (
+                  <>
+                    <div
+                      className="h-px bg-white/10 my-0.5"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        onSuperChat();
+                      }}
+                      className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-lg hover:bg-white/10 active:scale-[0.99] transition text-[13px] font-bold text-white"
+                    >
+                      <span
+                        className="text-[15px] font-black leading-none text-green-400"
+                        aria-hidden
+                      >
+                        Σ
+                      </span>
+                      <span>Super Chat</span>
+                    </button>
+                  </>
+                )}
               </div>
             )}
             {phase === "clip" && (
