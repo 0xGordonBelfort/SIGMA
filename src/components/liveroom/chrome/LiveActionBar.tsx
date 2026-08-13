@@ -123,8 +123,13 @@ export interface BoltState {
   /** True once tap 1 has opened the drawer on this token — the NEXT tap
    *  submits the buy. */
   armed: boolean;
-  /** SOL the armed tap will spend (the Quick Buy preset). Rendered on the
-   *  armed face so the figure is visible BEFORE the tap that spends it. */
+  /** SOL the armed tap will spend (the Quick Buy preset).
+   *
+   *  ⚠️ NO LONGER PRINTED ON THE BUTTON (founder 2026-08-13: "remove the SOL
+   *  amount that appears below the button"). It is still the figure the armed
+   *  tap spends, and it still carries the button's aria-label / tooltip — but
+   *  the room's visible disclosure of it is now the ⚡ Quick Buy panel that
+   *  set it and the bolt's own "Buying 0.5 SOL of $X…" notice. */
   amountSol: number;
   /** True while a submitted buy is in flight — the button is inert so a
    *  double-tap can't submit twice. */
@@ -155,6 +160,7 @@ export function LiveActionBar({
   bottomInset,
   bolt,
   onBolt,
+  boltRef,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -214,6 +220,11 @@ export function LiveActionBar({
   /** Tap handler for the bolt face. The parent owns the one-tap-opens /
    *  two-taps-buys state machine — this component only reports the tap. */
   onBolt?: () => void;
+  /** The bolt's own DOM node, handed back to the room. The confirmed-buy
+   *  celebration measures this rect against the frame's to erupt FROM the
+   *  button (see boltBurstOrigin in NewLiveRoomPreview) — a ref, not a
+   *  querySelector, so two rooms on one page can never read each other's. */
+  boltRef?: React.Ref<HTMLButtonElement>;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
   // The bolt only takes the centre slot when BOTH the linked-token state and
@@ -366,7 +377,7 @@ export function LiveActionBar({
             naturally near center — 5 evenly-distributed items at
             this container width land at the bar's midpoint. */}
         {boltActive ? (
-          <BoltButton bolt={bolt!} onBolt={onBolt!} />
+          <BoltButton bolt={bolt!} onBolt={onBolt!} buttonRef={boltRef} />
         ) : (
           <button
             type="button"
@@ -454,8 +465,7 @@ export function LiveActionBar({
  *            Identical weight to the Σ it replaces. Tap = open the chart.
  *            No spend.
  *   ARMED    still transparent, still an outline button — the ring, glyph and
- *            glow all turn YELLOW, and the SOL figure prints under the glyph.
- *            Tap = submit the buy.
+ *            glow turn YELLOW. Tap = submit the buy.
  *
  * The armed state deliberately stays SEE-THROUGH rather than inverting to a
  * solid fill: this button sits over live video, and a solid block punches a
@@ -464,12 +474,31 @@ export function LiveActionBar({
  * committing" signal, and it reads across a 520px frame without changing the
  * button's visual weight or its geometry.
  *
- * The amount is rendered, not just announced, because the armed tap has no
- * confirmation dialog: the number on the button IS the confirmation. */
-function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
+ * ⚠️ THE PRINTED SOL FIGURE IS GONE (founder 2026-08-13: "remove the SOL
+ * amount that appears below the button"). It was a 9px label under the glyph
+ * and it was this surface's only VISIBLE statement of what tap 2 spends, so
+ * two things were deliberately kept rather than quietly dropped with it:
+ *   · `amountLabel` still builds the aria-label / title — screen readers and
+ *     the hover tooltip still say "the next tap spends 0.5 SOL on $X",
+ *   · the bolt's own notice still announces "Buying 0.5 SOL of $X…" the
+ *     moment tap 2 submits.
+ * Nothing NEW was invented to compensate — no tooltip, no confirm sheet —
+ * because none was asked for. With the label gone the glyph keeps its resting
+ * 26px in both states: the box is otherwise empty, and a shrunken glyph
+ * floating above dead space read as a rendering bug rather than a state. */
+function BoltButton({
+  bolt,
+  onBolt,
+  buttonRef,
+}: {
+  bolt: BoltState;
+  onBolt: () => void;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+}) {
   const { ticker, armed, amountSol, busy } = bolt;
   // Trim the preset to its shortest true form: 0.5 → "0.5", 1 → "1". Never
-  // rounded — this is the figure the next tap spends.
+  // rounded — this is the figure the next tap spends, and it is still what the
+  // accessible name promises even though it is no longer printed.
   const amountLabel = String(Number(amountSol.toFixed(4)));
   const label = busy
     ? `Buying ${amountLabel} SOL of $${ticker} — in progress`
@@ -479,6 +508,7 @@ function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
   return (
     <button
       type="button"
+      ref={buttonRef}
       onClick={onBolt}
       disabled={busy}
       aria-label={label}
@@ -488,7 +518,7 @@ function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
       data-testid="liveroom-bolt"
       data-armed={armed ? "true" : "false"}
       className={cn(
-        "rounded-2xl border-2 bg-transparent inline-flex flex-col items-center justify-center transition active:scale-95 shrink-0",
+        "rounded-2xl border-2 bg-transparent inline-flex items-center justify-center transition active:scale-95 shrink-0",
         armed
           ? "border-yellow-400 text-yellow-300 hover:bg-yellow-400/10"
           : "border-green-400 text-green-400 hover:bg-green-400/10",
@@ -506,20 +536,15 @@ function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
       }}
     >
       <Zap
-        size={armed ? 20 : 26}
+        size={26}
         fill="currentColor"
-        strokeWidth={armed ? 1.5 : 2}
+        strokeWidth={2}
         style={{
           filter: armed
             ? "drop-shadow(0 0 6px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 14px rgba(250, 204, 21, 0.6))"
             : "drop-shadow(0 0 6px rgba(74, 222, 128, 0.95)) drop-shadow(0 0 14px rgba(74, 222, 128, 0.6))",
         }}
       />
-      {armed && (
-        <span className="mt-0.5 text-[9px] font-black leading-none tabular-nums tracking-tight">
-          {amountLabel} SOL
-        </span>
-      )}
     </button>
   );
 }

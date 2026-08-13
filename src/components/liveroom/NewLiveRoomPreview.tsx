@@ -85,6 +85,7 @@ import {
   FastBuyCelebration,
   type SuperChatAward,
   type FastBuyFill,
+  type BurstOrigin,
 } from "./money/SuperChatCelebration";
 import type { IncomingSuperChat } from "./money/SuperChatSlideIn";
 // Max AI Super Chat read-aloud — the EXACT old-room voice engine (browser Web
@@ -788,9 +789,13 @@ export function NewLiveRoomPreview({
    *   TAP 2  submits a Quick Buy for the preset SOL amount.
    *
    * ⚠️ TWO TAPS SPEND MONEY WITH NO CONFIRMATION DIALOG, so the armed state
-   * is the confirmation: the button turns YELLOW and prints the SOL figure it
-   * is about to spend (see BoltButton). It is disarmed the moment the context
-   * it was armed in goes away — see the effects below.
+   * is the confirmation: the button turns YELLOW (see BoltButton). Founder
+   * 2026-08-13 removed the SOL figure that used to print under the glyph, so
+   * the amount is now disclosed by the ⚡ Quick Buy panel that sets it, the
+   * button's aria-label / tooltip, and the "Buying N SOL of $X…" notice this
+   * component posts on submit — not by the button's face. It is disarmed the
+   * moment the context it was armed in goes away — see the effects below,
+   * including #3, which re-locks if that amount moves under an armed tap.
    *
    * ⚠️ THE BUY IS THE REAL ONE OR IT IS NOTHING. This runs the Sigma
    * Terminal's `handleFastBuy` path verbatim in shape: venue by phase
@@ -831,10 +836,85 @@ export function NewLiveRoomPreview({
     };
   }, []);
   // Set ONLY from a resolved transaction. `fastBuyFill` fires the celebration
-  // burst; `buyMarker` is the persistent mark on that token's deck chart.
+  // burst; `buyMarkers` are the persistent marks on those tokens' deck charts.
   const [fastBuyFill, setFastBuyFill] = useState<FastBuyFill | null>(null);
-  const [buyMarker, setBuyMarker] = useState<DeckBuyMarker | null>(null);
   const fastBuyKey = useRef(0);
+
+  /* ── CONFIRMED FILLS, KEPT BY MINT ───────────────────────────────────
+   *
+   * Founder 2026-08-13: "the buy marker should stay visible on the chart after
+   * the purchase" — it must survive a drawer close/reopen and a Line↔Candles
+   * toggle for the same token, and still never show up on a different token's
+   * chart.
+   *
+   * WHAT THIS REPLACED, and why the shape changed rather than the timing: the
+   * marker used to be a single `buyMarker` state wiped by an effect on
+   * `[linkedMint]`. Two things were wrong with that, both about the same
+   * property:
+   *
+   *   1. AN EFFECT CLEAR IS ONE COMMIT LATE. React renders with the new linked
+   *      token and the OLD marker still in state, and only then runs the
+   *      effect. The safety rule ("a marker for token A must never appear on
+   *      token B's chart") was therefore enforced a frame after the render
+   *      that could break it, and held only because the drawer happened to
+   *      re-gate on mint downstream. Derived state cannot be late: the marker
+   *      handed down is LOOKED UP by the linked mint on every render, so there
+   *      is no instant at which the wrong one exists.
+   *   2. IT THREW THE RECORD AWAY. A fill is a fact about a mint, not about
+   *      what the room is currently pointing at. Unlinking and re-linking the
+   *      SAME token — or the host swapping the room to another token and
+   *      back — destroyed a confirmed purchase's mark. Keyed by mint, the room
+   *      simply stops HANDING IT DOWN while another token is linked (which is
+   *      the founder's "clears when the linked token changes", observed from
+   *      the drawer exactly as before) and hands it back when that token is.
+   *
+   * Still written in exactly one place — after an awaited, confirmed
+   * dex.swap / sigma.buy — and still carrying only what the chain gave us. */
+  const [buyMarkers, setBuyMarkers] = useState<Record<string, DeckBuyMarker>>(
+    {}
+  );
+  const rememberBuyMarker = (m: DeckBuyMarker) =>
+    // Latest confirmed fill per mint — a second buy on the same token moves
+    // the mark to that buy rather than stacking two claims on one chart.
+    setBuyMarkers((prev) => ({ ...prev, [m.mint]: m }));
+
+  /* ── WHERE THE CONFIRMED-BUY BURST ERUPTS FROM ───────────────────────
+   *
+   * Founder 2026-08-13: "trigger the diamond explosion animation coming from
+   * the button area". The celebration stays the SAME frame-scoped burst the
+   * Super Chat send fires (absolute inset-0 inside the room frame, z-90) — it
+   * is emphatically NOT switched to <DiamondExplosion/>, which portals to
+   * document.body as `fixed inset-0 z-[400]` and would throw diamonds across
+   * the whole browser window for a purchase made inside a 520px room.
+   *
+   * ⚠️ MEASURED, NOT HARDCODED, AND NEVER IN VIEWPORT PIXELS. The room is one
+   * uniformly scaled composition (authored 520 / 550 / 910; the dock and the
+   * modal scale it by different factors). So the origin is taken as a
+   * PERCENTAGE OF THE FRAME: the button's rect over the frame's rect, both
+   * read at fire time. Every ancestor transform multiplies the two rects
+   * identically, so the scale cancels and the same point comes out at any
+   * size — verified in-browser at 0.62×, 1× and 1.35×, all three yielding the
+   * same x/y. A hardcoded pair of percentages would have been wrong for a
+   * different reason: the bar is pinned to the BOTTOM of the frame, so its
+   * y-fraction moves with the frame's height (92.4% at 727px), while the
+   * measurement follows it automatically.
+   *
+   * Returns null when either node is missing (nothing to measure) — the burst
+   * then falls back to its shared default origin rather than guessing. */
+  const boltButtonRef = useRef<HTMLButtonElement | null>(null);
+  const roomFrameRef = useRef<HTMLDivElement | null>(null);
+  const boltBurstOrigin = (): BurstOrigin | null => {
+    const btn = boltButtonRef.current;
+    const frame = roomFrameRef.current;
+    if (!btn || !frame) return null;
+    const b = btn.getBoundingClientRect();
+    const f = frame.getBoundingClientRect();
+    if (!f.width || !f.height) return null;
+    return {
+      xPct: ((b.left + b.width / 2 - f.left) / f.width) * 100,
+      yPct: ((b.top + b.height / 2 - f.top) / f.height) * 100,
+    };
+  };
 
   // ── Disarm scope #1: the drawer closed. ──
   // Tap 1's whole meaning is "you are now looking at this token's chart". The
@@ -856,22 +936,34 @@ export function NewLiveRoomPreview({
     setBoltArmed(false);
   }, [attachedToken, graduated]);
   // ── Disarm scope #3: the spend itself changed under the armed tap. ──
-  // The armed button PRINTS the figure it will spend, and that print is the
-  // whole confirmation step. If the viewer opens the ⚡ panel while armed and
-  // moves the amount 0.5 → 5, or flips Quick Buy off, the promise on the
-  // button is no longer the trade that would execute. Re-lock and make them
-  // look again. Same doctrine as #2: anything that changes WHAT the tap does
-  // invalidates the arm.
+  // The armed state IS the confirmation step, and what it confirms is the
+  // amount the viewer set in the ⚡ panel. If they open that panel while armed
+  // and move the amount 0.5 → 5, or flip Quick Buy off, the trade the armed
+  // button would execute is no longer the one they armed. Re-lock and make
+  // them look again. Same doctrine as #2: anything that changes WHAT the tap
+  // does invalidates the arm.
+  //
+  // ⚠️ MORE load-bearing since the figure stopped printing on the button, not
+  // less: the amount is now off-screen while armed, so this effect is what
+  // guarantees an armed tap can only ever spend the number the viewer last
+  // looked at. Do not relax it.
   useEffect(() => {
     setBoltArmed(false);
   }, [quickBuy.on, quickBuy.amountSol]);
-  // The chart marker is a record of a fill and outlives an arm/disarm — but
-  // it is cleared when the MINT changes, because it has no business on a
-  // different token's chart.
+  // The mark shown in the deck: the fill recorded against the token the ROOM
+  // is linked to, looked up fresh on every render.
+  //
+  // ⚠️ THIS LOOKUP *IS* the "clears when the linked token changes" rule, and
+  // it is the whole enforcement of "a marker for token A must never appear on
+  // token B's chart" — there is no commit in which a marker for one mint is
+  // handed down while another is linked, because the linked mint is the key.
+  // It survives everything that is NOT a token change: the arm/disarm cycle,
+  // the drawer closing and reopening, the Line↔Candles toggle, and re-linking
+  // the same token. (The drawer keeps its own second gate on
+  // `buyMarker.mint === detail.launch.mint` — belt and braces, since the deck
+  // can chart a token the room is not linked to.)
   const linkedMint = attachedToken?.mint ?? null;
-  useEffect(() => {
-    setBuyMarker(null);
-  }, [linkedMint]);
+  const buyMarker = linkedMint ? (buyMarkers[linkedMint] ?? null) : null;
 
   // Mints with a buy already in flight — the same latch the Terminal keeps,
   // for the same reason: this button is fire-and-forget, so without it a
@@ -1053,8 +1145,13 @@ export function NewLiveRoomPreview({
         ticker: token.ticker,
         solIn: solAmount,
         signature: res.signature,
+        // Measured HERE, at the moment of the confirmed fill, so the burst
+        // erupts from wherever the bolt actually is on this surface right now.
+        origin: boltBurstOrigin(),
       });
-      setBuyMarker({
+      // Recorded AGAINST THE MINT, so the mark belongs to the token that was
+      // bought rather than to whatever the room is pointing at later.
+      rememberBuyMarker({
         mint: token.mint,
         ticker: token.ticker,
         solIn: solAmount,
@@ -2044,6 +2141,10 @@ export function NewLiveRoomPreview({
           (modal / dock / bubble) the surface owns sizing, so the frame just
           fills its container (w-full h-full). */}
       <div
+        // The celebration overlays are `absolute inset-0` children of THIS
+        // element, so it is the box a burst origin is a percentage OF. Held so
+        // boltBurstOrigin() can divide the bolt's rect by it (see above).
+        ref={roomFrameRef}
         className={
           "overflow-hidden border border-ink-600 " +
           (fullscreen
@@ -2385,6 +2486,9 @@ export function NewLiveRoomPreview({
               : null
           }
           onBolt={attachedToken ? handleBolt : undefined}
+          // The bolt's node, so a confirmed fill can measure its burst origin
+          // off the real button instead of assuming where the bar put it.
+          boltRef={boltButtonRef}
         />
 
         {/* Super Chat modal — the redesigned Live Room v2 composer (SOL/USDC +

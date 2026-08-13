@@ -13,6 +13,13 @@
 // same particle field, glow and timing instead of growing a near-copy of it.
 // Super Chat's own markup, classes and copy are unchanged; it just passes its
 // headline + caption in.
+//
+// ⚠️ THE TWO BEATS NOW ERUPT FROM DIFFERENT PLACES (founder 2026-08-13: the
+// bolt's burst must come "from the button area"). That is expressed as ONE
+// optional `origin` prop on the shared burst, defaulting to the frame point
+// Super Chat has always used. Super Chat passes nothing, so its glow and its
+// diamond field are byte-for-byte the same firing they were; only the bolt
+// supplies an origin, and only the bolt's burst moves.
 
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Gem, Zap } from "lucide-react";
@@ -59,6 +66,27 @@ function buildParticles(intensity: number): Particle[] {
   return out;
 }
 
+/* ── Where a burst erupts from ─────────────────────────────────────────
+ *
+ * ⚠️ PERCENTAGES OF THE FRAME, NEVER VIEWPORT PIXELS. The live room is one
+ * uniformly SCALED composition (authored 520 / 550 / 910, transform-scaled to
+ * whatever surface it is on), so an origin in screen px would drift the moment
+ * the scale moved. A percentage of the burst's own frame is measured in the
+ * authored composition's own terms and survives every scale unchanged — see
+ * boltBurstOrigin() in NewLiveRoomPreview, which derives it from the button's
+ * rect divided by the frame's rect, so the scale cancels on both axes. */
+export interface BurstOrigin {
+  /** 0–100, across the frame. */
+  xPct: number;
+  /** 0–100, down the frame. */
+  yPct: number;
+}
+
+/** Super Chat's origin since this component existed: the top of the frame,
+ *  over the bonding curve. The DEFAULT, so any beat that doesn't ask for an
+ *  origin fires exactly where it always did. */
+const DEFAULT_ORIGIN: BurstOrigin = { xPct: 50, yPct: 40 };
+
 /* ── The shared burst ─────────────────────────────────────────────────
  * Glow + diamond field + a big centre readout, frame-scoped, auto-clearing.
  * `id` is the monotonic trigger (a NEW value re-fires); `headline` and
@@ -70,6 +98,7 @@ function CelebrationBurst({
   headline,
   caption,
   holdMs = 6000,
+  origin,
 }: {
   id: number | null;
   intensity: number;
@@ -77,6 +106,9 @@ function CelebrationBurst({
   headline: ReactNode;
   caption: ReactNode;
   holdMs?: number;
+  /** Where the glow + diamond field erupt from. Omitted → DEFAULT_ORIGIN,
+   *  i.e. Super Chat's unchanged top-of-frame burst. */
+  origin?: BurstOrigin | null;
 }) {
   const [activeId, setActiveId] = useState<number | null>(null);
 
@@ -97,24 +129,33 @@ function CelebrationBurst({
 
   if (activeId == null) return null;
 
+  // Resolved once per render so the glow and every gem read the SAME point —
+  // a mismatch between them would look like two overlapping bursts.
+  const from = origin ?? DEFAULT_ORIGIN;
+
   return (
     <div
       className="absolute inset-0 z-[90] pointer-events-none overflow-hidden"
       aria-live="polite"
       aria-label={ariaLabel}
+      data-testid="liveroom-celebration"
+      data-origin-x={from.xPct.toFixed(2)}
+      data-origin-y={from.yPct.toFixed(2)}
     >
-      {/* Radial green glow, biased toward the top (over the bonding curve). */}
+      {/* Radial green glow, centred on the origin — the top of the frame (over
+          the bonding curve) for Super Chat, the bolt itself for a Fast Buy. */}
       <div
         className="absolute inset-0 sigma-celebrate-glow"
         aria-hidden
         style={{
-          background:
-            "radial-gradient(circle at 50% 40%, rgba(34,197,94,0.42) 0%, rgba(34,197,94,0.14) 34%, transparent 62%)",
+          background: `radial-gradient(circle at ${from.xPct}% ${from.yPct}%, rgba(34,197,94,0.42) 0%, rgba(34,197,94,0.14) 34%, transparent 62%)`,
         }}
       />
 
-      {/* Diamond field — origin near the top of the frame over the bonding
-          curve; each gem drifts outward, holds, then fades with the number. */}
+      {/* Diamond field — every gem starts AT the origin and drifts outward,
+          holds, then fades with the number. The travel vectors are authored
+          px (this element lives inside the scaled composition, so they scale
+          with it); only the starting point moves per beat. */}
       {particles.map((p, i) => (
         <span
           key={i}
@@ -122,8 +163,8 @@ function CelebrationBurst({
           aria-hidden
           style={
             {
-              left: "50%",
-              top: "40%",
+              left: `${from.xPct}%`,
+              top: `${from.yPct}%`,
               "--tx": `${p.tx}px`,
               "--ty": `${p.ty}px`,
               "--rot": `${p.rot}deg`,
@@ -222,6 +263,11 @@ export interface FastBuyFill {
   solIn: number;
   /** Confirmed transaction signature. */
   signature: string;
+  /** Where the burst erupts from, as a % of the room frame — measured off the
+   *  BOLT at fire time (founder 2026-08-13: the explosion comes from the
+   *  button area, not the middle of the room). Absent → the shared default,
+   *  which is the only thing a missing measurement can safely fall back to. */
+  origin?: BurstOrigin | null;
 }
 
 export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
@@ -238,6 +284,10 @@ export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
   return (
     <CelebrationBurst
       id={active.key}
+      // THE BOLT'S OWN POSITION, carried on the fill so the burst that plays
+      // is anchored to the button that fired it. Super Chat passes no origin
+      // and is unaffected.
+      origin={active.origin ?? null}
       // Same curve shape as the tip burst, keyed off the spend instead of the
       // diamonds: 0.1 SOL throws a modest field, 5 SOL throws the full one.
       intensity={Math.min(1.8, 1 + active.solIn / 4)}

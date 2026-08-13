@@ -5573,7 +5573,6 @@ export function ChartSurface({
   cornerControls = false,
   portalMenus = false,
   candleLaunch,
-  onChartTypeChange,
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
@@ -5590,12 +5589,17 @@ export function ChartSurface({
    *  keeping crosshair / drag-pan / pinch. The room's full-panel Chart mode
    *  leaves this off. */
   scrollFriendly?: boolean;
-  /** Park the control bar in the chart's very TOP-LEFT corner instead of one
-   *  eye line down (founder 2026-08-11). ONLY the deck drawer's detail chart
-   *  passes this — the room's Chart mode keeps the 42px drop, because there
-   *  the top row carries the metric header and the 32px ticker-search pill
-   *  that the drop exists to clear. The drawer hides that search and puts its
-   *  market readout top-RIGHT, so its top-left corner is free. */
+  /** Allow the control bar to sit in the chart's very TOP-LEFT corner instead
+   *  of one eye line down (founder 2026-08-11). ONLY the deck drawer's detail
+   *  chart passes this — the room's Chart mode keeps the 42px drop, because
+   *  there the top row carries the metric header and the 32px ticker-search
+   *  pill that the drop exists to clear.
+   *  It is a PERMISSION, not a command: the corner is claimed only while it is
+   *  actually empty. An MCap header — the dock card's on candles, this
+   *  surface's own on line — takes precedence and the arrow drops back to
+   *  42px. Since 2026-08-13 the drawer supplies metrics in both modes, so in
+   *  practice this prop now only documents that the drawer has no search pill
+   *  to clear. */
   cornerControls?: boolean;
   /** Render the chart-type dropdown's panel through a <body> portal (fixed,
    *  z-[210]) instead of in flow. ONLY the deck drawer's card detail passes
@@ -5622,10 +5626,13 @@ export function ChartSurface({
    *  untouched. Omit it — as a pinned custom ticker with no launch row does —
    *  and candles render bare, exactly as before. */
   candleLaunch?: FakeSigmaLaunch | null;
-  /** Fires whenever the surface switches chart type, so the HOST can react.
-   *  The deck drawer uses it to retire its own top-right MC readout when the
-   *  card takes over — otherwise market cap would print twice. */
-  onChartTypeChange?: (t: ChartType) => void;
+  /* ⚠️ `onChartTypeChange` is GONE (2026-08-13). Its only consumer was the deck
+     drawer, which mirrored the chart type into local state purely to hide its
+     own top-right MC chip while the dock card printed market cap top-left.
+     That chip is deleted and the drawer draws no chrome of its own on this
+     chart any more, so nothing outside this component needs to know which way
+     the chart is drawn — the `cardActive` gate inside it already stands the
+     line-mode header + strip down on candles. */
   /** True only when this chart is the ACTIVE content mode (chart/videochart).
    *  When false the surface is mounted-but-hidden (inert), so a focus-loss on
    *  the ticker input is a hide artifact — not a user commit. */
@@ -5724,12 +5731,6 @@ export function ChartSurface({
   // Chart-control state — mirrors LaunchCandleChart so the reused dropdowns +
   // drawing overlay drive the chart exactly as they do in the launchpad.
   const [chartType, setChartType] = useState<ChartType>(initialChartType);
-  // Tell the host which way the surface flipped, so it can stand down its own
-  // duplicate readout while the dock card is up. (`cardActive` itself is
-  // resolved further down — it needs the committed ticker.)
-  useEffect(() => {
-    onChartTypeChange?.(chartType);
-  }, [chartType, onChartTypeChange]);
   // Timeframe (a CANDLE_COUNT key), default 5m. Chosen inside the chart-type
   // dropdown now.
   //
@@ -5831,6 +5832,57 @@ export function ChartSurface({
   /** Candles + a resolved launch → the dock card replaces this surface's own
    *  canvas. Line is never affected. */
   const cardActive = chartType === "candles" && !!cardToken;
+
+  /* ── WHERE THE MCap HEADER SITS ──────────────────────────────────────────
+     `metricsUp` is the one gate for BOTH the header and the stat strip: a
+     caller supplied the figures AND the dock card isn't already printing them.
+
+     `inlineMetricHeader` decides WHICH top-left the header takes.
+
+       room (cornerControls off) → its own absolute row at top-2, with the
+         control bar one eye line below at 42px. Two rows, unchanged since
+         2026-08-07.
+
+       DEX drawer (cornerControls on) → the SAME row as the collapse arrow.
+         Two reasons, and the second is the load-bearing one:
+           · the drawer hides the ticker search, so that row is otherwise just
+             the arrow — an eye line spent on a 28px chip;
+           · the arrow is pinned to the corner at top-2 and MUST NOT MOVE
+             (founder). Dropping it to 42px to clear an absolute header is
+             what a first pass did, and at 1440×790 that COLLIDES: the CTA
+             route gives this chart 78px, so the arrow (42→70) landed on top
+             of the bottom strip (47→70) — measured, a 23px overlap on the
+             strip's Price cell. 21px of header + 28px of arrow + 23px of
+             strip + insets simply does not stack in 78px. Sharing the row
+             does fit, at every height, with the arrow exactly where it was.
+         The header is the row's LAST flex child, so opening the tools slides
+         it right rather than covering it — no fading, no reflow of the chart,
+         and MCap stays on screen the whole time. */
+  const metricsUp = chart?.marketCapUsd != null && !cardActive;
+  const inlineMetricHeader = metricsUp && cornerControls;
+  /* ONE definition, rendered in one of those two places — never both, never
+     two copies to drift apart. */
+  const metricHeaderCells = chart?.marketCapUsd != null && (
+    <>
+      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
+        MCap
+      </span>
+      <span className="truncate text-[19px] font-extrabold leading-none tabular-nums text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
+        {dockFmtUsdCompact(chart.marketCapUsd)}
+      </span>
+      {chart.change24h != null && (
+        <span
+          className={cn(
+            "shrink-0 text-[12px] font-extrabold tabular-nums [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]",
+            chart.change24h >= 0 ? "text-[#4ade80]" : "text-[#fb7185]"
+          )}
+        >
+          {chart.change24h >= 0 ? "+" : ""}
+          {chart.change24h.toFixed(1)}%
+        </span>
+      )}
+    </>
+  );
 
   // Drawing overlay + its dropdown only apply to candles (mirrors launchpad) —
   // and NOT while the dock card is up, because the card brings its own chart
@@ -6104,8 +6156,18 @@ export function ChartSurface({
           pointer-events-none so drawing/pan still work underneath.
           STANDS DOWN while the dock card is up: the card carries this exact
           readout in its own price header, and two MCap figures on one chart is
-          the duplication this whole pass exists to remove. */}
-      {chart?.marketCapUsd != null && !cardActive && (
+          the duplication this whole pass exists to remove.
+          ⚠️ SHARED WITH THE DEX DRAWER SINCE 2026-08-13. Its detail chart now
+          passes marketCapUsd/change24h/volumeUsd24h/holders on `chart`, so this
+          header and the strip below are what give its LINE mode the founder's
+          "MCap in the top-left … the three small metrics in a neat strip along
+          the bottom", identical to what the dock card draws on candles. Nothing
+          here is drawer-specific — it renders for any caller that supplies the
+          figures, which is exactly why the drawer builds none of its own.
+          THIS block is the ROOM's placement — its own row at top-2. The drawer
+          renders the identical cells inside the control bar instead; see
+          `inlineMetricHeader`. */}
+      {metricsUp && !inlineMetricHeader && (
         <div
           className={cn(
             "absolute left-2 right-2 top-2 z-[112] flex items-baseline gap-1.5 pointer-events-none transition-opacity duration-300",
@@ -6113,23 +6175,7 @@ export function ChartSurface({
           )}
           data-testid="liveroom-chart-metrics"
         >
-          <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
-            MCap
-          </span>
-          <span className="truncate text-[19px] font-extrabold leading-none tabular-nums text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
-            {dockFmtUsdCompact(chart.marketCapUsd)}
-          </span>
-          {chart.change24h != null && (
-            <span
-              className={cn(
-                "shrink-0 text-[12px] font-extrabold tabular-nums [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]",
-                chart.change24h >= 0 ? "text-[#4ade80]" : "text-[#fb7185]"
-              )}
-            >
-              {chart.change24h >= 0 ? "+" : ""}
-              {chart.change24h.toFixed(1)}%
-            </span>
-          )}
+          {metricHeaderCells}
         </div>
       )}
 
@@ -6138,7 +6184,7 @@ export function ChartSurface({
           volume/time axis rather than in flow, again so the pane keeps its
           exact height. Same stand-down as the header above: the card ships its
           own Price / 24h Vol / Holders strip. ── */}
-      {chart?.marketCapUsd != null && !cardActive && (
+      {metricsUp && (
         <div
           className={cn(
             "absolute inset-x-2 bottom-2 z-[112] grid grid-cols-3 divide-x divide-white/[0.05] rounded-lg border border-white/[0.06] bg-black/70 px-1 backdrop-blur-sm pointer-events-none transition-opacity duration-300",
@@ -6304,11 +6350,15 @@ export function ChartSurface({
           // taller of the two.
           "absolute left-2 right-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
           // …EXCEPT on the deck drawer's detail chart, which hides the search
-          // and puts its readout top-RIGHT, leaving the corner free. top-2
-          // matches left-2, so the arrow sits square in the corner.
+          // and leaves the corner free. top-2 matches left-2, so the arrow sits
+          // square in the corner.
           // On CANDLES the corner is taken by the dock card's own MCap price
           // header, so the arrow drops back one eye line — 8px on line, 42px on
           // candles (founder 2026-08-11).
+          // ⚠️ UNCHANGED by the 2026-08-13 line-chart pass, deliberately: the
+          // MCap header the drawer's LINE mode gained does not push the arrow
+          // down, it joins it on this very row (see `inlineMetricHeader`). The
+          // arrow is where it has always been.
           cornerControls && !cardActive ? "top-2" : "top-[42px]",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
@@ -6399,6 +6449,24 @@ export function ChartSurface({
           />
         </div>
 
+        {/* ── MCap · 24h — the DRAWER's placement of the metric header ───────
+            Identical cells to the room's absolute row above, just parented
+            here so the arrow keeps the corner. It is the row's LAST child, so
+            the collapsing tool group between it and the arrow SLIDES it right
+            when the controls open instead of being drawn over it — which is
+            what lets the arrow stay at top-2 and MCap still read as top-left
+            on a chart only 78px tall.
+            `min-w-0` lets its inner truncate actually truncate; the row is
+            already pointer-events-none, so this readout can never eat a pan
+            over the chart. ── */}
+        {inlineMetricHeader && (
+          <div
+            className="flex min-w-0 items-baseline gap-1.5"
+            data-testid="liveroom-chart-metrics"
+          >
+            {metricHeaderCells}
+          </div>
+        )}
       </div>
 
       {/* Pin-chart dot — bottom-right, on the volume-numbers line. Blue = not
