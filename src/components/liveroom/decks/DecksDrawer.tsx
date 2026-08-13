@@ -353,7 +353,20 @@ export interface DeckBuyMarker {
 /* ── A tapped subject (drives the in-drawer detail view). ─────────────── */
 
 type Subject =
-  | { kind: "token"; launch: FakeSigmaLaunch; tone: "green" | "blue" }
+  | {
+      kind: "token";
+      launch: FakeSigmaLaunch;
+      tone: "green" | "blue";
+      /** FULL-BLEED CHART MODE (founder 2026-08-13). Set only when the detail
+       *  was opened by the room's bottom-bar BOLT (`DeckTarget.via === "bolt"`).
+       *  There the bolt's own tap 2 is the purchase, so this view drops the Buy
+       *  CTA and its footer strip and hands the whole region to the chart, with
+       *  the key metrics overlaid on blurred plates instead of sitting in a
+       *  grid below the fold. It rides on the SUBJECT, not on drawer-level
+       *  state, so it can never desync from the thing on screen: tapping any
+       *  card builds a Subject without it and gets the CTA layout back. */
+      chartOnly?: boolean;
+    }
   | { kind: "market"; market: DeckMarket }
   | { kind: "pool"; pool: DeckPool };
 
@@ -503,7 +516,17 @@ export function DecksDrawer({
       case "token": {
         setTab("creator");
         const tok = findTok(target.ticker);
-        if (tok) setDetail({ kind: "token", launch: tok, tone: "green" });
+        // `via: "bolt"` → the full-bleed chart layout (see Subject.chartOnly).
+        // Only the bolt sets it; the top bar's "Trade $TICKER" chip and the
+        // pinned/overlay bubbles use this same case and keep the Buy CTA,
+        // because for them the CTA is the only forward action there is.
+        if (tok)
+          setDetail({
+            kind: "token",
+            launch: tok,
+            tone: "green",
+            chartOnly: target.via === "bolt",
+          });
         break;
       }
       case "ticker": {
@@ -967,6 +990,10 @@ export function DecksDrawer({
                     <DetailView
                       subject={detail}
                       onTrade={goSwap}
+                      // Bolt-opened → full-bleed chart, no CTA footer.
+                      chartOnly={
+                        detail.kind === "token" && detail.chartOnly === true
+                      }
                       // Only ever the marker for the token ON SCREEN — a fill
                       // against one mint must not draw over another's chart.
                       buyMarker={
@@ -3400,6 +3427,7 @@ function DetailView({
   subject,
   onTrade,
   buyMarker,
+  chartOnly = false,
 }: {
   // Pools route to AddLiquidityView, so this view only handles token / market.
   subject: Exclude<Subject, { kind: "pool" }>;
@@ -3408,8 +3436,32 @@ function DetailView({
   onTrade: (launch: FakeSigmaLaunch | null) => void;
   /** A CONFIRMED bolt buy against THIS token — pre-matched by the drawer. */
   buyMarker?: DeckBuyMarker | null;
+  /** ── FULL-BLEED CHART (founder 2026-08-13) ────────────────────────────
+   *  "Make the chart full bleed — remove the Buy button and any extra tools
+   *   at the bottom. The chart should take up the full available space. Keep
+   *   the market cap, volume and other key metrics visible."
+   *
+   *  True ONLY on the route the founder framed it for: a detail opened by the
+   *  room's bottom-bar BOLT (DeckTarget `via: "bolt"` → Subject.chartOnly).
+   *  On that route the bolt's second tap IS the purchase, so the Buy CTA is
+   *  not a control being taken away — it is a second, DIFFERENT action
+   *  (CTA → the Swap tab) sitting under a confirm the user has already armed.
+   *  Every other entry path keeps the CTA; see Subject.chartOnly.
+   *
+   *  What this does, precisely:
+   *    · drops the `shrink-0` footer + Buy CTA (69px at every size),
+   *    · drops the scroller, so the chart is no longer a sliver of a taller
+   *      box with the numbers parked below an invisible fold,
+   *    · hands the WHOLE region to the chart (`flex-1 min-h-0`),
+   *    · re-prints the metrics as blurred plates OVER the chart — the room
+   *      chart's own overlay idiom — so nothing is lost, only moved. */
+  chartOnly?: boolean;
 }) {
   const isToken = subject.kind === "token";
+  // Guarded on `isToken`: a market detail has no full ChartSurface to bleed
+  // (it draws a LaunchMiniChart) and its footer says "Trade", not "Buy $X",
+  // so it keeps its CTA no matter what is passed.
+  const fullBleed = isToken && chartOnly;
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
   const tone = isToken ? subject.tone : "green";
   // Which way the detail chart is currently drawn. The surface owns the state
@@ -3431,20 +3483,41 @@ function DetailView({
     <div className="flex-1 min-h-0 flex flex-col">
       {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles. */}
       {subject.kind === "token" ? (
-        // Single scroll region: the chart fills the ENTIRE initial viewport so
-        // opening a token shows a large, clean chart first; the stats grid lives
-        // BELOW the fold and is only revealed once the user scrolls down.
-        <div className="flex-1 min-h-0 overflow-y-auto">
+        // CTA layout  → single scroll region: the chart fills the initial
+        //               viewport, the stats grid sits BELOW the fold.
+        // FULL BLEED  → no scroller at all. The chart is the only child and it
+        //               takes the whole region; the numbers ride ON it. A
+        //               scroller here would be dead weight — there is nothing
+        //               left below the fold to scroll to — and it was the
+        //               reason the chart used to render as a sliver: its
+        //               min-h-[200px] box was TALLER than the 78px the drawer
+        //               can give it at 1440×790, so the visible part was the
+        //               top third of a chart and every metric was off-screen.
+        <div
+          className={cn(
+            "flex-1 min-h-0",
+            fullBleed ? "flex flex-col" : "overflow-y-auto"
+          )}
+        >
           {/* Chart — the app's FULL ChartSurface: green line + grid + the same
               top-bar tools (drawing / indicators / chart type + timeframe) as
               the room's expanded chart view. Opens on the green line
-              (initialChartType="line"). h-full pins it to EXACTLY the visible
-              height so the whole chart (incl. its bottom axis) is in view and
-              the metrics below start off-screen. min-h is a small floor only.
+              (initialChartType="line").
+              CTA layout: h-full pins it to EXACTLY the visible height so the
+              whole chart (incl. its bottom axis) is in view and the metrics
+              below start off-screen; min-h is a small floor only.
+              FULL BLEED: `flex-1 min-h-0` instead — it takes the region's real
+              height, whatever that is, and NO min-height floor, because a floor
+              taller than the drawer is exactly what clipped the chart before.
               pl-2.5 gives the chart the SAME 10px left cushion as the + icon in
               the toolbar above (the toolbar row is px-2.5) so the line doesn't
               bleed into the drawer edge and lines up with the other UI. */}
-          <div className="relative w-full h-full min-h-[200px] pl-2.5">
+          <div
+            className={cn(
+              "relative pl-2.5",
+              fullBleed ? "flex-1 min-h-0" : "w-full h-full min-h-[200px]"
+            )}
+          >
             {/* key by mint so switching tokens (incl. deep-links) remounts the
                 chart on the new symbol instead of keeping the prior ticker. */}
             <ChartSurface
@@ -3466,6 +3539,12 @@ function DetailView({
               // timeframe cycle) was both clipped by the scroller and covered
               // by the Buy button — elementFromPoint on it returned the CTA.
               // The footer is untouched; only the panel moved out of its way.
+              // STILL REQUIRED on the full-bleed route, where neither the
+              // scroller nor the CTA exists: the drawer SHELL is
+              // `overflow-hidden` and the room frame clips everything, so an
+              // in-flow panel opening off a 147px-tall chart would be cut off
+              // by the shell instead. Portaling is what makes the timeframe
+              // row reachable at all at that height.
               portalMenus
               // CANDLES → the Docking Station's own semi-expanded trading
               // card, mounted whole: its MCap/24h price header, its range
@@ -3562,9 +3641,80 @@ function DetailView({
                 {fmtPct(subject.launch.change24h)}
               </span>
             </div>
+
+            {/* ── KEY METRICS, OVERLAID — full-bleed only ──────────────────
+                The founder's "keep the market cap, volume and other key
+                metrics visible" with the grid's 206px of real estate given
+                back to the chart. Same blurred-plate grammar as the MC chip
+                directly above it and as the room chart's own overlays: a
+                floating chip, not a bar — BOTTOM-LEFT, mirroring the MC
+                readout's top-right, so together they frame the plot instead
+                of boxing it in.
+                It is deliberately NOT full width: the chart's time axis runs
+                along this edge and its newest (right-hand) labels are the
+                ones anyone reads, so the plate shrink-wraps its four cells
+                and leaves that end of the axis — and the whole right-hand
+                price scale — uncovered.
+                pointer-events-none: this sits over a pannable chart and must
+                never eat a drag. z-[60] matches the MC chip (under the buy
+                marker's z-[65], which is a record of a real fill and outranks
+                a readout).
+                MC and 24h are NOT repeated here — they are the chip above.
+                LINE ONLY, for the same reason the chip is: on candles the
+                dock card underneath prints Price / 24h Vol / Holders in its
+                own stat strip. */}
+            {fullBleed && (
+              <div
+                className={cn(
+                  "pointer-events-none absolute bottom-1.5 left-1.5 z-[60] flex items-stretch divide-x divide-white/10 rounded-lg bg-black/45 backdrop-blur-sm",
+                  detailChartType === "candles" && "hidden"
+                )}
+                data-testid="deck-chart-stat-rail"
+              >
+                <ChartStat
+                  label="Price"
+                  value={fmtPrice(subject.launch.priceUsd)}
+                />
+                <ChartStat
+                  label="24h vol"
+                  value={fmtCompactUsd(subject.launch.volumeUsd24h)}
+                />
+                <ChartStat
+                  label="Holders"
+                  value={subject.launch.holders.toLocaleString()}
+                />
+                <ChartStat
+                  label="Bonding"
+                  value={`${bondingPct(subject.launch)}%`}
+                />
+              </div>
+            )}
+
+            {/* CANDLES — the dock card mounted underneath already carries
+                MCap + 24h in its price header and Price / 24h Vol / Holders in
+                its stat strip. The ONE figure it has no cell for is BONDING,
+                so that is the one — and only — plate that stays up, in the
+                top-right corner the card leaves empty (its range pills are
+                suppressed at this mount). Printing the other five again is the
+                exact duplication the LINE-only rules above exist to prevent. */}
+            {fullBleed && detailChartType === "candles" && (
+              <div
+                className="pointer-events-none absolute right-[21px] top-1.5 z-[60] flex items-baseline gap-1 rounded-lg bg-black/40 px-2 py-1 leading-none backdrop-blur-sm"
+                data-testid="deck-chart-bonding-chip"
+              >
+                <span className="text-[8px] font-bold uppercase tracking-wider text-ink-500">
+                  Bonding
+                </span>
+                <span className="text-[11px] font-extrabold tabular-nums text-white">
+                  {bondingPct(subject.launch)}%
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Metrics — below the fold; scroll down to reveal. */}
+          {/* Metrics — below the fold; scroll down to reveal. Full bleed has
+              no fold and no scroller: these same figures are on the chart. */}
+          {!fullBleed && (
           <div className="px-3 pt-3 pb-1">
             <div className="grid grid-cols-2 gap-2">
               <Metric
@@ -3593,6 +3743,7 @@ function DetailView({
               />
             </div>
           </div>
+          )}
         </div>
       ) : (
         // Market (prediction) — a simple green probability line + its metrics.
@@ -3624,7 +3775,22 @@ function DetailView({
         </div>
       )}
 
-      {/* Trade → Swap. */}
+      {/* Trade → Swap.
+          ⚠️ REMOVED ON THE BOLT'S ROUTE ONLY (founder 2026-08-13: "remove the
+          Buy button and any extra tools at the bottom"). This whole footer —
+          border, padding and the 48px CTA, 69px measured at every viewport —
+          is the space the full-bleed chart claims.
+          What that costs, checked before deleting: this button is the ONLY
+          thing that pre-fills the Swap tab with a specific token
+          (onTrade → goSwap → setSwapToken). It is not a buy: goSwap lands on
+          SwapPanel, whose own Swap button answers "Swaps aren't available in
+          rooms yet — no trade was made." So on the bolt's route, where tap 2
+          IS the real purchase, nothing that moves money is lost, and the Swap
+          tab itself is still one tap away in the strip above. Every other
+          entry path — the top bar's Trade chip, a pinned/overlay bubble, a
+          card tap, and every market/prediction detail — keeps this footer
+          exactly as it was. */}
+      {!fullBleed && (
       <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
         <button
           type="button"
@@ -3644,6 +3810,26 @@ function DetailView({
         >
           {isToken ? `Buy $${subject.launch.ticker}` : "Trade"}
         </button>
+      </div>
+      )}
+    </div>
+  );
+}
+
+/** One cell of the full-bleed chart's overlaid metric plate. Deliberately NOT
+ *  <Metric>: that one is a bordered ink-950 CARD, and four of those floating on
+ *  a chart would read as a row of tiles parked on top of it. This is text on
+ *  the shared blurred plate — label over value, hairline-divided from its
+ *  neighbours — the same shape DockTokenChartCard's stat strip uses under its
+ *  own chart. */
+function ChartStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="px-2 py-1">
+      <div className="text-[8px] font-bold uppercase tracking-wider leading-none text-ink-500">
+        {label}
+      </div>
+      <div className="mt-0.5 text-[11px] font-extrabold tabular-nums leading-none text-white">
+        {value}
       </div>
     </div>
   );

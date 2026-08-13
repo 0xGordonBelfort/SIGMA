@@ -49,7 +49,6 @@ import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
-import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { useQuickBuy } from "@/lib/quickbuy";
 import { SpeakerGrid } from "./stage/SpeakerGrid";
@@ -789,19 +788,26 @@ export function NewLiveRoomPreview({
    *   TAP 2  submits a Quick Buy for the preset SOL amount.
    *
    * ⚠️ TWO TAPS SPEND MONEY WITH NO CONFIRMATION DIALOG, so the armed state
-   * is the confirmation: the button inverts to a solid green fill and prints
-   * the SOL figure it is about to spend (see BoltButton). It is disarmed the
-   * moment the context it was armed in goes away — see the two effects below.
+   * is the confirmation: the button turns YELLOW and prints the SOL figure it
+   * is about to spend (see BoltButton). It is disarmed the moment the context
+   * it was armed in goes away — see the effects below.
    *
    * ⚠️ THE BUY IS THE REAL ONE OR IT IS NOTHING. This runs the Sigma
    * Terminal's `handleFastBuy` path verbatim in shape: venue by phase
    * (graduated → AMM swap, otherwise the bonding curve), the same
-   * `getActivePreset().slippagePct` guard, the same `getTerminalEntryByMint`
-   * mock detector, the same wallet gate. When any of those say "not a real
-   * market", the tap does NOT buy and does NOT celebrate — it says so in
-   * plain words and stops. The celebration and the chart marker are wired to
-   * the RESOLVED transaction and its signature, so neither can ever fire for
-   * a purchase that did not happen. */
+   * `getTerminalEntryByMint` mock detector, the same wallet gate, the same
+   * quote/slippage/submit helpers. When any gate says "not a real market",
+   * the tap does NOT buy and does NOT celebrate — it says so in plain words
+   * and stops. The celebration and the chart marker are wired to the RESOLVED
+   * transaction and its signature, so neither can ever fire for a purchase
+   * that did not happen.
+   *
+   * ⚠️ THE ⚡ PANEL IS THE AUTHORITY ON WHAT THIS SPENDS. Unlike the Terminal
+   * — which reads a column-local amount and the active trade preset's
+   * slippage — the bolt takes amount, slippage, priority fee and MEV
+   * preference from the user's Quick Buy settings, and refuses to trade at
+   * all while the master switch is off. A one-tap button in a live room must
+   * never spend a figure the user did not personally choose. */
   const quickBuy = useQuickBuy();
   const sigma = useSigma();
   const dex = useSigmaDex();
@@ -849,6 +855,16 @@ export function NewLiveRoomPreview({
   useEffect(() => {
     setBoltArmed(false);
   }, [attachedToken, graduated]);
+  // ── Disarm scope #3: the spend itself changed under the armed tap. ──
+  // The armed button PRINTS the figure it will spend, and that print is the
+  // whole confirmation step. If the viewer opens the ⚡ panel while armed and
+  // moves the amount 0.5 → 5, or flips Quick Buy off, the promise on the
+  // button is no longer the trade that would execute. Re-lock and make them
+  // look again. Same doctrine as #2: anything that changes WHAT the tap does
+  // invalidates the arm.
+  useEffect(() => {
+    setBoltArmed(false);
+  }, [quickBuy.on, quickBuy.amountSol]);
   // The chart marker is a record of a fill and outlives an arm/disarm — but
   // it is cleared when the MINT changes, because it has no business on a
   // different token's chart.
@@ -869,7 +885,21 @@ export function NewLiveRoomPreview({
     if (!boltArmed) {
       // A FRESH target object every time: the drawer's deep-link effect keys
       // on object identity, so a memoized one would silently no-op.
-      openDeckAt({ kind: "token", ticker: token.ticker });
+      // `via: "bolt"` marks this as the BOLT'S OWN confirm surface, which is
+      // what lets the drawer drop the Buy CTA + bottom footer and run the
+      // chart full bleed: on this route tap 2 — this same button — is the buy,
+      // so a second Buy control under it would be a second, different action.
+      openDeckAt({ kind: "token", ticker: token.ticker, via: "bolt" });
+      // Arming means "the next tap spends this figure". Never wear that face
+      // while Quick Buy is off — it would be a promise the second tap is
+      // guaranteed to refuse. Navigate (which is genuinely useful on its own)
+      // and point at the switch that unlocks the rest.
+      if (!quickBuy.on) {
+        sayBolt(
+          `Quick Buy is off — turn it on in the ⚡ panel in the top bar to buy from here.`
+        );
+        return;
+      }
       setBoltArmed(true);
       return;
     }
@@ -877,16 +907,61 @@ export function NewLiveRoomPreview({
     // Re-issue the deep link first so what you are LOOKING at is what you are
     // buying: the viewer may have browsed to another token inside the drawer
     // since tap 1, and the buy always targets the token linked to the ROOM.
-    openDeckAt({ kind: "token", ticker: token.ticker });
+    // Same `via: "bolt"` as tap 1 — the confirm must land on the SAME surface
+    // the arm was made on, not flip back to the CTA layout mid-purchase.
+    openDeckAt({ kind: "token", ticker: token.ticker, via: "bolt" });
     setBoltArmed(false);
 
+    /* ── THE GUARD LADDER ────────────────────────────────────────────
+     * Every gate below is a separate `if` with its own message, in this
+     * order, and the first one that fails RETURNS. They are deliberately
+     * un-merged from the Terminal's single combined condition: that one
+     * prints "demo board, trading not live yet" for three unrelated causes,
+     * so a user whose env is misconfigured is told their token is fake.
+     * When the subject is money, the stated reason has to be the true one.
+     *
+     * Order is cheapest-and-most-actionable first, and nothing that could
+     * reach the chain is evaluated before the demo check. */
+
+    // 1. MASTER SWITCH. Off ⇒ no trade, at any amount, ever. `amountSol`
+    //    defaults to 0.5 even for a user who has never opened the panel, and
+    //    spending a figure nobody chose is the one failure this button cannot
+    //    come back from.
+    if (!quickBuy.on) {
+      sayBolt(
+        `Quick Buy is off — turn it on in the ⚡ panel in the top bar. Nothing was charged.`
+      );
+      return;
+    }
+    // 2. AMOUNT. The figure printed on the armed button IS the confirmation
+    //    step, so it must be a real positive number the user chose.
     const solAmount = quickBuy.amountSol;
+    if (!(solAmount > 0)) {
+      sayBolt(
+        `Set a Quick Buy amount in the ⚡ panel first. Nothing was charged.`
+      );
+      return;
+    }
+    // 3. VENUE BY PHASE — graduated → AMM pool, otherwise the bonding curve.
+    //    Not cosmetic: the curve program requires `status == Active &&
+    //    !finalized`, so a graduated mint sent to the curve quotes off frozen
+    //    reserves and then always fails on-chain with NotActive.
     const isAmm = token.phase === "graduated" || graduated;
     const venue = isAmm ? dex : sigma;
-    // Fixture rows carry invented prices and no market. Two independent
-    // checks because either alone can miss: the board's own mock register,
-    // and whether the mint is even a valid on-chain address (the room's
-    // flagship fixture mint is "sigma-room-flagship", which is not).
+    // 4. ENV. `configured` is env-only (program IDs + treasury parse). It says
+    //    nothing about the wallet — that is gate 7, below, and conflating the
+    //    two is how "not configured" ends up shown to a logged-out user.
+    if (!venue.configured) {
+      sayBolt(
+        `Fast Buy isn't configured in this environment. Nothing was charged.`
+      );
+      return;
+    }
+    // 5. DEMO TOKENS — two independent checks, because either alone can miss.
+    //    The mock register catches fixtures whose mint IS valid base58
+    //    (dogwifhat's `wif3kJ…sigma` is one); the parse catches the rest (the
+    //    room's flagship fixture mint is "sigma-room-flagship"). A fixture
+    //    takes the honest non-live path and never a real attempt.
     let mintPk: PublicKey | null = null;
     try {
       mintPk = new PublicKey(token.mint);
@@ -894,18 +969,16 @@ export function NewLiveRoomPreview({
       mintPk = null;
     }
     const isMockEntry = getTerminalEntryByMint(token.mint) !== null;
-    if (!venue.configured || isMockEntry || !mintPk || !(solAmount > 0)) {
-      // NOT A PURCHASE. No celebration, no marker, no "bought" — say what
-      // actually happened and stop.
+    if (!mintPk || isMockEntry) {
+      // NOT A PURCHASE. No celebration, no marker, no "bought".
       sayBolt(
-        !mintPk || isMockEntry
-          ? `$${token.ticker} is a demo token — Fast Buy isn't live for it. Nothing was charged.`
-          : !venue.configured
-            ? `Fast Buy isn't configured in this environment. Nothing was charged.`
-            : `Set a Quick Buy amount first. Nothing was charged.`
+        `$${token.ticker} is a demo token — Fast Buy isn't live for it. Nothing was charged.`
       );
       return;
     }
+    // 6. IN-FLIGHT LATCH — mandatory, keyed by mint. A ref, so it is set
+    //    synchronously inside this tap; a state flag would not have committed
+    //    before a fast second click read it.
     if (boltInFlight.current.has(token.mint)) {
       sayBolt(`$${token.ticker} — a buy is already in progress.`);
       return;
@@ -914,30 +987,63 @@ export function NewLiveRoomPreview({
     setBoltBusy(true);
     const mint = mintPk;
     void (async () => {
-      // Wallet gate — same as the Terminal's and the DEX screener's: never
-      // fire a buy that is guaranteed to throw NoWalletError. Deliberately
-      // NOT auto-buying after the connect resolves: that would move real
-      // money on a tap made before the wallet existed.
+      // 7. WALLET — the last gate before money, and the only async one, which
+      // is why it sits inside the latch rather than above it. Same as the
+      // Terminal's and the DEX screener's: never fire a buy that is
+      // guaranteed to throw NoWalletError. Deliberately NOT auto-buying after
+      // the connect resolves — that would move real money on a tap the user
+      // made before the wallet existed.
       if (!venue.ready) {
         await venue.connect();
+        // RE-READ readiness before claiming anything. connect() resolving does
+        // NOT mean the user completed or accepted the connection — it can
+        // resolve having been dismissed. Asserting "Wallet connected" on the
+        // strength of the await alone states a fact we have not established,
+        // which is the same class of untruth as a fake purchase success.
+        // Nothing is charged either way; only the copy differs.
         sayBolt(
-          `Wallet connected — tap the bolt again to buy $${token.ticker}.`
+          venue.ready
+            ? `Wallet connected — tap the bolt again to buy $${token.ticker}.`
+            : `Connect a wallet to buy $${token.ticker}. Nothing was charged.`
         );
         return;
       }
       sayBolt(`Buying ${solAmount} SOL of $${token.ticker}…`);
-      const slippagePct = getActivePreset().slippagePct;
+      // ── 8. THE USER'S SETTINGS, NOT THE PLATFORM'S ──
+      // The Terminal takes slippage from the active trade preset (P1 = 20%)
+      // and never reads the ⚡ panel at all. The bolt is a different promise:
+      // it is armed from a panel the user opened, so it trades on the numbers
+      // that panel shows. Same helpers, same submit — different source of
+      // truth for the parameters.
+      const slippagePct = quickBuy.maxSlippagePct;
+      const execution = {
+        priorityFeeSol: quickBuy.priorityFeeSol,
+        mevProtection: quickBuy.mevProtection,
+      };
       const res = isAmm
         ? await dex.swap(
             mint,
             BigInt(Math.round(solAmount * LAMPORTS_PER_SOL)),
             true,
-            { slippagePct }
+            { slippagePct, execution }
           )
         : await (async () => {
             const quote = await sigma.quoteBuy(mint, solAmount);
             const minTokensOut = applySlippage(quote, slippagePct);
-            return sigma.buy(mint, solAmount, { minTokensOut });
+            // FAIL CLOSED — the guard the AMM path already has and the curve
+            // path does not (useSigmaDex throws AMOUNT_TOO_SMALL here). A
+            // min-out of 0 satisfies the program's `out >= min_tokens_out`
+            // check trivially, i.e. it is an UNPROTECTED buy that will accept
+            // any fill at all. `useSigma.buy` would take it (`?? 0n`), so the
+            // refusal has to happen here, before anything is signed.
+            if (minTokensOut <= 0n) {
+              throw new TxError({
+                message:
+                  "amount too small — the quote rounds below the protectable minimum at this slippage.",
+                code: "AMOUNT_TOO_SMALL",
+              });
+            }
+            return sigma.buy(mint, solAmount, { minTokensOut, execution });
           })();
       // Past this line the transaction is CONFIRMED and we hold its
       // signature — the only point at which the room may celebrate.

@@ -450,16 +450,22 @@ export function LiveActionBar({
  * Two visual states inside ONE 52×52 box (the Σ's exact geometry, so the bar
  * never reflows when the room links or unlinks a token):
  *
- *   RESTING  transparent body, green ring + glow, hollow bolt. Identical
- *            weight to the Σ it replaces. Tap = open the chart. No spend.
- *   ARMED    SOLID green fill, BLACK bolt, doubled glow, and the SOL figure
- *            printed under the glyph. Tap = submit the buy. The fill inverts
- *            because a spend state must not be a subtle variation of a
- *            navigation state — at a glance across a 520px frame the two have
- *            to be unmistakably different objects.
+ *   RESTING  transparent body, GREEN ring + glow, filled bolt glyph.
+ *            Identical weight to the Σ it replaces. Tap = open the chart.
+ *            No spend.
+ *   ARMED    still transparent, still an outline button — the ring, glyph and
+ *            glow all turn YELLOW, and the SOL figure prints under the glyph.
+ *            Tap = submit the buy.
+ *
+ * The armed state deliberately stays SEE-THROUGH rather than inverting to a
+ * solid fill: this button sits over live video, and a solid block punches a
+ * hole in the picture the whole room is watching. Colour carries the state
+ * change on its own — green→yellow is the universal "you are one step from
+ * committing" signal, and it reads across a 520px frame without changing the
+ * button's visual weight or its geometry.
  *
  * The amount is rendered, not just announced, because the armed tap has no
- * confirmation step: the number on the button IS the confirmation. */
+ * confirmation dialog: the number on the button IS the confirmation. */
 function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
   const { ticker, armed, amountSol, busy } = bolt;
   // Trim the preset to its shortest true form: 0.5 → "0.5", 1 → "1". Never
@@ -482,17 +488,20 @@ function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
       data-testid="liveroom-bolt"
       data-armed={armed ? "true" : "false"}
       className={cn(
-        "rounded-2xl border-2 inline-flex flex-col items-center justify-center transition active:scale-95 shrink-0",
+        "rounded-2xl border-2 bg-transparent inline-flex flex-col items-center justify-center transition active:scale-95 shrink-0",
         armed
-          ? "bg-green-400 border-green-200 text-black hover:bg-green-300"
-          : "bg-transparent border-green-400 text-green-400 hover:bg-green-400/10",
+          ? "border-yellow-400 text-yellow-300 hover:bg-yellow-400/10"
+          : "border-green-400 text-green-400 hover:bg-green-400/10",
         busy && "opacity-60 cursor-not-allowed"
       )}
       style={{
         height: 52,
         width: 52,
+        // Armed glows harder AND in the new colour — the two cues are
+        // redundant on purpose, so the state survives a colourblind viewer
+        // and a washed-out phone screen alike.
         boxShadow: armed
-          ? "0 0 18px rgba(74, 222, 128, 0.95), 0 0 40px rgba(74, 222, 128, 0.65)"
+          ? "0 0 18px rgba(250, 204, 21, 0.95), 0 0 40px rgba(250, 204, 21, 0.6)"
           : "0 0 12px rgba(74, 222, 128, 0.75), 0 0 26px rgba(74, 222, 128, 0.5)",
       }}
     >
@@ -500,14 +509,11 @@ function BoltButton({ bolt, onBolt }: { bolt: BoltState; onBolt: () => void }) {
         size={armed ? 20 : 26}
         fill="currentColor"
         strokeWidth={armed ? 1.5 : 2}
-        style={
-          armed
-            ? undefined
-            : {
-                filter:
-                  "drop-shadow(0 0 6px rgba(74, 222, 128, 0.95)) drop-shadow(0 0 14px rgba(74, 222, 128, 0.6))",
-              }
-        }
+        style={{
+          filter: armed
+            ? "drop-shadow(0 0 6px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 14px rgba(250, 204, 21, 0.6))"
+            : "drop-shadow(0 0 6px rgba(74, 222, 128, 0.95)) drop-shadow(0 0 14px rgba(74, 222, 128, 0.6))",
+        }}
       />
       {armed && (
         <span className="mt-0.5 text-[9px] font-black leading-none tabular-nums tracking-tight">
