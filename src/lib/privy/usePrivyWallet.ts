@@ -270,7 +270,26 @@ export function useSigmaWallet(): SigmaWallet {
     usdcBalance,
     solBalance,
     fundWallet: async () => {
-      if (!address) return;
+      if (!address) {
+        // Privy's on-ramp needs a destination, so there is genuinely nothing
+        // to open here — but the bare `return` used to make this the quietest
+        // failure in the app: every Deposit tile (SigmaTopBar, PortfolioView,
+        // PortfolioPanel, PrimaryWalletCard, SuperChatModal, TradeViewV2)
+        // fires `void wallet.fundWallet()`, so a walletless viewer clicked
+        // Deposit and got no modal, no toast, no console line — sometimes with
+        // the wallet panel closing itself on the way out.
+        //
+        // NOTE: this warn only makes the dead click TRACEABLE. The user-facing
+        // repair belongs at the call sites (gate the tile on `wallet.address`
+        // and show the "Wallet not connected" affordance the Withdraw tile
+        // already has); the `Promise<void>` contract in privy/types.ts gives
+        // this function no way to report the refusal back to them.
+        console.warn(
+          "[sigma-wallet] fundWallet: no wallet address resolved — nothing to fund. " +
+            "Gate the Deposit control on `wallet.address` instead of calling this."
+        );
+        return;
+      }
       await privyFundWallet(address);
       await loadBalances();
     },

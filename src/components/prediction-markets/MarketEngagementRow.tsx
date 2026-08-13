@@ -1158,11 +1158,20 @@ export function MarketEngagementRow({
         </div>
       </div>
 
+      {/* Quote composer. A creator token reaches this row through
+          launchToPredictionShape and is NOT a market, so the composer's
+          default header ("Quote market") printed that word over a token —
+          the repost menu says "Quote Post", the subject read "$GOAT". Same
+          `tokenSubject` discriminator that already keeps a YES/NO readout
+          off a token picks the copy here; a real prediction market keeps
+          the default strings and renders exactly as before. */}
       <MarketQuoteComposer
         open={quoteOpen}
         onClose={() => setQuoteOpen(false)}
         market={market}
         onSubmit={handleQuoteSubmit}
+        title={market.tokenSubject ? "Quote post" : undefined}
+        dialogLabel={market.tokenSubject ? "Quote post" : undefined}
       />
 
       {/* 📣 Call composer — the quote-first flow. Same modal grammar as

@@ -131,24 +131,59 @@ function ComposerBody({
   const [caption, setCaption] = useState("");
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Guarded close — see attemptClose below.
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const captionRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     requestAnimationFrame(() => captionRef.current?.focus());
   }, []);
 
+  // ── GUARDED CLOSE ──────────────────────────────────────────────────────
+  // The caption lives ONLY in this component's state and the body unmounts
+  // per close (see the note on MarketQuoteComposer above), so a stray
+  // backdrop click, an Escape, or the X used to destroy a written thesis
+  // with no confirmation and nothing to reopen. Every close gesture now
+  // routes through attemptClose(), which is a straight onClose() for an
+  // empty composer and a discard-or-keep sheet once something is typed —
+  // the same contract CreatePostModal.attemptClose runs (CreatePostModal
+  // .tsx:301-309). There is no draft store behind a quote caption, so the
+  // sheet offers keep-editing rather than save-to-drafts.
+  const isDirty = caption.trim().length > 0;
+
+  function attemptClose() {
+    if (!isDirty) {
+      onClose();
+      return;
+    }
+    setConfirmOpen(true);
+  }
+
   useEffect(() => {
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
     return () => {
       document.body.style.overflow = prev;
-      window.removeEventListener("keydown", onKey);
     };
-  }, [onClose]);
+  }, []);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      // Escape backs out of the sheet first, then guards the composer.
+      if (confirmOpen) {
+        setConfirmOpen(false);
+        return;
+      }
+      if (isDirty) {
+        setConfirmOpen(true);
+        return;
+      }
+      onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, confirmOpen, isDirty]);
 
   // A call can't be posted while the shared countdown is running. The server
   // enforces this too (429) — this is so the user learns it before typing.
@@ -252,7 +287,7 @@ function ComposerBody({
       <button
         type="button"
         aria-label="Close"
-        onClick={onClose}
+        onClick={attemptClose}
         className="absolute inset-0 bg-black/85 backdrop-blur-sm cursor-default"
       />
       <div
@@ -269,7 +304,7 @@ function ComposerBody({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={attemptClose}
             aria-label="Close"
             className="h-7 w-7 rounded-full hover:bg-ink-800 inline-flex items-center justify-center text-ink-200 transition"
           >
@@ -456,6 +491,56 @@ function ComposerBody({
             )}
           </button>
         </div>
+
+        {/* Discard-or-keep sheet — the guard on every close gesture once
+            something has been typed. Same grammar as CreatePostModal's
+            confirmation sheet, minus the drafts leg (a quote caption has
+            no draft store behind it). Tapping its own scrim, Cancel, or
+            Escape returns to the composer with the caption intact. */}
+        {confirmOpen && (
+          <div
+            className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-black/85 backdrop-blur-sm p-4"
+            onClick={(e) =>
+              e.target === e.currentTarget && setConfirmOpen(false)
+            }
+          >
+            <div
+              role="alertdialog"
+              aria-label={calloutMode ? "Discard this call?" : "Discard this quote?"}
+              className="w-full max-w-sm overflow-hidden rounded-2xl border border-ink-600 bg-ink-900 shadow-2xl"
+            >
+              <div className="px-5 pt-5 pb-3">
+                <div className="text-base font-extrabold tracking-tight text-white">
+                  {calloutMode ? "Discard this call?" : "Discard this quote?"}
+                </div>
+                <p className="mt-1 text-[12px] leading-relaxed text-ink-400">
+                  What you&apos;ve written isn&apos;t saved anywhere — close now
+                  and it&apos;s gone.
+                </p>
+              </div>
+              <div className="border-t border-ink-700">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmOpen(false);
+                    onClose();
+                  }}
+                  className="w-full border-b border-ink-700 px-5 py-3 text-left text-sm font-bold text-rose-300 transition hover:bg-rose-500/10"
+                >
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setConfirmOpen(false)}
+                  className="w-full px-5 py-3 text-left text-sm font-semibold text-ink-300 transition hover:bg-white/[0.05]"
+                >
+                  Keep editing
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

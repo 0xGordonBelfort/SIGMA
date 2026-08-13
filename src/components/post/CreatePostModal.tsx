@@ -264,6 +264,81 @@ export function CreatePostModal({
     };
   }, [audienceOpen]);
 
+  // ── Browser Back / reload guard ──────────────────────────────────────
+  // attemptClose() only ever saw the IN-MODAL dismissals (Σ button,
+  // backdrop). A browser Back — on a Mac, the two-finger back-swipe, i.e.
+  // one gesture — unwound the route instead and took a finished post with
+  // it; Forward did not bring the composer back. Same treatment the market
+  // takeover got (PredictionMarketsPageLayout): opening pushes ONE history
+  // marker at the CURRENT url (spreading the router's own state so Next's
+  // internals ride along and app-router never sees a foreign entry), so the
+  // first Back pops the marker instead of the page. A dirty composer
+  // re-arms the marker and routes the gesture into the same confirmation
+  // sheet; an empty one just closes. `beforeunload` covers reload / tab
+  // close, which no in-app handler can see.
+  const dirtyRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    dirtyRef.current = body.trim().length > 0 || media.length > 0;
+    onCloseRef.current = onClose;
+  });
+  // `armed` = one of our markers is on top of the stack. Retiring it is
+  // DEFERRED by a tick so React's Strict-Mode mount→unmount→mount can cancel
+  // it: retiring synchronously pushed a marker, popped it back, and the pop
+  // landed on the second mount's listener, which closed the composer the
+  // instant it opened (dev only, but that is the only place it is testable).
+  const guardArmedRef = useRef(false);
+  const retireRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    if (retireRef.current !== null) {
+      clearTimeout(retireRef.current);
+      retireRef.current = null;
+    }
+    const arm = () => {
+      window.history.pushState(
+        { ...window.history.state, sigmaComposerGuard: true },
+        ""
+      );
+      guardArmedRef.current = true;
+    };
+    if (!guardArmedRef.current) arm();
+    const onPop = () => {
+      // Back just consumed our marker.
+      guardArmedRef.current = false;
+      if (!dirtyRef.current) {
+        onCloseRef.current();
+        return;
+      }
+      arm();
+      setConfirmOpen(true);
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (!guardArmedRef.current) return;
+      // Closed some other way (Σ, backdrop, post, discard, save): retire the
+      // marker so the user's next Back is still a real one — but only while
+      // it is the CURRENT entry, so a close riding a real navigation can't
+      // cancel that navigation.
+      retireRef.current = window.setTimeout(() => {
+        retireRef.current = null;
+        guardArmedRef.current = false;
+        const state = window.history.state as {
+          sigmaComposerGuard?: boolean;
+        } | null;
+        if (state?.sigmaComposerGuard) window.history.back();
+      }, 0);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) {
       setBody("");

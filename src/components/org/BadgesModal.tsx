@@ -248,6 +248,12 @@ export function BadgesModal({
   variant = "modal",
 }: BadgesModalProps) {
   const inline = variant === "inline";
+  // False through SSR *and* the first client render, true from the first
+  // commit on — the flag the portal branch waits for (see the guard above
+  // `return inline ? modal : createPortal(...)`). A `typeof document` check
+  // cannot do this job: it is already true during hydration.
+  const [portalReady, setPortalReady] = useState(false);
+  useEffect(() => setPortalReady(true), []);
   const [matrixStatus, setMatrixStatus] = useState<MatrixStatus>("idle");
   const [matrixError, setMatrixError] = useState<string | null>(null);
   // Richer live-sub info from /api/me/subscriptions — lets the Active
@@ -763,7 +769,20 @@ export function BadgesModal({
   }
 
   if (!open) return null;
-  if (typeof document === "undefined") return null;
+  // The PORTAL branch (below) renders into document.body, which no server
+  // pass ever emits. `typeof document === "undefined"` made the server drop
+  // the modal and the very first client render mount it — a hydration
+  // mismatch that makes React throw away the streamed HTML for the WHOLE
+  // page and re-render it on the client. Any route that server-renders this
+  // modal already open hits it: /renew does exactly that (RenewClient
+  // mounts <BadgesModal open />), as does /badges-preview. Deferring to a
+  // post-mount flag makes server and first client render agree on null, and
+  // the portal opens on the commit right after.
+  //
+  // Docked (`inline`) there is no portal — it renders in place — so that
+  // path keeps its server HTML rather than blanking the dock column for a
+  // frame.
+  if (!inline && !portalReady) return null;
 
   /* ── Derived tier standing — the honest view of what the viewer holds ──
    * ACTIVE is the ONLY gold-check state that unlocks $9 Delta seats: a

@@ -259,8 +259,17 @@ export function AuctionsView({
           </button>
         ) : (
           <Link
-            href="/subscribe"
-            title="Creating auctions needs an active subscription"
+            // NOT /subscribe: that route is retired (src/app/subscribe/page.tsx
+            // is an unconditional `redirect(user ? "/feed" : "/login")`), so it
+            // threw signed-in viewers out of the marketplace to the feed and
+            // dropped anonymous viewers at a bare /login with no `next=` —
+            // their intent to create an auction was silently discarded.
+            // /settings is the LIVE membership surface: it lives under (app),
+            // so the auth wall sends anonymous viewers to /login?next=/settings
+            // and returns them, and its SubscriptionCard is the real upgrade
+            // path for the Matrix / Gold-org / Δ tiers canPostBounty gates on.
+            href="/settings"
+            title="Creating auctions needs a paid membership — the $18 Matrix check, a Gold org, or a team Δ seat"
             className="ml-auto inline-flex h-11 items-center gap-1.5 rounded-2xl bg-ink-800 px-4 text-sm font-bold text-ink-300 ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 hover:text-white"
           >
             <Lock size={14} />
