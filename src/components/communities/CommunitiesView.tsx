@@ -1,8 +1,8 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Lock, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
@@ -67,9 +67,53 @@ export function CommunitiesView({
    *  the app-wide NEXT_PUBLIC_DEMO_MODE flag. */
   railColumns?: TerminalColumns;
 }) {
-  const [q, setQ] = useState("");
-  const [gate, setGate] = useState<GateFilter>("all");
-  const [sort, setSort] = useState<Sort>("trending");
+  // ── Search / filter / sort, MIRRORED IN THE URL ──────────────────────
+  // These three were plain useState with nothing behind them, so leaving
+  // the page threw them away: open a community, hit Back, and the browser
+  // faithfully restored the scroll offset (y=217) into a list that had
+  // silently reset to All / no search / Trending — i.e. the user landed
+  // mid-page inside a DIFFERENT, longer list than the one they left.
+  //
+  // Reading the initial value from the query string (and writing it back)
+  // makes Back restore the same list the offset was measured against. The
+  // writes go through history.replaceState rather than router.replace on
+  // purpose: /communities is `force-dynamic`, so a router navigation per
+  // keystroke would re-run getCommunities() on the server every letter.
+  // Next syncs the native call into useSearchParams, and reading from
+  // useSearchParams (not window.location) keeps SSR and the first client
+  // render agreeing on a deep-linked ?gate=…&q=… load.
+  const searchParams = useSearchParams();
+  const [q, setQ] = useState(() => searchParams.get("q") ?? "");
+  const [gate, setGate] = useState<GateFilter>(() =>
+    GATE_FILTERS.some((f) => f.key === searchParams.get("gate"))
+      ? (searchParams.get("gate") as GateFilter)
+      : "all"
+  );
+  const [sort, setSort] = useState<Sort>(() =>
+    SORTS.some((s) => s.key === searchParams.get("sort"))
+      ? (searchParams.get("sort") as Sort)
+      : "trending"
+  );
+
+  // Defaults stay OUT of the URL, so a plain /communities visit keeps a
+  // clean address and any param the host owns (/preview's ?view=) rides
+  // through untouched — this rewrites the existing query, it never
+  // replaces it.
+  useEffect(() => {
+    const next = new URLSearchParams(window.location.search);
+    const set = (key: string, value: string, isDefault: boolean) => {
+      if (isDefault) next.delete(key);
+      else next.set(key, value);
+    };
+    set("q", q.trim(), q.trim() === "");
+    set("gate", gate, gate === "all");
+    set("sort", sort, sort === "trending");
+    const qs = next.toString();
+    const url = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (url !== `${window.location.pathname}${window.location.search}`) {
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, [q, gate, sort]);
 
   // Lifted reaction state — one tap updates the community's trending tile,
   // grid card AND Top Earners row in lockstep. This IS the store that was

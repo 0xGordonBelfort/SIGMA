@@ -188,6 +188,10 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
                   setGroupMode(false);
                   setSelected([]);
                   setGroupTitle("");
+                  // Back out to the BROWSE state, query and all — leaving a
+                  // stale query behind used to drop the user into search
+                  // mode, where the only Create Group entry was hidden.
+                  setQ("");
                 }}
                 aria-label="Back"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-full text-ink-400 transition hover:bg-white/10 hover:text-white"
@@ -225,8 +229,12 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        {/* Create Group entry (browse mode) */}
-        {!groupMode && !searchMode && (
+        {/* Create Group entry. Stays up in SEARCH mode too: the Suggested
+            list is empty for any account with no follows/followers (see the
+            note at the top of this file), so the empty state tells the user
+            to search — and hiding the entry on the first keystroke left the
+            default new-tester path with no way into a group at all. */}
+        {!groupMode && (
           <button
             type="button"
             onClick={() => setGroupMode(true)}

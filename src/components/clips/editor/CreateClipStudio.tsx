@@ -127,6 +127,7 @@ import {
   type StudioTokenContext,
   type StudioVolumeMix,
 } from "@/lib/clip-studio";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
 /* ========================================================================== */
@@ -625,6 +626,10 @@ export function CreateClipStudio({
    *  submit error). Null = no failure surfaced. */
   const [postError, setPostError] = useState<string | null>(null);
   const [burstKey, setBurstKey] = useState(0);
+  /** "Discard this clip?" sheet — raised by Esc / X / scrim when the edit
+   *  is dirty, so one keypress can't silently throw the whole edit away
+   *  (there is no clip draft store to fall back on). */
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   const [previewCaptionIndex, setPreviewCaptionIndex] = useState(0);
   const [activeWordIndex, setActiveWordIndex] = useState(0);
@@ -661,10 +666,37 @@ export function CreateClipStudio({
   const takeBlobRef = useRef<Blob | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // The endSec the open-reset effect seeded — the baseline "untouched trim".
+  const initialEndRef = useRef<number>(0);
 
   /* ----------------------------- derived ------------------------------ */
 
   const clipLength = Math.max(0, endSec - startSec);
+  // `clipLength` is the SOURCE trim window — it drives the scrub math, the
+  // caption tiling and the "is there anything to post" guards, and must stay
+  // in source seconds. What the encode worker actually RENDERS is that window
+  // played at `speed`, so every statement about the clip's LENGTH (the header
+  // chip, the persisted Clip.durationSec) has to use the speed-adjusted output
+  // length instead — a 38s window at 2× is a 19s clip, not a 38s one.
+  const outputLength = speed > 0 ? clipLength / speed : clipLength;
+  // Has the user actually built something? Anything they had to act on to
+  // change — trim handles moved off the seeded window, a tool applied, a
+  // layer added, a caption typed, a take recorded, a react source picked
+  // that wasn't the one we opened with. Drives the discard confirmation.
+  const isDirty =
+    startSec !== 0 ||
+    endSec !== initialEndRef.current ||
+    speed !== DEFAULT_STUDIO_SPEED ||
+    videoFilter !== "NONE" ||
+    audioEffect !== "NONE" ||
+    musicTrackId !== null ||
+    karaokeMode ||
+    oneWordMode ||
+    texts.length > 0 ||
+    stickers.length > 0 ||
+    caption.trim().length > 0 ||
+    !!takeUrl ||
+    (!!reaction && !reactionTo);
   const fontStyle =
     CLIP_FONT_STYLES.find((f) => f.id === fontStyleId) ?? CLIP_FONT_STYLES[0];
   const filterPreset =
@@ -865,13 +897,17 @@ export function CreateClipStudio({
           Math.round(initialReaction.source.durationSec || DEFAULT_CLIP_LENGTH_SEC)
         )
       : spaceTotalSec;
-    setReaction(initialReaction);
-    setStartSec(0);
-    setEndSec(
+    const initialEnd =
       !initialReaction && recordedVideoUrl
         ? initTotal
-        : Math.min(DEFAULT_CLIP_LENGTH_SEC, initTotal)
-    );
+        : Math.min(DEFAULT_CLIP_LENGTH_SEC, initTotal);
+    // Remembered so "did the user move the trim handles?" is answerable
+    // without re-deriving this expression at every render (see isDirty).
+    initialEndRef.current = initialEnd;
+    setReaction(initialReaction);
+    setStartSec(0);
+    setEndSec(initialEnd);
+    setConfirmDiscard(false);
     setTool(initialReaction ? "react" : "filters");
     setSpeed(DEFAULT_STUDIO_SPEED);
     setVideoFilter("NONE");
@@ -966,6 +1002,25 @@ export function CreateClipStudio({
     []
   );
 
+  // Mirrors so the document-level Escape listener below can read the CURRENT
+  // dirty / confirming state without re-registering on every keystroke.
+  const isDirtyRef = useRef(false);
+  isDirtyRef.current = isDirty;
+  const confirmDiscardRef = useRef(false);
+  confirmDiscardRef.current = confirmDiscard;
+
+  /** User-initiated close (Esc / X / scrim). A dirty edit raises the
+   *  confirmation instead of closing — the studio has no draft store, so a
+   *  bare close is a permanent, unannounced loss of everything they built.
+   *  The post-success path calls `onClose` directly and is unaffected. */
+  const requestClose = useCallback(() => {
+    if (isDirtyRef.current) {
+      setConfirmDiscard(true);
+      return;
+    }
+    onClose();
+  }, [onClose]);
+
   // Esc-to-close + body scroll lock (parity). CAPTURE phase + stop the
   // event: the studio often opens ABOVE host modals that register their own
   // document-level Escape→close (ExpandedMarketModal, LaunchDetailModal,
@@ -976,6 +1031,16 @@ export function CreateClipStudio({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        // Escape over the confirmation dismisses the confirmation only —
+        // it is the "keep editing" answer, never a second discard.
+        if (confirmDiscardRef.current) {
+          setConfirmDiscard(false);
+          return;
+        }
+        if (isDirtyRef.current) {
+          setConfirmDiscard(true);
+          return;
+        }
         onClose();
       }
     };
@@ -1201,6 +1266,17 @@ export function CreateClipStudio({
       !!u && /^https?:\/\//i.test(u);
     const thumb = reaction?.source.thumbnailUrl ?? space.backgroundUrl;
     const takeBlob = reaction ? takeBlobRef.current : null;
+    // …EXCEPT demo media, which the isHttp() test alone cannot recognise:
+    // the DEMO_MODE reel (demoReelClips / MOCK_CLIPS) carries REAL public
+    // sample URLs (Google's gtv-videos-bucket), so a demo clip reads as an
+    // addressable master and would persist a genuine Clip row whose video is
+    // fixture footage and whose spaceId is a mock id. The mock cohort's ids
+    // are "<prefix>_<n>" ("c_1"…"c_18") — a real row's id is always a cuid,
+    // which never contains an underscore — so a demo source is identifiable
+    // here and takes the same stubbed close mock media already takes.
+    const isDemoContentId = (id: string) => /^[a-z]+_\d+$/i.test(id);
+    const fromDemoSource =
+      DEMO_MODE && isDemoContentId(reaction ? reaction.source.id : space.id);
     // Video-less reaction sources (image/text posts) can still persist a
     // Clip when a camera take exists — the uploaded take becomes the
     // master until the encode worker renders the composite.
@@ -1210,7 +1286,8 @@ export function CreateClipStudio({
     // sheet open with an inline error so the edit is never silently
     // discarded; the celebration only fires on 2xx.
     type PostOutcome = { ok: true } | { ok: false; error: string };
-    const request: Promise<PostOutcome> = isHttp(sourceUrl) || takeBlob
+    const request: Promise<PostOutcome> = (isHttp(sourceUrl) || takeBlob) &&
+    !fromDemoSource
       ? (async (): Promise<PostOutcome> => {
           let uploadedTakeUrl: string | null = null;
           if (takeBlob && payload.reaction) {
@@ -1258,9 +1335,13 @@ export function CreateClipStudio({
               thumbnailUrl: isHttp(thumb) ? thumb : undefined,
               // When the take IS the master (video-less source), the clip's
               // real length is the take length, not the synthetic trim window.
+              // Otherwise it is the SPEED-ADJUSTED trim window (`outputLength`):
+              // the raw window would claim 38s for a 2× clip that renders 19s.
+              // The take is captured in wall-clock seconds and has no source
+              // video to re-time, so it is never divided.
               durationSec: Math.max(
                 1,
-                Math.round(isHttp(sourceUrl) ? clipLength : recSec || clipLength)
+                Math.round(isHttp(sourceUrl) ? outputLength : recSec || outputLength)
               ),
               editPayload: payload,
             }),
@@ -1288,12 +1369,14 @@ export function CreateClipStudio({
           })
         )
       : (() => {
-          // No addressable master and nothing recorded — the legacy demo
-          // stub (mock/blob media has nothing to persist); keep its
+          // No addressable master and nothing recorded (or the master is
+          // DEMO_MODE fixture footage) — the legacy demo stub; keep its
           // celebrate-and-close.
           if (process.env.NODE_ENV !== "production") {
             console.debug(
-              "[clip-studio] no http master URL — payload only",
+              fromDemoSource
+                ? "[clip-studio] demo source — payload only, nothing persisted"
+                : "[clip-studio] no http master URL — payload only",
               payload
             );
           }
@@ -1327,6 +1410,7 @@ export function CreateClipStudio({
   }, [
     posting,
     clipLength,
+    outputLength,
     space.id,
     startSec,
     endSec,
@@ -1405,7 +1489,7 @@ export function CreateClipStudio({
     <div
       className="fixed inset-0 z-[200] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) requestClose();
       }}
       role="dialog"
       aria-modal="true"
@@ -1419,7 +1503,7 @@ export function CreateClipStudio({
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               aria-label="Close"
               className="h-9 w-9 shrink-0 rounded-full hover:bg-ink-700/70 inline-flex items-center justify-center text-ink-200 transition"
             >
@@ -1476,7 +1560,7 @@ export function CreateClipStudio({
               </div>
             )}
             <span className="text-[11px] text-ink-400 font-semibold tabular-nums">
-              {formatClipSeconds(clipLength)} clip
+              {formatClipSeconds(outputLength)} clip
             </span>
           </div>
         </div>
@@ -1843,6 +1927,63 @@ export function CreateClipStudio({
           style={{ display: "none" }}
         />
       </div>
+
+      {/* Discard confirmation — raised by Esc / X / scrim on a dirty edit.
+          FIXED (not absolute inside the sheet): the sheet is a scroll
+          container, so an absolutely-positioned overlay would sit at the top
+          of its scroll height and could be off-screen when the user is deep
+          in the tool dock. Same two-terminal-options grammar as
+          CreatePostModal's sheet, minus "save to drafts" — clips have no
+          draft store. */}
+      {confirmDiscard && (
+        <div
+          className="fixed inset-0 z-[201] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          onClick={(e) => e.target === e.currentTarget && setConfirmDiscard(false)}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="clip-studio-discard-title"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-ink-600 bg-ink-900 shadow-2xl overflow-hidden">
+            <div className="px-5 pt-5 pb-3">
+              <div
+                id="clip-studio-discard-title"
+                className="text-base font-extrabold text-white tracking-tight"
+              >
+                Discard this clip?
+              </div>
+              <p className="text-[12px] text-ink-400 leading-relaxed mt-1">
+                Your trim, edits and caption aren&apos;t saved anywhere yet —
+                closing now loses them.
+              </p>
+            </div>
+            <div className="border-t border-ink-700">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscard(false)}
+                className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-white/[0.05] transition border-b border-ink-700"
+              >
+                <Wand2 size={14} className="text-green-300" />
+                <span className="text-sm font-bold text-white">
+                  Keep editing
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDiscard(false);
+                  onClose();
+                }}
+                className="w-full px-5 py-3 text-left flex items-center gap-2.5 hover:bg-rose-500/10 transition"
+              >
+                <Trash2 size={14} className="text-rose-300" />
+                <span className="text-sm font-bold text-rose-300">
+                  Discard clip
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>,
     document.body
   );

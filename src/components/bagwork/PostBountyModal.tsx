@@ -198,8 +198,48 @@ export function PostBountyModal({
   const busy = phase === "creating" || phase === "signing" || phase === "confirming";
   const createdRef = useRef(false); // fire onCreated() at most once
 
+  /* ── GUARDED CLOSE ──────────────────────────────────────────────────────
+     Everything authored in step 1 and step 2 lives ONLY in this component's
+     state, and BagWorkPageLayout renders the modal conditionally — closing
+     unmounts it and the whole draft goes with it. One stray click on the dim
+     backdrop used to be enough. Every close gesture now runs through
+     attemptClose(): unchanged (immediate) for an untouched or already-posted
+     form, a discard-or-keep sheet the moment there is authored work.
+     `busy` still hard-blocks closing mid-transaction, as before. */
+  const [confirmClose, setConfirmClose] = useState(false);
+  const isDirty =
+    !fundMode && // fund mode authors nothing — it funds an existing bounty
+    phase !== "done" && // already created; there is nothing left to lose
+    (title.trim() !== "" ||
+      description.trim() !== "" ||
+      draft.trim() !== "" ||
+      deliverables.length > 0 ||
+      !!graphicUrl ||
+      amount.trim() !== "");
+
+  function attemptClose() {
+    if (busy) return;
+    if (isDirty) {
+      setConfirmClose(true);
+      return;
+    }
+    onClose();
+  }
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || busy) return;
+      // Escape backs out of the sheet first, then guards the form.
+      if (confirmClose) {
+        setConfirmClose(false);
+        return;
+      }
+      if (isDirty) {
+        setConfirmClose(true);
+        return;
+      }
+      onClose();
+    };
     document.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -207,7 +247,7 @@ export function PostBountyModal({
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
     };
-  }, [onClose, busy]);
+  }, [onClose, busy, confirmClose, isDirty]);
 
   /* ── derived form values ── */
   const amountNum = Number(amount);
@@ -563,7 +603,7 @@ export function PostBountyModal({
 
   return (
     <div className="fixed inset-0 z-[80] grid place-items-center px-4 py-6">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => !busy && onClose()} />
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={attemptClose} />
       <div className="relative flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-ink-600 bg-ink-800 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-ink-700 px-5 py-4">
@@ -573,7 +613,7 @@ export function PostBountyModal({
           {phase !== "done" && !fundMode ? <Stepper step={step} /> : <span />}
           <button
             type="button"
-            onClick={() => !busy && onClose()}
+            onClick={attemptClose}
             aria-label="Close"
             className="grid h-8 w-8 place-items-center rounded-full text-ink-400 transition hover:bg-ink-700 hover:text-white disabled:opacity-40"
           >
@@ -1048,6 +1088,52 @@ export function PostBountyModal({
               )}
             </div>
           </>
+        )}
+
+        {/* Discard-or-keep sheet — the guard attemptClose() raises once the
+            form carries authored work. Its own scrim, Keep editing, or
+            Escape all return to the wizard on the step it was left on. */}
+        {confirmClose && (
+          <div
+            className="absolute inset-0 z-10 grid place-items-center bg-black/85 p-4 backdrop-blur-sm"
+            onClick={(e) => e.target === e.currentTarget && setConfirmClose(false)}
+          >
+            <div
+              role="alertdialog"
+              aria-label="Discard this bounty?"
+              className="w-full max-w-sm overflow-hidden rounded-2xl border border-ink-600 bg-ink-900 shadow-2xl"
+            >
+              <div className="px-5 pb-3 pt-5">
+                <div className="text-base font-extrabold tracking-tight text-white">Discard this bounty?</div>
+                <p className="mt-1 text-[12px] leading-relaxed text-ink-400">
+                  {bountyId
+                    ? "Your bounty is already saved unlisted and can be funded later — but any edits you've made since are only in this window."
+                    : "Your title, description, deliverables and reward settings only live in this window. Close now and they're gone."}
+                </p>
+              </div>
+              <div className="border-t border-ink-700">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClose(false);
+                    onClose();
+                  }}
+                  className="flex w-full items-center gap-2.5 border-b border-ink-700 px-5 py-3 text-left transition hover:bg-rose-500/10"
+                >
+                  <Trash2 size={14} className="text-rose-300" />
+                  <span className="text-sm font-bold text-rose-300">Discard</span>
+                </button>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setConfirmClose(false)}
+                  className="w-full px-5 py-3 text-left text-sm font-semibold text-ink-300 transition hover:bg-white/[0.05]"
+                >
+                  Keep editing
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>

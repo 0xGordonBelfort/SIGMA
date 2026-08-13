@@ -480,11 +480,20 @@ function toVM(seed: Seed): BountyVM {
 
 const EMPTY_BOARD: { available: BountyVM[]; mine: BountyVM[] } = { available: [], mine: [] };
 
-export function demoBounties(_viewerId: string | null): { available: BountyVM[]; mine: BountyVM[] } {
+export function demoBounties(viewerId: string | null): { available: BountyVM[]; mine: BountyVM[] } {
   if (!DEMO_MODE) return EMPTY_BOARD;
-  const all = SEEDS.map(toVM);
+  // The viewer flags on the seeds simulate "you" for a SIGNED-IN demo user.
+  // With no session there is no "you" — the real loader says the same thing
+  // (getBounties' toVM: `viewerIsPoster: !!viewerId && …`, viewerClaim only
+  // inside `if (viewerId)`), and this fallback has to agree with it. It
+  // didn't: a signed-out visitor was handed the demo pipeline as their own
+  // work — "My bounties 7", a running claim countdown, Submit work and
+  // "Abandon this claim" on a claim they do not hold.
+  const all = SEEDS.map(toVM).map((b) =>
+    viewerId ? b : { ...b, viewerIsPoster: false, viewerClaim: null }
+  );
   const available = all.filter((b) => b.escrowStatus === "FUNDED" && b.status === "OPEN");
-  const mine = all.filter((b) => b.viewerIsPoster || b.viewerClaim);
+  const mine = viewerId ? all.filter((b) => b.viewerIsPoster || b.viewerClaim) : [];
   return { available, mine };
 }
 
