@@ -44,13 +44,25 @@ import { LiveActionBar, type SpamMode } from "./chrome/LiveActionBar";
 // The REAL trade stack the Sigma Terminal's Fast Buy runs on — same hooks,
 // same venue routing, same slippage source, same mock-entry detector. The
 // bolt is a second entry point into that one path, never a second
-// implementation of it, and never a simulation of it.
+// implementation of it.
+//
+// ⚠️ AMENDED 2026-08-13, and read the amendment carefully. There is now a
+// SECOND, EXPLICITLY LABELLED branch for fixture tokens — see THE SIMULATED
+// FILL below. It is not a simulation OF the real path: it is what happens
+// INSTEAD of it, when the guard ladder has already established that no
+// transaction is possible. Every real-path gate is untouched, a fixture mint
+// still never reaches `dex.swap` / `sigma.buy`, and the two outcomes are made
+// un-confusable by construction (no signature, no diamonds, ⚠️ SAMPLE, amber).
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { useQuickBuy } from "@/lib/quickbuy";
+// The app's SHIPPED trading-reward rule + the REAL SOL/USD oracle. Both are
+// reused, never re-derived — see buyDiamondsFor().
+import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { SpeakerGrid } from "./stage/SpeakerGrid";
 import {
   ReactionsOverlay,
@@ -835,10 +847,50 @@ export function NewLiveRoomPreview({
       if (boltNoticeTimer.current) clearTimeout(boltNoticeTimer.current);
     };
   }, []);
-  // Set ONLY from a resolved transaction. `fastBuyFill` fires the celebration
-  // burst; `buyMarkers` are the persistent marks on those tokens' deck charts.
+  // `fastBuyFill` fires the celebration burst; `buyMarkers` are the persistent
+  // marks on those tokens' deck charts. Both carry a `simulated` flag and both
+  // are written from exactly two places — the resolved-transaction branch and
+  // the fixture branch — which are the only two outcomes a tap 2 can have.
   const [fastBuyFill, setFastBuyFill] = useState<FastBuyFill | null>(null);
   const fastBuyKey = useRef(0);
+
+  /* ── THE REWARD RULE — THE APP'S, NOT A NEW ONE ──────────────────────
+   *
+   * Founder 2026-08-13: "the diamond count must correlate with the purchase
+   * size". A rule for exactly that already ships, so nothing here is invented:
+   *
+   *   src/lib/points.ts:44  TRADE_DIAMONDS_PER_USD = 4   // per $1 of BUY volume
+   *
+   * and it is already PRINTED, per trade, on the DEX trade feed
+   * (TradingDataPanel: `Math.floor(t.usd * TRADE_DIAMONDS_PER_USD)`, titled
+   * "Diamonds earned on this buy"). This is the same figure, from the same
+   * constant, for the same event — a buy — shown in the room where the buy was
+   * made. `Math.floor` once, exactly as the points engine does it.
+   *
+   * ⚠️ THE PRICE COMES FROM THE REAL ORACLE OR THE FIGURE DOES NOT PRINT.
+   * `useSolUsd` is GET /api/oracle/sol-usd (CoinGecko, 60s cache, module-level
+   * dedupe — the deck drawer in this same room already uses it), and it
+   * returns null until it answers and stays null if the oracle is down.
+   * points.ts has a SOL_USD_RATE = 152 fallback; that is a server-side
+   * accounting constant so the engine never throws, and printing it to a user
+   * as "the price your reward was calculated at" would be a fabricated
+   * quotation on a money surface. So: null ⇒ no diamond figure anywhere, and
+   * the celebration simply says "confirmed on-chain" instead.
+   *
+   * ⚠️ AND IT IS A STATEMENT ABOUT WHAT THE ENGINE WILL PAY, NOT A CREDIT.
+   * Nothing in this room can grant a diamond: `User.greenDiamonds` is minted
+   * by exactly two routes (the admin grant and a bagwork bounty heart) and
+   * neither is reachable from a buy. What a genuinely confirmed on-chain buy
+   * does earn is this number, automatically and retroactively, in the DERIVED
+   * points/diamond balance — once scripts/sigma-indexer.ts has written the
+   * TokenTrade row and the trader address matches a wallet on the user's row.
+   * Hence the copy "diamonds credit once the trade indexes", and hence no
+   * ticking of the top-bar ◆ counter: that counter means hearts, and animating
+   * a balance the room does not persist is a total that vanishes on refresh.
+   */
+  const { price: solUsd } = useSolUsd();
+  const buyDiamondsFor = (solIn: number): number | null =>
+    solUsd == null ? null : Math.floor(solIn * solUsd * TRADE_DIAMONDS_PER_USD);
 
   /* ── CONFIRMED FILLS, KEPT BY MINT ───────────────────────────────────
    *
@@ -1040,20 +1092,21 @@ export function NewLiveRoomPreview({
     //    reserves and then always fails on-chain with NotActive.
     const isAmm = token.phase === "graduated" || graduated;
     const venue = isAmm ? dex : sigma;
-    // 4. ENV. `configured` is env-only (program IDs + treasury parse). It says
-    //    nothing about the wallet — that is gate 7, below, and conflating the
-    //    two is how "not configured" ends up shown to a logged-out user.
-    if (!venue.configured) {
-      sayBolt(
-        `Fast Buy isn't configured in this environment. Nothing was charged.`
-      );
-      return;
-    }
-    // 5. DEMO TOKENS — two independent checks, because either alone can miss.
+    // 4. DEMO TOKENS — two independent checks, because either alone can miss.
     //    The mock register catches fixtures whose mint IS valid base58
     //    (dogwifhat's `wif3kJ…sigma` is one); the parse catches the rest (the
     //    room's flagship fixture mint is "sigma-room-flagship"). A fixture
-    //    takes the honest non-live path and never a real attempt.
+    //    NEVER reaches a real attempt.
+    //
+    //    ⚠️ THIS MOVED ABOVE THE ENV CHECK (was gate 5, 2026-08-13) and the
+    //    reason is the ladder's own doctrine — "when the subject is money, the
+    //    stated reason has to be the true one". For a fixture token the true
+    //    reason is that the token is a fixture, in EVERY environment; telling a
+    //    demo-room viewer "Fast Buy isn't configured in this environment"
+    //    blamed the deployment for a property of the token, and on a box with
+    //    no program IDs it also made the whole fixture branch below
+    //    unreachable. Nothing about the ordering is less safe: this check
+    //    cannot touch the chain, and everything that can still sits under it.
     let mintPk: PublicKey | null = null;
     try {
       mintPk = new PublicKey(token.mint);
@@ -1062,9 +1115,73 @@ export function NewLiveRoomPreview({
     }
     const isMockEntry = getTerminalEntryByMint(token.mint) !== null;
     if (!mintPk || isMockEntry) {
-      // NOT A PURCHASE. No celebration, no marker, no "bought".
+      /* ── THE SIMULATED FILL ──────────────────────────────────────────
+       *
+       * ⚠️⚠️ NOT A PURCHASE, AND IT MUST NEVER PASS AS ONE.
+       *
+       * Why this branch exists at all: every token a room can link today is a
+       * fixture (the bench presets spread liveFairLaunches()[0]; Link Token
+       * picks from DEX_TOKENS, whose flagship mint is the literal string
+       * "sigma-room-flagship"; all ten fakeLaunches mints end in "sigma"). So
+       * this gate is the one that fires in practice, and with a bare `return`
+       * the bolt's entire second tap — burst, marker, reward — was invisible
+       * in every demo and every investor walkthrough.
+       *
+       * What makes it safe, in order of importance:
+       *   1. IT IS DOWNSTREAM OF THE GUARD, NOT AROUND IT. We are inside the
+       *      `!mintPk || isMockEntry` branch: the ONLY way to get here is for
+       *      the ladder to have already proven no transaction is possible.
+       *      `dex.swap` / `sigma.buy` are not called, cannot be called, and
+       *      the fixture mint never leaves this function.
+       *   2. NOTHING IS CHARGED and the copy says exactly that, first.
+       *   3. NO SIGNATURE, NO FILL PRICE, NO TOKEN AMOUNT, NO POSITION, NO
+       *      DIAMONDS. `simulated: true` and the ABSENCE of `signature` /
+       *      `diamonds` are what the celebration and the chart marker branch
+       *      on — the honest render is the only render they can produce,
+       *      because there is no data present to render a dishonest one.
+       *   4. IT WEARS THE APP'S EXISTING HONESTY GRAMMAR, not a new one: the
+       *      amber ⚠️ SAMPLE chip the dock's chart already shows for a
+       *      procedural curve that is drawn rather than indexed.
+       *
+       * The user-visible outcome is: the regular green diamond burst from the
+       * bolt, an amber SAMPLE mark on the chart, and three plain sentences
+       * saying no transaction was created. An investor watching this cannot
+       * mistake it for a confirmed fill; a real fill is green, carries a
+       * signature and a diamond figure, and says "confirmed on-chain". */
+      fastBuyKey.current += 1;
+      setFastBuyFill({
+        key: fastBuyKey.current,
+        ticker: token.ticker,
+        solIn: solAmount,
+        simulated: true,
+        // Measured at fire time against the frame — the scale cancels. Same
+        // call, same anchor, as the confirmed path below.
+        origin: boltBurstOrigin(),
+        // No `signature`. No `diamonds`. Deliberately absent, not falsy —
+        // see the doc on FastBuyFill.
+      });
+      rememberBuyMarker({
+        mint: token.mint,
+        ticker: token.ticker,
+        solIn: solAmount,
+        simulated: true,
+      });
+      // Kept to three lines at the notice's 300px / 11px: it shares the column
+      // above the bolt with the burst and the celebration plate, and a longer
+      // sentence grows UPWARD into them (the notice is pinned 98px off the
+      // frame's bottom). Says the three things that matter, in order: it is a
+      // demo token, it is a SAMPLE, nothing happened.
       sayBolt(
-        `$${token.ticker} is a demo token — Fast Buy isn't live for it. Nothing was charged.`
+        `$${token.ticker} is a demo token — SAMPLE fill only. No transaction was created and nothing was charged.`
+      );
+      return;
+    }
+    // 5. ENV. `configured` is env-only (program IDs + treasury parse). It says
+    //    nothing about the wallet — that is gate 7, below, and conflating the
+    //    two is how "not configured" ends up shown to a logged-out user.
+    if (!venue.configured) {
+      sayBolt(
+        `Fast Buy isn't configured in this environment. Nothing was charged.`
       );
       return;
     }
@@ -1145,6 +1262,9 @@ export function NewLiveRoomPreview({
         ticker: token.ticker,
         solIn: solAmount,
         signature: res.signature,
+        // THE APP'S SHIPPED RULE, priced by the REAL oracle — or null, and
+        // then no figure prints at all. See buyDiamondsFor().
+        diamonds: buyDiamondsFor(solAmount),
         // Measured HERE, at the moment of the confirmed fill, so the burst
         // erupts from wherever the bolt actually is on this surface right now.
         origin: boltBurstOrigin(),
