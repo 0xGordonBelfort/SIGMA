@@ -179,14 +179,79 @@ export function DiamondsView({
     // the same measured spacing the Terminal's row-1→row-2 uses. Padding (not
     // a top margin) so it can't collapse into the shell bar's bottom margin.
     <div className="mx-auto max-w-[1600px] pt-4">
+      {/* ── The SECOND half of the "tab strip slides sideways" fix ──────────
+          The header row is centred on the column, and the column's width is
+          `documentElement.clientWidth` minus padding — which SHRINKS by the
+          scrollbar's 6px (globals.css sets `::-webkit-scrollbar{width:6px}`)
+          whenever the page scrolls. Diamonds/Collections/Auctions all overrun
+          the viewport and carry that scrollbar; the Vault tab is fitted by
+          VaultFitStage to exactly the viewport, so its scrollbar VANISHES, the
+          column widens 1378 -> 1384, and everything centred on it drifts 3px
+          right. That was the last 3px of the measured 129px strip jump.
+          Reserving the gutter for this route makes the column 1378 on all four
+          tabs, so the strip's x is bit-identical everywhere — WITHOUT putting
+          scrollbar-gutter on `html` globally, which would take 6px off every
+          non-scrolling page in the app (the fixed-pane /feed, /profile and
+          /preview shells) and perturb geometry that is explicitly frozen.
+          Route-scoped `<style>` is this codebase's own idiom for a page-level
+          global rule — see TwoToneTheme, mounted a few lines from here. It
+          unmounts with the view, so it cannot leak to another route.
+          (Pre-Safari-18.2 ignores scrollbar-gutter and simply degrades to
+          today's 3px wobble; the 126px jump above is fixed everywhere.) */}
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `html{scrollbar-gutter:stable}`,
+        }}
+      />
+
       {/* ── Header row — ONE persistent CENTERED eyeline on every tab:
           tabs | short search | List, ~30px above the content. ── */}
       <div className="mb-[30px] flex flex-wrap items-center justify-center gap-3">
         <DiamondMarketTabs value={tab} onChange={setTab} />
         {/* The global search filters the ACTIVE tab (Collections landing,
             Diamonds grid, Auctions board). The Vault has nothing searchable,
-            so the box hides there rather than sitting dead. */}
-        {tab !== "vault" && (
+            so the CONTROL still hides there rather than sitting dead — but its
+            SLOT is reserved, and that reservation is load-bearing.
+            ─────────────────────────────────────────────────────────────────
+            ⚠️ THIS ROW IS `justify-center`, SO ITS MEMBERSHIP IS ITS GEOMETRY.
+            Unmounting the 240px box (plus one 12px `gap-3`) narrowed the
+            centred cluster by 252px, which slid EVERY sibling — including the
+            tab strip the user's cursor was sitting on — 126px sideways the
+            instant Vault was selected. Measured at 1440x790: the tablist ran
+            334.02 on Diamonds/Collections/Auctions and 463.02 on Vault, so a
+            second click at the old "The Vault" pill landed on "Collections"
+            (verified with elementFromPoint). The strip is SHARED CHROME: it
+            must not move when the content under it changes.
+            The slot mirrors the label's box exactly (h-11 w-[240px]), so the
+            cluster measures 765.95px on all four tabs and the strip never
+            moves. Nothing renders inside it on Vault — the reservation is
+            whitespace, not a dead control.
+            `hidden lg:block` is NOT a hedge, it is the correct domain. The
+            reservation is only meaningful while the cluster is ONE flex line;
+            once this `flex-wrap` row breaks, the tab strip is alone on line 1
+            and is therefore centred identically with or without the search box
+            — nothing to hold still. Reserving below the break instead PARKS AN
+            EMPTY 240px BOX on line 2 and shoves the lone List button to the
+            right edge (measured at 375px: List x 147.8 -> 273.8, which reads as
+            a broken header). `lg` is the breakpoint this feature already
+            answers to — VaultFitStage's FIT_MIN_W is 1024 and the vault's side
+            bubbles are `lg:`-only.
+            KNOWN RESIDUAL, stated rather than buried: between the wrap point
+            and `lg` the row IS still one line, so the 126px slide survives
+            there (measured at 1023px: tablist 125.52 -> 251.52). That band is
+            ~828-1023px in the sessionless preview and starts higher in the real
+            shell by the left nav's width. It is NOT a regression — it is
+            exactly today's behaviour, and it predates VaultFitStage, which does
+            not run below 1024 at all (so the Vault keeps the page scrollbar
+            like every other tab there and the 3px term below cannot occur).
+            Closing it needs a container query on the ROW's own width: a
+            viewport breakpoint cannot express it, because the row's available
+            width differs between the real shell and this preview host. Left out
+            of scope on purpose — the reported bug is desktop (>=1440x790),
+            where the strip is now bit-identical on all four tabs. */}
+        {tab === "vault" ? (
+          <div aria-hidden className="hidden h-11 w-[240px] lg:block" />
+        ) : (
           <label className="flex h-11 w-[240px] items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5">
             <Search size={14} className="shrink-0 text-ink-500" />
             <input

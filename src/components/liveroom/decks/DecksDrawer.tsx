@@ -29,11 +29,19 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 // Mount only what is on screen — the panel + its slide stay put, the CONTENT
 // unmounts once the close animation has finished. See the module's header.
-import { useDrawerContentMounted } from "../drawerContentMount";
+// The flip side of that win: the tabs unmount on every tab CHANGE too, so
+// anything the reader typed or scrolled has to be checkpointed in a bag held by
+// this always-mounted shell — the same mechanic behind the chat drafts.
+import {
+  useDrawerContentMounted,
+  useStickyBag,
+  type StickyBag,
+} from "../drawerContentMount";
 import { DEMO_MODE } from "@/lib/demoMode";
 import {
   CandlestickChart,
@@ -352,10 +360,19 @@ export function DecksDrawer({
   // The token a "Buy $TICKER" tapped through to the Swap tab — pre-fills the
   // Swap's "You receive" side with that token (null → the default SIGMA mock).
   const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
-  // Shared search query — lives in the header row (on the same line as the tab
-  // icons) and filters whichever content tab is active. Reset on tab change so a
-  // leftover query never hides the new tab's cards.
-  const [query, setQuery] = useState("");
+  // Search query — lives in the header row (on the same line as the tab icons)
+  // and filters whichever content tab is active. Keyed BY TAB: it used to be one
+  // shared string that was wiped on every tab change, and since the panels
+  // themselves unmount on a tab change nothing else was holding it — so a glance
+  // at Swap and back threw away whatever the viewer had typed. Per-tab keeps the
+  // original intent intact (a query still can never leak across to another tab's
+  // cards) while a round-trip comes back to the search you left.
+  const [queryByTab, setQueryByTab] = useState<Partial<Record<Tab, string>>>({});
+  const query = queryByTab[tab] ?? "";
+  const setQuery = useCallback(
+    (v: string) => setQueryByTab((prev) => ({ ...prev, [tab]: v })),
+    [tab]
+  );
   // The + action icon (FIRST in the tab row) opens a small popup: Create Token
   // (a modal) or Link Token (the in-drawer token picker view). The ◆ icon (LAST)
   // opens the Diamond Marketplace IN the drawer (no navigation).
@@ -386,7 +403,9 @@ export function DecksDrawer({
       setDiamondsView(false);
       setVaultView(false);
       setDetail(null);
-      setQuery("");
+      // Every tab's search, not just the active one — closing the drawer is the
+      // deliberate "start clean" reset it has always been.
+      setQueryByTab({});
       setCardMenu(null);
       setToast(null);
     }
@@ -400,7 +419,9 @@ export function DecksDrawer({
     setLinkView(false);
     setDiamondsView(false);
     setVaultView(false);
-    setQuery("");
+    // A bubble tap is an explicit jump to a specific thing — it must land on it,
+    // never on a leftover filter that hides it.
+    setQueryByTab({});
     setDetail(null);
     const findTok = (tk?: string) =>
       tk
@@ -536,6 +557,10 @@ export function DecksDrawer({
   // whole active deck — every cue card, its canvas art and its 7-seg tickers —
   // rendering behind the room.
   const contentMounted = useDrawerContentMounted(open);
+  // The checkpoint the unmounted panels park their user state in. The shell
+  // itself never unmounts (only `open` toggles), so a ref here outlives both the
+  // close→open cycle AND the tab→tab cycle that swaps one panel for another.
+  const bag = useStickyBag();
 
   // ── Deck scroll memory ──────────────────────────────────────────────────
   // The body unmounts on close, which would otherwise drop the reader back to
@@ -544,35 +569,120 @@ export function DecksDrawer({
   // threading a ref through all four card panels. Keyed by tab — the sub-views
   // (detail / Link Token / Diamonds / Vault) are already reset on close, so the
   // tab is the whole key.
+  //
+  // ONLY THE READER'S OWN SCROLLING IS RECORDED. A scroll event says where a
+  // scroller now is, never who moved it — and the browser moves these scrollers
+  // by itself. Every deck scroller is `snap-y snap-mandatory` over rows that
+  // measure themselves after mount, so an offset put back before the rows have
+  // their real height is CLAMPED to the short scrollHeight, and then, when the
+  // heights land, resolved FORWARD to a snap position. Recording that fed the
+  // next restore its own output and the deck walked a row further down on every
+  // reopen until it stuck at the bottom (measured 0 → 539 → 803 → 803). Two
+  // gates keep the browser's own scrolling out of the record: the drawer must be
+  // OPEN, and a real input gesture must have driven that scroller since it
+  // mounted.
   const shellRef = useRef<HTMLDivElement>(null);
   const deckScroll = useRef<Record<string, number>>({});
   const scrollKeyRef = useRef<Tab>(tab);
+  const readerScrolledRef = useRef(false);
+  const openRef = useRef(open);
   useEffect(() => {
     scrollKeyRef.current = tab;
+    // A tab change swaps in a fresh panel at the top. Nothing it settles before
+    // the reader touches it is worth remembering.
+    readerScrolledRef.current = false;
   }, [tab]);
+  useEffect(() => {
+    openRef.current = open;
+    // The content outlives a close by one slide (320ms). Whatever the browser
+    // settles while the panel slides away and comes apart is not a reader
+    // scroll — and it used to overwrite the offset the reader actually left.
+    if (!open) readerScrolledRef.current = false;
+  }, [open]);
   useEffect(() => {
     const el = shellRef.current;
     if (!el) return;
-    const onScroll = (e: Event) => {
+    // The gestures that actually move a deck: wheel/trackpad, a touch drag, the
+    // keyboard (arrows / PgDn / Tab onto an off-screen card), and a drag of the
+    // scrollbar — which targets the scroller itself, never a card inside it.
+    const arm = (e: Event) => {
       const t = e.target;
-      if (t instanceof HTMLElement && t.dataset.deckScroll !== undefined) {
-        deckScroll.current[scrollKeyRef.current] = t.scrollTop;
+      if (t instanceof HTMLElement && t.closest("[data-deck-scroll]")) {
+        readerScrolledRef.current = true;
       }
     };
+    const armScrollbar = (e: Event) => {
+      const t = e.target;
+      if (t instanceof HTMLElement && t.dataset.deckScroll !== undefined) {
+        readerScrolledRef.current = true;
+      }
+    };
+    const onScroll = (e: Event) => {
+      const t = e.target;
+      if (!(t instanceof HTMLElement) || t.dataset.deckScroll === undefined) {
+        return;
+      }
+      if (!openRef.current || !readerScrolledRef.current) return;
+      deckScroll.current[scrollKeyRef.current] = t.scrollTop;
+    };
     el.addEventListener("scroll", onScroll, true);
-    return () => el.removeEventListener("scroll", onScroll, true);
+    el.addEventListener("wheel", arm, { capture: true, passive: true });
+    el.addEventListener("touchstart", arm, { capture: true, passive: true });
+    el.addEventListener("keydown", arm, true);
+    el.addEventListener("pointerdown", armScrollbar, true);
+    return () => {
+      el.removeEventListener("scroll", onScroll, true);
+      el.removeEventListener("wheel", arm, true);
+      el.removeEventListener("touchstart", arm, true);
+      el.removeEventListener("keydown", arm, true);
+      el.removeEventListener("pointerdown", armScrollbar, true);
+    };
   }, []);
   // Put the offset back on the remount that follows a REOPEN only (before
   // paint). Switching tabs while open still starts at the top, exactly as it
   // did before.
+  //
+  // One assignment cannot do it: at layout-effect time the rows are still
+  // collapsed, so the offset is clamped to the little there is to scroll. Hold
+  // it — re-assert as the rows measure, and stop the moment it lands, or the
+  // moment the reader takes over. The reader always wins.
   const wasMounted = useRef(contentMounted);
   useLayoutEffect(() => {
     const justRemounted = contentMounted && !wasMounted.current;
     wasMounted.current = contentMounted;
     if (!justRemounted) return;
+    // Fresh mount, fresh gate: the restore below must never record itself.
+    readerScrolledRef.current = false;
     const el = shellRef.current?.querySelector<HTMLElement>("[data-deck-scroll]");
-    const saved = deckScroll.current[tab];
-    if (el && typeof saved === "number") el.scrollTop = saved;
+    const target = deckScroll.current[tab];
+    // Nothing remembered, or the top — where an unmeasured deck already sits, so
+    // there is nothing to hold.
+    if (!el || typeof target !== "number" || target <= 0) return;
+    let ro: ResizeObserver | null = null;
+    let done = false;
+    const stop = () => {
+      done = true;
+      ro?.disconnect();
+      ro = null;
+    };
+    const apply = () => {
+      if (done) return;
+      if (readerScrolledRef.current) {
+        stop();
+        return;
+      }
+      el.scrollTop = target;
+      // Read back: the browser clamps to whatever is scrollable right now.
+      if (Math.abs(el.scrollTop - target) <= 1) stop();
+    };
+    apply();
+    if (!done) {
+      ro = new ResizeObserver(apply);
+      ro.observe(el);
+      const firstRow = el.firstElementChild;
+      if (firstRow) ro.observe(firstRow);
+    }
+    return stop;
   }, [contentMounted, tab]);
 
   const openDetail = (s: Subject) => setDetail(s);
@@ -687,8 +797,10 @@ export function DecksDrawer({
                           setLinkView(false);
                           setDiamondsView(false);
                           setVaultView(false);
+                          // No search reset: each tab owns its own query now, so
+                          // the one we are leaving keeps what was typed in it and
+                          // the one we land on shows its own (usually empty).
                           setTab(t.id);
-                          setQuery("");
                         }}
                         aria-label={t.label}
                         aria-pressed={isActive}
@@ -715,7 +827,9 @@ export function DecksDrawer({
                       // ◆ always lands on the diamond LIST — it is also how you get
                       // back out of the Vault.
                       setVaultView(false);
-                      setQuery("");
+                      // Same round-trip rule as the tab buttons: ◆ is a sub-view
+                      // of the tab you were on (search is only HIDDEN while it is
+                      // up), so stepping in and back out must not eat the query.
                     }}
                     disabled={vaultBusy}
                     aria-label="Diamond Marketplace"
@@ -808,6 +922,7 @@ export function DecksDrawer({
                     query={query}
                     onOpen={openDetail}
                     onMenu={openCardMenuAt}
+                    bag={bag}
                   />
                 ) : tab === "swap" ? (
                   <SwapPanel token={swapToken} />
@@ -2267,14 +2382,173 @@ function ScaleToFit({
   );
 }
 
+/** How long the deck has to go without a row resizing before the restore below
+ *  calls it done. Two idle frames' worth — long enough to ride out ScaleToFit's
+ *  measure pass, short enough that the reader is never held. */
+const DECK_RESTORE_IDLE_MS = 120;
+
+/**
+ * Remember a deck scroller's offset across the unmount that a tab change (or a
+ * drawer close) puts it through, parking the value in the shell's sticky bag.
+ *
+ * Why not `useStickyScrollTop`, which does exactly this for the chat logs: its
+ * one-shot layout-effect restore cannot survive a DEX deck's mount. Two things
+ * are in the way, and both need the restore to be held open rather than fired
+ * once:
+ *
+ *   • The rows have no height yet. Each one sizes itself from a ResizeObserver
+ *     (see ScaleToFit), so at layout-effect time the deck is a fraction of its
+ *     real height and the browser clamps the offset to the little there is to
+ *     scroll — for a fresh mount, usually zero. So watch the first row and
+ *     re-assert every time the deck grows.
+ *   • The deck snaps MANDATORILY. Every one of those resizes makes the browser
+ *     re-snap, and mid-measure the offset we are restoring is nearest a
+ *     DIFFERENT card than it will be once the rows are full height — which
+ *     landed the reader a whole card past where they left off. So snapping is
+ *     switched off for the length of the restore and put back at the end, over
+ *     an offset that is already a snap position.
+ *
+ * The reader always wins: a real scroll gesture ends the restore on the spot.
+ *
+ * And ONLY the reader's own scrolling is ever recorded — the same gate the shell
+ * puts on its per-tab record above, for the same reason. A scroll event says
+ * where a scroller now is, never who moved it, and between the restore and the
+ * mandatory re-snap the browser moves this one plenty. Recording that would feed
+ * the next restore its own output and walk the deck down a row at a time.
+ */
+function useDeckScrollMemory(
+  bag: StickyBag | null | undefined,
+  key: string,
+  ref: RefObject<HTMLElement | null>
+): () => void {
+  const settled = useRef(false);
+  const readerScrolled = useRef(false);
+  // Wheel / trackpad, a touch drag, the keyboard (arrows, PgDn, Tab onto an
+  // off-screen card) and a drag of the scrollbar — which targets the scroller
+  // itself, never a card inside it.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const arm = () => {
+      readerScrolled.current = true;
+    };
+    const armScrollbar = (e: Event) => {
+      if (e.target === el) readerScrolled.current = true;
+    };
+    el.addEventListener("wheel", arm, { passive: true });
+    el.addEventListener("touchstart", arm, { passive: true });
+    el.addEventListener("keydown", arm);
+    el.addEventListener("pointerdown", armScrollbar);
+    return () => {
+      el.removeEventListener("wheel", arm);
+      el.removeEventListener("touchstart", arm);
+      el.removeEventListener("keydown", arm);
+      el.removeEventListener("pointerdown", armScrollbar);
+    };
+  }, [ref]);
+  useLayoutEffect(() => {
+    // Every run of this effect starts a fresh restore. `settled` has to be a ref
+    // (the recorder below reads it), which means it SURVIVES the mount → cleanup
+    // → mount that StrictMode does in dev — and without this line the cleanup's
+    // `done()` left the second, real pass inert, parking the deck on whatever
+    // half-measured offset the first pass managed.
+    settled.current = false;
+    const el = ref.current;
+    const saved = bag?.current[key];
+    const target = typeof saved === "number" ? saved : 0;
+    // Nothing remembered (or nowhere to put it back) — the top is where an
+    // unmeasured deck already sits, so there is nothing to hold.
+    if (!el || target <= 0) {
+      settled.current = true;
+      return;
+    }
+    const snapType = el.style.scrollSnapType;
+    el.style.scrollSnapType = "none";
+    let ro: ResizeObserver | null = null;
+    let idle: ReturnType<typeof setTimeout> | null = null;
+    const done = () => {
+      if (settled.current) return;
+      settled.current = true;
+      if (idle) clearTimeout(idle);
+      idle = null;
+      ro?.disconnect();
+      ro = null;
+      // Back to the class's `snap-y snap-mandatory`.
+      el.style.scrollSnapType = snapType;
+      el.removeEventListener("wheel", readerTookOver);
+      el.removeEventListener("touchstart", readerTookOver);
+      // Handing snapping back can resolve the offset forward on its own if the
+      // deck is still settling — which is exactly what a reopen onto a longer
+      // row set (the close reset clears the search) does. One last assert with
+      // snapping already back on makes the landing deterministic; on a deck that
+      // has genuinely finished it is a no-op, because the offset is a snap
+      // position. Not when the READER ended the restore — they keep what they
+      // scrolled to.
+      if (!readerScrolled.current && el.isConnected) el.scrollTop = target;
+    };
+    // Flag FIRST, then end the restore. The arming listener above is a passive
+    // effect, so it is registered after this one — leaving `done` to run on the
+    // reader's own wheel while the flag was still false, and snap them straight
+    // back to the offset they were scrolling away from.
+    const readerTookOver = () => {
+      readerScrolled.current = true;
+      done();
+    };
+    const apply = () => {
+      if (settled.current) return;
+      if (readerScrolled.current) {
+        done();
+        return;
+      }
+      el.scrollTop = target;
+      // Done once the rows have gone quiet — not on the first frame the offset
+      // happens to stick, which is still mid-measure.
+      if (idle) clearTimeout(idle);
+      idle = setTimeout(done, DECK_RESTORE_IDLE_MS);
+    };
+    apply();
+    const first = el.firstElementChild;
+    if (first) {
+      // The first row catches the rows measuring themselves; the scroller
+      // catches the panel itself being resized around them.
+      ro = new ResizeObserver(apply);
+      ro.observe(first);
+      ro.observe(el);
+      el.addEventListener("wheel", readerTookOver, { passive: true });
+      el.addEventListener("touchstart", readerTookOver, { passive: true });
+    } else {
+      done();
+    }
+    return done;
+    // Mount-only: this restores the offset the panel was unmounted at. Everything
+    // after is recorded by the handler below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return useCallback(() => {
+    const el = ref.current;
+    // Both gates: the restore has finished handing the offset back, and the
+    // reader — not the browser, and not us — is the one who moved this deck.
+    if (el && bag && settled.current && readerScrolled.current) {
+      bag.current[key] = el.scrollTop;
+    }
+  }, [bag, key, ref]);
+}
+
 export function DexPanel({
   query,
   onOpen,
   onMenu,
+  bag,
 }: {
   query: string;
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
+  /** The drawer shell's checkpoint. This panel is unmounted by every tab change,
+   *  so its scroller offset lives up there — see useDeckScrollMemory. Absent when
+   *  the review catalog mounts the panel standalone, where it degrades to the
+   *  old behaviour (always start at the top). */
+  bag?: StickyBag;
 }) {
   const q = query.trim().toLowerCase();
   const rows = DEX_TOKENS.filter(
@@ -2294,11 +2568,16 @@ export function DexPanel({
     []
   );
   const eng = useCardEngagement(engagementBaseline);
+  // Where the reader had this deck when the panel was last torn down.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const onScroll = useDeckScrollMemory(bag, "dex.scroll", scrollRef);
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Exactly TWO cards visible — each card is half the viewport height
           (minus half the gap) with snap, so a third never peeks at the bottom. */}
       <div
+        ref={scrollRef}
+        onScroll={onScroll}
         data-deck-scroll
         className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory scroll-pt-2 px-3 py-2 space-y-2.5"
       >
@@ -3199,6 +3478,14 @@ function DetailView({
               // the trading card's own MCap header takes that corner, so the
               // arrow drops back down to 42px.
               cornerControls
+              // The chart-type dropdown PORTALS out of this sheet (fixed,
+              // z-[210]). It has to: this chart sits in the sheet's
+              // `overflow-y-auto` region and the Buy CTA is a `shrink-0`
+              // footer directly below it, so the panel's bottom row (the
+              // timeframe cycle) was both clipped by the scroller and covered
+              // by the Buy button — elementFromPoint on it returned the CTA.
+              // The footer is untouched; only the panel moved out of its way.
+              portalMenus
               // CANDLES → the Docking Station's own semi-expanded trading
               // card, mounted whole: its MCap/24h price header, its range
               // pills, its real chart canvas and its Price / 24h Vol / Holders

@@ -11,6 +11,7 @@
 // token's market cap so the axis reads like Pump.fun's MCap view).
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import {
   Check,
@@ -311,6 +312,7 @@ export function ChartTypeSelector({
   onTimeframeChange,
   triggerClassName,
   menuClassName,
+  portalMenu = false,
 }: {
   value: ChartType;
   onChange: (t: ChartType) => void;
@@ -328,15 +330,100 @@ export function ChartTypeSelector({
   triggerClassName?: string;
   /** Extra classes on the popover menu (e.g. opacity). */
   menuClassName?: string;
+  /** PORTAL the panel to <body> as `fixed z-[210]`, anchored to the trigger,
+   *  instead of leaving it in flow as `absolute z-30`.
+   *
+   *  For hosts where the in-flow panel is unreachable: the deck drawer's card
+   *  detail is a `flex-1 min-h-0 overflow-y-auto` chart region with the Buy CTA
+   *  as a `shrink-0` footer BELOW it, so the bottom of the menu falls outside
+   *  the scroll region (clipped) and under the footer (which paints later in
+   *  the same z-30 drawer context). At 1440x790 that put the timeframe row
+   *  under the Buy button — `elementFromPoint` on it returned "Buy $WIF", i.e.
+   *  a dead option sitting on top of a purchase CTA. z-index alone can never
+   *  fix an overflow clip; escaping to <body> does. Same recipe as
+   *  ItemActionsMenu / RepostEntryMenu / SigmaTopBar's panels.
+   *
+   *  Off by default — the room's own Chart mode has no clipping ancestor and
+   *  keeps the in-flow panel exactly as before. */
+  portalMenu?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // The portaled panel. Its node is handed to the outside-click listener
+  // below — a portal escapes `ref`'s subtree, so without this the very first
+  // pointerdown ON an option would read as "outside", close the menu, and the
+  // option's click would never land (the classic dead-portaled-menu bug).
+  const menuRef = useRef<HTMLDivElement>(null);
+  // Portals need a DOM target, so only after mount.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  // Viewport-space anchor for the portaled panel. `scale` mirrors any ancestor
+  // transform — the docked live room is uniformly scaled, and a `fixed` child
+  // of <body> does NOT inherit that — so the panel keeps the chart's own size.
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    scale: number;
+  } | null>(null);
+
+  /* Read the trigger (and, once it exists, the panel) and park the panel under
+     it — flipped ABOVE when it would spill past the bottom edge, clamped
+     inside the viewport. Layout READS only; `setPos` no-ops when nothing
+     moved, so this is safe to call every frame. */
+  const place = () => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const scale = el.offsetHeight ? r.height / el.offsetHeight : 1;
+    const menu = menuRef.current;
+    // offsetWidth/Height are UNSCALED layout px; the panel draws at `scale`.
+    const h = menu ? menu.offsetHeight * scale : 0;
+    const w = menu ? menu.offsetWidth * scale : 0;
+    const gap = 4 * scale;
+    // Before the panel exists (the click that opens it) there is nothing to
+    // measure, so start below the trigger and let the next frame correct it.
+    let top = openUp && h ? r.top - h - gap : r.bottom + gap;
+    if (h) {
+      if (!openUp && top + h > window.innerHeight - 8) top = r.top - h - gap;
+      if (top < 8)
+        top = Math.max(8, Math.min(r.bottom + gap, window.innerHeight - h - 8));
+    }
+    const left = w
+      ? Math.max(8, Math.min(r.left, window.innerWidth - w - 8))
+      : r.left;
+    setPos((p) =>
+      p && p.top === top && p.left === left && p.scale === scale
+        ? p
+        : { left, top, scale }
+    );
+  };
+
+  /* Keep the anchor honest while the panel is up. A `fixed` panel does not
+     follow its trigger the way the in-flow one did, and the trigger DOES move
+     under it — the room re-lays out (video board, super-chat rail) and the
+     docked room's scale changes with the window. One post-open measurement
+     left the panel stranded where the trigger used to be, so track per frame
+     instead. Bounded by the menu being open (a click closes it), and rAF is
+     already suspended while the tab is hidden — nothing runs at rest. */
+  useEffect(() => {
+    if (!portalMenu || !open) return;
+    let raf = 0;
+    const tick = () => {
+      place();
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [portalMenu, open, openUp]);
+
   useEffect(() => {
     if (!open) return;
     function onDocPointer(e: PointerEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const t = e.target as Node;
+      // Inside the trigger OR inside the portaled panel → not an outside click.
+      if (ref.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setOpen(false);
     }
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") setOpen(false);
@@ -349,6 +436,29 @@ export function ChartTypeSelector({
     };
   }, [open]);
 
+  // A viewport-anchored panel goes stale the moment its trigger moves, so
+  // close on resize / on a scroll that can actually move the trigger. The
+  // target guard is ItemActionsMenu's: this is a capture-phase window
+  // listener, so it also sees every unrelated scroller on the page (the live
+  // room's chat auto-scrolls on its own) and those must NOT close the menu.
+  useEffect(() => {
+    if (!portalMenu || !open) return;
+    const close = () => setOpen(false);
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target))
+        return;
+      const trigger = ref.current;
+      if (trigger && e.target instanceof Node && !e.target.contains(trigger)) return;
+      close();
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", close);
+    };
+  }, [portalMenu, open]);
+
   const activeLabel =
     CHART_TYPE_OPTIONS.find((o) => o.id === value)?.label ?? "Candles";
 
@@ -356,7 +466,12 @@ export function ChartTypeSelector({
     <div ref={ref} className={cn("relative", className)}>
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          // Anchor BEFORE the first paint of the panel so it never flashes at
+          // a stale spot; the rAF loop refines it from the next frame on.
+          if (!open && portalMenu) place();
+          setOpen((o) => !o);
+        }}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Chart type — ${activeLabel}`}
@@ -372,77 +487,124 @@ export function ChartTypeSelector({
           />
         )}
       </button>
-      {open && (
-        <div
-          role="listbox"
-          aria-label="Chart type"
-          className={cn(
-            "absolute left-0 z-30 p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[96px]",
-            openUp ? "bottom-full mb-1" : "top-full mt-1",
-            menuClassName
-          )}
-        >
-          {CHART_TYPE_OPTIONS.map((opt) => {
-            const selected = opt.id === value;
+      {open &&
+        (() => {
+          // ONE panel, two placements. The options below are identical either
+          // way — only the box they sit in changes (in-flow absolute vs.
+          // portaled fixed), so a fix to a row can never drift between hosts.
+          const panel = (
+            <>
+              {CHART_TYPE_OPTIONS.map((opt) => {
+                const selected = opt.id === value;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => {
+                      onChange(opt.id);
+                      // In combined mode keep the menu open so the timeframe
+                      // can also be picked; otherwise close as before.
+                      if (!timeframes) setOpen(false);
+                    }}
+                    className={cn(
+                      "w-full text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition",
+                      selected
+                        ? "bg-green-500/20 text-green-200"
+                        : "text-ink-400 hover:text-white hover:bg-ink-800"
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+              {timeframes && timeframes.length > 0 && (
+                <>
+                  <div
+                    className="my-1 mx-1 h-px bg-white/10"
+                    role="separator"
+                    aria-hidden
+                  />
+                  {/* Single timeframe + a small arrow — tap to CYCLE through
+                      the options (no big all-at-once list). */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = timeframes.findIndex(
+                        (t) => t.value === timeframeValue
+                      );
+                      const next =
+                        timeframes[(idx + 1) % timeframes.length] ??
+                        timeframes[0];
+                      onTimeframeChange?.(next.value);
+                    }}
+                    aria-label={`Timeframe ${
+                      timeframes.find((t) => t.value === timeframeValue)
+                        ?.label ?? timeframes[0].label
+                    }, tap to cycle`}
+                    title="Cycle timeframe"
+                    className="w-full flex items-center gap-1 text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider text-ink-200 hover:text-white hover:bg-ink-800 transition"
+                  >
+                    <span className="tabular-nums text-green-200">
+                      {timeframes.find((t) => t.value === timeframeValue)
+                        ?.label ?? timeframes[0].label}
+                    </span>
+                    <ChevronRight size={13} className="text-ink-400 shrink-0" />
+                  </button>
+                </>
+              )}
+            </>
+          );
+          const boxClass =
+            "p-1 rounded-xl bg-black/90 backdrop-blur-md border border-ink-700 shadow-xl shadow-black/60 min-w-[96px]";
+          if (!portalMenu) {
             return (
-              <button
-                key={opt.id}
-                type="button"
-                role="option"
-                aria-selected={selected}
-                onClick={() => {
-                  onChange(opt.id);
-                  // In combined mode keep the menu open so the timeframe can
-                  // also be picked; otherwise close as before.
-                  if (!timeframes) setOpen(false);
-                }}
+              <div
+                role="listbox"
+                aria-label="Chart type"
                 className={cn(
-                  "w-full text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider transition",
-                  selected
-                    ? "bg-green-500/20 text-green-200"
-                    : "text-ink-400 hover:text-white hover:bg-ink-800"
+                  "absolute left-0 z-30",
+                  boxClass,
+                  openUp ? "bottom-full mb-1" : "top-full mt-1",
+                  menuClassName
                 )}
               >
-                {opt.label}
-              </button>
+                {panel}
+              </div>
             );
-          })}
-          {timeframes && timeframes.length > 0 && (
-            <>
-              <div
-                className="my-1 mx-1 h-px bg-white/10"
-                role="separator"
-                aria-hidden
-              />
-              {/* Single timeframe + a small arrow — tap to CYCLE through the
-                  options (no big all-at-once list). */}
-              <button
-                type="button"
-                onClick={() => {
-                  const idx = timeframes.findIndex(
-                    (t) => t.value === timeframeValue
-                  );
-                  const next =
-                    timeframes[(idx + 1) % timeframes.length] ?? timeframes[0];
-                  onTimeframeChange?.(next.value);
-                }}
-                aria-label={`Timeframe ${
-                  timeframes.find((t) => t.value === timeframeValue)?.label ??
-                  timeframes[0].label
-                }, tap to cycle`}
-                title="Cycle timeframe"
-                className="w-full flex items-center gap-1 text-left px-2.5 h-7 rounded-lg text-[10px] font-extrabold uppercase tracking-wider text-ink-200 hover:text-white hover:bg-ink-800 transition"
-              >
-                <span className="tabular-nums text-green-200">
-                  {timeframes.find((t) => t.value === timeframeValue)?.label ??
-                    timeframes[0].label}
-                </span>
-                <ChevronRight size={13} className="text-ink-400 shrink-0" />
-              </button>
-            </>
-          )}
-        </div>
-      )}
+          }
+          if (!mounted || !pos) return null;
+          return createPortal(
+            <div
+              ref={menuRef}
+              role="listbox"
+              aria-label="Chart type"
+              // z-[210] — the app's overlay tier (ItemActionsMenu,
+              // PostActionsMenu, SigmaTopBar panels). Above the drawer's z-30
+              // world and its Buy footer; still under the reward flyer.
+              //
+              // w-24 = the 96px this panel already renders at in flow. At
+              // <body> level the rows' `w-full` inside a shrink-to-fit box
+              // hits the cyclic-percentage fallback and stretches the panel
+              // (129px measured) — the same trap ItemActionsMenu documents.
+              // Pinning the width keeps the portaled panel pixel-identical to
+              // the one it replaces; the labels need 54px at most.
+              className={cn("fixed z-[210] w-24", boxClass, menuClassName)}
+              style={{
+                left: pos.left,
+                top: pos.top,
+                // Match the host's render scale (docked room), top-left so the
+                // panel still hangs off the trigger's own corner.
+                transform: pos.scale === 1 ? undefined : `scale(${pos.scale})`,
+                transformOrigin: "top left",
+              }}
+            >
+              {panel}
+            </div>,
+            document.body
+          );
+        })()}
     </div>
   );
 }
