@@ -64,6 +64,23 @@
 // SCOPE. Only the /diamonds Vault tab mounts this. DiamondVault's `compact`
 // path (the Live Room DEX drawer, via DecksDrawer) never passes through here
 // and is byte-for-byte unaffected.
+//
+// ⚠️ COINCIDENCE TRAP — READ BEFORE "FIXING" THE TAB STRIP HERE.
+// The gutter above measures 128.50px a side at 1440x790. The Diamond
+// Marketplace also had a bug where selecting Vault slid the TAB STRIP 129.00px
+// sideways. Those two numbers are unrelated, and the resemblance sent one
+// diagnosis straight at this file. A transform CANNOT move an out-of-subtree
+// sibling: the tab strip has always been mounted OUTSIDE this stage (see
+// DiamondsView — the stage wraps only DiamondLeaderboard + DiamondVault), and
+// this stage contributed exactly 0px of the strip's 126px primary term. That
+// term was the header row's own `justify-center` re-centring when the 240px
+// search box unmounts on the Vault tab; it is fixed in DiamondsView by
+// reserving the slot. The stage DID own 3px of it, indirectly and legitimately:
+// removing the page scroll removes the 6px scrollbar, which widens the centred
+// column by 6px and moves its midpoint by 3. That is fixed in DiamondsView too,
+// by reserving the scrollbar gutter for the route — NOT by weakening the fit.
+// If the strip ever moves again, measure the header row's cluster width and the
+// scrollbar, not the scale.
 import {
   useCallback,
   useEffect,

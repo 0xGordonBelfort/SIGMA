@@ -5571,6 +5571,7 @@ export function ChartSurface({
   hideSearch = false,
   scrollFriendly = false,
   cornerControls = false,
+  portalMenus = false,
   candleLaunch,
   onChartTypeChange,
 }: {
@@ -5596,6 +5597,14 @@ export function ChartSurface({
    *  that the drop exists to clear. The drawer hides that search and puts its
    *  market readout top-RIGHT, so its top-left corner is free. */
   cornerControls?: boolean;
+  /** Render the chart-type dropdown's panel through a <body> portal (fixed,
+   *  z-[210]) instead of in flow. ONLY the deck drawer's card detail passes
+   *  this: there the chart lives in a `overflow-y-auto` region with the Buy
+   *  CTA as a `shrink-0` footer directly beneath, which clipped the panel and
+   *  covered its bottom row (the timeframe) with the Buy button — a dead
+   *  option on top of a purchase CTA. The room's Chart mode has no clipping
+   *  ancestor and keeps the in-flow panel it has always had. */
+  portalMenus?: boolean;
   /** The launch row backing the CANDLESTICK view (founder 2026-08-11).
    *
    *  When present AND the surface is on candles, this surface stops drawing
@@ -6380,6 +6389,8 @@ export function ChartSurface({
             value={chartType}
             onChange={setChartType}
             hideChevron
+            // Deck card detail only — see the prop's note. Off in the room.
+            portalMenu={portalMenus}
             timeframes={timeframeOptions}
             timeframeValue={timeframeValue}
             onTimeframeChange={setTimeframe}
