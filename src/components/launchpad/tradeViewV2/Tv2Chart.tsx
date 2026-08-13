@@ -550,13 +550,27 @@ export default function Tv2Chart({
                 boxShadow: `0 0 0 2px ${hovered ? "#a78bfa" : "#4ade80"}, 0 2px 8px rgba(0,0,0,0.65)`,
               }}
             >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={p.co.avatarUrl}
-                alt=""
-                aria-hidden
-                className="h-full w-full rounded-lg object-cover"
-              />
+              {/* useTv2Series sets avatarUrl to "" when a caller has none, and
+                  an empty src makes the browser re-request THE PAGE as an image
+                  and paint a broken-image glyph inside the green ring. The hover
+                  tooltip below already branches on falsy and renders an initial;
+                  this bubble did not. Same branch, same fallback. */}
+              {p.co.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={p.co.avatarUrl}
+                  alt=""
+                  aria-hidden
+                  className="h-full w-full rounded-lg object-cover"
+                />
+              ) : (
+                <span
+                  aria-hidden
+                  className="flex h-full w-full items-center justify-center rounded-lg bg-[#1e221e] text-[13px] font-bold uppercase text-white/80"
+                >
+                  {(p.co.name || p.co.handle || "?").slice(0, 1)}
+                </span>
+              )}
             </button>
             {hovered && (
               // Enhanced hover tooltip (#2): banner + square-rounded pfp, BLUE

@@ -54,7 +54,34 @@ function AdCarousel({ media, goLiveHref }: { media: AdMedia[]; goLiveHref?: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idx, media.length]);
 
-  if (!cur) return <div className={cx(AD_CARD, "h-full min-h-[130px]")} />;
+  // NO MEDIA — every real token. TradeViewV2 passes TV2_DEMO_ADS only for the
+  // demo mint and `[]` for everything else, so this branch is what the route
+  // this panel was built for actually renders. It used to return a bare
+  // ~163px bordered box: no copy, and — because it returned BEFORE the
+  // carousel's chrome — no Go Live chip either, so the creator-only entry
+  // point never mounted on a real token. Say what the box is, and keep the
+  // chip.
+  if (!cur)
+    return (
+      <div
+        className={cx(
+          AD_CARD,
+          "relative flex h-full min-h-[130px] items-center justify-center p-3"
+        )}
+      >
+        {goLiveHref && (
+          <a
+            href={goLiveHref}
+            className="absolute right-3 top-3 z-10 flex items-center gap-1.5 rounded-md bg-red-600/90 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-white backdrop-blur-sm transition hover:bg-red-500"
+          >
+            <Radio size={10} /> Go Live
+          </a>
+        )}
+        <span className="text-center text-[11.5px] font-medium text-[#5f665f]">
+          No sponsored placements for this token yet.
+        </span>
+      </div>
+    );
   return (
     <div className={cx(AD_CARD, "group relative h-full min-h-[130px] overflow-hidden p-0")}>
       {cur.type === "video" ? (

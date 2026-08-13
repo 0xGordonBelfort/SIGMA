@@ -41,6 +41,20 @@ interface Other {
 /** Page size of GET /api/conversations/[id]/messages (its default take). */
 const DM_PAGE_SIZE = 50;
 
+/** Why a send was refused, in the user's terms. Mirrors the branches of
+ *  POST /api/conversations/[id]/messages exactly. */
+function sendFailureMessage(status: number, code?: string): string {
+  if (status === 429) return "Slow down — try again in a moment.";
+  if (status === 403) {
+    return code === "BLOCKED"
+      ? "You can't message this person."
+      : "You can't send messages in this conversation.";
+  }
+  if (status === 401) return "You're signed out. Reload and sign in to send.";
+  if (status === 400) return "That message couldn't be sent as written.";
+  return "Couldn't send that message. Try again.";
+}
+
 interface Props {
   conversationId: string;
   currentUserId: string;
@@ -65,6 +79,12 @@ export function ConversationThread({
   // A failed initial load is NOT an empty thread — without this the
   // skeleton span forever on any network/API failure.
   const [loadError, setLoadError] = useState(false);
+  // A REFUSED send is not the same failure as a failed initial load, and it
+  // used to be silent: the optimistic bubble vanished and the draft came back
+  // with no reason given, so the tester retried straight into the limiter.
+  // Same inline role="alert" grammar as UserSearch.startDm /
+  // NewMessageModal.openDM / ProfileHeader.handleMessage.
+  const [sendError, setSendError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [sending, setSending] = useState(false);
   // Older-history pagination — the API caps each page at 50 (its default
@@ -282,6 +302,7 @@ export function ConversationThread({
     const attachment = pendingCard;
     if ((!body && !attachment) || inFlightRef.current) return;
     inFlightRef.current = true;
+    setSendError(null);
 
     // Optimistic: show the message instantly (dimmed) and reconcile with the
     // server's row when it lands; roll back + restore the draft on failure.
@@ -316,10 +337,11 @@ export function ConversationThread({
       return;
     }
 
-    const rollback = () => {
+    const rollback = (reason: string) => {
       setMessages((m) => m.filter((x) => x.id !== tempId));
       setDraft((d) => d || body);
       if (attachment) setPendingCard((c) => c ?? attachment);
+      setSendError(reason);
     };
 
     try {
@@ -332,7 +354,13 @@ export function ConversationThread({
         }),
       });
       if (!res.ok) {
-        rollback();
+        // The route's own refusals, told apart so the retry advice is right:
+        // 429 from the dm limiter, 403 BLOCKED / FORBIDDEN, 401 on an
+        // expired session, 400 INVALID_BODY, 500 on fault.
+        const code = (
+          (await res.json().catch(() => null)) as { error?: string } | null
+        )?.error;
+        rollback(sendFailureMessage(res.status, code));
         return;
       }
       const data = await res.json();
@@ -345,10 +373,10 @@ export function ConversationThread({
             : [...rest, data.message];
         });
       } else {
-        rollback();
+        rollback("Couldn't send that message. Try again.");
       }
     } catch {
-      rollback();
+      rollback("Couldn't reach Sigma. Check your connection and try again.");
     } finally {
       inFlightRef.current = false;
       setSending(false);
@@ -498,6 +526,13 @@ export function ConversationThread({
             card={pendingCard}
             onRemove={() => setPendingCard(null)}
           />
+        )}
+        {/* Refused send — the reason, where the rolled-back draft reappears.
+            Cleared the moment the next send is attempted. */}
+        {sendError && (
+          <p role="alert" className="text-[12.5px] text-red-400">
+            {sendError}
+          </p>
         )}
         <div className="flex items-center gap-2">
           <input

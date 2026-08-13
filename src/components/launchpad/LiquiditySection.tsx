@@ -1581,8 +1581,11 @@ function LiquidityActionDrawer({
 
   return createPortal(
     // Centered modal (was a bottom sheet). The left offset keeps it centered in
-    // the content area rather than under the left nav.
-    <div className="fixed inset-0 left-0 z-[200] flex items-center justify-center p-4 lg:left-72">
+    // the content area rather than under the left nav — which is 288px wide only
+    // while LeftSidebar is expanded. At ≤1440 it collapses to 76px and stamps
+    // `sigma-nav-collapsed` on itself, so a hard lg:left-72 shifted this box
+    // 212px too far right. Read the rail's own state class off <body>.
+    <div className="fixed inset-0 left-0 z-[200] flex items-center justify-center p-4 lg:left-72 lg:[body:has(.sigma-nav-collapsed)_&]:left-[76px]">
       {/* backdrop */}
       <div
         onClick={onClose}

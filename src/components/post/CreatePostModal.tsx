@@ -142,6 +142,42 @@ const AUDIENCE_OPTIONS: {
   },
 ];
 
+/**
+ * POST /api/posts answers with SCREAMING_SNAKE error CODES, not prose —
+ * "NOT_FOUND", "UNAUTHORIZED", "INVALID_BODY", "CREATOR_SUBS_NOT_ENABLED".
+ * The submit handler used to `throw new Error(data.error ?? …)` and the catch
+ * paints that string straight into the rose error line, so a failed quote
+ * showed the user the literal token `NOT_FOUND`.
+ *
+ * NOT_FOUND specifically is the one a beta tester hits: the route validates
+ * `quotedPostId` before anything else and 404s when the quoted post has no
+ * row — which, with NEXT_PUBLIC_DEMO_MODE=1, is every fixture in the seeded
+ * timeline. (The Quote item is now disabled on those posts, so this is the
+ * second line of defence — a post genuinely deleted between page-load and
+ * submit lands here too.)
+ *
+ * Unknown values fall through unchanged: a server that starts returning real
+ * sentences must not have them swallowed.
+ */
+function postErrorMessage(code: unknown): string {
+  switch (code) {
+    case "NOT_FOUND":
+      return "That post is no longer available.";
+    case "UNAUTHORIZED":
+      return "You need to be signed in to post.";
+    case "INVALID_BODY":
+      return "That post couldn't be sent — check the text and media.";
+    case "INVALID_CURSOR":
+      return "Something went wrong. Try again.";
+    case "CREATOR_SUBS_NOT_ENABLED":
+      return "Turn on creator subscriptions before posting subscriber-only content.";
+    default:
+      return typeof code === "string" && code.trim().length > 0
+        ? code
+        : "Failed to post";
+  }
+}
+
 export function CreatePostModal({
   open,
   onClose,
@@ -425,7 +461,7 @@ export function CreatePostModal({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "Failed to post");
+        throw new Error(postErrorMessage(data.error));
       }
       onCreated?.();
       onClose();

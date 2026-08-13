@@ -305,6 +305,10 @@ export function CommunitiesView({
             aria-label="Top Communities leaderboard"
             className="flex min-w-0 flex-col gap-4 max-[1079px]:order-first max-[1079px]:gap-3"
           >
+            {/* Nothing to rank on an empty board: the panel would render as a
+                bordered card holding only its own header, contradicting the
+                "No communities yet" empty state in the column beside it. */}
+            {topCommunities.length > 0 && (
             <section className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
               <div className="mb-1 flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2 pt-1.5">
                 <span className="text-[13px] font-extrabold tracking-tight text-white">
@@ -376,6 +380,7 @@ export function CommunitiesView({
                 })}
               </ol>
             </section>
+            )}
           </aside>
         </div>
       </div>

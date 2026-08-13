@@ -101,8 +101,29 @@ export function DiamondActionsMenu({
       if (ref.current?.contains(t) || menuRef.current?.contains(t)) return;
       setOpen(false);
     };
+    // The dropdown is portaled at position:fixed from a rect measured ONCE in
+    // toggle(), and nothing ever re-measured it — a scroll left the menu
+    // frozen in the viewport while its card scrolled away, so a Post / Quote /
+    // DM menu ended up hovering over a different listing than the one it
+    // actually shares. Close on scroll + resize (the ItemActionsMenu shape).
+    // Scrolls inside the dropdown, and scrolls from containers that cannot
+    // move the trigger (the Vault's auto-scrolling scan log, marquee rails),
+    // are ignored — otherwise an unrelated scroller kills the open menu.
+    const onScroll = (e: Event) => {
+      const t = e.target;
+      if (menuRef.current && t instanceof Node && menuRef.current.contains(t)) return;
+      if (ref.current && t instanceof Node && !t.contains(ref.current)) return;
+      setOpen(false);
+    };
+    const onResize = () => setOpen(false);
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("resize", onResize);
+    };
   }, [open]);
 
   useEffect(

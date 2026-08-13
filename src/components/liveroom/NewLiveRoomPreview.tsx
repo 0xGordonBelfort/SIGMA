@@ -1154,14 +1154,24 @@ export function NewLiveRoomPreview({
         : [...prev, mkReq(me, "speak", Date.now())]
     );
   };
-  // Accept → add as a SPEAKER only. Role changes happen in Current Stage.
-  const acceptRequest = (userId: string) => {
+  // Accept → add to the stage. A "wants to join video" request is granted WITH
+  // video: the request's kind used to be ignored here, so accepting a video
+  // request handed out audio only and the host had to find the Video toggle in
+  // Current Stage to finish the job. The video flag still respects
+  // MAX_VIDEO_GUESTS (the Requests tab disables Accept at that ceiling; this is
+  // the belt-and-braces check). Co-host promotion still happens in Current
+  // Stage.
+  const acceptRequest = (
+    userId: string,
+    kind: SpeakRequest["kind"] = "speak"
+  ) => {
     if (stage.length >= MAX_SPEAKERS) return;
     const listener = LISTENERS.find((l) => l.userId === userId);
     if (listener && !stage.some((p) => p.host.userId === userId)) {
+      const withVideo = kind === "video" && videoCount < MAX_VIDEO_GUESTS;
       setStage((prev) => [
         ...prev,
-        { host: listener, cohost: false, video: false, muted: false },
+        { host: listener, cohost: false, video: withVideo, muted: false },
       ]);
     }
     dropRequest(userId);
@@ -1782,7 +1792,10 @@ export function NewLiveRoomPreview({
             toggleReadAloud={toggleReadAloud}
             toggleShowOverlay={toggleShowOverlay}
             onToggleCoPilot={(next) => setCoPilotEnabled(next)}
-            onOpenMaxLoreEditor={noop}
+            // Edit Max AI Lore is HIDDEN until a real lore editor is wired
+            // here — same precedent as Edit Title below. A noop item that
+            // closed the ⋯ menu and opened nothing read as broken.
+            onOpenMaxLoreEditor={undefined}
             onOpenRequests={isHost ? noop : undefined}
             muteAllSpeakers={() => setAllSpeakersMuted(true)}
             unmuteAllSpeakers={() => setAllSpeakersMuted(false)}

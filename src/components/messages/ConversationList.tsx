@@ -1,11 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 // DEMO_MODE-ONLY inbox fixtures — [] with the flag off, so every branch
 // below behaves exactly as it does today in production.
 import { demoConversations } from "@/lib/demoMessages";
+// The read-state store the nav badge subtracts — the inbox's green dots and
+// that badge MUST read the same thing, so they share this one.
+import {
+  markDemoConversationSeen,
+  useSeenDemoConversations,
+} from "@/components/messages/useUnreadMessages";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { formatRelative, cn } from "@/lib/utils";
@@ -72,14 +78,31 @@ export function ConversationList({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState<string | null>(null);
+  const seenIds = useSeenDemoConversations();
+  // Read inside `load` (which is a []-dep callback) so a payload that was
+  // already in flight when the thread opened can't re-light its dot.
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
 
   const load = useCallback(
     () =>
       fetch("/api/conversations")
-        .then((r) => r.json())
+        // A 401 { error: "UNAUTHORIZED" } (api/conversations/route.ts:15-20)
+        // parses perfectly well, leaving `d.conversations` undefined — which
+        // landed a signed-out-mid-session user with unread DMs on the genuine
+        // "No messages yet" empty state. Throw so the catch below owns every
+        // non-OK response, exactly like the fetch failures it was written for.
+        .then((r) => {
+          if (!r.ok) throw new Error(String(r.status));
+          return r.json();
+        })
         .then((d) => {
           setLoadError(false);
-          setConvos(withDemo(d.conversations ?? []));
+          setConvos(
+            withDemo(d.conversations ?? []).map((c) =>
+              c.id === activeIdRef.current ? { ...c, unread: false } : c
+            )
+          );
           if (d.viewerId) setViewerId(d.viewerId);
           setLoading(false);
         })
@@ -105,6 +128,22 @@ export function ConversationList({
     void load();
   }, [load]);
 
+  // Opening a thread reads it — clear its dot here too. This sidebar lives in
+  // messages/layout.tsx, so it SURVIVES the client navigation to
+  // /messages/[id]: the thread page advances lastReadAt server-side but
+  // nothing told the list, and `load` only re-runs on mount or on the
+  // inbox broadcast (new messages only), so the dot sat there stale.
+  // Real threads are cleared optimistically — the next load() takes the
+  // server's word again, so a NEW message still re-lights the dot. Fixture
+  // threads have no server state at all, hence the seen store.
+  useEffect(() => {
+    if (!activeId) return;
+    setConvos((cs) =>
+      cs.map((c) => (c.id === activeId ? { ...c, unread: false } : c))
+    );
+    markDemoConversationSeen(activeId);
+  }, [activeId]);
+
   // Realtime inbox: refresh when any of the viewer's threads gets a new
   // message. The send route broadcasts to inbox:{viewerId}, so the list
   // reorders + unread dots update live without a reload.
@@ -123,14 +162,19 @@ export function ConversationList({
   }, [viewerId, load]);
 
   const q = query?.trim().toLowerCase() ?? "";
-  const visible = q
+  const visible = (q
     ? convos.filter((c) =>
         [convName(c), ...c.others.map((o) => `${o.displayName ?? ""} ${o.username}`)]
           .join(" ")
           .toLowerCase()
           .includes(q)
       )
-    : convos;
+    : convos
+  ).map((c) =>
+    // A fixture thread already read in this session — same store the nav
+    // badge subtracts, so the dot and the badge always agree.
+    c.unread && seenIds.has(c.id) ? { ...c, unread: false } : c
+  );
 
   if (loading) {
     return (

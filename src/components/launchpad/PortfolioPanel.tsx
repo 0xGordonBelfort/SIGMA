@@ -61,6 +61,10 @@ import { PanelReferralsTab } from "@/components/wallet/PanelReferralsTab";
  *  "dashboard" / "referrals" are the compact in-panel tabs. */
 type PanelView = "wallet" | "dashboard" | "referrals";
 
+/** Solana base58 — the same shape the server's isValidSolana() enforces.
+ *  Used to keep an EVM (0x…) address out of the copyable address chip. */
+const SOLANA_ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
 function shortAddr(a: string): string {
   if (a.length <= 9) return a;
   return `${a.slice(0, 4)}...${a.slice(-4)}`;
@@ -156,7 +160,17 @@ export function PortfolioPanel({
   // The footer passes the resolved address (external > embedded); the Terminal
   // instance passes none, so fall back to the live embedded-wallet address so
   // both mounts show the real address rather than an em dash.
-  const shownAddress = address ?? wallet.address;
+  //
+  // SOLANA ONLY — same rule as the Dashboard tab below. The footer's
+  // `displayedAddress` prefers whatever its own picker connected, which can be
+  // an 0x… MetaMask/Ethereum address, but everything this chip sits beside is
+  // the embedded SOLANA wallet: `solBalance`/`usdValue` come from
+  // useSigmaWallet, and Deposit / Withdraw act on that wallet. A tester
+  // copying an Ethereum address out of a panel headed "Your balance" and
+  // sending SOL to it loses the funds unrecoverably, and nothing on screen
+  // said which chain it was. So a non-Solana address never reaches the chip.
+  const shownAddress =
+    address && SOLANA_ADDRESS_RE.test(address) ? address : wallet.address;
   const solBalance = wallet.solBalance;
   const usdValue =
     solBalance != null

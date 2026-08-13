@@ -104,6 +104,16 @@ export function ItemActionsMenu({
       // Ignore scrolls INSIDE the dropdown itself (long action lists).
       if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target))
         return;
+      // …and scrolls from containers the trigger does NOT live in. The menu is
+      // anchored to its trigger, so only a scroll that can actually MOVE the
+      // trigger invalidates the anchor. This listener is capture-phase on
+      // window, so it also sees scrolls from every unrelated scroller on the
+      // page: the /diamonds Collections tab runs three auto-scroll marquees
+      // that write el.scrollLeft every 16ms, and a sibling rail was closing
+      // the menu within a frame of it opening (hovering a rail pauses only
+      // that rail) — every share kebab on that tab was unusable.
+      const trigger = triggerRef.current;
+      if (trigger && e.target instanceof Node && !e.target.contains(trigger)) return;
       close();
     };
     window.addEventListener("scroll", onScroll, { capture: true, passive: true });

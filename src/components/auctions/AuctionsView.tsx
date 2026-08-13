@@ -17,7 +17,7 @@ import { Search, Plus, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { demoAuctions } from "@/lib/auctions/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { endingSoon, formatBid, auctionCurrencyGlyph } from "@/lib/auctions/format";
+import { ended, endingSoon, formatBid, auctionCurrencyGlyph } from "@/lib/auctions/format";
 import type { AuctionVM } from "@/lib/auctions/types";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import { AuctionCard } from "./AuctionCard";
@@ -27,6 +27,15 @@ import { CreateAuctionModal } from "./CreateAuctionModal";
 import { useAuctionsBoard } from "./useAuctionChannel";
 
 type Filter = "all" | "nft" | "loot" | "ending";
+
+// getAuctions filters on status LIVE only; the flip to ENDED is the settle
+// cron's job (/api/auctions/cron/close), so a late cron leaves expired rows on
+// the board. endingSoon() is `endsAt - now < 1h`, which is ALSO true for a
+// negative diff — an expired row was counted under "Live now" AND under
+// "Ending < 1h", and passed the "Ending soon" filter. Both gates need the
+// still-running check.
+const isLive = (a: AuctionVM) => !ended(a.endsAt);
+const isEndingSoon = (a: AuctionVM) => isLive(a) && endingSoon(a.endsAt);
 
 function StatBox({ label, value, money = false }: { label: string; value: string; money?: boolean }) {
   return (
@@ -119,15 +128,15 @@ export function AuctionsView({
     return rows.filter((a) => {
       if (filter === "nft" && a.kind !== "NFT") return false;
       if (filter === "loot" && a.kind !== "LOOT_BOX") return false;
-      if (filter === "ending" && !endingSoon(a.endsAt)) return false;
+      if (filter === "ending" && !isEndingSoon(a)) return false;
       if (q && !`${a.title} ${a.seller.username}`.toLowerCase().includes(q)) return false;
       if (g && !`${a.title} ${a.seller.username}`.toLowerCase().includes(g)) return false;
       return true;
     });
   }, [rows, filter, search, externalSearch]);
 
-  const liveCount = rows.length;
-  const endingCount = rows.filter((a) => endingSoon(a.endsAt)).length;
+  const liveCount = rows.filter(isLive).length;
+  const endingCount = rows.filter(isEndingSoon).length;
   const lootCount = rows.filter((a) => a.kind === "LOOT_BOX").length;
   // Only auctions that have actually been bid on. `currentBid` on a
   // zero-bid auction is the STARTING ASK, so summing every live auction
@@ -273,7 +282,19 @@ export function AuctionsView({
         </div>
       ) : (
         <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center">
-          <p className="text-[13px] font-semibold text-ink-400">No auctions match — clear the filters.</p>
+          {rows.length === 0 ? (
+            // Genuinely empty board (the real prod path — no rows, demo skipped
+            // with DEMO_MODE off). Telling a first-time visitor to clear filters
+            // they never applied is a lie; the DiamondsView empty-market split.
+            <>
+              <p className="text-[13px] font-semibold text-white">No auctions live yet</p>
+              <p className="mt-1 text-[13px] text-ink-400">
+                Check back soon — the auction house is just getting started.
+              </p>
+            </>
+          ) : (
+            <p className="text-[13px] font-semibold text-ink-400">No auctions match — clear the filters.</p>
+          )}
         </div>
       )}
 

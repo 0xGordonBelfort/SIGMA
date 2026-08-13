@@ -145,7 +145,12 @@ export function PredictionMarketsPageLayout({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const saved = window.localStorage.getItem("pred-markets-layout");
-    if (saved === "grid" || saved === "banner") setCardLayout(saved);
+    // MIGRATE ON READ. "banner" lost its toggle in the V3 direction (see
+    // PageChrome), so a value written by an older build rehydrated the page
+    // into banner mode — fixed 440px tiles, one card per row, no cue cards —
+    // with no control anywhere to get back out. Only "grid" is honoured now;
+    // the persist effect below rewrites the stored key on this same mount.
+    setCardLayout(saved === "grid" ? saved : "grid");
   }, []);
   useEffect(() => {
     if (typeof window === "undefined") return;

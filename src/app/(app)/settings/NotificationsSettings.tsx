@@ -80,14 +80,20 @@ export function NotificationsSettings({
   async function togglePref(key: keyof NotifPrefs) {
     const next = !prefs[key];
     setPrefs({ ...prefs, [key]: next });
-    fetch("/api/me", {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ [key]: next }),
-    }).catch(() => {
-      // Revert on failure.
+    // Mirrors setReminder below: AWAIT the response and revert unless it is
+    // ok. A bare .catch() only fires on a network throw, and /api/me answers
+    // 400 INVALID_BODY / 401 on an expired session — both RESOLVE, so the
+    // switch stayed in its new position and silently reverted on next load.
+    try {
+      const res = await fetch("/api/me", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ [key]: next }),
+      });
+      if (!res.ok) setPrefs((p) => ({ ...p, [key]: !next }));
+    } catch {
       setPrefs((p) => ({ ...p, [key]: !next }));
-    });
+    }
   }
 
   async function setReminder(username: string, notifyOn: NotifyOn) {

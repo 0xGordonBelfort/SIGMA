@@ -277,6 +277,15 @@ export interface Tv2Profile {
   hearts?: number | null;
   wallet: string;
   badges?: UserBadge[];
+  /** False when `handle` is a WALLET FALLBACK rather than a real Sigma
+   *  username — the holder modal and the token-page creator popover both
+   *  fall back that way. The header links @handle to /profile/<handle>, and
+   *  /profile/[username] calls notFound() on anything that isn't a user, so
+   *  an unresolved handle used to ship a guaranteed 404 on a prominent blue
+   *  link (worse on holder rows, whose fallback is the TRUNCATED
+   *  "Bz3f…Sigma" form, ellipsis and all). Defaults to linked — surfaces
+   *  that only ever pass a real handle need not opt in. */
+  handleIsResolved?: boolean;
 }
 
 // (tv2ProfileOf removed — it fabricated pravatar avatars, a random banner and
@@ -319,6 +328,20 @@ function FollowToggle({
  *  @handle + badges, follower/following counts, and the wallet address. Shared by
  *  the creator hover popover (#2) and the holder modal (#4). */
 function ProfileCardHeader({ p }: { p: Tv2Profile }) {
+  // Copies the FULL wallet (the chip only displays the truncated form). A
+  // base58 pubkey is 32–44 chars; anything shorter here is the "—" placeholder
+  // or an already-truncated address, neither of which is worth copying.
+  const walletCopyable = p.wallet.length > 13;
+  const [walletCopied, setWalletCopied] = useState(false);
+  async function copyWallet() {
+    try {
+      await navigator.clipboard.writeText(p.wallet);
+      setWalletCopied(true);
+      window.setTimeout(() => setWalletCopied(false), 1600);
+    } catch {
+      /* clipboard unavailable */
+    }
+  }
   return (
     <div>
       <div className="relative h-[74px] w-full overflow-hidden bg-[#1e221e]">
@@ -345,12 +368,21 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
           <span className="truncate text-[15px] font-bold text-white">{p.name}</span>
           {p.badges && p.badges.length > 0 && <BadgeRow badges={p.badges} size={13} />}
         </div>
-        <a
-          href={`/profile/${p.handle}`}
-          className="text-[13px] font-semibold text-[#4d9fff] transition hover:underline"
-        >
-          @{p.handle}
-        </a>
+        {p.handleIsResolved === false ? (
+          // No Sigma account behind this wallet — nothing to link to. The
+          // wallet's real destination (Solscan) is already the "View wallet"
+          // action on the holder modal, so this stays plain text.
+          <span className="text-[13px] font-semibold text-[#8b938b]">
+            {p.handle}
+          </span>
+        ) : (
+          <a
+            href={`/profile/${p.handle}`}
+            className="text-[13px] font-semibold text-[#4d9fff] transition hover:underline"
+          >
+            @{p.handle}
+          </a>
+        )}
         <div className="mt-2 flex items-center gap-4 text-[12.5px]">
           <span>
             <span className="font-bold tabular-nums text-white">
@@ -381,12 +413,31 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
             </span>
           )}
         </div>
-        <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b]">
-          {p.wallet.length > 13
-            ? `${p.wallet.slice(0, 4)}…${p.wallet.slice(-4)}`
-            : p.wallet}{" "}
-          <Copy size={11} className="text-[#5f665f]" />
-        </div>
+        {/* Wallet chip — a REAL copy button. It carried a <Copy> glyph inside a
+            plain <div> with no handler, so the one affordance on the card that
+            looks copyable was the only one that wasn't (the token header's
+            address chip 400 lines below has done the real thing all along).
+            Same transient "copied" confirmation as that chip.
+            The button (and the glyph) appear only when we hold a FULL address:
+            callers pass "—" when no wallet resolved, and the holder modal falls
+            back to the already-truncated form — copying either would hand the
+            user a string they can't paste anywhere. */}
+        {walletCopyable ? (
+          <button
+            type="button"
+            title={`Copy ${p.wallet}`}
+            onClick={() => void copyWallet()}
+            className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b] transition hover:border-white/20 hover:text-white"
+          >
+            {`${p.wallet.slice(0, 4)}…${p.wallet.slice(-4)}`}{" "}
+            <Copy size={11} className="text-[#5f665f]" />
+            {walletCopied ? <span className="text-green-300">copied</span> : null}
+          </button>
+        ) : (
+          <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] px-2.5 py-1.5 font-mono text-[11px] font-semibold text-[#8b938b]">
+            {p.wallet}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -471,6 +522,9 @@ function CreatorProfileHover({
   const p: Tv2Profile = {
     name: TOKEN.creatorName,
     handle: TOKEN.creator,
+    // tokenContext: `creator` is "@handle when known, else short wallet" —
+    // the same 404-shaped fallback the holder modal has.
+    handleIsResolved: TOKEN.creatorIsResolved,
     avatarUrl: TOKEN.creatorAvatarUrl,
     bannerUrl: TOKEN.creatorBannerUrl,
     // Only real when a Sigma user owns the creator wallet.
@@ -2352,6 +2406,9 @@ function HolderModal({
   const p: Tv2Profile = {
     name: holder.displayName ?? holder.handle ?? holder.wallet,
     handle: holder.handle ?? holder.wallet,
+    // In DEMO_MODE every holder row is a raw wallet, so without this every
+    // holder modal shipped a /profile/<truncated-wallet> link that 404s.
+    handleIsResolved: holder.handle != null,
     avatarUrl: holder.avatarUrl,
     bannerUrl: null,
     followers: null,
@@ -2668,7 +2725,13 @@ export function TradePanel({
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
-          onClick={() => setSide("buy")}
+          onClick={() => {
+            setSide("buy");
+            // The % chips are a SELL control and unmount below; leaving one
+            // armed would carry a "100%" chosen on Sell back into the next
+            // Sell submit invisibly.
+            setPctPreset(null);
+          }}
           className={cx(
             "h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
             side === "buy"
@@ -2680,7 +2743,10 @@ export function TradePanel({
         </button>
         <button
           type="button"
-          onClick={() => setSide("sell")}
+          onClick={() => {
+            setSide("sell");
+            setPctPreset(null);
+          }}
           className={cx(
             "h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
             side === "sell"
@@ -2731,6 +2797,18 @@ export function TradePanel({
           <button
             type="button"
             onClick={() => {
+              // MAX means a different quantity per side, and this used to
+              // compute the BUY one on both: on Sell the slider is SOL-WORTH
+              // OF TOKENS TO SELL, so spending-balance-minus-fees produced a
+              // number with no relation to the position being sold.
+              if (side === "sell") {
+                // The whole position — expressed the one way handleSubmit can
+                // size exactly (position.raw × pct), rather than a SOL figure
+                // re-quoted through tokensForSol.
+                setAmount(0);
+                setPctPreset("100%");
+                return;
+              }
               // Full spendable balance in the active unit, clamped to the
               // slider range. 0.01 SOL stays behind for fees.
               if (solBalance == null) return;
@@ -2821,24 +2899,30 @@ export function TradePanel({
         </div>
       </div>
 
-      {/* Sell % presets */}
-      <div className="mt-3 grid grid-cols-3 gap-2">
-        {["25%", "50%", "100%"].map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => setPctPreset(p)}
-            className={cx(
-              "h-8 rounded-lg border text-[13px] font-bold tabular-nums transition",
-              pctPreset === p
-                ? "border-[#fb7185] bg-[#2a1216] text-[#fda4af]"
-                : "border-[#5c2c34] bg-[#1e1013] text-[#fb7185] hover:border-[#fb7185]"
-            )}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
+      {/* Sell % presets — SELL TAB ONLY. `pctPreset` is read exclusively
+          inside handleSubmit's sell branch, so on Buy these chips lit up and
+          then did nothing at all. (The tab handlers above also clear the
+          preset, so a 100% picked on Sell can't stay armed behind the Buy
+          tab and then fire on the next Sell.) */}
+      {side === "sell" && (
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          {["25%", "50%", "100%"].map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setPctPreset(p)}
+              className={cx(
+                "h-8 rounded-lg border text-[13px] font-bold tabular-nums transition",
+                pctPreset === p
+                  ? "border-[#fb7185] bg-[#2a1216] text-[#fda4af]"
+                  : "border-[#5c2c34] bg-[#1e1013] text-[#fb7185] hover:border-[#fb7185]"
+              )}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Transaction Priority Fee settings — the shared modal (portals to
           <body>), opened by the gear next to MAX. */}

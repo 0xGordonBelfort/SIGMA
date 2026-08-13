@@ -29,7 +29,7 @@
 // full, un-truncated, for the user to read against their own wallet before the
 // write happens. A truncated 4-and-4 preview would defeat the entire point of
 // the check — the middle is exactly where a lookalike address differs.
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, TriangleAlert, Wallet, X } from "lucide-react";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
@@ -56,22 +56,38 @@ export function ChangeWalletModal({
   const looksValid = SOLANA_RE.test(input.trim());
   const isSame = pending !== null && pending === currentAddress;
 
+  // `useSigmaWallet()` builds a NEW object on every render and publishes the
+  // newly connected address on a LATER one, so the snapshot a running
+  // callback captured is stale BY CONSTRUCTION — reading `wallet.address`
+  // after the await returned the address the user already had (or null).
+  // This ref is re-pointed each render, so reading it after the await sees
+  // what Privy actually published.
+  const walletRef = useRef(wallet);
+  walletRef.current = wallet;
+
   const connect = useCallback(async () => {
     setError(null);
     setBusy(true);
+    const before = walletRef.current.address;
     try {
-      await wallet.importExternalWallet();
-      await wallet.refresh();
-      // The hook republishes the active address; take it as the candidate so
-      // the user still confirms rather than it being written behind their back.
-      if (wallet.address) setPending(wallet.address);
+      await walletRef.current.importExternalWallet();
+      await walletRef.current.refresh();
+      // Give the hook a moment to republish, then take the active address as
+      // the candidate so the user still confirms rather than it being written
+      // behind their back.
+      let next = walletRef.current.address;
+      for (let i = 0; i < 30 && (!next || next === before); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        next = walletRef.current.address;
+      }
+      if (next) setPending(next);
       else setError("No wallet was connected. Try again, or paste an address.");
     } catch {
       setError("Couldn't connect that wallet. Try again, or paste an address.");
     } finally {
       setBusy(false);
     }
-  }, [wallet]);
+  }, []);
 
   const save = useCallback(async () => {
     if (!pending) return;

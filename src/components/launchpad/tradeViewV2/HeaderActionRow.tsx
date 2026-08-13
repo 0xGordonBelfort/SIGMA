@@ -284,17 +284,25 @@ export function HeaderActionRow({
           icon={<XLogo size={14} />}
         />
       )}
+      {/* Creator Rewards + Liquidity have no wired flow yet. HeaderGridIcon
+          falls back to <button onClick={undefined}> when it gets neither href
+          nor onClick, so both used to mount as a toned ring with a hover state
+          and a tooltip promising behaviour, and swallow every click in silence
+          — exactly what Alerts above was fixed for on 2026-08-10. Same house
+          treatment here rather than a third dead tile. */}
       <HeaderGridIcon
         tone="green"
         label="Creator Rewards"
         desc="Smart-contract creator rewards earned from this token's activity."
         icon={<HandCoins size={15} />}
+        onClick={() => flashItemToast("Creator rewards — coming soon")}
       />
       <HeaderGridIcon
         tone="blue"
         label="Liquidity"
         desc="Add liquidity to the pool and earn a share of trading fees."
         icon={<Droplet size={16} fill="currentColor" strokeWidth={1.5} />}
+        onClick={() => flashItemToast("Add liquidity — coming soon")}
       />
       <HeaderGridIcon
         plain

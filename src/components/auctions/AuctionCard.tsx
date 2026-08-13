@@ -14,7 +14,7 @@ import { useState } from "react";
 import { Gavel } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
-import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
+import { auctionCurrencyGlyph, ended, formatBid } from "@/lib/auctions/format";
 import { auctionPill, PILL_TONE, PILL_TIP } from "@/lib/auctions/state";
 import type { AuctionVM } from "@/lib/auctions/types";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
@@ -49,6 +49,11 @@ export function AuctionCard({
   onBid: (a: AuctionVM) => void;
 }) {
   const pill = auctionPill(auction);
+  // Rows only leave the board when the settle cron flips them to ENDED, so an
+  // expired-but-still-LIVE auction can sit here with a dead clock. The pill
+  // already says "Ended" — the Bid button used to stay live and opened a
+  // BidModal whose only CTA was a disabled "Auction ended".
+  const isOver = ended(auction.endsAt);
   const glyphColor = auction.tier ? `rgba(${TIERS[auction.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
   // Share menu "React" → Clip Studio in reaction mode over this auction
   // (state-held so the source reference stays stable — the DiamondBundleCard pattern).
@@ -58,11 +63,6 @@ export function AuctionCard({
 
   return (
     <article className="group relative flex min-w-0 flex-col gap-2.5 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">
-      {/* Whole-card link to the detail page (Bid button sits above it via z-10).
-          Demo rows have no detail page — no link. */}
-      {!auction.demo ? (
-        <Link href={`/diamonds/auctions/${auction.id}`} className="absolute inset-0 z-0 rounded-2xl" aria-label={auction.title} />
-      ) : null}
       {/* Media — SQUARE tier tone (matches the collectibles card grammar), BountyCard chrome */}
       <div
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
@@ -175,13 +175,28 @@ export function AuctionCard({
         </div>
         <button
           type="button"
+          disabled={isOver}
           onClick={() => onBid(auction)}
-          title={`Min increment ${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.minIncrement, auction.currency)}`}
+          title={
+            isOver
+              ? "This auction has ended"
+              : `Min increment ${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.minIncrement, auction.currency)}`
+          }
           className={cn(BTN, LIFT, PRIMARY, "min-w-[92px]")}
         >
-          Bid
+          {isOver ? "Ended" : "Bid"}
         </button>
       </div>
+
+      {/* Whole-card link to the detail page (Bid button + kebab sit above it
+          via z-10). Demo rows have no detail page — no link.
+          It has to be the LAST positioned child: it and the media both paint
+          at z-index 0/auto, so paint order is TREE order — rendered first, the
+          media won hit-testing over the whole square and only the ~28px seller
+          byline navigated. Same ordering as the landing's auction mini-card. */}
+      {!auction.demo ? (
+        <Link href={`/diamonds/auctions/${auction.id}`} className="absolute inset-0 z-0 rounded-2xl" aria-label={auction.title} />
+      ) : null}
 
       {/* Clip Studio in reaction mode — share menu → React. Lazy until
           the first open, so the board's many cards pay no cost. */}

@@ -9,7 +9,6 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Loader2, Search as SearchIcon, Users, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
 interface Person {
@@ -19,17 +18,14 @@ interface Person {
   avatarUrl: string | null;
 }
 
-// Demo-mode filler when an account has no follows/followers yet, so the
-// flow is always visible. These ids 404 on POST /api/conversations, so
-// off DEMO_MODE we show an honest empty state instead.
-const MOCK_PEOPLE: Person[] = [
-  { id: "mock-1", username: "sigma_og", displayName: "Sigma OG", avatarUrl: null },
-  { id: "mock-2", username: "degenmike", displayName: "degenmike", avatarUrl: null },
-  { id: "mock-3", username: "lunatrades", displayName: "Luna", avatarUrl: null },
-  { id: "mock-4", username: "whaleroom", displayName: "Whale Room", avatarUrl: null },
-  { id: "mock-5", username: "frankdegods", displayName: "frank", avatarUrl: null },
-  { id: "mock-6", username: "cupsey", displayName: "Cupsey", avatarUrl: null },
-];
+// NO FILLER LIST HERE. The suggestions used to fall back to six `mock-N`
+// ids under DEMO_MODE when an account had no follows/followers — which is
+// the DEFAULT state of every new beta tester, reached by the primary ✎
+// button. Those ids have no User row, so POST /api/conversations answers
+// 404 USER_NOT_FOUND and the modal showed "Couldn't start a conversation
+// with @sigma_og. Try again." — transient-failure copy for something that
+// can never succeed. An empty list falls through to the honest
+// "Search for someone to message." state below instead.
 
 export function NewMessageModal({ onClose }: { onClose: () => void }) {
   const router = useRouter();
@@ -75,9 +71,9 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
             avatarUrl: u.avatarUrl ?? null,
           }))
           .filter((u: Person) => (seen.has(u.id) ? false : (seen.add(u.id), true)));
-        if (!cancelled) setPeople(merged.length ? merged : DEMO_MODE ? MOCK_PEOPLE : []);
+        if (!cancelled) setPeople(merged);
       } catch {
-        if (!cancelled) setPeople(DEMO_MODE ? MOCK_PEOPLE : []);
+        if (!cancelled) setPeople([]);
       } finally {
         if (!cancelled) setLoadingList(false);
       }

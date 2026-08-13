@@ -71,9 +71,21 @@ export default async function SettingsPage() {
 
   // Active / grace / past-due subscription so the membership panel
   // can render the right status banner.
+  //
+  // `kind` is NOT optional here. An ORG bookkeeping row is written against
+  // the OWNER's userId (api/orgs/[slug]/checkout/usdc/route.ts:396), so
+  // without this filter the $99 org row rendered as a personal $18 Sigma
+  // Membership carrying the ORG's renewal date — and SubscriptionCard's
+  // manage modal cancels BY THIS ROW ID, so "Cancel membership" stamped
+  // canceledAt on the org's billing row. Every writer of a personal
+  // membership sets GREEN_MATRIX (stripe/checkout, matrix/checkout,
+  // solana/create, stripe-webhook), and every other reader filters on it —
+  // api/me/subscriptions/route.ts:54, lib/badges.ts, the renewal crons.
+  // This query was the outlier.
   const sub = await prisma.subscription.findFirst({
     where: {
       userId: user.id,
+      kind: "GREEN_MATRIX",
       status: { in: ["ACTIVE", "GRACE_PERIOD", "PAST_DUE"] as any },
     },
     orderBy: { updatedAt: "desc" },
@@ -320,6 +332,12 @@ export default async function SettingsPage() {
             user's notification prefs API and the per-followee
             reminders list. No dead links here. */}
         <SettingsModalCard
+          // Required for the hash auto-open (SettingsModalCard.tsx:80-86).
+          // ProfileHeader's bell menu links to /settings#reminders, and
+          // <section id="reminders"> only exists INSIDE the open modal — so
+          // without an id here that link dropped the user at the top of
+          // Settings with nothing opened and nothing to scroll to.
+          id="reminders"
           title="Notifications"
           subtitle="Choose which alerts you receive and from whom."
           icon={<Bell size={16} />}
@@ -443,9 +461,15 @@ export default async function SettingsPage() {
               code the payout writers would refuse to pay on. */}
           <AffiliateShareCard
             referralCode={referralAccess ? user.referralCode : null}
+            // Built from NEXT_PUBLIC_APP_URL like the other three sites that
+            // hand out this link — (app)/layout.tsx:262, referrals/page.tsx:148
+            // and api/wallet/referrals-summary/route.ts:57. The hardcoded
+            // sigma.app host meant that on beta (and on localhost) this card
+            // and its "Share to Timeline" body published a link to a DIFFERENT
+            // host than the nav pill, so the ?ref= was never attributed.
             referralUrl={
               referralAccess
-                ? `https://sigma.app/signup?ref=${user.referralCode}`
+                ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${user.referralCode}`
                 : null
             }
             lifetimeEarningsCents={earnings._sum.amountUsdCents ?? 0}
