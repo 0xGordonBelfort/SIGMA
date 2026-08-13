@@ -53,6 +53,7 @@ export function CommunityPage({
   hasWallet,
   balanceRaw,
   joined,
+  demo = false,
 }: {
   mint: string;
   name: string;
@@ -65,6 +66,11 @@ export function CommunityPage({
   hasWallet: boolean;
   balanceRaw: string;
   joined: boolean;
+  /** This page was synthesized from the demo cohort (see the DEMO FALLBACK in
+   *  /c/[mint]) — there is no Community row behind `mint`, so the join/leave
+   *  endpoint would 404 on every click. Same shape as BagWork's `bounty.demo`
+   *  guard: say so instead of failing. */
+  demo?: boolean;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>("overview");
@@ -79,6 +85,13 @@ export function CommunityPage({
   // 403 flips the page to the gate wall and the count re-syncs to server truth.
   async function toggleMembership() {
     if (busy) return;
+    // Demo community — no row to join. Short-circuit BEFORE the optimistic
+    // bump so the count never moves and the user gets an honest line instead
+    // of "Couldn't update membership. Try again." on every click.
+    if (demo) {
+      setError("Sample community — join is available on real launches.");
+      return;
+    }
     setBusy(true);
     setError(null);
     const joining = !isMember;

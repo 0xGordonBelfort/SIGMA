@@ -120,6 +120,11 @@ const TOGGLE_KINDS: ReadonlySet<EngagementKind> = new Set([
  *   • `sp-…` — live spaces (spaceToEngagementSubject, LiveSpacesGrid).
  *     Added 2026-08-04 when the Discover space slot moved its metrics off
  *     the art and onto this row.
+ *   • `demo-market-…` (matched on the ID, not the slug) — the DEMO_MODE
+ *     prediction cohort (demoPredictions.ts). These carry ordinary market
+ *     slugs (`btc-150k-before-2026`, …) with no PredictionMarket row behind
+ *     them, so the write 404s MARKET_NOT_FOUND and the counter flickered
+ *     0→1→0 on every tap. Added 2026-08-10.
  *
  * For these the optimistic local state is KEPT instead of being rolled back —
  * the same behaviour the grid cue cards get from useCardEngagement. The reward
@@ -128,8 +133,14 @@ const TOGGLE_KINDS: ReadonlySet<EngagementKind> = new Set([
  * endpoint lands. Any new adapter that fabricates a subject must add its prefix
  * here rather than shipping a row whose writes silently 404.
  */
-function isLocalOnlySubject(slug: string | undefined | null): boolean {
-  return !!slug && (slug.startsWith("t-") || slug.startsWith("sp-"));
+function isLocalOnlySubject(
+  slug: string | undefined | null,
+  id?: string | undefined | null
+): boolean {
+  return (
+    (!!slug && (slug.startsWith("t-") || slug.startsWith("sp-"))) ||
+    (!!id && id.startsWith("demo-market-"))
+  );
 }
 
 /** True when this subject is a LIVE SPACE (spaceToEngagementSubject). Its
@@ -555,7 +566,8 @@ export function MarketEngagementRow({
     // button now opens a real surface, and the number stays honest at 0.
     // Every other kind keeps its optimistic local count: those ARE the
     // card's own reaction state, which is what the grid cue cards show too.
-    const paintsCount = !(isLocalOnlySubject(market.slug) && kind === "REPLY");
+    const localOnly = isLocalOnlySubject(market.slug, market.id);
+    const paintsCount = !(localOnly && kind === "REPLY");
     if (paintsCount) {
       setCounts((prev) => ({
         ...prev,
@@ -563,10 +575,11 @@ export function MarketEngagementRow({
       }));
     }
 
-    // Adapted subjects (creator tokens `t-…`, live spaces `sp-…`) have no
-    // PredictionMarket row behind them — see isLocalOnlySubject. Keep the
-    // optimistic local state instead of POSTing into a 404.
-    if (isLocalOnlySubject(market.slug)) {
+    // Adapted subjects (creator tokens `t-…`, live spaces `sp-…`) and the
+    // DEMO_MODE prediction cohort (`demo-market-…`) have no PredictionMarket
+    // row behind them — see isLocalOnlySubject. Keep the optimistic local
+    // state instead of POSTing into a 404.
+    if (localOnly) {
       setBusy(null);
       return true;
     }

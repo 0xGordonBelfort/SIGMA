@@ -50,6 +50,10 @@ export default async function LaunchpadPage({
   const sp = await searchParams;
   // Coerce the URL param to our tab union. The Sigma Terminal defaults
   // to the Trending board; recognised tabs deep-link straight in.
+  // ⚠️ Every member of LaunchpadTab that the layout actually renders must be
+  // listed here. "perps" was missing, so the client wrote ?tab=perps via
+  // router.replace and any reload or shared deep-link silently landed the user
+  // back on Trending.
   const TABS: LaunchpadTab[] = [
     "trending",
     "dex",
@@ -57,6 +61,7 @@ export default async function LaunchpadPage({
     "creator",
     "presale",
     "predictions",
+    "perps",
   ];
   const initialTab: LaunchpadTab = TABS.includes(sp?.tab as LaunchpadTab)
     ? (sp!.tab as LaunchpadTab)

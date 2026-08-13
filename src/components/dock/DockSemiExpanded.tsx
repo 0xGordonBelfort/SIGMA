@@ -248,6 +248,10 @@ import type { Tv2CalloutRow } from "@/components/launchpad/tradeViewV2/useTv2Tab
 // already in this file's module graph via TradeViewV2, so pulling
 // Popover/XLogo from it costs the bundle nothing new.
 import { HeaderGridIcon } from "@/components/launchpad/tradeViewV2/HeaderActionRow";
+// The same two primitives HeaderActionRow's Alerts/Watchlist tiles ride: the
+// house bottom-center toast and the REAL localStorage favorites store.
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { XLogo } from "@/components/launchpad/TerminalTokenRow";
 import { PresaleProgressRing } from "@/components/launchpad/PresaleProgressRing";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -1428,6 +1432,58 @@ function DockLaunchEngagementRow({
  *  worse than no Globe). The CONTRACT tile is unconditional because a
  *  launch row always has a mint — it is the one external link every
  *  launch, pre-sale or live, genuinely has. */
+/** Alerts tile — shared by all three dock rows.
+ *
+ *  There is no per-subject alert engine yet. HeaderGridIcon renders a plain
+ *  `<button onClick={undefined}>` when it is handed neither `href` nor
+ *  `onClick`, so this tile used to be a toned ring with a hover state and a
+ *  tooltip promising behaviour that ate every click in silence. Same house
+ *  answer HeaderActionRow's Alerts got on 2026-08-10: say so out loud. */
+function DockAlertsTile({ desc }: { desc: string }) {
+  return (
+    <HeaderGridIcon
+      tone="neutral"
+      label="Alerts"
+      desc={desc}
+      icon={<Bell size={15} />}
+      onClick={() => flashItemToast("Price & activity alerts — coming soon")}
+    />
+  );
+}
+
+/** Watchlist tile — the REAL favorites store, keyed by mint, exactly as
+ *  HeaderActionRow's star does it: same localStorage set the DEX star column,
+ *  the cue-card stars and the bottom bar's Watchlist drawer all read, same
+ *  filled/yellow + label swap when the mint is on it. */
+function DockWatchlistTile({
+  mint,
+  subject,
+}: {
+  mint: string;
+  subject: "pre-sale" | "token";
+}) {
+  const favorites = useLocalFavorites();
+  const watched = favorites.has(mint);
+  return (
+    <HeaderGridIcon
+      tone={watched ? "yellow" : "neutral"}
+      label={watched ? "On your watchlist" : "Watchlist"}
+      desc={
+        watched
+          ? `Remove this ${subject} from your watchlist.`
+          : `Add this ${subject} to your watchlist.`
+      }
+      icon={<Star size={15} fill={watched ? "currentColor" : "none"} />}
+      onClick={() => {
+        const nowOn = favorites.toggle(mint);
+        flashItemToast(
+          nowOn ? "Added to your watchlist" : "Removed from your watchlist"
+        );
+      }}
+    />
+  );
+}
+
 function DockLaunchLinkTiles({
   launch,
   /** Only reaches the Telegram hover copy. */
@@ -1511,18 +1567,8 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
       data-testid="dock-semi-presale-icons"
     >
-      <HeaderGridIcon
-        tone="neutral"
-        label="Alerts"
-        desc="Get raise & launch alerts for this pre-sale."
-        icon={<Bell size={15} />}
-      />
-      <HeaderGridIcon
-        tone="neutral"
-        label="Watchlist"
-        desc="Add this pre-sale to your watchlist."
-        icon={<Star size={15} />}
-      />
+      <DockAlertsTile desc="Get raise & launch alerts for this pre-sale." />
+      <DockWatchlistTile mint={l.mint} subject="pre-sale" />
       <DockLaunchLinkTiles launch={l} subject="pre-sale" />
       {pct != null && (
         <HeaderGridIcon
@@ -1555,10 +1601,14 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
  *  with Contract slotted after the socials, matching where the pre-sale
  *  row already puts it, so the two dock rows read as one system.
  *
- *  Both Creator Rewards and Liquidity are ACTION tiles in HeaderActionRow
- *  — no onClick, no href, hover copy only — and they stay that way here.
- *  Wiring them to real flows is out of this round's scope, and inventing a
- *  destination would be worse than the honest tooltip. */
+ *  Creator Rewards and Liquidity still have no real flow behind them — but
+ *  as of 2026-08-12 they no longer PRETEND to. Handed neither href nor
+ *  onClick, HeaderGridIcon mounts a plain <button onClick={undefined}>: a
+ *  toned ring with a hover state and a tooltip describing behaviour, which
+ *  swallowed the click. They now flash the house toast, the same answer
+ *  HeaderActionRow's identical pair takes. Inventing a DESTINATION would
+ *  still be worse than the honest tooltip; a dead button was not the
+ *  alternative anyone signed off on. */
 function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
   const l = token.launch;
   // ── THE BONDING-CURVE TILE (round 44, founder: "Add a compact bonding
@@ -1581,30 +1631,22 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
       data-testid="dock-semi-token-icons"
     >
-      <HeaderGridIcon
-        tone="neutral"
-        label="Alerts"
-        desc="Get price & activity alerts for this token."
-        icon={<Bell size={15} />}
-      />
-      <HeaderGridIcon
-        tone="neutral"
-        label="Watchlist"
-        desc="Add this token to your watchlist."
-        icon={<Star size={15} />}
-      />
+      <DockAlertsTile desc="Get price & activity alerts for this token." />
+      <DockWatchlistTile mint={l.mint} subject="token" />
       <DockLaunchLinkTiles launch={l} subject="token" />
       <HeaderGridIcon
         tone="green"
         label="Creator Rewards"
         desc="Smart-contract creator rewards earned from this token's activity."
         icon={<HandCoins size={15} />}
+        onClick={() => flashItemToast("Creator rewards — coming soon")}
       />
       <HeaderGridIcon
         tone="blue"
         label="Liquidity"
         desc="Add liquidity to the pool and earn a share of trading fees."
         icon={<Droplet size={16} fill="currentColor" strokeWidth={1.5} />}
+        onClick={() => flashItemToast("Add liquidity — coming soon")}
       />
       {/* ♥ moved to the bottom engagement bar (round 44). The ◆ tile and
           the Bonding-curve tile BOTH moved up to the hero's control row
@@ -1677,12 +1719,21 @@ function DockMarketActionRow({
         label="Alerts"
         desc="Get price & resolution alerts for this market."
         icon={<Bell size={15} />}
+        onClick={() =>
+          flashItemToast("Price & resolution alerts — coming soon")
+        }
       />
+      {/* NOT wired to useLocalFavorites, unlike its two siblings above: that
+          store is keyed by MINT and the bottom bar's Watchlist drawer resolves
+          every entry through GET /api/launchpad/[mint]. A market has no mint,
+          so filing its id there would plant a permanently-broken row in the
+          user's real watchlist. Honest toast until a market watchlist exists. */}
       <HeaderGridIcon
         tone="neutral"
         label="Watchlist"
         desc="Add this market to your watchlist."
         icon={<Star size={15} />}
+        onClick={() => flashItemToast("Market watchlist — coming soon")}
       />
       {/* ── Links. Same slot in the row the launch rows put theirs in
           (straight after Alerts/Watchlist, before the metric tiles), so

@@ -29,7 +29,14 @@
 // rect back through the existing callback is a smaller seam than
 // forwarding a ref out of a component that owns its own DOM.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -60,6 +67,14 @@ export const REACTION_EMOJIS = [
 export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
 
 export const LONG_PRESS_MS = 450;
+
+/** Breathing room from the viewport edge — the value EmojiReactionPopover
+ *  and PortalDropdown both use. */
+const VIEWPORT_PAD = 8;
+/** Gap between the heart pill and the picker. 2px is what the old
+ *  `-top-12` produced against the 46px-tall row; kept so the picker sits
+ *  exactly where it always did. */
+const GAP = 2;
 
 /**
  * THE long-press detector for every reaction heart in the app.
@@ -157,6 +172,14 @@ export function ReactionButton({
   const [pickerOpen, setPickerOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  /** The portaled picker panel — measured for placement, and the "inside"
+   *  half of the outside-tap test (it is no longer a DOM descendant of
+   *  rootRef, so without this a tap on an emoji reads as "outside", closes
+   *  the picker, and the chip unmounts before its click ever fires). */
+  const pickerRef = useRef<HTMLDivElement>(null);
+  /** null until the first measure — rendered `visibility: hidden` until
+   *  then so the row never flashes at (0,0). */
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   // Shared detector — the SAME hook MarketEngagementRow's heart uses.
   const { consumeLongPress, handlers: longPress } = useLongPressReaction(() =>
     setPickerOpen(true)
@@ -165,12 +188,78 @@ export function ReactionButton({
   /** The heart pill's live rect — the origin of the reward animation. */
   const heartRect = () => btnRef.current?.getBoundingClientRect() ?? null;
 
+  /** Place the portaled picker. Reproduces the old inline offsets exactly —
+   *  left edge 8px left of the heart wrapper (so the picker's px-2 padding
+   *  puts the FIRST emoji flush above the heart icon) and a 2px gap above
+   *  the pill (what `-top-12` came to against this 46px row) — then adds
+   *  the flip + clamp the absolute version never had. */
+  const recompute = useCallback(() => {
+    const anchor = rootRef.current;
+    const picker = pickerRef.current;
+    if (!anchor || !picker) return;
+    const a = anchor.getBoundingClientRect();
+    // ⚠️ offsetWidth/offsetHeight, NOT getBoundingClientRect(). The panel
+    // carries `animate-sigma-pop-in`, which is a 140ms scale(0.92) → scale(1)
+    // keyframe (globals.css) — and getBoundingClientRect returns the
+    // TRANSFORMED box. Measuring it here catches the 0.92 frame (the first
+    // measure runs in useLayoutEffect, before the animation has advanced),
+    // reporting a 408px row as 377px and shoving the placement ~16px off.
+    // offsetWidth/offsetHeight are the untransformed layout box, so the
+    // animation can play without moving the picker. The anchor has no
+    // transform, so its rect is safe.
+    const pw = picker.offsetWidth;
+    const ph = picker.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let top = a.top - ph - GAP;
+    if (top < VIEWPORT_PAD) {
+      // Flip BELOW the pill — the axis the old hard-coded `-top-12` had no
+      // answer for.
+      const below = a.bottom + GAP;
+      top =
+        below + ph <= vh - VIEWPORT_PAD
+          ? below
+          : Math.max(VIEWPORT_PAD, vh - ph - VIEWPORT_PAD);
+    }
+    const left = Math.max(
+      VIEWPORT_PAD,
+      Math.min(a.left - 8, vw - pw - VIEWPORT_PAD)
+    );
+    setPos((prev) =>
+      prev && prev.top === top && prev.left === left ? prev : { top, left }
+    );
+  }, []);
+
+  // First measure before paint.
+  useLayoutEffect(() => {
+    if (!pickerOpen) {
+      setPos(null);
+      return;
+    }
+    recompute();
+  }, [pickerOpen, recompute]);
+
+  // Stay glued to the heart while the feed scrolls / the window resizes.
+  // Capture phase: the scroller is an ancestor div, not the window.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onChange = () => recompute();
+    window.addEventListener("resize", onChange);
+    window.addEventListener("scroll", onChange, true);
+    return () => {
+      window.removeEventListener("resize", onChange);
+      window.removeEventListener("scroll", onChange, true);
+    };
+  }, [pickerOpen, recompute]);
+
   // Close picker on outside tap / Esc.
   useEffect(() => {
     if (!pickerOpen) return;
     function onDocPointer(e: PointerEvent) {
-      if (!rootRef.current) return;
-      if (!rootRef.current.contains(e.target as Node)) setPickerOpen(false);
+      const target = e.target as Node;
+      if (rootRef.current?.contains(target)) return;
+      if (pickerRef.current?.contains(target)) return;
+      setPickerOpen(false);
     }
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") setPickerOpen(false);
@@ -222,71 +311,84 @@ export function ReactionButton({
         {count > 0 && <span className="text-xs">{formatCount(count)}</span>}
       </button>
 
-      {pickerOpen && (
-        <div
-          role="menu"
-          aria-label="Pick a reaction"
-          // ANCHORED LEFT, NOT CENTERED. The row is 11 × 32px chips + 10 × 4px
-          // gaps + 16px padding ≈ 410px. `left-1/2 -translate-x-1/2` centred
-          // that on the heart — but the heart is the FIRST control in the
-          // engagement row, and the timeline column's scroll container starts
-          // ~56px to its left, so ~157px of picker rendered outside that
-          // `overflow: auto` box and the leading emoji were clipped away.
-          // `left-0` anchors the picker's left edge to the heart's, `-ml-2`
-          // cancels the px-2 padding so the FIRST emoji sits exactly above the
-          // heart icon (both 32px, so they stack pixel-flush), and the rest
-          // extend right into the row's empty space.
-          //
-          // ⚠️ THE ANIMATION IS PART OF THE POSITIONING. `animate-sigma-fade-in`
-          // hard-codes `transform: translate(-50%, 0)` with `forwards` fill
-          // (globals.css) because it was written for `left-1/2`-centred
-          // popovers — it OVERRIDES the utility classes, so dropping
-          // `-translate-x-1/2` alone left the picker exactly where it was.
-          // `animate-sigma-pop-in` is the translate-free variant that exists
-          // for precisely this case. Do not swap it back.
-          //
-          // MOBILE (<768px): the 410px single row runs off a 375px viewport —
-          // it starts ~64px in, so the trailing emoji land past the right edge
-          // with no scroller to reach them (and the page gains horizontal
-          // overflow). max-md: wraps the row onto a second line instead.
-          //
-          // ⚠️ `w-72` IS LOAD-BEARING, NOT DECORATION. This box is `absolute`
-          // with no `right`, so its width is shrink-to-fit against the
-          // containing block — the `relative inline-flex` heart wrapper, which
-          // is only ~67px wide. `max-w` alone CANNOT widen it: with wrapping on
-          // it collapsed to one 32px chip per row (11 rows, 406px tall). An
-          // explicit width is the only thing that gives wrapping room. 288px
-          // fits 7 chips per row → 2 rows (~82px), which is what the -top-[92px]
-          // offset is sized for, and 64px + 288px = 352px still clears 375.
-          // The max-w stays as a belt-and-braces clamp for deeper indents.
-          className="absolute z-30 -top-12 left-0 -ml-2 px-2 py-1.5 rounded-full border border-ink-500 bg-ink-800 shadow-2xl flex items-center gap-1 animate-sigma-pop-in max-md:w-72 max-md:max-w-[calc(100vw-1.5rem)] max-md:flex-wrap max-md:justify-start max-md:rounded-2xl max-md:-top-[92px]"
-        >
-          {REACTION_EMOJIS.map((e) => (
-            <button
-              key={e}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                // Capture the heart pill's rect BEFORE closing — the
-                // reward cue always rises off the pill, never off the
-                // picker chip that was tapped.
-                const r = heartRect();
-                setPickerOpen(false);
-                onSetReaction(e, r);
-              }}
-              className={cn(
-                "h-8 w-8 rounded-full inline-flex items-center justify-center text-[18px] leading-none transition active:scale-95",
-                reactionEmoji === e
-                  ? "bg-red-500/20"
-                  : "hover:bg-ink-800"
-              )}
-              aria-label={`React with ${e}`}
-            >
-              {e}
-            </button>
-          ))}
-        </div>
-      )}
+      {pickerOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={pickerRef}
+            role="menu"
+            aria-label="Pick a reaction"
+            // PORTALED + position:fixed, placed by `recompute` above.
+            //
+            // It used to be `absolute z-30 -top-12 left-0` inside the heart's
+            // `relative inline-flex` wrapper — which put it inside
+            // [data-testid="feed-scroll-region"] (overflow-y:auto), on a hard
+            // upward offset with no flip. Any post whose heart pill sat within
+            // ~48px of the top of the scroller lost the picker to the clip box:
+            // measured at 1440×790 with the pill at y=353 against a clip top of
+            // 333, the picker rendered at 305→351 and ALL ELEVEN emoji returned
+            // a foreign node from document.elementFromPoint — every one of them
+            // dead. An overflow clip ignores z-index, so the tier was never the
+            // fix. The comment block that used to live here recorded exactly
+            // this bug being found and fixed on the HORIZONTAL axis (the row
+            // ran out the left edge of the same container); the vertical axis
+            // was left on the hard `-top-12`. Both axes are now handled the
+            // same way the house popovers do it — EmojiReactionPopover and
+            // PostActionsMenu's PortalDropdown — flip + clamp against the
+            // viewport.
+            //
+            // ⚠️ THE ANIMATION IS PART OF THE POSITIONING. `animate-sigma-fade-in`
+            // hard-codes `transform: translate(-50%, 0)` with `forwards` fill
+            // (globals.css) because it was written for `left-1/2`-centred
+            // popovers — it OVERRIDES the inline coordinates.
+            // `animate-sigma-pop-in` is the translate-free variant that exists
+            // for precisely this case. Do not swap it back.
+            //
+            // `w-72` and `-ml-2` are GONE, and they had to go together: both
+            // existed only because an `absolute` box shrink-to-fits against its
+            // containing block, and that block was the ~67px heart wrapper —
+            // `w-72` forced wrapping room, `-ml-2` cancelled the px-2 padding to
+            // line the first emoji up with the heart icon. A FIXED box sizes
+            // against the viewport instead, so the width is natural again; the
+            // 8px the margin used to supply is now part of the computed `left`,
+            // which is what keeps the first emoji flush over the heart.
+            style={{
+              position: "fixed",
+              top: pos ? pos.top : 0,
+              left: pos ? pos.left : 0,
+              visibility: pos ? "visible" : "hidden",
+            }}
+            // MOBILE (<768px): the 410px single row runs off a 375px viewport,
+            // so it still wraps onto a second line rather than overflowing.
+            className="z-[210] px-2 py-1.5 rounded-full border border-ink-500 bg-ink-800 shadow-2xl flex items-center gap-1 animate-sigma-pop-in max-md:max-w-[calc(100vw-1.5rem)] max-md:flex-wrap max-md:justify-start max-md:rounded-2xl"
+          >
+            {REACTION_EMOJIS.map((e) => (
+              <button
+                key={e}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  // Capture the heart pill's rect BEFORE closing — the
+                  // reward cue always rises off the pill, never off the
+                  // picker chip that was tapped.
+                  const r = heartRect();
+                  setPickerOpen(false);
+                  onSetReaction(e, r);
+                }}
+                className={cn(
+                  "h-8 w-8 rounded-full inline-flex items-center justify-center text-[18px] leading-none transition active:scale-95",
+                  reactionEmoji === e
+                    ? "bg-red-500/20"
+                    : "hover:bg-ink-800"
+                )}
+                aria-label={`React with ${e}`}
+              >
+                {e}
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

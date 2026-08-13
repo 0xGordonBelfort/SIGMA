@@ -30,7 +30,10 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
 import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
-import { PostActionsMenu } from "@/components/post/PostActionsMenu";
+import {
+  PostActionsMenu,
+  PortalDropdown,
+} from "@/components/post/PostActionsMenu";
 import { ReactionButton, ReactionSummary } from "@/components/post/ReactionButton";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import {
@@ -813,17 +816,24 @@ export const PostCard = memo(function PostCard({
                     kebabs in one row) — flagged.
                     Fixture Q-cards have no Post row, so the detail page
                     notFound()s — leave onReply unset there rather than
-                    routing the demo feed's pinned cards into a 404. */}
+                    routing the demo feed's pinned cards into a 404.
+                    `hideReply` must travel WITH that decision: the row draws
+                    the Comment slot whenever !hideReply, so an unset onReply
+                    on its own left a fully-painted, hoverable button that
+                    does nothing — on the four demo Q-cards pinned to the top
+                    of the feed, the first thing a beta tester clicks. */}
                 {quotedLaunch ? (
                   <MarketEngagementRow
                     market={launchToPredictionShape(quotedLaunch)}
                     onReply={replyHref ? () => router.push(replyHref) : undefined}
+                    hideReply={!replyHref}
                     getCreatorRect={getCreatorRect}
                   />
                 ) : quotedMarket ? (
                   <MarketEngagementRow
                     market={quotedMarket}
                     onReply={replyHref ? () => router.push(replyHref) : undefined}
+                    hideReply={!replyHref}
                     getCreatorRect={getCreatorRect}
                   />
                 ) : null}
@@ -928,6 +938,13 @@ export const PostCard = memo(function PostCard({
                   count={repostCount}
                   onRepost={toggleRepost}
                   onQuote={() => handleQuoteRequest(post)}
+                  // Quote is the ONE action in this menu that was still wired
+                  // unconditionally: POST /api/posts validates quotedPostId
+                  // first and answers 404 NOT_FOUND, so quoting a fixture
+                  // always failed after the composer had been filled in.
+                  // Repost / react / bookmark all early-return on the same
+                  // flag; the Reply link already nulls out on it.
+                  canQuote={!isFixturePost}
                   onReact={() => setReactSource(reactionSourceFromPost(post))}
                 />
                 {/* Reply → the post detail page, EXCEPT on a fixture post,
@@ -995,6 +1012,11 @@ export const PostCard = memo(function PostCard({
                   replyAudience={post.replyAudience}
                   contentDisclosure={post.contentDisclosure}
                   promotionalLabel={post.promotionalLabel}
+                  // "View analytics" / "View interactions" both route to a
+                  // /posts/[id]/… page that findUnique()s the id and
+                  // notFound()s when it misses — so on a fixture post they
+                  // are dead-end 404s. Same gate the Reply link uses.
+                  analyticsAvailable={!isFixturePost}
                   // Bookmark moved OUT of the engagement row and into
                   // this menu (founder, 2026-08-03). Same toggle, same
                   // amber active state, same count — new home.
@@ -1187,19 +1209,29 @@ function RepostMenu({
   count,
   onRepost,
   onQuote,
+  canQuote = true,
   onReact,
 }: {
   reposted: boolean;
   count: number;
   onRepost: () => void;
   onQuote: () => void;
+  /** False when the post has no Post row for the API to quote against
+   *  (DEMO_MODE fixtures) — the item then renders disabled instead of
+   *  handing the composer a request that always 404s. */
+  canQuote?: boolean;
   /** Opens the Clip Studio in reaction mode over this post (camera
    *  green-screen/PiP — same system as clip reactions). */
   onReact: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  /** Trigger wrapper — the anchor the portaled panel is measured against. */
+  const anchorRef = useRef<HTMLDivElement>(null);
+  /** The portaled panel. REQUIRED by PortalDropdown, which measures it to
+   *  place itself. */
+  const menuRef = useRef<HTMLDivElement>(null);
   return (
-    <div className="relative">
+    <div className="relative" ref={anchorRef}>
       <button
         onClick={() => setOpen((v) => !v)}
         aria-label="Repost"
@@ -1223,7 +1255,26 @@ function RepostMenu({
             className="fixed inset-0 z-[200]"
             onClick={() => setOpen(false)}
           />
-          <div className="absolute z-[210] mt-1 w-44 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 left-0">
+          {/* PORTALED, not `absolute`. As an inline `absolute mt-1` panel this
+              opened DOWNWARD inside [data-testid="feed-scroll-region"]
+              (lg:overflow-y-auto on both the feed and the profile), so on a
+              post near the bottom of the scroller "Quote Post" and "React"
+              fell outside the clip box and were never painted — measured at
+              1440×790: panel 766→884 against a 790 cut, both items returning
+              null from elementFromPoint. An overflow clip ignores z-index, and
+              the scrim above means wheeling can't bring them back. Same escape
+              hatch the ⋮ menu already uses: PortalDropdown lifts the panel to
+              document.body, position:fixed, and flips it ABOVE the trigger when
+              there's no room below. `side="below" align="left" w-44` reproduce
+              this menu's original geometry exactly. */}
+          <PortalDropdown
+            anchorRef={anchorRef}
+            menuRef={menuRef}
+            ariaLabel="Repost options"
+            side="below"
+            align="left"
+            widthClass="w-44"
+          >
             <button
               onClick={() => {
                 setOpen(false);
@@ -1234,16 +1285,29 @@ function RepostMenu({
               <Repeat2 size={14} />
               {reposted ? "Undo repost" : "Repost"}
             </button>
-            <button
-              onClick={() => {
-                setOpen(false);
-                onQuote();
-              }}
-              className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 inline-flex items-center gap-2"
-            >
-              <Quote size={14} />
-              Quote Post
-            </button>
+            {canQuote ? (
+              <button
+                onClick={() => {
+                  setOpen(false);
+                  onQuote();
+                }}
+                className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 inline-flex items-center gap-2"
+              >
+                <Quote size={14} />
+                Quote Post
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                title="Quotes aren't available on demo posts"
+                className="w-full text-left px-3 py-2 text-sm text-ink-600 cursor-not-allowed inline-flex items-center gap-2"
+              >
+                <Quote size={14} />
+                Quote Post
+              </button>
+            )}
             <button
               onClick={() => {
                 setOpen(false);
@@ -1254,7 +1318,7 @@ function RepostMenu({
               <PictureInPicture2 size={14} />
               React
             </button>
-          </div>
+          </PortalDropdown>
         </>
       )}
     </div>

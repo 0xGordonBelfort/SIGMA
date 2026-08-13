@@ -69,7 +69,14 @@ export const DEMO_SOL_USD = 152;
 const CREATOR_LAUNCHES: {
   ticker: string;
   colorRgb: string;
-  /** SOL on the curve. Fair launches that are trading are at their target. */
+  /** SOL on the curve. Fair launches that are trading are at their target.
+   *
+   *  ⚠️ MUST BE ≤ the fixture row's `graduationSol` (FAKE_SIGMA_LAUNCHES),
+   *  which is what canonicalLaunches() divides by. The fair-launch target
+   *  migrated 116 → 85 and these figures did not follow, so /dashboard
+   *  rendered "Progress to graduation 100%" (the ratio is clamped) over a
+   *  literal "116.0 / 85.00 ◎ raised" — under copy saying AMM liquidity
+   *  unlocks AT graduation. Pre-sale rows target 1000 and are unaffected. */
   raisedSol: number;
   features: CreatorLaunchVM["features"];
   bigRed: CreatorLaunchVM["bigRed"];
@@ -77,7 +84,7 @@ const CREATOR_LAUNCHES: {
   {
     ticker: "GOAT",
     colorRgb: "166,124,82",
-    raisedSol: 116,
+    raisedSol: 85, // = its graduationSol — "at their target", per the note above
     features: {
       degenMode: false,
       whitelist: false,
@@ -97,7 +104,7 @@ const CREATOR_LAUNCHES: {
   {
     ticker: "MICHI",
     colorRgb: "224,168,90",
-    raisedSol: 116,
+    raisedSol: 85, // = its graduationSol
     features: {
       degenMode: true,
       whitelist: false,
@@ -117,7 +124,9 @@ const CREATOR_LAUNCHES: {
   {
     ticker: "FWOG",
     colorRgb: "104,190,116",
-    raisedSol: 98.4,
+    // Same defect as GOAT/MICHI above, one row further down: 98.4 against an
+    // 85 target rendered "98.4 / 85.00 ◎ raised" at a clamped 100%.
+    raisedSol: 85, // = its graduationSol
     features: {
       degenMode: false,
       whitelist: false,

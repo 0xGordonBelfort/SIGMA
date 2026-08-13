@@ -68,6 +68,10 @@ export default async function TokenCommunityPage({
         hasWallet
         balanceRaw="0"
         joined={false}
+        // No Community row exists for a synthesized mint (and the upsert below
+        // is deliberately out of reach here), so POST/DELETE …/join would 404.
+        // The page says so rather than rolling back a fake join.
+        demo
       />
     );
   }

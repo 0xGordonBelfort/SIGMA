@@ -69,7 +69,6 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromMarket } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { seededBondingPct } from "@/components/launchpad/CreatorTokenCard";
 
 export interface PredictionPageRightRailProps {
   /** Currently focused market — drives DETAIL mode. Null = DEFAULT mode. */
@@ -293,9 +292,15 @@ function PinnedDetailSection({
   const [yes, no] = localOutcomes;
   const yesPct = pricePct(yes?.currentPrice);
   const noPct = pricePct(no?.currentPrice);
-  // Bonding-curve progress toward $69K graduation — same seeded helper
-  // Creator Tokens use, so markets + tokens share one graduation system.
-  const bondingPct = seededBondingPct(market.id);
+  // Progress toward $69K graduation — the market's REAL volume, the exact
+  // expression ExpandedMarketModal's BondingCurveBar uses. It used to be
+  // seededBondingPct(), a deterministic ~22–97% MOCK (CreatorTokenCard.tsx),
+  // so the rail and the modal opened from this same rail disagreed on screen
+  // for every market.
+  const bondingPct = Math.min(
+    100,
+    ((Number(market.volumeUsdc) || 0) / 69_000) * 100
+  );
 
   // Consolidated actions menu — replaces the three separate
   // header buttons (Expand, Repost, Clear) with a single

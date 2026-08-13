@@ -55,7 +55,6 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useTerminalMode } from "@/components/nav/TerminalModeContext";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { BadgeIcon, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -174,11 +173,9 @@ export function TerminalBottomBar({
   //   • pinned  — a LOCKED drawer opened by clicking. Stays open until the
   //     user clicks the X, clicks outside, or clicks the same icon again.
   // The visible drawer is `pinned ?? hovered`.
-  // Liquidity mode re-skins the bar's green accents → blue. The status-dot
-  // glow is an inline boxShadow (CSS class overrides can't reach it), so flip
-  // it explicitly here.
-  const { liquidityMode } = useTerminalMode();
-  const statusGlow = liquidityMode ? "74,222,128" : "74,222,128";
+  // (`useTerminalMode`/`statusGlow` are gone with the "Stable · 75 FPS" pair
+  // they lit: the glow was a ternary whose two branches were the same string,
+  // and liquidityMode had no other reader in this file.)
   const [hovered, setHovered] = useState<DrawerKey | null>(null);
   const [pinned, setPinned] = useState<DrawerKey | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -281,20 +278,25 @@ export function TerminalBottomBar({
     <>
       <div
         data-terminalbar
-        className="hidden lg:flex fixed bottom-0 left-72 right-0 z-30 h-6 items-center justify-between gap-4 border-t border-white/[0.06] bg-ink-900/95 px-2.5 text-[11px] text-ink-400 backdrop-blur-md select-none"
+        // ── LEFT OFFSET FOLLOWS THE RAIL, NOT A LITERAL ────────────────
+        // `left-72` (288px) is only right while LeftSidebar is WIDE. At
+        // ≤1440 it collapses to w-[76px] and stamps `sigma-nav-collapsed`
+        // on itself (LeftSidebar.tsx:378) — AppShell's <main> is a flex
+        // sibling with no fixed padding, so content starts at 76px and a
+        // hard 288px left the bar floating with ~212px of bare page beside
+        // it at the 1440×790 target. The rail is frozen, so we read its
+        // own state class off <body> with :has() instead of duplicating
+        // the breakpoint. Pinning the rail open at ≤1440 drops the class
+        // and the 288px offset comes straight back.
+        className="hidden lg:flex fixed bottom-0 left-72 [body:has(.sigma-nav-collapsed)_&]:left-[76px] right-0 z-30 h-6 items-center justify-between gap-4 border-t border-white/[0.06] bg-ink-900/95 px-2.5 text-[11px] text-ink-400 backdrop-blur-md select-none"
       >
-        {/* LEFT — live status + quick navigation */}
+        {/* LEFT — quick navigation.
+            The "● Stable · 75 FPS" pair that used to open this row is GONE
+            (2026-08-12): both were literal JSX. Nothing sampled a frame time
+            and nothing measured a connection — permanently-visible chrome
+            asserting two metrics the app never took. There is no rAF sampler
+            here to replace them with, so they are deleted rather than faked. */}
         <div className="flex min-w-0 items-center gap-0.5">
-          <span className="inline-flex shrink-0 items-center gap-1.5 pr-1.5">
-            <span
-              className="h-1.5 w-1.5 rounded-full bg-green-400"
-              style={{ boxShadow: `0 0 6px rgba(${statusGlow},0.9)` }}
-            />
-            <span className="font-bold tracking-wide text-green-300">Stable</span>
-            <span className="text-ink-600">·</span>
-            <span className="tabular-nums text-ink-400">75 FPS</span>
-          </span>
-          <span className="mx-1 h-3 w-px shrink-0 bg-white/10" />
           <BarButton icon={<Star size={13} />} label="Watchlist" active={active === "watchlist"} onEnter={() => onIconEnter("watchlist")} onLeave={scheduleClose} onClick={() => onIconClick("watchlist")} />
           <BarButton icon={<Wallet size={13} />} label="Wallets" active={active === "wallets"} onEnter={() => onIconEnter("wallets")} onLeave={scheduleClose} onClick={() => onIconClick("wallets")} />
           <BarButton icon={<BarChart3 size={13} />} label="PnL" active={active === "pnl"} onEnter={() => onIconEnter("pnl")} onLeave={scheduleClose} onClick={() => onIconClick("pnl")} />
@@ -521,7 +523,9 @@ function BottomDrawer({
         // bottom-left with a cushion off the w-72 (288px) nav. `bottom-6`
         // (= the 24px status bar height) butts it flush against the bar with
         // NO gap; the bottom corners are squared so the join is seamless.
-        "fixed bottom-6 left-[19.5rem] z-[200] flex w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl transition-all duration-200 ease-out",
+        // 19.5rem = 288 + a 24px cushion; the collapsed rail is 76px, so the
+        // same cushion there is 100px (6.25rem). Same :has() hook as the bar.
+        "fixed bottom-6 left-[19.5rem] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] z-[200] flex w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900/95 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] backdrop-blur-xl transition-all duration-200 ease-out",
         heightClass,
         shown ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
       )}
@@ -1316,7 +1320,8 @@ function ShareSheet({
           // rounded-t-2xl) so opening Share never resizes the drawer — only the
           // inner content swaps. The Recent list scrolls within the fixed box.
           // Solid background, NO backdrop-blur (the rest of the screen stays clear).
-          "fixed bottom-6 left-[19.5rem] flex h-[440px] max-h-[80vh] w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] transition-all duration-200 ease-out",
+          // Left offset tracks the rail exactly like the drawer above.
+          "fixed bottom-6 left-[19.5rem] [body:has(.sigma-nav-collapsed)_&]:left-[6.25rem] flex h-[440px] max-h-[80vh] w-[380px] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-white/10 bg-ink-900 shadow-[0_-2px_70px_-12px_rgba(0,0,0,0.92)] transition-all duration-200 ease-out",
           shown ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
         )}
       >

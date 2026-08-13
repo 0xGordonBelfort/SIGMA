@@ -65,12 +65,22 @@ const EDIT_WINDOW_MS = 10 * 60 * 1000;
  * Dismissal stays with the caller's outside-mousedown effect — the portal node
  * is handed back through `menuRef` so that effect can tell "inside the menu"
  * from "outside".
+ *
+ * EXPORTED (2026-08-12) so PostCard's RepostMenu — an identical panel with an
+ * identical overflow-clip defect, just opening DOWN-LEFT and narrower — reuses
+ * this one implementation instead of growing a second copy. The `side`,
+ * `align` and `widthClass` props exist ONLY to describe that second geometry;
+ * their defaults reproduce the ⋮ menu's original above/right/w-64 placement
+ * byte-for-byte, so this menu is unchanged.
  */
-function PortalDropdown({
+export function PortalDropdown({
   anchorRef,
   menuRef,
   ariaLabel,
   children,
+  side = "above",
+  align = "right",
+  widthClass = "w-64",
 }: {
   /** The trigger wrapper the menu hangs off. */
   anchorRef: React.RefObject<HTMLElement | null>;
@@ -78,6 +88,15 @@ function PortalDropdown({
   menuRef: React.RefObject<HTMLDivElement | null>;
   ariaLabel: string;
   children: ReactNode;
+  /** Preferred vertical side. "above" = the ⋮ menu's `bottom-full mb-2`;
+   *  "below" = the repost menu's `mt-1`. Either flips to the other when
+   *  there is no room, then clamps into the viewport. */
+  side?: "above" | "below";
+  /** Which edge lines up with the anchor's: "right" = `right-0`,
+   *  "left" = `left-0`. */
+  align?: "left" | "right";
+  /** Tailwind width class for the panel. */
+  widthClass?: string;
 }) {
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
 
@@ -89,17 +108,28 @@ function PortalDropdown({
     const m = menu.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    // Same geometry the inline `bottom-full right-0 mb-2` produced: above the
-    // trigger, right edges aligned. Flip below when there is no room above,
-    // then clamp inside the viewport.
-    let top = a.top - m.height - 8;
-    if (top < 8) {
-      const below = a.bottom + 8;
-      top = below + m.height <= vh - 8 ? below : Math.max(8, vh - m.height - 8);
+    // Same geometry the inline `bottom-full right-0 mb-2` / `mt-1 left-0`
+    // produced, then flipped to the other side when there is no room, then
+    // clamped inside the viewport.
+    let top: number;
+    if (side === "above") {
+      top = a.top - m.height - 8;
+      if (top < 8) {
+        const below = a.bottom + 8;
+        top =
+          below + m.height <= vh - 8 ? below : Math.max(8, vh - m.height - 8);
+      }
+    } else {
+      top = a.bottom + 4;
+      if (top + m.height > vh - 8) {
+        const above = a.top - m.height - 4;
+        top = above >= 8 ? above : Math.max(8, vh - m.height - 8);
+      }
     }
-    const left = Math.max(8, Math.min(a.right - m.width, vw - m.width - 8));
+    const rawLeft = align === "right" ? a.right - m.width : a.left;
+    const left = Math.max(8, Math.min(rawLeft, vw - m.width - 8));
     setPos((p) => (p && p.top === top && p.left === left ? p : { top, left }));
-  }, [anchorRef, menuRef]);
+  }, [anchorRef, menuRef, side, align]);
 
   useLayoutEffect(() => {
     recompute();
@@ -129,7 +159,7 @@ function PortalDropdown({
         // Never flash at (0,0) before the first measure.
         visibility: pos ? "visible" : "hidden",
       }}
-      className="z-[210] w-64 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm"
+      className={`z-[210] ${widthClass} rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl py-1 text-sm`}
     >
       {children}
     </div>,
@@ -151,6 +181,16 @@ interface PostActionsMenuProps {
   replyAudience?: ReplyAudience;
   contentDisclosure?: ContentDisclosure;
   promotionalLabel?: boolean;
+  /** Whether a real Post row stands behind `postId`. FALSE on DEMO_MODE
+   *  fixture posts (`p_fy_…`, `p_tr_…`, `demo-…`, `clip-post-…`, `__fake_…`),
+   *  which have no row: /posts/[id]/analytics and /posts/[id]/interactions
+   *  both resolve the id with prisma.post.findUnique and notFound() when it
+   *  misses, so on a seeded feed BOTH items were a guaranteed 404 — and with
+   *  NEXT_PUBLIC_DEMO_MODE=1 that is every post a beta tester opens. Same
+   *  seam the card's Reply link already uses (replyHref = null on a fixture).
+   *  Omitted → treated as true, so callers that never had fixtures are
+   *  byte-identical. */
+  analyticsAvailable?: boolean;
   /** BOOKMARK — moved off the engagement row into this menu (founder,
    *  2026-08-03). The parent still owns the toggle + its optimistic
    *  state and count; the menu only renders the item and calls back.
@@ -205,6 +245,9 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
 
   const ageMs = Date.now() - new Date(props.createdAt).getTime();
   const editAvailable = isAuthor && ageMs < EDIT_WINDOW_MS;
+  /** Gate for the two items that navigate to a /posts/[id]/… page keyed on a
+   *  real Post row (see the prop's doc comment). Default true = unchanged. */
+  const analyticsAvailable = props.analyticsAvailable ?? true;
 
   // Locally-tracked moderation state. null = "no local change yet, trust the
   // prop"; anything else = this menu changed it during this session.
@@ -370,15 +413,17 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               onClick={handleDelete}
             />
           )}
-          <MenuItem
-            icon={<BarChart3 size={14} />}
-            label="View analytics"
-            onClick={() => {
-              setOpen(false);
-              router.push(`/posts/${props.postId}/analytics`);
-            }}
-          />
-          {isAuthor && (
+          {analyticsAvailable && (
+            <MenuItem
+              icon={<BarChart3 size={14} />}
+              label="View analytics"
+              onClick={() => {
+                setOpen(false);
+                router.push(`/posts/${props.postId}/analytics`);
+              }}
+            />
+          )}
+          {isAuthor && analyticsAvailable && (
             <MenuItem
               icon={<Users size={14} />}
               label="View interactions"

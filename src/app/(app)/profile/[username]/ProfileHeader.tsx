@@ -115,6 +115,22 @@ interface UserSummary {
   communities: ProfileCommunity[];
 }
 
+/** Why a follow / bell write was refused, in the user's terms. Mirrors the
+ *  branches of /api/users/[username]/follow (POST, DELETE and PATCH). */
+function followFailureMessage(status: number, code?: string): string {
+  if (status === 429) return "Slow down — try again in a moment.";
+  if (code === "PROFILE_PRIVATE")
+    return "This account is private — they have to approve new followers.";
+  if (code === "BLOCKED") return "You can't follow this account.";
+  if (code === "NOT_FOLLOWING")
+    return "Follow this account first to set up reminders.";
+  // A DEMO_MODE persona has no User row, so every write against it 404s.
+  if (status === 404)
+    return "This is a demo profile — following isn't available.";
+  if (status === 401) return "You're signed out. Reload and sign in first.";
+  return "That didn't save. Try again.";
+}
+
 export function ProfileHeader({
   user,
   isOwner,
@@ -139,6 +155,12 @@ export function ProfileHeader({
   // surfaced inline with the NewMessageModal.openDM / UserSearch.startDm
   // error grammar instead of a silent spinner-stop.
   const [dmError, setDmError] = useState<string | null>(null);
+  // Follow / bell refusal (private, blocked, rate-limited, demo persona with
+  // no User row). Both writers used to revert inside a bare catch {} with no
+  // message, so the pill flipped to "Following", the count ticked up and both
+  // snapped back — indistinguishable from a broken button. Rendered in the
+  // SAME inline role="alert" slot as dmError below.
+  const [followError, setFollowError] = useState<string | null>(null);
   const [following, setFollowing] = useState(user.viewerFollows);
   const [followersCount, setFollowersCount] = useState(user.followersCount);
   const [hoveringFollowing, setHoveringFollowing] = useState(false);
@@ -261,18 +283,29 @@ export function ProfileHeader({
     setFollowing(next);
     setFollowersCount((c) => c + (next ? 1 : -1));
     setFollowLoading(true);
+    setFollowError(null);
+    const revert = (reason: string) => {
+      setFollowing(!next);
+      setFollowersCount((c) => c - (next ? 1 : -1));
+      setFollowError(reason);
+    };
     try {
       const res = await fetch(`/api/users/${user.username}/follow`, {
         method: next ? "POST" : "DELETE",
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const code = (
+          (await res.json().catch(() => null)) as { error?: string } | null
+        )?.error;
+        revert(followFailureMessage(res.status, code));
+        return;
+      }
       if (!next) {
         setNotifyOn("NONE");
         setCallAlerts(false);
       }
     } catch {
-      setFollowing(!next);
-      setFollowersCount((c) => c - (next ? 1 : -1));
+      revert("Couldn't reach Sigma. Check your connection and try again.");
     } finally {
       setFollowLoading(false);
     }
@@ -292,16 +325,27 @@ export function ProfileHeader({
     const pref: NotifyOn = wantsCalls ? "POSTS_AND_REPLIES" : level;
     setNotifyOn(pref);
     setCallAlerts(wantsCalls);
+    setFollowError(null);
+    const revert = (reason: string) => {
+      setNotifyOn(prevNotifyOn);
+      setCallAlerts(prevCallAlerts);
+      setFollowError(reason);
+    };
     try {
       const res = await fetch(`/api/users/${user.username}/follow`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ notifyOn: pref }),
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const code = (
+          (await res.json().catch(() => null)) as { error?: string } | null
+        )?.error;
+        revert(followFailureMessage(res.status, code));
+        return;
+      }
     } catch {
-      setNotifyOn(prevNotifyOn);
-      setCallAlerts(prevCallAlerts);
+      revert("Couldn't reach Sigma. Check your connection and try again.");
     }
   }
 
@@ -783,6 +827,14 @@ export function ProfileHeader({
         {dmError && (
           <p role="alert" className="mt-3 text-[12.5px] text-red-400">
             {dmError}
+          </p>
+        )}
+        {/* Follow / bell refusal — same slot, same grammar, so a private,
+            blocked, rate-limited or demo-persona profile gives a reason
+            instead of a pill that flips back on its own. */}
+        {followError && (
+          <p role="alert" className="mt-3 text-[12.5px] text-red-400">
+            {followError}
           </p>
         )}
         {/* Subscription status couldn't be read. Say so and offer a retry

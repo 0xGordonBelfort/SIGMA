@@ -963,18 +963,25 @@ function LiveTitleRowMenu({
   // Share — copies the room's REAL link: the /streams/[id] deep link when the
   // controller opened a room, else the current page URL (standalone preview).
   // Never a placeholder string — the "Link copied!" confirmation must be true.
+  // The confirmation is a TOAST, not the menu item's own label: picking the
+  // item closes the panel in the same commit, so the `shareCopied` label below
+  // could never render (the panel is gone 1800ms before it settles). A blocked
+  // or missing clipboard now says so instead of failing silently.
   const onShare = async () => {
     try {
-      if (navigator?.clipboard?.writeText) {
-        const url = roomId
-          ? `${window.location.origin}/streams/${roomId}`
-          : window.location.href;
-        await navigator.clipboard.writeText(url);
-        setShareCopied(true);
-        window.setTimeout(() => setShareCopied(false), 1800);
+      if (!navigator?.clipboard?.writeText) {
+        flashItemToast("Couldn't copy the link");
+        return;
       }
+      const url = roomId
+        ? `${window.location.origin}/streams/${roomId}`
+        : window.location.href;
+      await navigator.clipboard.writeText(url);
+      setShareCopied(true);
+      flashItemToast("Link copied");
+      window.setTimeout(() => setShareCopied(false), 1800);
     } catch {
-      /* clipboard may be blocked — ignore */
+      flashItemToast("Couldn't copy the link");
     }
   };
 
@@ -2065,8 +2072,10 @@ function LiveTitleRowMenu({
                   type="button"
                   role="menuitem"
                   onClick={() => {
-                    setOpen(false);
-                    void onShare();
+                    // Copy FIRST, close after it settles — and the toast inside
+                    // onShare carries the confirmation, since this panel is
+                    // unmounted long before `shareCopied` would flip back.
+                    void onShare().finally(() => setOpen(false));
                   }}
                   className={cn(itemBase, itemEnabled)}
                 >

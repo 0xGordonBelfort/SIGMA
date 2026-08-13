@@ -235,8 +235,10 @@ export function ChatDrawer({
   speakerCount: number;
   cohostCount: number;
   videoCount: number;
-  /** Accept an incoming request → adds them as a Speaker only. */
-  onAccept: (userId: string) => void;
+  /** Accept an incoming request → adds them to the stage. `kind` is the
+   *  request's OWN kind: a "video" request must be granted WITH video, not
+   *  silently downgraded to audio. */
+  onAccept: (userId: string, kind: SpeakRequest["kind"]) => void;
   onDecline: (userId: string) => void;
   /** Toggle a stage participant's flags (promote/demote, video, mute). */
   onToggleCohost: (userId: string) => void;
@@ -527,18 +529,41 @@ export function LiveChatTab({
   // saved (first-ever open) → the bottom, i.e. where the auto-scroll below used
   // to leave it.
   const onScroll = useStickyScrollTop(bag, "live.scroll", scrollRef, "bottom");
+  // Is the reader pinned to the newest message? Sampled on every scroll — i.e.
+  // BEFORE the next message lands and grows scrollHeight, the only moment the
+  // answer is unambiguous. Starts true: a first-ever open lands at the bottom.
+  const stuckToBottom = useRef(true);
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (el) {
+      stuckToBottom.current =
+        el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    }
+    onScroll();
+  };
 
-  // Stick to the newest message — but NOT on the mount pass, where the restore
+  // Follow the newest message — but NOT on the mount pass, where the restore
   // above owns the offset (otherwise every reopen yanked the log to the bottom
-  // and threw away where the reader was).
+  // and threw away where the reader was), and NOT while the reader has scrolled
+  // back: DEMO_MODE pushes a message every 2400ms, so an unconditional
+  // force-scroll made scrollback impossible (yanked to the bottom within 2.4s,
+  // every time). The sticky-offset restore on line above is untouched.
   const scrolledOnce = useRef(false);
   useEffect(() => {
+    const el = scrollRef.current;
     if (!scrolledOnce.current) {
       scrolledOnce.current = true;
+      // Prime from the RESTORED offset (that layout effect has already run):
+      // reopening mid-log must not read as pinned.
+      if (el) {
+        stuckToBottom.current =
+          el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      }
       return;
     }
-    const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (el && stuckToBottom.current) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
   }, [messages.length]);
   // A stale anchored menu must never come back, so this one is deliberately NOT
   // sticky: closing the drawer drops it (and the unmount that follows the slide
@@ -577,6 +602,9 @@ export function LiveChatTab({
   const send = () => {
     const body = draft.trim();
     if (!body) return;
+    // Sending is an explicit "take me to the newest" — re-pin even if the
+    // reader had scrolled back, so your own message is never off screen.
+    stuckToBottom.current = true;
     sendLiveChat({
       username: currentUser.username,
       avatarUrl: currentUser.avatarUrl,
@@ -592,7 +620,7 @@ export function LiveChatTab({
     <div ref={panelRef} className="relative flex-1 min-h-0 flex flex-col">
       <div
         ref={scrollRef}
-        onScroll={onScroll}
+        onScroll={handleScroll}
         className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 space-y-3"
       >
         {messages.map((m) => (
@@ -1313,7 +1341,7 @@ export function RequestsTab({
   speakerCount: number;
   cohostCount: number;
   videoCount: number;
-  onAccept: (userId: string) => void;
+  onAccept: (userId: string, kind: SpeakRequest["kind"]) => void;
   onDecline: (userId: string) => void;
   onToggleCohost: (userId: string) => void;
   onToggleVideo: (userId: string) => void;
@@ -1483,15 +1511,23 @@ export function RequestsTab({
                 >
                   Decline
                 </button>
-                {/* Accept = add as a Speaker only; role changes happen above. */}
+                {/* Accept — grants what the row SAYS was asked for: a "wants
+                    to join video" request lands on stage WITH video (it used
+                    to be silently downgraded to audio, since r.kind was never
+                    read here), so it is gated on the video ceiling too. Other
+                    role changes still happen in Current Stage above. */}
                 <button
                   type="button"
-                  disabled={speakersFull}
-                  onClick={() => onAccept(r.userId)}
+                  disabled={speakersFull || (r.kind === "video" && videoFull)}
+                  onClick={() => onAccept(r.userId, r.kind)}
                   title={
                     speakersFull
                       ? `Stage full (max ${MAX_SPEAKERS})`
-                      : "Accept as Speaker"
+                      : r.kind === "video" && videoFull
+                        ? `Video full (max ${MAX_VIDEO_GUESTS})`
+                        : r.kind === "video"
+                          ? "Accept to video"
+                          : "Accept as Speaker"
                   }
                   className="h-8 px-2.5 rounded-md bg-green-500 hover:bg-green-400 text-black text-[11px] font-extrabold uppercase tracking-wider transition disabled:opacity-40 disabled:cursor-not-allowed"
                 >
