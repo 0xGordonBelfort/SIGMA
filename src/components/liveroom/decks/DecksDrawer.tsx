@@ -345,8 +345,16 @@ export interface DeckBuyMarker {
   ticker: string;
   /** SOL that went in. */
   solIn: number;
-  /** Confirmed transaction signature. */
-  signature: string;
+  /** Confirmed transaction signature. REAL fills only — a simulated fill has
+   *  none. The absence is the point: there is no code path that can render a
+   *  signature for a fill that never existed. */
+  signature?: string;
+  /** TRUE ⇒ the room's linked token is a FIXTURE, so no transaction was
+   *  created and nothing was charged. The mark still goes on the chart — the
+   *  bolt's whole flow is otherwise invisible in a demo room — but in AMBER
+   *  with the ⚠️ SAMPLE chip, exactly the honesty grammar the dock's
+   *  procedural chart already uses for drawn-not-indexed data. */
+  simulated?: boolean;
 }
 
 /* ── A tapped subject (drives the in-drawer detail view). ─────────────── */
@@ -3585,33 +3593,63 @@ function DetailView({
                 style={{ right: 40 }}
                 data-testid="deck-buy-marker"
               >
-                {/* The time anchor — a hairline at "now". */}
+                {/* The time anchor — a hairline at "now". AMBER on a sample
+                    fill: green on this chart means money moved. */}
                 <div
                   className="absolute inset-y-6 w-px"
                   aria-hidden
                   style={{
                     right: 0,
-                    background:
-                      "repeating-linear-gradient(to bottom, rgba(74,222,128,0.85) 0 3px, transparent 3px 7px)",
+                    background: buyMarker.simulated
+                      ? "repeating-linear-gradient(to bottom, rgba(251,191,36,0.85) 0 3px, transparent 3px 7px)"
+                      : "repeating-linear-gradient(to bottom, rgba(74,222,128,0.85) 0 3px, transparent 3px 7px)",
                   }}
                 />
                 {/* whitespace-nowrap on both rows: the wrapper is a zero-width
                     anchor, so without it the chip shrink-wraps to nothing and
                     "+0.5 SOL" breaks across three lines. */}
                 <div className="absolute right-0 top-[58%] flex flex-col items-end gap-0.5 whitespace-nowrap">
-                  <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-green-200/70 bg-green-500/90 px-1.5 py-[3px] shadow-[0_1px_6px_rgba(0,0,0,0.65)]">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[3px] shadow-[0_1px_6px_rgba(0,0,0,0.65)]",
+                      buyMarker.simulated
+                        ? "border border-amber-200/70 bg-amber-400/90"
+                        : "border border-green-200/70 bg-green-500/90"
+                    )}
+                  >
                     <Zap
                       size={9}
                       fill="currentColor"
                       className="shrink-0 text-black"
                     />
                     <span className="text-[10px] font-extrabold leading-none tabular-nums text-black">
-                      +{String(Number(buyMarker.solIn.toFixed(4)))} SOL
+                      {/* NO "+" on a sample fill: a plus sign is the chart
+                          grammar for a position that was actually added. */}
+                      {buyMarker.simulated ? "" : "+"}
+                      {String(Number(buyMarker.solIn.toFixed(4)))} SOL
                     </span>
+                    {buyMarker.simulated && (
+                      <span className="rounded-sm bg-black/25 px-1 text-[7px] font-black uppercase tracking-wider leading-none text-black">
+                        Sample
+                      </span>
+                    )}
                   </span>
-                  <span className="whitespace-nowrap rounded bg-black/70 px-1 py-[2px] text-[8px] font-bold uppercase tracking-wider leading-none text-green-200/90 backdrop-blur-sm">
-                    Your buy · {buyMarker.signature.slice(0, 6)}…
-                  </span>
+                  {/* ⚠️ THE TWO SUB-LABELS ARE DIFFERENT CLAIMS. A real fill
+                      names the signature that confirmed it. A sample fill has
+                      no signature to name — it says so, and says nothing was
+                      charged, in the same words the bolt's own notice uses. */}
+                  {buyMarker.simulated ? (
+                    <span
+                      className="whitespace-nowrap rounded bg-black/75 px-1 py-[2px] text-[8px] font-bold uppercase tracking-wider leading-none text-amber-300/95 backdrop-blur-sm"
+                      title="Sample fill — a demo token, so no transaction was created and nothing was charged. Not an indexed trade."
+                    >
+                      Sample fill · nothing charged
+                    </span>
+                  ) : (
+                    <span className="whitespace-nowrap rounded bg-black/70 px-1 py-[2px] text-[8px] font-bold uppercase tracking-wider leading-none text-green-200/90 backdrop-blur-sm">
+                      Your buy · {(buyMarker.signature ?? "").slice(0, 6)}…
+                    </span>
+                  )}
                 </div>
               </div>
             )}

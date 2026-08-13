@@ -44,7 +44,7 @@ import { createPortal } from "react-dom";
 import { Heart, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
-interface Pt {
+export interface Pt {
   x: number;
   y: number;
 }
@@ -75,8 +75,17 @@ interface HeartFloat {
 
 /** A celebratory "burst" diamond that fans out from the heart on tap —
  *  driven by the SAME `sigma-celebrate-diamond` keyframe the bonding-curve
- *  graduation/milestone burst uses, so it reads big, slow, and prominent. */
-interface BurstDiamond {
+ *  graduation/milestone burst uses, so it reads big, slow, and prominent.
+ *
+ *  ⚠️ EXPORTED because this — `buildRewardBurst` + `RewardBurstParticle` — is
+ *  THE app's regular green-diamond burst, and a second surface (the live
+ *  room's Fast Buy bolt) now plays the identical field rather than growing a
+ *  near-copy of it. What is shared is exactly the geometry and the glyph; the
+ *  rest of this provider (the ❤️/★ float, the two flying diamonds, the `bonus`
+ *  credit, the document.body portal) is deliberately NOT, because the room is
+ *  a uniformly scaled 520/550/910 composition that must clip its own effects
+ *  and cannot claim a balance it does not persist. */
+export interface BurstDiamond {
   id: string;
   x: number;
   y: number;
@@ -160,9 +169,19 @@ const HEART_FLOAT_RISE = 58;
 /** Build the celebratory burst that fans up + out from the heart on tap.
  *  Mirrors the bonding-curve `MilestoneBurst` numbers (big sizes, long
  *  durations, upward rise, slight scatter + spin) so it reads as the same
- *  satisfying reward moment. */
-function buildBurst(from: Pt, nextId: () => string): BurstDiamond[] {
-  const n = 8;
+ *  satisfying reward moment.
+ *
+ *  `count` defaults to 8 — the number every heart tap in the app has always
+ *  thrown — so every existing caller is unchanged. It is a parameter only so
+ *  the live room's Fast Buy can make the SAME field a little denser for a
+ *  bigger spend, the way `intensity` already scales the Super Chat field.
+ *  Nothing else about a particle changes with it. */
+export function buildRewardBurst(
+  from: Pt,
+  nextId: () => string,
+  count = 8
+): BurstDiamond[] {
+  const n = Math.max(1, Math.round(count));
   const out: BurstDiamond[] = [];
   for (let i = 0; i < n; i++) {
     const spreadX = n > 1 ? (i / (n - 1) - 0.5) * 2 : 0; // -1 → 1
@@ -180,6 +199,52 @@ function buildBurst(from: Pt, nextId: () => string): BurstDiamond[] {
     });
   }
   return out;
+}
+
+/** ONE burst diamond, rendered. The `sigma-celebrate-diamond` keyframe reads
+ *  --tx/--ty/--rot/--scale off this span, so the four vars, the class, the
+ *  green, the glow and the `DiamondGlyph` all live here and nowhere else —
+ *  a second surface playing "the regular diamond burst" renders THESE, not a
+ *  look-alike.
+ *
+ *  `left`/`top` are passed in rather than read off the particle so the same
+ *  component serves both mounting styles: this provider's viewport-fixed
+ *  portal passes the measured px, and the live room passes a PERCENTAGE of
+ *  its own scaled frame (see BurstOrigin in SuperChatCelebration). The travel
+ *  vectors stay authored px either way — inside the room they are scaled by
+ *  the frame's own transform, which is exactly what keeps the burst in
+ *  proportion to the room at every dock/modal/fullscreen size. */
+export function RewardBurstParticle({
+  b,
+  left,
+  top,
+  zIndex = 0,
+}: {
+  b: BurstDiamond;
+  left: number | string;
+  top: number | string;
+  zIndex?: number;
+}) {
+  return (
+    <span
+      className="sigma-celebrate-diamond absolute text-green-300"
+      aria-hidden
+      style={{
+        left,
+        top,
+        zIndex,
+        ["--tx" as string]: `${b.tx}px`,
+        ["--ty" as string]: `${b.ty}px`,
+        ["--rot" as string]: `${b.rot}deg`,
+        ["--scale" as string]: `${b.scale}`,
+        animationDelay: `${b.delay}ms`,
+        animationDuration: `${b.duration}ms`,
+        filter: "drop-shadow(0 0 8px rgba(74, 222, 128, 0.85))",
+      }}
+    >
+      <DiamondGlyph size={b.size} glow={false} />
+    </span>
+  );
 }
 
 export function DiamondRewardsProvider({
@@ -294,7 +359,7 @@ export function DiamondRewardsProvider({
 
       // (1) Diamond explosion fanning up + out from BEHIND the tapped glyph.
       //     (Paint order in the portal puts the burst under the ♥/★.)
-      const burstItems = buildBurst(heartFrom, nextId);
+      const burstItems = buildRewardBurst(heartFrom, nextId);
       setBurst((b) => [...b, ...burstItems]);
       const burstIds = new Set(burstItems.map((it) => it.id));
       const burstTtl =
@@ -382,24 +447,7 @@ export function DiamondRewardsProvider({
                 ride between the two. Everything stays inside this z-[300]
                 portal — do not raise it above modals. */}
             {burst.map((b) => (
-              <span
-                key={b.id}
-                className="sigma-celebrate-diamond absolute text-green-300"
-                style={{
-                  left: b.x,
-                  top: b.y,
-                  zIndex: 0,
-                  ["--tx" as string]: `${b.tx}px`,
-                  ["--ty" as string]: `${b.ty}px`,
-                  ["--rot" as string]: `${b.rot}deg`,
-                  ["--scale" as string]: `${b.scale}`,
-                  animationDelay: `${b.delay}ms`,
-                  animationDuration: `${b.duration}ms`,
-                  filter: "drop-shadow(0 0 8px rgba(74, 222, 128, 0.85))",
-                }}
-              >
-                <DiamondGlyph size={b.size} glow={false} />
-              </span>
+              <RewardBurstParticle key={b.id} b={b} left={b.x} top={b.y} />
             ))}
             {flying.map((d) => (
               <FlyingDiamondFx key={d.id} d={d} />
