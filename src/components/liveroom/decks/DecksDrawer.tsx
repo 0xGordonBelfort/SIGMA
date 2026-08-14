@@ -808,8 +808,91 @@ export function DecksDrawer({
     setTab("swap");
   };
 
+  // The slide, authored ONCE and handed to both sliding layers (the seam
+  // layer's scrim and the panel) in the same commit, so the two can never
+  // drift a frame apart.
+  const slideTransform = open ? "translateY(0)" : "translateY(100%)";
+  const slideTransition = "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)";
+
   return (
     <DeckHeartContext.Provider value={onHeart ?? null}>
+      {/* SEAM LAYER — one solid sliver of the drawer's own bottom colour, in
+          its own clipper whose bottom edge sits 4px BELOW the drawer's.
+          (founder 2026-08-14: "a 1-2 pixel bleed below the metrics at the
+          bottom of the DEX drawer chart".)
+
+          THE MECHANISM. The room is a uniformly SCALED composition, so the
+          drawer's bottom lands on a FRACTIONAL device pixel (e.g. 565.054 at
+          scale 0.767, 677.158 at 0.945). Chrome PIXEL-SNAPS an overflow clip
+          but ANTI-ALIASES ordinary paint, so at a fractional boundary the
+          speaker grid's last partially-covered row falls just OUTSIDE the
+          drawer's snapped clip: the room paints that row and the drawer does
+          not. Tinting [data-speaker-scroller] magenta and sampling device
+          pixels showed the boundary row carrying 42-59% room colour across the
+          drawer's whole width (#970c99 at 0.767, #6c116e at 0.945) while every
+          row above and below was clean. At scale 1.0, and at any whole-pixel
+          boundary, the row is clean — the signature of a sub-pixel edge.
+
+          THE FIX, at the edge and not with another layer: the paint OVERSHOOTS
+          the boundary by 4px, so the fractional row falls INSIDE solid colour
+          instead of on the drawer's edge. clip-path is used deliberately —
+          `overflow: clip` + `overflow-clip-margin` snaps the same broken way and
+          just moves the seam down 4px (measured), while clip-path is applied
+          with anti-aliasing and leaves zero bleed at every scale tested
+          (1.0 / 0.945 / 0.83 / 0.767 / 0.62).
+
+          WHAT PAINTS HERE is a 24px sliver of flat rgb(24,24,27) hugging the
+          bottom, NOT the drawer's scrim. Two reasons. (1) The scrim carries
+          `backdrop-filter`, and clip-path makes this wrapper a BACKDROP ROOT —
+          moving the scrim in here emptied its backdrop and silently switched
+          the drawer's blur off (measured: the translucent header jumped by up
+          to 48/255). The scrim therefore stays exactly where it was, inside the
+          panel. (2) Nothing more is needed: the scrim's bottom band is already
+          fully opaque rgb(24,24,27) for its last 24px, so this sliver is
+          invisible under it — it spans boundary-20 → boundary+4, a 4px margin
+          inside that opaque band at BOTH ends.
+
+          WHY A SEPARATE LAYER rather than widening the drawer's own clip: the
+          shell's `overflow-hidden` is what hides the closed panel and what
+          bounds the PlusMenu's `fixed inset-0` outside-click backdrop, and
+          widening it would also let 4px of real drawer CONTENT show below the
+          boundary mid-slide. This clipper holds nothing but the sliver, so the
+          only thing that can ever reach the extra 4px is opaque rgb(24,24,27) —
+          the EXACT colour the frame already paints in the 96px band under the
+          drawer. It is invisible there at any point in the slide, it is
+          aria-hidden + pointer-events-none so nothing new is clickable, and it
+          stops 4px down: the footer nav's box starts exactly there and its
+          buttons are another 20px below, so the overshoot never reaches them.
+          It slides on the SAME transform as the panel and is gated on the same
+          `contentMounted` — a CLOSED drawer still paints nothing at all; the
+          two wrappers carry no paint of their own. */}
+      <div
+        className="absolute inset-0 z-30 pointer-events-none"
+        aria-hidden
+        style={{ clipPath: "inset(0px 0px -4px 0px)" }}
+      >
+        <div
+          className="absolute inset-0"
+          style={{ transform: slideTransform, transition: slideTransition }}
+        >
+          {contentMounted && (
+            // HEIGHT 64, not 24. At 24 CSS px the sliver is only ~14.9 DEVICE
+            // px once the room is scaled to 0.62, and the scrim's
+            // `backdrop-filter: blur(6px)` then samples PAST the sliver's top
+            // edge into the still-visible speaker grid — that blurred grid
+            // shows through the boundary row's anti-aliased fringe. Measured
+            // A/B at 0.62: bottom:-12 (more overshoot) changed nothing, while
+            // height:200 took the leak to zero — so it is the blur's sample
+            // radius that needs covering, not the overshoot. 64 clears it at
+            // every scale and stays invisible: it sits under the scrim's
+            // already-opaque bottom band exactly as the 24 did.
+            <div
+              className="absolute inset-x-0"
+              style={{ bottom: -4, height: 64, background: "rgb(24,24,27)" }}
+            />
+          )}
+        </div>
+      </div>
       <div
         ref={shellRef}
         className="absolute inset-0 z-30 overflow-hidden"
@@ -824,8 +907,8 @@ export function DecksDrawer({
         <div
           className="absolute inset-0 flex flex-col"
           style={{
-            transform: open ? "translateY(0)" : "translateY(100%)",
-            transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+            transform: slideTransform,
+            transition: slideTransition,
           }}
         >
           {contentMounted && (
@@ -847,7 +930,12 @@ export function DecksDrawer({
                   rest of the drawer keeps its charcoal see-through look and
                   there is no visible seam. Still inside `contentMounted`, still
                   on the sliding panel: a CLOSED drawer paints nothing, and the
-                  slide is untouched. */}
+                  slide is untouched.
+                  DO NOT move this out of the panel: `backdrop-filter` blurs the
+                  BACKDROP ROOT it sits in, and the seam layer above is one
+                  (clip-path creates a backdrop root), so relocating it there
+                  empties the backdrop and switches the drawer's blur off. The
+                  seam layer paints its own flat sliver instead — see above. */}
               <div
                 className="absolute inset-0 pointer-events-none"
                 aria-hidden

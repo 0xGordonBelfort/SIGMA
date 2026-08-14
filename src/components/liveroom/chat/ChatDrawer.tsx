@@ -282,7 +282,48 @@ export function ChatDrawer({
     { id: "requests", label: "Requests", show: isHost },
   ];
 
+  // The slide, authored ONCE so the seam sliver below and the panel itself
+  // move in the same commit. They must never drift apart mid-slide.
+  const slideTransform = open ? "translateY(0)" : "translateY(100%)";
+  const slideTransition = "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)";
+
   return (
+    <>
+      {/* SEAM LAYER — the same fix DecksDrawer carries, and Chat needs it MORE:
+          measured bleed here was med 95 at scale 0.945 and med 165 at 0.767,
+          full width.
+          WHY A SEPARATE LAYER: the shell below is `overflow-hidden`, and Chrome
+          PIXEL-SNAPS an overflow clip while anti-aliasing ordinary paint. The
+          room frame's height is min(880px, 92dvh) = 726.797 at 790, so the
+          drawer's bottom lands on a FRACTIONAL line; once the room is
+          transform-scaled, the room's last partially-covered row falls just
+          OUTSIDE the drawer's snapped clip — the room paints it, the drawer
+          does not. No amount of background inside the clip can reach it.
+          So this sibling sits outside, with a clip that permits 4px of
+          overshoot, and paints a flat sliver across the boundary.
+          HEIGHT 64: at 24 the sliver is only ~14.9 DEVICE px at scale 0.62 and
+          the scrim's backdrop-filter samples past its top edge into the still
+          visible speaker grid. Measured — more overshoot changed nothing,
+          more HEIGHT took it to zero.
+          Gated on `contentMounted`, so a CLOSED drawer still paints nothing. */}
+      <div
+        className="absolute inset-0 z-30 pointer-events-none"
+        aria-hidden
+        style={{ clipPath: "inset(0px 0px -4px 0px)" }}
+      >
+        <div
+          className="absolute inset-0"
+          style={{ transform: slideTransform, transition: slideTransition }}
+        >
+          {contentMounted && (
+            <div
+              className="absolute inset-x-0"
+              style={{ bottom: -4, height: 64, background: "rgb(24,24,27)" }}
+            />
+          )}
+        </div>
+      </div>
+
     <div
       className="absolute inset-0 z-30 overflow-hidden"
       aria-hidden={!open}
@@ -295,8 +336,8 @@ export function ChatDrawer({
       <div
         className="absolute inset-0 flex flex-col"
         style={{
-          transform: open ? "translateY(0)" : "translateY(100%)",
-          transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+          transform: slideTransform,
+          transition: slideTransition,
         }}
       >
         {contentMounted && (
@@ -491,6 +532,7 @@ export function ChatDrawer({
         )}
       </div>
     </div>
+    </>
   );
 }
 
