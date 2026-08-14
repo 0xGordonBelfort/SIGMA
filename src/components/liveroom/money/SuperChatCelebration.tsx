@@ -419,8 +419,8 @@ const FAST_BUY_HOLD_MS = 3200;
  *  tap's burst — scaled by the same `min(1.8, 1 + solIn/4)` curve this beat
  *  has always used for its intensity, so the field visibly correlates with
  *  the purchase: 0.1 SOL → 8, 0.5 → 9, 1 → 10, 2 → 12, 4+ → 14. Capped by
- *  that curve, deliberately: the REWARD scales without bound (4 diamonds per
- *  $1), the ANIMATION must not, or a 5 SOL buy is back to a screenful. */
+ *  that curve, deliberately: the REWARD scales without bound (1 diamond per
+ *  $5), the ANIMATION must not, or a 5 SOL buy is back to a screenful. */
 function rewardCountFor(solIn: number): number {
   return Math.round(8 * Math.min(1.8, 1 + solIn / 4));
 }

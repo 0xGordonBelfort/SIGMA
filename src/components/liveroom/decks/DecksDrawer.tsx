@@ -335,10 +335,20 @@ const DECK_CARD_ROW =
  * rules HostTradeBubbles carries. The room's charts are TradingViewCandles /
  * DockTokenChartCard and this marker sits OUTSIDE them, with no access to the
  * price scale, so it is anchored to the right edge (the newest point on the
- * time axis, which is when the fill happened) at a fixed band. It reports the
- * SOL that went in and the signature that confirmed it, and claims nothing
- * about the candle it filled at — the buy path never reads a fill price back,
- * so any price printed here would be invented. */
+ * time axis, which is when the fill happened) at a fixed band. It claims
+ * nothing about the candle it filled at — the buy path never reads a fill
+ * price back, so any price implied here would be invented.
+ *
+ * ⚠️ IT PRINTS NOTHING (founder 2026-08-13). The mark is a green disc with a
+ * ⚡ inside and no label at all: no SOL figure, no signature, no SAMPLE chip.
+ * The fields below still travel because the marker's accessible name is built
+ * from them, but nothing about a SIMULATED fill is visible on the chart any
+ * more — that was the founder's explicit call. What still separates the two,
+ * unchanged by that decision: the fire-time bolt notice ("$X is a demo token —
+ * SAMPLE fill only. No transaction was created and nothing was charged."), the
+ * Super Chat-style celebration plate ("Sample fill · nothing charged · no
+ * diamonds earned", amber ⚠️ SAMPLE chip), and the structural fact that a
+ * simulated fill has NO signature and NO diamond figure to render. */
 export interface DeckBuyMarker {
   /** Mint the fill was made against — the marker only draws on THIS chart. */
   mint: string;
@@ -351,9 +361,12 @@ export interface DeckBuyMarker {
   signature?: string;
   /** TRUE ⇒ the room's linked token is a FIXTURE, so no transaction was
    *  created and nothing was charged. The mark still goes on the chart — the
-   *  bolt's whole flow is otherwise invisible in a demo room — but in AMBER
-   *  with the ⚠️ SAMPLE chip, exactly the honesty grammar the dock's
-   *  procedural chart already uses for drawn-not-indexed data. */
+   *  bolt's whole flow is otherwise invisible in a demo room — and since
+   *  2026-08-13 it is the SAME green mark a real fill gets, by founder
+   *  instruction ("just show the clean marker"). It survives here for the
+   *  accessible name and for `data-simulated`; it no longer re-colours or
+   *  re-labels anything on screen. The honest copy moved nowhere — it is
+   *  still on the bolt's own notice and on the celebration plate. */
   simulated?: boolean;
 }
 
@@ -3501,6 +3514,94 @@ function DetailView({
       }
     : null;
 
+  /* ── WHERE THE PLOT ACTUALLY ENDS — MEASURED, NOT GUESSED ────────────────
+     The buy marker has to sit on the NEWEST POINT OF THE TIME AXIS, which is
+     the right edge of the plot. That edge is NOT at a fixed inset, because two
+     different engines draw this chart and they reserve different widths for
+     the price scale (measured at 1600×900, room scale 1×):
+
+       line    → TradingViewCandles   plot ends 42px from this box's right
+       candles → DockTokenChartCard   plot ends 58px from it
+
+     The old marker hardcoded 40px. That is within 2px of correct on line and
+     18px INSIDE the price scale on candles — i.e. on candles it floated past
+     the last bar, on top of the axis labels, claiming a time the series does
+     not contain. Since ChartSurface deliberately no longer tells anyone which
+     way it is drawing (`onChartTypeChange` was removed on purpose), the honest
+     way to get this right in both modes is to measure it.
+
+     Both engines are lightweight-charts, and both lay out the same way: a WIDE
+     plot canvas plus a NARROW price-scale canvas to its right. So the widest
+     canvas in this box is the plot, and its right edge is the newest point.
+     No chart internals are touched and no prop is threaded back out.
+
+     Cheap and bounded: it only runs while a marker is actually on screen, the
+     observers coalesce into ONE rAF (a single frame, never a loop), and the
+     state write no-ops when the number has not moved. ResizeObserver catches
+     the drawer/room resizing; MutationObserver catches the Line↔Candles swap,
+     which mounts and unmounts whole canvases without changing this box's size.
+     `40` stays as the pre-measurement default so the first paint is where the
+     marker has always been rather than at the box edge. */
+  const chartBoxRef = useRef<HTMLDivElement | null>(null);
+  const [plotInset, setPlotInset] = useState(40);
+  const hasMarker = !!buyMarker;
+  useEffect(() => {
+    const box = chartBoxRef.current;
+    if (!box || !hasMarker) return;
+    let frame = 0;
+    let settle = 0;
+    const measure = () => {
+      const b = box.getBoundingClientRect();
+      if (!b.width) return;
+      let widest = 0;
+      let plotRight = 0;
+      box.querySelectorAll("canvas").forEach((c) => {
+        const r = c.getBoundingClientRect();
+        if (r.width > widest) {
+          widest = r.width;
+          plotRight = r.right;
+        }
+      });
+      /* ⚠️ REJECT AN UNSETTLED ENGINE. Both engines mount their canvases
+         before they size them, so a measurement taken in that window can find
+         only the narrow price-scale canvas and mistake IT for the plot —
+         observed once, and it parked the marker 6px from the box edge, i.e.
+         further onto the axis than the hardcoded 40 it replaced. A real plot
+         canvas is most of this box's width; anything under 40% is the chart
+         mid-build, so keep the last good value and wait for the trailing
+         re-measure below. */
+      if (widest < b.width * 0.4) return;
+      const next = Math.max(0, Math.round(b.right - plotRight));
+      setPlotInset((prev) => (prev === next ? prev : next));
+    };
+    // Two shots per burst and no more: one on the next frame (the common
+    // case) and one trailing, for the swap that is still laying itself out a
+    // frame later. Both are one-shot handles — there is no polling loop here.
+    const schedule = () => {
+      if (!frame)
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          measure();
+        });
+      if (settle) window.clearTimeout(settle);
+      settle = window.setTimeout(() => {
+        settle = 0;
+        measure();
+      }, 300);
+    };
+    schedule();
+    const ro = new ResizeObserver(schedule);
+    ro.observe(box);
+    const mo = new MutationObserver(schedule);
+    mo.observe(box, { childList: true, subtree: true });
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      if (settle) window.clearTimeout(settle);
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [hasMarker]);
+
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles. */}
@@ -3532,7 +3633,7 @@ function DetailView({
               pl-2.5 gives the chart the SAME 10px left cushion as the + icon in
               the toolbar above (the toolbar row is px-2.5) so the line doesn't
               bleed into the drawer edge and lines up with the other UI. */}
-          <div className="relative pl-2.5 flex-1 min-h-0">
+          <div ref={chartBoxRef} className="relative pl-2.5 flex-1 min-h-0">
             {/* key by mint so switching tokens (incl. deep-links) remounts the
                 chart on the new symbol instead of keeping the prior ticker. */}
             <ChartSurface
@@ -3575,82 +3676,92 @@ function DetailView({
               candleLaunch={subject.launch}
             />
 
-            {/* The bolt's CONFIRMED fill, marked on the chart it was made
-                from. Anchored to the RIGHT edge — the newest point on the time
-                axis, which is when the fill happened — at a fixed band, in the
-                same "placed by time, not by price" grammar HostTradeBubbles
-                uses over the room chart. It prints the SOL that went in and
-                the signature that confirmed it; no fill price, no token
-                amount, no position, because the buy path never reads those
-                back and printing one would be a fabricated number on a chart.
-                Non-interactive so it can't eat a pan/scroll over the chart. */}
+            {/* ── THE BUY MARKER (founder 2026-08-13) ────────────────────────
+                "When the Quick Buy fires from the lightning bolt, place a
+                 visible buy marker on the chart (a small circle with a
+                 lightning bolt inside, green colored) exactly where the
+                 purchase happened. This marker should stay visible on the
+                 chart for as long as the chart is open. Remove the current
+                 'sample' or demo text that appears — just show the clean
+                 marker."
+
+                So: ONE 16px green disc with a filled ⚡ inside, and NOTHING
+                else. What used to hang here and is deliberately gone — the
+                "+0.5 SOL" pill, the amber SAMPLE badge, the "Sample fill ·
+                nothing charged" / "Your buy · sig…" caption and the dashed
+                time hairline. It is the same mark in both cases, per the
+                founder's instruction; see below for what still tells the two
+                apart, because that did NOT move here.
+
+                ⚠️ PLACED BY TIME, NOT BY PRICE — the same rule
+                HostTradeBubbles carries over the room chart, and the reason
+                is factual, not stylistic: neither `dex.swap` nor `sigma.buy`
+                returns a fill price, so there is no price to place it at. x
+                is the purchase's column on the TIME axis — the newest point
+                of the drawn series, i.e. the right edge of the PLOT, measured
+                per engine (see plotInset above); y is a FIXED BAND and means
+                nothing at all. This overlay sits OUTSIDE both chart engines —
+                TradingViewCandles on line, DockTokenChartCard on candles —
+                and has no handle on
+                either price scale, so it cannot read the series value back
+                either. It marks WHEN, and claims nothing about the candle it
+                filled at; a vertical position derived from an invented price
+                would be a fabricated fill drawn onto a trading chart.
+
+                Rendered as a SIBLING of ChartSurface, so it is untouched by
+                the surface's internal Line↔Candles state and draws identically
+                in both modes. Non-interactive, so it can never eat a
+                pan/scroll/crosshair over the chart. The honest description
+                still exists for assistive tech via aria-label — that is not
+                visible chrome, so it does not re-introduce what was removed.
+                ── */}
             {buyMarker && (
               <div
                 className="pointer-events-none absolute inset-y-0 z-[65]"
-                // 40px in, not flush: the chart's price scale owns the right
-                // ~30px, and the marker belongs over the PLOT — the newest
-                // point of the drawn series — not on top of the axis labels.
-                style={{ right: 40 }}
+                // Pinned to the PLOT's right edge, not the box's: the price
+                // scale owns the strip to the right of it (42px on line, 52px
+                // + the card's own padding on candles) and the marker belongs
+                // over the drawn series, not on top of the axis labels.
+                style={{ right: plotInset }}
                 data-testid="deck-buy-marker"
+                // Not a style hook — the mark is identical either way. It is
+                // here so a test can assert THAT sameness without reading the
+                // accessible name.
+                data-simulated={buyMarker.simulated ? "true" : "false"}
               >
-                {/* The time anchor — a hairline at "now". AMBER on a sample
-                    fill: green on this chart means money moved. */}
-                <div
-                  className="absolute inset-y-6 w-px"
-                  aria-hidden
-                  style={{
-                    right: 0,
-                    background: buyMarker.simulated
-                      ? "repeating-linear-gradient(to bottom, rgba(251,191,36,0.85) 0 3px, transparent 3px 7px)"
-                      : "repeating-linear-gradient(to bottom, rgba(74,222,128,0.85) 0 3px, transparent 3px 7px)",
-                  }}
-                />
-                {/* whitespace-nowrap on both rows: the wrapper is a zero-width
-                    anchor, so without it the chip shrink-wraps to nothing and
-                    "+0.5 SOL" breaks across three lines. */}
-                <div className="absolute right-0 top-[58%] flex flex-col items-end gap-0.5 whitespace-nowrap">
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[3px] shadow-[0_1px_6px_rgba(0,0,0,0.65)]",
-                      buyMarker.simulated
-                        ? "border border-amber-200/70 bg-amber-400/90"
-                        : "border border-green-200/70 bg-green-500/90"
-                    )}
-                  >
-                    <Zap
-                      size={9}
-                      fill="currentColor"
-                      className="shrink-0 text-black"
-                    />
-                    <span className="text-[10px] font-extrabold leading-none tabular-nums text-black">
-                      {/* NO "+" on a sample fill: a plus sign is the chart
-                          grammar for a position that was actually added. */}
-                      {buyMarker.simulated ? "" : "+"}
-                      {String(Number(buyMarker.solIn.toFixed(4)))} SOL
-                    </span>
-                    {buyMarker.simulated && (
-                      <span className="rounded-sm bg-black/25 px-1 text-[7px] font-black uppercase tracking-wider leading-none text-black">
-                        Sample
-                      </span>
-                    )}
-                  </span>
-                  {/* ⚠️ THE TWO SUB-LABELS ARE DIFFERENT CLAIMS. A real fill
-                      names the signature that confirmed it. A sample fill has
-                      no signature to name — it says so, and says nothing was
-                      charged, in the same words the bolt's own notice uses. */}
-                  {buyMarker.simulated ? (
-                    <span
-                      className="whitespace-nowrap rounded bg-black/75 px-1 py-[2px] text-[8px] font-bold uppercase tracking-wider leading-none text-amber-300/95 backdrop-blur-sm"
-                      title="Sample fill — a demo token, so no transaction was created and nothing was charged. Not an indexed trade."
-                    >
-                      Sample fill · nothing charged
-                    </span>
-                  ) : (
-                    <span className="whitespace-nowrap rounded bg-black/70 px-1 py-[2px] text-[8px] font-bold uppercase tracking-wider leading-none text-green-200/90 backdrop-blur-sm">
-                      Your buy · {(buyMarker.signature ?? "").slice(0, 6)}…
-                    </span>
-                  )}
-                </div>
+                {/* translate-x-1/2 centres the disc ON the purchase-time
+                    column (the wrapper is a zero-width anchor pinned at that
+                    x), -translate-y-1/2 centres it on the band. The double
+                    shadow is a dark 2px halo + drop shadow so a green disc
+                    still reads over a green line or a green candle.
+
+                    The band is 58% — the same eyeline HostTradeBubbles puts a
+                    BUY on — but CLAMPED off the bottom: the CTA route gives
+                    this chart 77.8px at 1440×790, where a flat 58% lands the
+                    disc's bottom edge 0.8px INTO the Price / 24h Vol /
+                    Holders strip. `min()` keeps 58% on every normal height
+                    and only lifts the mark on the short one. */}
+                <span
+                  role="img"
+                  style={{ top: "min(58%, calc(100% - 36px))" }}
+                  aria-label={
+                    buyMarker.simulated
+                      ? `Sample fill marker — ${String(Number(buyMarker.solIn.toFixed(4)))} SOL of $${buyMarker.ticker}. A demo token: no transaction was created and nothing was charged.`
+                      : `Buy marker — ${String(Number(buyMarker.solIn.toFixed(4)))} SOL of $${buyMarker.ticker}, confirmed on-chain${
+                          buyMarker.signature
+                            ? ` (${buyMarker.signature.slice(0, 8)}…)`
+                            : ""
+                        }. Placed at the time of the purchase.`
+                  }
+                  className="absolute right-0 flex h-4 w-4 -translate-y-1/2 translate-x-1/2 items-center justify-center rounded-full border border-green-200/80 bg-green-500 shadow-[0_0_0_2px_rgba(0,0,0,0.55),0_1px_6px_rgba(0,0,0,0.7)]"
+                >
+                  <Zap
+                    size={9}
+                    fill="currentColor"
+                    className="shrink-0 text-black"
+                    aria-hidden
+                  />
+                </span>
               </div>
             )}
 

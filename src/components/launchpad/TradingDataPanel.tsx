@@ -279,9 +279,14 @@ export function RecentTradesBody({
                 </span>
               </div>
             </div>
-            {/* Diamond reward earned on this trade — 4 diamonds per $1 on
-                buys, 1 per $1 on sells (25% of buys). Shown on both sides.
-                Sits just before the repost/actions. */}
+            {/* Diamond reward earned on this trade — 1 diamond per $5 on buys
+                (0.2/$), 1 per $20 on sells (25% of buys). Shown on both sides.
+                Sits just before the repost/actions.
+                ⚠ The rate is fractional and this floors, exactly as the points
+                engine does: a buy under $5 prints ◆0, a sell under $20 prints
+                ◆0. That is the shipped rate, not a formatting bug — printing a
+                rounded-up figure here would promise diamonds the engine will
+                never credit. */}
             <span
               title={
                 buy
