@@ -21,6 +21,7 @@
 import { useState } from "react";
 import { Diamond, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
 
 interface DiamondRule {
   id: string;
@@ -35,10 +36,29 @@ const MOCK_MARKET_RULES: DiamondRule[] = [
   { id: "m3", label: "Did $WIF flip $BONK?", rate: 10, capPerDayPerUser: 50_000 },
 ];
 
+// Sample per-token OVERRIDES, expressed as multiples of the engine's base
+// rate rather than as literals. These render as "N💎 per $1" beside the base
+// rate, so hardcoded 8 / 5 / 3 sat on screen at 15-40x the shipped 0.2 and
+// read as the live rate rather than as illustrative overrides.
 const MOCK_TOKEN_RULES: DiamondRule[] = [
-  { id: "t1", label: "$WINNERSHIP", rate: 8, capPerDayPerUser: 100_000 },
-  { id: "t2", label: "$SIGMA", rate: 5, capPerDayPerUser: null },
-  { id: "t3", label: "$ALPHAVEGA", rate: 3, capPerDayPerUser: null },
+  {
+    id: "t1",
+    label: "$WINNERSHIP",
+    rate: TRADE_DIAMONDS_PER_USD * 4,
+    capPerDayPerUser: 100_000,
+  },
+  {
+    id: "t2",
+    label: "$SIGMA",
+    rate: TRADE_DIAMONDS_PER_USD * 2,
+    capPerDayPerUser: null,
+  },
+  {
+    id: "t3",
+    label: "$ALPHAVEGA",
+    rate: TRADE_DIAMONDS_PER_USD * 1.5,
+    capPerDayPerUser: null,
+  },
 ];
 
 type TokenMode = "ALL" | "SIGMA" | "WHITELIST";
@@ -47,7 +67,10 @@ export function DiamondRewardsConsole() {
   const [marketRules, setMarketRules] = useState(MOCK_MARKET_RULES);
   const [tokenRules, setTokenRules] = useState(MOCK_TOKEN_RULES);
   const [tokenMode, setTokenMode] = useState<TokenMode>("SIGMA");
-  const [baseTradeRate, setBaseTradeRate] = useState(5);
+  // Seeded from the engine's own constant, never a literal. This read "5"
+  // against a shipped rate of 4, and then 0.2 — a hardcoded number here
+  // drifts silently on a surface that looks authoritative.
+  const [baseTradeRate, setBaseTradeRate] = useState(TRADE_DIAMONDS_PER_USD);
   const [baseScRate, setBaseScRate] = useState(10);
   const [attendanceRate, setAttendanceRate] = useState(50);
   const [dailyCap, setDailyCap] = useState(5_000);

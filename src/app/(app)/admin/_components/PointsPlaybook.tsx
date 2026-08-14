@@ -35,6 +35,10 @@ import {
   Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  TRADE_DIAMONDS_PER_USD,
+  SELL_DIAMONDS_PER_USD,
+} from "@/lib/points";
 
 type Category = "Engagement" | "Streaming" | "Predictions" | "Creator Tokens";
 
@@ -152,8 +156,13 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     id: "trade_sigma_token",
     category: "Creator Tokens",
     label: "Trade a Sigma token",
-    description: "Per $1 of buy/sell volume",
-    defaultValue: 3,
+    // Derived from the engine's own constant, never hardcoded — this row
+    // previously read "3 /$" against a shipped rate of 4, and then 0.2, so a
+    // literal here drifts silently and the surface reads as authoritative.
+    // Sells are a DIFFERENT rate (25% of this), so the old "buy/sell" copy
+    // stated one number for two rates.
+    description: `Per $1 of BUY volume — sells earn ${SELL_DIAMONDS_PER_USD}/$`,
+    defaultValue: TRADE_DIAMONDS_PER_USD,
     unit: "/$",
     icon: <Wallet size={13} />,
   },
