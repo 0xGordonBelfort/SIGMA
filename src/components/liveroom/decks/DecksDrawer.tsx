@@ -3763,10 +3763,24 @@ function DetailView({
                     (178.8px measured), so the clamp no longer bites at this
                     size — it STAYS because the clamp is a floor for short
                     rooms, not for one viewport. `min()` keeps 58% on every
-                    normal height and only lifts the mark on the short one. */}
+                    normal height and only lifts the mark on the short one.
+
+                    ⚠️ THE FLOOR IS 60px, NOT 36 (2026-08-14). This wrapper is
+                    `inset-y-0` on the chart BOX, and the box no longer ends
+                    where the drawn series ends: ChartSurface's stat strip is
+                    now an IN-FLOW ROW under the plot rather than an overlay on
+                    it, so the box's bottom band is 25.5px of strip (21.5 + its
+                    4px mt) plus the chart's own 26px time-axis canvas above
+                    that — 51.5px that are not plot, measured at 1440×790.
+                    Plus the disc's 8px half-height, the floor is 60. The box's
+                    OWN height did not change (146.8px with a token linked,
+                    178.8 without), so nothing moves at either size: 58% is
+                    85.1px and 103.7px, both still under the floor. It only
+                    bites below ~142px of box, where the old 36 would have
+                    parked the mark on the time axis. */}
                 <span
                   role="img"
-                  style={{ top: "min(58%, calc(100% - 36px))" }}
+                  style={{ top: "min(58%, calc(100% - 60px))" }}
                   aria-label={
                     buyMarker.simulated
                       ? `Sample fill marker — ${String(Number(buyMarker.solIn.toFixed(4)))} SOL of $${buyMarker.ticker}. A demo token: no transaction was created and nothing was charged.`
