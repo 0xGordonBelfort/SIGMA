@@ -39,6 +39,38 @@ pub struct BetPlaced {
 }
 
 #[event]
+pub struct OutcomeProposed {
+    pub market: Pubkey,
+    pub proposer: Pubkey,
+    pub side: Side,
+    pub bond_lamports: u64,
+    pub proposed_at: i64,
+    /// Proposal may be finalized from here if nobody disputes.
+    pub challenge_ends_at: i64,
+}
+
+#[event]
+pub struct OutcomeDisputed {
+    pub market: Pubkey,
+    pub disputer: Pubkey,
+    /// The side the disputer is challenging — i.e. the proposed side.
+    pub disputed_side: Side,
+    pub bond_lamports: u64,
+    pub disputed_at: i64,
+}
+
+/// A dispute was settled by the config authority. `upheld` = the original
+/// proposal stood; the bond pot went to whichever party was right.
+#[event]
+pub struct DisputeAdjudicated {
+    pub market: Pubkey,
+    pub upheld: bool,
+    pub bond_winner: Pubkey,
+    pub bond_lamports: u64,
+    pub resolved_at: i64,
+}
+
+#[event]
 pub struct MarketResolved {
     pub market: Pubkey,
     pub winning_side: WinningSide,
@@ -50,7 +82,9 @@ pub struct MarketResolved {
 #[event]
 pub struct MarketVoided {
     pub market: Pubkey,
-    /// 0 = oracle stale/uncertain, 1 = one-sided pool.
+    /// 1 = one-sided pool, 2 = abandoned past the resolve grace.
+    /// (0 = oracle stale/uncertain is retired: a failed oracle read now reverts
+    /// rather than voiding, so nobody can force a void with a junk account.)
     pub reason: u8,
     pub resolved_at: i64,
 }

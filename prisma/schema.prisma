@@ -1750,13 +1750,19 @@ enum MaxLoreCategory {
 // PredictionOutcome table is ready when multi-outcome ships.
 // ──────────────────────────────────────────────────────────
 
+// Mirrors the on-chain `MarketStatus` for parimutuel markets, plus the
+// off-chain-only moderation states the program knows nothing about
+// (SUGGESTED/REJECTED/CLOSED). PROPOSED/DISPUTED are the optimistic-oracle
+// states: on-chain Open → Proposed → (Disputed) → Resolved | Voided.
 enum PredictionStatus {
   SUGGESTED // user-proposed, awaiting moderation
   REJECTED // moderation declined; kept for audit
   OPEN // approved, trading is live
   CLOSED // past closesAt, no new bets, awaiting resolution
+  PROPOSED // optimistic oracle: an outcome has been asserted (bond posted) and the challenge window is running — NOT settled, no payouts
+  DISPUTED // optimistic oracle: the proposal was challenged (bond matched); awaiting the config authority's adjudication
   RESOLVED // outcome decided, payouts settled
-  CANCELLED // pulled (resolution criteria broke, etc.) → refunds
+  CANCELLED // pulled (resolution criteria broke, etc.) → refunds; also the DB face of an on-chain Voided market (see `voided`)
 }
 
 enum PredictionCategory {
@@ -1932,6 +1938,30 @@ model PredictionMarket {
   poolYesRaw BigInt @default(0)
   poolNoRaw  BigInt @default(0)
 
+  // ── Optimistic oracle (mirror of the Market PDA's proposal block) ──
+  // HOST/COMMUNITY markets no longer settle on one trusted signature: anyone
+  // may `propose` an outcome behind a bond, anyone may `dispute` it inside the
+  // challenge window, and `finalize`/`adjudicate` decides. These columns are
+  // written ONLY from a re-read of the Market PDA (see the resolve mirror) —
+  // they are the chain's assertion state, never a client's claim.
+
+  // The outcome currently ASSERTED by `proposerAddress` — not the settled
+  // winner. `winningSide` stays null until the market is genuinely terminal;
+  // a proposal can still be disputed and overturned by adjudication.
+  proposedSide    PredictionSide?
+  // Wallet that posted the proposal bond (PROPOSAL_BOND_LAMPORTS). Forfeited
+  // to the disputer if adjudication finds the assertion wrong.
+  proposerAddress String?
+  // On-chain `proposed_at` — the moment the challenge window opened.
+  proposedAt      DateTime?
+  // Wallet that challenged the proposal and matched the bond. Non-null only
+  // once status reached DISPUTED.
+  disputerAddress String?
+  // proposedAt + CHALLENGE_WINDOW_SECS (4h). Denormalized rather than derived
+  // so the resolver cron can index-scan for proposals ripe to `finalize`, and
+  // so the card can count down without re-reading the chain.
+  challengeEndsAt DateTime?
+
   // Settlement.
   winningSide    PredictionSide?
   voided         Boolean         @default(false)
@@ -1962,6 +1992,14 @@ model PredictionMarket {
   @@index([streamId])
   @@index([createdById])
   @@index([engine, status, resolvesAt])
+  // The optimistic oracle gave the cron a SECOND scan: "PARIMUTUEL markets
+  // sitting in PROPOSED whose challenge window has expired" → finalize. The
+  // index above stops being useful there — (engine, status) narrows to the
+  // right rows but `resolvesAt` is not the ordering the range predicate uses,
+  // so the challenge-window filter degrades to a heap filter over every
+  // proposal. Same three-column shape, keyed on the column that query
+  // actually ranges over.
+  @@index([engine, status, challengeEndsAt])
 }
 
 model PredictionOutcome {

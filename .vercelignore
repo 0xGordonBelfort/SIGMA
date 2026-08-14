@@ -1,0 +1,30 @@
+# Files NOT uploaded to Vercel. Vercel runs `prisma generate && next build`
+# from source, so every build artifact here is dead weight — and there is a lot
+# of it: without this file the upload was ~11GB / 39k files across the local
+# .next variants and the Rust target dir, which blew past Vercel's 15k-file
+# limit and timed out the deploy.
+#
+# Only add things the BUILD does not need. src/, prisma/, public/, package.json,
+# next.config.* and tsconfig.json must all keep shipping.
+
+# Next.js build output. Vercel rebuilds these; the per-port variants are the
+# multi-session dev ladder (see NEXT_DIST_DIR in next.config).
+.next
+.next-*
+
+# Rust/Anchor build output. The on-chain programs are deployed separately with
+# `anchor build` + `solana program deploy` and are not part of the web build.
+# Nothing under src/ imports from target/ — the references are comments only.
+target
+
+# Agent worktrees and session scratch.
+.claude
+
+# Local Solana validator state.
+test-ledger
+
+# Logs and local env files (Vercel injects env vars itself).
+*.log
+.env
+.env.local
+.env.*.local

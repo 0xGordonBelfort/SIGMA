@@ -50,4 +50,18 @@ pub enum EscrowError {
     MathOverflow,
     #[msg("Market not eligible to close yet")]
     NotCloseable,
+    #[msg("Market is not abandoned yet — the resolver still has time")]
+    NotAbandoned,
+    #[msg("Market has no outcome proposed")]
+    NotProposed,
+    #[msg("An outcome has already been proposed for this market")]
+    AlreadyProposed,
+    #[msg("The challenge window has not elapsed yet")]
+    ChallengeWindowOpen,
+    #[msg("The challenge window has closed — this proposal can no longer be disputed")]
+    ChallengeWindowClosed,
+    #[msg("Market is not disputed")]
+    NotDisputed,
+    #[msg("Optimistic resolution does not apply to a Pyth price market")]
+    WrongResolutionKind,
 }

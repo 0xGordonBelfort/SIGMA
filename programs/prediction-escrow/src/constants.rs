@@ -13,6 +13,39 @@ pub const MAX_DURATION_SECS: i64 = 86_400;
 /// outcome at the buzzer. `closes_at` must be <= `resolves_at - this`.
 pub const RESOLVE_BUFFER_SECS: i64 = 5;
 
+/// ── Optimistic oracle ──────────────────────────────────────────────────────
+///
+/// How long a proposed outcome can be challenged before it may be finalized.
+/// 4 hours: long enough for a watcher (or the losing side) to notice a false
+/// assertion, short enough that honest markets pay out the same day.
+pub const CHALLENGE_WINDOW_SECS: i64 = 14_400;
+
+/// Bond posted by a proposer, and matched by a disputer. ALWAYS lamports, even
+/// on USDC markets — bonds never touch the pot, so keeping them in one currency
+/// avoids a second token-account path on every propose/dispute.
+///
+/// This is the entire economic security of the optimistic oracle: without a
+/// bond at risk, lying is free and the 4h window only protects markets someone
+/// happens to be watching. 0.05 SOL is meaningful next to devnet stakes; revisit
+/// against real pot sizes before mainnet, ideally as a fraction of the pot.
+pub const PROPOSAL_BOND_LAMPORTS: u64 = 50_000_000;
+
+/// How long the config authority has to adjudicate a dispute before anyone may
+/// void the market and return both bonds. Bounds how long a disputed market can
+/// hold user funds if the authority never acts. 72 hours.
+pub const ADJUDICATION_GRACE_SECS: i64 = 259_200;
+
+/// How long after `resolves_at` a still-Open market counts as abandoned and may
+/// be voided by ANYONE via `void_expired`. Long enough that a host who is merely
+/// late keeps control of their own market; short enough that bettors are not
+/// held hostage by a lost key or a feed that never recovers. 72 hours.
+pub const ABANDON_GRACE_SECS: i64 = 259_200;
+
+/// `MarketVoided.reason` codes. Mirrored by the TS decoder.
+pub const VOID_ONE_SIDED: u8 = 1;
+pub const VOID_ABANDONED: u8 = 2;
+pub const VOID_ADJUDICATED: u8 = 3;
+
 /// Basis-point denominator.
 pub const BPS_DENOMINATOR: u128 = 10_000;
 

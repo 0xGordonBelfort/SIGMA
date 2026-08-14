@@ -53,6 +53,22 @@ export type LiveMarketType =
   | "CRYPTO_MICRO"
   | "SPORTS";
 
+/** Lifecycle stage — mirrors PredictionStatus in prisma/schema.prisma.
+ *  Optional on card data (not every surface carries it), but when it IS
+ *  present it's the authority on whether a market actually resolved —
+ *  the clock alone never is. */
+export type LiveMarketStatus =
+  | "SUGGESTED"
+  | "REJECTED"
+  | "OPEN"
+  | "CLOSED"
+  // Optimistic oracle. PROPOSED/DISPUTED are NOT settled — an assertion is not
+  // a winner until the challenge window closes and it finalizes.
+  | "PROPOSED"
+  | "DISPUTED"
+  | "RESOLVED"
+  | "CANCELLED";
+
 export interface LivePredictionCardOutcome {
   id: string;
   label: string;
@@ -134,6 +150,11 @@ export interface LivePredictionCardData {
    *  prisma/schema.prisma. The card switches its outcomes block
    *  based on this value. */
   marketType: LiveMarketType;
+  /** Lifecycle stage from the server. Absent on surfaces that don't
+   *  carry it (adapters, demo fixtures) — the timing label then falls
+   *  back to winningSide / voided and, failing those, treats a passed
+   *  close time as "awaiting result" rather than claiming resolution. */
+  status?: LiveMarketStatus | null;
   closesAt: string;
   volumeUsdc: string;
   liquidityUsdc: string | null;
@@ -633,7 +654,7 @@ export function LivePredictionCard({
               </span>
               <span>Vol</span>
               <span className="text-ink-600">·</span>
-              <span className="truncate">{formatMarketTiming(market.closesAt)}</span>
+              <span className="truncate">{formatMarketTiming(market)}</span>
             </div>
             <div className="shrink-0 flex items-center gap-3 text-[12px] font-bold tabular-nums">
               <span
@@ -1109,7 +1130,7 @@ export function LivePredictionCard({
           <span className="text-ink-400">Vol.</span>
           <span className="text-ink-600">·</span>
           <span className="text-ink-300 truncate">
-            {formatMarketTiming(market.closesAt)}
+            {formatMarketTiming(market)}
           </span>
         </div>
 
@@ -2353,13 +2374,41 @@ function formatUsdc(value: string): string {
 
 /** Polymarket-style natural-language closing copy for the card
  *  meta row. Returns short phrases like "Closes in 3h", "5d left",
- *  "Resolved" so the meta row stays compact at any market lifecycle
- *  stage. Pair with the per-market volume to read like
- *  "$24.3K Vol. · 5d left". */
-function formatMarketTiming(closesAt: string): string {
-  const diff = new Date(closesAt).getTime() - Date.now();
+ *  "Awaiting result", "Resolved" so the meta row stays compact at any
+ *  market lifecycle stage. Pair with the per-market volume to read
+ *  like "$24.3K Vol. · 5d left".
+ *
+ *  Takes the market, not just closesAt: a passed close time means
+ *  trading STOPPED, not that anyone settled the thing. Printing
+ *  "Resolved" off the clock alone told users a market nobody has
+ *  resolved (or nobody CAN resolve) was already decided. Real
+ *  settlement state — status / winningSide / voided — decides that
+ *  label; the clock only ever gets to say "awaiting result". */
+function formatMarketTiming(market: {
+  closesAt: string;
+  status?: LiveMarketStatus | null;
+  winningSide?: "YES" | "NO" | null;
+  voided?: boolean | null;
+}): string {
+  // Pulled/refunded reads distinctly — those stakes came back, they
+  // didn't win or lose. Matches ParimutuelOddsStrip's "Voided" pill.
+  if (market.voided || market.status === "CANCELLED") return "Voided";
+  // Genuinely settled: the resolver wrote a winning side, or the row
+  // reached its terminal RESOLVED status.
+  if (market.winningSide || market.status === "RESOLVED") return "Resolved";
+  // Optimistic oracle, pre-settlement. An asserted outcome is NOT a result:
+  // it can still be disputed and overturned, so neither of these may read as
+  // "Resolved" — that is the exact confusion the challenge window exists for.
+  if (market.status === "DISPUTED") return "Outcome disputed";
+  if (market.status === "PROPOSED") return "Outcome proposed";
+  // CLOSED is precisely "trading shut, awaiting resolution" — say so
+  // even if an edited closesAt still reads as future.
+  if (market.status === "CLOSED") return "Awaiting result";
+  const diff = new Date(market.closesAt).getTime() - Date.now();
   if (!Number.isFinite(diff)) return "Active";
-  if (diff <= 0) return "Resolved";
+  // Past close with nothing settled: the window shut, the result hasn't
+  // landed. Never "Resolved".
+  if (diff <= 0) return "Awaiting result";
   const minutes = Math.floor(diff / 60_000);
   const hours = Math.floor(diff / 3_600_000);
   const days = Math.floor(diff / 86_400_000);

@@ -8,6 +8,15 @@
 //   • voided:   a "Voided · refunded" pill.
 //
 // Presentational only — odds come from src/lib/parimutuel.ts. No funds move.
+//
+// Deliberately status-NUMBER free. Everything here is driven by the two mirror
+// columns (`winningSide`, `voided`), never by MarketStatus, so the optimistic
+// oracle's renumbering (OPEN=0, PROPOSED=1, DISPUTED=2, RESOLVED=3, VOIDED=4)
+// cannot reach it. Keep it that way: a market that is PROPOSED or DISPUTED
+// on-chain still reads as "open" here on purpose — the pools and the multiples
+// are genuinely unchanged during the challenge window, and the proposed
+// outcome + countdown are ParimutuelSettlementControl's job to show. Do NOT
+// paint a winner from a proposal; it isn't one until it finalizes.
 
 import { cn } from "@/lib/utils";
 import {

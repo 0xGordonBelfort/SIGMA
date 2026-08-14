@@ -183,6 +183,12 @@ pub mod prediction_escrow {
         market.resolved_at = 0;
         market.status = MarketStatus::Open;
         market.winning_side = WinningSide::None;
+        // Optimistic-oracle slots stay empty until someone proposes.
+        market.proposed_side = WinningSide::None;
+        market.proposer = Pubkey::default();
+        market.proposed_at = 0;
+        market.disputer = Pubkey::default();
+        market.bond_lamports = 0;
         market.pool_yes = 0;
         market.pool_no = 0;
         market.fee_total = 0;
@@ -303,12 +309,17 @@ pub mod prediction_escrow {
         Ok(())
     }
 
-    /// Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads Pyth);
-    /// HOST/COMMUNITY must be signed by the market `resolver`. One-sided pools or
-    /// stale/uncertain oracle → VOID (full refunds, no fee).
-    pub fn resolve(ctx: Context<Resolve>, host_outcome: Option<Side>) -> Result<()> {
+    /// Trustless path — PRICE_PYTH markets ONLY. Permissionless: anyone may
+    /// crank it once `resolves_at` passes, because the outcome is READ from an
+    /// on-chain Pyth account rather than asserted by the caller.
+    ///
+    /// HOST/COMMUNITY markets no longer resolve here. A single trusted key
+    /// declaring the outcome is precisely what the optimistic oracle replaces:
+    /// they settle via `propose` → challenge window → `finalize`, escalating to
+    /// `adjudicate` only when someone bonds a challenge.
+    pub fn resolve(ctx: Context<Resolve>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
-        let (resolution, comparator, threshold_e6, pool_yes, pool_no, resolver, feed_id) = {
+        let (resolution, comparator, threshold_e6, pool_yes, pool_no, feed_id) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Open, EscrowError::AlreadyResolved);
             require!(now >= m.resolves_at, EscrowError::NotResolvable);
@@ -318,149 +329,295 @@ pub mod prediction_escrow {
                 m.threshold_e6,
                 m.pool_yes,
                 m.pool_no,
-                m.resolver,
                 m.feed_id,
             )
         };
+        require!(
+            resolution == Resolution::PricePyth,
+            EscrowError::WrongResolutionKind
+        );
 
-        // Determine the outcome (or None → void).
-        let outcome: Option<Side> = match resolution {
-            Resolution::PricePyth => {
-                let pu = ctx
-                    .accounts
-                    .price_update
-                    .as_ref()
-                    .ok_or(EscrowError::WrongPythFeed)?;
-                match pyth::read_price_e6(&pu.to_account_info(), &feed_id) {
-                    Ok(value_e6) => {
-                        let yes = match comparator {
-                            Comparator::Gte => value_e6 >= threshold_e6,
-                            Comparator::Lte => value_e6 <= threshold_e6,
-                        };
-                        Some(if yes { Side::Yes } else { Side::No })
-                    }
-                    Err(_) => None, // hard void on stale / low-confidence
-                }
-            }
-            Resolution::Host | Resolution::Community => {
-                require_keys_eq!(ctx.accounts.signer.key(), resolver, EscrowError::Unauthorized);
-                Some(host_outcome.ok_or(EscrowError::MissingOutcome)?)
-            }
+        let pu = ctx
+            .accounts
+            .price_update
+            .as_ref()
+            .ok_or(EscrowError::WrongPythFeed)?;
+        // SECURITY: permissionless instruction, CALLER-SUPPLIED price account.
+        // Voiding on a read failure (the old behaviour) let any stranger cancel
+        // a live market one second past `resolves_at` by passing a junk or
+        // deliberately stale account — wiping the creator's fee and every
+        // position. A failed read now REVERTS, so a bad caller changes nothing
+        // and an honest caller simply posts a fresh update first. A feed that
+        // never recovers is swept up by `void_expired`.
+        let value_e6 = pyth::read_price_e6(&pu.to_account_info(), &feed_id)?;
+        let yes = match comparator {
+            Comparator::Gte => value_e6 >= threshold_e6,
+            Comparator::Lte => value_e6 <= threshold_e6,
         };
+        let outcome = if yes { Side::Yes } else { Side::No };
 
-        let one_sided = pool_yes == 0 || pool_no == 0;
-        if outcome.is_none() || one_sided {
-            let m = &mut ctx.accounts.market;
-            m.status = MarketStatus::Voided;
-            m.resolved_at = now;
-            emit!(MarketVoided {
-                market: m.key(),
-                reason: if one_sided { 1 } else { 0 },
-                resolved_at: now,
-            });
+        // A one-sided pool has no losers to pay the winners, so it voids for
+        // full refunds. Derived purely from on-chain pool state — a caller
+        // cannot induce it.
+        if pool_yes == 0 || pool_no == 0 {
+            void_market(&mut ctx.accounts.market, VOID_ONE_SIDED, now);
             return Ok(());
         }
 
-        // Two-sided resolution → take fees, set winner.
-        let pot = pool_yes.checked_add(pool_no).ok_or(EscrowError::MathOverflow)?;
-        let platform_cut = math::fee_cut(pot, ctx.accounts.config.platform_fee_bps)?;
-        let creator_cut = math::fee_cut(pot, ctx.accounts.config.creator_fee_bps)?;
-        let fee_total = platform_cut.checked_add(creator_cut).ok_or(EscrowError::MathOverflow)?;
+        let sinks = FeeSinks {
+            platform_wallet: ctx.accounts.platform_wallet.as_ref().map(|a| a.to_account_info()),
+            creator: ctx.accounts.creator.as_ref().map(|a| a.to_account_info()),
+            vault_token: ctx.accounts.vault_token.as_ref().map(|a| a.to_account_info()),
+            platform_token: ctx.accounts.platform_token.as_ref().map(|a| a.to_account_info()),
+            creator_token: ctx.accounts.creator_token.as_ref().map(|a| a.to_account_info()),
+            token_program: ctx.accounts.token_program.as_ref().map(|a| a.to_account_info()),
+        };
+        let fee_total = take_fees(&ctx.accounts.market, &ctx.accounts.config, &sinks)?;
+        mark_resolved(&mut ctx.accounts.market, outcome, fee_total, now)
+    }
 
-        // Pay the platform + creator fee in the market currency. Inlined (not a
-        // helper taking &Context) because Context is invariant over 'info, which
-        // makes passing &Context<Resolve> to a function ill-typed.
-        match ctx.accounts.market.currency {
-            Currency::Sol => {
-                let platform = ctx
-                    .accounts
-                    .platform_wallet
-                    .as_ref()
-                    .ok_or(EscrowError::WrongFeeRecipient)?;
-                let creator = ctx
-                    .accounts
-                    .creator
-                    .as_ref()
-                    .ok_or(EscrowError::WrongFeeRecipient)?;
-                require_keys_eq!(
-                    platform.key(),
-                    ctx.accounts.config.platform_wallet,
-                    EscrowError::WrongFeeRecipient
-                );
-                require_keys_eq!(
-                    creator.key(),
-                    ctx.accounts.market.creator,
-                    EscrowError::WrongFeeRecipient
-                );
-                debit_market_lamports(&ctx.accounts.market, &platform.to_account_info(), platform_cut)?;
-                debit_market_lamports(&ctx.accounts.market, &creator.to_account_info(), creator_cut)?;
-            }
-            Currency::Usdc => {
-                let vault = ctx.accounts.vault_token.as_ref().ok_or(EscrowError::WrongTokenAccounts)?;
-                let platform_token = ctx
-                    .accounts
-                    .platform_token
-                    .as_ref()
-                    .ok_or(EscrowError::WrongTokenAccounts)?;
-                let creator_token = ctx
-                    .accounts
-                    .creator_token
-                    .as_ref()
-                    .ok_or(EscrowError::WrongTokenAccounts)?;
-                let token_program = ctx
-                    .accounts
-                    .token_program
-                    .as_ref()
-                    .ok_or(EscrowError::WrongTokenAccounts)?;
-                let m = &ctx.accounts.market;
-                let id = m.market_id.to_le_bytes();
-                let seeds: &[&[u8]] = &[MARKET_SEED, id.as_ref(), &[m.bump]];
-                let signer = &[seeds];
-                token::transfer(
-                    CpiContext::new_with_signer(
-                        token_program.to_account_info(),
-                        SplTransfer {
-                            from: vault.to_account_info(),
-                            to: platform_token.to_account_info(),
-                            authority: m.to_account_info(),
-                        },
-                        signer,
-                    ),
-                    platform_cut,
-                )?;
-                token::transfer(
-                    CpiContext::new_with_signer(
-                        token_program.to_account_info(),
-                        SplTransfer {
-                            from: vault.to_account_info(),
-                            to: creator_token.to_account_info(),
-                            authority: m.to_account_info(),
-                        },
-                        signer,
-                    ),
-                    creator_cut,
-                )?;
-            }
+    /* ── Optimistic oracle ──────────────────────────────────────────────── */
+
+    /// Assert the outcome of a HOST/COMMUNITY market. Permissionless — anyone,
+    /// including the resolver cron, may propose once `resolves_at` passes.
+    ///
+    /// The proposer posts PROPOSAL_BOND_LAMPORTS. That bond is the entire
+    /// economic security of this design: returned if the assertion survives the
+    /// challenge window, forfeited to the disputer if adjudication finds it
+    /// wrong. Without a bond at risk, lying would be free and the window would
+    /// only protect markets somebody happened to be watching.
+    pub fn propose(ctx: Context<Propose>, outcome: Side) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Open, EscrowError::AlreadyProposed);
+            require!(now >= m.resolves_at, EscrowError::NotResolvable);
+            require!(
+                resolution_is_optimistic(m.resolution),
+                EscrowError::WrongResolutionKind
+            );
         }
 
-        let win = outcome.unwrap();
+        // The bond rides on the Market PDA alongside the pot; `bond_lamports`
+        // tracks it and `debit_market_lamports` refuses to pay it out as winnings.
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.to_account_info(),
+                system_program::Transfer {
+                    from: ctx.accounts.proposer.to_account_info(),
+                    to: ctx.accounts.market.to_account_info(),
+                },
+            ),
+            PROPOSAL_BOND_LAMPORTS,
+        )?;
+
+        let challenge_ends_at = now
+            .checked_add(CHALLENGE_WINDOW_SECS)
+            .ok_or(EscrowError::MathOverflow)?;
+        let proposer = ctx.accounts.proposer.key();
         let m = &mut ctx.accounts.market;
-        m.fee_total = fee_total;
-        m.winning_side = match win {
+        m.proposed_side = match outcome {
             Side::Yes => WinningSide::Yes,
             Side::No => WinningSide::No,
         };
-        m.status = MarketStatus::Resolved;
-        m.resolved_at = now;
-        emit!(MarketResolved {
+        m.proposer = proposer;
+        m.proposed_at = now;
+        m.bond_lamports = m
+            .bond_lamports
+            .checked_add(PROPOSAL_BOND_LAMPORTS)
+            .ok_or(EscrowError::MathOverflow)?;
+        m.status = MarketStatus::Proposed;
+        emit!(OutcomeProposed {
             market: m.key(),
-            winning_side: m.winning_side,
-            pot,
-            fee_total,
-            resolved_at: now,
+            proposer,
+            side: outcome,
+            bond_lamports: PROPOSAL_BOND_LAMPORTS,
+            proposed_at: now,
+            challenge_ends_at,
         });
         Ok(())
     }
+
+    /// Challenge a proposed outcome inside the window, matching the proposer's
+    /// bond. Permissionless by design — anyone who spots a false assertion can
+    /// stop it, and that is exactly what makes the optimistic assumption safe.
+    pub fn dispute(ctx: Context<Dispute>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Proposed, EscrowError::NotProposed);
+            let deadline = m
+                .proposed_at
+                .checked_add(CHALLENGE_WINDOW_SECS)
+                .ok_or(EscrowError::MathOverflow)?;
+            require!(now < deadline, EscrowError::ChallengeWindowClosed);
+        }
+
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.to_account_info(),
+                system_program::Transfer {
+                    from: ctx.accounts.disputer.to_account_info(),
+                    to: ctx.accounts.market.to_account_info(),
+                },
+            ),
+            PROPOSAL_BOND_LAMPORTS,
+        )?;
+
+        let disputer = ctx.accounts.disputer.key();
+        let m = &mut ctx.accounts.market;
+        m.disputer = disputer;
+        m.bond_lamports = m
+            .bond_lamports
+            .checked_add(PROPOSAL_BOND_LAMPORTS)
+            .ok_or(EscrowError::MathOverflow)?;
+        m.status = MarketStatus::Disputed;
+        let disputed_side = if m.proposed_side == WinningSide::No {
+            Side::No
+        } else {
+            Side::Yes
+        };
+        emit!(OutcomeDisputed {
+            market: m.key(),
+            disputer,
+            disputed_side,
+            bond_lamports: PROPOSAL_BOND_LAMPORTS,
+            disputed_at: now,
+        });
+        Ok(())
+    }
+
+    /// Settle an unchallenged proposal once the window elapses. Permissionless
+    /// (in practice the cron). Returns the proposer's bond, then resolves the
+    /// market to the proposed outcome.
+    pub fn finalize(ctx: Context<Finalize>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (proposed_side, pool_yes, pool_no, bond) = {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Proposed, EscrowError::NotProposed);
+            let deadline = m
+                .proposed_at
+                .checked_add(CHALLENGE_WINDOW_SECS)
+                .ok_or(EscrowError::MathOverflow)?;
+            require!(now >= deadline, EscrowError::ChallengeWindowOpen);
+            require_keys_eq!(
+                ctx.accounts.proposer.key(),
+                m.proposer,
+                EscrowError::WrongFeeRecipient
+            );
+            (m.proposed_side, m.pool_yes, m.pool_no, m.bond_lamports)
+        };
+
+        // Return the bond FIRST so the pot accounting below sees a clean PDA.
+        refund_bond(
+            &ctx.accounts.market,
+            &ctx.accounts.proposer.to_account_info(),
+            bond,
+        )?;
+        ctx.accounts.market.bond_lamports = 0;
+
+        if pool_yes == 0 || pool_no == 0 {
+            void_market(&mut ctx.accounts.market, VOID_ONE_SIDED, now);
+            return Ok(());
+        }
+
+        let outcome = if proposed_side == WinningSide::No {
+            Side::No
+        } else {
+            Side::Yes
+        };
+        let sinks = FeeSinks {
+            platform_wallet: ctx.accounts.platform_wallet.as_ref().map(|a| a.to_account_info()),
+            creator: ctx.accounts.creator.as_ref().map(|a| a.to_account_info()),
+            vault_token: ctx.accounts.vault_token.as_ref().map(|a| a.to_account_info()),
+            platform_token: ctx.accounts.platform_token.as_ref().map(|a| a.to_account_info()),
+            creator_token: ctx.accounts.creator_token.as_ref().map(|a| a.to_account_info()),
+            token_program: ctx.accounts.token_program.as_ref().map(|a| a.to_account_info()),
+        };
+        let fee_total = take_fees(&ctx.accounts.market, &ctx.accounts.config, &sinks)?;
+        mark_resolved(&mut ctx.accounts.market, outcome, fee_total, now)
+    }
+
+    /// Settle a disputed market. Config-authority only — the escalation
+    /// backstop, and deliberately the ONLY place a platform key can decide an
+    /// outcome, reachable only after someone staked a bond to challenge.
+    ///
+    /// `Some(side)` resolves and awards BOTH bonds to whichever party was right.
+    /// `None` voids and returns both bonds — the honest answer when the question
+    /// itself turned out to be unresolvable.
+    pub fn adjudicate(ctx: Context<Adjudicate>, outcome: Option<Side>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (proposed_side, pool_yes, pool_no, bond) = {
+            let m = &ctx.accounts.market;
+            require!(m.status == MarketStatus::Disputed, EscrowError::NotDisputed);
+            require_keys_eq!(
+                ctx.accounts.proposer.key(),
+                m.proposer,
+                EscrowError::WrongFeeRecipient
+            );
+            require_keys_eq!(
+                ctx.accounts.disputer.key(),
+                m.disputer,
+                EscrowError::WrongFeeRecipient
+            );
+            (m.proposed_side, m.pool_yes, m.pool_no, m.bond_lamports)
+        };
+
+        let Some(side) = outcome else {
+            // Unresolvable question → void, both bonds returned intact.
+            let half = bond / 2;
+            refund_bond(
+                &ctx.accounts.market,
+                &ctx.accounts.proposer.to_account_info(),
+                half,
+            )?;
+            refund_bond(
+                &ctx.accounts.market,
+                &ctx.accounts.disputer.to_account_info(),
+                bond.checked_sub(half).ok_or(EscrowError::MathOverflow)?,
+            )?;
+            ctx.accounts.market.bond_lamports = 0;
+            void_market(&mut ctx.accounts.market, VOID_ADJUDICATED, now);
+            return Ok(());
+        };
+
+        // The assertion stood iff the adjudicated side matches it.
+        let upheld = matches!(
+            (proposed_side, side),
+            (WinningSide::Yes, Side::Yes) | (WinningSide::No, Side::No)
+        );
+        let winner = if upheld {
+            ctx.accounts.proposer.to_account_info()
+        } else {
+            ctx.accounts.disputer.to_account_info()
+        };
+        let bond_winner = winner.key();
+        refund_bond(&ctx.accounts.market, &winner, bond)?;
+        ctx.accounts.market.bond_lamports = 0;
+        emit!(DisputeAdjudicated {
+            market: ctx.accounts.market.key(),
+            upheld,
+            bond_winner,
+            bond_lamports: bond,
+            resolved_at: now,
+        });
+
+        if pool_yes == 0 || pool_no == 0 {
+            void_market(&mut ctx.accounts.market, VOID_ONE_SIDED, now);
+            return Ok(());
+        }
+        let sinks = FeeSinks {
+            platform_wallet: ctx.accounts.platform_wallet.as_ref().map(|a| a.to_account_info()),
+            creator: ctx.accounts.creator.as_ref().map(|a| a.to_account_info()),
+            vault_token: ctx.accounts.vault_token.as_ref().map(|a| a.to_account_info()),
+            platform_token: ctx.accounts.platform_token.as_ref().map(|a| a.to_account_info()),
+            creator_token: ctx.accounts.creator_token.as_ref().map(|a| a.to_account_info()),
+            token_program: ctx.accounts.token_program.as_ref().map(|a| a.to_account_info()),
+        };
+        let fee_total = take_fees(&ctx.accounts.market, &ctx.accounts.config, &sinks)?;
+        mark_resolved(&mut ctx.accounts.market, side, fee_total, now)
+    }
+
 
     /// Winner pulls their pro-rata payout. One tx per winner (no unbounded loop).
     pub fn claim(ctx: Context<Claim>, side: Side) -> Result<()> {
@@ -518,6 +675,80 @@ pub mod prediction_escrow {
         Ok(())
     }
 
+    /// Permissionless escape hatch. A market still `Open` well past its resolve
+    /// time is abandoned — the host lost their key, changed wallets, or simply
+    /// walked away; or a PRICE_PYTH feed never produced a usable update. Anyone
+    /// may void it after `ABANDON_GRACE_SECS` so every bettor can pull a full
+    /// refund via `claim_refund`. No fee is taken and no outcome is declared.
+    ///
+    /// This is the only thing standing between a lost creator key and user funds
+    /// locked in the vault forever, and it is deliberately permissionless: a
+    /// rescue that only the platform could trigger would be another single point
+    /// of failure. It cannot be used to grief a live market — the grace window
+    /// is far longer than any legitimate resolution delay, and an honest host
+    /// keeps exclusive control of the outcome for the whole of it.
+    pub fn void_expired(ctx: Context<VoidExpired>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (status, resolves_at, proposed_at, bond, proposer, disputer) = {
+            let m = &ctx.accounts.market;
+            (
+                m.status,
+                m.resolves_at,
+                m.proposed_at,
+                m.bond_lamports,
+                m.proposer,
+                m.disputer,
+            )
+        };
+
+        match status {
+            // Nobody ever asserted an outcome.
+            MarketStatus::Open => {
+                let deadline = resolves_at
+                    .checked_add(ABANDON_GRACE_SECS)
+                    .ok_or(EscrowError::MathOverflow)?;
+                require!(now >= deadline, EscrowError::NotAbandoned);
+                void_market(&mut ctx.accounts.market, VOID_ABANDONED, now);
+            }
+            // Challenged, and the authority never adjudicated. Return both
+            // bonds and refund every bettor — the alternative is user funds
+            // held hostage by an unresponsive authority, which is exactly the
+            // failure mode this whole escape hatch exists to prevent.
+            MarketStatus::Disputed => {
+                let deadline = proposed_at
+                    .checked_add(CHALLENGE_WINDOW_SECS)
+                    .and_then(|t| t.checked_add(ADJUDICATION_GRACE_SECS))
+                    .ok_or(EscrowError::MathOverflow)?;
+                require!(now >= deadline, EscrowError::NotAbandoned);
+                let p = ctx
+                    .accounts
+                    .proposer
+                    .as_ref()
+                    .ok_or(EscrowError::WrongFeeRecipient)?;
+                let d = ctx
+                    .accounts
+                    .disputer
+                    .as_ref()
+                    .ok_or(EscrowError::WrongFeeRecipient)?;
+                require_keys_eq!(p.key(), proposer, EscrowError::WrongFeeRecipient);
+                require_keys_eq!(d.key(), disputer, EscrowError::WrongFeeRecipient);
+                let half = bond / 2;
+                refund_bond(&ctx.accounts.market, &p.to_account_info(), half)?;
+                refund_bond(
+                    &ctx.accounts.market,
+                    &d.to_account_info(),
+                    bond.checked_sub(half).ok_or(EscrowError::MathOverflow)?,
+                )?;
+                ctx.accounts.market.bond_lamports = 0;
+                void_market(&mut ctx.accounts.market, VOID_ABANDONED, now);
+            }
+            // Proposed is NOT stuck — anyone may `finalize` it once the
+            // challenge window closes. Resolved/Voided are already terminal.
+            _ => return Err(EscrowError::AlreadyResolved.into()),
+        }
+        Ok(())
+    }
+
     /// Authority-only janitor: after the long claim grace, sweep any residual
     /// dust (floor remainders + unclaimed stakes) to the platform wallet and
     /// close the Market PDA, reclaiming rent. Closing makes remaining Positions
@@ -551,6 +782,176 @@ pub mod prediction_escrow {
         // to avoid guessing the SPL close-account wiring.
         Ok(())
     }
+}
+
+/* ── resolution helpers (shared by resolve / finalize / adjudicate) ─────── */
+
+/// True for the resolution kinds that settle through the optimistic oracle.
+fn resolution_is_optimistic(r: Resolution) -> bool {
+    matches!(r, Resolution::Host | Resolution::Community)
+}
+
+/// Fee recipients for the currency-aware settlement paths. Holds cloned
+/// `AccountInfo`s rather than a `&Context<_>` because `Context` is invariant
+/// over `'info`, which makes passing it to a shared helper ill-typed — the
+/// reason this logic used to be copy-pasted inline.
+struct FeeSinks<'info> {
+    platform_wallet: Option<AccountInfo<'info>>,
+    creator: Option<AccountInfo<'info>>,
+    vault_token: Option<AccountInfo<'info>>,
+    platform_token: Option<AccountInfo<'info>>,
+    creator_token: Option<AccountInfo<'info>>,
+    token_program: Option<AccountInfo<'info>>,
+}
+
+/// Take the platform + creator cut from the pot, returning the combined total.
+/// Fee bps are read LIVE from Config, matching what the mirror records.
+fn take_fees<'info>(
+    market: &Account<'info, Market>,
+    config: &Account<'info, Config>,
+    sinks: &FeeSinks<'info>,
+) -> Result<u64> {
+    let pot = market
+        .pool_yes
+        .checked_add(market.pool_no)
+        .ok_or(EscrowError::MathOverflow)?;
+    let platform_cut = math::fee_cut(pot, config.platform_fee_bps)?;
+    let creator_cut = math::fee_cut(pot, config.creator_fee_bps)?;
+    let fee_total = platform_cut
+        .checked_add(creator_cut)
+        .ok_or(EscrowError::MathOverflow)?;
+
+    match market.currency {
+        Currency::Sol => {
+            let platform = sinks
+                .platform_wallet
+                .as_ref()
+                .ok_or(EscrowError::WrongFeeRecipient)?;
+            let creator = sinks.creator.as_ref().ok_or(EscrowError::WrongFeeRecipient)?;
+            require_keys_eq!(
+                platform.key(),
+                config.platform_wallet,
+                EscrowError::WrongFeeRecipient
+            );
+            require_keys_eq!(creator.key(), market.creator, EscrowError::WrongFeeRecipient);
+            debit_market_lamports(market, platform, platform_cut)?;
+            debit_market_lamports(market, creator, creator_cut)?;
+        }
+        Currency::Usdc => {
+            // Recipient identity is enforced by the `token::mint` +
+            // `token::authority` constraints on every context that carries
+            // these accounts — see the note on `Resolve`.
+            let vault = sinks
+                .vault_token
+                .as_ref()
+                .ok_or(EscrowError::WrongTokenAccounts)?;
+            let platform_token = sinks
+                .platform_token
+                .as_ref()
+                .ok_or(EscrowError::WrongTokenAccounts)?;
+            let creator_token = sinks
+                .creator_token
+                .as_ref()
+                .ok_or(EscrowError::WrongTokenAccounts)?;
+            let token_program = sinks
+                .token_program
+                .as_ref()
+                .ok_or(EscrowError::WrongTokenAccounts)?;
+            let id = market.market_id.to_le_bytes();
+            let seeds: &[&[u8]] = &[MARKET_SEED, id.as_ref(), &[market.bump]];
+            let signer = &[seeds];
+            token::transfer(
+                CpiContext::new_with_signer(
+                    token_program.clone(),
+                    SplTransfer {
+                        from: vault.clone(),
+                        to: platform_token.clone(),
+                        authority: market.to_account_info(),
+                    },
+                    signer,
+                ),
+                platform_cut,
+            )?;
+            token::transfer(
+                CpiContext::new_with_signer(
+                    token_program.clone(),
+                    SplTransfer {
+                        from: vault.clone(),
+                        to: creator_token.clone(),
+                        authority: market.to_account_info(),
+                    },
+                    signer,
+                ),
+                creator_cut,
+            )?;
+        }
+    }
+    Ok(fee_total)
+}
+
+/// Flip a market to Resolved and announce it. Call AFTER `take_fees`.
+fn mark_resolved(
+    market: &mut Account<Market>,
+    win: Side,
+    fee_total: u64,
+    now: i64,
+) -> Result<()> {
+    let pot = market
+        .pool_yes
+        .checked_add(market.pool_no)
+        .ok_or(EscrowError::MathOverflow)?;
+    market.fee_total = fee_total;
+    market.winning_side = match win {
+        Side::Yes => WinningSide::Yes,
+        Side::No => WinningSide::No,
+    };
+    market.status = MarketStatus::Resolved;
+    market.resolved_at = now;
+    emit!(MarketResolved {
+        market: market.key(),
+        winning_side: market.winning_side,
+        pot,
+        fee_total,
+        resolved_at: now,
+    });
+    Ok(())
+}
+
+/// Flip a market to Voided (full refunds, no fee) and announce it.
+fn void_market(market: &mut Account<Market>, reason: u8, now: i64) {
+    market.status = MarketStatus::Voided;
+    market.resolved_at = now;
+    emit!(MarketVoided {
+        market: market.key(),
+        reason,
+        resolved_at: now,
+    });
+}
+
+/// Return bond lamports. Distinct from `debit_market_lamports` because this is
+/// the ONE path allowed to spend the bond reserve — everything else is fenced
+/// out of it so a bond can never be paid out as somebody's winnings.
+fn refund_bond<'info>(
+    market: &Account<'info, Market>,
+    dest: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let market_ai = market.to_account_info();
+    let cur = market_ai.lamports();
+    let after = cur.checked_sub(amount).ok_or(EscrowError::MathOverflow)?;
+    require!(
+        after >= market.rent_reserve_lamports,
+        EscrowError::MathOverflow
+    );
+    **market_ai.try_borrow_mut_lamports()? = after;
+    **dest.try_borrow_mut_lamports()? = dest
+        .lamports()
+        .checked_add(amount)
+        .ok_or(EscrowError::MathOverflow)?;
+    Ok(())
 }
 
 /* ── payout helpers (currency-aware) ────────────────────────────────────── */
@@ -605,7 +1006,14 @@ fn debit_market_lamports<'info>(
     let market_ai = market.to_account_info();
     let cur = market_ai.lamports();
     let after = cur.checked_sub(amount).ok_or(EscrowError::MathOverflow)?;
-    require!(after >= market.rent_reserve_lamports, EscrowError::MathOverflow);
+    // Floor = rent reserve PLUS any live optimistic-oracle bond. Bonds sit on
+    // this PDA but are not part of the pot, so no payout, fee or refund may
+    // ever reach into them — only `refund_bond` can.
+    let floor = market
+        .rent_reserve_lamports
+        .checked_add(market.bond_lamports)
+        .ok_or(EscrowError::MathOverflow)?;
+    require!(after >= floor, EscrowError::MathOverflow);
     **market_ai.try_borrow_mut_lamports()? = after;
     **dest.try_borrow_mut_lamports()? = dest
         .lamports()
@@ -703,11 +1111,31 @@ pub struct Resolve<'info> {
     #[account(mut)]
     pub creator: Option<SystemAccount<'info>>,
     // ── USDC fee path ──
-    #[account(mut, seeds = [VAULT_SEED, market.key().as_ref()], bump)]
+    // Every one of these is constrained to the configured USDC mint AND to the
+    // expected owner. Without the owner checks the resolver — who for HOST
+    // markets IS the creator — could pass their own token account as
+    // `platform_token` and take the platform's cut on top of their own.
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, market.key().as_ref()],
+        bump,
+        token::mint = config.usdc_mint,
+        token::authority = market
+    )]
     pub vault_token: Option<Account<'info, TokenAccount>>,
-    #[account(mut)]
+    /// Must be owned by `config.platform_wallet` — receives the platform cut.
+    #[account(
+        mut,
+        token::mint = config.usdc_mint,
+        token::authority = config.platform_wallet
+    )]
     pub platform_token: Option<Account<'info, TokenAccount>>,
-    #[account(mut)]
+    /// Must be owned by `market.creator` — receives the creator cut.
+    #[account(
+        mut,
+        token::mint = config.usdc_mint,
+        token::authority = market.creator
+    )]
     pub creator_token: Option<Account<'info, TokenAccount>>,
     pub token_program: Option<Program<'info, Token>>,
 }
@@ -732,6 +1160,127 @@ pub struct Claim<'info> {
     pub vault_token: Option<Account<'info, TokenAccount>>,
     #[account(mut)]
     pub user_token: Option<Account<'info, TokenAccount>>,
+    pub token_program: Option<Program<'info, Token>>,
+}
+
+#[derive(Accounts)]
+pub struct VoidExpired<'info> {
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// Permissionless — anyone may rescue an abandoned market. Bettors still
+    /// pull their own refunds via `claim_refund`, so the only funds this can
+    /// move are the two bonds, and both go back to the keys that posted them.
+    pub signer: Signer<'info>,
+    /// Required only on the Disputed path — must equal `market.proposer`.
+    #[account(mut)]
+    pub proposer: Option<SystemAccount<'info>>,
+    /// Required only on the Disputed path — must equal `market.disputer`.
+    #[account(mut)]
+    pub disputer: Option<SystemAccount<'info>>,
+}
+
+#[derive(Accounts)]
+pub struct Propose<'info> {
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// Anyone. Pays the bond, which is why this must be `mut`.
+    #[account(mut)]
+    pub proposer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct Dispute<'info> {
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// Anyone. Matches the proposer's bond.
+    #[account(mut)]
+    pub disputer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct Finalize<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// Permissionless crank — settling an unchallenged assertion is a public
+    /// good, so anyone (in practice the cron) may trigger it.
+    pub signer: Signer<'info>,
+    /// Must equal `market.proposer`; receives the bond back.
+    #[account(mut)]
+    pub proposer: SystemAccount<'info>,
+    // ── SOL fee recipients ──
+    #[account(mut)]
+    pub platform_wallet: Option<SystemAccount<'info>>,
+    #[account(mut)]
+    pub creator: Option<SystemAccount<'info>>,
+    // ── USDC fee path — same owner/mint fencing as `Resolve` ──
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, market.key().as_ref()],
+        bump,
+        token::mint = config.usdc_mint,
+        token::authority = market
+    )]
+    pub vault_token: Option<Account<'info, TokenAccount>>,
+    #[account(
+        mut,
+        token::mint = config.usdc_mint,
+        token::authority = config.platform_wallet
+    )]
+    pub platform_token: Option<Account<'info, TokenAccount>>,
+    #[account(
+        mut,
+        token::mint = config.usdc_mint,
+        token::authority = market.creator
+    )]
+    pub creator_token: Option<Account<'info, TokenAccount>>,
+    pub token_program: Option<Program<'info, Token>>,
+}
+
+#[derive(Accounts)]
+pub struct Adjudicate<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = authority)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// The config authority (Squads multisig). The ONLY key that can decide a
+    /// disputed outcome, and only once a bond has been staked against it.
+    pub authority: Signer<'info>,
+    /// Must equal `market.proposer`.
+    #[account(mut)]
+    pub proposer: SystemAccount<'info>,
+    /// Must equal `market.disputer`.
+    #[account(mut)]
+    pub disputer: SystemAccount<'info>,
+    // ── SOL fee recipients ──
+    #[account(mut)]
+    pub platform_wallet: Option<SystemAccount<'info>>,
+    #[account(mut)]
+    pub creator: Option<SystemAccount<'info>>,
+    // ── USDC fee path — same owner/mint fencing as `Resolve` ──
+    #[account(
+        mut,
+        seeds = [VAULT_SEED, market.key().as_ref()],
+        bump,
+        token::mint = config.usdc_mint,
+        token::authority = market
+    )]
+    pub vault_token: Option<Account<'info, TokenAccount>>,
+    #[account(
+        mut,
+        token::mint = config.usdc_mint,
+        token::authority = config.platform_wallet
+    )]
+    pub platform_token: Option<Account<'info, TokenAccount>>,
+    #[account(
+        mut,
+        token::mint = config.usdc_mint,
+        token::authority = market.creator
+    )]
+    pub creator_token: Option<Account<'info, TokenAccount>>,
     pub token_program: Option<Program<'info, Token>>,
 }
 

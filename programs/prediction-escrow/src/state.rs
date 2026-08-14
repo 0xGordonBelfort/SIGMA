@@ -42,9 +42,20 @@ impl Side {
     }
 }
 
+/// Market lifecycle. HOST/COMMUNITY markets settle through the optimistic
+/// oracle: Open → Proposed → (Disputed) → Resolved|Voided. PRICE_PYTH markets
+/// skip straight to Resolved via `resolve`, since an on-chain oracle read needs
+/// no optimistic assumption.
+///
+/// NOTE: these u8 values are consumed by the TS decoder in
+/// src/lib/escrow/programs.ts — the two must be changed together.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace)]
 pub enum MarketStatus {
     Open,
+    /// An outcome has been proposed and the challenge window is running.
+    Proposed,
+    /// The proposal was challenged; awaiting adjudication.
+    Disputed,
     Resolved,
     Voided,
 }
@@ -95,6 +106,19 @@ pub struct Market {
     pub resolved_at: i64,
     pub status: MarketStatus,
     pub winning_side: WinningSide,
+    // ── Optimistic oracle ────────────────────────────────────────────────
+    /// The outcome asserted by `proposer`. `None` until someone proposes.
+    pub proposed_side: WinningSide,
+    /// Who asserted `proposed_side` and posted the bond. Default when unset.
+    pub proposer: Pubkey,
+    /// When the proposal landed — the challenge window runs from here.
+    pub proposed_at: i64,
+    /// Who challenged the proposal and matched the bond. Default when unset.
+    pub disputer: Pubkey,
+    /// Lamports of bond currently held on this PDA (proposer's, plus the
+    /// disputer's match). ALWAYS in lamports, even for USDC markets, and never
+    /// part of the pot — `debit_market_lamports` refuses to dip into it.
+    pub bond_lamports: u64,
     pub pool_yes: u64,
     pub pool_no: u64,
     /// Fee taken at resolve (platform + creator), snapshot.

@@ -43,6 +43,9 @@
     "react-dom": "^19.0.0",
     "@privy-io/react-auth": {
       "@farcaster/mini-app-solana": "^2.0.0"
+    },
+    "jito-ts": {
+      "@solana/web3.js": "$@solana/web3.js"
     }
   },
   "dependencies": {
@@ -54,6 +57,8 @@
     "@livekit/components-styles": "^1.1.4",
     "@prisma/client": "^5.22.0",
     "@privy-io/react-auth": "^3.23.1",
+    "@pythnetwork/hermes-client": "^3.1.0",
+    "@pythnetwork/pyth-solana-receiver": "^0.16.0",
     "@solana/spl-token": "^0.4.14",
     "@solana/wallet-adapter-base": "^0.9.23",
     "@solana/wallet-adapter-phantom": "^0.9.24",

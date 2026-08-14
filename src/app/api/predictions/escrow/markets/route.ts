@@ -19,8 +19,14 @@ import {
   Currency as CurrencyEnum,
   Resolution as ResolutionEnum,
 } from "@/lib/escrow/programs";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 
-const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+// Server-only override first, else the centralized network-aware endpoint.
+// NOT a hardcoded cluster: a deployment that sets only the NEXT_PUBLIC_* vars
+// would otherwise have clients creating markets on the configured cluster
+// while this route looked for their Market PDA on public devnet.
+const RPC = process.env.SOLANA_RPC_URL || SOLANA_RPC_URL;
 
 function slugify(q: string): string {
   const base = q
@@ -44,6 +50,17 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Each accepted POST writes a PredictionMarket + two outcome rows into the
+  // public feed, and every attempt costs two RPC reads before it can be
+  // rejected. Genuine creates are gated by an on-chain create fee, so a real
+  // user is nowhere near this — it bounds a looping client. Mirrors the
+  // suggest-market cap.
+  const gate = rateLimit(`escrow:market:${user.id}`, {
+    max: 20,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let body: Record<string, unknown>;
   try {

@@ -51,7 +51,25 @@ export const Currency = { SOL: 0, USDC: 1 } as const;
 export const Resolution = { PRICE_PYTH: 0, HOST: 1, COMMUNITY: 2 } as const;
 export const Comparator = { GTE: 0, LTE: 1 } as const;
 export const Side = { YES: 0, NO: 1 } as const;
-export const MarketStatus = { OPEN: 0, RESOLVED: 1, VOIDED: 2 } as const;
+/** Mirrors `MarketStatus` in programs/prediction-escrow/src/state.rs. The
+ *  optimistic oracle inserted PROPOSED/DISPUTED, which SHIFTED the values of
+ *  RESOLVED and VOIDED — change the two together or the app misreads settled
+ *  markets as open. */
+export const MarketStatus = {
+  OPEN: 0,
+  PROPOSED: 1,
+  DISPUTED: 2,
+  RESOLVED: 3,
+  VOIDED: 4,
+} as const;
+
+/** `MarketVoided.reason` codes from the program. */
+export const VoidReason = { ONE_SIDED: 1, ABANDONED: 2, ADJUDICATED: 3 } as const;
+
+/** Challenge window (seconds) — mirrors CHALLENGE_WINDOW_SECS in constants.rs. */
+export const CHALLENGE_WINDOW_SECS = 14_400;
+/** Proposer/disputer bond in lamports — mirrors PROPOSAL_BOND_LAMPORTS. */
+export const PROPOSAL_BOND_LAMPORTS = 50_000_000;
 export const WinningSide = { NONE: 0, YES: 1, NO: 2 } as const;
 
 export type SideStr = "YES" | "NO";
@@ -67,6 +85,11 @@ export const IX = {
   resolve: [246, 150, 236, 206, 108, 63, 58, 10],
   claim: [62, 198, 214, 193, 213, 159, 108, 210],
   claim_refund: [15, 16, 30, 161, 255, 228, 97, 60],
+  propose: [93, 253, 82, 168, 118, 33, 102, 90],
+  dispute: [216, 92, 128, 146, 202, 85, 135, 73],
+  finalize: [171, 61, 218, 56, 127, 115, 12, 217],
+  adjudicate: [220, 92, 1, 1, 229, 227, 143, 20],
+  void_expired: [179, 175, 239, 30, 9, 24, 238, 223],
   close_market: [88, 154, 248, 186, 48, 14, 123, 244],
 } as const;
 
@@ -332,13 +355,167 @@ export function ixClaim(a: ClaimArgs): TransactionInstruction {
   });
 }
 
+export interface VoidExpiredArgs {
+  /** Anyone — the rescue is permissionless. In practice the cron keypair. */
+  signer: PublicKey;
+  marketId?: number | bigint;
+  market?: PublicKey;
+  /** Required only when the market is DISPUTED — bonds go back to these. */
+  proposer?: PublicKey;
+  disputer?: PublicKey;
+}
+
+/** Void a market nobody rescued: still OPEN past `resolves_at + 72h` (no one
+ *  proposed), or DISPUTED past the adjudication grace (the authority never
+ *  ruled). Bettors then pull refunds via `claim_refund`. */
+export function ixVoidExpired(a: VoidExpiredArgs): TransactionInstruction {
+  const market = a.market ?? deriveMarket(a.marketId!)[0];
+  return new TransactionInstruction({
+    programId: PREDICTION_ESCROW_PROGRAM_ID,
+    keys: [
+      mut(market),
+      signer(a.signer),
+      a.proposer ? mut(a.proposer) : ro(none()),
+      a.disputer ? mut(a.disputer) : ro(none()),
+    ],
+    data: disc("void_expired"),
+  });
+}
+
+/* ── Optimistic oracle ──────────────────────────────────────────────────── */
+
+export interface ProposeArgs {
+  /** Anyone, once `resolvesAt` has passed. Posts PROPOSAL_BOND_LAMPORTS. */
+  proposer: PublicKey;
+  marketId?: number | bigint;
+  market?: PublicKey;
+  outcome: SideStr;
+}
+
+/** Assert the outcome of a HOST/COMMUNITY market, opening the 4h challenge
+ *  window. The bond is forfeited if adjudication finds the assertion wrong. */
+export function ixPropose(a: ProposeArgs): TransactionInstruction {
+  const market = a.market ?? deriveMarket(a.marketId!)[0];
+  return new TransactionInstruction({
+    programId: PREDICTION_ESCROW_PROGRAM_ID,
+    keys: [mut(market), signerMut(a.proposer), ro(SystemProgram.programId)],
+    data: Buffer.concat([
+      disc("propose"),
+      u8(a.outcome === "YES" ? Side.YES : Side.NO),
+    ]),
+  });
+}
+
+export interface DisputeArgs {
+  /** Anyone, inside the challenge window. Matches the proposer's bond. */
+  disputer: PublicKey;
+  marketId?: number | bigint;
+  market?: PublicKey;
+}
+
+/** Challenge a proposed outcome, sending the market to adjudication. */
+export function ixDispute(a: DisputeArgs): TransactionInstruction {
+  const market = a.market ?? deriveMarket(a.marketId!)[0];
+  return new TransactionInstruction({
+    programId: PREDICTION_ESCROW_PROGRAM_ID,
+    keys: [mut(market), signerMut(a.disputer), ro(SystemProgram.programId)],
+    data: disc("dispute"),
+  });
+}
+
+export interface FinalizeArgs {
+  /** Permissionless crank — in practice the cron. */
+  signer: PublicKey;
+  marketId?: number | bigint;
+  market?: PublicKey;
+  currency: CurrencyStr;
+  /** Must equal the on-chain `proposer`; gets the bond back. */
+  proposer: PublicKey;
+  platformWallet?: PublicKey;
+  creator?: PublicKey;
+  platformToken?: PublicKey;
+  creatorToken?: PublicKey;
+}
+
+/** Settle an unchallenged proposal once the 4h window closes. */
+export function ixFinalize(a: FinalizeArgs): TransactionInstruction {
+  const [config] = deriveConfig();
+  const market = a.market ?? deriveMarket(a.marketId!)[0];
+  const [vault] = deriveVault(market);
+  const isUsdc = a.currency === "USDC";
+  return new TransactionInstruction({
+    programId: PREDICTION_ESCROW_PROGRAM_ID,
+    keys: [
+      ro(config),
+      mut(market),
+      signer(a.signer),
+      mut(a.proposer),
+      !isUsdc && a.platformWallet ? mut(a.platformWallet) : ro(none()),
+      !isUsdc && a.creator ? mut(a.creator) : ro(none()),
+      isUsdc ? mut(vault) : ro(none()),
+      isUsdc && a.platformToken ? mut(a.platformToken) : ro(none()),
+      isUsdc && a.creatorToken ? mut(a.creatorToken) : ro(none()),
+      isUsdc ? ro(TOKEN_PROGRAM_ID) : ro(none()),
+    ],
+    data: disc("finalize"),
+  });
+}
+
+export interface AdjudicateArgs {
+  /** MUST be the Config authority — the only key that can rule on a dispute. */
+  authority: PublicKey;
+  marketId?: number | bigint;
+  market?: PublicKey;
+  currency: CurrencyStr;
+  proposer: PublicKey;
+  disputer: PublicKey;
+  /** `undefined` → void the market and return both bonds. */
+  outcome?: SideStr;
+  platformWallet?: PublicKey;
+  creator?: PublicKey;
+  platformToken?: PublicKey;
+  creatorToken?: PublicKey;
+}
+
+/** Rule on a disputed market. Both bonds go to whichever party was right; an
+ *  omitted outcome voids the market and returns both bonds intact. */
+export function ixAdjudicate(a: AdjudicateArgs): TransactionInstruction {
+  const [config] = deriveConfig();
+  const market = a.market ?? deriveMarket(a.marketId!)[0];
+  const [vault] = deriveVault(market);
+  const isUsdc = a.currency === "USDC";
+  // Option<Side>
+  const outcomeBytes =
+    a.outcome == null
+      ? Buffer.from([0])
+      : Buffer.concat([
+          Buffer.from([1]),
+          u8(a.outcome === "YES" ? Side.YES : Side.NO),
+        ]);
+  return new TransactionInstruction({
+    programId: PREDICTION_ESCROW_PROGRAM_ID,
+    keys: [
+      ro(config),
+      mut(market),
+      signer(a.authority),
+      mut(a.proposer),
+      mut(a.disputer),
+      !isUsdc && a.platformWallet ? mut(a.platformWallet) : ro(none()),
+      !isUsdc && a.creator ? mut(a.creator) : ro(none()),
+      isUsdc ? mut(vault) : ro(none()),
+      isUsdc && a.platformToken ? mut(a.platformToken) : ro(none()),
+      isUsdc && a.creatorToken ? mut(a.creatorToken) : ro(none()),
+      isUsdc ? ro(TOKEN_PROGRAM_ID) : ro(none()),
+    ],
+    data: Buffer.concat([disc("adjudicate"), outcomeBytes]),
+  });
+}
+
 export interface ResolveArgs {
   signer: PublicKey;
   marketId?: number | bigint;
   market?: PublicKey;
   currency: CurrencyStr;
-  /** HOST markets only: the winning side the resolver declares. */
-  hostOutcome?: SideStr;
   /** PRICE_PYTH markets only: the verified PriceUpdateV2 account. */
   priceUpdate?: PublicKey;
   /** Fee recipients (SOL): platform wallet + market creator. */
@@ -355,15 +532,10 @@ export function ixResolve(a: ResolveArgs): TransactionInstruction {
   const [vault] = deriveVault(market);
   const isUsdc = a.currency === "USDC";
 
-  // Option<Side> host_outcome
-  const hostByte =
-    a.hostOutcome == null
-      ? Buffer.from([0])
-      : Buffer.concat([
-          Buffer.from([1]),
-          u8(a.hostOutcome === "YES" ? Side.YES : Side.NO),
-        ]);
-  const data = Buffer.concat([disc("resolve"), hostByte]);
+  // `resolve` no longer takes an outcome argument: it is the PRICE_PYTH-only
+  // path and reads the winner from the oracle. HOST/COMMUNITY markets settle
+  // through propose → finalize (or adjudicate) instead.
+  const data = disc("resolve");
 
   const keys: Key[] = [
     ro(config),
@@ -457,6 +629,13 @@ export interface MarketAccount {
   resolvedAt: bigint;
   status: number;
   winningSide: number;
+  /** Optimistic oracle. `proposedSide` is WinningSide.NONE until proposed, and
+   *  `proposer`/`disputer` are the default pubkey while unset. */
+  proposedSide: number;
+  proposer: PublicKey;
+  proposedAt: bigint;
+  disputer: PublicKey;
+  bondLamports: bigint;
   poolYes: bigint;
   poolNo: bigint;
   feeTotal: bigint;
@@ -502,6 +681,13 @@ export function decodeMarket(data: Buffer | Uint8Array): MarketAccount | null {
   const resolvedAt = i64();
   const status = u8r();
   const winningSide = u8r();
+  // Optimistic-oracle block — sits between winning_side and pool_yes in the
+  // Rust struct, so it MUST be read here or every field below is garbage.
+  const proposedSide = u8r();
+  const proposer = pk();
+  const proposedAt = i64();
+  const disputer = pk();
+  const bondLamports = u64();
   const poolYes = u64();
   const poolNo = u64();
   const feeTotal = u64();
@@ -521,6 +707,11 @@ export function decodeMarket(data: Buffer | Uint8Array): MarketAccount | null {
     resolvedAt,
     status,
     winningSide,
+    proposedSide,
+    proposer,
+    proposedAt,
+    disputer,
+    bondLamports,
     poolYes,
     poolNo,
     feeTotal,

@@ -25,6 +25,7 @@ import {
   Side,
 } from "@/lib/escrow/programs";
 import { verifyPlaceBetTx } from "@/lib/escrow/verifyTx";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 
 // Server-only override first, else the centralized network-aware endpoint.
@@ -44,6 +45,16 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Every attempt costs a tx fetch plus two account reads BEFORE the dedupe
+  // can reject it, so replaying signatures is a cheap way to burn the app's
+  // RPC quota. A real bettor signs a wallet tx per bet — this is far above
+  // that rate and only bounds a looping client.
+  const gate = rateLimit(`escrow:bet:${user.id}`, {
+    max: 60,
+    windowMs: 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let body: Record<string, unknown>;
   try {

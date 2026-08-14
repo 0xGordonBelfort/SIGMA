@@ -14,11 +14,20 @@
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { Prisma } from "@prisma/client";
+import { Prisma, type PredictionStatus } from "@prisma/client";
 import { requireAdmin } from "@/lib/admin";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
+
+// Settled is settled. Once a market reaches one of these, payouts have
+// been computed against it (and, for escrow markets, written to chain
+// where the Anchor program hard-rejects re-resolution) — so there is no
+// honest way to walk it back to OPEN from an admin form.
+const TERMINAL_STATUSES: ReadonlySet<PredictionStatus> = new Set([
+  "RESOLVED",
+  "CANCELLED",
+]);
 
 const OutcomeEditSchema = z.object({
   id: z.string().min(1),
@@ -70,8 +79,10 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // Keep the admin identity — status transitions get an audit line.
+  let admin: Awaited<ReturnType<typeof requireAdmin>>;
   try {
-    await requireAdmin();
+    admin = await requireAdmin();
   } catch {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
@@ -109,6 +120,54 @@ export async function PATCH(
     }
   }
 
+  // ── Status-transition guard ──────────────────────────────────────
+  // The body can carry a status and nothing here looked at where the
+  // market currently IS, so an admin could flip a RESOLVED market back
+  // to OPEN — desyncing the app from settled payouts and, on escrow
+  // markets, from on-chain truth the Anchor program will never let us
+  // re-write. The edit form posts the WHOLE form on every save, so an
+  // unchanged status is a no-op we drop silently; only a real
+  // transition is judged here.
+  const current = await prisma.predictionMarket.findUnique({
+    where: { id },
+    select: { status: true, escrowAddress: true },
+  });
+  if (!current) {
+    return NextResponse.json(
+      { error: "NOT_FOUND", message: "Market not found." },
+      { status: 404 }
+    );
+  }
+  const statusChange =
+    data.status !== undefined && data.status !== current.status
+      ? data.status
+      : null;
+  if (statusChange) {
+    // On-chain markets: this column is a MIRROR of the escrow account,
+    // maintained by the resolve/settle path. Chain is authoritative, so
+    // there is no admin edit of it that isn't a lie — reject every one,
+    // in either direction, terminal or not.
+    if (current.escrowAddress) {
+      return NextResponse.json(
+        {
+          error: "ONCHAIN_STATUS_READONLY",
+          message:
+            "This market is escrow-backed — its status mirrors the on-chain account and can't be hand-edited. Settle it through the escrow program instead.",
+        },
+        { status: 409 }
+      );
+    }
+    if (TERMINAL_STATUSES.has(current.status)) {
+      return NextResponse.json(
+        {
+          error: "TERMINAL_STATUS",
+          message: `This market is already ${current.status.toLowerCase()} — a settled market can't be moved back to ${statusChange.toLowerCase()}.`,
+        },
+        { status: 409 }
+      );
+    }
+  }
+
   try {
     const updated = await prisma.$transaction(async (tx) => {
       const marketUpdate: Prisma.PredictionMarketUpdateInput = {};
@@ -120,7 +179,9 @@ export async function PATCH(
       if (data.category !== undefined) marketUpdate.category = data.category;
       if (data.marketType !== undefined)
         marketUpdate.marketType = data.marketType;
-      if (data.status !== undefined) marketUpdate.status = data.status;
+      // Only a vetted, genuinely-different status reaches the row (see
+      // the guard above); a resubmitted identical value writes nothing.
+      if (statusChange) marketUpdate.status = statusChange;
       if (data.closesAt !== undefined)
         marketUpdate.closesAt = new Date(data.closesAt);
       if (data.resolvesAt !== undefined)
@@ -171,6 +232,15 @@ export async function PATCH(
 
       return market;
     });
+
+    // Audit trail: a hand-moved lifecycle stage is the one edit here
+    // that changes what users are told about money, so it leaves a
+    // record of who moved it and from where.
+    if (statusChange) {
+      console.warn(
+        `[admin/prediction-markets PATCH] status ${current.status} -> ${statusChange} on market ${id} by admin ${admin.id} (@${admin.username})`
+      );
+    }
 
     return NextResponse.json({ ok: true, id: updated.id });
   } catch (err) {

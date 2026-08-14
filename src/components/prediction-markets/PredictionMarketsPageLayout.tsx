@@ -33,7 +33,7 @@ import {
   useWideDesktop,
 } from "@/components/dock/DockUxContext";
 import { DockMarketSemiView } from "@/components/dock/DockSemiExpanded";
-import { useEscrow } from "@/lib/escrow/useEscrow";
+import { useEscrow, type CreateMarketResult } from "@/lib/escrow/useEscrow";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
 import {
   LivePredictionCard,
@@ -54,6 +54,46 @@ import {
 } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { marketToCueVM } from "@/components/cuecards/adapters";
+
+// Records an already-created on-chain market in the DB. Same contract as
+// mirrorEscrowBet (src/lib/escrow/mirrorBet.ts): by the time this runs the
+// creator has ALREADY signed and paid the create fee, so a failed mirror can
+// never pass silently — the market would exist on-chain, funded, with no row
+// anywhere in the app (the hazard markets/route.ts calls out at its slug retry).
+//
+// Transient failures — network, and 5xx including the 502
+// VERIFICATION_UNAVAILABLE the route returns when the RPC is unreachable — are
+// retried with a short backoff. Deterministic 4xx rejections are not.
+const MIRROR_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 1_200;
+
+/** Throws with a SHORT failure detail; the call site composes the user copy. */
+async function mirrorEscrowMarket(
+  payload: Record<string, unknown>
+): Promise<void> {
+  let lastDetail = "network error";
+  for (let attempt = 0; attempt < MIRROR_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * attempt));
+    }
+    try {
+      const res = await fetch("/api/predictions/escrow/markets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) return;
+      const body = (await res.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      lastDetail = body?.error ?? `HTTP ${res.status}`;
+      if (res.status < 500) break;
+    } catch {
+      lastDetail = "network error";
+    }
+  }
+  throw new Error(lastDetail);
+}
 
 export function PredictionMarketsPageLayout({
   markets,
@@ -104,31 +144,55 @@ export function PredictionMarketsPageLayout({
   // ── Parimutuel create flow — wallet-signed create_market + persist. ──
   const router = useRouter();
   const escrow = useEscrow();
+  // A create whose on-chain leg landed but whose DB mirror failed. Held so the
+  // composer's re-submit retries ONLY the mirror — re-running createMarket
+  // would charge the create fee a second time and orphan the first market.
+  const pendingMirror = useRef<{
+    res: CreateMarketResult;
+    payload: CreateMarketPayload;
+  } | null>(null);
   const handleCreateMarket = useCallback(
     async (payload: CreateMarketPayload) => {
-      const res = await escrow.createMarket({
-        currency: payload.currency,
-        resolution:
-          payload.resolutionKind === "PRICE_PYTH" ? "PRICE_PYTH" : "HOST",
-        feedId: payload.pythFeedId ?? new Uint8Array(32),
-        comparator: payload.comparator ?? "GTE",
-        thresholdE6: payload.thresholdUsd
-          ? Math.round(payload.thresholdUsd * 1e6)
-          : 0,
-        durationSecs: payload.durationSeconds,
-      });
+      // On a retry the STORED payload is what gets mirrored, not the current
+      // form — the on-chain market was created with those params, so anything
+      // else would desync the row from the chain.
+      const pending = pendingMirror.current;
+      const created = pending?.payload ?? payload;
+      const res =
+        pending?.res ??
+        (await escrow.createMarket({
+          currency: payload.currency,
+          resolution:
+            payload.resolutionKind === "PRICE_PYTH" ? "PRICE_PYTH" : "HOST",
+          feedId: payload.pythFeedId ?? new Uint8Array(32),
+          comparator: payload.comparator ?? "GTE",
+          thresholdE6: payload.thresholdUsd
+            ? Math.round(payload.thresholdUsd * 1e6)
+            : 0,
+          durationSecs: payload.durationSeconds,
+        }));
       // Persist the off-chain row so the card mapper shows it.
-      await fetch("/api/predictions/escrow/markets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+      try {
+        await mirrorEscrowMarket({
           marketId: res.marketId,
           signature: res.signature,
-          question: payload.question,
-          imageUrl: payload.imageUrl ?? null,
-          durationSeconds: payload.durationSeconds,
-        }),
-      });
+          question: created.question,
+          imageUrl: created.imageUrl ?? null,
+          durationSeconds: created.durationSeconds,
+        });
+      } catch (mirrorErr) {
+        // Throwing keeps the composer OFF its success state (no receipt for a
+        // market the app can't show) while leaving the drawer open — its own
+        // error line is the retry affordance. Never imply the create failed:
+        // the fee is paid and the market is live on-chain.
+        pendingMirror.current = { res, payload: created };
+        throw new Error(
+          `Market created on-chain — Sigma couldn't record it (${
+            mirrorErr instanceof Error ? mirrorErr.message : "sync failed"
+          }). Create again to retry the sync — you won't be charged twice.`
+        );
+      }
+      pendingMirror.current = null;
       router.refresh();
       // Hand the confirmed signature back so the composer's success
       // state renders the REAL on-chain receipt (tx + explorer link).

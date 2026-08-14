@@ -52,7 +52,7 @@ import { ParimutuelBetSheet } from "./ParimutuelBetSheet";
 import { ParimutuelOddsStrip } from "./ParimutuelOdds";
 import {
   ParimutuelClaimButton,
-  ParimutuelResolveControl,
+  ParimutuelSettlementControl,
 } from "./ParimutuelActions";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import { mirrorEscrowBet } from "@/lib/escrow/mirrorBet";
@@ -695,8 +695,13 @@ export function InlineTrade({
           winningSide={market.winningSide}
           voided={market.voided ?? false}
         />
+        {/* Optimistic-oracle settlement surface — propose / dispute / finalize
+            / adjudicate. Self-gates off the Market PDA (the DB-derived
+            `pmResolved` only keeps it from mounting on markets the mirror has
+            already settled), so it renders nothing while the market is still
+            running. */}
         {!pmResolved && market.escrowAddress && (
-          <ParimutuelResolveControl
+          <ParimutuelSettlementControl
             escrowAddress={market.escrowAddress}
             currency={market.currency ?? "SOL"}
           />

@@ -29,7 +29,16 @@ export async function getOpenPredictionMarkets(): Promise<
   let markets: LivePredictionCardData[] = [];
   try {
     const rows = (await prisma.predictionMarket.findMany({
-      where: { status: "OPEN" },
+      where: {
+        status: "OPEN",
+        // Same read-side expiry guard as /api/prediction-markets/open —
+        // these are two entry points to one concept ("the open feed") and
+        // must agree. status alone lags reality because the OPEN ->
+        // CLOSED transition happens on the resolver cron's cadence, not
+        // at closesAt; without this an expired market renders as an open,
+        // bettable card. DB status is not written here.
+        closesAt: { gt: new Date() },
+      },
       orderBy: [
         { volumeUsdc: "desc" },
         { betCount: "desc" },
@@ -226,6 +235,10 @@ function toCardData(
     imageUrl: m.imageUrl,
     category: m.category,
     marketType: m.marketType,
+    // Lifecycle stage — mirrors /api/prediction-markets/open so the
+    // card's timing label reads real state instead of inferring
+    // resolution from a passed closesAt.
+    status: m.status,
     closesAt: m.closesAt.toISOString(),
     volumeUsdc: m.volumeUsdc.toString(),
     liquidityUsdc: m.liquidityUsdc ? m.liquidityUsdc.toString() : null,

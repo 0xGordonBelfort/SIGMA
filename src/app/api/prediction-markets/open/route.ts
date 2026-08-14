@@ -87,7 +87,17 @@ interface CardChartPoint {
 export async function GET() {
   try {
     const rows = (await prisma.predictionMarket.findMany({
-      where: { status: "OPEN" },
+      where: {
+        status: "OPEN",
+        // Read-side expiry guard. NOTHING flips a row OPEN -> CLOSED at
+        // the instant closesAt passes — the resolver cron does it on its
+        // own cadence — so a status-only filter served markets whose
+        // trading window shut weeks ago as live, bettable cards. The
+        // predicate keeps the feed honest in the window between the
+        // close time and the cron run; the cron still owns the DB
+        // status transition (never written here).
+        closesAt: { gt: new Date() },
+      },
       orderBy: [
         { volumeUsdc: "desc" },
         { betCount: "desc" },
@@ -202,6 +212,11 @@ export async function GET() {
         imageUrl: m.imageUrl,
         category: m.category,
         marketType: m.marketType,
+        // Lifecycle stage — the card's timing label reads this instead
+        // of inferring resolution from the clock. Always "OPEN" out of
+        // this feed, but shipping it keeps the payload shape complete
+        // for consumers that reuse these rows after a status change.
+        status: m.status,
         createdAt: m.createdAt.toISOString(),
         createdBy: m.createdBy
           ? {
