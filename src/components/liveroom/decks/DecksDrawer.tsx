@@ -377,15 +377,14 @@ type Subject =
       kind: "token";
       launch: FakeSigmaLaunch;
       tone: "green" | "blue";
-      /** FULL-BLEED CHART MODE (founder 2026-08-13). Set only when the detail
-       *  was opened by the room's bottom-bar BOLT (`DeckTarget.via === "bolt"`).
-       *  There the bolt's own tap 2 is the purchase, so this view drops the Buy
-       *  CTA and its footer strip and hands the whole region to the chart, with
-       *  the key metrics overlaid on blurred plates instead of sitting in a
-       *  grid below the fold. It rides on the SUBJECT, not on drawer-level
-       *  state, so it can never desync from the thing on screen: tapping any
-       *  card builds a Subject without it and gets the CTA layout back. */
-      chartOnly?: boolean;
+      /* ⚠️ `chartOnly` is GONE (founder 2026-08-14). It existed to give the
+         BOLT'S route — and only that route — a full-bleed chart with no Buy
+         CTA. The founder hit the CTA on the ordinary route (Decks → token row →
+         detail) and removed it everywhere: "Remove that large Buy button
+         completely. We'll handle buying through the lightning bolt in the
+         bottom nav." With the CTA gone on every path, a flag that only ever
+         meant "no CTA here" can no longer be false in any way that shows, so it
+         is deleted rather than left as a branch nothing can take. */
     }
   | { kind: "market"; market: DeckMarket }
   | { kind: "pool"; pool: DeckPool };
@@ -536,16 +535,15 @@ export function DecksDrawer({
       case "token": {
         setTab("creator");
         const tok = findTok(target.ticker);
-        // `via: "bolt"` → the full-bleed chart layout (see Subject.chartOnly).
-        // Only the bolt sets it; the top bar's "Trade $TICKER" chip and the
-        // pinned/overlay bubbles use this same case and keep the Buy CTA,
-        // because for them the CTA is the only forward action there is.
+        // Every caller of this case — the bolt, the top bar's "Trade $TICKER"
+        // chip, a pinned/overlay bubble — now lands on the SAME detail view:
+        // one full-height chart, no Buy CTA (founder 2026-08-14). The old
+        // `chartOnly: target.via === "bolt"` branch is gone with the CTA.
         if (tok)
           setDetail({
             kind: "token",
             launch: tok,
             tone: "green",
-            chartOnly: target.via === "bolt",
           });
         break;
       }
@@ -796,6 +794,14 @@ export function DecksDrawer({
     if (s.kind === "token") setDexSelectedMint(s.launch.mint);
     setDetail(s);
   };
+  /* Detail → the Swap tab. STILL REACHABLE, but from ONE place now: the
+     prediction-market detail's "Trade" footer, which passes `null`.
+     ⚠️ The token detail's "Buy $TICKER" CTA was the only caller that ever
+     passed a real launch (founder 2026-08-14 removed it), so `swapToken` can
+     no longer be anything but null and SwapPanel always opens on its own
+     default rather than pre-filled with a token. The parameter is kept — it is
+     the honest signature of "open Swap on this token" — but nothing exercises
+     it today; if the deferred small buy control lands, it is the hook. */
   const goSwap = (launch: FakeSigmaLaunch | null) => {
     setSwapToken(launch);
     setDetail(null);
@@ -824,14 +830,31 @@ export function DecksDrawer({
         >
           {contentMounted && (
             <>
-              {/* Charcoal blurred gradient scrim — matches ChatDrawer. */}
+              {/* Charcoal blurred gradient scrim — matches ChatDrawer.
+                  SOLID BOTTOM EDGE (founder 2026-08-14). The drawer's panels
+                  paint no background of their own, so this scrim is the ONLY
+                  thing between the reader and the speaker grid behind it. At
+                  0.92 the old bottom stop still let 8% of the avatars through,
+                  and the drawer's last ~17px — the strip below the final row,
+                  sitting directly above the action bar — has no card art or
+                  text over it, so that leak read as a see-through GAP between
+                  the drawer and the footer nav.
+                  The fix is colour only, no geometry: the bottom band is now
+                  fully opaque #18181B — the EXACT frame background the room
+                  paints in the 96px band under the drawer — so the drawer ends
+                  on a solid edge that continues seamlessly into the bar's band.
+                  It ramps back to the authored 0.92/0.58 blur by 48px, so the
+                  rest of the drawer keeps its charcoal see-through look and
+                  there is no visible seam. Still inside `contentMounted`, still
+                  on the sliding panel: a CLOSED drawer paints nothing, and the
+                  slide is untouched. */}
               <div
                 className="absolute inset-0 pointer-events-none"
                 aria-hidden
                 style={{
                   zIndex: -1,
                   background:
-                    "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+                    "linear-gradient(0deg, rgb(24,24,27) 0px, rgb(24,24,27) 24px, rgba(24,24,27,0.92) 48px, rgba(24,24,27,0.58) 100%)",
                   backdropFilter: "blur(6px)",
                   WebkitBackdropFilter: "blur(6px)",
                 }}
@@ -1009,11 +1032,10 @@ export function DecksDrawer({
                   ) : (
                     <DetailView
                       subject={detail}
+                      // Only the MARKET (prediction) detail still calls this —
+                      // the token detail's Buy CTA, the other caller, was
+                      // removed on 2026-08-14. See goSwap.
                       onTrade={goSwap}
-                      // Bolt-opened → full-bleed chart, no CTA footer.
-                      chartOnly={
-                        detail.kind === "token" && detail.chartOnly === true
-                      }
                       // Only ever the marker for the token ON SCREEN — a fill
                       // against one mint must not draw over another's chart.
                       buyMarker={
@@ -3447,43 +3469,22 @@ function DetailView({
   subject,
   onTrade,
   buyMarker,
-  chartOnly = false,
 }: {
   // Pools route to AddLiquidityView, so this view only handles token / market.
   subject: Exclude<Subject, { kind: "pool" }>;
-  // Receives the token being bought (or null for a market) so the Swap it opens
-  // is pre-filled with THIS token, not a hardcoded default.
+  /** Opens the Swap tab. Fired ONLY by the market (prediction) detail's
+   *  "Trade" footer, which passes null — the token detail has no CTA of any
+   *  kind since 2026-08-14 (see the token branch below). */
   onTrade: (launch: FakeSigmaLaunch | null) => void;
   /** A CONFIRMED bolt buy against THIS token — pre-matched by the drawer. */
   buyMarker?: DeckBuyMarker | null;
-  /** ── FULL-BLEED CHART (founder 2026-08-13) ────────────────────────────
-   *  "Make the chart full bleed — remove the Buy button and any extra tools
-   *   at the bottom. The chart should take up the full available space. Keep
-   *   the market cap, volume and other key metrics visible."
-   *
-   *  True ONLY on the route the founder framed it for: a detail opened by the
-   *  room's bottom-bar BOLT (DeckTarget `via: "bolt"` → Subject.chartOnly).
-   *  On that route the bolt's second tap IS the purchase, so the Buy CTA is
-   *  not a control being taken away — it is a second, DIFFERENT action
-   *  (CTA → the Swap tab) sitting under a confirm the user has already armed.
-   *  Every other entry path keeps the CTA; see Subject.chartOnly.
-   *
-   *  What this does, precisely:
-   *    · drops the `shrink-0` footer + Buy CTA (69px at every size),
-   *    · drops the scroller, so the chart is no longer a sliver of a taller
-   *      box with the numbers parked below an invisible fold,
-   *    · hands the WHOLE region to the chart (`flex-1 min-h-0`),
-   *    · re-prints the metrics as blurred plates OVER the chart — the room
-   *      chart's own overlay idiom — so nothing is lost, only moved. */
-  chartOnly?: boolean;
+  /* ⚠️ NO `chartOnly` PROP ANY MORE (founder 2026-08-14). It used to single
+     out the bolt's route for the full-bleed, no-CTA chart. The token detail is
+     now that layout on EVERY route, so the flag had exactly one possible value
+     and is deleted instead of being left as an unreachable branch. */
 }) {
   const isToken = subject.kind === "token";
-  // Guarded on `isToken`: a market detail has no full ChartSurface to bleed
-  // (it draws a LaunchMiniChart) and its footer says "Trade", not "Buy $X",
-  // so it keeps its CTA no matter what is passed.
-  const fullBleed = isToken && chartOnly;
   const series = isToken ? subject.launch.chartSeries : subject.market.series;
-  const tone = isToken ? subject.tone : "green";
   /* Chart identity for the full ChartSurface (seed drives the synthetic
      OHLC/line exactly like the room's Chart mode) — PLUS the four metric
      fields ChartToken already carries.
@@ -3606,10 +3607,10 @@ function DetailView({
     <div className="flex-1 min-h-0 flex flex-col">
       {/* No back arrow — clicking the DEX (or any) tab returns to the bubbles. */}
       {subject.kind === "token" ? (
-        // ONE layout for both routes now — a plain flex column, no scroller.
-        // It used to fork: FULL BLEED took the whole region, while the CTA
-        // route was an `overflow-y-auto` scroller with the chart pinned to the
-        // visible height and a 206px stats grid parked below the fold
+        // ONE layout for every route — a plain flex column, no scroller, no
+        // footer. It used to fork: FULL BLEED took the whole region, while the
+        // CTA route was an `overflow-y-auto` scroller with the chart pinned to
+        // the visible height and a 206px stats grid parked below the fold
         // (measured: clientHeight 263 vs scrollHeight 469 at 1440×790).
         // That grid is gone — its Market cap / 24h / Price / 24h volume /
         // Holders cells are the very figures the chart now prints in its own
@@ -3617,19 +3618,36 @@ function DetailView({
         // numbers twice through two different formatter sets. With nothing
         // left below the fold the scroller is dead weight, so both routes are
         // the same non-scrolling column and the chart takes the region.
+        //
+        // ── AND NOTHING BELOW IT (founder 2026-08-14) ─────────────────────
+        // "When you open a token in the DEX drawer, there's a huge Buy button
+        //  taking up space at the bottom. Remove that large Buy button
+        //  completely. We'll handle buying through the lightning bolt in the
+        //  bottom nav."
+        // The `shrink-0` footer + 48px "Buy $TICKER" CTA — 69px measured at
+        // 1440×790 — used to sit under this column on every route except the
+        // bolt's. It is deleted for ALL of them, and the space is not
+        // re-spent: this column is `flex-1 min-h-0`, so the chart simply grows
+        // into it (109.8px → 178.8px, measured). No replacement control was
+        // added — the founder deferred the small hover-corner buy control
+        // explicitly ("If needed, we can add a small, subtle buy control
+        // later … but for now just remove the giant button").
         <div className="flex-1 min-h-0 flex flex-col">
           {/* Chart — the app's FULL ChartSurface: green line + grid + the same
               top-bar tools (drawing / indicators / chart type + timeframe) as
               the room's expanded chart view. Opens on the green line
               (initialChartType="line").
-              `flex-1 min-h-0` on BOTH routes: it takes the region's real
-              height, whatever that is, and NO min-height floor, because a floor
-              taller than the drawer is exactly what clipped the chart before.
-              The CTA route's old `h-full min-h-[200px]` measured the SAME 263px
-              here at 1440×790 (it was h-full of the scroller) but carried that
-              200px floor, so on a short viewport it could out-size its box
-              again — and it only ever needed a fixed height to push the stats
-              grid below the fold, which no longer exists.
+              `flex-1 min-h-0`: it takes the region's real height, whatever
+              that is, and NO min-height floor, because a floor taller than the
+              drawer is exactly what clipped the chart before. The old
+              `h-full min-h-[200px]` measured the SAME 263px here at 1440×790
+              (it was h-full of the scroller) but carried that 200px floor, so
+              on a short viewport it could out-size its box again — and it only
+              ever needed a fixed height to push the stats grid below the fold,
+              which no longer exists.
+              This is now the ONLY thing in the token detail, so it also
+              inherits the 69px the Buy CTA's footer used to hold: measured
+              109.8px → 178.8px at 1440×790 (2026-08-14).
               pl-2.5 gives the chart the SAME 10px left cushion as the + icon in
               the toolbar above (the toolbar row is px-2.5) so the line doesn't
               bleed into the drawer edge and lines up with the other UI. */}
@@ -3652,17 +3670,19 @@ function DetailView({
               // also tells the surface to hang that header off the arrow's own
               // row (last child, so the tools slide it right when they open).
               // Stacking them was tried and is impossible here — 21px header +
-              // 28px arrow + 23px strip does not fit the 78px this chart gets
-              // on the CTA route at 1440×790, and the arrow landed on the strip.
+              // 28px arrow + 23px strip did not fit the 78px this chart used to
+              // get at 1440×790, and the arrow landed on the strip. Removing the
+              // Buy CTA gave the chart that space back, but the arrangement
+              // stands: the drawer is a 520px-wide phone frame and this region
+              // shrinks again on a shorter room.
               cornerControls
               // The chart-type dropdown PORTALS out of this sheet (fixed,
               // z-[210]). It has to: the drawer SHELL is `overflow-hidden` and
               // the room frame clips everything, so an in-flow panel opening
-              // off a 147px-tall chart is cut off by the shell. On the CTA
-              // route the Buy button — a `shrink-0` footer directly below the
-              // chart — also covered the panel's bottom row (the timeframe
-              // cycle); elementFromPoint on it returned the CTA. Portaling is
-              // what makes the timeframe row reachable at all at that height.
+              // off a 147px-tall chart is cut off by the shell. (It also used
+              // to be covered from below by the Buy CTA's `shrink-0` footer —
+              // elementFromPoint on the timeframe row returned the CTA — but
+              // that footer is gone; the shell clip alone still requires this.)
               portalMenus
               // CANDLES → the Docking Station's own semi-expanded trading
               // card, mounted whole: its MCap/24h price header, its range
@@ -3736,11 +3756,14 @@ function DetailView({
                     still reads over a green line or a green candle.
 
                     The band is 58% — the same eyeline HostTradeBubbles puts a
-                    BUY on — but CLAMPED off the bottom: the CTA route gives
-                    this chart 77.8px at 1440×790, where a flat 58% lands the
-                    disc's bottom edge 0.8px INTO the Price / 24h Vol /
-                    Holders strip. `min()` keeps 58% on every normal height
-                    and only lifts the mark on the short one. */}
+                    BUY on — but CLAMPED off the bottom: with the Buy CTA in
+                    place this chart got 77.8px at 1440×790, where a flat 58%
+                    lands the disc's bottom edge 0.8px INTO the Price / 24h Vol
+                    / Holders strip. The CTA is gone and the chart is taller
+                    (178.8px measured), so the clamp no longer bites at this
+                    size — it STAYS because the clamp is a floor for short
+                    rooms, not for one viewport. `min()` keeps 58% on every
+                    normal height and only lifts the mark on the short one. */}
                 <span
                   role="img"
                   style={{ top: "min(58%, calc(100% - 36px))" }}
@@ -3786,9 +3809,9 @@ function DetailView({
                     MCap + those three, and the two modes must look the same;
                     bonding is still on the cue card you tapped to get here (the
                     CueLcd on its MC eyeline) and in the pool/presale views.
-                  · the 206px below-the-fold Metric grid on the CTA route → all
-                    six of its cells are now either on the chart or, for
-                    Bonding, on that card.
+                  · the 206px below-the-fold Metric grid the old CTA layout
+                    carried → all six of its cells are now either on the chart
+                    or, for Bonding, on that card.
 
                 Formatting is no longer done twice, either: the surviving chrome
                 is ChartSurface's, which formats through fmtUsdCompact /
@@ -3799,71 +3822,68 @@ function DetailView({
           </div>
         </div>
       ) : (
-        // Market (prediction) — a simple green probability line + its metrics.
-        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1.5 pb-3 space-y-3">
-          <LaunchMiniChart
-            mint={subject.market.id}
-            series={series}
-            height={176}
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <Metric
-              label="Yes"
-              value={`${subject.market.yesPct}%`}
-              tone="green"
-              big
+        // Market (prediction) — a simple green probability line + its metrics,
+        // and the ONLY detail that still carries a footer CTA.
+        <>
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1.5 pb-3 space-y-3">
+            <LaunchMiniChart
+              mint={subject.market.id}
+              series={series}
+              height={176}
             />
-            <Metric
-              label="No"
-              value={`${100 - subject.market.yesPct}%`}
-              tone="rose"
-              big
-            />
-            <Metric
-              label="Volume"
-              value={fmtCompactUsd(subject.market.volumeUsd)}
-            />
-            <Metric label="Closes in" value={subject.market.closesIn} />
+            <div className="grid grid-cols-2 gap-2">
+              <Metric
+                label="Yes"
+                value={`${subject.market.yesPct}%`}
+                tone="green"
+                big
+              />
+              <Metric
+                label="No"
+                value={`${100 - subject.market.yesPct}%`}
+                tone="rose"
+                big
+              />
+              <Metric
+                label="Volume"
+                value={fmtCompactUsd(subject.market.volumeUsd)}
+              />
+              <Metric label="Closes in" value={subject.market.closesIn} />
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* Trade → Swap.
-          ⚠️ REMOVED ON THE BOLT'S ROUTE ONLY (founder 2026-08-13: "remove the
-          Buy button and any extra tools at the bottom"). This whole footer —
-          border, padding and the 48px CTA, 69px measured at every viewport —
-          is the space the full-bleed chart claims.
-          What that costs, checked before deleting: this button is the ONLY
-          thing that pre-fills the Swap tab with a specific token
-          (onTrade → goSwap → setSwapToken). It is not a buy: goSwap lands on
-          SwapPanel, whose own Swap button answers "Swaps aren't available in
-          rooms yet — no trade was made." So on the bolt's route, where tap 2
-          IS the real purchase, nothing that moves money is lost, and the Swap
-          tab itself is still one tap away in the strip above. Every other
-          entry path — the top bar's Trade chip, a pinned/overlay bubble, a
-          card tap, and every market/prediction detail — keeps this footer
-          exactly as it was. */}
-      {!fullBleed && (
-      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
-        <button
-          type="button"
-          onClick={() => onTrade(isToken ? subject.launch : null)}
-          className={cn(
-            "w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition",
-            tone === "blue"
-              ? "bg-sky-500 text-black hover:bg-sky-400"
-              : "bg-green-500 text-black hover:bg-green-400"
-          )}
-          // NO glow. The app standard for an actionable CTA is a flat solid fill
-          // (the Add Liquidity button next door is bg-green-500 / rounded-2xl /
-          // black label with no box-shadow); the coloured halo this used to carry
-          // was the only thing making it look like a different species of button.
-          // The TONE SPLIT stays — sky-500 for blue, green-500 for green — and so
-          // does the geometry; only the shadow went.
-        >
-          {isToken ? `Buy $${subject.launch.ticker}` : "Trade"}
-        </button>
-      </div>
+          {/* Trade → Swap. A PREDICTION MARKET's footer, and nothing else's.
+              ⚠️ It used to be a shared footer under BOTH details, printing
+              "Buy $TICKER" for a token and "Trade" for a market, gated by
+              `!fullBleed`. The token half is deleted (founder 2026-08-14 —
+              see the token branch) and the gate with it; the survivor now
+              lives INSIDE this branch, so a token cannot render it by any
+              value of any prop. `tone` went too: it only ever forked this
+              button (sky for a blue/pre-sale token, green otherwise) and a
+              market is always green.
+              What the deletion cost, checked before making it: the token CTA
+              was the ONLY caller that handed `goSwap` a launch, so the Swap
+              tab can no longer be pre-filled with a specific token — it opens
+              on its default. NO money path was lost: this was never a buy.
+              goSwap lands on SwapPanel, whose own Swap button answers "Swaps
+              aren't available in rooms yet — no trade was made." Buying from
+              this surface is the bottom bar's ⚡ bolt, which is the founder's
+              stated intent and which requires a token LINKED to the room. */}
+          <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
+            <button
+              type="button"
+              onClick={() => onTrade(null)}
+              className="w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition bg-green-500 text-black hover:bg-green-400"
+              // NO glow. The app standard for an actionable CTA is a flat solid
+              // fill (the Add Liquidity button next door is bg-green-500 /
+              // rounded-2xl / black label with no box-shadow); the coloured halo
+              // this used to carry was the only thing making it look like a
+              // different species of button. Geometry unchanged.
+            >
+              Trade
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

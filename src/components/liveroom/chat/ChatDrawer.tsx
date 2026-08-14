@@ -309,8 +309,15 @@ export function ChatDrawer({
               aria-hidden
               style={{
                 zIndex: -1,
+                // Bottom 24px fully opaque, matching DecksDrawer. A 0deg
+                // gradient puts its FIRST stop at the bottom, so the old
+                // 0.92 floor passed 8% of whatever sat behind the drawer's
+                // bottom edge — which is the speaker grid's third avatar row,
+                // clipped at exactly this shell's bottom. That read as a gap
+                // above the footer nav. #18181B is byte-identical to the room
+                // frame the 96px band below paints, so the edge is seamless.
                 background:
-                  "linear-gradient(0deg, rgba(24,24,27,0.92) 0%, rgba(24,24,27,0.58) 100%)",
+                  "linear-gradient(0deg, rgb(24,24,27) 0px, rgb(24,24,27) 24px, rgba(24,24,27,0.92) 48px, rgba(24,24,27,0.58) 100%)",
                 backdropFilter: "blur(6px)",
                 WebkitBackdropFilter: "blur(6px)",
               }}

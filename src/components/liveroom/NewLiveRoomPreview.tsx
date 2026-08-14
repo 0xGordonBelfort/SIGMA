@@ -1033,11 +1033,12 @@ export function NewLiveRoomPreview({
     if (!boltArmed) {
       // A FRESH target object every time: the drawer's deep-link effect keys
       // on object identity, so a memoized one would silently no-op.
-      // `via: "bolt"` marks this as the BOLT'S OWN confirm surface, which is
-      // what lets the drawer drop the Buy CTA + bottom footer and run the
-      // chart full bleed: on this route tap 2 — this same button — is the buy,
-      // so a second Buy control under it would be a second, different action.
-      openDeckAt({ kind: "token", ticker: token.ticker, via: "bolt" });
+      // ⚠️ No `via: "bolt"` any more (2026-08-14). It used to tell the drawer
+      // "this is the bolt's own confirm surface — drop the Buy CTA and run the
+      // chart full bleed", which was true of this route only. The founder has
+      // since removed that CTA from the token detail on every route, so the
+      // surface the bolt lands on is the one every caller gets.
+      openDeckAt({ kind: "token", ticker: token.ticker });
       // Arming means "the next tap spends this figure". Never wear that face
       // while Quick Buy is off — it would be a promise the second tap is
       // guaranteed to refuse. Navigate (which is genuinely useful on its own)
@@ -1055,9 +1056,10 @@ export function NewLiveRoomPreview({
     // Re-issue the deep link first so what you are LOOKING at is what you are
     // buying: the viewer may have browsed to another token inside the drawer
     // since tap 1, and the buy always targets the token linked to the ROOM.
-    // Same `via: "bolt"` as tap 1 — the confirm must land on the SAME surface
-    // the arm was made on, not flip back to the CTA layout mid-purchase.
-    openDeckAt({ kind: "token", ticker: token.ticker, via: "bolt" });
+    // Identical target to tap 1 — the confirm lands on the SAME surface the
+    // arm was made on. (That used to need `via: "bolt"`; now that the token
+    // detail is chart-only on every route, the plain target IS that surface.)
+    openDeckAt({ kind: "token", ticker: token.ticker });
     setBoltArmed(false);
 
     /* ── THE GUARD LADDER ────────────────────────────────────────────
