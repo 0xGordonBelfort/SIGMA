@@ -5903,6 +5903,16 @@ export function ChartSurface({
          and MCap stays on screen the whole time. */
   const metricsUp = chart?.marketCapUsd != null && !cardActive;
   const inlineMetricHeader = metricsUp && cornerControls;
+  /* ── AND WHERE THE STAT STRIP SITS ───────────────────────────────────────
+     Same shape of decision, one row lower, and it is the fix for the founder's
+     2026-08-14 note (see the root element's comment). The DEX drawer's line
+     chart puts the strip IN FLOW BENEATH the plot — the arrangement the
+     candles view has always had — so the chart canvas gives up those pixels
+     instead of being painted over, and nothing has to sit behind the text.
+     The ROOM keeps the overlay strip: there it is drawn ON LIVE VIDEO in
+     Video + Chart, where floating over the picture is the signed-off look and
+     stealing height from the video is not on offer. */
+  const stripInFlow = metricsUp && cornerControls;
   /* ONE definition, rendered in one of those two places — never both, never
      two copies to drift apart. */
   const metricHeaderCells = chart?.marketCapUsd != null && (
@@ -5981,7 +5991,31 @@ export function ChartSurface({
     // isolate: contain the reused controls' z-[100]/z-[110] within this
     // surface so the content drawer (z-30 in the panel) still covers them.
     <div
-      className="relative h-full w-full isolate"
+      /* ── flex COLUMN, so the bottom stat strip can be a ROW OF ITS OWN ────
+         Founder 2026-08-14, third pass: "the metrics are overlapping with the
+         volume bars/time axis, and there's still a black bubble/background
+         around them."
+
+         The first two passes treated the symptom (a plate, then a scrim)
+         because the strip was ABSOLUTELY POSITIONED OVER the plot — measured
+         at 1440×790 on the deck drawer's line chart, the strip's box (y
+         683.3→703.8) sat 18.8px INSIDE the chart's own time-axis canvas (y
+         685→711). Text over canvas text of the same brightness cannot be
+         separated by a shadow, which is why each pass ended up reaching for
+         something opaque behind it.
+
+         The CANDLES view has never had the problem, and the reason is
+         structural, not cosmetic: DockTokenChartCard's strip is a `shrink-0`
+         flex row BELOW its `flex-1` chart box, so the canvas gives up the
+         height instead of being painted over. This column is what lets the
+         line chart do the same — see the chart layer's `stripInFlow` class
+         below and the strip itself further down.
+
+         INERT for every other mount. Room Chart / Video + Chart, and both
+         modes' candles, have no in-flow child at all — every layer here is
+         absolutely positioned — so a flex column with zero flex items lays
+         out exactly as the plain block did. */
+      className="relative flex h-full w-full flex-col isolate"
       // #1d1d22 = the chart's own Pump.fun canvas color. The chart canvas is
       // now ALWAYS transparent (see bgColor below), so this container supplies
       // the Chart-mode backdrop — matching the old opaque-canvas look exactly.
@@ -6150,9 +6184,25 @@ export function ChartSurface({
           green line chart itself is untouched. */}
       {!cardActive && (
       <div
-        className={
-          overlay ? "absolute inset-0 pointer-events-none" : "absolute inset-0"
-        }
+        /* THE PLOT BOX. Absolute inset-0 everywhere except the DEX drawer's
+           line chart, where it becomes the flex COLUMN'S FIRST ITEM so the
+           stat strip below it is a real row rather than an overlay — the
+           founder's 2026-08-14 fix, explained in full on the root element.
+           `flex-1 min-h-0` (not h-full) is what makes the canvas SHRINK by
+           the strip's own measured height instead of a number typed in here:
+           add a cell, change a font, and the plot follows.
+           Still `relative`, so <TradingViewCandles/>'s `absolute inset-0 w-full
+           h-full` root and the drawing layer's `absolute inset-0 z-[100]` keep
+           the same containing block they had; and still position-with-z-auto,
+           so it paints in exactly the same step of this surface's stacking
+           context as before — under the z-[110] control bar and the z-[112]
+           header, as it always did. TradingViewCandles' own ResizeObserver
+           re-applies { width, height } to the chart, so the time axis is
+           re-laid-out inside the reduced box with no plumbing here. */
+        className={cn(
+          stripInFlow ? "relative min-h-0 flex-1" : "absolute inset-0",
+          overlay && "pointer-events-none"
+        )}
         aria-hidden={overlay || undefined}
       >
         <TradingViewCandles
@@ -6237,68 +6287,68 @@ export function ChartSurface({
       )}
 
       {/* ── STAT STRIP — the same three cells under the chart: Price, 24h Vol,
-          Holders, through the modal's own StripStat. Sits above the chart's
-          volume/time axis rather than in flow, again so the pane keeps its
-          exact height. Same stand-down as the header above: the card ships its
-          own Price / 24h Vol / Holders strip.
+          Holders, through the modal's own StripStat, and the same stand-down
+          as the header above (the dock card ships its own Price / 24h Vol /
+          Holders strip on candles).
 
-          ── NO PLATE IN THE DEX DRAWER (founder 2026-08-14) ─────────────────
-          "On the green line chart, the bottom metrics strip has a big black
-           bubble/background that doesn't blend with the chart. Remove that
-           black background so the metrics blend cleanly into the chart like
-           they should."
+          ── IN FLOW IN THE DEX DRAWER, NOT OVER THE CHART (founder 2026-08-14)
+          "the bottom metrics on the green line chart in the DEX drawer still
+           look messy. The metrics are overlapping with the volume bars/time
+           axis, and there's still a black bubble/background around them. They
+           don't blend into the chart at all."
 
-          That bubble was this element's own `rounded-lg border
-          border-white/[0.06] bg-black/70 backdrop-blur-sm` — measured
-          background-color rgba(0,0,0,0.7) over a 492×23 box. It is dropped for
-          the drawer, leaving the three cells sitting directly on the chart.
+          TWO EARLIER PASSES TREATED THE SYMPTOM AND BOTH FAILED — first a
+          `bg-black/70 backdrop-blur-sm` plate (the "bubble"), then a
+          text-shadow plus a soft bottom scrim, which the founder read as the
+          same black background coming back. Both existed only to rescue text
+          that was landing on top of other text: MEASURED at 1440×790 on the
+          drawer's line chart, this strip's box (y 683.3 → 703.8) sat 18.8px
+          INSIDE the chart's own 26px time-axis canvas (y 685 → 711). No
+          treatment can separate 11px white glyphs from 11px grey glyphs at the
+          same y; only vacating the pixels can.
 
-          CANDLES WAS ALREADY RIGHT and is untouched: that mode draws
-          DockTokenChartCard's own strip, whose computed background-color is
-          rgba(0,0,0,0) — text on nothing, under a hairline rule. Removing the
-          plate here is what makes the two modes agree rather than making
-          candles worse.
+          So the strip is now a ROW OF ITS OWN, exactly as it is on candles —
+          DockTokenChartCard's `mt-1 grid shrink-0 grid-cols-3 divide-x …
+          border-t …` under a `flex-1` chart box, which is precisely the
+          "other clean chart view" the founder is comparing against. The plot
+          box above (see its comment) is the flex sibling that gives up the
+          height, so the canvas re-lays its time axis INSIDE the smaller box
+          and the two never share a pixel again.
 
-          LEGIBILITY, since the cells now sit over a moving green line: a
-          text-shadow, NOT a re-introduced scrim. It is the same
-          `0 1px 3px rgba(0,0,0,0.85)` halo the MCap header two blocks up
-          already wears for exactly this reason, so no new idiom is invented —
-          and text-shadow is inherited, so both the 9px label and the 11px
-          value inside StripStat get it without touching the shared cell.
-          The `divide-x` hairlines stay: they are cell structure, not a plate,
-          and the dock card's strip carries the identical `divide-white/[0.05]`.
+          WITH NOTHING BEHIND THE TEXT, NOTHING IS NEEDED BEHIND THE TEXT: no
+          plate, no scrim, no ::before, no backdrop-blur, and the text-shadow
+          is dropped too — it was legibility over a moving green line, and the
+          strip is no longer over the line. Computed background-color is
+          rgba(0, 0, 0, 0), the same value the candles strip reports. The
+          `divide-x` hairlines and the `border-t` rule are cell/row structure
+          and are copied from the candles strip verbatim, not a background.
 
-          THE ROOM KEEPS ITS PLATE, deliberately. `cornerControls` is set by
-          the DEX drawer's mount alone; in the room this same strip is drawn
-          OVER LIVE VIDEO in Video + Chart, where the founder's own signed-off
-          readability treatment is a scrim plus this plate. The founder's note
-          is about the drawer's green line chart, and nothing outside it moves.
-          POSITION is untouched in both cases — same `inset-x-2 bottom-2`, same
-          three columns — so the buy marker's `min(58%, calc(100% - 36px))`
-          clamp and the pin dot's `bottom-[42px]` still clear it exactly as
-          measured. The drawer box is 2px SHORTER (23 → 21px) purely because the
-          1px border is gone from top and bottom; both of those clearances are
-          computed off the chart box, not off this strip. ── */}
+          THE ROOM KEEPS THE OVERLAY STRIP, deliberately. `cornerControls` is
+          set by the DEX drawer's mount alone; in the room this same strip is
+          drawn OVER LIVE VIDEO in Video + Chart, where floating over the
+          picture is the signed-off look and taking height out of the video is
+          not on offer. Its plate, its `inset-x-2 bottom-2`, the buy marker's
+          `min(58%, calc(100% - 36px))` clamp and the pin dot's `bottom-[42px]`
+          are all untouched — and the marker, which is measured against the
+          chart BOX (whose height does not change), still clears the drawer's
+          in-flow strip by 25.2px → 6.8px at 1440×790, measured. ── */}
       {metricsUp && (
         <div
           className={cn(
-            "absolute inset-x-2 bottom-2 z-[112] grid grid-cols-3 divide-x divide-white/[0.05] px-1 pointer-events-none transition-opacity duration-300",
-            // DRAWER: no plate — the founder asked for the black bubble gone
-            // so the metrics blend into the chart. But a text-shadow alone is
-            // NOT enough: on the short CTA-route chart (78px, vs 147px from
-            // the bolt) the canvas-drawn time axis collides with the strip
-            // GLYPH ON GLYPH — "05:00" through "HOLDERS", "22:00" clipping
-            // "PRICE". A shadow cannot separate text from text of the same
-            // brightness; only something behind it can. So: a soft bottom
-            // scrim that fades to nothing — no box, no border, no radius, no
-            // blur, so it reads as the chart darkening at its base rather
-            // than the bubble that was removed.
-            cornerControls
-              ? "[text-shadow:0_1px_3px_rgba(0,0,0,0.85)] before:absolute before:inset-x-0 before:-inset-y-1 before:-z-10 before:bg-gradient-to-t before:from-black/80 before:via-black/55 before:to-transparent before:pointer-events-none"
-              : "rounded-lg border border-white/[0.06] bg-black/70 backdrop-blur-sm",
+            "grid grid-cols-3 divide-x divide-white/[0.05] px-1 transition-opacity duration-300",
+            stripInFlow
+              ? // DRAWER — the candles card's own strip classes, verbatim.
+                // `shrink-0` so it keeps its natural height while the plot box
+                // absorbs the slack; `border-t` is the hairline that separates
+                // the row from the chart, and it is the ONLY thing between
+                // them. No background of any kind, by design.
+                "mt-1 shrink-0 border-t border-white/[0.05]"
+              : // ROOM — over the chart / the live video, plate and all.
+                "absolute inset-x-2 bottom-2 z-[112] pointer-events-none rounded-lg border border-white/[0.06] bg-black/70 backdrop-blur-sm",
             superChatActive && "opacity-0"
           )}
           data-testid="liveroom-chart-strip"
+          data-inflow={stripInFlow ? "true" : "false"}
         >
           <StripStat label="Price" value={tv2FmtPrice(chart.priceUsd ?? 0)} />
           <StripStat
