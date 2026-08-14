@@ -5833,6 +5833,49 @@ export function ChartSurface({
    *  canvas. Line is never affected. */
   const cardActive = chartType === "candles" && !!cardToken;
 
+  /* ── CANDLES BORROWS THE LINE CHART'S SHIFT, FROM THE SAME ELEMENT ───────
+     Founder 2026-08-14: "On the candlestick chart, make the collapse arrow in
+     the top left work the same way it does on the green line chart — when you
+     click it, the Market Cap should move to the right."
+
+     WHAT THE LINE CHART ACTUALLY DOES — there is no shift style anywhere. The
+     MCap header is the control row's LAST FLEX CHILD (`inlineMetricHeader`,
+     rendered at the bottom of that row), and the COLLAPSING TOOL GROUP sitting
+     between it and the arrow animates `max-w-0 → max-w-[380px]` under
+     `transition-all duration-300 ease-out`. Ordinary flex reflow then carries
+     the header right by exactly that group's own width. Measured in the drawer
+     at 1440×790: MCap x 516 collapsed → 598 open.
+
+     WHY CANDLES CANNOT JUST DO THAT: with the dock card up, the header on
+     screen is DockTokenChartCard's own price header — a different subtree,
+     absolutely positioned under this control row, not a flex sibling of it. So
+     there is nothing for the tool group to push.
+
+     What IS shared is the DISTANCE, and it is read off the very element that
+     does the pushing rather than re-derived: `scrollWidth` on the tool group
+     reports its natural content width (70px here) whether the group is clamped
+     to max-w-0 or fully open, so line and candles physically cannot disagree
+     about how far MCap travels — add or remove a tool and both follow.
+
+     Measured only for the DEX drawer's card mount (`cornerControls &&
+     cardActive`): one property read in an effect, no observer, no loop. The
+     room never enters this branch, and the width is re-read when the engine
+     swaps because the tool group's contents change with it. */
+  const chartToolsRef = useRef<HTMLDivElement | null>(null);
+  const [toolsSpanPx, setToolsSpanPx] = useState(0);
+  const cardHeaderShifts = cornerControls && cardActive;
+  useEffect(() => {
+    if (!cardHeaderShifts) return;
+    const el = chartToolsRef.current;
+    if (!el) return;
+    const next = el.scrollWidth;
+    setToolsSpanPx((prev) => (prev === next ? prev : next));
+    // `showDrawing` is deliberately NOT a dep: it is `candles && !cardActive`,
+    // and this branch only runs while cardActive is true, so the drawing-tools
+    // trigger is never in the group whose width we are reading. (It is also
+    // declared below this line — referencing it here would be a TDZ throw.)
+  }, [cardHeaderShifts, chartType]);
+
   /* ── WHERE THE MCap HEADER SITS ──────────────────────────────────────────
      `metricsUp` is the one gate for BOTH the header and the stat strip: a
      caller supplied the figures AND the dock card isn't already printing them.
@@ -6074,6 +6117,20 @@ export function ChartSurface({
               hideRangePills
               range={cardRange}
               onRangeChange={setCardRange}
+              // ── THE COLLAPSE ARROW MOVES MCap ON CANDLES TOO ────────────
+              // DEX-DRAWER MOUNT ONLY. `undefined` everywhere else, which is
+              // the gate: the ROOM's mount never sets cornerControls, and the
+              // Docking Station's own semi-expanded modal renders this card
+              // without the prop at all — both keep today's header exactly.
+              // The distance is the control row's tool-group width, i.e. the
+              // same displacement the line chart's flex reflow produces.
+              // 0 — NOT undefined — while the arrow is collapsed: the card sits
+              // exactly where it always has, but the prop is still PRESENT, so
+              // the header keeps its transition and slides back on close the
+              // same way it slid out on open.
+              headerLeadPx={
+                cardHeaderShifts ? (controlsOpen ? toolsSpanPx : 0) : undefined
+              }
             />
           </Tv2TokenProvider>
         </div>
@@ -6183,11 +6240,62 @@ export function ChartSurface({
           Holders, through the modal's own StripStat. Sits above the chart's
           volume/time axis rather than in flow, again so the pane keeps its
           exact height. Same stand-down as the header above: the card ships its
-          own Price / 24h Vol / Holders strip. ── */}
+          own Price / 24h Vol / Holders strip.
+
+          ── NO PLATE IN THE DEX DRAWER (founder 2026-08-14) ─────────────────
+          "On the green line chart, the bottom metrics strip has a big black
+           bubble/background that doesn't blend with the chart. Remove that
+           black background so the metrics blend cleanly into the chart like
+           they should."
+
+          That bubble was this element's own `rounded-lg border
+          border-white/[0.06] bg-black/70 backdrop-blur-sm` — measured
+          background-color rgba(0,0,0,0.7) over a 492×23 box. It is dropped for
+          the drawer, leaving the three cells sitting directly on the chart.
+
+          CANDLES WAS ALREADY RIGHT and is untouched: that mode draws
+          DockTokenChartCard's own strip, whose computed background-color is
+          rgba(0,0,0,0) — text on nothing, under a hairline rule. Removing the
+          plate here is what makes the two modes agree rather than making
+          candles worse.
+
+          LEGIBILITY, since the cells now sit over a moving green line: a
+          text-shadow, NOT a re-introduced scrim. It is the same
+          `0 1px 3px rgba(0,0,0,0.85)` halo the MCap header two blocks up
+          already wears for exactly this reason, so no new idiom is invented —
+          and text-shadow is inherited, so both the 9px label and the 11px
+          value inside StripStat get it without touching the shared cell.
+          The `divide-x` hairlines stay: they are cell structure, not a plate,
+          and the dock card's strip carries the identical `divide-white/[0.05]`.
+
+          THE ROOM KEEPS ITS PLATE, deliberately. `cornerControls` is set by
+          the DEX drawer's mount alone; in the room this same strip is drawn
+          OVER LIVE VIDEO in Video + Chart, where the founder's own signed-off
+          readability treatment is a scrim plus this plate. The founder's note
+          is about the drawer's green line chart, and nothing outside it moves.
+          POSITION is untouched in both cases — same `inset-x-2 bottom-2`, same
+          three columns — so the buy marker's `min(58%, calc(100% - 36px))`
+          clamp and the pin dot's `bottom-[42px]` still clear it exactly as
+          measured. The drawer box is 2px SHORTER (23 → 21px) purely because the
+          1px border is gone from top and bottom; both of those clearances are
+          computed off the chart box, not off this strip. ── */}
       {metricsUp && (
         <div
           className={cn(
-            "absolute inset-x-2 bottom-2 z-[112] grid grid-cols-3 divide-x divide-white/[0.05] rounded-lg border border-white/[0.06] bg-black/70 px-1 backdrop-blur-sm pointer-events-none transition-opacity duration-300",
+            "absolute inset-x-2 bottom-2 z-[112] grid grid-cols-3 divide-x divide-white/[0.05] px-1 pointer-events-none transition-opacity duration-300",
+            // DRAWER: no plate — the founder asked for the black bubble gone
+            // so the metrics blend into the chart. But a text-shadow alone is
+            // NOT enough: on the short CTA-route chart (78px, vs 147px from
+            // the bolt) the canvas-drawn time axis collides with the strip
+            // GLYPH ON GLYPH — "05:00" through "HOLDERS", "22:00" clipping
+            // "PRICE". A shadow cannot separate text from text of the same
+            // brightness; only something behind it can. So: a soft bottom
+            // scrim that fades to nothing — no box, no border, no radius, no
+            // blur, so it reads as the chart darkening at its base rather
+            // than the bubble that was removed.
+            cornerControls
+              ? "[text-shadow:0_1px_3px_rgba(0,0,0,0.85)] before:absolute before:inset-x-0 before:-inset-y-1 before:-z-10 before:bg-gradient-to-t before:from-black/80 before:via-black/55 before:to-transparent before:pointer-events-none"
+              : "rounded-lg border border-white/[0.06] bg-black/70 backdrop-blur-sm",
             superChatActive && "opacity-0"
           )}
           data-testid="liveroom-chart-strip"
@@ -6398,6 +6506,11 @@ export function ChartSurface({
             the arrow-to-icons relationship; the search is what holds the
             right edge, one line up. Hidden on collapse, same as before. */}
         <div
+          // THE element whose growth moves the MCap header on the line chart —
+          // and, via its `scrollWidth`, the one that supplies the identical
+          // travel to the dock card's header on candles. See the
+          // `cardHeaderShifts` block above.
+          ref={chartToolsRef}
           inert={!controlsOpen}
           className={
             "flex items-center gap-1.5 min-w-0 transition-all duration-300 ease-out " +
