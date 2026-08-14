@@ -52,7 +52,10 @@ import { LiveActionBar, type SpamMode } from "./chrome/LiveActionBar";
 // INSTEAD of it, when the guard ladder has already established that no
 // transaction is possible. Every real-path gate is untouched, a fixture mint
 // still never reaches `dex.swap` / `sigma.buy`, and the two outcomes are made
-// un-confusable by construction (no signature, no diamonds, ⚠️ SAMPLE, amber).
+// un-confusable by construction (no signature, no diamonds, ⚠️ SAMPLE, amber)
+// — on the NOTICE and the CELEBRATION. As of the founder's 2026-08-13 call the
+// deck chart's buy marker is deliberately identical for both; see THE BUY
+// MARKER in DecksDrawer and point 4 of THE SIMULATED FILL below.
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
@@ -859,7 +862,8 @@ export function NewLiveRoomPreview({
    * Founder 2026-08-13: "the diamond count must correlate with the purchase
    * size". A rule for exactly that already ships, so nothing here is invented:
    *
-   *   src/lib/points.ts:44  TRADE_DIAMONDS_PER_USD = 4   // per $1 of BUY volume
+   *   src/lib/points.ts  TRADE_DIAMONDS_PER_USD = 0.2  // per $1 of BUY volume
+   *                                                    // i.e. 1 ◆ per $5
    *
    * and it is already PRINTED, per trade, on the DEX trade feed
    * (TradingDataPanel: `Math.floor(t.usd * TRADE_DIAMONDS_PER_USD)`, titled
@@ -1136,18 +1140,31 @@ export function NewLiveRoomPreview({
        *   2. NOTHING IS CHARGED and the copy says exactly that, first.
        *   3. NO SIGNATURE, NO FILL PRICE, NO TOKEN AMOUNT, NO POSITION, NO
        *      DIAMONDS. `simulated: true` and the ABSENCE of `signature` /
-       *      `diamonds` are what the celebration and the chart marker branch
-       *      on — the honest render is the only render they can produce,
-       *      because there is no data present to render a dishonest one.
+       *      `diamonds` are what the celebration branches on — the honest
+       *      render is the only render it can produce, because there is no
+       *      data present to render a dishonest one.
        *   4. IT WEARS THE APP'S EXISTING HONESTY GRAMMAR, not a new one: the
        *      amber ⚠️ SAMPLE chip the dock's chart already shows for a
        *      procedural curve that is drawn rather than indexed.
        *
+       * ⚠️ THE CHART MARKER IS NO LONGER ONE OF THOSE SIGNALS (founder
+       * 2026-08-13: "Remove the current 'sample' or demo text that appears —
+       * just show the clean marker"). The deck chart now draws the SAME green
+       * ⚡ disc for both outcomes, deliberately, and that was the founder's
+       * call to make. Everything else on this branch is unchanged and is what
+       * now carries the distinction — so do not quietly soften any of it:
+       *   · the bolt notice below, which says in plain words that it is a demo
+       *     token, a SAMPLE fill, and that nothing was charged;
+       *   · the celebration plate ("Sample fill · nothing charged · no
+       *     diamonds earned" + the amber ⚠️ SAMPLE chip);
+       *   · the absent signature and absent diamond figure, which no code path
+       *     can invent.
+       *
        * The user-visible outcome is: the regular green diamond burst from the
-       * bolt, an amber SAMPLE mark on the chart, and three plain sentences
-       * saying no transaction was created. An investor watching this cannot
-       * mistake it for a confirmed fill; a real fill is green, carries a
-       * signature and a diamond figure, and says "confirmed on-chain". */
+       * bolt, a green ⚡ mark on the chart, and three plain sentences saying no
+       * transaction was created. An investor reading the notice cannot mistake
+       * it for a confirmed fill; a real fill carries a signature and a diamond
+       * figure, and says "confirmed on-chain". */
       fastBuyKey.current += 1;
       setFastBuyFill({
         key: fastBuyKey.current,

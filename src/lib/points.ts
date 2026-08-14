@@ -37,12 +37,28 @@ export const POINTS = {
   PREDICTION_SHARE: 2,
 } as const;
 
-/** Trading rewards — 4 diamonds per $1 of BUY volume. Sells earn a reduced
+/** Trading rewards — 0.2 diamonds per $1 of BUY volume, i.e. 1 diamond per $5
+ *  spent (founder 2026-08-13; was 4 per $1, a 20x cut). Sells earn a reduced
  *  rate (see SELL_DIAMONDS_PER_USD). Intentionally kept OUT of the Parlor
  *  playbook (surfaced only on the trade surfaces), but it still flows into
- *  the unified diamonds = points balance via the compute functions below. */
-export const TRADE_DIAMONDS_PER_USD = 4;
-/** Sells earn 25% of the buy rate — 1 diamond per $1 of SELL volume. */
+ *  the unified diamonds = points balance via the compute functions below.
+ *
+ *  ⚠ THE RATE IS FRACTIONAL AND EVERY CONSUMER FLOORS. Both compute functions
+ *  below and the per-trade figure on the DEX trade feed / live room take
+ *  Math.floor of usd × rate, so a buy under $5 now earns ZERO diamonds
+ *  ($3 → floor(0.6) = 0) where it used to earn 12. That is the arithmetic of
+ *  "1 per $5", not a rounding bug — do not "fix" it by rounding the rate.
+ *
+ *  ⚠ NOT RETROACTIVE-SAFE IN THE OTHER DIRECTION EITHER: the points engine
+ *  recomputes lifetime totals from raw TokenTrade volume on every read, so
+ *  changing this constant RESTATES ALL HISTORY at the new rate. Nobody keeps
+ *  the diamonds they earned at 4/$; every displayed trading balance drops 20x
+ *  the moment this ships. */
+export const TRADE_DIAMONDS_PER_USD = 0.2;
+/** Sells earn 25% of the buy rate — 0.05 diamonds per $1 of SELL volume, i.e.
+ *  1 diamond per $20 sold. Derived, never hardcoded, so the two rates cannot
+ *  drift apart; the founder's "1 per $5" was specified for BUYS and this is
+ *  what the existing 25% derivation makes of it. */
 export const SELL_DIAMONDS_PER_USD = TRADE_DIAMONDS_PER_USD * 0.25;
 // SOL→USD fallback rate for converting raw lamport trade volume to dollars,
 // used only when the live oracle is unreachable. Mirrors the terminal source
@@ -436,8 +452,9 @@ export async function computePointsForUser(
       : getDiamondMultiplier(userId),
   ]);
 
-  // ── Trading rewards — 4 diamonds per $1 of BUY volume + 1 diamond per $1
-  // of SELL volume (sells earn 25% of buys), matched to the user's wallet(s).
+  // ── Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5) + 0.05
+  // per $1 of SELL volume (sells earn 25% of buys), matched to the user's
+  // wallet(s).
   // solLamports is a positive magnitude on both sides, so we sum each side
   // separately and weight it. `.catch` keeps points working if TokenTrade
   // isn't migrated yet. ──
@@ -511,7 +528,7 @@ export async function computePointsForUser(
       // streams, and prediction-market engagement — quality-gated on the
       // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
       (gatedEngagement.get(userId) ?? 0) +
-      // Trading rewards — 4 diamonds per $1 of trade volume.
+      // Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5).
       tradingDiamonds) *
     diamondMultiplier
   );
@@ -681,8 +698,9 @@ export async function computePointsForUsers(
   // engager and capped per UTC day (see ANTI-FARM GUARDS). ──
   for (const [uid, pts] of gatedEngagement) add(uid, pts);
 
-  // ── Trading rewards — 4 diamonds per $1 of each user's GROSS trade volume
-  // (buys + sells), matched by wallet. We accumulate each user's total lamports
+  // ── Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5) and 0.05
+  // per $1 of SELL, over each user's GROSS trade volume
+  // matched by wallet. We accumulate each user's total lamports
   // across all their wallets first, then floor×rate ONCE, so the leaderboard
   // matches computePointsForUser exactly (avoids floor-of-sum vs sum-of-floors
   // drift for users with two wallets). ──
