@@ -2033,12 +2033,39 @@ export function NewLiveRoomPreview({
           console.warn("[liveroom/moderation]", body.action, json?.error ?? res.status);
           return null;
         }
-        // `live` is the server's honest report of what reached LiveKit.
-        // stillPublishing is the one outcome a moderator must not be allowed
-        // to miss: the person they muted is still audible.
-        if (json?.live?.stillPublishing || json?.stillPublishing) {
+        /* ── THE SERVER SAID OK. THAT IS NOT THE SAME AS "THEY ARE OFF AIR" ──
+           `live` is the server's honest report of what actually reached
+           LiveKit, and the route returns HTTP 200 even when that leg failed —
+           correctly, because the durable row IS committed and will be honoured
+           on their next connect. But the moderator is watching someone
+           disappear from the roster, and if LiveKit refused the call that
+           person is STILL BROADCASTING to the whole room right now.
+
+           ⚠️ `live` HAS TWO SHAPES and an earlier version of this check only
+           understood one. mute/unmute return the LivePermissionResult OBJECT
+           ({status, mutedTracks, stillPublishing}); kick/ban return a bare
+           STATUS STRING ("applied" | "not_in_room" | "failed" |
+           "not_configured"). Reading `json.live.stillPublishing` on a string
+           yields undefined, so every failed kick and every failed ban was
+           reported to the moderator as a clean success. */
+        const live = json?.live;
+        const liveStatus = typeof live === "string" ? live : live?.status;
+        const couldNotReachLiveKit =
+          liveStatus === "failed" || liveStatus === "not_configured";
+        const stillAudible =
+          (typeof live === "object" && live?.stillPublishing) ||
+          (json?.stillPublishing ?? 0) > 0;
+
+        if (couldNotReachLiveKit || stillAudible) {
           console.warn(
-            `[liveroom/moderation] ${body.action}: target may still be audible — LiveKit did not confirm silence`
+            `[liveroom/moderation] ${body.action}: live=${liveStatus} stillAudible=${!!stillAudible}`
+          );
+          // Told, not logged. A moderator who is not informed will assume it
+          // worked — that assumption is the actual harm here.
+          window.alert(
+            stillAudible
+              ? "Saved — but they may still be audible.\n\nThe change is recorded and will apply the moment they reconnect, but the live room did not confirm they went silent. Check whether you can still hear them."
+              : "Saved — but it could not be applied to the live room.\n\nThe change is recorded and will take effect when they next reconnect. Until then they may still be connected with their current permissions."
           );
         }
         return json;
