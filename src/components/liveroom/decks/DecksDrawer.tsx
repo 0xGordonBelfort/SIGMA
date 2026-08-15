@@ -3703,6 +3703,26 @@ function DetailView({
       }
     : null;
 
+  /* ── THE TICKER WATERMARK'S SYMBOL (founder 2026-08-15) ──────────────────
+     "Add a low opacity ticker symbol (around 60% opacity) in the top right
+      corner of both the green line chart and the candlestick chart, so users
+      always know what token they are looking at."
+
+     THE REAL SYMBOL OR NOTHING. It is read straight off the launch row this
+     view is charting — the same object that feeds `chartToken` — so it can
+     only ever name the token actually on screen. It is deliberately NOT taken
+     from ChartSurface's `defaultTicker`, which falls back to the literal
+     string "SIGMA" when no chart identity is supplied: a watermark whose whole
+     job is "know what you are looking at" must never be able to print a
+     placeholder over someone else's chart. An empty/blank ticker therefore
+     renders NOTHING rather than a stand-in.
+
+     A market (prediction) detail has no token and no ticker — null, and the
+     block below never renders for it either way. */
+  const watermarkTicker = isToken
+    ? subject.launch.ticker.trim().toUpperCase() || null
+    : null;
+
   /* ── WHERE THE PLOT ACTUALLY ENDS — MEASURED, NOT GUESSED ────────────────
      The buy marker has to sit on the NEWEST POINT OF THE TIME AXIS, which is
      the right edge of the plot. That edge is NOT at a fixed inset, because two
@@ -3724,19 +3744,30 @@ function DetailView({
      canvas in this box is the plot, and its right edge is the newest point.
      No chart internals are touched and no prop is threaded back out.
 
-     Cheap and bounded: it only runs while a marker is actually on screen, the
-     observers coalesce into ONE rAF (a single frame, never a loop), and the
-     state write no-ops when the number has not moved. ResizeObserver catches
-     the drawer/room resizing; MutationObserver catches the Line↔Candles swap,
-     which mounts and unmounts whole canvases without changing this box's size.
-     `40` stays as the pre-measurement default so the first paint is where the
-     marker has always been rather than at the box edge. */
+     Cheap and bounded: it only runs while something is actually anchored to
+     that edge, the observers coalesce into ONE rAF (a single frame, never a
+     loop), and the state write no-ops when the number has not moved.
+     ResizeObserver catches the drawer/room resizing; MutationObserver catches
+     the Line↔Candles swap, which mounts and unmounts whole canvases without
+     changing this box's size. `40` stays as the pre-measurement default so the
+     first paint is where the marker has always been rather than at the box
+     edge.
+
+     ⚠️ TWO CONSUMERS SINCE 2026-08-15, not one. The ticker watermark hangs off
+     the SAME measured edge as the marker, for the same reason and with the
+     same payoff: right-aligning it to the PLOT keeps it off the price-scale
+     labels in both engines (42px of scale on line, 58px on candles), where a
+     fixed inset from the box would have printed it over the topmost price on
+     one mode or the other. So the gate is now "is anything anchored to the
+     plot edge", not "is there a marker" — the effect still does nothing at all
+     on a chart that has neither. */
   const chartBoxRef = useRef<HTMLDivElement | null>(null);
   const [plotInset, setPlotInset] = useState(40);
   const hasMarker = !!buyMarker;
+  const needsPlotEdge = hasMarker || !!watermarkTicker;
   useEffect(() => {
     const box = chartBoxRef.current;
-    if (!box || !hasMarker) return;
+    if (!box || !needsPlotEdge) return;
     let frame = 0;
     let settle = 0;
     const measure = () => {
@@ -3789,7 +3820,7 @@ function DetailView({
       ro.disconnect();
       mo.disconnect();
     };
-  }, [hasMarker]);
+  }, [needsPlotEdge]);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -3840,6 +3871,43 @@ function DetailView({
               the toolbar above (the toolbar row is px-2.5) so the line doesn't
               bleed into the drawer edge and lines up with the other UI. */}
           <div ref={chartBoxRef} className="relative pl-2.5 flex-1 min-h-0">
+            {/* ── ROUNDED OUTER EDGE (founder 2026-08-15) ────────────────────
+                "Apply rounded corners to the outer edge of the chart container
+                 to match the rounded style used on the video player."
+
+                THE RADIUS IS THE VIDEO PLAYER'S OWN, NOT A GUESS: ContentSlot's
+                panel — the room's video window — is `rounded-xl`, computed
+                border-radius 12px (measured live at 1440×790). `rounded-xl`
+                here is the same token, so the two can never drift apart.
+
+                A CLIPPER, NOT AN INSET. This wrapper adds no padding, no
+                margin, no border and no background; it is `h-full w-full` and
+                its only job is to round the corners of whatever the surface
+                paints, in BOTH engines at once (the green line chart's own
+                #1d1d22 root and the dock card's opaque #151815 plate). That is
+                the whole reason it is a wrapper rather than a radius on the
+                card: the card is deliberately squared off INSIDE ChartSurface
+                (`[&>*]:rounded-none`) so it reads as the chart surface itself
+                rather than as a floating tile, and that stays exactly as it is.
+                The full-bleed fit is untouched — the chart still meets the
+                drawer's right and bottom edges, and keeps the same pl-2.5
+                cushion on the left it has had since 2026-08-14.
+
+                WHAT THE CLIP CAN AND CANNOT REACH (measured at 1440×790):
+                  · top-left     the collapse arrow's chip sits at 8,8 with its
+                                 own rounded-lg, i.e. INSIDE the 12px arc —
+                                 nothing of it is cut.
+                  · bottom       the stat strip is 43px tall with 10.5px of
+                                 padding under its glyphs, so at the corner
+                                 columns the arc bites ~0.2px of empty padding
+                                 and no text at all. Its `border-t` hairline is
+                                 21px above the arc entirely.
+                  · the marker + watermark are SIBLINGS of this wrapper, so the
+                    clip cannot touch either; both are anchored to the plot's
+                    right edge (42–58px in) and never approach a corner.
+                Only the two chart canvases are actually clipped, and only in
+                the ~12px corner squares — grid/axis pixels, no readout. */}
+            <div className="h-full w-full overflow-hidden rounded-xl">
             {/* key by mint so switching tokens (incl. deep-links) remounts the
                 chart on the new symbol instead of keeping the prior ticker. */}
             <ChartSurface
@@ -3864,14 +3932,34 @@ function DetailView({
               // stands: the drawer is a 520px-wide phone frame and this region
               // shrinks again on a shorter room.
               cornerControls
-              // The chart-type dropdown PORTALS out of this sheet (fixed,
-              // z-[210]). It has to: the drawer SHELL is `overflow-hidden` and
-              // the room frame clips everything, so an in-flow panel opening
-              // off a 147px-tall chart is cut off by the shell. (It also used
-              // to be covered from below by the Buy CTA's `shrink-0` footer —
-              // elementFromPoint on the timeframe row returned the CTA — but
-              // that footer is gone; the shell clip alone still requires this.)
-              portalMenus
+              // ── LINE ⇄ CANDLES LIVES BESIDE THE ARROW (founder 2026-08-15) ─
+              // "Move the chart switcher arrow (the one that lets you toggle
+              //  between line and candlestick) to the top left of the chart,
+              //  same position as the collapse arrow."
+              // The arrow itself already holds the corner, so the switch takes
+              // the slot immediately to its right — an identical 28×28 chip, on
+              // the arrow's own row, ALWAYS VISIBLE instead of hidden inside
+              // the group the arrow expands. It is also now a plain TOGGLE:
+              // one tap flips. The timeframe cycle that used to share that
+              // dropdown's panel stays in the expanding group as its own chip,
+              // so the group keeps a control in the vacated slot and the
+              // 2026-08-11 rule — the time control belongs to the arrow tool —
+              // still holds. THIS chart only; the room's Chart mode keeps the
+              // dropdown inside its expanding group.
+              cornerChartTypeToggle
+              /* ⚠️ `portalMenus` IS GONE FROM THIS CALL, and from ChartSurface
+                 with it. It existed for ONE reason: the chart-type dropdown's
+                 panel opened inside this clipped sheet (the drawer shell is
+                 `overflow-hidden` and the room frame clips everything), so it
+                 had to escape to <body> as fixed z-[210] to be reachable at
+                 all — at 1440×790 its bottom row was landing under the old Buy
+                 CTA. That dropdown no longer exists on this chart: the type is
+                 a corner toggle and the timeframe is a plain chip, neither of
+                 which opens a panel. With nothing left to portal the prop had
+                 no consumer anywhere in the app, so it is deleted rather than
+                 left as an inert flag. (The capability itself still lives on
+                 `ChartTypeSelector.portalMenu`, untouched, for whoever needs
+                 a clipped dropdown next.) */
               // CANDLES → the Docking Station's own semi-expanded trading
               // card, mounted whole: its MCap/24h price header, its range
               // pills, its real chart canvas and its Price / 24h Vol / Holders
@@ -3883,6 +3971,60 @@ function DetailView({
               // formatters) — see the chartToken note above.
               candleLaunch={subject.launch}
             />
+            </div>
+
+            {/* ── THE TICKER WATERMARK (founder 2026-08-15) ──────────────────
+                "Add a low opacity ticker symbol (around 60% opacity) in the
+                 top right corner of both the green line chart and the
+                 candlestick chart, so users always know what token they are
+                 looking at."
+
+                A SIBLING OF ChartSurface, exactly like the buy marker below
+                and for the identical reason: the surface no longer reports
+                which way it is drawing, and this must read the same on the
+                green line chart and on the dock card's candles. One element,
+                mounted once, unaffected by the Line⇄Candles swap — not two
+                copies inside two engines that could drift apart.
+
+                WHAT IS ALREADY IN THAT CORNER — checked in both modes before
+                choosing this spot, at 1440×790:
+                  · LINE    nothing of ours. The ticker SEARCH row that owns
+                            `right-2 top-2` inside ChartSurface renders empty
+                            here (`hideSearch`), and the pin dot is not wired
+                            on this mount at all. elementFromPoint at the
+                            corner returns the chart CANVAS — i.e. the price
+                            scale, whose topmost price label is drawn there.
+                  · CANDLES the dock card's price-header row, whose right half
+                            is empty because this mount passes `hideRangePills`
+                            (the window moved to the top-left arrow tool in
+                            2026-08-11). MCap is left-packed and, even shifted
+                            right by the tool group, ends ~150px short of here.
+
+                So the ONE thing it could ever have collided with is the price
+                axis, and it doesn't: it is right-aligned to the PLOT's right
+                edge (`plotInset`, the same measured edge the marker uses), so
+                it stops where the drawn series stops and the scale's labels
+                keep their column in both engines. `top-1.5` puts it on the
+                chart's first eye line in both modes.
+
+                pointer-events-none is load-bearing, not hygiene: this sits
+                over a chart you can pan, scale and crosshair, and a watermark
+                that ate a drag would be a worse bug than no watermark. Nothing
+                here is interactive, so there is no control to cover.
+
+                text-white/60 IS the "around 60% opacity" — alpha on the glyph
+                colour itself rather than `opacity` on a box, so there is no
+                new compositing layer over the canvas, and no plate, scrim or
+                shadow comes with it. ── */}
+            {watermarkTicker && (
+              <span
+                className="pointer-events-none absolute top-1.5 z-[64] select-none text-[13px] font-extrabold uppercase tracking-wide leading-none text-white/60"
+                style={{ right: plotInset }}
+                data-testid="deck-chart-ticker"
+              >
+                ${watermarkTicker}
+              </span>
+            )}
 
             {/* ── THE BUY MARKER (founder 2026-08-13) ────────────────────────
                 "When the Quick Buy fires from the lightning bolt, place a
@@ -3953,22 +4095,33 @@ function DetailView({
                     rooms, not for one viewport. `min()` keeps 58% on every
                     normal height and only lifts the mark on the short one.
 
-                    ⚠️ THE FLOOR IS 60px, NOT 36 (2026-08-14). This wrapper is
-                    `inset-y-0` on the chart BOX, and the box no longer ends
-                    where the drawn series ends: ChartSurface's stat strip is
-                    now an IN-FLOW ROW under the plot rather than an overlay on
-                    it, so the box's bottom band is 25.5px of strip (21.5 + its
-                    4px mt) plus the chart's own 26px time-axis canvas above
-                    that — 51.5px that are not plot, measured at 1440×790.
-                    Plus the disc's 8px half-height, the floor is 60. The box's
-                    OWN height did not change (146.8px with a token linked,
-                    178.8 without), so nothing moves at either size: 58% is
-                    85.1px and 103.7px, both still under the floor. It only
-                    bites below ~142px of box, where the old 36 would have
-                    parked the mark on the time axis. */}
+                    ⚠️ THE FLOOR IS 82px — 36 → 60 → 82, AND IT IS DERIVED, NOT
+                    TASTE (2026-08-15). This wrapper is `inset-y-0` on the chart
+                    BOX, and the box does not end where the drawn series ends:
+                    ChartSurface's stat strip is an IN-FLOW ROW under the plot
+                    rather than an overlay on it, so the box's bottom band is
+                    STRIP + its 4px mt + the chart's own 26px time-axis canvas,
+                    none of it plot. The floor is that band plus the disc's 8px
+                    half-height, plus 1px of slack.
+
+                    The band grew when the founder doubled the strip: 21.5 → 43
+                    ("twice as tall and with bolder text"), so 25.5 + 26 = 51.5
+                    became 47 + 26 = 73, and 60 became 82. KEEP THE TWO IN
+                    LOCKSTEP — the strip's height and this number are one fact
+                    written in two files.
+
+                    Why it cannot just stay at 60: the box's OWN height is
+                    unchanged (146.8px with a token linked, 178.8 without) and
+                    58% of those is 85.1px / 103.7px, but the series now ends at
+                    73.8px / 105.8px. At 60 the disc (16px, centred on `top`)
+                    landed ENTIRELY on the time axis at 146.8 and straddled it
+                    by 5.7px at 178.8 — the exact failure the 36 → 60 pass was
+                    written to end. At 82 the floor bites at BOTH sizes (top
+                    64.8 / 96.8) and the disc's bottom edge sits 1px above the
+                    axis on each. Measured at 1440×790. */}
                 <span
                   role="img"
-                  style={{ top: "min(58%, calc(100% - 60px))" }}
+                  style={{ top: "min(58%, calc(100% - 82px))" }}
                   aria-label={
                     buyMarker.simulated
                       ? `Sample fill marker — ${String(Number(buyMarker.solIn.toFixed(4)))} SOL of $${buyMarker.ticker}. A demo token: no transaction was created and nothing was charged.`
