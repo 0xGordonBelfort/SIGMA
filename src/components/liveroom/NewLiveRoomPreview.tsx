@@ -2049,17 +2049,33 @@ export function NewLiveRoomPreview({
     [moderationLive, roomId]
   );
 
+  /* Optimistic, but NOT credulous: if the server refuses (a co-host trying a
+     creator-only verb, or a LiveKit failure), the roster is put back. A mic
+     glyph that says "muted" over someone the server never muted is the exact
+     class of lie this whole change exists to remove. */
   const toggleMute = (userId: string) => {
     const p = stage.find((x) => x.host.userId === userId);
     if (!p) return;
     const next = !p.muted;
     setFlag(userId, "muted", next);
-    void callModeration({ action: next ? "mute" : "unmute", userId });
+    void callModeration({ action: next ? "mute" : "unmute", userId }).then(
+      (ok) => {
+        if (!ok && moderationLive) setFlag(userId, "muted", !next);
+      }
+    );
   };
   // ⋯ → Mute / Unmute All Speakers.
   const setAllSpeakersMuted = (muted: boolean) => {
+    const before = stage;
     setStage((prev) => prev.map((p) => ({ ...p, muted })));
-    void callModeration({ action: muted ? "muteAll" : "unmuteAll" });
+    void callModeration({
+      action: muted ? "muteAll" : "unmuteAll",
+    }).then((ok) => {
+      // `unmuteAll` is creator-only server-side, so a co-host hitting this
+      // gets a 403 — and must see the stage snap back rather than a room
+      // full of speakers the server still has muted.
+      if (!ok && moderationLive) setStage(before);
+    });
   };
   /* Demote off the stage — NOT a kick. They stay in the room as a listener,
      they just lose the mic.

@@ -66,18 +66,46 @@ export async function resolveLiveParticipantIdentity(args: {
   ]);
 
   const byUserId = live.find((p) => p.userId === userId);
-  const identity = byUserId?.identity ?? user?.username ?? null;
 
-  // A userId present in the room under a DIFFERENT identity is precisely the
-  // rename case. Log it, because "not_in_room" must never be reported for
-  // someone we can actually see.
-  if (byUserId && user?.username && byUserId.identity !== user.username) {
-    console.warn(
-      `[streams/stage] ${scope}: user=${userId} is in the room as "${byUserId.identity}" but the row says "${user.username}" — addressing the live identity`
-    );
+  if (byUserId) {
+    // A userId present in the room under a DIFFERENT identity is precisely the
+    // rename case. Log it, because "not_in_room" must never be reported for
+    // someone we can actually see.
+    if (user?.username && byUserId.identity !== user.username) {
+      console.warn(
+        `[streams/stage] ${scope}: user=${userId} is in the room as "${byUserId.identity}" but the row says "${user.username}" — addressing the live identity`
+      );
+    }
+    return { identity: byUserId.identity, inRoom: true };
   }
 
-  return { identity, inRoom: !!byUserId };
+  // ── THE USERNAME FALLBACK, AND WHY IT IS NOW CONDITIONAL ─────────────────
+  // It exists for sessions that connected before the token minted an
+  // immutable metadata.userId, where matching on userId finds nothing.
+  //
+  // Unconditionally, though, it can point moderation AT THE WRONG PERSON.
+  // Usernames are mutable and, once vacated, re-registerable: if the target
+  // renames and somebody else takes their old handle, that handle now belongs
+  // to an innocent participant — and muting or KICKING them is the failure we
+  // would be causing ourselves, in a moderator's name.
+  //
+  // So the fallback is only used when nobody in the room is currently holding
+  // that username under a different userId. When someone is, we refuse to
+  // address anyone rather than address the wrong someone.
+  const username = user?.username ?? null;
+  if (!username) return { identity: null, inRoom: false };
+
+  const impostor = live.find(
+    (p) => p.identity === username && p.userId && p.userId !== userId
+  );
+  if (impostor) {
+    console.warn(
+      `[streams/stage] ${scope}: refusing to address user=${userId} by username "${username}" — that identity is currently held by user=${impostor.userId}`
+    );
+    return { identity: null, inRoom: false };
+  }
+
+  return { identity: username, inRoom: false };
 }
 
 export async function projectHostPublishPermission(args: {
