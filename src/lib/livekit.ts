@@ -305,10 +305,22 @@ async function applyLiveRoomPublishPermission(args: {
   scope: string;
 }): Promise<LivePermissionResult> {
   const { roomName, identity, canPublish, scope } = args;
+  /* ⚠️ `stillPublishing: !canPublish` IS THE HONEST DEFAULT ON EVERY PATH
+     WHERE THE REVOKE DID NOT DEMONSTRABLY HAPPEN — the same convention the
+     deadline race at the top of setLiveRoomPublishPermission already uses.
+
+     These paths used to hard-code `false`, which reads as "confirmed silent"
+     to every caller and to the moderator's UI. But nothing was confirmed: on
+     a revoke we could not even reach LiveKit, so the target is still
+     connected with the permissions they had, still on air. Claiming silence
+     we never verified is the one thing this module is not allowed to do.
+
+     For a GRANT, `!canPublish` is false, which is also correct — stillPublishing
+     is documented as revoke-only and unmeasured for grants. */
   const idle: LivePermissionResult = {
     status: "not_configured",
     mutedTracks: 0,
-    stillPublishing: false,
+    stillPublishing: !canPublish,
   };
 
   const svc = getModerationRoomService();
@@ -334,7 +346,8 @@ async function applyLiveRoomPublishPermission(args: {
       return { status: "not_in_room", mutedTracks: 0, stillPublishing: false };
     }
     logLiveKitCallFailure(`${scope} getParticipant`, e);
-    return { status: "failed", mutedTracks: 0, stillPublishing: false };
+    // Could not even READ them — see the `idle` note above.
+    return { status: "failed", mutedTracks: 0, stillPublishing: !canPublish };
   }
 
   // 2. Flip the permission. UpdateParticipant replaces the permission block
@@ -371,7 +384,8 @@ async function applyLiveRoomPublishPermission(args: {
       return { status: "not_in_room", mutedTracks: 0, stillPublishing: false };
     }
     logLiveKitCallFailure(`${scope} updateParticipant`, e);
-    return { status: "failed", mutedTracks: 0, stillPublishing: false };
+    // The permission flip THREW: no track was muted, the sweep never ran.
+    return { status: "failed", mutedTracks: 0, stillPublishing: !canPublish };
   }
 
   if (canPublish) {

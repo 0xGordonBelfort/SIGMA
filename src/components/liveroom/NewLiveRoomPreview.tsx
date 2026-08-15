@@ -2055,8 +2055,11 @@ export function NewLiveRoomPreview({
         const stillAudible =
           (typeof live === "object" && live?.stillPublishing) ||
           (json?.stillPublishing ?? 0) > 0;
+        // The BULK verbs carry no `live` at all — they report per-target
+        // counts instead, so their failures have to be read from `failed`.
+        const bulkFailed = (json?.failed ?? 0) > 0;
 
-        if (couldNotReachLiveKit || stillAudible) {
+        if (couldNotReachLiveKit || bulkFailed || stillAudible) {
           console.warn(
             `[liveroom/moderation] ${body.action}: live=${liveStatus} stillAudible=${!!stillAudible}`
           );
