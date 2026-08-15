@@ -4,10 +4,13 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
 import { fanoutGoLive } from "@/lib/notifications";
-import { onStreamLive } from "@/lib/max/bot-lifecycle";
+import { onStreamLive, onStreamEnded } from "@/lib/max/bot-lifecycle";
 import { startStreamEgress, stopStreamEgress } from "@/lib/streams/egress";
 import { endOtherLiveStreamsForHost } from "@/lib/streams/endStream";
 import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
+import { projectHostPublishPermission } from "@/lib/streams/hostPermissions";
+import { endLiveKitRoom } from "@/lib/livekit";
+import { supabaseAdmin } from "@/lib/supabase/server";
 
 export async function GET(
   _: Request,
@@ -144,9 +147,24 @@ export async function PATCH(
       where: { id },
       data: { status: "ENDED", endedAt: new Date() },
     });
+    // This branch used to flip the row and stop egress, and nothing else — no
+    // "ended" broadcast, so connected clients were never told to leave, and no
+    // onStreamEnded, so the Max bot kept running. Both are what POST
+    // /api/streams/[id]/end has always done; ending a space should not depend
+    // on which of the two endpoints the caller happened to use.
+    supabaseAdmin
+      .channel(`stream:${id}`)
+      .send({ type: "broadcast", event: "ended", payload: {} })
+      .catch(() => {});
+    onStreamEnded(id).catch(() => {});
     // Stop the live HLS egress (and clear hlsUrl). Idempotent + fire-and-forget
-    // — a hung egress stop must not block the host ending the space.
-    stopStreamEgress(id).catch(() => {});
+    // — a hung egress stop must not block the host ending the space. Then close
+    // the LiveKit room so nobody keeps publishing into an ended space; chained
+    // after egress so the EGRESS_COMPLETE webhook still lands (see end/route.ts).
+    stopStreamEgress(id)
+      .catch(() => {})
+      .then(() => endLiveKitRoom(stream.roomName, "streams/patch-end"))
+      .catch(() => {});
     return NextResponse.json({ ok: true });
   }
 
@@ -168,7 +186,16 @@ export async function PATCH(
     await prisma.streamHost.create({
       data: { streamId: id, userId: body.userId, slot },
     });
-    return NextResponse.json({ ok: true });
+    // Grant publish on the running room too — the row alone only changes what
+    // their NEXT token says.
+    const live = await projectHostPublishPermission({
+      streamId: id,
+      roomName: stream.roomName,
+      creatorId: stream.creatorId,
+      userId: body.userId,
+      scope: "streams/addHost",
+    });
+    return NextResponse.json({ ok: true, live });
   }
 
   if (body.action === "removeHost") {
@@ -176,7 +203,20 @@ export async function PATCH(
     await prisma.streamHost.deleteMany({
       where: { streamId: id, userId: body.userId },
     });
-    return NextResponse.json({ ok: true });
+    // Revoke live + cut any track already on air. Unlike DELETE
+    // /hosts/[userId], this branch has no "cannot remove the creator" guard,
+    // so removing the creator's own row is reachable here. That is exactly why
+    // projectHostPublishPermission RE-DERIVES the answer instead of assuming
+    // "row deleted ⇒ silence them": the creator check still passes, so they
+    // keep publishing, matching what a rejoin would give them.
+    const live = await projectHostPublishPermission({
+      streamId: id,
+      roomName: stream.roomName,
+      creatorId: stream.creatorId,
+      userId: body.userId,
+      scope: "streams/removeHost",
+    });
+    return NextResponse.json({ ok: true, live });
   }
 
   if (body.action === "edit") {
