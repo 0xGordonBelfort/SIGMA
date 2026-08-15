@@ -43,6 +43,8 @@ import {
   Plus,
   UserMinus,
   MoreVertical,
+  LogOut,
+  Ban,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 // House bottom-centre toast chip — the SAME helper every other unwired action
@@ -212,6 +214,9 @@ export function ChatDrawer({
   onToggleVideo,
   onToggleMute,
   onRemoveFromStage,
+  onKick,
+  onBan,
+  canBan = false,
   fastChatOn = false,
   onToggleFastChat,
 }: {
@@ -245,6 +250,14 @@ export function ChatDrawer({
   onToggleVideo: (userId: string) => void;
   onToggleMute: (userId: string) => void;
   onRemoveFromStage: (userId: string) => void;
+  /** REAL moderation, applied to the running LiveKit room — see the handlers
+   *  in NewLiveRoomPreview. Kick ejects the connection; Ban additionally bars
+   *  them from getting another token for this space. Both live behind the
+   *  `tab === "requests" && isHost` gate that already wraps this roster. */
+  onKick: (userId: string) => void;
+  onBan: (userId: string) => void;
+  /** Creator-only, mirroring the server. See RequestsTab's note. */
+  canBan?: boolean;
 }) {
   // The selected tab lives HERE, in the shell that never unmounts, so it
   // survives a close/open cycle unchanged.
@@ -538,6 +551,9 @@ export function ChatDrawer({
                 onToggleVideo={onToggleVideo}
                 onToggleMute={onToggleMute}
                 onRemoveFromStage={onRemoveFromStage}
+                onKick={onKick}
+                onBan={onBan}
+                canBan={canBan}
               />
             )}
           </>
@@ -1396,6 +1412,9 @@ export function RequestsTab({
   onToggleVideo,
   onToggleMute,
   onRemoveFromStage,
+  onKick,
+  onBan,
+  canBan = false,
 }: {
   requests: SpeakRequest[];
   stage: StageParticipant[];
@@ -1408,6 +1427,16 @@ export function RequestsTab({
   onToggleVideo: (userId: string) => void;
   onToggleMute: (userId: string) => void;
   onRemoveFromStage: (userId: string) => void;
+  /** Eject the connection. They may rejoin — see the confirm copy. */
+  onKick: (userId: string) => void;
+  /** Eject AND bar them from this space for good. */
+  onBan: (userId: string) => void;
+  /** Ban is CREATOR-ONLY on the server (route.ts CREATOR_ONLY). This mirrors
+   *  that so a co-host is never shown a control that would 403 — the button is
+   *  not rendered at all rather than rendered-and-disabled, because a disabled
+   *  Ban implies "someone here can do this to you" in a roster everyone in the
+   *  stage list can be a target of. */
+  canBan?: boolean;
 }) {
   const sorted = [...requests].sort((a, b) => b.requestedAt - a.requestedAt);
   const speakersFull = speakerCount >= MAX_SPEAKERS;
@@ -1498,7 +1527,8 @@ export function RequestsTab({
                 >
                   {p.muted ? <MicOff size={14} /> : <Mic size={14} />}
                 </StageIcon>
-                {/* Remove from stage entirely. */}
+                {/* Remove from stage entirely — a DEMOTION. They stay in the
+                    room as a listener; this is not a kick. */}
                 <StageIcon
                   active={false}
                   destructive
@@ -1507,6 +1537,45 @@ export function RequestsTab({
                 >
                   <UserMinus size={14} />
                 </StageIcon>
+                {/* ── KICK ───────────────────────────────────────────────
+                    Ejects them from the room. Confirmed, because unlike every
+                    control to its left this one is not reversible by tapping
+                    it again, and the copy states the one thing a moderator
+                    will otherwise assume wrongly: a kick does NOT stop them
+                    coming back. */}
+                <StageIcon
+                  active={false}
+                  destructive
+                  label="Kick from room (they can rejoin)"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Kick @${p.host.username} from the room?\n\nThey will be disconnected immediately, but nothing stops them rejoining. Use Ban to keep them out.`
+                      )
+                    )
+                      onKick(p.host.userId);
+                  }}
+                >
+                  <LogOut size={14} />
+                </StageIcon>
+                {/* ── BAN — creator only, see canBan ─────────────────────── */}
+                {canBan && (
+                  <StageIcon
+                    active={false}
+                    destructive
+                    label="Ban from this space"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Ban @${p.host.username} from this space?\n\nThey will be disconnected and refused entry if they try to rejoin. You can undo this from the ban list.`
+                        )
+                      )
+                        onBan(p.host.userId);
+                    }}
+                  >
+                    <Ban size={14} />
+                  </StageIcon>
+                )}
               </div>
             </li>
           ))}

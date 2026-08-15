@@ -39,6 +39,47 @@ import {
  *
  * Never throws. Returns the projection outcome for the route to report.
  */
+/**
+ * Find the LiveKit identity for an app user in a running room.
+ *
+ * ⚠️ RESOLVES BY IMMUTABLE metadata.userId, NOT BY USERNAME — see the long
+ * note at the call site below. Extracted so that kick and ban address people
+ * exactly the way a permission change does: three moderation paths resolving
+ * identity three different ways is how one of them ends up addressing the
+ * wrong participant, or none.
+ *
+ * Returns null only when the user can be addressed no way at all.
+ */
+export async function resolveLiveParticipantIdentity(args: {
+  roomName: string;
+  userId: string;
+  scope: string;
+}): Promise<{ identity: string | null; inRoom: boolean }> {
+  const { roomName, userId, scope } = args;
+
+  const [user, live] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { username: true },
+    }),
+    listLiveKitParticipants(roomName),
+  ]);
+
+  const byUserId = live.find((p) => p.userId === userId);
+  const identity = byUserId?.identity ?? user?.username ?? null;
+
+  // A userId present in the room under a DIFFERENT identity is precisely the
+  // rename case. Log it, because "not_in_room" must never be reported for
+  // someone we can actually see.
+  if (byUserId && user?.username && byUserId.identity !== user.username) {
+    console.warn(
+      `[streams/stage] ${scope}: user=${userId} is in the room as "${byUserId.identity}" but the row says "${user.username}" — addressing the live identity`
+    );
+  }
+
+  return { identity, inRoom: !!byUserId };
+}
+
 export async function projectHostPublishPermission(args: {
   streamId: string;
   /** Stream.roomName — read from the row, never reconstructed: auto-provisioned
@@ -59,18 +100,24 @@ export async function projectHostPublishPermission(args: {
     // the mutable handle, so a username change mid-session would desync it
     // from the row; it is also the only key LiveKit knows, and every host
     // route is keyed by userId, which is why this lookup exists.
-    const [user, hostRow] = await Promise.all([
-      prisma.user.findUnique({
-        where: { id: userId },
-        select: { username: true },
-      }),
-      prisma.streamHost.findUnique({
-        where: { streamId_userId: { streamId, userId } },
-        select: { id: true },
-      }),
-    ]);
+    const hostRow = await prisma.streamHost.findUnique({
+      where: { streamId_userId: { streamId, userId } },
+      select: { id: true, mutedAt: true },
+    });
 
-    const canPublish = userId === creatorId || !!hostRow;
+    // ── FORCE-MUTE IS PART OF THE DERIVATION, NOT A SEPARATE SWITCH ─────────
+    // Everything about this projection assumes ONE answer to "may this person
+    // speak?", recomputed from the database on every call. A force-mute that
+    // lived anywhere else would be silently undone the next time any unrelated
+    // path projected — promoting a co-host, accepting an invite, ending a
+    // stage request — because that path would recompute `canPublish` as true
+    // and hand the mic back to someone a moderator had just muted.
+    //
+    // The creator's own row is deliberately still short-circuited: they cannot
+    // be force-muted in their own space, which is the same rule that stops
+    // `removeHost` from silencing them (see the note above).
+    const canPublish =
+      userId === creatorId || (!!hostRow && hostRow.mutedAt == null);
 
     // ⚠️ RESOLVE THE PARTICIPANT BY IMMUTABLE userId, NOT BY USERNAME.
     //
@@ -86,27 +133,19 @@ export async function projectHostPublishPermission(args: {
     // that person was still publishing.
     //
     // The token mints an IMMUTABLE metadata.userId, and listLiveKitParticipants
-    // already parses it. So: find the live participant whose metadata.userId
-    // matches, and address THAT identity. The username is only a fallback for
-    // the case where metadata is absent (older sessions).
-    const live = await listLiveKitParticipants(roomName);
-    const byUserId = live.find((p) => p.userId === userId);
-    const identity = byUserId?.identity ?? user?.username ?? null;
+    // already parses it — see resolveLiveParticipantIdentity above, which kick
+    // and ban share so all three paths address the same person the same way.
+    const { identity } = await resolveLiveParticipantIdentity({
+      roomName,
+      userId,
+      scope,
+    });
 
     if (!identity) {
       console.warn(
         `[streams/stage] ${scope}: cannot address user=${userId} in LiveKit (no live participant, no username)`
       );
       return { status: "failed", mutedTracks: 0, stillPublishing: false };
-    }
-
-    // A userId present in the room under a DIFFERENT identity is precisely the
-    // rename case. Log it, because "not_in_room" must never be reported for
-    // someone we can actually see.
-    if (byUserId && user?.username && byUserId.identity !== user.username) {
-      console.warn(
-        `[streams/stage] ${scope}: user=${userId} is in the room as "${byUserId.identity}" but the row says "${user.username}" — addressing the live identity`
-      );
     }
 
     return await setLiveRoomPublishPermission({

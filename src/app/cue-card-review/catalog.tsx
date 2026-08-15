@@ -1598,6 +1598,11 @@ export const reviewVariants: ReviewVariant[] = [
           onToggleVideo={noop}
           onToggleMute={noop}
           onRemoveFromStage={noop}
+          // Review harness — inert. `canBan` is left at its false default,
+          // which is also exactly what a co-host sees in the real room, so
+          // this card reviews the non-creator variant of the roster.
+          onKick={noop}
+          onBan={noop}
         />
       </div>
     ),
