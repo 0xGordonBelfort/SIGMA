@@ -3964,21 +3964,26 @@ function DetailView({
               initialChartType="line"
               hideSearch
               scrollFriendly
-              // Collapse arrow 8px in, in the very top-left corner, not one eye
-              // line down (founder 2026-08-11) — THIS chart only. On candles
-              // the trading card's own MCap header takes that corner, so the
-              // arrow drops back down to 42px.
-              // ⚠️ UNMOVED by the 2026-08-13 pass. The MCap header the LINE
-              // chart just gained does NOT push the arrow down: `cornerControls`
-              // also tells the surface to hang that header off the arrow's own
-              // row (last child, so the tools slide it right when they open).
-              // Stacking them was tried and is impossible here — 21px header +
-              // 28px arrow + 23px strip did not fit the 78px this chart used to
-              // get at 1440×790, and the arrow landed on the strip. Removing the
-              // Buy CTA gave the chart that space back, but the arrangement
-              // stands: the drawer is a 520px-wide phone frame and this region
-              // shrinks again on a shorter room.
-              cornerControls
+              // ⚠️ `cornerControls` USED TO BE PASSED HERE AND IS GONE
+              // (2026-08-15). NOTHING ABOUT THIS CHART CHANGED — the flag was
+              // deleted from ChartSurface because the LIVE ROOM adopted this
+              // chart's treatment wholesale (founder: "the room chart adopts
+              // the drawer chart treatment … identical bottom metrics,
+              // identical top-left collapsible arrow group"), so the three
+              // things the flag switched are now simply how that surface draws:
+              //   · collapse arrow 8px in, in the very top-left corner, not one
+              //     eye line down (founder 2026-08-11) — and still dropping
+              //     back to 42px on candles, where the trading card's own MCap
+              //     header takes that corner;
+              //   · the MCap header hung off the arrow's own row as its last
+              //     child, so the tools slide it right when they open. Stacking
+              //     it above was tried and is impossible here — 21px header +
+              //     28px arrow + 23px strip did not fit the 78px this chart
+              //     used to get at 1440×790, and the arrow landed on the strip;
+              //   · the stat strip IN FLOW beneath the plot, 43px, `size="lg"`.
+              // A flag with one caller and no dissenting caller is not a
+              // choice; re-measured after the deletion, this chart is
+              // unchanged to the pixel.
               // ── ALL THE CHART TOOLS LIVE INSIDE THE ARROW (founder
               // 2026-08-15, reverting the 08-15 corner-switcher pass) ─────────
               // "The chart switcher (line vs candles) and time range buttons
