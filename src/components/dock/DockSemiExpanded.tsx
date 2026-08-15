@@ -1864,23 +1864,61 @@ export function StripStat({
   value,
   tone,
   title,
+  size = "sm",
 }: {
   label: string;
   value: string;
   tone?: "up" | "down";
   title?: string;
+  /** ── CELL SCALE — "sm" is what this component has always drawn ──────────
+   *
+   *  "sm" (THE DEFAULT, and the default is the whole point): the 21.5px
+   *  hairline row described above — 9px/700 caps + 11px/800 value on 2px
+   *  padding. Every caller that existed before this prop keeps it by saying
+   *  nothing, so THIS COMPONENT GAINING A SIZE CHANGES NOTHING for the dock's
+   *  own semi-expanded card (the strip right under DockTv2Chart) or for the
+   *  live ROOM's overlay strip. Both were measured unchanged after the prop
+   *  landed; neither passes it.
+   *
+   *  "lg": the DEX (Decks) drawer's IN-FLOW strip under the GREEN LINE chart,
+   *  and nothing else (founder 2026-08-15: "Make the price, 24h volume, and
+   *  holders strip at the bottom of the green chart twice as tall and with
+   *  bolder text"). 43.0px against 21.5 — exactly double, measured — with the
+   *  label at 10px/800 and the value at 14px/900.
+   *
+   *  It is a SIZE, NOT A SKIN. Same three cells, same sources, same
+   *  tabular-nums, same `text-ink-500` label and same up/down hexes; and
+   *  still NO BACKGROUND OF ANY KIND — the plate/scrim/backdrop-blur that two
+   *  earlier passes reached for are not coming back through this door. The
+   *  height is spent on padding and glyphs only. */
+  size?: "sm" | "lg";
 }) {
+  const lg = size === "lg";
   return (
     <div
-      className="flex min-w-0 items-baseline justify-center gap-1 px-1.5 py-0.5 first:justify-start last:justify-end"
+      className={cn(
+        "flex min-w-0 items-baseline justify-center px-1.5 first:justify-start last:justify-end",
+        // 10.5px of padding on a 21px value line box = a 42px cell, which under
+        // the row's own 1px `border-t` is the 43px that doubles 21.5 exactly.
+        // Padding, not a `min-h-`: these cells are `items-baseline`, so a min
+        // height would pool the slack UNDER the baseline and hang the numbers
+        // off the top of the taller row instead of centring them in it.
+        lg ? "gap-1.5 py-[10.5px]" : "gap-1 py-0.5"
+      )}
       title={title}
     >
-      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+      <span
+        className={cn(
+          "shrink-0 uppercase tracking-wide text-ink-500",
+          lg ? "text-[10px] font-extrabold" : "text-[9px] font-bold"
+        )}
+      >
         {label}
       </span>
       <span
         className={cn(
-          "truncate text-[11px] font-extrabold tabular-nums",
+          "truncate tabular-nums",
+          lg ? "text-[14px] font-black" : "text-[11px] font-extrabold",
           tone === "up"
             ? "text-[#4ade80]"
             : tone === "down"
