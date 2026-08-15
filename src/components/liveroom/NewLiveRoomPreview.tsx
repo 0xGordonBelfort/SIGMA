@@ -27,6 +27,7 @@ import { getPersonaByHandle } from "@/lib/mock-content";
 import { resetLiveChatForRoom } from "./chat/liveChatStore";
 import { useRoomConnection } from "./hooks/useRoomConnection";
 import { RoomAudioProvider } from "./RoomAudioProvider";
+import { describeAudioFailure } from "./audioCopy";
 // The subscriber gate is the legacy room's, verbatim — same blurred lock
 // card, same Subscribe CTA, same checkout sheet. Importing it keeps ONE
 // implementation of the paid-room wall rather than a second, thinner one.
@@ -127,6 +128,7 @@ import {
 } from "./chat/ChatDrawer";
 import type { VideoParticipant } from "./stage/VideoStageGrid";
 import { setSpeakingVideoId } from "./stage/speakingVideoStore";
+import { RoomSpeakingBridge } from "./stage/RoomSpeakingBridge";
 import { useCustomOverlays } from "@/lib/liveroom/useCustomOverlays";
 import {
   useLiveAds,
@@ -675,7 +677,21 @@ export function NewLiveRoomPreview({
   // was silent. Audience gets a subscribe-only token; publish rights come from
   // the server grants, not from this client.
   const connection = useRoomConnection(roomId, "AUDIO", {
-    asHost: viewerIsRoomHost,
+    // ⚠️ ASK AS HOST; LET THE SERVER DECIDE. The grant is
+    // `allowPublish = asHost && verifiedHost` (api/streams/[id]/token
+    // route.ts), where `verifiedHost` = this stream's creator OR a row in
+    // StreamHost. Passing the CLIENT's `viewerIsRoomHost` here ANDed a
+    // server-verified fact with a client guess, and the guess is only ever
+    // true for the room's creator — so a real, DB-verified CO-HOST joining
+    // from a card asked for a listener token and was then permanently unable
+    // to speak, with no UI anywhere to fix it. Passing `true` does not widen
+    // who may publish by one person: `verifiedHost` is still the whole gate,
+    // and an audience member fails it on the server no matter what this
+    // client sends. What it removes is the client's ability to accidentally
+    // DENY a host. UI role (`viewerIsRoomHost`) is unchanged and still what
+    // decides whether the mic button is a mic at all — see LiveActionBar,
+    // where a non-host's mic button is a raise-hand.
+    asHost: true,
     // Don't mint a token for the standalone design preview (no real stream
     // row behind it) — only for rooms actually opened in the app. Fixture
     // spaces (`space-<handle>` — drawer/board rows with no Stream row) are
@@ -744,10 +760,32 @@ export function NewLiveRoomPreview({
   const [audioNoticeDismissed, setAudioNoticeDismissed] = useState(false);
   useEffect(() => {
     setAudioNoticeDismissed(false);
+    // ⚠️ ONLY "failed" auto-hides. "unavailable" means audio is NOT CONFIGURED
+    // here — it is not a transient error that might clear, it never will.
+    // Auto-hiding it left the room painting a full broadcast bar over
+    // guaranteed silence with no indicator at all after 10s, which is the
+    // exact "presented as working when it is not" failure this copy exists to
+    // prevent. A host would talk to nobody and have no way to know.
+    // The pill stays dismissible BY THE USER; it just never dismisses itself.
+    // "reconnecting" also stays until it resolves — it clears itself when
+    // the socket comes back, so a timer would only hide a live problem.
     if (connection.status !== "failed") return;
     const t = window.setTimeout(() => setAudioNoticeDismissed(true), 10000);
     return () => window.clearTimeout(t);
   }, [connection.status]);
+  // The one sentence the room says about missing audio, or null when there is
+  // nothing honest to say. `status === "idle"` means no session was ever meant
+  // to exist here (the standalone design preview, fixture `space-` rooms), so
+  // the room stays quiet about it — announcing "audio couldn't connect" in a
+  // room that never tried is its own kind of lie.
+  const audioFailureNotice =
+    !subscriberGate && !audioNoticeDismissed
+      ? describeAudioFailure(connection.status, connection.error)
+      : null;
+  // Mic notices yield to the room-level one — if there is no session at all,
+  // "this room has no audio" is the more useful sentence than "your mic
+  // didn't publish".
+  const micNotice = audioFailureNotice ? null : connection.micError;
   // Bottom chat drawer (Live Chat / Stage Chat / Requests).
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   // Bottom Decks drawer (DEX / Swap / Creator Tokens / Pre-Sales / Predictions),
@@ -1828,11 +1866,39 @@ export function NewLiveRoomPreview({
       ].slice(0, 4)
     : [];
 
-  // Preview-only active-speaker rotator: cycle the "talking" tile every 2.8s so
-  // each non-active tile sits silent long enough (>4s) to fade its bubbles out,
-  // then snaps them back on its turn. Re-arms only when the on-camera set
-  // changes. The real room drives `speaking` from StageTile instead.
+  // LiveKit identity → the userId the stage tiles are keyed by. The token
+  // route mints `identity: user.username` (token/route.ts), and every tile in
+  // this room is keyed by `userId`, so real speech can only be attributed
+  // through this map. Covers the viewer, the room's real host (whose synthetic
+  // `room-host:<handle>` id is what the tile actually uses) and anyone on
+  // stage. Built fresh each render and read only through a ref inside the
+  // bridge, so it never churns the subscription.
+  const speakingIdentityMap: Record<string, string> = {};
+  if (viewer.username) speakingIdentityMap[viewer.username] = viewer.userId;
+  if (currentHost.username)
+    speakingIdentityMap[currentHost.username] = currentHost.userId;
+  for (const p of stage) {
+    if (p.host.username) speakingIdentityMap[p.host.username] = p.host.userId;
+  }
+
+  // Active-speaker signal.
+  //
+  // When a REAL session is expected (`connection.expected`), RoomSpeakingBridge
+  // owns the store and drives it from RoomEvent.ActiveSpeakersChanged — so this
+  // rotator must stand down completely, including its initial write, or the two
+  // would fight over the same key. Silence then reads as silence, which is the
+  // honest answer: an expected-but-unconnected room shows the audio notice, not
+  // invented conversation.
+  //
+  // Otherwise (the standalone design preview, and `space-<handle>` fixture
+  // rooms in DEMO_MODE — neither of which has a Stream row to connect to) the
+  // preview rotator runs exactly as before: cycle the "talking" tile every 2.8s
+  // so each non-active tile sits silent long enough (>4s) to fade its bubbles
+  // out, then snaps them back on its turn. Re-arms only when the on-camera set
+  // changes.
+  const realSpeakingExpected = connection.expected;
   useEffect(() => {
+    if (realSpeakingExpected) return;
     const ids = videoTileKey ? videoTileKey.split("|") : [];
     if (ids.length === 0) {
       setSpeakingVideoId(null);
@@ -1867,7 +1933,7 @@ export function NewLiveRoomPreview({
     }, 2800);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoTileKey, paused, contentMode]);
+  }, [videoTileKey, paused, contentMode, realSpeakingExpected]);
 
   // ── Requests-tab actions (mock) ───────────────────────────────────────
   const dropRequest = (userId: string) =>
@@ -2290,32 +2356,53 @@ export function NewLiveRoomPreview({
         " relative"
       }
     >
+      {/* Renders nothing. Drives the speaking indicator from real LiveKit
+          active-speaker events when a session exists — through the external
+          store, so it can never re-render this tree. */}
+      <RoomSpeakingBridge identityToUserId={speakingIdentityMap} />
       {/* Audio failure notice — NON-BLOCKING (founder 2026-08-09: the old
           full-width red bar sat over the room's top edge). Now a compact
           floating pill low in the frame: dismissible, auto-hides after 10s,
-          and never covers the top bar or controls. Only rendered on a hard
-          failure; suppressed when the subscriber gate renders (that overlay
-          says the same thing with a price and a way to act on it). */}
-      {connection.status === "failed" && !subscriberGate && !audioNoticeDismissed && (
+          and never covers the top bar or controls. Rendered on a hard failure
+          AND when LiveKit simply isn't configured in this environment — a
+          room that cannot possibly have sound has to SAY it cannot, rather
+          than showing a full broadcast bar over silence. Suppressed when the
+          subscriber gate renders (that overlay says the same thing with a
+          price and a way to act on it). Copy lives in audioCopy.ts. */}
+      {audioFailureNotice && (
         <div
           role="status"
           className="pointer-events-none absolute inset-x-0 bottom-28 z-50 flex justify-center px-4"
         >
           <div className="pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-full border border-rose-400/30 bg-rose-950/85 py-1.5 pl-3.5 pr-1.5 text-[11px] font-semibold text-rose-100 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.8)] backdrop-blur-sm">
-            <span className="truncate">
-              {connection.error === "SUBSCRIBER_ONLY"
-                ? "This space is for subscribers only."
-                : connection.error === "ACCESS_REQUEST_REQUIRED"
-                  ? "Request access to listen to this space."
-                  : connection.error === "TOKEN_GATE_FAILED"
-                    ? "You need the required token to enter this space."
-                    : "Audio couldn't connect — you won't hear this space."}
-            </span>
+            <span className="truncate">{audioFailureNotice}</span>
             <button
               type="button"
               onClick={() => setAudioNoticeDismissed(true)}
               aria-label="Dismiss audio notice"
               className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-rose-200/80 transition hover:bg-rose-100/10 hover:text-white"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        </div>
+      )}
+      {/* Microphone notice — why the LAST tap did not go on air. Amber, not
+          rose: the room is fine, the mic isn't. Same slot as the audio pill
+          and mutually exclusive with it (a room with no session says the
+          bigger thing first). Self-clears after 6s. */}
+      {micNotice && (
+        <div
+          role="status"
+          className="pointer-events-none absolute inset-x-0 bottom-28 z-50 flex justify-center px-4"
+        >
+          <div className="pointer-events-auto inline-flex max-w-full items-start gap-2 rounded-2xl border border-amber-400/30 bg-amber-950/90 py-1.5 pl-3.5 pr-1.5 text-[11px] font-semibold text-amber-100 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.8)] backdrop-blur-sm">
+            <span className="max-w-[300px] leading-snug">{micNotice}</span>
+            <button
+              type="button"
+              onClick={connection.dismissMicError}
+              aria-label="Dismiss microphone notice"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-amber-200/80 transition hover:bg-amber-100/10 hover:text-white"
             >
               <X size={11} />
             </button>
@@ -2772,8 +2859,12 @@ export function NewLiveRoomPreview({
           isHost={isHost}
           micOn={micOn}
           toggleMic={() => {
-            // Publish intent for the real session. Audience grants deny
-            // publish server-side, so this can't put a listener on air.
+            // Publishes (or unpublishes) the real mic track through
+            // RoomMicBridge — this click is also the only moment the browser's
+            // microphone prompt can appear. Audience never reaches here (the
+            // bar routes non-hosts to toggleSpeakRequest) and, if they did,
+            // the grant minted at /api/streams/[id]/token carries
+            // canPublish:false, so the server refuses regardless.
             void connection.toggleMic();
           }}
           myRequestPending={speakRequests.some(

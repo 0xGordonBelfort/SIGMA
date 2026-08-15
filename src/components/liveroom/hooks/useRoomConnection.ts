@@ -11,26 +11,64 @@
 //
 // CONTRACT: NewLiveRoomPreview mounts ONE provider (RoomAudioProvider);
 // every stage/chat surface reads through it. Disconnect-on-unmount is
-// <LiveKitRoom>'s own behaviour.
+// <LiveKitRoom>'s own behaviour (it calls room.disconnect(), whose default
+// stopTracks=true releases the microphone hardware).
 //
-// This hook owns the token lifecycle + publish intent. The connection
-// lifecycle belongs to <LiveKitRoom>, which reports back through the
-// onConnected / onDisconnected / onConnectError callbacks below.
+// This hook owns the token lifecycle + the mic's USER-FACING state. The
+// connection lifecycle belongs to <LiveKitRoom>, which reports back through
+// onConnected / onDisconnected / onConnectError below, and the actual publish
+// belongs to RoomMicBridge, which binds itself here via attachMicPublisher.
+//
+// ⚠️ WHY THE MIC IS NOT `<LiveKitRoom audio={micOn}>` ANY MORE. That is what
+// this hook used to do, and it never worked. useLiveKitRoom applies the
+// `audio` prop inside its RoomEvent.SignalConnected handler ONLY (see
+// @livekit/components-react/dist/room-*.mjs — the handler is re-registered
+// when `audio` changes but is never invoked again). So the value read at
+// connect time was `false` — everyone starts muted — and every later toggle
+// re-registered a listener for an event that had already fired. The button
+// lit up, `micOn` flipped, and NOTHING was ever published: a dead mic that
+// looked live. The mic is now driven imperatively at the moment of the click.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoomMode } from "../types";
+import { getLiveKitClientConfig } from "@/lib/livekit-config";
+import { MIC_COPY } from "../audioCopy";
+
+/** Publishes (or unpublishes) the local mic. Bound by RoomMicBridge, which is
+ *  the only code with access to a LiveKit LocalParticipant. */
+export type MicPublisher = (next: boolean) => Promise<void>;
 
 export interface RoomConnection {
-  /** "idle" until the token arrives, then LiveKit's lifecycle. */
-  status: "idle" | "connecting" | "connected" | "reconnecting" | "failed";
+  /** "idle"        — no session is expected here (design preview / fixture space).
+   *  "unavailable" — a session IS expected but LiveKit isn't configured.
+   *  then LiveKit's own lifecycle. */
+  status:
+    | "idle"
+    | "unavailable"
+    | "connecting"
+    | "connected"
+    | "reconnecting"
+    | "failed";
+  /** True when this room should have real audio at all. Distinguishes "we
+   *  deliberately don't connect here" from "we tried and it didn't work" —
+   *  the room needs that difference to know whether silence is honest, and
+   *  the speaking indicator needs it to know whether to fall back to the
+   *  preview rotator. */
+  expected: boolean;
   /** LiveKit server URL + JWT from the token route (null while idle). */
   token: string | null;
   serverUrl: string | null;
-  /** Local publish controls — no-ops for audience (grants enforce it). */
+  /** REAL mic state, reported back from the LocalParticipant — not intent.
+   *  A failed or denied publish therefore leaves the button OFF, which is
+   *  the truth. Audience never reaches a publisher at all. */
   micOn: boolean;
   camOn: boolean;
   toggleMic: () => Promise<void>;
   toggleCam: () => Promise<void>; // VIDEO rooms only
+  /** One honest sentence about why the LAST mic attempt didn't go on air.
+   *  Auto-clears after 6s (same cadence as the legacy room's amber toast). */
+  micError: string | null;
+  dismissMicError: () => void;
   error: string | null;
   /** Set ONLY when `error === "SUBSCRIBER_ONLY"`. The token route returns
    *  the creator handle and monthly price alongside the code (see
@@ -44,7 +82,16 @@ export interface RoomConnection {
   /** Wired to <LiveKitRoom> by RoomAudioProvider. */
   onConnected: () => void;
   onDisconnected: () => void;
+  /** LiveKit is retrying the socket. Audio is DEAD while this is true,
+   *  so the room must say so — see onReconnecting. */
+  onReconnecting: () => void;
+  onReconnected: () => void;
   onConnectError: (e: Error) => void;
+  /** Wired by RoomMicBridge, which lives INSIDE <LiveKitRoom>. All three are
+   *  referentially stable, so the bridge's effect runs once per Room. */
+  attachMicPublisher: (fn: MicPublisher | null) => void;
+  reportMicState: (on: boolean) => void;
+  reportMicError: (message: string | null) => void;
 }
 
 export function useRoomConnection(
@@ -57,19 +104,44 @@ export function useRoomConnection(
   const [status, setStatus] = useState<RoomConnection["status"]>("idle");
   const [error, setError] = useState<string | null>(null);
   const [micOn, setMicOn] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
   const [camOn, setCamOn] = useState(false);
   const [gate, setGate] = useState<RoomConnection["gate"]>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const retry = useCallback(() => setRetryNonce((n) => n + 1), []);
 
-  const serverUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL ?? null;
+  // ONE predicate for "does this environment have live audio at all", shared
+  // with every other client call site. Null → we say so out loud rather than
+  // rendering a room whose mic silently does nothing.
+  const serverUrl = getLiveKitClientConfig()?.serverUrl ?? null;
+  const expected = Boolean(enabled && streamId);
+
+  // Bound by RoomMicBridge. A ref (not state) because binding it must not
+  // re-render the room, and because toggleMic has to read the CURRENT
+  // publisher without listing it as a dependency.
+  const micPublisherRef = useRef<MicPublisher | null>(null);
+  // Mirror of micOn for toggleMic, so the callback stays stable forever and
+  // never toggles from a stale closure.
+  const micOnRef = useRef(false);
+  micOnRef.current = micOn;
 
   // Token fetch — mirrors StreamRoom's call exactly (POST + { asHost }) so
   // both rooms mint through one server code path.
   useEffect(() => {
-    if (!enabled || !streamId || !serverUrl) {
+    if (!enabled || !streamId) {
+      // Deliberate silence: the standalone design preview and fixture
+      // `space-<handle>` rooms have no Stream row to mint against.
       setToken(null);
       setStatus("idle");
+      setError(null);
+      return;
+    }
+    if (!serverUrl) {
+      // Audio is expected here and CANNOT happen. Say so — the room renders
+      // AUDIO_COPY.unconfigured rather than a mic button that does nothing.
+      setToken(null);
+      setError("LIVEKIT_NOT_CONFIGURED");
+      setStatus("unavailable");
       return;
     }
     let cancelled = false;
@@ -113,43 +185,132 @@ export function useRoomConnection(
     };
   }, [streamId, asHost, enabled, serverUrl, retryNonce]);
 
-  // Publish intent. <LiveKitRoom audio={micOn} video={camOn}> applies these.
-  // For audience the server grants deny publish, so flipping them locally
-  // cannot promote a listener.
-  const toggleMic = useCallback(async () => {
-    setMicOn((v) => !v);
+  // Mic notices self-clear, so a one-off "permission blocked" can't sit over
+  // the room forever. Same 6s the legacy room's amber toast uses.
+  useEffect(() => {
+    if (!micError) return;
+    const t = window.setTimeout(() => setMicError(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [micError]);
+
+  // ── Bridge bindings (stable identities — the bridge depends on them) ──
+  const attachMicPublisher = useCallback((fn: MicPublisher | null) => {
+    micPublisherRef.current = fn;
   }, []);
+  const reportMicState = useCallback((on: boolean) => {
+    setMicOn((prev) => (prev === on ? prev : on));
+  }, []);
+  const reportMicError = useCallback((message: string | null) => {
+    setMicError((prev) => (prev === message ? prev : message));
+  }, []);
+  const dismissMicError = useCallback(() => setMicError(null), []);
+
+  // The mic button's handler. Publish happens through the bridge, at the
+  // moment of the click — which is also the ONLY moment the browser's
+  // microphone permission prompt can appear. Opening a room never asks.
+  const toggleMic = useCallback(async () => {
+    const publish = micPublisherRef.current;
+    if (!publish) {
+      // No LiveKit session bound: unconfigured env, still connecting, or a
+      // room that deliberately has no audio. Never silently swallow the tap.
+      setMicError(MIC_COPY.notReady);
+      return;
+    }
+    await publish(!micOnRef.current);
+  }, []);
+
   const toggleCam = useCallback(async () => {
     if (mode !== "VIDEO") return; // audio rooms have no camera leg
     setCamOn((v) => !v);
   }, [mode]);
 
-  const onConnected = useCallback(() => setStatus("connected"), []);
+  const onConnected = useCallback(() => {
+    setStatus("connected");
+    setError(null);
+  }, []);
   const onDisconnected = useCallback(() => {
-    // Only downgrade from a live state — a disconnect fired during teardown
-    // must not clobber a "failed" we already surfaced.
-    setStatus((s) => (s === "connected" || s === "reconnecting" ? "idle" : s));
+    // A drop AFTER we were live is a real failure the listener should see;
+    // anything else (teardown, a disconnect racing a token swap) must not
+    // clobber a "failed" we already surfaced.
+    setStatus((s) => {
+      if (s === "connected" || s === "reconnecting") return "failed";
+      return s;
+    });
+    setError((prev) => prev ?? "CONNECTION_LOST");
+    // The mic is down with the session — say so on the button immediately,
+    // rather than leaving it lit over a socket that is gone.
     setMicOn(false);
     setCamOn(false);
+  }, []);
+  // ⚠️ RECONNECT WAS INVISIBLE. "reconnecting" was declared in the status
+  // union but NEVER assigned, and nothing subscribed to RoomEvent.Reconnecting
+  // — so during a real reconnect the audio was dead while the room presented
+  // as working. Same class of untruth as an unconfigured room painting a live
+  // broadcast bar, just transient. Now it is a first-class state.
+  const onReconnecting = useCallback(() => {
+    setStatus((s) => (s === "connected" ? "reconnecting" : s));
+    // The published track does not survive the drop; do not leave the button
+    // lit over a socket that is retrying.
+    setMicOn(false);
+  }, []);
+  const onReconnected = useCallback(() => {
+    setStatus((s) => (s === "reconnecting" ? "connected" : s));
+    setError(null);
   }, []);
   const onConnectError = useCallback((e: Error) => {
     setError(e.message);
     setStatus("failed");
   }, []);
 
-  return {
-    status,
-    token,
-    serverUrl,
-    micOn,
-    camOn,
-    toggleMic,
-    toggleCam,
-    error,
-    gate,
-    retry,
-    onConnected,
-    onDisconnected,
-    onConnectError,
-  };
+  // Memoised so RoomAudioProvider's context value is stable between renders —
+  // consumers (the mic bridge) must not re-run their effects on every room
+  // render, and the room re-renders constantly (chat, reactions, charts).
+  return useMemo(
+    () => ({
+      status,
+      expected,
+      token,
+      serverUrl,
+      micOn,
+      camOn,
+      toggleMic,
+      toggleCam,
+      micError,
+      dismissMicError,
+      error,
+      gate,
+      retry,
+      onConnected,
+      onDisconnected,
+      onReconnecting,
+      onReconnected,
+      onConnectError,
+      attachMicPublisher,
+      reportMicState,
+      reportMicError,
+    }),
+    [
+      status,
+      expected,
+      token,
+      serverUrl,
+      micOn,
+      camOn,
+      toggleMic,
+      toggleCam,
+      micError,
+      dismissMicError,
+      error,
+      gate,
+      retry,
+      onConnected,
+      onDisconnected,
+      onReconnecting,
+      onReconnected,
+      onConnectError,
+      attachMicPublisher,
+      reportMicState,
+      reportMicError,
+    ]
+  );
 }
