@@ -65,14 +65,6 @@ import {
   Quote,
   Pin,
   Check,
-  // The two faces of the ALWAYS-VISIBLE chart-type toggle that sits beside the
-  // collapse arrow in the DEX drawer's top-left cluster. Monochrome lucide
-  // glyphs at the arrow's own 15px, NOT the launchpad's colour-coded
-  // CandlestickIcon pictogram: the founder's brief for that control is "match
-  // the arrow size, shape and treatment so they read as one control pair", and
-  // a two-tone green/red pictogram next to a plain chevron does not.
-  CandlestickChart,
-  LineChart,
 } from "lucide-react";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -5579,7 +5571,7 @@ export function ChartSurface({
   hideSearch = false,
   scrollFriendly = false,
   cornerControls = false,
-  cornerChartTypeToggle = false,
+  portalMenus = false,
   candleLaunch,
 }: {
   chart?: ChartToken | null;
@@ -5609,36 +5601,14 @@ export function ChartSurface({
    *  practice this prop now only documents that the drawer has no search pill
    *  to clear. */
   cornerControls?: boolean;
-  /** Lift the Line↔Candles switch OUT of the collapsing tool group and into the
-   *  top-left cluster, right beside the collapse arrow, ALWAYS VISIBLE
-   *  (founder 2026-08-15: "Move the chart switcher arrow … to the top left of
-   *  the chart, same position as the collapse arrow").
-   *
-   *  The arrow already owns that corner, so "same position" is read as the same
-   *  CLUSTER — the switch becomes the arrow's immediate right-hand neighbour in
-   *  the same 28×28 chip, not a second control stacked on it.
-   *
-   *  It also changes SHAPE: a plain TOGGLE (one tap flips), not the
-   *  `ChartTypeSelector` dropdown it replaces. That dropdown carried a second
-   *  control in its panel — the timeframe cycle — which does NOT come along;
-   *  it stays inside the collapsing group as a chip of its own (see the
-   *  timeframe button below), so no control is lost and no empty slot is left
-   *  where the dropdown used to sit.
-   *
-   *  ONLY the deck drawer's detail chart passes this. The room's Chart mode
-   *  keeps the dropdown inside the expanding group exactly as before, and the
-   *  Docking Station's own semi-expanded modal never mounts this surface at
-   *  all. */
-  cornerChartTypeToggle?: boolean;
-  /* ⚠️ `portalMenus` IS GONE (2026-08-15). It sent the chart-type dropdown's
-     panel through a <body> portal (fixed, z-[210]) so it could escape the deck
-     drawer's clipping ancestors — the only caller that ever passed it. That
-     dropdown is not rendered on that chart any more (`cornerChartTypeToggle`
-     turns the type into a corner toggle and gives the timeframe its own chip,
-     and neither opens a panel), so the flag had exactly one reachable value,
-     `false`, in every remaining mount. The room's Chart mode never passed it
-     and its in-flow panel is unchanged. The portal capability itself is
-     untouched on `ChartTypeSelector.portalMenu`. */
+  /** Render the chart-type dropdown's panel through a <body> portal (fixed,
+   *  z-[210]) instead of in flow. ONLY the deck drawer's card detail passes
+   *  this: there the chart lives in a `overflow-y-auto` region with the Buy
+   *  CTA as a `shrink-0` footer directly beneath, which clipped the panel and
+   *  covered its bottom row (the timeframe) with the Buy button — a dead
+   *  option on top of a purchase CTA. The room's Chart mode has no clipping
+   *  ancestor and keeps the in-flow panel it has always had. */
+  portalMenus?: boolean;
   /** The launch row backing the CANDLESTICK view (founder 2026-08-11).
    *
    *  When present AND the surface is on candles, this surface stops drawing
@@ -5905,18 +5875,12 @@ export function ChartSurface({
     // trigger is never in the group whose width we are reading. (It is also
     // declared below this line — referencing it here would be a TDZ throw.)
     //
-    // `cardRange` IS a dep since 2026-08-15. The group gained a TIMEFRAME CHIP
-    // when the chart-type dropdown left it for the corner (see
-    // `cornerChartTypeToggle`), and that chip PRINTS its window — so the
-    // group's natural width is now a function of the label, not just of which
-    // tools are mounted. On this branch the window is `cardRange`, and it is
-    // declared above this line, so it can be depended on where the derived
-    // `timeframeValue` (declared below) would be a TDZ throw. In practice the
-    // five DockRange labels are all two uppercase tabular-nums characters and
-    // measure identically, so this re-read is a no-op that `setToolsSpanPx`
-    // discards — it is here so that stops being load-bearing the day a longer
-    // range is added.
-  }, [cardHeaderShifts, chartType, cardRange, cornerChartTypeToggle]);
+    // The TIMEFRAME is not a dep either, and does not need to be: it lives
+    // INSIDE the chart-type dropdown's panel, so the group's own width is a
+    // function of which tools are mounted (which `chartType` covers) and never
+    // of the selected window. ⚠️ That stops being true the day a time control
+    // prints its label in this row — add the dep with it.
+  }, [cardHeaderShifts, chartType]);
 
   /* ── WHERE THE MCap HEADER SITS ──────────────────────────────────────────
      `metricsUp` is the one gate for BOTH the header and the stat strip: a
@@ -6015,17 +5979,6 @@ export function ChartSurface({
     ? DOCK_RANGES.map((r) => ({ label: r, value: r as string }))
     : TIMEFRAMES.map((t) => ({ label: t.label, value: t.tf }));
   const timeframeValue = cardActive ? cardRange : tf;
-  /* The label for whatever `timeframeValue` currently is — falling back to the
-     FIRST option, which is exactly what the cycle button does when the value
-     is not in the list. That happens for one frame on every engine swap: the
-     two vocabularies are disjoint, so a chart flipped to candles is still
-     holding "5m" until something picks a DockRange. Naming the fallback here,
-     once, keeps the printed label and the button's own `(idx + 1) % len`
-     (idx === -1 → index 0) in agreement instead of showing an empty chip. */
-  const activeTimeframeLabel =
-    timeframeOptions.find((t) => t.value === timeframeValue)?.label ??
-    timeframeOptions[0]?.label ??
-    "";
   const setTimeframe = (v: string) => {
     if ((DOCK_RANGES as readonly string[]).includes(v)) {
       setCardRange(v as DockRange);
@@ -6634,55 +6587,6 @@ export function ChartSurface({
           />
         </button>
 
-        {/* ── LINE ⇄ CANDLES — the arrow's twin, ALWAYS VISIBLE ─────────────
-            Founder 2026-08-15: "Move the chart switcher arrow (the one that
-            lets you toggle between line and candlestick) to the top left of
-            the chart, same position as the collapse arrow."
-
-            The collapse arrow already IS the top-left corner, so this takes
-            the very next slot on its row — same 28×28 chip, same rounded-lg
-            bg-black/85 + ink-700 border, same 15px glyph, same hover — so the
-            two read as one control pair rather than as a control and a
-            passenger. It sits OUTSIDE the collapsing group deliberately: the
-            point of the move is that it no longer hides behind the expand.
-
-            A TOGGLE, not a menu: one tap flips. The dropdown it replaces
-            (`ChartTypeSelector`) is not rendered at all in this mode — see the
-            tool group below, where the timeframe cycle that used to live in
-            that dropdown's panel is given its own chip so nothing is lost and
-            no empty slot is left behind.
-
-            The glyph shows the mode you are LOOKING AT, which is the
-            convention the dropdown's own trigger already used (it showed the
-            candle pictogram while on candles); the label and tooltip carry
-            the mode you would GET, so the toggle is never ambiguous to a
-            screen reader or on hover.
-
-            Room mounts don't pass the prop and are untouched. ── */}
-        {cornerChartTypeToggle && (
-          <button
-            type="button"
-            onClick={() =>
-              setChartType((t) => (t === "line" ? "candles" : "line"))
-            }
-            aria-label={
-              chartType === "line"
-                ? "Chart type — Line. Switch to candles"
-                : "Chart type — Candles. Switch to line"
-            }
-            title={
-              chartType === "line" ? "Switch to candles" : "Switch to line"
-            }
-            className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-lg bg-black/85 backdrop-blur-md border border-ink-700 text-ink-200 hover:text-white hover:border-white/30 transition pointer-events-auto"
-          >
-            {chartType === "line" ? (
-              <LineChart size={15} />
-            ) : (
-              <CandlestickChart size={15} />
-            )}
-          </button>
-        )}
-
         {/* TOOL group: crosshair (drawing tools) + RSI/indicators + candle/line
             chart-type & timeframe. They EXPAND RIGHT OUT OF THE ARROW and
             stay grouped with it on the LEFT — that adjacency is the point of
@@ -6733,63 +6637,19 @@ export function ChartSurface({
               the edge (the bar is narrow inside the DEX drawer).
               This timeframe cycle is now the SOLE time control on every chart
               this surface renders — see the timeframeOptions block above for
-              why the list it offers changes with the engine.
-              ⚠️ NOT RENDERED when `cornerChartTypeToggle` is on: there the
-              chart type is the always-visible toggle up in the corner cluster
-              and the timeframe is the sibling chip below, so mounting this
-              dropdown too would put the same switch on screen twice. */}
-          {!cornerChartTypeToggle && (
-            <ChartTypeSelector
-              value={chartType}
-              onChange={setChartType}
-              hideChevron
-              /* No `portalMenu` — this branch is the ROOM, which has no
-                 clipping ancestor and has always used the in-flow panel. The
-                 one caller that needed the portal (the deck drawer) does not
-                 reach this branch at all any more; see the deleted
-                 `portalMenus` note on the props above. */
-              timeframes={timeframeOptions}
-              timeframeValue={timeframeValue}
-              onTimeframeChange={setTimeframe}
-              triggerClassName="opacity-100"
-              menuClassName="opacity-100"
-            />
-          )}
-          {/* ── TIMEFRAME, on its own, when the chart type has moved out ──────
-              The dropdown above carried TWO controls in one panel: the chart
-              type and a tap-to-cycle timeframe. Only the chart type was asked
-              to move to the corner, so the timeframe stays exactly where the
-              founder put it in the first place — inside the arrow's expanding
-              group ("the time control must be handled exclusively by the
-              extendable arrow tool in the top-left", 2026-08-11) — and takes
-              the slot the dropdown vacated rather than leaving a hole.
-
-              Same behaviour and same vocabulary as the row it replaces: one
-              tap advances through `timeframeOptions`, which is DOCK_RANGES
-              while the dock card is drawing and TIMEFRAMES otherwise, so the
-              label can never name a window the series does not have. It reads
-              as a chip, not an icon, because it has to SHOW the current
-              window — that is the whole information it carries. ── */}
-          {cornerChartTypeToggle && timeframeOptions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                const idx = timeframeOptions.findIndex(
-                  (t) => t.value === timeframeValue
-                );
-                const next =
-                  timeframeOptions[(idx + 1) % timeframeOptions.length] ??
-                  timeframeOptions[0];
-                setTimeframe(next.value);
-              }}
-              aria-label={`Timeframe ${activeTimeframeLabel}, tap to cycle`}
-              title="Cycle timeframe"
-              className="shrink-0 inline-flex items-center gap-1 px-2 h-7 rounded-lg bg-black/70 backdrop-blur-md border border-ink-700 text-[10px] font-extrabold uppercase tracking-wider text-green-200 hover:text-white hover:border-white/30 transition"
-            >
-              <span className="tabular-nums">{activeTimeframeLabel}</span>
-              <ChevronRight size={13} className="shrink-0 text-ink-400" />
-            </button>
-          )}
+              why the list it offers changes with the engine. */}
+          <ChartTypeSelector
+            value={chartType}
+            onChange={setChartType}
+            hideChevron
+            // Deck card detail only — see the prop's note. Off in the room.
+            portalMenu={portalMenus}
+            timeframes={timeframeOptions}
+            timeframeValue={timeframeValue}
+            onTimeframeChange={setTimeframe}
+            triggerClassName="opacity-100"
+            menuClassName="opacity-100"
+          />
         </div>
 
         {/* ── MCap · 24h — the DRAWER's placement of the metric header ───────
