@@ -7,6 +7,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { projectHostPublishPermission } from "@/lib/streams/hostPermissions";
 
 export async function DELETE(
   _: Request,
@@ -52,6 +53,8 @@ export async function DELETE(
 
   return NextResponse.json({ ok: true });
 }
+// NOTE: the DELETE above resolves a request to CANCELED / DISMISSED. Neither
+// ever granted publish rights, so there is nothing to revoke in the live room.
 
 const PatchSchema = z.object({ action: z.enum(["promote"]) });
 
@@ -104,6 +107,18 @@ export async function PATCH(
     }),
   ]);
 
+  // Row is committed — now make it true in the running room, so the promoted
+  // listener's mic works without leaving and rejoining. Awaited (bounded by a
+  // 5s LiveKit timeout) so the response can say whether it actually landed,
+  // but its outcome never fails the promotion: the row above is the gate.
+  const live = await projectHostPublishPermission({
+    streamId: id,
+    roomName: reqRow.stream.roomName,
+    creatorId: reqRow.stream.creatorId,
+    userId: reqRow.userId,
+    scope: "requests/promote",
+  });
+
   // Notify all clients in the room — host list changed
   await supabaseAdmin
     .channel(`stream:${id}:hosts`)
@@ -122,5 +137,5 @@ export async function PATCH(
     })
     .catch(() => {});
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, live });
 }

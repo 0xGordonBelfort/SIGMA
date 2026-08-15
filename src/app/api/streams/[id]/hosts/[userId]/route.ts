@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { projectHostPublishPermission } from "@/lib/streams/hostPermissions";
 
 export async function DELETE(
   _: Request,
@@ -28,6 +29,24 @@ export async function DELETE(
 
   await prisma.streamHost.deleteMany({ where: { streamId: id, userId } });
 
+  // THE SECURITY HALF. The row is gone, which shuts the durable gate — they
+  // cannot rejoin as a publisher. But LiveKit latched their grants at connect,
+  // so without this they keep broadcasting for the rest of the session. This
+  // pulls canPublish AND force-mutes whatever is already on air.
+  //
+  // Deliberately AFTER the delete, never before: if the delete had failed
+  // after a successful revoke we would have someone silenced live who is still
+  // a host in the database, and who gets their mic back on the next rejoin.
+  // Committing first means the worst case is a revoke that is durable but not
+  // yet live — and `live` below says so rather than pretending otherwise.
+  const live = await projectHostPublishPermission({
+    streamId: id,
+    roomName: stream.roomName,
+    creatorId: stream.creatorId,
+    userId,
+    scope: "hosts/remove",
+  });
+
   await supabaseAdmin
     .channel(`stream:${id}:hosts`)
     .send({
@@ -37,5 +56,5 @@ export async function DELETE(
     })
     .catch(() => {});
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, live });
 }

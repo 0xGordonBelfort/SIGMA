@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { onStreamEnded } from "@/lib/max/bot-lifecycle";
 import { stopStreamEgress } from "@/lib/streams/egress";
+import { endLiveKitRoom } from "@/lib/livekit";
 
 export async function POST(
   _: Request,
@@ -42,7 +43,20 @@ export async function POST(
 
   // Stop the live HLS egress (and clear hlsUrl). Same fire-and-forget
   // rationale — a hung egress stop must not block the host ending the space.
-  stopStreamEgress(id).catch(() => {});
+  //
+  // …then CLOSE THE LIVEKIT ROOM. Ending a space used to leave the room
+  // running until LiveKit's own empty-timeout, so anyone still connected kept
+  // publishing to everyone else in a space the app already considered over —
+  // the broadest revoke hole there was. The broadcast above only asks clients
+  // to leave; deleteRoom makes them.
+  //
+  // CHAINED after the egress stop, not fired alongside it: deleting the room
+  // out from under a running egress can land it in EGRESS_ABORTED instead of
+  // EGRESS_COMPLETE, and that terminal webhook is what records the replay URL.
+  stopStreamEgress(id)
+    .catch(() => {})
+    .then(() => endLiveKitRoom(stream.roomName, "streams/end"))
+    .catch(() => {});
 
   return NextResponse.json({ ok: true });
 }

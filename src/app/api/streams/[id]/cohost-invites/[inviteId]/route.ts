@@ -6,6 +6,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { projectHostPublishPermission } from "@/lib/streams/hostPermissions";
 
 const Schema = z.object({
   action: z.enum(["accept", "decline"]),
@@ -71,7 +72,17 @@ export async function POST(
       where: { id: inviteId },
       data: { status: "ACCEPTED", respondedAt: new Date() },
     });
-    return NextResponse.json({ ok: true, alreadyHost: true });
+    // They are already a host on paper but may have JOINED as a listener, so
+    // the running room still has them at canPublish:false. Project anyway —
+    // this is exactly the "I was promoted but my mic is dead" case.
+    const live = await projectHostPublishPermission({
+      streamId: id,
+      roomName: invite.stream.roomName,
+      creatorId: invite.stream.creatorId,
+      userId: me.id,
+      scope: "cohost-invite/accept(already-host)",
+    });
+    return NextResponse.json({ ok: true, alreadyHost: true, live });
   }
 
   // Find first empty slot 0..3
@@ -95,6 +106,16 @@ export async function POST(
     }),
   ]);
 
+  // Row is committed — grant publish on the running room so the new co-host
+  // can speak immediately instead of reloading. Never fails the accept.
+  const live = await projectHostPublishPermission({
+    streamId: id,
+    roomName: invite.stream.roomName,
+    creatorId: invite.stream.creatorId,
+    userId: me.id,
+    scope: "cohost-invite/accept",
+  });
+
   // Notify the room so all clients refresh their host list
   await supabaseAdmin
     .channel(`stream:${id}:hosts`)
@@ -105,5 +126,5 @@ export async function POST(
     })
     .catch(() => {});
 
-  return NextResponse.json({ ok: true, accepted: true });
+  return NextResponse.json({ ok: true, accepted: true, live });
 }
