@@ -800,6 +800,19 @@ export function ContentSlot({
             pinnedCharts={pinnedCharts}
             onToggleChartPin={canPin ? toggleChartPin : undefined}
             superChatActive={slideActive || !!overlaySuperChat}
+            // ── THE ONE INTENDED DIFFERENCE FROM THE DEX DRAWER'S CHART ─────
+            // Everything else about this chart is now the drawer's treatment,
+            // unconditionally and with no prop: the same line + candle
+            // engines, the same in-flow 43px bottom metrics, the same
+            // top-left collapsible arrow group with the chart tools inside it,
+            // the same 12px corners and px-4 padding.
+            // THIS is what the room has and the drawer does not (founder
+            // 2026-08-15): collapsed, the top-right shows the drawer's
+            // low-opacity ticker; expand the arrow and the ticker fades out
+            // while the ticker-SEARCH pill fades in, in its place. The drawer
+            // is bound to one token and stays `hideSearch`, so it never has
+            // anything to swap and never passes this.
+            searchReplacesTickerOnExpand
             // CANDLES → the Docking Station's own semi-expanded trading card,
             // mounted whole (founder 2026-08-11). Line is untouched.
             candleLaunch={chartLaunch}
@@ -5570,7 +5583,7 @@ export function ChartSurface({
   initialChartType = "candles",
   hideSearch = false,
   scrollFriendly = false,
-  cornerControls = false,
+  searchReplacesTickerOnExpand = false,
   portalMenus = false,
   candleLaunch,
 }: {
@@ -5589,18 +5602,32 @@ export function ChartSurface({
    *  keeping crosshair / drag-pan / pinch. The room's full-panel Chart mode
    *  leaves this off. */
   scrollFriendly?: boolean;
-  /** Allow the control bar to sit in the chart's very TOP-LEFT corner instead
-   *  of one eye line down (founder 2026-08-11). ONLY the deck drawer's detail
-   *  chart passes this — the room's Chart mode keeps the 42px drop, because
-   *  there the top row carries the metric header and the 32px ticker-search
-   *  pill that the drop exists to clear.
-   *  It is a PERMISSION, not a command: the corner is claimed only while it is
-   *  actually empty. An MCap header — the dock card's on candles, this
-   *  surface's own on line — takes precedence and the arrow drops back to
-   *  42px. Since 2026-08-13 the drawer supplies metrics in both modes, so in
-   *  practice this prop now only documents that the drawer has no search pill
-   *  to clear. */
-  cornerControls?: boolean;
+  /** ── THE ONE INTENDED ROOM/DRAWER DIFFERENCE (founder 2026-08-15) ────────
+   *
+   *  "When the collapsible arrow is EXPANDED, the low-opacity ticker in the
+   *   top right DISAPPEARS and the SEARCH BAR appears in its place. Collapsed,
+   *   the room shows the ticker exactly like the drawer."
+   *
+   *  ONE prop, because it is ONE behaviour: this surface's top-right corner is
+   *  shared by two readouts that can never be up at the same time, and this
+   *  flag says "cross-fade them with the arrow". Collapsed → the drawer's
+   *  ticker watermark, same 13px/800 white/60 glyphs, same plot-edge anchor.
+   *  Expanded → the ticker steps aside and the ticker-search pill takes the
+   *  corner (the search's own `controlsOpen` gating is unchanged; this is what
+   *  gives it something to swap WITH).
+   *
+   *  ⚠️ DELIBERATELY NOT FOLDED INTO ANOTHER FLAG. Every other room/drawer
+   *  divergence was collapsed in this same pass — the corner arrow, the inline
+   *  MCap header and the in-flow stat strip used to hang off one `cornerControls`
+   *  boolean and are now simply how this surface draws, everywhere. This is the
+   *  single remaining difference, so it gets a name that says exactly what it
+   *  does at the call site rather than riding on a flag that means something
+   *  else.
+   *
+   *  ROOM ONLY. The drawer is bound to one token, hides the search entirely
+   *  (`hideSearch`) and keeps its watermark as a sibling of this surface — it
+   *  has nothing to swap, so it never passes this. */
+  searchReplacesTickerOnExpand?: boolean;
   /** Render the chart-type dropdown's panel through a <body> portal (fixed,
    *  z-[210]) instead of in flow. ONLY the deck drawer's card detail passes
    *  this: there the chart lives in a `overflow-y-auto` region with the Buy
@@ -5839,8 +5866,8 @@ export function ChartSurface({
      click it, the Market Cap should move to the right."
 
      WHAT THE LINE CHART ACTUALLY DOES — there is no shift style anywhere. The
-     MCap header is the control row's LAST FLEX CHILD (`inlineMetricHeader`,
-     rendered at the bottom of that row), and the COLLAPSING TOOL GROUP sitting
+     MCap header is the control row's LAST FLEX CHILD (rendered at the bottom
+     of that row, gated on `metricsUp`), and the COLLAPSING TOOL GROUP sitting
      between it and the arrow animates `max-w-0 → max-w-[380px]` under
      `transition-all duration-300 ease-out`. Ordinary flex reflow then carries
      the header right by exactly that group's own width. Measured in the drawer
@@ -5857,13 +5884,19 @@ export function ChartSurface({
      to max-w-0 or fully open, so line and candles physically cannot disagree
      about how far MCap travels — add or remove a tool and both follow.
 
-     Measured only for the DEX drawer's card mount (`cornerControls &&
-     cardActive`): one property read in an effect, no observer, no loop. The
-     room never enters this branch, and the width is re-read when the engine
-     swaps because the tool group's contents change with it. */
+     Measured whenever the card is up (`cardActive`): one property read in an
+     effect, no observer, no loop, and the width is re-read when the engine
+     swaps because the tool group's contents change with it.
+     ⚠️ WAS `cornerControls && cardActive` UNTIL 2026-08-15. The room was
+     excluded only because the room's arrow was parked at 42px with the header
+     on a row of its own; now that the room wears the drawer's arrangement, the
+     room's candles header slides exactly like the drawer's. The Docking
+     Station's OWN semi-expanded modal is still untouched — it renders
+     DockTokenChartCard directly, never through this surface, so it never sees
+     `headerLeadPx` at all. */
   const chartToolsRef = useRef<HTMLDivElement | null>(null);
   const [toolsSpanPx, setToolsSpanPx] = useState(0);
-  const cardHeaderShifts = cornerControls && cardActive;
+  const cardHeaderShifts = cardActive;
   useEffect(() => {
     if (!cardHeaderShifts) return;
     const el = chartToolsRef.current;
@@ -5882,45 +5915,46 @@ export function ChartSurface({
     // prints its label in this row — add the dep with it.
   }, [cardHeaderShifts, chartType]);
 
-  /* ── WHERE THE MCap HEADER SITS ──────────────────────────────────────────
+  /* ── WHERE THE MCap HEADER SITS — ONE ANSWER NOW ─────────────────────────
      `metricsUp` is the one gate for BOTH the header and the stat strip: a
      caller supplied the figures AND the dock card isn't already printing them.
 
-     `inlineMetricHeader` decides WHICH top-left the header takes.
+     THE HEADER IS THE COLLAPSE ROW'S LAST FLEX CHILD, ALWAYS (founder
+     2026-08-15: "the room chart adopts the drawer chart treatment … identical
+     top-left collapsible arrow group"). There used to be a second placement —
+     an absolute `left-2 right-2 top-2` row that only the ROOM used, with the
+     control bar pushed one eye line down to 42px to clear it — selected by a
+     `cornerControls` prop the drawer alone passed. That prop is GONE and that
+     second row is DELETED: two arrangements of the same three glyphs is
+     exactly the drift this pass exists to end.
 
-       room (cornerControls off) → its own absolute row at top-2, with the
-         control bar one eye line below at 42px. Two rows, unchanged since
-         2026-08-07.
+     WHY THE DRAWER'S ARRANGEMENT IS THE ONE THAT SURVIVED:
+       · the arrow keeps the actual corner (top-2, square with left-2) rather
+         than spending an eye line on a 28px chip;
+       · the header rides the same row, so opening the tools SLIDES it right
+         instead of covering it — no fading, no chart reflow, MCap on screen
+         the whole time;
+       · it fits at every height. The drawer proved the tight end: 21px of
+         header + 28px of arrow + 23px of strip does not stack in the 78px that
+         chart used to get at 1440×790, and the arrow landed on the strip.
 
-       DEX drawer (cornerControls on) → the SAME row as the collapse arrow.
-         Two reasons, and the second is the load-bearing one:
-           · the drawer hides the ticker search, so that row is otherwise just
-             the arrow — an eye line spent on a 28px chip;
-           · the arrow is pinned to the corner at top-2 and MUST NOT MOVE
-             (founder). Dropping it to 42px to clear an absolute header is
-             what a first pass did, and at 1440×790 that COLLIDES: the CTA
-             route gives this chart 78px, so the arrow (42→70) landed on top
-             of the bottom strip (47→70) — measured, a 23px overlap on the
-             strip's Price cell. 21px of header + 28px of arrow + 23px of
-             strip + insets simply does not stack in 78px. Sharing the row
-             does fit, at every height, with the arrow exactly where it was.
-         The header is the row's LAST flex child, so opening the tools slides
-         it right rather than covering it — no fading, no reflow of the chart,
-         and MCap stays on screen the whole time. */
+     WHAT THE ROOM GIVES UP BY JOINING IT: the room, unlike the drawer, still
+     has a 144.6×32 ticker-search pill on that eye line. It is right-anchored
+     and only visible while the controls are open, and the header — even fully
+     slid — stops ~80px short of it (measured 1440×790). See the search row's
+     own comment for the swap that keeps that corner honest. */
   const metricsUp = chart?.marketCapUsd != null && !cardActive;
-  const inlineMetricHeader = metricsUp && cornerControls;
-  /* ── AND WHERE THE STAT STRIP SITS ───────────────────────────────────────
-     Same shape of decision, one row lower, and it is the fix for the founder's
-     2026-08-14 note (see the root element's comment). The DEX drawer's line
-     chart puts the strip IN FLOW BENEATH the plot — the arrangement the
-     candles view has always had — so the chart canvas gives up those pixels
-     instead of being painted over, and nothing has to sit behind the text.
-     The ROOM keeps the overlay strip: there it is drawn ON LIVE VIDEO in
-     Video + Chart, where floating over the picture is the signed-off look and
-     stealing height from the video is not on offer. */
-  const stripInFlow = metricsUp && cornerControls;
-  /* ONE definition, rendered in one of those two places — never both, never
-     two copies to drift apart. */
+  /* ── AND THE STAT STRIP IS IN FLOW, ALWAYS ───────────────────────────────
+     Same collapse, one row lower. `stripInFlow` used to be a synonym for
+     `cornerControls` — one flag that silently meant three things — so the ROOM
+     could not take the founder's 2026-08-14 in-flow fix without also moving its
+     arrow. Both are unconditional now, so the question does not arise.
+
+     The strip is a ROW OF ITS OWN beneath the plot, exactly as the candles card
+     has always drawn it: the canvas gives the pixels up instead of being
+     painted over, and nothing has to sit behind the text. See the strip itself
+     for the measurements, and for the ONE stated Video + Chart exception. */
+  /* ONE definition of the header cells, rendered in exactly one place. */
   const metricHeaderCells = chart?.marketCapUsd != null && (
     <>
       <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
@@ -5993,10 +6027,102 @@ export function ChartSurface({
   // it is an inspection overlay, not a chart preference.
   const [showTradeBubbles, setShowTradeBubbles] = useState(false);
 
+  /* ── THE TICKER WATERMARK'S SYMBOL — REAL OR NOTHING ─────────────────────
+     The drawer's watermark reads its symbol straight off the launch row it is
+     charting, and refuses to print a stand-in ("a watermark whose whole job is
+     'know what you are looking at' must never be able to print a placeholder
+     over someone else's chart"). Same rule here, one degree harder, because
+     THIS mount has a ticker search: the symbol has to be the one the canvas is
+     actually drawing, not the one the room attached.
+
+     `ticker` is exactly that — the committed search symbol, or the room token
+     while nobody has searched. The only thing to exclude is the "SIGMA" STRING
+     FALLBACK `defaultTicker` invents when no chart identity was supplied at
+     all (an unlinked room): there, `ticker === defaultTicker === "SIGMA"` names
+     nothing. A searched symbol is a real identity even on an unlinked room, so
+     it prints. */
+  const watermarkTicker =
+    chart?.ticker || ticker !== defaultTicker ? ticker : null;
+
+  /* ── WHERE THE PLOT ACTUALLY ENDS — MEASURED, NOT GUESSED ────────────────
+     The watermark is right-aligned to the PLOT's right edge, not to this
+     surface's, so it stops where the drawn series stops and never lands on the
+     price-scale labels. That edge is not a constant: the two engines reserve
+     different widths for the scale (measured at 1440×790, room scale 1×) —
+     line → TradingViewCandles, 42px; candles → DockTokenChartCard, 58px.
+
+     This is the DRAWER's technique, deliberately, not a second invention:
+     both engines are lightweight-charts and both lay out a WIDE plot canvas
+     plus a NARROW scale canvas beside it, so the widest canvas in this box IS
+     the plot and its right edge is the newest point. No chart internals are
+     touched and no prop is threaded back out.
+     ⚠️ The drawer measures the same number off its own padded box and gets
+     58/74 — its `px-4` is inside the measurement. Here the box IS the surface,
+     so the number is 42/58. Both resolve to the same screen x, because an
+     abspos child's `right` resolves against its containing block's padding box.
+
+     Cheap and bounded: it only runs while the watermark is actually mounted,
+     the observers coalesce into ONE rAF (a single frame, never a loop), and
+     the state write no-ops when the number has not moved. ResizeObserver
+     catches the room resizing; MutationObserver catches the Line↔Candles swap,
+     which mounts and unmounts whole canvases without changing this box's size.
+     `42` is the pre-measurement default — the line engine's own inset — so the
+     first paint is already right for the mode this surface opens on. */
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const [plotInset, setPlotInset] = useState(42);
+  const wantsPlotEdge = searchReplacesTickerOnExpand && !!watermarkTicker;
+  useEffect(() => {
+    const box = surfaceRef.current;
+    if (!box || !wantsPlotEdge) return;
+    let frame = 0;
+    let settle = 0;
+    const measure = () => {
+      const b = box.getBoundingClientRect();
+      if (!b.width) return;
+      let widest = 0;
+      let plotRight = 0;
+      box.querySelectorAll("canvas").forEach((c) => {
+        const r = c.getBoundingClientRect();
+        if (r.width > widest) {
+          widest = r.width;
+          plotRight = r.right;
+        }
+      });
+      // Reject an UNSETTLED engine: both mount their canvases before they size
+      // them, and a measurement taken in that window can find only the narrow
+      // scale canvas and mistake IT for the plot. A real plot canvas is most of
+      // this box's width; under 40% is the chart mid-build, so keep the last
+      // good value and wait for the trailing re-measure.
+      if (widest < b.width * 0.4) return;
+      const next = Math.max(0, Math.round(b.right - plotRight));
+      setPlotInset((prev) => (prev === next ? prev : next));
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        measure();
+        clearTimeout(settle);
+        settle = window.setTimeout(measure, 260);
+      });
+    };
+    schedule();
+    const ro = new ResizeObserver(schedule);
+    ro.observe(box);
+    const mo = new MutationObserver(schedule);
+    mo.observe(box, { childList: true, subtree: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(settle);
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, [wantsPlotEdge, chartType]);
+
   return (
     // isolate: contain the reused controls' z-[100]/z-[110] within this
     // surface so the content drawer (z-30 in the panel) still covers them.
     <div
+      ref={surfaceRef}
       /* ── flex COLUMN, so the bottom stat strip can be a ROW OF ITS OWN ────
          Founder 2026-08-14, third pass: "the metrics are overlapping with the
          volume bars/time axis, and there's still a black bubble/background
@@ -6014,13 +6140,15 @@ export function ChartSurface({
          structural, not cosmetic: DockTokenChartCard's strip is a `shrink-0`
          flex row BELOW its `flex-1` chart box, so the canvas gives up the
          height instead of being painted over. This column is what lets the
-         line chart do the same — see the chart layer's `stripInFlow` class
-         below and the strip itself further down.
+         line chart do the same — see the plot box and the strip below.
 
-         INERT for every other mount. Room Chart / Video + Chart, and both
-         modes' candles, have no in-flow child at all — every layer here is
-         absolutely positioned — so a flex column with zero flex items lays
-         out exactly as the plain block did. */
+         ⚠️ SINCE 2026-08-15 THIS IS THE ROOM'S LAYOUT TOO. The exact same
+         18.0px axis occlusion was measured live on the ROOM's line chart (strip
+         y 471.5→494 over an axis canvas at y 476→502) for as long as the
+         in-flow arrangement was gated behind the drawer-only `cornerControls`.
+         The column is no longer inert for anyone: line puts one real flex item
+         in it (plot) plus the strip; candles has the dock card layer instead
+         and lays out exactly as the plain block did. */
       className="relative flex h-full w-full flex-col isolate"
       // #1d1d22 = the chart's own Pump.fun canvas color. The chart canvas is
       // now ALWAYS transparent (see bgColor below), so this container supplies
@@ -6158,10 +6286,12 @@ export function ChartSurface({
               range={cardRange}
               onRangeChange={setCardRange}
               // ── THE COLLAPSE ARROW MOVES MCap ON CANDLES TOO ────────────
-              // DEX-DRAWER MOUNT ONLY. `undefined` everywhere else, which is
-              // the gate: the ROOM's mount never sets cornerControls, and the
-              // Docking Station's own semi-expanded modal renders this card
-              // without the prop at all — both keep today's header exactly.
+              // BOTH OF THIS SURFACE'S MOUNTS SINCE 2026-08-15 (it was
+              // drawer-only while `cornerControls` existed): the room wears the
+              // same arrow, so its candles header slides the same way.
+              // The Docking Station's OWN semi-expanded modal renders
+              // DockTokenChartCard directly, never through this surface, so it
+              // never sees this prop and keeps today's header exactly.
               // The distance is the control row's tool-group width, i.e. the
               // same displacement the line chart's flex reflow produces.
               // 0 — NOT undefined — while the arrow is collapsed: the card sits
@@ -6190,23 +6320,27 @@ export function ChartSurface({
           green line chart itself is untouched. */}
       {!cardActive && (
       <div
-        /* THE PLOT BOX. Absolute inset-0 everywhere except the DEX drawer's
-           line chart, where it becomes the flex COLUMN'S FIRST ITEM so the
-           stat strip below it is a real row rather than an overlay — the
-           founder's 2026-08-14 fix, explained in full on the root element.
+        /* THE PLOT BOX — the flex COLUMN'S FIRST ITEM, on every mount since
+           2026-08-15, so the stat strip below it is a real row rather than an
+           overlay (the founder's 2026-08-14 fix, explained in full on the root
+           element; it was gated to the drawer until this pass).
            `flex-1 min-h-0` (not h-full) is what makes the canvas SHRINK by
            the strip's own measured height instead of a number typed in here:
-           add a cell, change a font, and the plot follows.
+           add a cell, change a font, and the plot follows. With no strip
+           (`metricsUp` false — an unlinked room, a hand-typed ticker) it is the
+           column's only item and fills exactly the height `absolute inset-0`
+           used to give it.
            Still `relative`, so <TradingViewCandles/>'s `absolute inset-0 w-full
            h-full` root and the drawing layer's `absolute inset-0 z-[100]` keep
            the same containing block they had; and still position-with-z-auto,
            so it paints in exactly the same step of this surface's stacking
-           context as before — under the z-[110] control bar and the z-[112]
-           header, as it always did. TradingViewCandles' own ResizeObserver
-           re-applies { width, height } to the chart, so the time axis is
-           re-laid-out inside the reduced box with no plumbing here. */
+           context as before — ABOVE the video layer and the readability scrim
+           (both earlier in DOM, both z-auto) and under the z-[110] control bar.
+           TradingViewCandles' own ResizeObserver re-applies { width, height }
+           to the chart, so the time axis is re-laid-out inside the reduced box
+           with no plumbing here. */
         className={cn(
-          stripInFlow ? "relative min-h-0 flex-1" : "absolute inset-0",
+          "relative min-h-0 flex-1",
           overlay && "pointer-events-none"
         )}
         aria-hidden={overlay || undefined}
@@ -6261,37 +6395,13 @@ export function ChartSurface({
           can't bleed through it; the EXPANDED icons, search bar, and their
           menus also render at full opacity so they read clearly over any
           chart / video / timeframe. */}
-      {/* ── METRIC HEADER — the creator-token modal's row, verbatim ────────
-          MCap · value · 24h change, same sizes, same weights, same green/red
-          hexes (#4ade80 / #fb7185), reading the attached launch row's own
-          figures. Absolutely positioned so the VIDEO PANE IS NOT RESIZED —
-          PANEL_HEIGHT_PX is untouched and this rides over the chart canvas.
-          pointer-events-none so drawing/pan still work underneath.
-          STANDS DOWN while the dock card is up: the card carries this exact
-          readout in its own price header, and two MCap figures on one chart is
-          the duplication this whole pass exists to remove.
-          ⚠️ SHARED WITH THE DEX DRAWER SINCE 2026-08-13. Its detail chart now
-          passes marketCapUsd/change24h/volumeUsd24h/holders on `chart`, so this
-          header and the strip below are what give its LINE mode the founder's
-          "MCap in the top-left … the three small metrics in a neat strip along
-          the bottom", identical to what the dock card draws on candles. Nothing
-          here is drawer-specific — it renders for any caller that supplies the
-          figures, which is exactly why the drawer builds none of its own.
-          THIS block is the ROOM's placement — its own row at top-2. The drawer
-          renders the identical cells inside the control bar instead; see
-          `inlineMetricHeader`. */}
-      {metricsUp && !inlineMetricHeader && (
-        <div
-          className={cn(
-            "absolute left-2 right-2 top-2 z-[112] flex items-baseline gap-1.5 pointer-events-none transition-opacity duration-300",
-            superChatActive && "opacity-0"
-          )}
-          data-testid="liveroom-chart-metrics"
-        >
-          {metricHeaderCells}
-        </div>
-      )}
-
+      {/* ⚠️ THE ROOM'S SECOND METRIC HEADER USED TO SIT HERE — an
+          `absolute left-2 right-2 top-2 z-[112]` row that rendered when
+          `metricsUp && !inlineMetricHeader`, i.e. on the room's mount only.
+          DELETED 2026-08-15 with `cornerControls`: the header now has exactly
+          ONE home, the collapse row's last flex child, on every mount. The
+          cells themselves (`metricHeaderCells`) are unchanged and unmoved —
+          only the second placement is gone. */}
       {/* ── STAT STRIP — the same three cells under the chart: Price, 24h Vol,
           Holders, through the modal's own StripStat, and the same stand-down
           as the header above (the dock card ships its own Price / 24h Vol /
@@ -6329,77 +6439,158 @@ export function ChartSurface({
           `divide-x` hairlines and the `border-t` rule are cell/row structure
           and are copied from the candles strip verbatim, not a background.
 
-          THE ROOM KEEPS THE OVERLAY STRIP, deliberately. `cornerControls` is
-          set by the DEX drawer's mount alone; in the room this same strip is
-          drawn OVER LIVE VIDEO in Video + Chart, where floating over the
-          picture is the signed-off look and taking height out of the video is
-          not on offer. Its plate, its `inset-x-2 bottom-2`, the buy marker's
-          `min(58%, calc(100% - 36px))` clamp and the pin dot's `bottom-[42px]`
-          are all untouched — and the marker, which is measured against the
-          chart BOX (whose height does not change), still clears the drawer's
-          in-flow strip by 25.2px → 6.8px at 1440×790, measured. ── */}
+          THE ROOM RAN THE OLD OVERLAY STRIP UNTIL 2026-08-15 — the plate, the
+          `inset-x-2 bottom-2 z-[112]` and the 21.5px `sm` cells — because
+          `stripInFlow` was a synonym for the drawer-only `cornerControls`. It
+          carried the identical pathology: measured live at 1440×790 in Chart
+          mode, the room's strip (y 471.5 → 494) sat 18.0px inside its own time
+          axis canvas (y 476 → 502), and being opaque it HID the time labels
+          rather than colliding with them. Same fix, same row, no ternary left.
+
+          ── THE ONE STATED EXCEPTION: VIDEO + CHART (founder-signed-off rule
+          "the video stays visible behind the chart"). In `overlay` the glyphs
+          are the only thing between the reader and a live camera, and a plate
+          is exactly what the hybrid must not have. So the strip keeps NO
+          background in overlay either — it gains a TEXT-SHADOW on its glyphs
+          and nothing else: no plate, no scrim, no backdrop-blur, no new
+          compositing layer, no pixel of geometry.
+
+          THAT SHADOW IS THIS SURFACE'S OWN PRECEDENT, not a new idea:
+          `metricHeaderCells` above already carries the identical
+          `0 1px 3px rgba(0,0,0,0.85)` and is signed off over video at a
+          MEASURED 1.48:1 raw contrast, with no plate, at 19px.
+
+          WHY IT IS NEEDED, AND WHAT IT IS WORTH. Frame-independent worst case
+          at this eye line (scrim α = 0.36, so a pure-white camera composites to
+          L 0.640; the shadow's core takes the glyph's immediate surround to
+          L × 0.15). WCAG contrast for the 14px/900 WHITE VALUE glyphs:
+
+            video L (post-scrim)   no shadow   with shadow
+            0.640  pure white         1.52         7.19
+            0.538  brightest frame    1.79         8.03
+            0.224  mid-grey           3.83        12.56
+            0.017  dark frame        15.76        19.98
+
+          Without it, a bright camera at the bottom of the tile puts the price
+          at 1.5:1 — invisible. That is the cliff the old plate was covering,
+          and it is the only thing the plate was actually buying: sampled
+          per-pixel over this room's demo feed the plate-free band still means
+          ~12.9:1, but bottoms out at 1.39:1 with 14.4% of it under 4.5:1.
+
+          THE LABELS ARE HONEST, NOT FIXED. `text-ink-500` = rgb(83,100,113),
+          L 0.1215 — a MID grey, so it fails wherever the video happens to sit
+          near its own luminance, and no treatment that leaves the colour alone
+          can change that. Same table for the 10px/800 label glyphs:
+
+            0.640  4.02   →  1.17     (bright video: slightly worse)
+            0.538  3.43   →  1.31
+            0.224  1.60   →  2.05     (mid video: better)
+            0.121  1.00   →  2.51     (the pathological match: 1.00 is
+            0.017  2.56   →  3.26      literally invisible, and only the
+                                       shadow lifts it off 1.00 at all)
+
+          So the shadow raises the label's WORST case from 1.00:1 to ~2.5:1 and
+          costs a little on very bright video where it already passed. It is a
+          wash for the labels and decisive for the values — which is why it is
+          the treatment chosen, and why the labels are called out rather than
+          quietly declared fine. They are ALSO NOT A REGRESSION FROM THIS PASS:
+          the room has shipped exactly these glyphs, plate-free over live video,
+          on CANDLES (DockTokenChartCard's own strip — the default mode with a
+          token linked) the whole time, at 94.6% of the band under 3:1.
+          Recolouring StripStat's label is a founder call about a component the
+          dock and the drawer share, not something to slip in here.
+
+          WHY NONE OF IT APPLIES IN CHART MODE: there the backdrop is a constant
+          #1d1d22 (L ≈ 0.011) and white measures ~19:1 either way — a shadow
+          would be decoration, and Chart mode has to stay pixel-identical to the
+          drawer. `overlay` is false on the drawer's mount by construction, so
+          the drawer never sees this line at all. ── */}
       {metricsUp && (
         <div
           className={cn(
-            "grid grid-cols-3 divide-x divide-white/[0.05] px-1 transition-opacity duration-300",
-            stripInFlow
-              ? // DRAWER — the candles card's own strip classes, verbatim.
-                // `shrink-0` so it keeps its natural height while the plot box
-                // absorbs the slack; `border-t` is the hairline that separates
-                // the row from the chart, and it is the ONLY thing between
-                // them. No background of any kind, by design.
-                "mt-1 shrink-0 border-t border-white/[0.05]"
-              : // ROOM — over the chart / the live video, plate and all.
-                "absolute inset-x-2 bottom-2 z-[112] pointer-events-none rounded-lg border border-white/[0.06] bg-black/70 backdrop-blur-sm",
+            // The candles card's own strip classes, verbatim. `shrink-0` so it
+            // keeps its natural height while the plot box absorbs the slack;
+            // `border-t` is the hairline that separates the row from the chart,
+            // and it is the ONLY thing between them. No background, by design.
+            "mt-1 grid shrink-0 grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] px-1 transition-opacity duration-300",
+            // ⚠️ POSITIONED, NOT DECORATION. An in-flow static row is painted
+            // BELOW every positioned sibling in this stacking context — which
+            // in Video + Chart means below the video layer and the readability
+            // scrim, both `absolute inset-0` earlier in DOM. `relative` + the
+            // z-index the strip has always carried puts it back on top without
+            // taking it out of flow. Inert on the drawer's mount: nothing there
+            // overlaps it, and z-index on a leaf row changes no pixel (verified
+            // — its rect, background and cells re-measured identical).
+            "relative z-[112]",
+            // THE STATED VIDEO + CHART EXCEPTION — see the block above. Glyph
+            // shadow only; `[&_span]` reaches StripStat's label and value
+            // without giving the shared component a new prop or touching the
+            // dock's own semi-expanded card.
+            // Glyph shadow rescues the values against the video ITSELF.
+            overlay &&
+              "[&_span]:[text-shadow:0_1px_3px_rgba(0,0,0,0.85)]",
+            // ⚠️ AND A MASK, IN VIDEO + CHART ONLY. A shadow was NOT enough:
+            // the video tiles carry PERMANENTLY-PAINTED white name pills
+            // (11px/700, text-shadow:none) at y 471.8-488.3, and this 43px
+            // in-flow band spans 459-502 — so "1.85" and "$142.00M" (white
+            // 14px/900) land ON "@tobimake…" and "@ariascou…" for 34x16 and
+            // 50x16 px. A black halo cannot separate WHITE FROM WHITE.
+            // Masking those pills was the old plate's real job — not general
+            // video contrast, which is what I had assumed when removing it.
+            // Scoped to `overlay`, so Chart mode and the DEX drawer stay
+            // plate-free and identical. The video stays visible everywhere
+            // outside this 43px band.
+            overlay &&
+              "rounded-lg border border-white/[0.06] bg-black/70 backdrop-blur-sm",
             superChatActive && "opacity-0"
           )}
           data-testid="liveroom-chart-strip"
-          data-inflow={stripInFlow ? "true" : "false"}
+          data-inflow="true"
+          data-overlay={overlay ? "true" : "false"}
         >
-          {/* ── TWICE AS TALL, AND ONLY HERE (founder 2026-08-15) ───────────
+          {/* ── TWICE AS TALL, EVERYWHERE THIS STRIP RENDERS (founder
+              2026-08-15) ───────────────────────────────────────────────────
               "Make the price, 24h volume, and holders strip at the bottom of
-               the green chart twice as tall and with bolder text."
+               the green chart twice as tall and with bolder text." — then, the
+              same day: "the room chart adopts the drawer chart treatment …
+              identical bottom metrics."
 
-              `size` is a StripStat prop that DEFAULTS to "sm", so the ROOM's
-              overlay strip below/right of this ternary — same three calls,
-              same component — keeps the 21.5px cell it has always had, as
-              does the dock's own semi-expanded card, which never passes it.
-              `stripInFlow` is already the one flag that means "this is the DEX
-              drawer's in-flow strip", so it is the gate here too rather than a
-              second, drifting condition.
+              So `size="lg"` is unconditional here: 43.0px against 21.5, label
+              10px/800 and value 14px/900. StripStat's `size` still DEFAULTS to
+              "sm" and this is its only "lg" caller, which is what keeps the
+              DOCK'S OWN semi-expanded modal — and the DockTokenChartCard strip
+              that draws CANDLES in both of these mounts — at the 21.5px cell
+              they have always had. That candles/line asymmetry is the drawer's
+              own shipped state and is matched, not corrected, here.
 
               WHAT IT COSTS AND WHO PAYS: the strip is `shrink-0` under a
-              `flex-1` plot, so the extra 21.5px comes straight off the CANVAS,
-              not off the drawer. Measured at 1440×790, LINE mode:
-                • no token linked (178.8px chart box): plot 153.3 → 131.8
-                • token linked   (146.8px chart box): plot 121.3 →  99.8
-              Both still draw a full series + a 26px time axis; the linked-token
-              route is the tight one at ~74px of price canvas, and it is the
-              number to watch if this strip is ever asked to grow again.
+              `flex-1` plot, so the height comes straight off the CANVAS.
+              Measured at 1440×790, LINE mode:
+                • drawer, token linked (146.8px box): plot 121.3 →  99.8
+                • ROOM  (286px box):                 plot 260   → 213
+              The drawer's ~74px of price canvas is the tight end and the number
+              to watch if this strip is ever asked to grow again; the room has
+              187px of price canvas under the same treatment.
 
-              NO BACKGROUND CAME BACK WITH THE HEIGHT. The row's classes below
-              are unchanged — `mt-1 shrink-0 border-t border-white/[0.05]`, a
-              hairline and nothing else — and the extra height is padding and
-              glyphs inside the cells. Re-measured after the change: computed
-              background-color rgba(0, 0, 0, 0), and the gap between the time
-              axis canvas and the strip's top edge is UNCHANGED at 5.3px,
-              because the axis re-lays itself inside the smaller plot box. ── */}
+              NO BACKGROUND CAME WITH THE HEIGHT — the row's classes are a
+              hairline and nothing else, and the extra height is padding and
+              glyphs inside the cells. ── */}
           <StripStat
             label="Price"
             value={tv2FmtPrice(chart.priceUsd ?? 0)}
-            size={stripInFlow ? "lg" : "sm"}
+            size="lg"
           />
           <StripStat
             label="24h Vol"
             value={
               chart.volumeUsd24h != null ? dockFmtUsdCompact(chart.volumeUsd24h) : "—"
             }
-            size={stripInFlow ? "lg" : "sm"}
+            size="lg"
           />
           <StripStat
             label="Holders"
             value={chart.holders != null ? fmtCount(chart.holders) : "—"}
-            size={stripInFlow ? "lg" : "sm"}
+            size="lg"
           />
         </div>
       )}
@@ -6415,6 +6606,52 @@ export function ChartSurface({
         <HostTradeBubbles mint={chart.mint} hostWallet={chart.hostWallet} />
       )}
 
+      {/* ── TICKER WATERMARK — the COLLAPSED half of the top-right corner ───
+          THE ONE INTENDED ROOM/DRAWER DIFFERENCE (founder 2026-08-15): "when
+          the collapsible arrow is EXPANDED, the low-opacity ticker in the top
+          right DISAPPEARS and the SEARCH BAR appears in its place. Collapsed,
+          the room shows the ticker exactly like the drawer."
+
+          COLLAPSED IS THE DRAWER, EXACTLY. Same glyphs (13px/800 uppercase,
+          `text-white/60` — alpha on the colour, so no plate, no scrim and no
+          new compositing layer over the canvas), same first eye line, and the
+          same anchor: `right: plotInset`, the MEASURED right edge of the drawn
+          series, so it stops where the series stops and never lands on the
+          price-scale labels in either engine. The drawer measures 58/74 off its
+          padded box; this measures 42/58 off the surface itself and resolves to
+          the same screen x (see the plot-edge effect above).
+
+          OPACITY, NOT MOUNT/UNMOUNT: it cross-fades with the search pill on the
+          same 300ms the arrow's own groups use, and the plot-edge measurement
+          is not torn down and re-run on every toggle. pointer-events-none is
+          load-bearing rather than hygiene — this sits over a chart you can pan,
+          scale and crosshair, and a watermark that ate a drag would be worse
+          than no watermark.
+
+          `$` + a REAL symbol or nothing at all; see `watermarkTicker`.
+
+          ⚠️ THE DRAWER STILL DRAWS ITS OWN, as a sibling of this surface
+          (DecksDrawer's `[data-testid="deck-chart-ticker"]`), and is untouched
+          by this block — it never passes the prop. It is a sibling there
+          precisely because the swap needs `controlsOpen`, which only exists in
+          here. The day the drawer wants the swap too, it passes
+          `searchReplacesTickerOnExpand` and deletes that span; until then the
+          two are deliberately the same 13px/800 white/60 string so a reader can
+          diff them at a glance. ── */}
+      {searchReplacesTickerOnExpand && watermarkTicker && (
+        <span
+          aria-hidden={controlsOpen || undefined}
+          className={cn(
+            "pointer-events-none absolute top-1.5 z-[111] select-none text-[13px] font-extrabold uppercase tracking-wide leading-none text-white/60 transition-opacity duration-300",
+            controlsOpen || superChatActive ? "opacity-0" : "opacity-100"
+          )}
+          style={{ right: plotInset }}
+          data-testid="liveroom-chart-watermark"
+        >
+          ${watermarkTicker}
+        </span>
+      )}
+
       {/* ── SEARCH ROW — its OWN eye line, ABOVE the toolbar (founder).
           It used to be the toolbar's last flex child (ml-auto pinned it
           right on the same line as the arrow and the three tools). It now
@@ -6425,16 +6662,34 @@ export function ChartSurface({
           `inert={!controlsOpen}` plus the same opacity/pointer-events pair
           the toolbar's own groups use — so the arrow hides both rows
           together, exactly as before. Moving it did not give it an
-          independent open state. ── */}
+          independent open state.
+
+          ⚠️ IT IS NOW THE EXPANDED HALF OF A SWAP. The ticker watermark above
+          owns this corner while the controls are collapsed and fades out on the
+          same 300ms as this fades in, so the corner is never empty and never
+          doubled. The gating did not change — the watermark was built around
+          the search's existing `controlsOpen` behaviour, not the other way
+          round.
+
+          ⚠️ AND IT NOW FADES UNDER A SUPER CHAT. It was the one piece of chart
+          chrome that did not: observed live at opacity 1 in the same frame as
+          the control bar, the MCap header and the stat strip at 0.0998, sitting
+          on the exact eye line a Super Chat slides across. Its partner
+          watermark had to be gated on `superChatActive` for that reason, and
+          leaving the pill ungated would have made the swap the only thing
+          visible under a Super Chat. Same class, same duration as the rest. ── */}
         <div
           data-testid="liveroom-chart-search"
           inert={!controlsOpen}
           className={
-          // Right-anchored on the line ABOVE the toolbar. When a metric
-          // header is showing, that header is left-packed on this same
-          // line, so the two share it without overlapping.
+          // Right-anchored on the line ABOVE the toolbar — which, since the
+          // arrow moved into the corner, is the SAME eye line the collapse row
+          // now uses on line charts. They do not collide: the MCap header is
+          // that row's last flex child and stops ~80px short of this pill even
+          // fully slid (measured 1440×790), and on candles the row drops back
+          // to 42px anyway.
           "absolute right-2 top-2 z-[111] flex items-center gap-1.5 justify-end transition-opacity duration-300 " +
-            (controlsOpen
+            (controlsOpen && !superChatActive
               ? "opacity-100 pointer-events-auto"
               : "opacity-0 pointer-events-none")
           }
@@ -6541,23 +6796,23 @@ export function ChartSurface({
 
       <div
         className={cn(
-          // One eye line below the top row, which carries the metric header
-          // (left) and the ticker search (right). 42px, not 38: the search
-          // pill is 32px tall against the header's 21px line box, so 38 left
-          // its bottom edge 2px inside this row (measured). 42 clears the
-          // taller of the two.
           "absolute left-2 right-2 z-[110] flex items-center gap-1.5 pointer-events-none transition-opacity duration-300",
-          // …EXCEPT on the deck drawer's detail chart, which hides the search
-          // and leaves the corner free. top-2 matches left-2, so the arrow sits
-          // square in the corner.
+          // THE ARROW OWNS THE CORNER ON LINE, ON EVERY MOUNT (founder
+          // 2026-08-11 for the drawer, 2026-08-15 for the room: "identical
+          // top-left collapsible arrow group"). top-2 matches left-2, so the
+          // chip sits square in the corner, and the MCap header joins it on
+          // THIS row as its last flex child rather than pushing it down.
           // On CANDLES the corner is taken by the dock card's own MCap price
-          // header, so the arrow drops back one eye line — 8px on line, 42px on
-          // candles (founder 2026-08-11).
-          // ⚠️ UNCHANGED by the 2026-08-13 line-chart pass, deliberately: the
-          // MCap header the drawer's LINE mode gained does not push the arrow
-          // down, it joins it on this very row (see `inlineMetricHeader`). The
-          // arrow is where it has always been.
-          cornerControls && !cardActive ? "top-2" : "top-[42px]",
+          // header, so the arrow drops back one eye line to 42px — the same
+          // rule in both mounts, keyed on which engine is drawing.
+          // ⚠️ 42, not 38: the ticker-search pill on the row above is 32px tall
+          // against the header's 21px line box, so 38 left its bottom edge 2px
+          // inside this row (measured). 42 clears the taller of the two. The
+          // drawer hides that pill but keeps the number — one rule, one value.
+          // ⚠️ WAS `cornerControls && !cardActive`. The room was the only mount
+          // that failed the first clause, which is why its arrow sat at 42px on
+          // line with a second, absolute MCap row above it. Both are gone.
+          !cardActive ? "top-2" : "top-[42px]",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
           // back in.
@@ -6652,17 +6907,16 @@ export function ChartSurface({
           />
         </div>
 
-        {/* ── MCap · 24h — the DRAWER's placement of the metric header ───────
-            Identical cells to the room's absolute row above, just parented
-            here so the arrow keeps the corner. It is the row's LAST child, so
-            the collapsing tool group between it and the arrow SLIDES it right
-            when the controls open instead of being drawn over it — which is
-            what lets the arrow stay at top-2 and MCap still read as top-left
-            on a chart only 78px tall.
+        {/* ── MCap · 24h — THE metric header, the only placement there is ────
+            Parented here so the arrow keeps the corner. It is the row's LAST
+            child, so the collapsing tool group between it and the arrow SLIDES
+            it right when the controls open instead of being drawn over it —
+            which is what lets the arrow stay at top-2 and MCap still read as
+            top-left on a chart only 78px tall.
             `min-w-0` lets its inner truncate actually truncate; the row is
             already pointer-events-none, so this readout can never eat a pan
             over the chart. ── */}
-        {inlineMetricHeader && (
+        {metricsUp && (
           <div
             className="flex min-w-0 items-baseline gap-1.5"
             data-testid="liveroom-chart-metrics"
@@ -6689,9 +6943,18 @@ export function ChartSurface({
           // drag-to-rescale right price axis as possible in this corner.
           // Lifted clear of the metric strip when one is showing — the strip
           // owns the bottom inset now, and the dot used to share it.
+          // ⚠️ 55, NOT 42, SINCE 2026-08-15. This offset is measured from the
+          // SURFACE's bottom, which does not move, while the strip beneath it
+          // went from a 22.5px floating plate to a 43px in-flow row plus its
+          // 4px `mt-1` gap — i.e. the strip's top edge rose from 30px to 47px.
+          // At the old 42 the 8px dot spanned 42→50 and landed inside the strip
+          // (measured: 11.5px of clearance → −1px). 55 puts it 8px above the
+          // row, the same gap it reads as against the plate today. Drawer-safe
+          // either way: `onToggleChartPin` is room-only, so this button does
+          // not exist on the drawer's mount.
           className={cn(
             "absolute right-[11px] z-[110] leading-none pointer-events-auto",
-            chart?.marketCapUsd != null ? "bottom-[42px]" : "bottom-[11px]"
+            chart?.marketCapUsd != null ? "bottom-[55px]" : "bottom-[11px]"
           )}
         >
           <span
