@@ -71,7 +71,11 @@ import {
   ReactionsOverlay,
   type FloatingReaction,
 } from "./stage/ReactionsOverlay";
-import { DecksDrawer, type DeckBuyMarker } from "./decks/DecksDrawer";
+import {
+  DecksDrawer,
+  type DeckBuyMarker,
+  type DeckOpenSubject,
+} from "./decks/DecksDrawer";
 import type { DeckTarget } from "./decks/deckTarget";
 import {
   ClipRecBubble,
@@ -789,28 +793,69 @@ export function NewLiveRoomPreview({
   // pinned/overlay bubble on the video (a FRESH object per click so re-clicking
   // the same item re-applies). Drives instant "engage/buy" during the stream.
   const [decksTarget, setDecksTarget] = useState<DeckTarget | null>(null);
-  const openDeckAt = (target: DeckTarget) => {
+  /* WHAT THE DECKS DRAWER CURRENTLY HAS OPEN — reported by the drawer in the
+   * SAME COMMIT as its own state change (see DecksDrawer.applyDetail). This is
+   * what the bolt aims at, so it is never allowed to trail the chart on
+   * screen. */
+  const [deckSubject, setDeckSubject] = useState<DeckOpenSubject | null>(null);
+  /* `presetSubject` — the subject the room KNOWS the drawer is about to show,
+   * written in the same batch as the deep link that causes it.
+   *
+   * ⚠️ WHY THE ROOM PRE-WRITES A VALUE THE DRAWER IS ABOUT TO REPORT ANYWAY:
+   * the drawer resolves a deep link in an effect, i.e. one commit after this
+   * one. For a bubble tap that lag is invisible. For the BOLT it is not: tap 1
+   * both opens the chart AND arms, and the arm is only valid while the drawer
+   * charts that mint — so without this, tap 1 would paint one frame of
+   * "disarmed" before the drawer caught up. The room already holds the exact
+   * launch it is linking to, so it states it rather than waiting to be told.
+   * The drawer's own report overwrites this on the next commit; if the drawer
+   * resolved a DIFFERENT mint (a same-ticker fixture), the mint no longer
+   * matches the armed key and the bolt disarms — the mismatch is caught, never
+   * papered over. */
+  const openDeckAt = (target: DeckTarget, presetSubject?: DeckOpenSubject) => {
     setChatDrawerOpen(false);
     setDecksTarget(target);
     setDecksOpen(true);
+    if (presetSubject) setDeckSubject(presetSubject);
   };
 
   /* ── Fast Buy bolt (bottom bar, centre) ─────────────────────────────────
    *
-   * Founder 2026-08-13. With a token linked, the centre Σ becomes a bolt:
+   * Founder 2026-08-13, RE-AIMED 2026-08-14: "the lightning bolt always buys
+   * whatever chart you're currently viewing in the drawer."
    *
-   *   TAP 1  opens the Decks drawer straight onto the linked token's chart
-   *          and ARMS the bolt. Navigation only — nothing is spent.
+   *   TAP 1  ensures that token's chart is open in the Decks drawer and ARMS
+   *          the bolt. Navigation only — nothing is spent.
    *   TAP 2  submits a Quick Buy for the preset SOL amount.
+   *
+   * ── TARGET RESOLUTION, in order ──────────────────────────────────────
+   *   1. a BUYABLE token detail open in the Decks drawer   → that token
+   *   2. else the room's linked token (if buyable)         → that token
+   *   3. else no target                                    → the button stays
+   *                                                          the Σ Super Chat
+   *                                                          control
+   *
+   * ⚠️ "BUYABLE" EXCLUDES PRE-SALES, AND THAT IS A MONEY FACT, NOT A TASTE
+   * CALL. A `phase: "presale"` launch has no bonding curve yet (the curve
+   * program requires `status == Active`) and no AMM pool, so `sigma.buy` /
+   * `dex.swap` against one cannot fill. It is excluded at BOTH sources — a
+   * pre-sale open in the drawer and a pre-sale linked to the room are the same
+   * non-market.
+   *
+   * ⚠️ A NON-BUYABLE SUBJECT OPEN IN THE DRAWER (pre-sale, prediction market,
+   * liquidity pool) COLLAPSES TO RULE 3 — the bolt is gone and the Σ is back —
+   * rather than falling through to rule 2. Falling through would put an ARMED
+   * BUY FOR TOKEN A under a reader who is looking at a prediction market, which
+   * is precisely the "you bought something you weren't looking at" failure this
+   * design exists to make impossible. Browsing a grid or a tab is NOT a subject
+   * and does not collapse anything: only an opened detail does.
    *
    * ⚠️ TWO TAPS SPEND MONEY WITH NO CONFIRMATION DIALOG, so the armed state
    * is the confirmation: the button turns YELLOW (see BoltButton). Founder
    * 2026-08-13 removed the SOL figure that used to print under the glyph, so
    * the amount is now disclosed by the ⚡ Quick Buy panel that sets it, the
    * button's aria-label / tooltip, and the "Buying N SOL of $X…" notice this
-   * component posts on submit — not by the button's face. It is disarmed the
-   * moment the context it was armed in goes away — see the effects below,
-   * including #3, which re-locks if that amount moves under an armed tap.
+   * component posts on submit — not by the button's face.
    *
    * ⚠️ THE BUY IS THE REAL ONE OR IT IS NOTHING. This runs the Sigma
    * Terminal's `handleFastBuy` path verbatim in shape: venue by phase
@@ -831,8 +876,39 @@ export function NewLiveRoomPreview({
   const quickBuy = useQuickBuy();
   const sigma = useSigma();
   const dex = useSigmaDex();
-  // Armed = tap 1 has landed and the NEXT tap submits.
-  const [boltArmed, setBoltArmed] = useState(false);
+  /* ── THE ARM IS A KEY, NOT A BOOLEAN ─────────────────────────────────
+   *
+   * ⚠️⚠️ THE CENTRAL SAFETY PROPERTY OF THIS WHOLE FEATURE. The target now
+   * changes every time the reader opens a different chart, so a stale arm is
+   * far easier to reach than when the bolt could only ever mean the room's one
+   * linked token. `boltArmed` used to be a `true` that had to be chased down by
+   * a fleet of clearing effects — and an effect clear is ONE COMMIT LATE, which
+   * is the exact bug the buy marker was rewritten to escape (see the doc above
+   * `buyMarkers`).
+   *
+   * So what is stored is the FULL IDENTITY OF THE TRADE THE READER CONFIRMED:
+   *
+   *     <charted mint> | <venue> | <quick-buy on/off> | <SOL amount>
+   *
+   * and `boltArmed` is DERIVED by comparing it, on every render and again at
+   * fire time, against the identity of the trade the bolt would execute RIGHT
+   * NOW. Nothing has to be remembered to clear; a mismatch simply is not armed.
+   * There is no commit in which the button is yellow for a trade other than the
+   * one the reader looked at.
+   *
+   * The mint in the key is THE MINT THE DRAWER IS CHARTING — not the resolved
+   * target. That is deliberate and it is what makes every disarm below fall out
+   * for free rather than needing its own listener:
+   *   · a different token opened   → mint differs                → DISARMED
+   *   · the detail closed (Back)   → no charted mint at all      → DISARMED
+   *   · the tab switched           → the tab clears the detail   → DISARMED
+   *   · the drawer closed          → no charted mint at all      → DISARMED
+   *   · the token graduated        → venue flips curve → amm     → DISARMED
+   *   · Quick Buy off / amount moved → the last two fields move  → DISARMED
+   * The one case NOT implied by the key is the room's linked token being
+   * swapped while the drawer charts a different token; the effect below covers
+   * it explicitly. */
+  const [boltArmKey, setBoltArmKey] = useState<string | null>(null);
   // A submitted buy is in flight. State (not a ref) because the button has a
   // visible inert state — a second tap mid-flight must not submit twice.
   const [boltBusy, setBoltBusy] = useState(false);
@@ -972,54 +1048,117 @@ export function NewLiveRoomPreview({
     };
   };
 
-  // ── Disarm scope #1: the drawer closed. ──
-  // Tap 1's whole meaning is "you are now looking at this token's chart". The
-  // moment that view is gone — the viewer closed Decks, tapped Chat (which
-  // closes Decks), or clicked the backdrop — the armed tap has lost its
-  // context and must not survive as a live spend.
+  /* ── VENUE, AS A PROPERTY OF THE MINT ────────────────────────────────
+   * graduated → AMM pool, otherwise the bonding curve. Not cosmetic: the curve
+   * program requires `status == Active && !finalized`, so a graduated mint sent
+   * to the curve quotes off frozen reserves and then always fails on-chain with
+   * NotActive.
+   *
+   * The room's `graduated` flag is EXTRA KNOWLEDGE ABOUT THE LINKED MINT (the
+   * bench preset can declare a room graduated without the fixture's own `phase`
+   * saying so), so it is applied by mint — not by which surface opened the
+   * chart. That keeps the venue, and therefore the arm key, identical whether
+   * the linked token was reached through the drawer or off the bar. */
+  const isAmmFor = (t: FakeSigmaLaunch) =>
+    t.phase === "graduated" ||
+    (!!attachedToken && t.mint === attachedToken.mint && graduated);
+
+  /* ── THE BOLT'S TARGET ────────────────────────────────────────────────
+   * Rules 1 → 2 → 3, exactly as documented at the top of this section. A
+   * non-buyable subject open in the drawer (pre-sale / prediction / pool)
+   * resolves to `null` and is NOT allowed to fall through to the room's linked
+   * token. `decksOpen` is the room's own state, so closing the drawer drops the
+   * drawer-sourced target in the SAME commit — no report round-trip. */
+  const deckOpenSubject = decksOpen ? deckSubject : null;
+  const boltTarget: FakeSigmaLaunch | null = deckOpenSubject
+    ? deckOpenSubject.kind === "token"
+      ? deckOpenSubject.launch
+      : null
+    : attachedToken && attachedToken.phase !== "presale"
+      ? attachedToken
+      : null;
+
+  /* ── THE MINT THE DRAWER IS ACTUALLY CHARTING ─────────────────────────
+   * An arm is only ever valid against a chart that is ON SCREEN. This is null
+   * whenever the drawer is closed, showing a grid/tab, or showing a subject
+   * that is not a buyable token — and a null here can never match a stored
+   * key, so all of those states are disarmed by construction rather than by a
+   * listener that has to fire in time. */
+  const chartedBuyableMint =
+    decksOpen && deckSubject?.kind === "token" ? deckSubject.launch.mint : null;
+
+  /** The identity of the trade the bolt would execute right now — null when
+   *  there is no armable trade at all. Same builder used at fire time. */
+  const armKeyFor = (
+    mint: string | null,
+    isAmm: boolean,
+    on: boolean,
+    amountSol: number
+  ): string | null =>
+    mint ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}` : null;
+
+  const boltLiveArmKey = armKeyFor(
+    chartedBuyableMint,
+    !!boltTarget && isAmmFor(boltTarget),
+    quickBuy.on,
+    quickBuy.amountSol
+  );
+  /* DERIVED, never stored. If the stored key does not describe the trade the
+   * next tap would make, the button is simply not armed — there is no window,
+   * not even one commit, in which it lies. */
+  const boltArmed = boltArmKey !== null && boltArmKey === boltLiveArmKey;
+
+  /* ── RETIRE A KEY THE MOMENT IT STOPS DESCRIBING THE LIVE TRADE ───────
+   *
+   * ⚠️⚠️ WITHOUT THIS, AN ARM CAN RESURRECT — caught in the browser, not in
+   * review. The comparison above is the SAFETY authority: it guarantees the
+   * button is never yellow for a trade other than the stored one. It does NOT
+   * guarantee the stored one stays dead. Two paths bring it back:
+   *
+   *   · armed on token A → open token B (green, correct) → navigate BACK to A.
+   *     The live key equals the stored key again, so the button turns yellow
+   *     with no tap. One more tap would spend.
+   *   · armed → Quick Buy toggled off (green, correct) → toggled back on with
+   *     the same amount. Same resurrection.
+   *
+   * Neither would buy the WRONG token — the trade really is byte-identical to
+   * the one that was confirmed. But an armed bolt is a spend state, and a spend
+   * state must be created by a deliberate tap, never restored by undoing
+   * something unrelated. The founder's rule is written as an absolute for this
+   * reason: "If the target changes AT ALL … the bolt MUST DISARM back to
+   * green" — and it must then STAY green until tapped.
+   *
+   * The two mechanisms do different jobs, so both are kept and neither is
+   * redundant: the comparison is zero-latency correctness (an effect could
+   * never be, it lands a commit late); this effect is hygiene, retiring a key
+   * that has been invalidated so nothing can revive it. It is deliberately
+   * written as "clear only if the stored key no longer matches" so that tap 1 —
+   * which sets the key and changes the live key in the SAME commit — survives
+   * it, and so a no-op returns the identical value and React bails out. */
   useEffect(() => {
-    if (!decksOpen) setBoltArmed(false);
-  }, [decksOpen]);
-  // ── Disarm scope #2: the linked token changed at all. ──
-  // Keyed on the token OBJECT plus `graduated`, deliberately WIDER than the
-  // mint. Two things decide what an armed tap actually does — which mint it
-  // buys AND which venue it routes to — and the second can move without the
-  // first: a token that graduates keeps its mint but switches from the
-  // bonding curve to the AMM pool. Arming against the curve and firing
-  // against the pool is exactly the stale-armed-bolt failure this exists to
-  // prevent, so ANY change to either re-locks the button.
+    setBoltArmKey((k) => (k === null || k === boltLiveArmKey ? k : null));
+  }, [boltLiveArmKey]);
+
+  /* ── Disarm scope: the room's linked token was swapped. ──
+   * The one invalidation neither of the above implies. The reader can be armed
+   * on a chart of a token the room is NOT linked to, in which case re-linking
+   * the room moves neither the charted mint nor the spend — the key does not
+   * change and the arm would survive a change of room. It is listed in the
+   * founder's disarm scope, so it is enforced explicitly rather than argued
+   * away. */
   useEffect(() => {
-    setBoltArmed(false);
+    setBoltArmKey(null);
   }, [attachedToken, graduated]);
-  // ── Disarm scope #3: the spend itself changed under the armed tap. ──
-  // The armed state IS the confirmation step, and what it confirms is the
-  // amount the viewer set in the ⚡ panel. If they open that panel while armed
-  // and move the amount 0.5 → 5, or flip Quick Buy off, the trade the armed
-  // button would execute is no longer the one they armed. Re-lock and make
-  // them look again. Same doctrine as #2: anything that changes WHAT the tap
-  // does invalidates the arm.
+  // Every confirmed / sampled fill, handed to the deck whole and looked up
+  // THERE by the mint being charted (see DecksDrawer's `buyMarkers` prop).
   //
-  // ⚠️ MORE load-bearing since the figure stopped printing on the button, not
-  // less: the amount is now off-screen while armed, so this effect is what
-  // guarantees an armed tap can only ever spend the number the viewer last
-  // looked at. Do not relax it.
-  useEffect(() => {
-    setBoltArmed(false);
-  }, [quickBuy.on, quickBuy.amountSol]);
-  // The mark shown in the deck: the fill recorded against the token the ROOM
-  // is linked to, looked up fresh on every render.
-  //
-  // ⚠️ THIS LOOKUP *IS* the "clears when the linked token changes" rule, and
-  // it is the whole enforcement of "a marker for token A must never appear on
-  // token B's chart" — there is no commit in which a marker for one mint is
-  // handed down while another is linked, because the linked mint is the key.
-  // It survives everything that is NOT a token change: the arm/disarm cycle,
-  // the drawer closing and reopening, the Line↔Candles toggle, and re-linking
-  // the same token. (The drawer keeps its own second gate on
-  // `buyMarker.mint === detail.launch.mint` — belt and braces, since the deck
-  // can chart a token the room is not linked to.)
-  const linkedMint = attachedToken?.mint ?? null;
-  const buyMarker = linkedMint ? (buyMarkers[linkedMint] ?? null) : null;
+  // ⚠️ THE LOOKUP MOVED, THE RULE DID NOT. "A marker for token A must never
+  // appear on token B's chart" is still enforced by keying on the mint that is
+  // on screen, on every render, with no commit in between. What changed is
+  // WHICH mint that is: the bolt can now buy a token the room is not linked to,
+  // so pre-matching the marker against the ROOM's linked mint here would have
+  // hidden a real fill on its own chart. The room no longer decides; the chart
+  // does.
 
   // Mints with a buy already in flight — the same latch the Terminal keeps,
   // for the same reason: this button is fire-and-forget, so without it a
@@ -1027,18 +1166,59 @@ export function NewLiveRoomPreview({
   const boltInFlight = useRef<Set<string>>(new Set());
 
   const handleBolt = () => {
-    const token = attachedToken;
-    if (!token) return; // the bolt isn't rendered without one
-    // ── TAP 1 — open the linked token's chart. Navigation only. ──
-    if (!boltArmed) {
-      // A FRESH target object every time: the drawer's deep-link effect keys
-      // on object identity, so a memoized one would silently no-op.
-      // ⚠️ No `via: "bolt"` any more (2026-08-14). It used to tell the drawer
-      // "this is the bolt's own confirm surface — drop the Buy CTA and run the
-      // chart full bleed", which was true of this route only. The founder has
-      // since removed that CTA from the token detail on every route, so the
-      // surface the bolt lands on is the one every caller gets.
-      openDeckAt({ kind: "token", ticker: token.ticker });
+    const token = boltTarget;
+    if (!token) return; // the bolt isn't rendered without a target
+    const isAmm = isAmmFor(token);
+
+    /* ── FIRE-TIME TARGET CHECK ───────────────────────────────────────
+     * ⚠️⚠️ THE LOAD-BEARING LINE OF THIS WHOLE FEATURE. The armed key is
+     * re-derived HERE, from the state of this very render, and compared to
+     * what was stored. It is not enough to have cleared the arm on events: an
+     * event clear lands one commit after the render that could act on it, and
+     * this repo has already been bitten by exactly that (see the buy-marker
+     * doctrine above). If the reader armed on token A and is now looking at
+     * token B — or at no chart at all — this comparison fails and the tap is a
+     * fresh tap 1 against B. It cannot buy A.
+     *
+     * `liveKey` is null whenever there is no chart open to arm against, and
+     * null never equals a stored key, so "nothing is charted" is unarmable
+     * rather than merely un-armed. */
+    const liveKey = armKeyFor(
+      chartedBuyableMint,
+      isAmm,
+      quickBuy.on,
+      quickBuy.amountSol
+    );
+    const isConfirmTap =
+      boltArmKey !== null && liveKey !== null && boltArmKey === liveKey;
+
+    // ── TAP 1 — put the target's chart on screen, then arm against IT. ──
+    if (!isConfirmTap) {
+      // Already charting this exact token (the reader opened it in the drawer
+      // themselves)? Then there is nothing to navigate to, and re-issuing the
+      // deep link would be actively wrong: it resolves by TICKER, so it could
+      // swap the chart under the reader for a same-ticker row from another
+      // universe. Arm against what is genuinely on screen.
+      let armMint = chartedBuyableMint;
+      if (armMint !== token.mint) {
+        // A FRESH target object every time: the drawer's deep-link effect keys
+        // on object identity, so a memoized one would silently no-op.
+        // ⚠️ No `via: "bolt"` any more (2026-08-14). It used to tell the drawer
+        // "this is the bolt's own confirm surface — drop the Buy CTA and run the
+        // chart full bleed", which was true of this route only. The founder has
+        // since removed that CTA from the token detail on every route, so the
+        // surface the bolt lands on is the one every caller gets.
+        //
+        // The second argument states what the drawer is ABOUT to show, in this
+        // same commit — see openDeckAt. Without it the arm below would describe
+        // a chart the room does not yet know is open, and would read as
+        // disarmed for a frame.
+        openDeckAt(
+          { kind: "token", ticker: token.ticker },
+          { kind: "token", launch: token }
+        );
+        armMint = token.mint;
+      }
       // Arming means "the next tap spends this figure". Never wear that face
       // while Quick Buy is off — it would be a promise the second tap is
       // guaranteed to refuse. Navigate (which is genuinely useful on its own)
@@ -1049,18 +1229,20 @@ export function NewLiveRoomPreview({
         );
         return;
       }
-      setBoltArmed(true);
+      setBoltArmKey(
+        armKeyFor(armMint, isAmm, quickBuy.on, quickBuy.amountSol)
+      );
       return;
     }
     // ── TAP 2 — submit. ──
-    // Re-issue the deep link first so what you are LOOKING at is what you are
-    // buying: the viewer may have browsed to another token inside the drawer
-    // since tap 1, and the buy always targets the token linked to the ROOM.
-    // Identical target to tap 1 — the confirm lands on the SAME surface the
-    // arm was made on. (That used to need `via: "bolt"`; now that the token
-    // detail is chart-only on every route, the plain target IS that surface.)
-    openDeckAt({ kind: "token", ticker: token.ticker });
-    setBoltArmed(false);
+    // ⚠️ NO DEEP LINK IS RE-ISSUED HERE ANY MORE. It used to be, to force "what
+    // you are looking at is what you are buying" — a repair, because the target
+    // was the ROOM's token no matter what the drawer had wandered off to. The
+    // target IS the drawer's open chart now, and the key check above has just
+    // proved the drawer is still charting this exact mint, so the invariant
+    // holds by construction. Re-issuing would only risk re-resolving the
+    // ticker to a different row at the instant of the confirm.
+    setBoltArmKey(null);
 
     /* ── THE GUARD LADDER ────────────────────────────────────────────
      * Every gate below is a separate `if` with its own message, in this
@@ -1092,11 +1274,10 @@ export function NewLiveRoomPreview({
       );
       return;
     }
-    // 3. VENUE BY PHASE — graduated → AMM pool, otherwise the bonding curve.
-    //    Not cosmetic: the curve program requires `status == Active &&
-    //    !finalized`, so a graduated mint sent to the curve quotes off frozen
-    //    reserves and then always fails on-chain with NotActive.
-    const isAmm = token.phase === "graduated" || graduated;
+    // 3. VENUE — resolved at the top of this handler by `isAmmFor(token)` and
+    //    already baked into the arm key, so an arm made against the bonding
+    //    curve cannot fire against the AMM pool (or the reverse). See isAmmFor
+    //    for why graduation is applied by MINT rather than by phase alone.
     const venue = isAmm ? dex : sigma;
     // 4. DEMO TOKENS — two independent checks, because either alone can miss.
     //    The mock register catches fixtures whose mint IS valid base58
@@ -2525,12 +2706,18 @@ export function NewLiveRoomPreview({
                     }
                   : undefined
               }
-              // A CONFIRMED bolt fill, marked on that token's detail chart.
-              // Null until one resolves on-chain.
-              buyMarker={buyMarker}
+              // Every bolt fill, keyed by mint. The drawer looks up the one for
+              // the mint it is charting — a token the room need not be linked
+              // to, now that the bolt buys whatever chart is open.
+              buyMarkers={buyMarkers}
               // The bolt deep-links here and then buys THIS row, so the deck
               // must chart this row and not a same-ticker fixture.
               linkedToken={attachedToken}
+              // ⚠️ THE BOLT'S AIM. Reported in the drawer's own commit, so the
+              // room's target can never trail the chart on screen — the arm is
+              // a spend, and a stale target is the one failure this must not
+              // have. See DecksDrawer.applyDetail and boltArmKey.
+              onOpenSubjectChange={setDeckSubject}
             />
             {/* Floating emoji reactions rise over the speaker PFPs (z-35, over
                 the drawers so a burst is always visible). */}
@@ -2612,19 +2799,23 @@ export function NewLiveRoomPreview({
           onCycleSpamMode={cycleSpamMode}
           onHeart={onHeart}
           transparent
-          // Token linked → the centre Σ becomes the Fast Buy bolt. No token →
-          // both props are absent and the bar renders the Σ, unchanged.
+          // A buyable target (drawer chart first, else the room's linked token)
+          // → the centre Σ becomes the Fast Buy bolt. No target → both props
+          // are absent and the bar renders the Σ, unchanged. That includes the
+          // deliberate case where the drawer has a pre-sale / prediction /
+          // pool open: there is nothing to fast-buy, so the button says so by
+          // not being a buy button.
           bolt={
-            attachedToken
+            boltTarget
               ? {
-                  ticker: attachedToken.ticker,
+                  ticker: boltTarget.ticker,
                   armed: boltArmed,
                   amountSol: quickBuy.amountSol,
                   busy: boltBusy,
                 }
               : null
           }
-          onBolt={attachedToken ? handleBolt : undefined}
+          onBolt={boltTarget ? handleBolt : undefined}
           // The bolt's node, so a confirmed fill can measure its burst origin
           // off the real button instead of assuming where the bar put it.
           boltRef={boltButtonRef}

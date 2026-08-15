@@ -389,6 +389,51 @@ type Subject =
   | { kind: "market"; market: DeckMarket }
   | { kind: "pool"; pool: DeckPool };
 
+/* ── WHAT THE DRAWER CURRENTLY HAS OPEN, reported to the room ──────────
+ *
+ * Founder 2026-08-14: "When you open any token in the DEX drawer, it should
+ * automatically become the linked token for the lightning bolt." The bolt lives
+ * on the room's bottom bar, so the room has to be told — continuously, and
+ * without a frame of lag — which subject is on screen in here.
+ *
+ * ⚠️ THE SPLIT BETWEEN `token` AND `presale` IS A MONEY DECISION, NOT A LABEL.
+ * Both open the SAME detail view (a chart), and both arrive as `Subject.kind ===
+ * "token"`. But a `phase: "presale"` launch has no bonding curve yet — the
+ * curve program requires `status == Active`, so a pre-sale mint sent to
+ * `sigma.buy` quotes off an account that isn't trading and fails on-chain — and
+ * there is no AMM pool either. It is therefore NOT a Fast Buy target, and the
+ * room must be able to tell the two apart from this report alone rather than
+ * re-deriving the phase itself.
+ *
+ * `market` (prediction) and `pool` (Add Liquidity) are reported for the same
+ * reason: they are subjects the reader deliberately opened, and the room needs
+ * to know that the chart under the bolt is NOT a buyable token. Reporting
+ * `null` for them would be indistinguishable from "the reader is browsing a
+ * grid", which is a materially different situation.
+ *
+ * ⚠️ REPORTED IN THE SAME COMMIT AS THE STATE CHANGE — see `applyDetail`. An
+ * effect-based report would be ONE COMMIT LATE, and the room arms a spend off
+ * this value; this file's own buy-marker doctrine (see DeckBuyMarker) was
+ * rewritten for exactly that class of bug. */
+export type DeckOpenSubject =
+  | { kind: "token"; launch: FakeSigmaLaunch }
+  | { kind: "presale"; launch: FakeSigmaLaunch }
+  | { kind: "market" }
+  | { kind: "pool" };
+
+/** Subject → report. Presale is split out of `token` by PHASE (the authority),
+ *  with the card's blue tone as a corroborating signal — the Pre-Sales grid and
+ *  the `ticker` deep-link both paint blue, and neither may ever be handed to
+ *  the room as a buyable token. */
+function toOpenSubject(s: Subject | null): DeckOpenSubject | null {
+  if (!s) return null;
+  if (s.kind === "market") return { kind: "market" };
+  if (s.kind === "pool") return { kind: "pool" };
+  return s.launch.phase === "presale" || s.tone === "blue"
+    ? { kind: "presale", launch: s.launch }
+    : { kind: "token", launch: s.launch };
+}
+
 /* ── Drawer shell ─────────────────────────────────────────────────────── */
 
 export function DecksDrawer({
@@ -398,8 +443,9 @@ export function DecksDrawer({
   isHost = false,
   onHeart,
   onLinkToken,
-  buyMarker,
+  buyMarkers,
   linkedToken,
+  onOpenSubjectChange,
 }: {
   open: boolean;
   onClose: () => void;
@@ -417,10 +463,20 @@ export function DecksDrawer({
   /** + → Link Token → "Link": attaches the picked token to the ROOM (the room
    *  flips to its token top bar + token drawer tabs). Host/co-host only. */
   onLinkToken?: (token: FakeSigmaLaunch) => void;
-  /** A CONFIRMED Fast Buy from the room's bottom-bar bolt — drawn on the
-   *  detail chart of the mint it was made against, and only that one. Null
-   *  (the default) → no marker. */
-  buyMarker?: DeckBuyMarker | null;
+  /** CONFIRMED Fast Buys from the room's bottom-bar bolt, KEYED BY MINT.
+   *
+   *  ⚠️ A MAP, NOT A SINGLE MARKER (2026-08-14). It used to be one pre-matched
+   *  marker for the room's LINKED token, which was correct only while the bolt
+   *  could buy nothing else. The bolt now buys whatever chart this drawer has
+   *  open, so a fill can belong to a token the room is not linked to, and a
+   *  pre-matched prop would have hidden it on its own chart.
+   *
+   *  Handing the whole record down keeps the safety property STRONGER, not
+   *  weaker: the marker is LOOKED UP by the mint being charted, on every
+   *  render, so there is no commit in which a fill against one mint is handed
+   *  to another mint's chart. (The previous shape needed a second `mint ===`
+   *  gate here precisely because the prop could be one commit stale.) */
+  buyMarkers?: Record<string, DeckBuyMarker>;
   /** The token linked to the ROOM. A deep-link for ITS ticker resolves to
    *  THIS row rather than to the deck's own inventory.
    *
@@ -434,9 +490,40 @@ export function DecksDrawer({
    *       deep link lands on a bare tab. The room's linked token is not fixture
    *       inventory, so it resolves in every mode. */
   linkedToken?: FakeSigmaLaunch | null;
+  /** Fires whenever the drawer's open SUBJECT changes — the room reads this to
+   *  decide what the bottom-bar bolt targets (founder 2026-08-14: "the
+   *  lightning bolt always buys whatever chart you're currently viewing in the
+   *  drawer"). See DeckOpenSubject, and `applyDetail` for the timing rule. */
+  onOpenSubjectChange?: (subject: DeckOpenSubject | null) => void;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
+  /* ⚠️ EVERY WRITE TO `detail` GOES THROUGH HERE — there is no bare
+   * `setDetail` left in this file, deliberately.
+   *
+   * The room ARMS A SPEND against whatever this drawer has open. React batches
+   * both state writes below into ONE commit, so the room's idea of the open
+   * subject can never trail the chart the reader is actually looking at. An
+   * effect on `[detail]` would have reported the change a commit LATER, which
+   * means a window — however short — in which the bolt is armed on token A
+   * while token B's chart is on screen. That is the single failure this whole
+   * feature has to be impossible, and it is the same "an effect clear is one
+   * commit late" trap the buy marker was rewritten to escape (see
+   * DeckBuyMarker). Do not replace this with an effect. */
+  const onOpenSubjectChangeRef = useRef(onOpenSubjectChange);
+  onOpenSubjectChangeRef.current = onOpenSubjectChange;
+  const applyDetail = useCallback((next: Subject | null) => {
+    setDetail(next);
+    onOpenSubjectChangeRef.current?.(toOpenSubject(next));
+  }, []);
+  // Unmounting is also "nothing is open any more". Without this the room would
+  // keep a target for a drawer that no longer exists.
+  useEffect(
+    () => () => {
+      onOpenSubjectChangeRef.current?.(null);
+    },
+    []
+  );
   // The token a "Buy $TICKER" tapped through to the Swap tab — pre-fills the
   // Swap's "You receive" side with that token (null → the default SIGMA mock).
   const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
@@ -482,14 +569,14 @@ export function DecksDrawer({
       setLinkView(false);
       setDiamondsView(false);
       setVaultView(false);
-      setDetail(null);
+      applyDetail(null);
       // Every tab's search, not just the active one — closing the drawer is the
       // deliberate "start clean" reset it has always been.
       setQueryByTab({});
       setCardMenu(null);
       setToast(null);
     }
-  }, [open]);
+  }, [open, applyDetail]);
 
   // Always-current linked token for the deep-link resolver below, which runs
   // only on a fresh `target` and so must not close over a stale one.
@@ -507,7 +594,7 @@ export function DecksDrawer({
     // A bubble tap is an explicit jump to a specific thing — it must land on it,
     // never on a leftover filter that hides it.
     setQueryByTab({});
-    setDetail(null);
+    applyDetail(null);
     // The ROOM's linked token wins its own ticker (see the `linkedToken`
     // prop). Read through a ref so a token swapped between deep-links can't
     // leave this effect resolving the previous one — the effect deliberately
@@ -540,7 +627,7 @@ export function DecksDrawer({
         // one full-height chart, no Buy CTA (founder 2026-08-14). The old
         // `chartOnly: target.via === "bolt"` branch is gone with the CTA.
         if (tok)
-          setDetail({
+          applyDetail({
             kind: "token",
             launch: tok,
             tone: "green",
@@ -555,7 +642,7 @@ export function DecksDrawer({
             (x) => x.ticker.toLowerCase() === target.ticker.toLowerCase()
           );
         if (tok)
-          setDetail({
+          applyDetail({
             kind: "token",
             launch: tok,
             tone: tok.phase === "presale" ? "blue" : "green",
@@ -792,7 +879,7 @@ export function DecksDrawer({
   const [dexSelectedMint, setDexSelectedMint] = useState<string | null>(null);
   const openDetail = (s: Subject) => {
     if (s.kind === "token") setDexSelectedMint(s.launch.mint);
-    setDetail(s);
+    applyDetail(s);
   };
   /* Detail → the Swap tab. STILL REACHABLE, but from ONE place now: the
      prediction-market detail's "Trade" footer, which passes `null`.
@@ -804,7 +891,7 @@ export function DecksDrawer({
      it today; if the deferred small buy control lands, it is the hook. */
   const goSwap = (launch: FakeSigmaLaunch | null) => {
     setSwapToken(launch);
-    setDetail(null);
+    applyDetail(null);
     setTab("swap");
   };
 
@@ -999,7 +1086,7 @@ export function DecksDrawer({
                         }}
                         onLinkToken={() => {
                           setPlusMenuOpen(false);
-                          setDetail(null);
+                          applyDetail(null);
                           setLinkView(true);
                         }}
                         canLinkToken={isHost}
@@ -1014,7 +1101,7 @@ export function DecksDrawer({
                         key={t.id}
                         type="button"
                         onClick={() => {
-                          setDetail(null);
+                          applyDetail(null);
                           setLinkView(false);
                           setDiamondsView(false);
                           setVaultView(false);
@@ -1042,7 +1129,7 @@ export function DecksDrawer({
                     type="button"
                     onClick={() => {
                       if (vaultBusy) return; // scan in flight — see vaultBusy
-                      setDetail(null);
+                      applyDetail(null);
                       setLinkView(false);
                       setDiamondsView(true);
                       // ◆ always lands on the diamond LIST — it is also how you get
@@ -1115,7 +1202,7 @@ export function DecksDrawer({
                   detail.kind === "pool" ? (
                     <AddLiquidityView
                       pool={detail.pool}
-                      onBack={() => setDetail(null)}
+                      onBack={() => applyDetail(null)}
                     />
                   ) : (
                     <DetailView
@@ -1124,13 +1211,14 @@ export function DecksDrawer({
                       // the token detail's Buy CTA, the other caller, was
                       // removed on 2026-08-14. See goSwap.
                       onTrade={goSwap}
-                      // Only ever the marker for the token ON SCREEN — a fill
-                      // against one mint must not draw over another's chart.
+                      // ⚠️ LOOKED UP BY THE MINT ON SCREEN, every render. This
+                      // lookup IS the rule "a fill against one mint must never
+                      // draw on another's chart" — not a check applied after
+                      // the fact to a value that could already be stale. There
+                      // is no commit in which the wrong marker exists.
                       buyMarker={
-                        detail.kind === "token" &&
-                        buyMarker &&
-                        buyMarker.mint === detail.launch.mint
-                          ? buyMarker
+                        detail.kind === "token"
+                          ? (buyMarkers?.[detail.launch.mint] ?? null)
                           : null
                       }
                     />
