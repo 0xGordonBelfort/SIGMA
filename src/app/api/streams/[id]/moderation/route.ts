@@ -38,11 +38,30 @@ const Schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("unban"), userId: z.string().min(1) }),
 ]);
 
-/** Ban and unban are CREATOR-ONLY. A co-host can silence and eject for the
- *  duration of the space, but barring someone from a creator's room for good
- *  is the room owner's call — the same line `DELETE .../hosts/[userId]` draws
- *  when it refuses co-host removal to anyone but the creator. */
-const CREATOR_ONLY = new Set(["ban", "unban"]);
+/** ── THE PERMISSION MODEL, IN ONE PLACE ──────────────────────────────────
+ *
+ *  CREATOR    — everything, over anyone but themselves.
+ *  CO-HOST    — may kick a listener. Nothing else.
+ *  AUDIENCE   — nothing (403 at the gate below).
+ *
+ *  WHY CO-HOSTS CANNOT TOUCH EACH OTHER, INCLUDING IN BULK. This schema has
+ *  no speaker/co-host split: `StreamHost` IS the co-host row ("0..3 — Sigma
+ *  supports up to 4 equal hosts"), so every possible mute target is a PEER
+ *  moderator. The single-target guard below already refuses a co-host
+ *  moderating another co-host; leaving muteAll/unmuteAll open to co-hosts
+ *  would have handed them the identical power in one request that takes no
+ *  `userId` and therefore skips that guard entirely — co-host A silencing
+ *  co-host B, and the creator's own co-hosts, wholesale.
+ *
+ *  So the bulk verbs are creator-only. A co-host keeps the power that is
+ *  actually theirs to have — ejecting a disruptive LISTENER — and cannot
+ *  reach a peer by any route, single or bulk.
+ *
+ *  ban/unban are creator-only for the separate reason that barring someone
+ *  from a creator's room for good is the room owner's call — the same line
+ *  `DELETE .../hosts/[userId]` draws when it refuses co-host removal to
+ *  anyone but the creator. */
+const CREATOR_ONLY = new Set(["ban", "unban", "muteAll", "unmuteAll"]);
 
 export async function POST(
   req: Request,
@@ -71,7 +90,26 @@ export async function POST(
   if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
 
   const isCreator = stream.creatorId === me.id;
-  const isCoHost = stream.hosts.some((h) => h.userId === me.id);
+
+  // ⚠️ A FORCE-MUTED HOST IS NOT A MODERATOR. `mutedAt == null` is doing real
+  // security work here, not tidiness.
+  //
+  // Being muted does not delete the StreamHost row — that is the entire point,
+  // it is what makes the mute survive a rejoin. But it means a muted speaker
+  // still satisfies a naive `hosts.some(h => h.userId === me.id)` co-host
+  // test, and could therefore call this very route to undo their own
+  // punishment. The single-target guards below happen to stop the direct
+  // `unmute` of themselves (a speaker targeting a speaker is refused to
+  // anyone but the creator), but the BULK verbs take no `userId` at all and
+  // skip those guards entirely: a muted co-host could call `unmuteAll` and
+  // clear `mutedAt` for the whole stage, themselves included.
+  //
+  // Fixing it at the source rather than per-verb means no future verb can
+  // re-open it by forgetting a check.
+  const isCoHost = stream.hosts.some(
+    (h) => h.userId === me.id && h.mutedAt == null
+  );
+
   if (!isCreator && !isCoHost) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }

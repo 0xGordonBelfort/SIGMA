@@ -1431,11 +1431,18 @@ export function RequestsTab({
   onKick: (userId: string) => void;
   /** Eject AND bar them from this space for good. */
   onBan: (userId: string) => void;
-  /** Ban is CREATOR-ONLY on the server (route.ts CREATOR_ONLY). This mirrors
-   *  that so a co-host is never shown a control that would 403 — the button is
-   *  not rendered at all rather than rendered-and-disabled, because a disabled
-   *  Ban implies "someone here can do this to you" in a roster everyone in the
-   *  stage list can be a target of. */
+  /** CREATOR-ONLY, and it gates BOTH destructive controls (kick + ban).
+   *
+   *  Everyone in this roster holds a StreamHost row, and `StreamHost` IS the
+   *  co-host row in this schema — so every row here is a PEER moderator, and
+   *  the server refuses a co-host moderating a peer by any verb (see the
+   *  permission-model note in api/streams/[id]/moderation/route.ts). A Kick
+   *  button shown to a co-host here would therefore 403 on every row it could
+   *  possibly be pointed at.
+   *
+   *  Not rendered at all rather than rendered-and-disabled: a disabled Ban
+   *  implies "someone here can do this to you" in a list where everyone
+   *  present is a potential target. */
   canBan?: boolean;
 }) {
   const sorted = [...requests].sort((a, b) => b.requestedAt - a.requestedAt);
@@ -1543,21 +1550,23 @@ export function RequestsTab({
                     it again, and the copy states the one thing a moderator
                     will otherwise assume wrongly: a kick does NOT stop them
                     coming back. */}
-                <StageIcon
-                  active={false}
-                  destructive
-                  label="Kick from room (they can rejoin)"
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        `Kick @${p.host.username} from the room?\n\nThey will be disconnected immediately, but nothing stops them rejoining. Use Ban to keep them out.`
+                {canBan && (
+                  <StageIcon
+                    active={false}
+                    destructive
+                    label="Kick from room (they can rejoin)"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Kick @${p.host.username} from the room?\n\nThey will be disconnected immediately, but nothing stops them rejoining. Use Ban to keep them out.`
+                        )
                       )
-                    )
-                      onKick(p.host.userId);
-                  }}
-                >
-                  <LogOut size={14} />
-                </StageIcon>
+                        onKick(p.host.userId);
+                    }}
+                  >
+                    <LogOut size={14} />
+                  </StageIcon>
+                )}
                 {/* ── BAN — creator only, see canBan ─────────────────────── */}
                 {canBan && (
                   <StageIcon
