@@ -560,6 +560,12 @@ export function ContentSlot({
   // Charts pinned (by ticker) via the chart's pin dot → shown in the drawer's
   // Pinned pager as pinned-item cards.
   const [pinnedCharts, setPinnedCharts] = useState<string[]>([]);
+
+  /* Whether the chart's top-left arrow is expanded, mirrored up out of
+     ChartSurface. Its ONLY job is to get the expand/fullscreen button out of
+     the ticker-search pill's corner — see the button's own comment below and
+     ChartSurface's `onControlsOpenChange`. */
+  const [chartControlsOpen, setChartControlsOpen] = useState(false);
   const toggleChartPin = (t: string) =>
     setPinnedCharts((prev) =>
       prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]
@@ -813,6 +819,11 @@ export function ContentSlot({
             // is bound to one token and stays `hideSearch`, so it never has
             // anything to swap and never passes this.
             searchReplacesTickerOnExpand
+            // …and THIS is what keeps that swap from landing on top of the
+            // panel's own expand button, which shares the corner the search
+            // pill takes. The button is a sibling of this surface, so the
+            // state has to come up here for it to move.
+            onControlsOpenChange={setChartControlsOpen}
             // CANDLES → the Docking Station's own semi-expanded trading card,
             // mounted whole (founder 2026-08-11). Line is untouched.
             candleLaunch={chartLaunch}
@@ -919,7 +930,44 @@ export function ContentSlot({
             Fullscreen: a Fast Chat toggle sits above the collapse button so the
             Kick-style overlay can be turned on/off WITHOUT leaving fullscreen
             (the drawer's + is buried under the expanded video). */}
-        <div className="absolute top-2 right-2 z-30 flex flex-col items-end gap-1.5">
+        {/* ── AND IT GETS OUT OF THE SEARCH BAR'S WAY (founder 2026-08-15) ──
+            "When the arrow is expanded and the search bar appears in the top
+             right, move the expand/fullscreen button to the bottom left so it
+             doesn't overlap with the search bar."
+
+            The search pill is 144.6×32 at `right-2 top-2`; this cluster is
+            32×32 at the SAME `top-2 right-2`. They were genuinely stacked —
+            the button won on z-order and ate the right end of the field,
+            which is where the ticker text sits.
+
+            BOTTOM-LEFT is the only free corner while the chart is expanded:
+            top-left is the arrow + tool group, top-right is the search, and
+            bottom-right is where the pin dot lives. `items-end` flips to
+            `items-start` with it so the stack stays edge-aligned.
+
+            ⚠️ bottom-[55px], NOT bottom-2 — MEASURED, not guessed. The stat
+            strip is 43px tall and spans the FULL width, so the literal bottom
+            corner is inside it: at bottom-2 this button landed on top of the
+            Price cell (verified at 1440×790 — a 32px button over a 43px strip
+            whose left cell is the one it covers). 55px is not a new number
+            either; it is exactly what the pin dot at the opposite corner
+            already uses to clear the same strip, so the two bottom controls
+            now sit on one eye line above the metrics rather than each
+            inventing their own clearance.
+
+            Gated on the chart modes as well as the flag, because this cluster
+            is panel chrome shared by all nine content modes — Video, Streamer
+            and the rest must keep their button exactly where it has always
+            been, and `chartControlsOpen` can still be true from a previous
+            visit to the chart. */}
+        <div
+          className={cn(
+            "absolute z-30 flex flex-col gap-1.5",
+            chartControlsOpen && (mode === "chart" || mode === "videochart")
+              ? "bottom-[55px] left-2 items-start"
+              : "top-2 right-2 items-end"
+          )}
+        >
           {fullscreen && onToggleFastChat && canToggleFastChat && (
             <button
               type="button"
@@ -5586,6 +5634,7 @@ export function ChartSurface({
   searchReplacesTickerOnExpand = false,
   portalMenus = false,
   candleLaunch,
+  onControlsOpenChange,
 }: {
   chart?: ChartToken | null;
   overlay?: boolean;
@@ -5628,6 +5677,19 @@ export function ChartSurface({
    *  (`hideSearch`) and keeps its watermark as a sibling of this surface — it
    *  has nothing to swap, so it never passes this. */
   searchReplacesTickerOnExpand?: boolean;
+  /** Fires when the top-left arrow opens or closes.
+   *
+   *  WHY THIS LEAVES THE COMPONENT AT ALL: expanding the arrow puts the
+   *  ticker-search pill in the top-right corner — and the panel's
+   *  expand/fullscreen button lives at that exact `top-2 right-2` spot. It is
+   *  a SIBLING of this surface (ContentSlot's panel chrome, shared by all nine
+   *  content modes), so it cannot read this state and cannot be moved from in
+   *  here. The panel listens and relocates its own button.
+   *
+   *  Called from the toggle handler, NOT from an effect: effect-derived state
+   *  lands one commit late, which would leave the button sitting under the
+   *  search pill for a frame on every open. */
+  onControlsOpenChange?: (open: boolean) => void;
   /** Render the chart-type dropdown's panel through a <body> portal (fixed,
    *  z-[210]) instead of in flow. ONLY the deck drawer's card detail passes
    *  this: there the chart lives in a `overflow-y-auto` region with the Buy
@@ -5897,6 +5959,24 @@ export function ChartSurface({
   const chartToolsRef = useRef<HTMLDivElement | null>(null);
   const [toolsSpanPx, setToolsSpanPx] = useState(0);
   const cardHeaderShifts = cardActive;
+
+  /* ── THE ARROW'S PERMANENT SHARE OF THE CORNER ───────────────────────────
+     The collapse arrow now sits at top-2 on CANDLES too (founder 2026-08-15,
+     "the very top left of the chart"), which puts it on the same eye line as
+     the dock card's MCap price header. Something has to give way, and it is
+     the header — the arrow is what was specified.
+
+     28px chip (`h-7 w-7`) + the row's own 6px `gap-1.5`. Written as a named
+     constant rather than folded into the expression below because it is a
+     GEOMETRIC FACT about the button next to it: change the arrow's size class
+     and this must change with it, and a bare `34` in an arithmetic expression
+     is the kind of number nobody re-derives.
+
+     Unlike `toolsSpanPx` this is not measured. It cannot be: the tool group
+     reports a natural `scrollWidth` whether clamped or open, but the arrow is
+     never clamped, so there is no second state to reconcile — and paying for
+     a ref + effect to re-read a constant 28 would be measurement theatre. */
+  const ARROW_LEAD_PX = 34;
   useEffect(() => {
     if (!cardHeaderShifts) return;
     const el = chartToolsRef.current;
@@ -6298,8 +6378,18 @@ export function ChartSurface({
               // exactly where it always has, but the prop is still PRESENT, so
               // the header keeps its transition and slides back on close the
               // same way it slid out on open.
+              // ⚠️ THE COLLAPSED VALUE IS NO LONGER 0 (founder 2026-08-15).
+              // With the arrow moved up to the corner on candles, MCap shares
+              // its eye line, so the header carries a PERMANENT arrow-width
+              // lead and the tool group's travel is added on top of it when
+              // the arrow opens. 0 here would print MCap underneath the arrow.
+              // Still `undefined` — not 0 — when the card is not the one
+              // drawing, which is what keeps the Docking Station's own modal
+              // free of any inline padding at all.
               headerLeadPx={
-                cardHeaderShifts ? (controlsOpen ? toolsSpanPx : 0) : undefined
+                cardHeaderShifts
+                  ? ARROW_LEAD_PX + (controlsOpen ? toolsSpanPx : 0)
+                  : undefined
               }
               // ── THE STRIP STOPS SHRINKING ON CANDLES (founder 2026-08-15) ──
               // "Make sure the live room chart uses the exact same chart
@@ -6823,17 +6913,22 @@ export function ChartSurface({
           // top-left collapsible arrow group"). top-2 matches left-2, so the
           // chip sits square in the corner, and the MCap header joins it on
           // THIS row as its last flex child rather than pushing it down.
-          // On CANDLES the corner is taken by the dock card's own MCap price
-          // header, so the arrow drops back one eye line to 42px — the same
-          // rule in both mounts, keyed on which engine is drawing.
-          // ⚠️ 42, not 38: the ticker-search pill on the row above is 32px tall
-          // against the header's 21px line box, so 38 left its bottom edge 2px
-          // inside this row (measured). 42 clears the taller of the two. The
-          // drawer hides that pill but keeps the number — one rule, one value.
-          // ⚠️ WAS `cornerControls && !cardActive`. The room was the only mount
-          // that failed the first clause, which is why its arrow sat at 42px on
-          // line with a second, absolute MCap row above it. Both are gone.
-          !cardActive ? "top-2" : "top-[42px]",
+          // ⚠️ top-2 ON BOTH ENGINES SINCE 2026-08-15 (founder: "Move the
+          // collapsible arrow to the very top left of the chart").
+          //
+          // It used to drop to top-[42px] on CANDLES, one eye line down,
+          // because the dock card's own MCap price header owns that corner.
+          // That is why the room — which OPENS on candles — never showed the
+          // arrow in the corner at all, while the drawer, which opens on line,
+          // always did. Same rule, opposite-looking result, and the corner is
+          // the thing the founder actually specified.
+          //
+          // The collision with MCap is now solved the way the expanded state
+          // already solved it, by MOVING THE HEADER rather than the arrow:
+          // `headerLeadPx` carries a permanent arrow-width lead (see
+          // ARROW_LEAD_PX above). Nothing overlaps, and the arrow keeps the
+          // corner in every engine and every state.
+          "top-2",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
           // back in.
@@ -6846,7 +6941,16 @@ export function ChartSurface({
             (expand right), rotates 180° when open. */}
         <button
           type="button"
-          onClick={() => setControlsOpen((v) => !v)}
+          onClick={() =>
+            setControlsOpen((v) => {
+              const next = !v;
+              // Synchronously in the same event, so the panel's fullscreen
+              // button clears the search corner in the SAME commit the search
+              // pill appears in — see onControlsOpenChange's note.
+              onControlsOpenChange?.(next);
+              return next;
+            })
+          }
           aria-label={
             controlsOpen ? "Hide chart controls" : "Show chart controls"
           }
