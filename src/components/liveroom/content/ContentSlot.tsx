@@ -6301,6 +6301,27 @@ export function ChartSurface({
               headerLeadPx={
                 cardHeaderShifts ? (controlsOpen ? toolsSpanPx : 0) : undefined
               }
+              // ── THE STRIP STOPS SHRINKING ON CANDLES (founder 2026-08-15) ──
+              // "Make sure the live room chart uses the exact same chart
+              //  component and styling as the DEX drawer."
+              //
+              // It already used the same COMPONENT; this is the styling half.
+              // The doubled 43px strip the founder signed off on lives in
+              // ChartSurface's own StripStat copy, which only draws in LINE
+              // mode. On CANDLES this card takes the whole plot over and
+              // brought its own 21.5px hairline strip with it — measured 22px
+              // against the drawer's 43px, labels 9px/700 vs 10px/800, values
+              // 11px/800 vs 14px/900.
+              //
+              // The room OPENS on candles, so it never showed the doubled
+              // strip at all — that is the "still looks old" report. The
+              // drawer opens on line and so only revealed it on a Line⇄Candles
+              // toggle, which is the separate strip-mismatch item this closes
+              // at the same time. ONE mount serves both surfaces, so both are
+              // fixed here; the Docking Station's own semi-expanded modal
+              // mounts the card directly, never through this surface, and is
+              // unchanged because it says nothing (the prop defaults to "sm").
+              stripSize="lg"
             />
           </Tv2TokenProvider>
         </div>

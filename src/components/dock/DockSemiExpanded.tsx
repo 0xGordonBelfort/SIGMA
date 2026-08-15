@@ -2015,6 +2015,7 @@ export function DockTokenChartCard({
   range: controlledRange,
   onRangeChange,
   headerLeadPx,
+  stripSize = "sm",
 }: {
   token: Tv2TokenData;
   /** Suppress the top-right range pills. Live-room / DEX-drawer mounts only —
@@ -2039,6 +2040,23 @@ export function DockTokenChartCard({
    *  of the tools and is simply pushed). ChartSurface owns the value; this
    *  card only spends it. */
   headerLeadPx?: number;
+  /** Scale of the Price / 24h Vol / Holders strip at the bottom of this card.
+   *
+   *  ⚠️ SAME OMIT-IS-THE-GATE IDIOM AS `headerLeadPx` ABOVE. Defaulting to
+   *  "sm" is the whole point: the Docking Station's own semi-expanded modal
+   *  mounts this card directly and says nothing, so its 21.5px hairline strip
+   *  is byte-for-byte what it has always been.
+   *
+   *  "lg" has exactly ONE caller — ChartSurface's candle mount — and that one
+   *  caller is why this prop exists (founder 2026-08-15: "make the live room
+   *  chart match the DEX drawer chart exactly"). The drawer's GREEN LINE chart
+   *  already drew the doubled 43px strip from ChartSurface's own StripStat
+   *  copy, but the moment EITHER surface switched to candles this card took
+   *  over and brought its own 21.5px strip back — so the room, which opens on
+   *  candles, never showed the doubled strip at all, and the drawer silently
+   *  changed strip height on a Line⇄Candles toggle. One prop, one mount, both
+   *  fixed: measured 22px → 43px in the room and drawer, dock modal unmoved. */
+  stripSize?: "sm" | "lg";
 }) {
   const l = token.launch;
   const [internalRange, setInternalRange] = useState<DockRange>("1D");
@@ -2204,9 +2222,21 @@ export function DockTokenChartCard({
           the phase-dependent fourth ("Curve") moved to the icon row in
           round 44, which also makes this strip's WIDTH phase-invariant. */}
       <div className="mt-1 grid shrink-0 grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] px-1">
-        <StripStat label="Price" value={tv2FmtPrice(l.priceUsd)} />
-        <StripStat label="24h Vol" value={fmtUsdCompact(l.volumeUsd24h)} />
-        <StripStat label="Holders" value={fmtCount(l.holders)} />
+        <StripStat
+          label="Price"
+          value={tv2FmtPrice(l.priceUsd)}
+          size={stripSize}
+        />
+        <StripStat
+          label="24h Vol"
+          value={fmtUsdCompact(l.volumeUsd24h)}
+          size={stripSize}
+        />
+        <StripStat
+          label="Holders"
+          value={fmtCount(l.holders)}
+          size={stripSize}
+        />
       </div>
     </div>
   );
