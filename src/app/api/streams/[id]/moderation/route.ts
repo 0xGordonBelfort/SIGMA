@@ -121,6 +121,24 @@ export async function POST(
   // Applied before any write, and to every single-target verb at once, so a
   // new verb cannot be added that quietly skips them.
   if ("userId" in body) {
+    /* ── THE TARGET MUST BE A REAL USER ───────────────────────────────────
+       `ban` writes a row whose userId is a foreign key onto User. A userId
+       that does not exist raises P2003 mid-request, which surfaces as a 500 —
+       and the client has ALREADY optimistically stripped that person from the
+       roster, so the moderator sees a server error over a roster that now
+       disagrees with the database.
+       This is not hypothetical: the v2 room's stage roster is still seeded
+       from fixtures (`mockParticipant` → "u-junodelta"), so every target it
+       offers in a demo-mode room is a synthetic id. A clean 404 lets the
+       client roll back and say so instead of throwing. */
+    const target = await prisma.user.findUnique({
+      where: { id: body.userId },
+      select: { id: true },
+    });
+    if (!target) {
+      return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+    }
+
     // The creator cannot be muted, kicked or banned from their own space —
     // by anyone, including themselves. Without this a co-host could eject
     // the room owner, which is a takeover, not moderation.
@@ -218,6 +236,21 @@ export async function POST(
       const stillPublishing = results.filter(
         (r) => r.status === "fulfilled" && r.value.stillPublishing
       ).length;
+      /* ⚠️ AND THE ONES THAT NEVER REACHED LIVEKIT AT ALL.
+         This branch used to return `applied` and `stillPublishing` only. When
+         LiveKit is unreachable EVERY projection fails, and every failure path
+         reports stillPublishing:false — so the route answered
+         {ok:true, applied:0, stillPublishing:0} and the client, seeing no
+         `live` key and a zero count, showed nothing. The moderator watched the
+         whole stage go grey while every speaker stayed on air: the same lie
+         the single-target path was just fixed for, in the one branch that fix
+         did not cover. */
+      const failed = results.filter(
+        (r) =>
+          r.status === "rejected" ||
+          r.value.status === "failed" ||
+          r.value.status === "not_configured"
+      ).length;
 
       await broadcast(id, "all_speakers_muted", { muted, by: me.id });
       return NextResponse.json({
@@ -225,6 +258,7 @@ export async function POST(
         muted,
         speakers: targets.length,
         applied,
+        failed,
         stillPublishing,
       });
     }
@@ -332,9 +366,12 @@ export async function GET(
     include: { hosts: true },
   });
   if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  // Same predicate as POST, including the `mutedAt == null` clause — a
+  // force-muted co-host has no moderator standing, and that has to mean the
+  // read side too, not just the writes.
   if (
     stream.creatorId !== me.id &&
-    !stream.hosts.some((h) => h.userId === me.id)
+    !stream.hosts.some((h) => h.userId === me.id && h.mutedAt == null)
   ) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }

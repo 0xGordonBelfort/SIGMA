@@ -18,12 +18,13 @@
 import { prisma } from "@/lib/prisma";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { onStreamEnded } from "@/lib/max/bot-lifecycle";
+import { endLiveKitRoom } from "@/lib/livekit";
 import { stopStreamEgress } from "./egress";
 
 /** Best-effort teardown for a stream that was just flipped to ENDED — mirrors the
  *  end-space route's side effects. Every call swallows its own errors; this never
  *  throws and is intentionally not awaited by callers. */
-function teardownEndedStream(id: string): void {
+function teardownEndedStream(id: string, roomName: string): void {
   // Tell any connected clients to disconnect / navigate away.
   supabaseAdmin
     .channel(`stream:${id}`)
@@ -33,8 +34,13 @@ function teardownEndedStream(id: string): void {
   onStreamEnded(id).catch(() => {});
   // Stop the live HLS egress + clear hlsUrl/egressId so the card stops pointing
   // at a now-dead playlist (stopStreamEgress reads egressId, so we must NOT null
-  // it before this runs).
-  stopStreamEgress(id).catch(() => {});
+  // it before this runs). Then close the LiveKit room, so a superseded ghost
+  // space cannot keep carrying live audio between whoever is still connected —
+  // chained after egress so EGRESS_COMPLETE still lands (see end/route.ts).
+  stopStreamEgress(id)
+    .catch(() => {})
+    .then(() => endLiveKitRoom(roomName, "streams/supersede"))
+    .catch(() => {});
 }
 
 /**
@@ -62,19 +68,22 @@ export async function endOtherLiveStreamsForHost(args: {
         status: "LIVE",
         id: { not: args.exceptStreamId },
       },
-      select: { id: true },
+      // roomName is needed to close the LiveKit room in the teardown below.
+      // Always read from the column, never rebuilt from the id: auto-provisioned
+      // Sigma-launch rooms set roomName = id rather than the `sigma-…` shape.
+      select: { id: true, roomName: true },
     })
     .catch((e) => {
       console.warn(
         `[streams/oneLive] stale lookup failed host=${args.creatorId}:`,
         e
       );
-      return [] as { id: string }[];
+      return [] as { id: string; roomName: string }[];
     });
   if (!stale.length) return;
 
   await Promise.all(
-    stale.map(async ({ id }) => {
+    stale.map(async ({ id, roomName }) => {
       const flipped = await prisma.stream
         .updateMany({
           where: { id, status: "LIVE" },
@@ -92,7 +101,7 @@ export async function endOtherLiveStreamsForHost(args: {
       console.info(
         `[streams/oneLive] superseded stale LIVE stream=${id} host=${args.creatorId}`
       );
-      teardownEndedStream(id);
+      teardownEndedStream(id, roomName);
     })
   );
 }

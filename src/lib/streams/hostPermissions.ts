@@ -95,8 +95,14 @@ export async function resolveLiveParticipantIdentity(args: {
   const username = user?.username ?? null;
   if (!username) return { identity: null, inRoom: false };
 
+  // ⚠️ NO `p.userId &&` TRUTHINESS CLAUSE HERE. Requiring a userId would make
+  // exactly the participant class this fallback exists for — sessions with no
+  // immutable metadata.userId — invisible to the very check meant to protect
+  // them, so the fallback could still address one of them by handle alone.
+  // An identity match whose userId is ABSENT is just as unproven as one whose
+  // userId differs; both are "someone else is holding this handle".
   const impostor = live.find(
-    (p) => p.identity === username && p.userId && p.userId !== userId
+    (p) => p.identity === username && p.userId !== userId
   );
   if (impostor) {
     console.warn(
@@ -122,6 +128,14 @@ export async function projectHostPublishPermission(args: {
 }): Promise<LivePermissionResult> {
   const { streamId, roomName, creatorId, userId, scope } = args;
 
+  /* Hoisted OUT of the try so the failure returns below can report honestly.
+     They used to hard-code `stillPublishing: false` — "confirmed silent" — on
+     paths where nothing was confirmed at all: we could not address the target,
+     or the whole projection threw. On a REVOKE that reads as success to the
+     moderator while the person is still on air. Seeded `true` so that a throw
+     before the derivation even runs still errs toward "may be audible". */
+  let intendedCanPublish = true;
+
   try {
     // LiveKit identity is User.username — both token issuance paths mint it
     // that way (local `createLiveKitToken` and the sidecar proxy body). It is
@@ -146,6 +160,7 @@ export async function projectHostPublishPermission(args: {
     // `removeHost` from silencing them (see the note above).
     const canPublish =
       userId === creatorId || (!!hostRow && hostRow.mutedAt == null);
+    intendedCanPublish = canPublish;
 
     // ⚠️ RESOLVE THE PARTICIPANT BY IMMUTABLE userId, NOT BY USERNAME.
     //
@@ -173,7 +188,11 @@ export async function projectHostPublishPermission(args: {
       console.warn(
         `[streams/stage] ${scope}: cannot address user=${userId} in LiveKit (no live participant, no username)`
       );
-      return { status: "failed", mutedTracks: 0, stillPublishing: false };
+      return {
+        status: "failed",
+        mutedTracks: 0,
+        stillPublishing: !intendedCanPublish,
+      };
     }
 
     return await setLiveRoomPublishPermission({
@@ -186,6 +205,10 @@ export async function projectHostPublishPermission(args: {
     // A projection failure must never turn into a failed moderation action —
     // the row is already committed and the next join will honour it.
     console.warn(`[streams/stage] ${scope}: projection threw`, e);
-    return { status: "failed", mutedTracks: 0, stillPublishing: false };
+    return {
+      status: "failed",
+      mutedTracks: 0,
+      stillPublishing: !intendedCanPublish,
+    };
   }
 }
