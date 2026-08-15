@@ -3867,10 +3867,53 @@ function DetailView({
               This is now the ONLY thing in the token detail, so it also
               inherits the 69px the Buy CTA's footer used to hold: measured
               109.8px → 178.8px at 1440×790 (2026-08-14).
-              pl-2.5 gives the chart the SAME 10px left cushion as the + icon in
-              the toolbar above (the toolbar row is px-2.5) so the line doesn't
-              bleed into the drawer edge and lines up with the other UI. */}
-          <div ref={chartBoxRef} className="relative pl-2.5 flex-1 min-h-0">
+              ── SYMMETRIC CUSHION, AND IT IS THE VIDEO PLAYER'S OWN NUMBER
+                 (founder 2026-08-15) ─────────────────────────────────────────
+              "The DEX drawer has uneven padding. The left side has proper
+               cushion/margin, but the right side goes all the way to the edge
+               of the screen. Make the left and right padding match so the
+               chart has consistent cushion on both sides, matching the video
+               player padding."
+
+              This box was `pl-2.5` — 10px of LEFT padding and NO right padding
+              at all — so the plot ran flush into the drawer's right edge while
+              the left had a visible margin. Measured at 1440×790 before the
+              change: padding-left 10px, padding-right 0px.
+
+              THE REPLACEMENT VALUE IS NOT A GUESS AND NOT A NEW NUMBER. It is
+              read off the room's video panel, the surface the founder named:
+              ContentSlot's panel wrapper is `px-4 pt-3 shrink-0`, i.e. 16px
+              each side (computed padding-left/right both 16px, measured live).
+              `px-4` here is that same Tailwind token, so the chart's cushion
+              and the video window's cushion are one decision in two files and
+              cannot drift apart by a pixel. It pairs with the `rounded-xl`
+              clipper below, which already borrows that same panel's 12px
+              radius — the chart now matches the video player on BOTH the
+              corner and the inset.
+
+              WHAT THIS COSTS, STATED PLAINLY: the chart no longer lines up
+              with the `+` icon in the toolbar row above it (that row is
+              `px-2.5` = 10px), which is what the old `pl-2.5` was chosen for.
+              The founder's brief supersedes that: the reference surface is the
+              video player, not the toolbar, and symmetry was the actual
+              complaint. The toolbar is deliberately NOT re-padded to match —
+              that row is shared by every deck tab, and widening it would move
+              the tab strip on all six.
+
+              THE OVERLAYS DO NOT NEED RE-AIMING, BY CONSTRUCTION. The ticker
+              watermark and the buy marker are absolutely positioned at
+              `right: plotInset`, and an abspos child resolves `right` against
+              this box's PADDING BOX — whose right edge is the border-box edge,
+              the very edge `plotInset` is measured from (`b.right - plotRight`
+              in the effect above). Adding right padding shrinks the plot
+              canvas, the ResizeObserver re-measures, `plotInset` grows by the
+              same 16px, and both overlays stay pinned to where the series
+              actually ends. Verified after the change: plotInset 42 → 58 on
+              line, watermark and marker still on the plot edge and off the
+              price scale. Nothing vertical moved, so the marker's
+              `calc(100% - 82px)` floor and the 43px stat strip are untouched.
+              ── */}
+          <div ref={chartBoxRef} className="relative px-4 flex-1 min-h-0">
             {/* ── ROUNDED OUTER EDGE (founder 2026-08-15) ────────────────────
                 "Apply rounded corners to the outer edge of the chart container
                  to match the rounded style used on the video player."
@@ -3889,9 +3932,13 @@ function DetailView({
                 card: the card is deliberately squared off INSIDE ChartSurface
                 (`[&>*]:rounded-none`) so it reads as the chart surface itself
                 rather than as a floating tile, and that stays exactly as it is.
-                The full-bleed fit is untouched — the chart still meets the
-                drawer's right and bottom edges, and keeps the same pl-2.5
-                cushion on the left it has had since 2026-08-14.
+                ⚠️ NO LONGER FULL-BLEED ON THE RIGHT (2026-08-15). This text
+                used to read "the chart still meets the drawer's right and
+                bottom edges"; the right half of that is now false, because the
+                box gained the video player's `px-4` (see the symmetry note
+                above). The chart meets the drawer's BOTTOM edge only, and sits
+                16px in from both side edges. The radius is unaffected — this
+                wrapper is still `h-full w-full` of whatever box it is given.
 
                 WHAT THE CLIP CAN AND CANNOT REACH (measured at 1440×790):
                   · top-left     the collapse arrow's chip sits at 8,8 with its
@@ -3932,34 +3979,27 @@ function DetailView({
               // stands: the drawer is a 520px-wide phone frame and this region
               // shrinks again on a shorter room.
               cornerControls
-              // ── LINE ⇄ CANDLES LIVES BESIDE THE ARROW (founder 2026-08-15) ─
-              // "Move the chart switcher arrow (the one that lets you toggle
-              //  between line and candlestick) to the top left of the chart,
-              //  same position as the collapse arrow."
-              // The arrow itself already holds the corner, so the switch takes
-              // the slot immediately to its right — an identical 28×28 chip, on
-              // the arrow's own row, ALWAYS VISIBLE instead of hidden inside
-              // the group the arrow expands. It is also now a plain TOGGLE:
-              // one tap flips. The timeframe cycle that used to share that
-              // dropdown's panel stays in the expanding group as its own chip,
-              // so the group keeps a control in the vacated slot and the
-              // 2026-08-11 rule — the time control belongs to the arrow tool —
-              // still holds. THIS chart only; the room's Chart mode keeps the
-              // dropdown inside its expanding group.
-              cornerChartTypeToggle
-              /* ⚠️ `portalMenus` IS GONE FROM THIS CALL, and from ChartSurface
-                 with it. It existed for ONE reason: the chart-type dropdown's
-                 panel opened inside this clipped sheet (the drawer shell is
-                 `overflow-hidden` and the room frame clips everything), so it
-                 had to escape to <body> as fixed z-[210] to be reachable at
-                 all — at 1440×790 its bottom row was landing under the old Buy
-                 CTA. That dropdown no longer exists on this chart: the type is
-                 a corner toggle and the timeframe is a plain chip, neither of
-                 which opens a panel. With nothing left to portal the prop had
-                 no consumer anywhere in the app, so it is deleted rather than
-                 left as an inert flag. (The capability itself still lives on
-                 `ChartTypeSelector.portalMenu`, untouched, for whoever needs
-                 a clipped dropdown next.) */
+              // ── ALL THE CHART TOOLS LIVE INSIDE THE ARROW (founder
+              // 2026-08-15, reverting the 08-15 corner-switcher pass) ─────────
+              // "The chart switcher (line vs candles) and time range buttons
+              //  got moved out of the collapsible arrow section. Put them back
+              //  exactly how they were before: all the chart tools (switcher +
+              //  time range) should be inside the collapsible arrow group in
+              //  the top left, so they expand and collapse together."
+              // So the ONLY thing in the corner is the collapse arrow, and the
+              // chart type + timeframe are back in ONE `ChartTypeSelector`
+              // dropdown inside the group the arrow expands — the shape they
+              // have always had here (a listbox of Candles/Line plus the
+              // tap-to-cycle timeframe row under a separator), not a toggle.
+              //
+              // The chart-type dropdown PORTALS out of this sheet (fixed,
+              // z-[210]). It has to: the drawer SHELL is `overflow-hidden` and
+              // the room frame clips everything, so an in-flow panel opening
+              // off a 147px-tall chart is cut off by the shell. (It also used
+              // to be covered from below by the Buy CTA's `shrink-0` footer —
+              // elementFromPoint on the timeframe row returned the CTA — but
+              // that footer is gone; the shell clip alone still requires this.)
+              portalMenus
               // CANDLES → the Docking Station's own semi-expanded trading
               // card, mounted whole: its MCap/24h price header, its range
               // pills, its real chart canvas and its Price / 24h Vol / Holders
