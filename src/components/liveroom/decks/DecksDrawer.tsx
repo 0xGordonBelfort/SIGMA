@@ -996,6 +996,18 @@ export function DecksDrawer({
           style={{
             transform: slideTransform,
             transition: slideTransition,
+            // CONTAINER-LEVEL SEAL. The drawer's own box is opaque across its full
+            // height in #18181B — the room-frame charcoal — so nothing behind it can
+            // show through regardless of what its children do or do not paint.
+            // The seal used to be EMERGENT (it depended on ChartSurface's root
+            // happening to paint down to the edge), which is why a later refactor
+            // looked like it broke the bleed fix and why I mis-diagnosed it.
+            // The panel's transform makes it the stacking context, so this paints
+            // FIRST — behind the scrim, the chart, the marker and the strip. The
+            // metrics strip keeps NO background of its own; the seal is one level up.
+            // Gated on `contentMounted` so a CLOSED drawer still paints nothing.
+            // ⚠️ RESTORED: shipped as 3c63634, lost when main was reset underneath it.
+            background: contentMounted ? "#18181B" : undefined,
           }}
         >
           {contentMounted && (
