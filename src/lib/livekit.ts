@@ -428,6 +428,61 @@ async function applyLiveRoomPublishPermission(args: {
 }
 
 /**
+ * Eject ONE participant from a running room — the live half of a kick/ban.
+ *
+ * `removeParticipant` disconnects them immediately and tears down everything
+ * they were publishing, so it is strictly stronger than the permission flip
+ * above; there is no track sweep to do afterwards and nothing left to verify.
+ *
+ * ⚠️ THIS ALONE IS NOT A BAN, AND THE DIFFERENCE IS THE WHOLE POINT. LiveKit
+ * has no memory of an ejection: the moment they hit rejoin, the token route
+ * mints a fresh token and they walk straight back in. What keeps them out is
+ * the StreamBan row and the gate in api/streams/[id]/token/route.ts. So:
+ *
+ *   kick = this call only            → gone now, may return
+ *   ban  = StreamBan row, then this  → gone now, and refused a token after
+ *
+ * and the row is always committed FIRST, for the same reason every other
+ * moderation path in this file commits first: a successful eject on top of a
+ * failed row write is someone who is out for three seconds and then back with
+ * full rights, which is the failure direction that matters.
+ *
+ * Never throws. "not_in_room" is the normal outcome for banning someone who is
+ * not currently connected, and it is a SUCCESS for the caller — the durable
+ * gate is already shut.
+ */
+export async function removeLiveKitParticipant(args: {
+  roomName: string;
+  identity: string;
+  scope: string;
+}): Promise<LivePermissionStatus> {
+  const { roomName, identity, scope } = args;
+  const svc = getModerationRoomService();
+  if (!svc) {
+    if (!_warnedModerationUnconfigured) {
+      _warnedModerationUnconfigured = true;
+      console.warn(
+        "[livekit/moderation] LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET not set — moderation is saved but cannot be applied to a running room in this environment."
+      );
+    }
+    return "not_configured";
+  }
+  try {
+    await svc.removeParticipant(roomName, identity);
+    console.info(
+      `[livekit/moderation] ${scope} removed room=${roomName} identity=${identity}`
+    );
+    return "applied";
+  } catch (e) {
+    // Not connected (or already gone) — the desired end state, reached
+    // without us. Never reported as a failure.
+    if (isLiveKitNotFound(e)) return "not_in_room";
+    logLiveKitCallFailure(`${scope} removeParticipant`, e);
+    return "failed";
+  }
+}
+
+/**
  * Close a LiveKit room outright — the end-of-space revoke.
  *
  * Ending a stream used to flip the row to ENDED and stop egress while leaving

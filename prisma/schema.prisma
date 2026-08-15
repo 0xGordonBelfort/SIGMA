@@ -108,6 +108,7 @@ model User {
   subscriptions           Subscription[]
   payments                Payment[]
   hostedStreams           StreamHost[]
+  streamBans              StreamBan[]
   ownedStreams            Stream[]                  @relation("StreamCreator")
   messages                ChatMessage[]
   // Users this person referred
@@ -805,6 +806,7 @@ model Stream {
   updatedAt DateTime @updatedAt
 
   hosts             StreamHost[]
+  bans              StreamBan[]
   messages          ChatMessage[]
   coHostInvites     CoHostInvite[]     @relation("StreamCoHostInvites")
   speakRequests     SpeakRequest[]
@@ -870,6 +872,14 @@ model StreamHost {
   slot     Int
   joinedAt DateTime  @default(now())
   leftAt   DateTime?
+  // SERVER-SIDE FORCE MUTE. Set by a moderator; null = not force-muted.
+  // This is the DURABLE half of a force-mute and it is what makes the mute
+  // survive a rejoin: projectHostPublishPermission derives canPublish from
+  // this column, and the join-time gate in api/streams/[id]/token reads the
+  // same row, so a muted speaker who reconnects comes back silent instead of
+  // washing the mute away. Muting a speaker without it would only last until
+  // they refreshed the page.
+  mutedAt  DateTime?
 
   stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -877,6 +887,40 @@ model StreamHost {
   @@unique([streamId, userId])
   @@unique([streamId, slot])
   @@index([streamId])
+}
+
+// A user barred from a space. THE DURABLE HALF OF A BAN.
+//
+// Kicking someone only ejects the current connection — they can rejoin from
+// the same page a second later, because the token route would happily mint
+// them another token. This row is what makes a ban a ban: the join-time gate
+// in src/app/api/streams/[id]/token/route.ts refuses to issue a token while it
+// exists, which is the SAME choke point every other gate in this app uses
+// (privacy, token-gate, subscriber-gate). Ejecting from LiveKit is the live
+// half and is best-effort; this row is the part that has to be true.
+//
+// Scoped to ONE stream on purpose. A platform-wide ban is a different feature
+// with different escalation rules; `Block` (user↔user) is a third thing again
+// and is not consulted here.
+model StreamBan {
+  id       String @id @default(cuid())
+  streamId String
+  userId   String
+  // Moderator who issued it. A PLAIN COLUMN, not a relation: adding a second
+  // User relation here would force another back-relation onto the User model
+  // for an id this app only ever reads back for display/audit.
+  bannedById String
+  reason     String?
+  createdAt  DateTime @default(now())
+
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // One ban row per person per space — makes ban idempotent and lets unban be
+  // a delete on a known key rather than a scan.
+  @@unique([streamId, userId])
+  @@index([streamId])
+  @@index([userId])
 }
 
 // ──────────────────────────────────────────────────────────

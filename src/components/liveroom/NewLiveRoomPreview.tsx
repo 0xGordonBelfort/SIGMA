@@ -15,7 +15,13 @@
 //
 // No LiveKit connection — tiles fall back to avatar/initials.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { X } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
 // ONE CAST, ONE STORY — the eight canonical demo personas (and the audience
@@ -1998,22 +2004,107 @@ export function NewLiveRoomPreview({
     setFlag(userId, "video", !p.video);
     if (!p.video) setContentMode("video"); // surface the grid when turning on
   };
+  /* ── REAL MODERATION, NOT STAGE DECORATION ────────────────────────────────
+     Everything below used to stop at the local `stage` array — the muted flag
+     drove a mic glyph and a speaking ring and nothing else, so "Mute All
+     Speakers" silenced icons while every one of those speakers stayed on air.
+     These handlers now project to the server, which writes the durable row and
+     applies it to the running LiveKit room.
+
+     THE LOCAL WRITE IS KEPT AND STAYS FIRST, for two reasons: it is the
+     optimistic update (the roster must not lag a network round trip), and it
+     is the ONLY behaviour in demo/mock spaces, which have no stream row to
+     moderate. `moderationLive` is what tells those apart — the same
+     `space-` prefix test the reactions and ads persistence already use. */
+  const moderationLive =
+    embedded && typeof roomId === "string" && !roomId.startsWith("space-");
+
+  const callModeration = useCallback(
+    async (body: Record<string, unknown>) => {
+      if (!moderationLive || !roomId) return null;
+      try {
+        const res = await fetch(`/api/streams/${roomId}/moderation`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok) {
+          console.warn("[liveroom/moderation]", body.action, json?.error ?? res.status);
+          return null;
+        }
+        // `live` is the server's honest report of what reached LiveKit.
+        // stillPublishing is the one outcome a moderator must not be allowed
+        // to miss: the person they muted is still audible.
+        if (json?.live?.stillPublishing || json?.stillPublishing) {
+          console.warn(
+            `[liveroom/moderation] ${body.action}: target may still be audible — LiveKit did not confirm silence`
+          );
+        }
+        return json;
+      } catch {
+        return null;
+      }
+    },
+    [moderationLive, roomId]
+  );
+
   const toggleMute = (userId: string) => {
     const p = stage.find((x) => x.host.userId === userId);
     if (!p) return;
-    setFlag(userId, "muted", !p.muted);
+    const next = !p.muted;
+    setFlag(userId, "muted", next);
+    void callModeration({ action: next ? "mute" : "unmute", userId });
   };
-  // ⋯ → Mute / Unmute All Speakers. This used to be a pair of noops that the
-  // top bar still treated as wired, so the menu item flipped its label and
-  // confirmed an action that never happened. It now writes the SAME `muted`
-  // flag the per-speaker control above does, which is the room's speaker
-  // model. Silencing a remote LiveKit publisher outright additionally needs a
-  // server-side moderation call (RoomServiceClient.mutePublishedTrack); until
-  // that endpoint exists this mutes the stage, not the wire.
-  const setAllSpeakersMuted = (muted: boolean) =>
+  // ⋯ → Mute / Unmute All Speakers.
+  const setAllSpeakersMuted = (muted: boolean) => {
     setStage((prev) => prev.map((p) => ({ ...p, muted })));
-  const removeFromStage = (userId: string) =>
+    void callModeration({ action: muted ? "muteAll" : "unmuteAll" });
+  };
+  /* Demote off the stage — NOT a kick. They stay in the room as a listener,
+     they just lose the mic.
+
+     This was the FOURTH UI-only moderation control: it dropped the row from
+     the local roster and nothing else, so a demoted co-host kept publishing to
+     everyone for the rest of the session and came back a host on rejoin. The
+     endpoint to do it properly already existed — DELETE .../hosts/[userId]
+     deletes the row and then projects the revoke onto the running room — it
+     simply was never called from here. */
+  const removeFromStage = (userId: string) => {
     setStage((prev) => prev.filter((p) => p.host.userId !== userId));
+    if (!moderationLive || !roomId) return;
+    void fetch(`/api/streams/${roomId}/hosts/${userId}`, {
+      method: "DELETE",
+    })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok) {
+          console.warn("[liveroom/moderation] removeFromStage", json?.error ?? res.status);
+          return;
+        }
+        if (json?.live?.stillPublishing) {
+          console.warn(
+            "[liveroom/moderation] removeFromStage: target may still be audible — LiveKit did not confirm silence"
+          );
+        }
+      })
+      .catch(() => {});
+  };
+
+  /* KICK — eject the connection. They may rejoin; that is the documented
+     difference from ban, and the confirm copy says so. */
+  const kickFromRoom = (userId: string) => {
+    setStage((prev) => prev.filter((p) => p.host.userId !== userId));
+    void callModeration({ action: "kick", userId });
+  };
+
+  /* BAN — eject AND bar them from getting another token for this space.
+     Creator-only on the server; the UI gate below mirrors that so a co-host is
+     never shown a button that will 403. */
+  const banFromRoom = (userId: string) => {
+    setStage((prev) => prev.filter((p) => p.host.userId !== userId));
+    void callModeration({ action: "ban", userId });
+  };
 
   // Audience quick-invite (X-Spaces style): tap a listener → invite them
   // straight onto the stage as a Speaker (or Co-Host), no request needed.
@@ -2772,6 +2863,12 @@ export function NewLiveRoomPreview({
               onToggleVideo={toggleVideo}
               onToggleMute={toggleMute}
               onRemoveFromStage={removeFromStage}
+              onKick={kickFromRoom}
+              onBan={banFromRoom}
+              // Ban is creator-only on the server (moderation route's
+              // CREATOR_ONLY set). Gating on the same fact here means a
+              // co-host never sees a button that would come back 403.
+              canBan={isCreator}
             />
             {/* Decks drawer — slides up over the speakers just like the chat
                 drawer, opened by the far-right action-bar button. Its + menu now

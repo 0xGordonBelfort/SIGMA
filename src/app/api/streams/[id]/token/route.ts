@@ -45,6 +45,37 @@ export async function POST(
   });
   if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
 
+  // ── BAN GATE — FIRST, AND ABOVE THE HOST CHECK ──────────────────────────
+  // This is the choke point that makes a ban durable. Kicking someone only
+  // drops the current LiveKit connection; without this they click rejoin and
+  // this route hands them a fresh token half a second later.
+  //
+  // Deliberately ahead of every other gate, and NOT skipped for hosts:
+  //   • ahead, because a banned user should be refused for being banned, not
+  //     told to buy a subscription or connect a wallet first — and because a
+  //     gate that runs after an on-chain balance check is a gate an attacker
+  //     can make expensive.
+  //   • not skipped for hosts, because banning is the only way to deal with a
+  //     co-host who has gone rogue, and `hosts` is exactly the row a rogue
+  //     co-host might still hold. The moderation route deletes the host row
+  //     when it bans, so this is belt-and-braces for a row that was restored
+  //     by some other path.
+  // The creator is exempt: they cannot be banned from their own space (the
+  // moderation route refuses to write such a row at all), and this makes a
+  // corrupted row unable to lock an owner out of their own room.
+  if (stream.creatorId !== user.id) {
+    const ban = await prisma.streamBan.findUnique({
+      where: { streamId_userId: { streamId: stream.id, userId: user.id } },
+      select: { reason: true },
+    });
+    if (ban) {
+      return NextResponse.json(
+        { error: "BANNED", reason: ban.reason ?? null },
+        { status: 403 }
+      );
+    }
+  }
+
   const verifiedHost =
     stream.creatorId === user.id ||
     stream.hosts.some((h) => h.userId === user.id);
@@ -171,8 +202,24 @@ export async function POST(
     }
   }
 
-  // Token: hosts publish, viewers only subscribe
-  const allowPublish = asHost && verifiedHost;
+  // Token: hosts publish, viewers only subscribe.
+  //
+  // ── AND A FORCE-MUTED SPEAKER COMES BACK SILENT ────────────────────────
+  // Without this clause a force-mute lasts exactly until the target presses
+  // refresh: they still hold a StreamHost row, so `verifiedHost` is true and
+  // this route would mint them a fresh publishing token, washing the mute
+  // away. `mutedAt` is read from the SAME row the live projection derives
+  // from (src/lib/streams/hostPermissions.ts), so the join-time gate and the
+  // running-room state cannot disagree.
+  //
+  // The creator is exempt for the same reason they are exempt there: they
+  // cannot be force-muted in their own space, so a stray row must never be
+  // able to silence them.
+  const forceMuted =
+    stream.creatorId !== user.id &&
+    stream.hosts.some((h) => h.userId === user.id && h.mutedAt != null);
+
+  const allowPublish = asHost && verifiedHost && !forceMuted;
 
   // User metadata visible to all participants — avatar + displayName for rich UI
   const metadata = JSON.stringify({
