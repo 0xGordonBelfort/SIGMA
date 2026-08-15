@@ -64,14 +64,37 @@ export async function POST(
   // moderation route refuses to write such a row at all), and this makes a
   // corrupted row unable to lock an owner out of their own room.
   if (stream.creatorId !== user.id) {
-    const ban = await prisma.streamBan.findUnique({
-      where: { streamId_userId: { streamId: stream.id, userId: user.id } },
-      select: { reason: true },
-    });
-    if (ban) {
-      return NextResponse.json(
-        { error: "BANNED", reason: ban.reason ?? null },
-        { status: 403 }
+    // ⚠️ THE try/catch IS NOT DEFENSIVE PADDING — it is a deliberate choice
+    // about which way this gate degrades, and it is the ONLY place in this
+    // route that swallows an error.
+    //
+    // This lookup runs on EVERY join. If it threw — a missing table in an
+    // environment where the migration has not been applied yet, a pooler
+    // blip, a failover — an unhandled rejection here would 500 the token
+    // route and take down joining for EVERYONE, in every room, including
+    // rooms with no bans at all. Weighed against that, a ban that goes
+    // briefly unenforced during an infrastructure fault is the smaller harm:
+    // "nobody is banned" is exactly the state this route was in before this
+    // gate existed, and it is not a state an attacker can induce on demand.
+    //
+    // A found ban still refuses, loudly and unconditionally. Only the
+    // INABILITY TO ASK is tolerated, and it is logged at error level so it
+    // cannot pass unnoticed.
+    try {
+      const ban = await prisma.streamBan.findUnique({
+        where: { streamId_userId: { streamId: stream.id, userId: user.id } },
+        select: { reason: true },
+      });
+      if (ban) {
+        return NextResponse.json(
+          { error: "BANNED", reason: ban.reason ?? null },
+          { status: 403 }
+        );
+      }
+    } catch (e) {
+      console.error(
+        `[streams/token] ban check FAILED for stream=${stream.id} user=${user.id} — allowing the join. If this repeats, the StreamBan migration (prisma/sql/2026-08-15_stream_moderation.sql) has probably not been applied to this environment's database.`,
+        e
       );
     }
   }
