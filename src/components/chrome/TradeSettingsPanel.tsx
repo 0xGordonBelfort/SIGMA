@@ -44,6 +44,7 @@ import {
   useQuickBuy,
   writeQuickBuy,
   QUICK_BUY_PRESETS,
+  QUICK_BUY_MAX_SOL,
   QUICK_BUY_DEFAULTS,
 } from "@/lib/quickbuy";
 
@@ -205,6 +206,12 @@ export function TradeSettingsPanel({
   useEffect(() => setStoreSynced(true), []);
   const fieldKey = `${resetNonce}:${storeSynced ? "sync" : "init"}`;
 
+  /* True when the saved amount is NOT one of the presets — i.e. the user
+     typed their own. Drives which control reads as selected, so the panel
+     never shows a preset lit up while a different custom number is what the
+     bolt will actually trade. */
+  const customActive = !QUICK_BUY_PRESETS.includes(quickBuy.amountSol);
+
   return (
     <div
       data-testid="trade-settings-panel"
@@ -240,9 +247,45 @@ export function TradeSettingsPanel({
             </div>
           </div>
 
+          {/* ── BUY / SELL MODE (founder 2026-08-16) ───────────────────────
+              The bolt's DIRECTION, not a second amount: one SOL number serves
+              both legs (spend this much / receive about this much). The
+              armed-state colour follows this — yellow to buy, red to sell —
+              so the segment is tinted the same way, and a user who has armed
+              a red bolt has already seen red here.
+
+              A segmented control rather than a switch: "off/on" cannot say
+              WHICH of two directions is selected, and a mis-read direction on
+              a two-tap control spends real money the wrong way. */}
+          <div className="mt-3.5 grid grid-cols-2 gap-2">
+            {(["buy", "sell"] as const).map((m) => {
+              const active = quickBuy.mode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => writeQuickBuy({ ...quickBuy, mode: m })}
+                  aria-pressed={active}
+                  data-testid={`quickbuy-mode-${m}`}
+                  className={`h-9 rounded-lg font-mono text-[11px] font-extrabold uppercase tracking-[0.14em] transition ${
+                    active
+                      ? m === "buy"
+                        ? "bg-green-500/20 text-green-300 shadow-[inset_0_0_0_1px_rgba(74,222,128,0.45)]"
+                        : "bg-rose-500/20 text-rose-300 shadow-[inset_0_0_0_1px_rgba(244,63,94,0.45)]"
+                      : "bg-[#0e100e] text-[#8b938b] shadow-[inset_0_0_0_1px_#232723] hover:text-white"
+                  }`}
+                >
+                  {m === "buy" ? "Quick Buy" : "Quick Sell"}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="mt-3.5 flex items-baseline justify-between px-0.5">
             <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">
-              SOL per buy
+              {/* The label has to follow the mode: "SOL per buy" over a red
+                  armed bolt would describe the wrong trade. */}
+              {quickBuy.mode === "sell" ? "SOL per sell" : "SOL per buy"}
             </span>
             <span
               className={`font-mono text-[11.5px] font-extrabold tabular-nums ${quickBuy.on ? "text-green-300" : "text-[#8b938b]"}`}
@@ -268,6 +311,67 @@ export function TradeSettingsPanel({
                 {amt}
               </button>
             ))}
+          </div>
+
+          {/* ── CUSTOM AMOUNT (founder 2026-08-16) ─────────────────────────
+              "a custom amount field where I can type in any SOL amount and
+               save it as my quick buy amount."
+
+              Uncontrolled, like SettingsNumberRow above, so partial typing
+              ("0." on the way to "0.25") never fights the store mid-keystroke.
+              Committed on blur AND on Enter, because a user who types a value
+              and taps the bolt straight away never blurs the field — losing
+              their amount silently at exactly the moment it matters.
+
+              `customActive` is what makes a typed value feel saved: with a
+              custom number the presets all go dim, so the panel never shows
+              two selected amounts at once. */}
+          <div className="mt-2 flex items-center gap-2">
+            <label
+              htmlFor="quickbuy-custom-amount"
+              className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]"
+            >
+              Custom
+            </label>
+            <div className="relative flex-1">
+              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[12px] font-bold text-[#8b938b]">
+                ◎
+              </span>
+              <input
+                id="quickbuy-custom-amount"
+                key={`custom-${quickBuy.amountSol}-${resetNonce}`}
+                type="number"
+                min={0}
+                max={QUICK_BUY_MAX_SOL}
+                step={0.01}
+                inputMode="decimal"
+                defaultValue={quickBuy.amountSol}
+                data-testid="quickbuy-custom-amount"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.currentTarget.blur();
+                }}
+                onBlur={(e) => {
+                  const n = Number(e.currentTarget.value);
+                  // Reject anything that is not a positive finite number and
+                  // put the stored value back, rather than writing 0/NaN and
+                  // arming a bolt that would trade nothing.
+                  if (!Number.isFinite(n) || n <= 0) {
+                    e.currentTarget.value = String(quickBuy.amountSol);
+                    return;
+                  }
+                  // Clamp on input too, so the field can never SHOW a number
+                  // the store would silently reduce on the next read.
+                  const clamped = Math.min(QUICK_BUY_MAX_SOL, n);
+                  e.currentTarget.value = String(clamped);
+                  writeQuickBuy({ ...quickBuy, on: true, amountSol: clamped });
+                }}
+                className={`h-11 w-full rounded-lg bg-[#0e100e] pl-7 pr-2.5 text-right font-mono text-[13px] font-extrabold tabular-nums text-white outline-none transition focus:shadow-[inset_0_0_0_1px_rgba(74,222,128,0.55)] ${
+                  customActive
+                    ? "shadow-[inset_0_0_0_1px_rgba(74,222,128,0.4)]"
+                    : "shadow-[inset_0_0_0_1px_#232723]"
+                }`}
+              />
+            </div>
           </div>
         </section>
 

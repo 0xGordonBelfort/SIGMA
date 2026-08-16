@@ -266,6 +266,53 @@ export function quoteSellSolOut(
   return out > 0n ? out : 0n;
 }
 
+/** How many tokens must be sold to receive approximately `targetSolOut`
+ *  lamports NET of fee — the exact inverse of quoteSellSolOut.
+ *
+ *  Quick Sell needs this because the two halves of the feature are stated in
+ *  different units: the user sets ONE SOL amount for both modes, but the
+ *  on-chain `sell` takes a token amount. Something has to convert, and doing
+ *  it by binary-searching quoteSellSolOut would be both slower and less
+ *  accurate than inverting the curve, which is closed-form:
+ *
+ *    net   = gross - feeCut(gross)      ⇒  gross = ceil(net * 10000 / (10000 - bps))
+ *    gross = vs - (vs·vt)/(vt + t)      ⇒  t     = ceil((vs·vt)/(vs - gross)) - vt
+ *
+ *  Both divisions round UP so the result errs toward selling a hair MORE than
+ *  needed. That direction is deliberate: rounding down would land just under
+ *  the user's requested SOL, and the whole point of the feature is "give me
+ *  about this much SOL".
+ *
+ *  Returns 0n when the target is unreachable — `gross >= vs` means the curve
+ *  cannot pay out that much at any size, and a caller must treat 0n as
+ *  "impossible", never as "sell nothing". */
+export function quoteSellTokensForSol(
+  market: Pick<SigmaMarketSnapshot, "virtualSol" | "virtualToken">,
+  targetSolOutLamports: bigint,
+  tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS
+): bigint {
+  if (targetSolOutLamports <= 0n) return 0n;
+  const vs = market.virtualSol;
+  const vt = market.virtualToken;
+  if (vs <= 0n || vt <= 0n) return 0n;
+
+  const bps = BigInt(Math.min(9999, Math.max(0, Math.round(tradeFeeBps))));
+  const denom = 10_000n - bps;
+  if (denom <= 0n) return 0n;
+
+  // gross = ceil(net * 10000 / (10000 - bps))
+  const gross = (targetSolOutLamports * 10_000n + denom - 1n) / denom;
+
+  // The curve's payout is bounded by vs; asking for more is unsatisfiable.
+  if (gross >= vs) return 0n;
+
+  // tokensIn = ceil((vs*vt)/(vs - gross)) - vt
+  const rem = vs - gross;
+  const newVt = (vs * vt + rem - 1n) / rem;
+  const tokensIn = newVt - vt;
+  return tokensIn > 0n ? tokensIn : 0n;
+}
+
 /** Scale a quoted output down by a slippage tolerance, floored —
  *  `quote * (1 - slippagePct/100)` in pure bigint. Used to derive the
  *  min_tokens_out / min_sol_out instruction args from a UI percent. */

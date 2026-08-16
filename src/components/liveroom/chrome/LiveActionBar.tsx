@@ -131,6 +131,15 @@ export interface BoltState {
    *  the room's visible disclosure of it is now the ⚡ Quick Buy panel that
    *  set it and the bolt's own "Buying 0.5 SOL of $X…" notice. */
   amountSol: number;
+  /** Direction of the armed trade (founder 2026-08-16).
+   *
+   *  "buy"  — spend `amountSol` on the token; ARMED renders YELLOW.
+   *  "sell" — sell enough of the token to receive about `amountSol`; ARMED
+   *           renders RED.
+   *
+   *  Optional and defaulting to "buy" so the cue-card catalog and any other
+   *  mount that predates the sell mode keeps exactly the button it had. */
+  mode?: "buy" | "sell";
   /** True while a submitted buy is in flight — the button is inert so a
    *  double-tap can't submit twice. */
   busy?: boolean;
@@ -495,16 +504,27 @@ function BoltButton({
   onBolt: () => void;
   buttonRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const { ticker, armed, amountSol, busy } = bolt;
+  const { ticker, armed, amountSol, busy, mode = "buy" } = bolt;
+  const selling = mode === "sell";
   // Trim the preset to its shortest true form: 0.5 → "0.5", 1 → "1". Never
   // rounded — this is the figure the next tap spends, and it is still what the
   // accessible name promises even though it is no longer printed.
   const amountLabel = String(Number(amountSol.toFixed(4)));
+  // ⚠️ EVERY STRING IS DIRECTIONAL. The accessible name is this control's only
+  // spoken statement of what tap 2 does (the printed SOL figure was removed in
+  // 2026-08-13), so a screen-reader user hearing "spends" before a SELL would
+  // be told the opposite of the truth about their own money.
   const label = busy
-    ? `Buying ${amountLabel} SOL of $${ticker} — in progress`
+    ? selling
+      ? `Selling ${amountLabel} SOL of $${ticker} — in progress`
+      : `Buying ${amountLabel} SOL of $${ticker} — in progress`
     : armed
-      ? `Confirm Fast Buy — the next tap spends ${amountLabel} SOL on $${ticker}`
-      : `Fast Buy $${ticker} — opens its chart`;
+      ? selling
+        ? `Confirm Fast Sell — the next tap sells about ${amountLabel} SOL of $${ticker}`
+        : `Confirm Fast Buy — the next tap spends ${amountLabel} SOL on $${ticker}`
+      : selling
+        ? `Fast Sell $${ticker} — opens its chart`
+        : `Fast Buy $${ticker} — opens its chart`;
   return (
     <button
       type="button"
@@ -519,8 +539,13 @@ function BoltButton({
       data-armed={armed ? "true" : "false"}
       className={cn(
         "rounded-2xl border-2 bg-transparent inline-flex items-center justify-center transition active:scale-95 shrink-0",
+        // ARMED = one tap from spending real money, and the colour says WHICH
+        // WAY: yellow to buy, RED to sell (founder 2026-08-16). Idle stays
+        // green in both modes — nothing is committed yet, so nothing warns.
         armed
-          ? "border-yellow-400 text-yellow-300 hover:bg-yellow-400/10"
+          ? selling
+            ? "border-rose-500 text-rose-300 hover:bg-rose-500/10"
+            : "border-yellow-400 text-yellow-300 hover:bg-yellow-400/10"
           : "border-green-400 text-green-400 hover:bg-green-400/10",
         busy && "opacity-60 cursor-not-allowed"
       )}
@@ -531,7 +556,9 @@ function BoltButton({
         // redundant on purpose, so the state survives a colourblind viewer
         // and a washed-out phone screen alike.
         boxShadow: armed
-          ? "0 0 18px rgba(250, 204, 21, 0.95), 0 0 40px rgba(250, 204, 21, 0.6)"
+          ? selling
+            ? "0 0 18px rgba(244, 63, 94, 0.95), 0 0 40px rgba(244, 63, 94, 0.6)"
+            : "0 0 18px rgba(250, 204, 21, 0.95), 0 0 40px rgba(250, 204, 21, 0.6)"
           : "0 0 12px rgba(74, 222, 128, 0.75), 0 0 26px rgba(74, 222, 128, 0.5)",
       }}
     >

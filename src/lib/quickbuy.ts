@@ -8,10 +8,22 @@
 
 import { useEffect, useState } from "react";
 
+/** Which direction the lightning bolt trades. */
+export type QuickTradeMode = "buy" | "sell";
+
 export interface QuickBuyState {
   on: boolean;
-  /** Preset spend per quick buy, in SOL. */
+  /** ONE amount, in SOL, for BOTH directions (founder 2026-08-16).
+   *
+   *  Buy  — spend this much SOL on the linked token.
+   *  Sell — sell enough of the linked token to RECEIVE about this much SOL.
+   *
+   *  The units are asymmetric on-chain (`sell` takes raw tokens), so the sell
+   *  path converts via quoteSellTokensForSol. Keeping one number is the point:
+   *  the user sets "0.5" once and the bolt means 0.5 SOL in either direction. */
   amountSol: number;
+  /** Buy or sell. Drives the ARMED colour: yellow for buy, red for sell. */
+  mode: QuickTradeMode;
   /** Sniper Gas — accept the highest gas for sniping (round-14 user ask;
    *  schema DIVERGENCE from the canonical kit store @ e4d3cfc, upstream
    *  candidate). Defaults off so untouched surfaces are unaffected. */
@@ -34,11 +46,23 @@ export interface QuickBuyState {
 
 export const QUICK_BUY_PRESETS = [0.1, 0.5, 1, 2, 5];
 
+/** Ceiling for the amount, in SOL.
+ *
+ *  ⚠️ ADDED WITH THE CUSTOM FIELD, AND REQUIRED BY IT. Until now `amountSol`
+ *  could only ever be one of the five presets, so it needed no bound. A free
+ *  text field removes that guarantee: `posNum` accepts any positive finite
+ *  number, so a typo of 9999 would persist across reloads and arm a bolt whose
+ *  second tap spends it. Clamped on READ as well as on input, because the
+ *  store is localStorage and anything can be written into it by hand.
+ *  Precedent: maxSlippagePct is already clamped the same way. */
+export const QUICK_BUY_MAX_SOL = 100;
+
 const KEY = "sigma:quickbuy";
 const EVT = "sigma:quickbuy-changed";
 export const QUICK_BUY_DEFAULTS: QuickBuyState = {
   on: false,
   amountSol: 0.5,
+  mode: "buy",
   sniperGas: false,
   maxSlippagePct: 10,
   priorityFeeSol: 0.001,
@@ -59,7 +83,16 @@ export function readQuickBuy(): QuickBuyState {
     const p = JSON.parse(raw) as Partial<QuickBuyState>;
     return {
       on: p.on === true,
-      amountSol: posNum(p.amountSol, DEFAULTS.amountSol),
+      amountSol: Math.min(
+        QUICK_BUY_MAX_SOL,
+        posNum(p.amountSol, DEFAULTS.amountSol)
+      ),
+      // BACKWARD COMPATIBLE BY OMISSION. Every browser already carrying a
+      // "sigma:quickbuy" blob predates this field, so an absent (or
+      // corrupted) mode must read as "buy" — the behaviour those users
+      // already have. Only the exact string "sell" flips it, so no stored
+      // value can silently arm a SELL on someone who never chose one.
+      mode: p.mode === "sell" ? "sell" : "buy",
       sniperGas: p.sniperGas === true,
       // Round-20 fields — clamped positive numbers with the documented
       // defaults; booleans default ON (absent = default, explicit false

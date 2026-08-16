@@ -31,6 +31,15 @@ import { DEMO_MODE } from "@/lib/demoMode";
 // inside it instead of a second, parallel cohort.
 import { getPersonaByHandle } from "@/lib/mock-content";
 import { resetLiveChatForRoom } from "./chat/liveChatStore";
+import {
+  readTokenBalanceRaw,
+  quoteSellTokensForTargetSol,
+} from "@/lib/solana/quickSell";
+import { readWindowSigner } from "@/lib/solana/useSigma";
+// ⚠️ ALIASED. `connection` in this file is the LIVEKIT RoomConnection; passing
+// it where a Solana Connection belongs is a collision TypeScript caught once
+// and the alias stops from recurring.
+import { getConnection as getSolanaConnection } from "@/lib/solanaConfig";
 import { useRoomChat } from "./hooks/useRoomChat";
 import { useRoomConnection } from "./hooks/useRoomConnection";
 import { RoomAudioProvider } from "./RoomAudioProvider";
@@ -1134,19 +1143,29 @@ export function NewLiveRoomPreview({
 
   /** The identity of the trade the bolt would execute right now — null when
    *  there is no armable trade at all. Same builder used at fire time. */
+  /* ⚠️ THE MODE IS PART OF THE KEY, and it has to be. The key's whole job is
+   * to describe THE TRADE THE NEXT TAP WOULD MAKE, so that an armed button can
+   * never fire something other than what it was armed for. Direction is the
+   * most consequential thing about a trade: arm a BUY, flip the ⚡ panel to
+   * Sell, and without this the stored key would still match — a yellow-armed
+   * button would sell. Including it means the flip simply disarms. */
   const armKeyFor = (
     mint: string | null,
     isAmm: boolean,
     on: boolean,
-    amountSol: number
+    amountSol: number,
+    mode: "buy" | "sell"
   ): string | null =>
-    mint ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}` : null;
+    mint
+      ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}|${mode}`
+      : null;
 
   const boltLiveArmKey = armKeyFor(
     chartedBuyableMint,
     !!boltTarget && isAmmFor(boltTarget),
     quickBuy.on,
-    quickBuy.amountSol
+    quickBuy.amountSol,
+    quickBuy.mode
   );
   /* DERIVED, never stored. If the stored key does not describe the trade the
    * next tap would make, the button is simply not armed — there is no window,
@@ -1232,7 +1251,8 @@ export function NewLiveRoomPreview({
       chartedBuyableMint,
       isAmm,
       quickBuy.on,
-      quickBuy.amountSol
+      quickBuy.amountSol,
+      quickBuy.mode
     );
     const isConfirmTap =
       boltArmKey !== null && liveKey !== null && boltArmKey === liveKey;
@@ -1275,7 +1295,7 @@ export function NewLiveRoomPreview({
         return;
       }
       setBoltArmKey(
-        armKeyFor(armMint, isAmm, quickBuy.on, quickBuy.amountSol)
+        armKeyFor(armMint, isAmm, quickBuy.on, quickBuy.amountSol, quickBuy.mode)
       );
       return;
     }
@@ -1462,7 +1482,12 @@ export function NewLiveRoomPreview({
         );
         return;
       }
-      sayBolt(`Buying ${solAmount} SOL of $${token.ticker}…`);
+      const selling = quickBuy.mode === "sell";
+      sayBolt(
+        selling
+          ? `Selling ~${solAmount} SOL of $${token.ticker}…`
+          : `Buying ${solAmount} SOL of $${token.ticker}…`
+      );
       // ── 8. THE USER'S SETTINGS, NOT THE PLATFORM'S ──
       // The Terminal takes slippage from the active trade preset (P1 = 20%)
       // and never reads the ⚡ panel at all. The bolt is a different promise:
@@ -1474,6 +1499,77 @@ export function NewLiveRoomPreview({
         priorityFeeSol: quickBuy.priorityFeeSol,
         mevProtection: quickBuy.mevProtection,
       };
+      /* ── SELL — THE SAME SOL NUMBER, THE OTHER DIRECTION ────────────────
+         The user set ONE amount and it means "about this much SOL" both ways.
+         On-chain, though, `sell` takes RAW TOKENS, so the number has to be
+         converted — and it is converted against the live curve rather than
+         guessed:
+
+           tokensIn = quoteSellTokensForSol(market, targetLamports)
+
+         which is the exact algebraic inverse of the quote the program itself
+         uses (see marketDecode.ts). Rounded UP, so the fill lands a hair over
+         the requested SOL rather than under it.
+
+         TWO REFUSALS, both before anything is signed:
+           · they hold none of the token — nothing to sell, and the founder
+             asked for that to be said plainly rather than failing at the
+             wallet;
+           · they hold some, but less than the trade needs — we sell what they
+             HAVE instead of submitting a transaction guaranteed to fail. That
+             is the honest reading of "sell about this much": the whole
+             position is the most it can mean. */
+      if (selling) {
+        // The ATA the sell instruction will actually spend from, read off
+        // the wallet that is going to sign — not off any cached UI figure.
+        const held = await readTokenBalanceRaw(
+          getSolanaConnection(),
+          mint,
+          readWindowSigner()?.address ?? null
+        );
+        if (held <= 0n) {
+          sayBolt(`You hold 0 of $${token.ticker}.`);
+          setBoltArmKey(null);
+          return;
+        }
+        const target = BigInt(Math.round(solAmount * LAMPORTS_PER_SOL));
+        let tokensIn = await quoteSellTokensForTargetSol(
+          { fetchMarket: sigma.fetchMarket, fetchPool: dex.fetchPool },
+          mint,
+          target,
+          isAmm
+        );
+        if (tokensIn <= 0n) {
+          sayBolt(
+            `Can't size a ${solAmount} SOL sell of $${token.ticker} right now.`
+          );
+          setBoltArmKey(null);
+          return;
+        }
+        if (tokensIn > held) tokensIn = held;
+
+        const sellRes = isAmm
+          ? await dex.swap(mint, tokensIn, false, { slippagePct, execution })
+          : await (async () => {
+              const quote = await sigma.quoteSell(mint, tokensIn);
+              const minSolOut = applySlippage(quote, slippagePct);
+              // Same fail-closed rule the buy leg carries: a min-out of 0 is
+              // an UNPROTECTED sell that accepts any fill at all.
+              if (minSolOut <= 0n) {
+                throw new TxError({
+                  message:
+                    "amount too small — the quote rounds below the protectable minimum at this slippage.",
+                  code: "AMOUNT_TOO_SMALL",
+                });
+              }
+              return sigma.sell(mint, tokensIn, { minSolOut, execution });
+            })();
+
+        sayBolt(`Sold $${token.ticker}.`);
+        setBoltArmKey(null);
+        return sellRes;
+      }
+
       const res = isAmm
         ? await dex.swap(
             mint,
@@ -3181,6 +3277,9 @@ export function NewLiveRoomPreview({
                   ticker: boltTarget.ticker,
                   armed: boltArmed,
                   amountSol: quickBuy.amountSol,
+                  // Straight from the ⚡ panel the user armed from, so the
+                  // button's colour and the trade it submits cannot disagree.
+                  mode: quickBuy.mode,
                   busy: boltBusy,
                 }
               : null

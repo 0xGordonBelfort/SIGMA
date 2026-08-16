@@ -164,4 +164,40 @@ export function quoteDexSell(pool: Reserves, tokenIn: bigint): bigint {
   return net > 0n ? net : 0n;
 }
 
+/** Raw tokens that must be sold to NET approximately `targetSolOut` lamports —
+ *  the exact inverse of quoteDexSell, and the AMM twin of
+ *  quoteSellTokensForSol in marketDecode.ts.
+ *
+ *  Quick Sell states its size in SOL while the chain takes tokens, so one of
+ *  the two has to be converted. Inverting is closed-form here because the pool
+ *  is constant-product and the fee is skimmed from the OUTPUT:
+ *
+ *    net   = gross - feeCut(gross)                ⇒ gross = ceil(net·10000/(10000-bps))
+ *    gross = sol_res·t / (token_res + t)          ⇒ t     = ceil(token_res·gross / (sol_res - gross))
+ *
+ *  Both divisions round UP, so the sale errs toward returning slightly MORE
+ *  than asked rather than landing under it.
+ *
+ *  Returns 0n when unsatisfiable — `gross >= solReserves` means the pool
+ *  cannot pay that much at any size. Callers must read 0n as "impossible",
+ *  never as "sell nothing". */
+export function quoteDexSellTokensForSol(
+  pool: Reserves,
+  targetSolOut: bigint
+): bigint {
+  if (targetSolOut <= 0n) return 0n;
+  if (pool.solReserves <= 0n || pool.tokenReserves <= 0n) return 0n;
+
+  const bps = BigInt(dexTotalBps(pool.largeCap));
+  const denomFee = BPS_DENOMINATOR - bps;
+  if (denomFee <= 0n) return 0n;
+
+  const gross = (targetSolOut * BPS_DENOMINATOR + denomFee - 1n) / denomFee;
+  if (gross >= pool.solReserves) return 0n;
+
+  const rem = pool.solReserves - gross;
+  const tokensIn = (pool.tokenReserves * gross + rem - 1n) / rem;
+  return tokensIn > 0n ? tokensIn : 0n;
+}
+
 export { BPS_DENOMINATOR };
