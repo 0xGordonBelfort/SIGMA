@@ -169,6 +169,7 @@ import {
 } from "@/lib/liveroom/useCustomOverlays";
 import type { DeckTarget } from "../decks/deckTarget";
 import { useLiveChat } from "../chat/liveChatStore";
+import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 
 export type ContentMode =
   | "video"
@@ -5820,6 +5821,10 @@ export function ChartSurface({
   // Expandable control bar: collapsed (default) shows just an arrow; expanded
   // reveals the dropdowns + search. Keeps the chart clean when idle.
   const [controlsOpen, setControlsOpen] = useState(false);
+  /* The ⚡ store, for the Buy/Sell pair below. Subscribed rather than passed
+     so this control and the header dropdown are the same state — flipping
+     either one moves the bolt, and neither can show a mode the other doesn't. */
+  const quickBuy = useQuickBuy();
   const [indicators, setIndicators] = useState<ChartIndicators>(
     DEFAULT_INDICATORS_STATE
   );
@@ -6971,9 +6976,8 @@ export function ChartSurface({
         {/* ⚠️ THE TOP MCap · 24h HEADER IS GONE (founder 2026-08-16):
             "Remove the Market Cap and percentage from the top of the chart
              completely." Both figures now live in the BOTTOM strip, once, on
-            every chart — line and candles, drawer and room. The arrow row is
-            back to what its name says: the collapse arrow and the tool group,
-            nothing else. */}
+            every chart — line and candles, drawer and room. */}
+
       </div>
 
       {/* ⚠️ THE PIN-CHART DOT IS GONE (founder 2026-08-16).

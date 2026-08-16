@@ -95,6 +95,7 @@ import {
 // Diamond Marketplace — reuse the REAL demo market + buy modal + purchase hook
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
 // triggers the same purchase execution flow as /diamonds.
+import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 import {
@@ -660,6 +661,10 @@ export function DecksDrawer({
   // right-aligned flex-1 element, so the left-packed icons never shift when it
   // hides — no header reflow, just no dead/inert search box where it does
   // nothing.
+  /* The ⚡ store — subscribed, not passed, so this header pair and the header
+     dropdown are ONE piece of state. Flipping either moves the bolt, and
+     neither can display a mode the other does not have. */
+  const quickBuy = useQuickBuy();
   const showSearch =
     !linkView &&
     !diamondsView &&
@@ -675,6 +680,20 @@ export function DecksDrawer({
   // `toast` / the cards' own engagement state and touch neither `showSearch` nor
   // this flag, so the search field stays put through all of them.
   const showVaultButton = diamondsView && !detail && !linkView;
+  /* ── BUY / SELL — THE BOLT'S DIRECTION, IN THE HEADER (founder 2026-08-16) ──
+     "Put the Buy and Sell buttons in the top bar of the DEX drawer, to the
+      right of the diamond icon, on the same row as the other icons (where the
+      search bar disappears when a chart is open)."
+
+     So the condition is the INVERSE of the search's, for the one case that
+     vacates its slot for a chart: a card detail is open. `showSearch` also
+     goes false in the link and diamond views, and those are NOT this — the
+     Vault button already claims the slot in one of them.
+
+     Deliberately keyed on `detail` rather than on `!showSearch`: two controls
+     silently sharing one negation is how they end up rendering on top of each
+     other the day a third view hides the search. */
+  const showTradeMode = !!detail && !linkView && !diamondsView;
   // Short + clean so it never gets clipped in the dense header search field.
   const searchPlaceholder = "Search";
 
@@ -1164,6 +1183,52 @@ export function DecksDrawer({
                   >
                     <Gem size={18} />
                   </button>
+                  {/* ── BUY / SELL ── Takes the search field's exact slot (the
+                      flex-1 remainder to the RIGHT of the ◆), so the
+                      left-packed icon row never shifts. 38px to match the icon
+                      height, and NO border: the row's icons are bordered
+                      because they are a set of six that must read as one
+                      group; this is a two-state switch, and the founder asked
+                      for "no heavy borders, just a subtle highlight on the
+                      active one". The active tint is the SAME green/rose the
+                      armed bolt uses, so the colour here predicts the colour
+                      the bolt turns. */}
+                  {showTradeMode && (
+                    <div
+                      className="flex min-w-0 flex-1 items-center gap-1.5 pl-0.5"
+                      data-testid="deck-trade-mode"
+                    >
+                      {(["buy", "sell"] as const).map((m) => {
+                        const active = quickBuy.mode === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() =>
+                              writeQuickBuy({ ...quickBuy, mode: m })
+                            }
+                            aria-pressed={active}
+                            data-testid={`deck-trade-mode-${m}`}
+                            title={
+                              m === "buy"
+                                ? "Lightning bolt buys"
+                                : "Lightning bolt sells"
+                            }
+                            className={cn(
+                              "h-[38px] min-w-0 flex-1 rounded-lg text-[12px] font-extrabold uppercase tracking-wide transition",
+                              active
+                                ? m === "buy"
+                                  ? "bg-green-500/[0.16] text-green-300"
+                                  : "bg-rose-500/[0.16] text-rose-300"
+                                : "bg-ink-800/60 text-ink-400 hover:text-white"
+                            )}
+                          >
+                            {m}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   {/* Shared search — SAME row as the icons, fills the remaining width.
                     Removing the per-panel search rows gives the cue cards more
                     vertical room. */}
