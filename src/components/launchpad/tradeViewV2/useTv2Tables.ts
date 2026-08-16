@@ -434,6 +434,49 @@ interface CalloutsResponse {
   }[];
 }
 
+/** Map the wire shape both callout endpoints share into the table row.
+ *  Extracted so by-mint and the recent feed cannot drift — they return
+ *  identical field names precisely so ONE renderer serves both. */
+function toCalloutRows(data: CalloutsResponse | null | undefined): Tv2CalloutRow[] {
+  return (data?.callouts ?? []).map((c) => ({
+    key: c.id,
+    handle: c.handle,
+    name: c.name,
+    avatarUrl: c.avatarUrl,
+    time: ago(c.calledAt),
+    calledAtIso: c.calledAt,
+    price:
+      c.calledAtMarketCapUsd != null
+        ? `$${tv2Compact(c.calledAtMarketCapUsd)}`
+        : null,
+    calledAtMcUsd: c.calledAtMarketCapUsd,
+    mult: c.multiple != null ? `${c.multiple.toFixed(1)}x` : null,
+    diamonds: null,
+    note: c.quote ?? null,
+    hearts: null,
+  }));
+}
+
+/**
+ * Callouts for ONE token, or the RECENT feed across every token when `mint`
+ * is null (founder 2026-08-16: the DEX drawer's panel is contextual with a
+ * chart open and still useful when browsing).
+ *
+ * ⚠️ ONE HOOK, TWO URLS — not two hooks. The endpoints return the same shape
+ * by design, so the only thing that varies is which URL is fetched; splitting
+ * them would duplicate the mapper and let the two views of the same data
+ * drift. Passing `""`/null is a deliberate mode, not a missing argument.
+ */
+export function useTv2CalloutsFeed(mint: string | null) {
+  const { data, loading, error } = useJson<CalloutsResponse>(
+    mint
+      ? `/api/callouts/by-mint?mint=${encodeURIComponent(mint)}`
+      : `/api/callouts?limit=24`,
+  );
+  const rows = useMemo(() => toCalloutRows(data), [data]);
+  return { rows, loading, error };
+}
+
 export function useTv2Callouts(mint: string) {
   const { data, loading, error } = useJson<CalloutsResponse>(
     mint ? `/api/callouts/by-mint?mint=${encodeURIComponent(mint)}` : null,
