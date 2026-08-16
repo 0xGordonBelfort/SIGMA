@@ -89,6 +89,10 @@ export async function GET(req: Request) {
         calledAtMarketCapUsd: true,
         status: true,
         quote: true,
+        // The display label captured at call time — the card names WHICH
+        // token was called, which matters most in the browsing feed where
+        // rows span different tokens.
+        subjectName: true,
         user: {
           select: {
             username: true,
@@ -125,6 +129,8 @@ export async function GET(req: Request) {
       multiple,
       status: r.status,
       quote: r.quote,
+      subjectName: r.subjectName,
+      mint,
       // No position store exists — see the header note.
       hasPosition: null,
       positionUsd: null,

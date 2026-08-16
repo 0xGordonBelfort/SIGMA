@@ -4149,9 +4149,23 @@ export function TokenCalloutsPanel({
                   {/* GREEN @handle (founder 2026-08-16). It was white; green is
                       what the founder asked for and it matches the handle
                       colour every other caller row in the app already uses. */}
-                  <span className="text-[13px] font-extrabold text-green-300 truncate">
-                    {handle}
-                  </span>
+                  <div className="flex items-baseline gap-1.5 min-w-0">
+                    <span className="text-[13px] font-extrabold text-green-300 truncate">
+                      {handle}
+                    </span>
+                    {/* WHICH TOKEN THIS CALL IS ABOUT (founder 2026-08-16:
+                        "we must see the token name and info along with the
+                        caller"). Load-bearing in the RECENT feed, where
+                        consecutive rows are different tokens and a card
+                        without it is a claim about nothing in particular.
+                        Callout.subjectName — the label captured at call
+                        time — so it names the token as it was called. */}
+                    {c.subjectName ? (
+                      <span className="shrink-0 text-[11px] font-extrabold text-white/85 truncate">
+                        {c.subjectName}
+                      </span>
+                    ) : null}
+                  </div>
                   {/* ⚠️ THE TIMESTAMP ONLY. The market cap moved OUT of this
                       dim sub-line and onto its own bright row below (founder
                       2026-08-16: "make the market cap and percentage gain much
@@ -4178,10 +4192,23 @@ export function TokenCalloutsPanel({
                     the moment of the call — the baseline the whole row is
                     measured from. Saying so is the difference between a number
                     and a claim. */}
+                {/* ── BOTH CAPS, AND THE ORDER IS THE POINT ────────────────
+                    NOW first and largest — "a slightly bigger focus on where
+                    the token currently sits" — with the called-at cap beside
+                    it as the baseline the multiple and the % are measured
+                    from. Two figures, one line: the pair IS the story the card
+                    tells, and separating them would make the reader hold one
+                    number in their head to understand the other. */}
                 <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
-                  Called at
+                  Now
                 </span>
-                <span className="text-[15px] font-extrabold tabular-nums text-white truncate">
+                <span className="text-[17px] font-extrabold tabular-nums text-white truncate">
+                  {c.currentPrice ?? "—"}
+                </span>
+                <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                  Called
+                </span>
+                <span className="text-[12.5px] font-bold tabular-nums text-ink-300 truncate">
                   {c.price ?? "—"}
                 </span>
                 {/* SINCE THE CALL — the same measurement the multiple carries,
