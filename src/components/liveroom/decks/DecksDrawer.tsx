@@ -5,7 +5,7 @@
 //
 // One drawer, sized/styled to match ChatDrawer EXACTLY (absolute inset-0 z-30,
 // translateY slide, charcoal blurred scrim, small square-rounded h-8 w-8 icon
-// tabs). Six tabs: DEX · Swap · Liquidity Pools · Creator Tokens · Pre-Sales ·
+// tabs). Six tabs: DEX · Callouts · Liquidity Pools · Creator Tokens · Pre-Sales ·
 // Predictions.
 //
 // Cards REPLICATE the app's existing designs (pump.fun-style square graph cards
@@ -45,14 +45,12 @@ import {
 import { DEMO_MODE } from "@/lib/demoMode";
 import {
   CandlestickChart,
-  ArrowLeftRight,
   Droplet,
   Rocket,
   Ticket,
   TrendingUp,
   TrendingDown,
   Search,
-  ArrowDown,
   ChevronLeft,
   MoreVertical,
   Repeat2,
@@ -63,6 +61,7 @@ import {
   Heart,
   Plus,
   Gem,
+  Megaphone,
   X,
   Link2,
   Image as ImageIcon,
@@ -96,6 +95,7 @@ import {
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
 // triggers the same purchase execution flow as /diamonds.
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
+import { TokenCalloutsPanel } from "@/components/liveroom/content/ContentSlot";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 import {
@@ -111,21 +111,26 @@ import { DiamondListModal } from "@/components/diamonds/DiamondListModal";
 import { DiamondExplosion } from "@/components/diamonds/DiamondExplosion";
 import { useVaultScan } from "@/components/diamonds/useVaultScan";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
-// Swap tab — real numbers only: live SOL/USD from the shared oracle hook and
-// the viewer's actual wallet balance (both null-safe, both used app-wide).
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
 import type { DeckTarget } from "./deckTarget";
 
 type Tab =
-  "dex" | "swap" | "liquidity" | "creator" | "presales" | "predictions";
+  "dex" | "callouts" | "liquidity" | "creator" | "presales" | "predictions";
 
 const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
   { id: "dex", label: "DEX", icon: CandlestickChart },
-  { id: "swap", label: "Swap", icon: ArrowLeftRight },
+  // ⚠️ SWAP's SLOT, REPURPOSED (founder 2026-08-16): "remove the swap
+  // feature entirely since users can swap in the Trenches tab." Same
+  // position in the row so the icon order every reader has learned does
+  // not shuffle.
+  //
+  // ⚠️ Megaphone, NOT a new glyph. It is THE callout icon everywhere else in
+  // this app — ContentSlot's own Callouts tab, CreateCalloutComposer,
+  // CalloutRewardToaster, the dashboard's Calls KPI — and the founder asked
+  // for the exact icon callouts already use.
+  { id: "callouts", label: "Callouts", icon: Megaphone },
   { id: "liquidity", label: "Liquidity Pools", icon: Droplet },
   { id: "creator", label: "Creator Tokens", icon: Rocket },
   { id: "presales", label: "Pre-Sales", icon: Ticket },
@@ -525,16 +530,6 @@ export function DecksDrawer({
     },
     []
   );
-  // The token a "Buy $TICKER" tapped through to the Swap tab — pre-fills the
-  // Swap's "You receive" side with that token (null → the default SIGMA mock).
-  const [swapToken, setSwapToken] = useState<FakeSigmaLaunch | null>(null);
-  // Search query — lives in the header row (on the same line as the tab icons)
-  // and filters whichever content tab is active. Keyed BY TAB: it used to be one
-  // shared string that was wiped on every tab change, and since the panels
-  // themselves unmount on a tab change nothing else was holding it — so a glance
-  // at Swap and back threw away whatever the viewer had typed. Per-tab keeps the
-  // original intent intact (a query still can never leak across to another tab's
-  // cards) while a round-trip comes back to the search you left.
   const [queryByTab, setQueryByTab] = useState<Partial<Record<Tab, string>>>({});
   const query = queryByTab[tab] ?? "";
   const setQuery = useCallback(
@@ -665,6 +660,7 @@ export function DecksDrawer({
      dropdown are ONE piece of state. Flipping either moves the bolt, and
      neither can display a mode the other does not have. */
   const quickBuy = useQuickBuy();
+
   const showSearch =
     !linkView &&
     !diamondsView &&
@@ -896,22 +892,22 @@ export function DecksDrawer({
   // panel is unmounted the moment its DetailView takes over — panel-local state
   // would be gone by the time the reader comes back to the list.
   const [dexSelectedMint, setDexSelectedMint] = useState<string | null>(null);
+  /* WHICH token the Callouts tab is about: the DEX tab's selected mint —
+     the same one the chart and the ⚡ bolt are pointed at, so "recent callouts"
+     always means the token on screen rather than a second, separate notion of
+     "current". Null until something is selected, which the panel says out loud
+     instead of guessing a token. */
+  const calloutsToken = useMemo(
+    () =>
+      dexSelectedMint
+        ? (_fair.find((l) => l.mint === dexSelectedMint) ?? null)
+        : null,
+    [dexSelectedMint]
+  );
+
   const openDetail = (s: Subject) => {
     if (s.kind === "token") setDexSelectedMint(s.launch.mint);
     applyDetail(s);
-  };
-  /* Detail → the Swap tab. STILL REACHABLE, but from ONE place now: the
-     prediction-market detail's "Trade" footer, which passes `null`.
-     ⚠️ The token detail's "Buy $TICKER" CTA was the only caller that ever
-     passed a real launch (founder 2026-08-14 removed it), so `swapToken` can
-     no longer be anything but null and SwapPanel always opens on its own
-     default rather than pre-filled with a token. The parameter is kept — it is
-     the honest signature of "open Swap on this token" — but nothing exercises
-     it today; if the deferred small buy control lands, it is the hook. */
-  const goSwap = (launch: FakeSigmaLaunch | null) => {
-    setSwapToken(launch);
-    applyDetail(null);
-    setTab("swap");
   };
 
   // The slide, authored ONCE and handed to both sliding layers (the seam
@@ -1284,10 +1280,6 @@ export function DecksDrawer({
                   ) : (
                     <DetailView
                       subject={detail}
-                      // Only the MARKET (prediction) detail still calls this —
-                      // the token detail's Buy CTA, the other caller, was
-                      // removed on 2026-08-14. See goSwap.
-                      onTrade={goSwap}
                       // ⚠️ LOOKED UP BY THE MINT ON SCREEN, every render. This
                       // lookup IS the rule "a fill against one mint must never
                       // draw on another's chart" — not a check applied after
@@ -1325,8 +1317,33 @@ export function DecksDrawer({
                     bag={bag}
                     selectedMint={dexSelectedMint}
                   />
-                ) : tab === "swap" ? (
-                  <SwapPanel token={swapToken} />
+                ) : tab === "callouts" ? (
+                  /* ── CALLOUTS — the REAL panel, not a new one ──────────────
+                     TokenCalloutsPanel is the live room's own callouts list
+                     (ContentSlot.tsx), already shipped and already carrying
+                     the square-rounded PFPs, green @handles and the ⋮ that
+                     reports a rect upward. Mounted here rather than
+                     reimplemented, per the project rule about reusing the live
+                     component. It reads the DEX tab's selected token, so the
+                     list is "recent callouts for the token you are looking
+                     at"; with none selected it says so instead of guessing. */
+                  calloutsToken ? (
+                    <TokenCalloutsPanel
+                      token={calloutsToken}
+                      onOpenMenu={(rect) => openCardMenuAt(rect)}
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center px-6 text-center">
+                      <div>
+                        <div className="text-[13px] font-semibold text-ink-300">
+                          No token selected
+                        </div>
+                        <div className="mt-1 text-[11px] leading-snug text-ink-500">
+                          Open a token from the DEX tab to see who called it.
+                        </div>
+                      </div>
+                    </div>
+                  )
                 ) : tab === "liquidity" ? (
                   <LiquidityPanel
                     query={query}
@@ -3720,7 +3737,6 @@ function AddLiquidityView({
 
 function DetailView({
   subject,
-  onTrade,
   buyMarker,
 }: {
   // Pools route to AddLiquidityView, so this view only handles token / market.
@@ -3728,7 +3744,6 @@ function DetailView({
   /** Opens the Swap tab. Fired ONLY by the market (prediction) detail's
    *  "Trade" footer, which passes null — the token detail has no CTA of any
    *  kind since 2026-08-14 (see the token branch below). */
-  onTrade: (launch: FakeSigmaLaunch | null) => void;
   /** A CONFIRMED bolt buy against THIS token — pre-matched by the drawer. */
   buyMarker?: DeckBuyMarker | null;
   /* ⚠️ NO `chartOnly` PROP ANY MORE (founder 2026-08-14). It used to single
@@ -4317,37 +4332,13 @@ function DetailView({
             </div>
           </div>
 
-          {/* Trade → Swap. A PREDICTION MARKET's footer, and nothing else's.
-              ⚠️ It used to be a shared footer under BOTH details, printing
-              "Buy $TICKER" for a token and "Trade" for a market, gated by
-              `!fullBleed`. The token half is deleted (founder 2026-08-14 —
-              see the token branch) and the gate with it; the survivor now
-              lives INSIDE this branch, so a token cannot render it by any
-              value of any prop. `tone` went too: it only ever forked this
-              button (sky for a blue/pre-sale token, green otherwise) and a
-              market is always green.
-              What the deletion cost, checked before making it: the token CTA
-              was the ONLY caller that handed `goSwap` a launch, so the Swap
-              tab can no longer be pre-filled with a specific token — it opens
-              on its default. NO money path was lost: this was never a buy.
-              goSwap lands on SwapPanel, whose own Swap button answers "Swaps
-              aren't available in rooms yet — no trade was made." Buying from
-              this surface is the bottom bar's ⚡ bolt, which is the founder's
-              stated intent and which requires a token LINKED to the room. */}
-          <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
-            <button
-              type="button"
-              onClick={() => onTrade(null)}
-              className="w-full h-12 rounded-2xl font-extrabold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.99] transition bg-green-500 text-black hover:bg-green-400"
-              // NO glow. The app standard for an actionable CTA is a flat solid
-              // fill (the Add Liquidity button next door is bg-green-500 /
-              // rounded-2xl / black label with no box-shadow); the coloured halo
-              // this used to carry was the only thing making it look like a
-              // different species of button. Geometry unchanged.
-            >
-              Trade
-            </button>
-          </div>
+          {/* ⚠️ THE "TRADE" FOOTER IS GONE (founder 2026-08-16). It was
+              goSwap's only surviving caller, and goSwap opened the Swap tab —
+              which no longer exists ("remove the swap feature entirely since
+              users can swap in the Trenches tab"). It was never a money path:
+              it landed on SwapPanel, whose own button answered "Swaps aren't
+              available in rooms yet — no trade was made." Buying from this
+              surface is the bottom bar's ⚡ bolt. */}
         </>
       )}
     </div>
@@ -4393,122 +4384,11 @@ function Metric({
   );
 }
 
-/* ── Swap ─────────────────────────────────────────────────────────────── */
-
-function SwapPanel({ token }: { token?: FakeSigmaLaunch | null }) {
-  const [from, setFrom] = useState("1.0");
-  // The real trade stack isn't wired into the room yet — the CTA says so
-  // honestly instead of doing nothing (it previously had no onClick at all).
-  const [notLive, setNotLive] = useState(false);
-  // Live SOL/USD off the shared oracle hook; the old hardcoded figure stays as
-  // the documented fallback while the first fetch is in flight.
-  const { price: liveSolUsd } = useSolUsd();
-  const solUsd = liveSolUsd ?? 168;
-  // The viewer's REAL Sigma Wallet balance — safe to call anywhere, null while
-  // loading or signed out. Never a stand-in number: this line sits directly
-  // above a Swap button.
-  const wallet = useSigmaWallet();
-  const solBalance = wallet.solBalance; // whole SOL (e.g. 0.0123) | null
-  // Pre-fill the "You receive" side with whatever token got tapped through from
-  // a "Buy $TICKER" CTA (null → the SIGMA default). Amounts are a live estimate
-  // off the token's price so it's not a fixed hardcoded figure. Outside demo
-  // there is no fixture universe to tap through, so there is no price to quote
-  // either — the estimate renders "—" rather than an invented rate.
-  const ticker = token?.ticker ?? "SIGMA";
-  const priceUsd = token?.priceUsd ?? (DEMO_MODE ? 0.0021 : 0);
-  const glyph = ticker === "SIGMA" ? "Σ" : ticker.charAt(0).toUpperCase();
-  const solIn = Math.max(0, parseFloat(from) || 0);
-  const usdIn = solIn * solUsd;
-  const receive = priceUsd > 0 ? usdIn / priceUsd : 0;
-  const fmt0 = (n: number) =>
-    n.toLocaleString(undefined, { maximumFractionDigits: 0 });
-  const receiveFmt = priceUsd > 0 ? fmt0(receive) : "—";
-  const rateFmt = priceUsd > 0 ? fmt0(solUsd / priceUsd) : "—";
-  const balanceFmt =
-    solBalance == null
-      ? "—"
-      : solBalance.toLocaleString(undefined, { maximumFractionDigits: 4 });
-  return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-3 space-y-2">
-      <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
-        <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
-          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold mb-1">
-            You pay
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              value={from}
-              onChange={(e) => setFrom(e.target.value)}
-              inputMode="decimal"
-              className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none"
-            />
-            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
-              <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
-                ◎
-              </span>
-              <span className="text-[12px] font-bold text-white">SOL</span>
-            </span>
-          </div>
-          <div className="mt-1 text-[10px] text-ink-500">
-            Balance {balanceFmt} SOL
-          </div>
-        </div>
-        <div className="flex justify-center -my-1">
-          <span className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200">
-            <ArrowDown size={14} />
-          </span>
-        </div>
-        <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
-          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold mb-1">
-            You receive
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="flex-1 min-w-0 text-[22px] font-extrabold text-green-300 tabular-nums">
-              {receiveFmt}
-            </div>
-            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
-              <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
-                {glyph}
-              </span>
-              <span className="text-[12px] font-bold text-white">{ticker}</span>
-            </span>
-          </div>
-          <div className="mt-1 text-[10px] text-ink-500">
-            ≈ ${usdIn.toFixed(2)}
-          </div>
-        </div>
-      </div>
-      <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
-        <span>Rate</span>
-        <span className="tabular-nums text-ink-200">
-          1 SOL ≈ {rateFmt} {ticker}
-        </span>
-      </div>
-      <div className="flex items-center justify-between px-1 text-[11px] text-ink-400">
-        <span>Slippage</span>
-        <span className="tabular-nums text-ink-200">0.5%</span>
-      </div>
-      {/* Honest not-available notice — same error-line grammar as the
-          DiamondBuyView purchase error. */}
-      {notLive && (
-        <p
-          role="status"
-          className="px-1 text-center text-[12px] font-semibold text-rose-400"
-        >
-          Swaps aren&apos;t available in rooms yet — no trade was made.
-        </p>
-      )}
-      <button
-        type="button"
-        onClick={() => setNotLive(true)}
-        className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm hover:bg-green-400 active:scale-[0.99] transition"
-        style={{ boxShadow: "0 0 16px rgba(74,222,128,0.4)" }}
-      >
-        Swap
-      </button>
-    </div>
-  );
-}
+/* ⚠️ SwapPanel IS DELETED (founder 2026-08-16): "remove the swap feature
+   entirely since users can swap in the Trenches tab." It was drawer-local and
+   had exactly one mount (the retired `swap` tab), so nothing outside this file
+   changed. NOT to be confused with SimpleSwapPanel — a different component,
+   THE live money path, still mounted by LaunchDexDrawer and untouched. */
 
 /* ── Diamond Marketplace (in-drawer) — real demo NFTs + real buy flow ──────
    Opened by the ◆ icon. Renders the REAL demoDiamondMarket() collectibles as a
