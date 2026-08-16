@@ -559,17 +559,12 @@ export function ContentSlot({
   const [dismissed, setDismissed] = useState<string[]>([]);
   // Charts pinned (by ticker) via the chart's pin dot → shown in the drawer's
   // Pinned pager as pinned-item cards.
-  const [pinnedCharts, setPinnedCharts] = useState<string[]>([]);
 
   /* Whether the chart's top-left arrow is expanded, mirrored up out of
      ChartSurface. Its ONLY job is to get the expand/fullscreen button out of
      the ticker-search pill's corner — see the button's own comment below and
      ChartSurface's `onControlsOpenChange`. */
   const [chartControlsOpen, setChartControlsOpen] = useState(false);
-  const toggleChartPin = (t: string) =>
-    setPinnedCharts((prev) =>
-      prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]
-    );
 
   /* ── The launch row behind the room's CANDLESTICK view ─────────────────
      `chart` is a ChartToken — a seed, a direction, a ticker and a handful of
@@ -803,8 +798,6 @@ export function ContentSlot({
             videoParticipants={videoParticipants}
             videoHost={videoHost}
             hostCameraOn={hostCameraOn}
-            pinnedCharts={pinnedCharts}
-            onToggleChartPin={canPin ? toggleChartPin : undefined}
             superChatActive={slideActive || !!overlaySuperChat}
             // ── THE ONE INTENDED DIFFERENCE FROM THE DEX DRAWER'S CHART ─────
             // Everything else about this chart is now the drawer's treatment,
@@ -1015,8 +1008,6 @@ export function ContentSlot({
           onToggle={onToggleDrawer}
           token={token}
           onOpenMenu={openMenuAt}
-          pinnedCharts={pinnedCharts}
-          onUnpinChart={canPin ? toggleChartPin : undefined}
           dismissed={dismissed}
           receivedSuperChats={receivedSuperChats}
           onReadSuperChat={onReadSuperChat}
@@ -4159,8 +4150,6 @@ function ContentDrawer({
   onToggle,
   token,
   onOpenMenu,
-  pinnedCharts = [],
-  onUnpinChart,
   dismissed = [],
   receivedSuperChats = [],
   onReadSuperChat,
@@ -4178,8 +4167,6 @@ function ContentDrawer({
   token?: FakeSigmaLaunch | null;
   onOpenMenu?: (item: OverlayItem, rect: DOMRect) => void;
   /** Tickers pinned from the chart's pin dot → rendered as pinned-item cards. */
-  pinnedCharts?: string[];
-  onUnpinChart?: (ticker: string) => void;
   /** Ids removed via the ⋮ menu's Unpin action. */
   dismissed?: string[];
   /** Super Chats received from other viewers, newest first. */
@@ -4419,22 +4406,12 @@ function ContentDrawer({
             )}
 
             {/* Pinned — one card at a time, swipe left/right (separate line). */}
-            {pinnedCharts.length + pinnedItems.length > 0 && (
+            {pinnedItems.length > 0 && (
               <section>
                 <div className="text-[10px] font-extrabold uppercase tracking-widest text-ink-400 mb-1.5 px-0.5">
                   Pinned
                 </div>
-                <Carousel count={pinnedCharts.length + pinnedItems.length}>
-                  {pinnedCharts.map((t) => (
-                    <ChartPinCard
-                      key={`chart-${t}`}
-                      ticker={t}
-                      onUnpin={() => onUnpinChart?.(t)}
-                      onActivate={() =>
-                        onOpenDeck?.({ kind: "ticker", ticker: t })
-                      }
-                    />
-                  ))}
+                <Carousel count={pinnedItems.length}>
                   {pinnedItems.map((item) => (
                     <PinnedItemBubble
                       key={item.id}
@@ -4451,8 +4428,7 @@ function ContentDrawer({
                 room with no Super Chats received and nothing pinned would
                 otherwise open the drawer onto a blank blurred scrim with no
                 explanation. Says what the drawer is for instead. */}
-            {superChats.length === 0 &&
-              pinnedCharts.length + pinnedItems.length === 0 && (
+            {superChats.length === 0 && pinnedItems.length === 0 && (
                 <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-6 text-center">
                   <div className="text-[13px] font-semibold text-ink-300">
                     Nothing pinned yet
@@ -5625,8 +5601,6 @@ export function ChartSurface({
   videoParticipants,
   videoHost,
   hostCameraOn = false,
-  pinnedCharts = [],
-  onToggleChartPin,
   superChatActive = false,
   initialChartType = "candles",
   hideSearch = false,
@@ -5736,9 +5710,6 @@ export function ChartSurface({
    *  EMPTY-state fallback only, now that the grid handles the populated case. */
   videoHost?: { username: string; avatarUrl: string | null };
   hostCameraOn?: boolean;
-  /** Tickers currently pinned to the drawer (drives the pin-dot color). */
-  pinnedCharts?: string[];
-  onToggleChartPin?: (ticker: string) => void;
   /** A Super Chat is sliding/typing across the TOP of the video. While true the
    *  top chart-control bar (tools + search) fades out so it doesn't collide
    *  with the Super Chat on the same eyeline, then fades back when it clears. */
@@ -6101,7 +6072,6 @@ export function ChartSurface({
     }
   };
   // Is the current chart pinned to the drawer? (drives the pin-dot color)
-  const pinnedHere = pinnedCharts.includes(ticker);
 
   // Buy/Sell bubbles — DEFAULT OFF (founder). Deliberately not persisted:
   // it is an inspection overlay, not a chart preference.
@@ -7051,63 +7021,14 @@ export function ChartSurface({
         )}
       </div>
 
-      {/* Pin-chart dot — bottom-right, on the volume-numbers line. Blue = not
-          pinned; glowing green = pinned into the drawer's Pinned pager. Only
-          rendered when pinning is actually wired (the room), so the DEX detail
-          sheet doesn't show an inert dot. */}
-      {onToggleChartPin && (
-        <button
-          type="button"
-          onClick={() => onToggleChartPin(ticker)}
-          aria-label={
-            pinnedHere ? "Unpin chart from drawer" : "Pin chart to drawer"
-          }
-          aria-pressed={pinnedHere}
-          title={pinnedHere ? "Chart pinned to drawer" : "Pin chart to drawer"}
-          // Tight hit box (no padding) so it blocks as little of the chart's
-          // drag-to-rescale right price axis as possible in this corner.
-          // Lifted clear of the metric strip when one is showing — the strip
-          // owns the bottom inset now, and the dot used to share it.
-          // ⚠️ 55, NOT 42, SINCE 2026-08-15. This offset is measured from the
-          // SURFACE's bottom, which does not move, while the strip beneath it
-          // went from a 22.5px floating plate to a 43px in-flow row plus its
-          // 4px `mt-1` gap — i.e. the strip's top edge rose from 30px to 47px.
-          // At the old 42 the 8px dot spanned 42→50 and landed inside the strip
-          // (measured: 11.5px of clearance → −1px). 55 puts it 8px above the
-          // row, the same gap it reads as against the plate today. Drawer-safe
-          // either way: `onToggleChartPin` is room-only, so this button does
-          // not exist on the drawer's mount.
-          // ── NUDGED 10px DOWN AND 10px LEFT (founder 2026-08-16) ──────────
-          // Right inset 11 → 21 (left is +right here), and the STRIP-PRESENT
-          // offset 55 → 45.
-          //
-          // ⚠️ ONLY THE 55 MOVED DOWN. The two branches answer different
-          // questions: 55 is clearance above the 43px stat strip — the number
-          // the chart rework changed, and the one the founder is looking at —
-          // while 11 is the plain bottom margin used when there is no strip at
-          // all (no linked token, so no market cap). Taking 10 off that one
-          // too would leave the dot 1px from the surface edge, reading as
-          // clipped rather than placed. The horizontal nudge applies to both,
-          // since they share one right inset and the dot should not jump
-          // sideways when a token is linked.
-          className={cn(
-            "absolute right-[21px] z-[110] leading-none pointer-events-auto",
-            chart?.marketCapUsd != null ? "bottom-[45px]" : "bottom-[11px]"
-          )}
-        >
-          <span
-            className="block rounded-full transition-all duration-200"
-            style={{
-              width: 8,
-              height: 8,
-              background: pinnedHere ? "#4ade80" : "#3b82f6",
-              boxShadow: pinnedHere
-                ? "0 0 5px rgba(74,222,128,0.95), 0 0 11px rgba(74,222,128,0.6)"
-                : "0 0 5px rgba(59,130,246,0.9), 0 0 11px rgba(59,130,246,0.55)",
-            }}
-          />
-        </button>
-      )}
+      {/* ⚠️ THE PIN-CHART DOT IS GONE (founder 2026-08-16).
+          "Since opening a token in the DEX drawer now automatically links it
+           and gives you quick buy access through the lightning bolt, the blue
+           dot is redundant."
+          It was the ONLY writer of `pinnedCharts` — `onUnpinChart` merely
+          removed — so the whole chart-pin path went with it rather than being
+          left as state nothing can ever populate. The drawer's Pinned pager
+          is untouched and still carries `pinnedItems`. */}
     </div>
   );
 }
