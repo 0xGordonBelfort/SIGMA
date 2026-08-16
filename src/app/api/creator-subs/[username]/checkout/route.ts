@@ -51,7 +51,7 @@ import {
   getCreatorSub,
   getCreatorSubSettings,
 } from "@/lib/creatorSubs";
-import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
+import { usdcSignatureAlreadyUsed, claimUsdcSignature } from "@/lib/usdcReplay";
 
 const ConfirmSchema = z.object({
   signature: z.string().min(20),
@@ -246,6 +246,21 @@ export async function POST(
     return NextResponse.json(
       { error: "PAYMENT_NOT_VERIFIED" },
       { status: 402 }
+    );
+  }
+
+  /* ── CROSS-SURFACE CLAIM ─────────────────────────────────────────────────
+     This flow is the one that made the bug concrete: a creator sub routes a
+     platform FEE LEG to the treasury, and that leg alone can satisfy the
+     Matrix-sub minimum — so replaying this signature at
+     /api/subscriptions/solana/create minted a free Matrix month on top of the
+     sub. The probe could not stop it, because both requests read "unused"
+     before either wrote.
+     After verification, before the subscription is created or extended. */
+  if (!(await claimUsdcSignature(body.signature, "creator_sub", user.id))) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
     );
   }
 
