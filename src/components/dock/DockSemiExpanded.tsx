@@ -2017,8 +2017,13 @@ export function DockTokenChartCard({
   hideHeader = false,
   stripSize = "sm",
   stripMetrics = "priceVolHolders",
+  tradeMarks,
 }: {
   token: Tv2TokenData;
+  /** This session's fills, pinned to the candles inside the engine.
+   *  Omit ⇒ no overlay — the Docking Station's own modal mount passes nothing
+   *  and is unchanged. */
+  tradeMarks?: { id: string; at: number; side: "buy" | "sell"; label?: string }[];
   /** Suppress the top-right range pills. Live-room / DEX-drawer mounts only —
    *  they move the window onto ChartSurface's top-left arrow tool. */
   hideRangePills?: boolean;
@@ -2207,7 +2212,7 @@ export function DockTokenChartCard({
           data-testid="dock-semi-tv2-chart"
         >
           {series ? (
-            <DockTv2Chart series={series} ui={ui} />
+            <DockTv2Chart series={series} ui={ui} tradeMarks={tradeMarks} />
           ) : (
             <div className="h-full w-full animate-pulse rounded-xl bg-ink-900/60" />
           )}

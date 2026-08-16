@@ -14,7 +14,8 @@
 // OHLC sequence the live room's TA layer depends on is byte-identical.
 // Timestamps are synthetic, spaced by the timeframe's bar interval.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Zap } from "lucide-react";
 import {
   createChart,
   CrosshairMode,
@@ -103,6 +104,26 @@ const BAR_INTERVAL_SECS: Record<string, number> = {
   "7d": 7 * 24 * 60 * 60,
 };
 
+/** A fill to mark ON the series (founder 2026-08-16: "show the trade directly
+ *  on the chart line, not floating next to it").
+ *
+ *  ⚠️ CARRIES A TIME, NEVER A PRICE. No venue in this app returns a fill price
+ *  — every buy/sell resolves to `{ signature, mint }` — so the mark says WHEN
+ *  the trade happened and is drawn at the value THIS CHART was showing at that
+ *  moment. That is a fact about the chart, not a claim about the fill, and it
+ *  must never grow a "filled at $X" label. */
+export type ChartTradeMark = {
+  id: string;
+  /** ms since epoch. */
+  at: number;
+  side: "buy" | "sell";
+  /** Accessible description — the visible mark is a bare bolt. */
+  label?: string;
+};
+
+/** Where a mark landed, in container pixels. */
+type PlacedMark = ChartTradeMark & { x: number; y: number };
+
 export function TradingViewCandles({
   seed,
   up,
@@ -118,6 +139,7 @@ export function TradingViewCandles({
   bgColor,
   gridColor,
   wheelScrollsPage = false,
+  tradeMarks,
 }: {
   seed: string;
   up: boolean;
@@ -160,6 +182,8 @@ export function TradingViewCandles({
    *  scroll the page, while KEEPING crosshair, drag-to-pan, pinch-zoom, and
    *  horizontal touch-drag. No effect when `interactive` is false. */
   wheelScrollsPage?: boolean;
+  /** Fills to pin to the series. Omitted ⇒ no overlay renders at all. */
+  tradeMarks?: ChartTradeMark[];
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -174,6 +198,14 @@ export function TradingViewCandles({
   const ema21Ref = useRef<ISeriesApi<"Line"> | null>(null);
   const ema50Ref = useRef<ISeriesApi<"Line"> | null>(null);
   const ema200Ref = useRef<ISeriesApi<"Line"> | null>(null);
+
+  const [placedMarks, setPlacedMarks] = useState<PlacedMark[]>([]);
+  /* Bumped at the END of the mount effect. The chart is DESTROYED and rebuilt
+     whenever any of nine props change, which nulls every series ref — so the
+     placement effect below has to re-run against the new instance. Keying it on
+     the data alone would leave marks pinned to coordinates from a chart that no
+     longer exists. */
+  const [chartEpoch, setChartEpoch] = useState(0);
 
   const candleCount = CANDLE_COUNT[timeframe] ?? 60;
   const intervalSecs = BAR_INTERVAL_SECS[timeframe] ?? 300;
@@ -387,6 +419,9 @@ export function TradingViewCandles({
       const ch = chartRef.current;
       if (!c || !ch) return;
       ch.applyOptions({ width: c.clientWidth, height: c.clientHeight });
+      // Resize FIRST, then re-place: coordinates are meaningless until the
+      // series has laid out at the new size.
+      repositionMarksRef.current?.();
     });
     ro.observe(container);
     return () => {
@@ -405,6 +440,23 @@ export function TradingViewCandles({
       ema50Ref.current = null;
       ema200Ref.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    showVolume,
+    interactive,
+    compactPrice,
+    vivid,
+    minimal,
+    chartType,
+    bgColor,
+    gridColor,
+    wheelScrollsPage,
+  ]);
+
+  // Announce the new chart instance to the placement effect. Separate from the
+  // mount effect's own body so it runs after the series exist.
+  useEffect(() => {
+    setChartEpoch((e) => e + 1);
   }, [
     showVolume,
     interactive,
@@ -435,7 +487,69 @@ export function TradingViewCandles({
       if (volRef.current) volRef.current.setData(volumes);
     }
     if (candles.length > 0) chart.timeScale().fitContent();
+    // Marks are pinned to series coordinates, so they are stale the instant
+    // new data lands.
+    repositionMarksRef.current?.();
   }, [candles, volumes, chartType]);
+
+  /* ── TRADE MARKS, PINNED TO THE SERIES ────────────────────────────────────
+     x  = timeScale().timeToCoordinate(bucket of the fill)
+     y  = series.priceToCoordinate(the series' own value in that bucket)
+
+     Which is the whole difference from what this replaced: the old marker sat
+     at the chart's RIGHT EDGE on a fixed 58% band and its own doc conceded it
+     "claims nothing about the candle it filled at". This lands on the line.
+
+     ⚠️ THE FILL TIME IS SNAPPED TO A BAR. lightweight-charts only has
+     coordinates for times it has data for, so an arbitrary ms lands nowhere;
+     the mark goes on the bar whose window contains the fill. A fill outside the
+     drawn range is DROPPED rather than clamped to an edge — clamping would put
+     it at a time it did not happen. */
+  const repositionMarksRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const marks = tradeMarks ?? [];
+    if (marks.length === 0) {
+      setPlacedMarks((prev) => (prev.length === 0 ? prev : []));
+      repositionMarksRef.current = null;
+      return;
+    }
+    const chart = chartRef.current;
+    const series = lineRef.current ?? candleRef.current;
+    if (!chart || !series || candles.length === 0) return;
+
+    const first = Number(candles[0].time);
+    const last = Number(candles[candles.length - 1].time);
+
+    const place = () => {
+      const ts = chart.timeScale();
+      const out: PlacedMark[] = [];
+      for (const m of marks) {
+        const secs = Math.floor(m.at / 1000);
+        // Outside the drawn window — no honest position exists.
+        if (secs < first - intervalSecs || secs > last + intervalSecs) continue;
+        const idx = Math.min(
+          candles.length - 1,
+          Math.max(0, Math.round((secs - first) / intervalSecs))
+        );
+        const bar = candles[idx];
+        const x = ts.timeToCoordinate(bar.time);
+        const y = series.priceToCoordinate(bar.close);
+        if (x == null || y == null) continue;
+        out.push({ ...m, x, y });
+      }
+      setPlacedMarks(out);
+    };
+
+    place();
+    repositionMarksRef.current = place;
+    const ts = chart.timeScale();
+    // Pan and zoom.
+    ts.subscribeVisibleTimeRangeChange(place);
+    return () => {
+      ts.unsubscribeVisibleTimeRangeChange(place);
+      repositionMarksRef.current = null;
+    };
+  }, [tradeMarks, candles, intervalSecs, chartEpoch]);
 
   // Indicator series — add/remove based on toggles + (re)feed data
   // whenever the candle set changes. Merged into one effect so the
@@ -524,7 +638,42 @@ export function TradingViewCandles({
     );
   }
 
-  return <div ref={containerRef} className="absolute inset-0 w-full h-full" />;
+  return (
+    <>
+      <div ref={containerRef} className="absolute inset-0 w-full h-full" />
+      {/* ⚠️ pointer-events-none ON THE LAYER AND THE MARKS. These charts pan,
+          zoom and carry a crosshair; a mark that ate a pointer would break the
+          surface it is drawn on. */}
+      {placedMarks.length > 0 && (
+        <div
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+          data-testid="chart-trade-marks"
+        >
+          {placedMarks.map((m) => (
+            <span
+              key={m.id}
+              data-testid="chart-trade-mark"
+              data-side={m.side}
+              role="img"
+              aria-label={m.label ?? `${m.side} marker`}
+              /* Centred on the point: the span is a zero-size anchor AT the
+                 coordinate, and the disc is pulled back by half its own box. */
+              className={
+                "pointer-events-none absolute inline-flex h-[15px] w-[15px] -translate-x-1/2 -translate-y-1/2 " +
+                "items-center justify-center rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)] " +
+                (m.side === "buy"
+                  ? "bg-green-500 border-green-200/80 text-black"
+                  : "bg-rose-500 border-rose-200/80 text-black")
+              }
+              style={{ left: m.x, top: m.y }}
+            >
+              <Zap size={9} strokeWidth={3} fill="currentColor" />
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  );
 }
 
 function formatCompactPrice(n: number): string {

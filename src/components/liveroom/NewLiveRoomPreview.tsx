@@ -163,6 +163,10 @@ const noop = () => {};
 
 // Persisted Max AI Super Chat preferences (⋯ → Max AI). Module-level so the
 // hydration effect can depend on stable references.
+/** Most trade marks kept per mint. A chart is a record of the session, not a
+ *  ledger — and every mark is an absolutely-positioned node repositioned on
+ *  every pan frame, so the count has to be bounded by something. */
+const MAX_TRADE_MARKS_PER_MINT = 20;
 const READ_ALOUD_KEY = "sigma:readSuperChatsAloud";
 const SHOW_OVERLAY_KEY = "sigma:showSuperChatsOverlay";
 
@@ -1056,13 +1060,23 @@ export function NewLiveRoomPreview({
    *
    * Still written in exactly one place — after an awaited, confirmed
    * dex.swap / sigma.buy — and still carrying only what the chain gave us. */
-  const [buyMarkers, setBuyMarkers] = useState<Record<string, DeckBuyMarker>>(
-    {}
-  );
+  /* ⚠️ A LIST PER MINT, NOT ONE MARK PER MINT (founder 2026-08-16). It used to
+     be `Record<string, DeckBuyMarker>` holding "the latest confirmed fill per
+     mint", which was defensible when the mark sat at the chart's right edge and
+     only buys were recorded: a second fill simply moved the one mark.
+
+     It is wrong now. Marks are anchored to the TIME they happened, so a buy and
+     a later sell are two different points on the line — and overwriting would
+     silently erase the buy the moment the user sold. Capped, so a long session
+     cannot grow this without bound. */
+  const [buyMarkers, setBuyMarkers] = useState<
+    Record<string, DeckBuyMarker[]>
+  >({});
   const rememberBuyMarker = (m: DeckBuyMarker) =>
-    // Latest confirmed fill per mint — a second buy on the same token moves
-    // the mark to that buy rather than stacking two claims on one chart.
-    setBuyMarkers((prev) => ({ ...prev, [m.mint]: m }));
+    setBuyMarkers((prev) => ({
+      ...prev,
+      [m.mint]: [...(prev[m.mint] ?? []), m].slice(-MAX_TRADE_MARKS_PER_MINT),
+    }));
 
   /* ── WHERE THE CONFIRMED-BUY BURST ERUPTS FROM ───────────────────────
    *
@@ -1428,6 +1442,8 @@ export function NewLiveRoomPreview({
       rememberBuyMarker({
         mint: token.mint,
         ticker: token.ticker,
+        side: "buy",
+        at: Date.now(),
         solIn: solAmount,
         simulated: true,
       });
@@ -1565,6 +1581,19 @@ export function NewLiveRoomPreview({
               return sigma.sell(mint, tokensIn, { minSolOut, execution });
             })();
 
+        /* ⚠️ THE SELL LEG RECORDED NOTHING UNTIL NOW, which is why the chart
+           has only ever shown buys — the founder's red bolt had no data source
+           at all. Written on the SAME terms as the buy leg: after an awaited,
+           confirmed swap/sell, carrying only what we actually know. `solIn` is
+           the SOL the sell was sized to return, not a settled amount. */
+        rememberBuyMarker({
+          mint: token.mint,
+          ticker: token.ticker,
+          side: "sell",
+          at: Date.now(),
+          solIn: solAmount,
+          ...(sellRes?.signature ? { signature: sellRes.signature } : {}),
+        });
         sayBolt(`Sold $${token.ticker}.`);
         setBoltArmKey(null);
         return sellRes;
@@ -1615,6 +1644,8 @@ export function NewLiveRoomPreview({
       rememberBuyMarker({
         mint: token.mint,
         ticker: token.ticker,
+        side: "buy",
+        at: Date.now(),
         solIn: solAmount,
         signature: res.signature,
       });

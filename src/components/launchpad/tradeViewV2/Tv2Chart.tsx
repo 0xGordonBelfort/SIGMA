@@ -26,7 +26,7 @@ import {
   type LineData,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { Megaphone } from "lucide-react";
+import { Megaphone, Zap} from "lucide-react";
 import {
   CalloutPopover,
   type SelectedCallout,
@@ -93,10 +93,21 @@ interface Placed {
 export default function Tv2Chart({
   series,
   ui,
+  tradeMarks,
   wheelScrollsPage = false,
 }: {
   series: Series;
   ui: ChartUi;
+  /** This session's fills, pinned to the candles (founder 2026-08-16). Same
+   *  contract as TradingViewCandles' `ChartTradeMark`: a TIME and a side, never
+   *  a fill price — y is the value this chart was drawing then.
+   *
+   *  ⚠️ IMPLEMENTED HERE **AS WELL AS** IN TradingViewCandles, and it has to
+   *  be. ChartSurface renders TWO different engines — line goes to
+   *  TradingViewCandles, candles + a resolved launch goes to the dock card and
+   *  lands here — so a mark built in only one of them vanishes the moment the
+   *  reader flips chart type. */
+  tradeMarks?: { id: string; at: number; side: "buy" | "sell"; label?: string }[];
   /** Set on a mount that lives inside a SCROLLING page (the expanded
    *  /trade-view-v2 view). lightweight-charts calls preventDefault() on every
    *  wheel event over the chart while its mouseWheel handlers are on, so on a
@@ -125,6 +136,15 @@ export default function Tv2Chart({
     times: UTCTimestamp[];
   }>({ candles: [], callouts: [], peak: 0, times: [] });
 
+  /** Marks read through a ref for the same reason the series data is: the
+   *  chart's own range/resize subscriptions call `reposition` long after the
+   *  closure that registered it was created. */
+  const marksRef = useRef(tradeMarks ?? []);
+  marksRef.current = tradeMarks ?? [];
+  const [placedMarks, setPlacedMarks] = useState<
+    { id: string; side: "buy" | "sell"; label?: string; x: number; y: number }[]
+  >([]);
+
   const [placed, setPlaced] = useState<Placed[]>([]);
   const [creator, setCreator] = useState<{ x: number; y: number } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
@@ -152,6 +172,7 @@ export default function Tv2Chart({
     if (!chart || !priceSeries || times.length === 0) {
       setPlaced([]);
       setCreator(null);
+      setPlacedMarks([]);
       return;
     }
     const ts = chart.timeScale();
@@ -181,6 +202,31 @@ export default function Tv2Chart({
     setCreator(
       perch ? { x: perch.x, y: Math.max(perch.y, TOP_GUARD + AVATAR) } : null
     );
+
+    /* ── FILLS, ON THE CANDLES ────────────────────────────────────────────
+       Snapped to the bar whose window contains the fill: lightweight-charts
+       only has coordinates for times it holds data for, so an arbitrary ms
+       maps nowhere. A fill outside the drawn range is DROPPED, never clamped
+       to an edge — an edge would put it at a time it did not happen. */
+    const step =
+      times.length > 1 ? Number(times[1]) - Number(times[0]) : 3600;
+    const t0 = Number(times[0]);
+    const marksOut: {
+      id: string;
+      side: "buy" | "sell";
+      label?: string;
+      x: number;
+      y: number;
+    }[] = [];
+    for (const m of marksRef.current) {
+      const secs = Math.floor(m.at / 1000);
+      const idx = Math.round((secs - t0) / step);
+      if (idx < 0 || idx >= times.length || !candles[idx]) continue;
+      const p = at(idx, candles[idx].close);
+      if (!p) continue;
+      marksOut.push({ id: m.id, side: m.side, label: m.label, x: p.x, y: p.y });
+    }
+    setPlacedMarks(marksOut);
   }, []);
 
   // Build the chart engine. Rebuilt only when the series TYPE or volume toggle
@@ -378,6 +424,11 @@ export default function Tv2Chart({
     reposition();
   }, [series, chartType, showVolume, reposition]);
 
+  // A new fill must land without waiting for a pan or a resize.
+  useEffect(() => {
+    reposition();
+  }, [tradeMarks, reposition]);
+
   // Live grid + crosshair toggles — applied without rebuilding the chart.
   useEffect(() => {
     chartRef.current?.applyOptions({
@@ -487,6 +538,35 @@ export default function Tv2Chart({
     <div className="pointer-events-none absolute inset-0">
       {/* Real lightweight-charts canvas */}
       <div ref={wrapRef} className="pointer-events-auto absolute inset-0 h-full w-full" />
+
+      {/* Fills, pinned to the candle they happened on. Same bolt, same colours
+          and same pointer-events-none rule as the line engine's. */}
+      {placedMarks.length > 0 && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[6] overflow-hidden"
+          data-testid="chart-trade-marks"
+        >
+          {placedMarks.map((m) => (
+            <span
+              key={m.id}
+              data-testid="chart-trade-mark"
+              data-side={m.side}
+              role="img"
+              aria-label={m.label ?? `${m.side} marker`}
+              className={
+                "pointer-events-none absolute inline-flex h-[15px] w-[15px] -translate-x-1/2 -translate-y-1/2 " +
+                "items-center justify-center rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)] " +
+                (m.side === "buy"
+                  ? "bg-green-500 border-green-200/80 text-black"
+                  : "bg-rose-500 border-rose-200/80 text-black")
+              }
+              style={{ left: m.x, top: m.y }}
+            >
+              <Zap size={9} strokeWidth={3} fill="currentColor" />
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Creator avatar perched on the peak candle (part of the Bubbles toggle).
           THIS token's art (imageUrl, else its emoji) — it used to be a hardcoded
