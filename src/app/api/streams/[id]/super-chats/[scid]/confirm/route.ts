@@ -14,7 +14,11 @@ import { requireUser } from "@/lib/auth";
 import { payoutWallet } from "@/lib/referralCore";
 import { broadcastSuperChat } from "@/lib/super-chats";
 import { verifyUsdcTransfers } from "@/lib/solana";
-import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
+import {
+  usdcSignatureAlreadyUsed,
+  claimUsdcSignature,
+  releaseUsdcSignature,
+} from "@/lib/usdcReplay";
 
 const ConfirmSchema = z.object({
   txHash: z.string().min(20).max(200),
@@ -157,6 +161,21 @@ export async function POST(
     );
   }
 
+  /* ── CROSS-SURFACE CLAIM ─────────────────────────────────────────────────
+     The SERIALIZABLE transaction below already makes this signature safe
+     against ANOTHER SUPER CHAT — but only against another super chat. It
+     cannot see the Matrix-sub, org-checkout or creator-sub flows, which credit
+     entirely different tables and would have passed their own probes during
+     the slow RPC verification that just finished above.
+     After verification (never burn a signature for an unpaid claim), before
+     any credit. */
+  if (!(await claimUsdcSignature(txHash, "super_chat", user.id))) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
+  }
+
   // The fast-path reuse check above races with concurrent confirms across
   // the slow RPC verification (N PENDING rows + one payment, fired in
   // parallel). Re-check + mark PAID atomically under SERIALIZABLE so only
@@ -187,6 +206,9 @@ export async function POST(
     );
   } catch (err) {
     if (err === TX_REUSED) {
+      // Another super-chat row owns it. We claimed it a moment ago and are
+      // not going to credit, so hand it back rather than burning it.
+      await releaseUsdcSignature(txHash, "super_chat");
       return NextResponse.json({ error: "TX_ALREADY_USED" }, { status: 409 });
     }
     if (

@@ -26,7 +26,7 @@ import {
   ensurePayoutAnchor,
   markSubscriptionKindOrg,
 } from "@/lib/purchaseReferral";
-import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
+import { usdcSignatureAlreadyUsed, claimUsdcSignature } from "@/lib/usdcReplay";
 
 const BASE_USD = 99;
 const SEAT_USD = 9;
@@ -363,6 +363,19 @@ export async function PATCH(
   }
   if (!verified) {
     return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
+  }
+
+  /* ── CROSS-SURFACE CLAIM ─────────────────────────────────────────────────
+     The probe earlier in this route is a READ; the loop above spent the whole
+     verification window not holding anything. A concurrent Matrix-sub or
+     creator-sub confirm passed its own probe in that window and is about to
+     credit this same signature into a different table.
+     After verification, before the org is activated or seats are granted. */
+  if (!(await claimUsdcSignature(txHash, "org_checkout", user.id))) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
   }
 
   // Purchase-time referral (per-purchase attribution). Resolved AFTER

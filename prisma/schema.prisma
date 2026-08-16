@@ -890,6 +890,52 @@ model StreamHost {
   @@index([streamId])
 }
 
+// THE CROSS-SURFACE REDEMPTION LEDGER. One on-chain signature, one credit,
+// platform-wide, enforced by the database rather than by application code.
+//
+// WHAT WAS WRONG. usdcSignatureAlreadyUsed() asked three tables "has anyone
+// used this signature?" and every USDC surface trusted the answer. That is a
+// READ, so two requests hitting different surfaces at the same moment both
+// read "no", both proceed, and both credit the same payment — a classic
+// check-then-act race. And the payoff is real: verifyUsdcPayment accepts
+// OVER-payment (`delta >= expected`), so a large legitimate payment whose
+// treasury leg clears several surfaces' minimums can be redeemed on each of
+// them concurrently. One $500 creator-sub fee leg could mint a Matrix month,
+// an org seat and a super chat at the same time.
+//
+// WHY A TABLE AND NOT A LOCK. The unique index IS the mutual exclusion: the
+// database serializes concurrent inserts of the same signature and exactly one
+// wins, no matter how many surfaces, processes or regions race. An advisory
+// lock would need every surface to remember to take it; a unique constraint
+// cannot be forgotten by a caller that inserts.
+//
+// The per-surface signature columns STAY. They keep same-surface retries
+// idempotent (a repeat confirm is an `alreadyApplied` no-op, not a 409), which
+// this table cannot express — it only knows "spent", not "spent by you, for
+// this, already".
+model RedeemedSignature {
+  id String @id @default(cuid())
+
+  // ⚠️ @unique IS THE ENTIRE SECURITY PROPERTY OF THIS MODEL. Remove it and
+  // the table becomes an audit log that prevents nothing.
+  signature String @unique
+
+  /// Which flow consumed it — "super_chat" | "matrix_sub" | "org_checkout" |
+  /// "creator_sub". Free text on purpose: a new surface must not need a
+  /// migration to start protecting itself.
+  surface String
+
+  /// Who was credited. Nullable and NOT a foreign key: this row must outlive
+  /// the account it credited, or deleting a user would free their spent
+  /// signatures for reuse.
+  userId String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([surface])
+}
+
 // A paid DEX Boost purchase. ONE ROW PER ON-CHAIN PAYMENT.
 //
 // A token's Boost Score is the SUM of quantity over these rows — deliberately

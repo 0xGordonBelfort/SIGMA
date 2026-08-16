@@ -41,7 +41,7 @@ import {
   setSubscriptionReferrer,
   resolvePayoutPayee,
 } from "@/lib/purchaseReferral";
-import { usdcSignatureAlreadyUsed } from "@/lib/usdcReplay";
+import { usdcSignatureAlreadyUsed, claimUsdcSignature } from "@/lib/usdcReplay";
 
 const Schema = z.object({
   signature: z.string().min(20),
@@ -188,6 +188,20 @@ export async function POST(req: Request) {
     fromWallet: walletAddress,
   });
   if (!ok) return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
+
+  /* ── CROSS-SURFACE CLAIM ─────────────────────────────────────────────────
+     The probe near the top of this route is a READ, and the on-chain
+     verification that just completed is the window it races across: a
+     concurrent org checkout or creator-sub confirm passed its own probe in
+     that same window and is about to credit the same signature.
+     Claimed after verification (so an unpaid claim never burns a signature)
+     and before any subscription is granted below. */
+  if (!(await claimUsdcSignature(signature, "matrix_sub", user.id))) {
+    return NextResponse.json(
+      { error: "SIGNATURE_ALREADY_USED" },
+      { status: 409 }
+    );
+  }
 
   // Purchase-time referral (per-purchase attribution). Resolved AFTER
   // the money is verified on-chain — an invalid entry must degrade to
