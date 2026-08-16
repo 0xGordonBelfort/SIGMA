@@ -4146,7 +4146,10 @@ export function TokenCalloutsPanel({
               <div className="flex items-center gap-2">
                 <CreatorProfileHoverBubble
                   creator={{
-                    handle: (c.subjectName ?? "").replace(/^\$/, ""),
+                    handle: (c.tokenTicker ?? c.subjectName ?? "").replace(
+                      /^\$/,
+                      ""
+                    ),
                     avatarUrl: c.tokenImageUrl,
                     isReal: true,
                   }}
@@ -4170,11 +4173,31 @@ export function TokenCalloutsPanel({
                       className="shrink-0 inline-flex items-center justify-center rounded-lg bg-ink-800 text-[15px] font-extrabold text-ink-300"
                       style={{ width: 38, height: 38 }}
                     >
-                      {(c.subjectName ?? "?").replace(/^\$/, "").slice(0, 1)}
+                      {(c.tokenName ?? c.tokenTicker ?? "?")
+                        .replace(/^\$/, "")
+                        .slice(0, 1)}
                     </span>
                   )}
-                  <span className="text-[15px] font-extrabold text-white truncate">
-                    {c.subjectName ?? "—"}
+                  {/* ── NAME LEADS, TICKER SITS BESIDE IT (founder
+                      2026-08-16) ─────────────────────────────────────────────
+                      The title is the token's NAME; the ticker follows on the
+                      same line in a muted tone so it reads as a qualifier
+                      rather than as a second title.
+                      ⚠️ FALLS BACK TO THE TICKER AS THE TITLE when there is no
+                      name — a call whose launch row is gone, or the demo
+                      cohort, which is keyed by ticker only. Inventing a
+                      display name there would put a fabricated token name on
+                      the card, so the ticker simply takes the lead and the
+                      muted copy is dropped rather than repeating it. */}
+                  <span className="min-w-0 flex items-baseline gap-1.5">
+                    <span className="text-[15px] font-extrabold text-white truncate">
+                      {c.tokenName ?? c.tokenTicker ?? "—"}
+                    </span>
+                    {c.tokenName && c.tokenTicker ? (
+                      <span className="shrink-0 text-[12px] font-bold text-ink-400">
+                        {c.tokenTicker}
+                      </span>
+                    ) : null}
                   </span>
                 </CreatorProfileHoverBubble>
                 <span className="ml-auto shrink-0 text-[10px] text-ink-500 tabular-nums">

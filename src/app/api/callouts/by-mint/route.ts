@@ -112,7 +112,16 @@ export async function GET(req: Request) {
       // imageUrl: the card leads with the TOKEN graphic now, so the read that
       // already fetches the live cap carries the artwork too rather than
       // adding a second round trip per row.
-      select: { marketCapUsd: true, imageUrl: true },
+      // name + ticker are BOTH carried: the card leads with the token's
+      // NAME and sets the ticker beside it, so a single conflated label
+      // cannot serve. `subjectName` (captured at call time) stays as the
+      // fallback for a call whose launch row has since gone.
+      select: {
+        marketCapUsd: true,
+        imageUrl: true,
+        name: true,
+        ticker: true,
+      },
     })
     .catch(() => null);
   const currentMcapUsd =
@@ -138,6 +147,8 @@ export async function GET(req: Request) {
       subjectName: r.subjectName,
       mint,
       tokenImageUrl: launch?.imageUrl ?? null,
+      tokenName: launch?.name ?? null,
+      tokenTicker: launch?.ticker ?? null,
       // No position store exists — see the header note.
       hasPosition: null,
       positionUsd: null,

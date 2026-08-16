@@ -423,6 +423,11 @@ export interface Tv2CalloutRow {
   /** The called token's artwork, for the card's leading graphic. Null → the
    *  card draws a lettered tile rather than a broken image. */
   tokenImageUrl: string | null;
+  /** The called token's display NAME — the card's main title. Null when the
+   *  launch row is gone; the card then falls back to the ticker. */
+  tokenName: string | null;
+  /** Its ticker, set beside the name in a muted tone. */
+  tokenTicker: string | null;
   /** Not served: greenDiamonds is private and not token-specific. */
   diamonds: null;
   /** The caller's quote/thesis from the quote-first call composer
@@ -444,6 +449,8 @@ interface CalloutsResponse {
     quote?: string | null;
     subjectName?: string | null;
     tokenImageUrl?: string | null;
+    tokenName?: string | null;
+    tokenTicker?: string | null;
   }[];
 }
 
@@ -470,6 +477,8 @@ function toCalloutRows(data: CalloutsResponse | null | undefined): Tv2CalloutRow
         : null,
     subjectName: c.subjectName ?? null,
     tokenImageUrl: c.tokenImageUrl ?? null,
+    tokenName: c.tokenName ?? null,
+    tokenTicker: c.tokenTicker ?? c.subjectName ?? null,
     diamonds: null,
     note: c.quote ?? null,
     hearts: null,
@@ -521,6 +530,8 @@ export function useTv2Callouts(mint: string) {
             : null,
         subjectName: c.subjectName ?? null,
         tokenImageUrl: c.tokenImageUrl ?? null,
+        tokenName: c.tokenName ?? null,
+        tokenTicker: c.tokenTicker ?? c.subjectName ?? null,
         diamonds: null,
         note: c.quote ?? null,
         hearts: null,
