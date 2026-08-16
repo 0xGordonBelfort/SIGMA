@@ -65,6 +65,7 @@ import {
   Quote,
   Pin,
   Check,
+  Heart,
 } from "lucide-react";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -170,6 +171,11 @@ import {
 import type { DeckTarget } from "../decks/deckTarget";
 import { useLiveChat } from "../chat/liveChatStore";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
+// THE shared callouts reader — the same hook the trade view and every other
+// callout surface uses. See the panel's note on why this is not a local fetch.
+import { useTv2Callouts } from "@/components/launchpad/tradeViewV2/useTv2Tables";
 
 export type ContentMode =
   | "video"
@@ -3930,57 +3936,113 @@ function TokenItemMenu({
 // CALLOUTS tab — matches the app-wide CalloutsList card design (square-rounded
 // PFP · @handle · "called at $X MC · age" · multiplier badge · diamond reward),
 // with the room's 5-option ⋮ menu on the end.
-const CALLER_NAMES = [
-  "alphahunter",
-  "degenmike",
-  "moonfarmer",
-  "satoshiska",
-  "chartwizard",
-  "gigabrain",
-  "earlybird",
-  "solsniper",
-  "frogfather",
-  "wagmiqueen",
-];
-function deriveCallouts(token: FakeSigmaLaunch, count = 8) {
-  // GATED AT THE DERIVER. These rows are seeded fiction — invented
-  // handles, invented balances, invented entry prices, an invented
-  // buy/sell tape. They are dormant until a HOST links a token, but
-  // Link Token is one click away in the host view, so with the flag
-  // off this must return nothing rather than fabricate a market.
-  if (!DEMO_MODE) return [];
-  const r = seededStream(token.mint + "calls", count * 3);
-  // Distinct callers: seeded start, then walk consecutively so 8 rows never show
-  // the same @handle twice (count < CALLER_NAMES.length).
-  const start = Math.floor(r[2 * count] * CALLER_NAMES.length);
-  let age = 0;
-  return Array.from({ length: count }, (_, i) => {
-    age += 120 + Math.floor(r[i] * 5400);
-    const depth = (i + 1) / count;
-    const calledAtMc = Math.max(
-      5_000,
-      token.marketCapUsd *
-        (0.05 + (1 - depth) * 0.85) *
-        (0.6 + r[i + count] * 0.8)
+/* ⚠️ deriveCallouts IS DELETED (founder 2026-08-16: "real callouts from the
+   backend, not mock data"). It produced eight seeded rows — invented handles
+   from a CALLER_NAMES table, pravatar stock photos, no thesis — gated on
+   DEMO_MODE, so the Callouts surface showed made-up callers behind the flag
+   and an empty list with it off. TokenCalloutsPanel now reads the app's own
+   callout system through useTv2Callouts. */
+
+/** Heart on a callout — the app-wide diamond reward, not a local counter.
+ *
+ *  ⚠️ IT MOUNTS THE SHARED BUS, it does not re-implement it. `rewards
+ *  .rewardFromHeart` is the same call PostCard, BountyCard and the live cards
+ *  make: the heart flutters, the ◆ chip explodes, one diamond flies to the
+ *  viewer's counter and one to the creator. The DIRECTION the founder asked for
+ *  — down and left — is emergent rather than authored: the provider picks the
+ *  last VISIBLE registered counter, which is the bottom-left nav PTS pill.
+ *
+ *  The bus is NULL outside a DiamondRewardsProvider, so every call is
+ *  optional-chained — a surface that does not mount it gets no FX rather than
+ *  a crash.
+ *
+ *  `canPersist` is the honesty gate. `deriveCallouts` rows are seeded fiction
+ *  with ids like "<mint>-call-3" that match no Callout row, and the demo
+ *  by-mint path returns "demo-callout-…" ids that match none either. Hearting
+ *  those must not POST: the route would 404, and minting real diamonds against
+ *  invented content is precisely the class of bug this codebase has spent the
+ *  day removing. Fixture rows still animate — the FX is local and costs
+ *  nothing — they simply never call the server. */
+function CalloutHeartButton({
+  calloutId,
+  handle,
+  canPersist,
+}: {
+  calloutId: string;
+  handle: string;
+  canPersist: boolean;
+}) {
+  const rewards = useDiamondRewards();
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const chipRef = useRef<HTMLSpanElement>(null);
+  const [hearted, setHearted] = useState(false);
+
+  const fire = () => {
+    if (hearted) return;
+    setHearted(true);
+    // App-standard 60-minute window, claimed only once the tap can actually
+    // animate — so a tap that would have been swallowed never burns it.
+    const heartRect = btnRef.current?.getBoundingClientRect() ?? null;
+    // The bus REQUIRES an origin rect (DiamondRewards.tsx:125) — without one
+    // there is nowhere for the diamond to fly FROM, so skip the FX rather than
+    // cast a null through and have it launch from 0,0.
+    if (heartRect && claimHeartReward(heartRewardKey("callout", calloutId, null))) {
+      rewards?.rewardFromHeart({
+        heartRect,
+        diamondRect: chipRef.current?.getBoundingClientRect() ?? null,
+        // No creator element on this row to fly to — the handle is the closest
+        // thing, and it is inside the same card, so the bus skips that leg
+        // rather than aiming at something arbitrary.
+        creatorRect: null,
+        amount: 1,
+      });
+    }
+    if (!canPersist) return;
+    // The REAL +1 for both parties happens server-side; the animation above is
+    // only the feedback. A rejection (cooldown, self-heart, 404) leaves the
+    // heart lit — it is a like, not a purchase, and un-lighting it under the
+    // user's finger reads as a bug.
+    void fetch(`/api/callouts/${calloutId}/heart`, { method: "POST" }).catch(
+      () => {}
     );
-    const multiple = Math.max(0.4, token.marketCapUsd / calledAtMc);
-    return {
-      id: `${token.mint}-call-${i}`,
-      username: CALLER_NAMES[(start + i) % CALLER_NAMES.length],
-      calledAtMc,
-      multiple,
-      ageSec: age,
-    };
-  });
+  };
+
+  return (
+    <button
+      ref={btnRef}
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        fire();
+      }}
+      aria-label={hearted ? `Hearted ${handle}` : `Heart ${handle}'s call`}
+      aria-pressed={hearted}
+      title={hearted ? "Hearted" : "Heart this call"}
+      data-testid="callout-heart"
+      className={cn(
+        "shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-md transition",
+        hearted
+          ? "text-rose-300"
+          : "text-ink-500 hover:text-rose-300 hover:bg-white/[0.06]"
+      )}
+    >
+      <span ref={chipRef} className="inline-flex">
+        <Heart size={13} fill={hearted ? "currentColor" : "none"} />
+      </span>
+    </button>
+  );
 }
-function fmtAge(sec: number): string {
-  if (sec < 60) return `${sec}s ago`;
-  const m = Math.floor(sec / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
-}
+
+/** A row as this panel renders it — the shape both sources normalize into. */
+type PanelCallout = {
+  id: string;
+  username: string;
+  avatarUrl: string | null;
+  calledAtMc: number;
+  multiple: number;
+  ageSec: number;
+  quote: string | null;
+};
 
 export function TokenCalloutsPanel({
   token,
@@ -3989,24 +4051,82 @@ export function TokenCalloutsPanel({
   token: FakeSigmaLaunch;
   onOpenMenu: (rect: DOMRect, label: string) => void;
 }) {
-  const callouts = deriveCallouts(token);
+  /* ── THE APP'S OWN CALLOUT SYSTEM, NOT A SECOND ONE ─────────────────────
+     Founder 2026-08-16: "pipe directly into our existing callout system —
+     real callouts from the backend, not mock data. Use the same data
+     structures and endpoints as the rest of the callout system."
+
+     So this mounts `useTv2Callouts`, the SHARED read hook every other callout
+     surface uses (it wraps GET /api/callouts/by-mint and returns
+     `Tv2CalloutRow`). Not a private fetch of the same URL — a second reader of
+     one endpoint is how two surfaces end up disagreeing about the same call.
+
+     ⚠️ `deriveCallouts` IS GONE FROM THIS PANEL. It was seeded fiction —
+     invented handles, pravatar stock photos, no thesis — gated on DEMO_MODE,
+     which meant this tab showed made-up callers behind the flag and NOTHING
+     with it off. Real callers or an honest empty state; no third option. */
+  const { rows, loading, error } = useTv2Callouts(token.mint);
+  const callouts = rows;
+
+  /* Loading / error / empty are STATED, not papered over with fixtures — the
+     same rule the rest of the callout surfaces follow. An empty list here is
+     a real fact about the token ("nobody has called it"), and it is worth
+     more than eight invented handles. */
+  if (loading && callouts.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center px-6 text-center">
+        <div className="text-[11px] text-ink-500">Loading callouts…</div>
+      </div>
+    );
+  }
+  if (error && callouts.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center px-6 text-center">
+        <div className="text-[11px] text-ink-500">
+          Couldn&apos;t load callouts for ${token.ticker}.
+        </div>
+      </div>
+    );
+  }
+  if (callouts.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center px-6 text-center">
+        <div>
+          <div className="text-[13px] font-semibold text-ink-300">
+            No callouts yet
+          </div>
+          <div className="mt-1 text-[11px] leading-snug text-ink-500">
+            Nobody has called ${token.ticker} yet. Calls made on it will show up
+            here.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="h-full overflow-y-auto pr-0.5">
       {/* pt-4 gives the first callout a clear gap below the tab icons. */}
       <div className="flex flex-col gap-1.5 pt-4 pb-2">
         {callouts.map((c) => {
-          const handle = `@${c.username}`;
-          const up = c.multiple >= 1;
-          const mult = c.multiple.toFixed(c.multiple >= 10 ? 0 : 1);
+          const handle = `@${c.handle}`;
+          // `mult` arrives pre-formatted ("2.4x") or NULL when the multiple is
+          // genuinely unmeasurable — no oracle price, or a call that predates a
+          // usable market cap. Null renders as "—", never as 1×, which would be
+          // a claim rather than a measurement.
+          const multNum = c.mult ? parseFloat(c.mult) : null;
+          const up = multNum != null && multNum >= 1;
           return (
             <div
-              key={c.id}
+              key={c.key}
               className="rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2"
             >
               <div className="flex items-center gap-2">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={pravatarFor(c.username, 72)}
+                  // A REAL caller's own avatar when the API gave us one;
+                  // pravatar only backs the seeded demo rows.
+                  src={c.avatarUrl ?? pravatarFor(c.handle, 72)}
                   alt=""
                   aria-hidden
                   loading="lazy"
@@ -4015,12 +4135,14 @@ export function TokenCalloutsPanel({
                   style={{ width: 34, height: 34 }}
                 />
                 <div className="min-w-0 flex-1 flex flex-col leading-tight">
-                  <span className="text-[13px] font-extrabold text-white truncate">
+                  {/* GREEN @handle (founder 2026-08-16). It was white; green is
+                      what the founder asked for and it matches the handle
+                      colour every other caller row in the app already uses. */}
+                  <span className="text-[13px] font-extrabold text-green-300 truncate">
                     {handle}
                   </span>
                   <span className="text-[10px] text-ink-500 tabular-nums truncate mt-0.5">
-                    Called at {fmtUsdCompact(c.calledAtMc)} MC ·{" "}
-                    {fmtAge(c.ageSec)}
+                    {c.price ? `Called at ${c.price} MC` : "Called"} · {c.time}
                   </span>
                 </div>
                 <span
@@ -4031,17 +4153,37 @@ export function TokenCalloutsPanel({
                       : "text-rose-300 border-rose-500/40 bg-rose-500/10"
                   )}
                 >
-                  {mult}×
+                  {c.mult ?? "—"}
                 </span>
                 <span
                   title="Diamonds earned on this callout"
                   className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold tabular-nums text-green-300/90"
                 >
                   <DiamondGlyph size={12} />
-                  {formatPoints(calculateCalloutReward(c.multiple))}
+                  {multNum != null ? formatPoints(calculateCalloutReward(multNum)) : "—"}
                 </span>
+                <CalloutHeartButton
+                  calloutId={c.key}
+                  handle={handle}
+                  // Seeded ids are `<mint>-call-N` and demo ids are
+                  // `demo-callout-…`; neither matches a Callout row, so neither
+                  // may POST. Only a real row can mint real diamonds.
+                  // Demo rows come back with `demo-callout-…` ids that match no
+                  // Callout row; hearting one must never POST, or a fabricated
+                  // caller would mint real diamonds.
+                  canPersist={!c.key.startsWith("demo-callout-")}
+                />
                 <ItemMenuBtn onOpen={(rect) => onOpenMenu(rect, handle)} />
               </div>
+              {/* THESIS / QUOTE — the caller's own words, when the row is a
+                  REAL callout. `deriveCallouts` is a seeded fixture and carries
+                  none, so this simply does not render there rather than
+                  inventing a thesis and attributing it to someone. */}
+              {c.note ? (
+                <p className="mt-1.5 text-[11.5px] leading-snug text-ink-300 line-clamp-3">
+                  {c.note}
+                </p>
+              ) : null}
             </div>
           );
         })}

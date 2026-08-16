@@ -109,6 +109,7 @@ model User {
   payments                Payment[]
   hostedStreams           StreamHost[]
   streamBans              StreamBan[]
+  calloutHearts           CalloutHeart[]    @relation("UserCalloutHearts")
   dexBoostPurchases       DexBoostPurchase[]
   ownedStreams            Stream[]                  @relation("StreamCreator")
   messages                ChatMessage[]
@@ -2871,7 +2872,14 @@ model Callout {
   createdAt  DateTime      @default(now())
   resolvedAt DateTime?
 
+  /// Denormalized count of CalloutHeart rows. Incremented inside the same
+  /// transaction as the heart, so it cannot drift from the rows it counts —
+  /// it exists so the drawer's callout list can render a number without an
+  /// aggregate per card.
+  heartCount Int @default(0)
+
   rewards       CalloutReward[]
+  hearts        CalloutHeart[]
   notifications Notification[]
 
   // Cooldown lookup (latest call per user) + resolver scan.
@@ -2881,6 +2889,36 @@ model Callout {
   // GET /api/callouts?mint= for the chart's callout bubbles. Without it
   // that query is an unindexed scan (subjectId is a loose string, not an FK).
   @@index([subjectKind, subjectId, createdAt])
+}
+
+// A heart on a callout. MINTS REAL DIAMONDS, so it is a durable row rather
+// than a counter bump: the row IS the cooldown and the farming ceiling.
+//
+// Modelled field-for-field on BountyHeart, deliberately — that is the shipped
+// engagement loop (1 diamond to the author, 1 to the hearter, self-hearts
+// blocked, one heart per hour per target, plus a cross-target hourly mint
+// ceiling). A second, subtly different heart implementation minting the same
+// currency is how one of them ends up with the farming hole the other closed.
+model CalloutHeart {
+  id String @id @default(cuid())
+
+  calloutId String
+  callout   Callout @relation(fields: [calloutId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation("UserCalloutHearts", fields: [userId], references: [id], onDelete: Cascade)
+
+  /// floor(Date.now() / 3_600_000) — the in-DB backstop for the 1-per-hour
+  /// wall. NOT the authority: it is a fixed wall-clock slot, so two hearts
+  /// straddling a boundary get different keys and both would insert. The
+  /// rolling check under the advisory lock is what actually enforces it.
+  hourBucket Int
+
+  createdAt DateTime @default(now())
+
+  @@unique([calloutId, userId, hourBucket])
+  @@index([calloutId, userId, createdAt])
+  @@index([userId, createdAt])
 }
 
 model CalloutReward {
