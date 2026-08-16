@@ -120,6 +120,38 @@ let autoIdx = 0;
 let currentRoomId: string | null = null;
 let seq = 0;
 
+/* ── IS THIS A REAL ROOM? ────────────────────────────────────────────────
+   DEMO_MODE alone is not enough to answer that, and the difference matters
+   more now than it used to. `NEXT_PUBLIC_DEMO_MODE=1` is set on beta, so
+   without this flag a REAL room — with real people typing real messages —
+   would also get the SEED conversation and a fabricated line pushed into it
+   every 2.4 seconds, interleaved with the genuine ones and indistinguishable
+   from them. Fake chatter in a demo space is furniture; in a live room it is
+   putting words in strangers' mouths.
+
+   Set by useRoomChat when it binds to a real stream. Module-scoped like the
+   rest of this store, and reset per room by resetLiveChatForRoom. */
+let realRoom = false;
+
+/** Mark the current room as server-backed: no seed, no ambient invention. */
+export function setLiveChatRealRoom(isReal: boolean): void {
+  if (realRoom === isReal) return;
+  realRoom = isReal;
+  if (isReal) {
+    stopStream();
+    // Drop any demo furniture that landed before the hook bound.
+    if (messages.length > 0 && messages === SEED) {
+      messages = EMPTY;
+      emit();
+    }
+  }
+}
+
+/** True when fabricated content is allowed (demo furniture, not a real room). */
+function demoFurnitureAllowed(): boolean {
+  return DEMO_MODE && !realRoom;
+}
+
 /**
  * Scope the log to a room. This store is module-scoped, so without this the
  * messages from the last room were still on screen after switching rooms
@@ -129,6 +161,9 @@ let seq = 0;
 export function resetLiveChatForRoom(roomId: string): void {
   if (currentRoomId === roomId) return;
   currentRoomId = roomId;
+  // `realRoom` is per-room state: the next room may be a demo space even if
+  // this one wasn't. useRoomChat re-asserts it on bind.
+  realRoom = false;
   messages = DEMO_MODE ? SEED : EMPTY;
   autoIdx = 0;
   seq = 0;
@@ -151,7 +186,8 @@ function startStream() {
   // room, and skipping it also stops a 2.4s interval that re-rendered
   // every subscriber (including a CLOSED drawer and a MINIMIZED room)
   // for the entire session.
-  if (!DEMO_MODE) return;
+  // ⚠️ AND NOT IN A REAL ROOM EVEN WITH THE FLAG ON — see `realRoom`.
+  if (!demoFurnitureAllowed()) return;
   if (timer) return;
   timer = setInterval(() => {
     const line = AUTO_LINES[autoIdx % AUTO_LINES.length];
@@ -181,9 +217,70 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** Append a message to the shared live chat — fires in the drawer AND overlay. */
-export function sendLiveChat(msg: Omit<LiveChatMsg, "id">) {
-  push({ ...msg, id: `me-${seq++}` });
+/** Append a message to the shared live chat — fires in the drawer AND overlay.
+ *
+ *  Returns the id it assigned, so a caller that is sending to a SERVER can
+ *  reconcile this optimistic row against the real one later (see
+ *  reconcileLiveChat / dropLiveChat). Demo surfaces ignore the return value
+ *  and behave exactly as before. */
+export function sendLiveChat(msg: Omit<LiveChatMsg, "id">): string {
+  const id = `me-${seq++}`;
+  push({ ...msg, id });
+  return id;
+}
+
+/* ── SERVER RECONCILIATION ───────────────────────────────────────────────
+   Three operations, and the split exists because an optimistic message has
+   three possible fates: it is acknowledged (becomes the server's row), it
+   fails (must disappear rather than linger as a message that reached nobody),
+   or it is overtaken by its own broadcast echo (must not appear twice). */
+
+/** Replace the whole log — used to seed server history on room open. */
+export function seedLiveChat(next: LiveChatMsg[]): void {
+  messages = next.length > CAP ? next.slice(next.length - CAP) : next;
+  emit();
+}
+
+/** Append a SERVER message, ignoring one we already hold.
+ *
+ *  ⚠️ THE DEDUPE IS LOAD-BEARING, not defensive tidiness. The sender's own
+ *  POST comes back to them a second time over the broadcast channel, so
+ *  without an id check every message you send renders twice in your own
+ *  drawer — once optimistically, once as the echo. */
+export function upsertLiveChat(msg: LiveChatMsg): void {
+  if (messages.some((m) => m.id === msg.id)) return;
+  push(msg);
+}
+
+/** Swap an optimistic row for the server's, in place.
+ *
+ *  In place, NOT remove-then-append: the message keeps its position in the
+ *  log, so a reply that arrived while the POST was in flight doesn't get
+ *  jumped over when the ack lands. */
+export function reconcileLiveChat(tempId: string, real: LiveChatMsg): void {
+  const i = messages.findIndex((m) => m.id === tempId);
+  if (i === -1) {
+    upsertLiveChat(real);
+    return;
+  }
+  // The echo may have beaten the ack here — if the real row is already in the
+  // log, the optimistic one is simply removed rather than duplicated.
+  if (messages.some((m) => m.id === real.id)) {
+    messages = messages.filter((m) => m.id !== tempId);
+  } else {
+    const next = [...messages];
+    next[i] = real;
+    messages = next;
+  }
+  emit();
+}
+
+/** Remove an optimistic row whose send failed. */
+export function dropLiveChat(tempId: string): void {
+  const next = messages.filter((m) => m.id !== tempId);
+  if (next.length === messages.length) return;
+  messages = next;
+  emit();
 }
 
 /** Subscribe a component to the shared live-chat log. */
@@ -192,7 +289,11 @@ export function useLiveChat(): LiveChatMsg[] {
     subscribe,
     () => messages,
     // Server snapshot must match the client's initial state or hydration
-    // mismatches; both are empty outside DEMO_MODE.
+    // mismatches; both are empty outside DEMO_MODE. Deliberately still keyed
+    // on DEMO_MODE alone and NOT on `realRoom`: `realRoom` is set by a client
+    // effect after mount, so folding it in here would make the server and the
+    // first client render disagree — the exact hydration bug the round-33 note
+    // above records. The real room's seed is cleared on bind instead.
     () => (DEMO_MODE ? SEED : EMPTY)
   );
 }

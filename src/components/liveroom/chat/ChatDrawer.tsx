@@ -217,6 +217,7 @@ export function ChatDrawer({
   onKick,
   onBan,
   canBan = false,
+  onSendMessage,
   fastChatOn = false,
   onToggleFastChat,
 }: {
@@ -256,6 +257,9 @@ export function ChatDrawer({
    *  `tab === "requests" && isHost` gate that already wraps this roster. */
   onKick: (userId: string) => void;
   onBan: (userId: string) => void;
+  /** REAL chat send (useRoomChat). Omitted in demo spaces → the composer
+   *  keeps its local-only append. See LiveChatTab's note. */
+  onSendMessage?: (body: string) => void | Promise<void>;
   /** Creator-only, mirroring the server. See RequestsTab's note. */
   canBan?: boolean;
 }) {
@@ -528,7 +532,12 @@ export function ChatDrawer({
 
             {/* Tab content. */}
             {tab === "live" && (
-              <LiveChatTab currentUser={currentUser} open={open} bag={bag} />
+              <LiveChatTab
+                currentUser={currentUser}
+                open={open}
+                bag={bag}
+                onSendMessage={onSendMessage}
+              />
             )}
             {tab === "stage" && canSeeStage && (
               <StageChatTab
@@ -570,9 +579,16 @@ export function LiveChatTab({
   currentUser,
   open,
   bag,
+  onSendMessage,
 }: {
   currentUser: CurrentUser;
   open: boolean;
+  /** REAL send, from useRoomChat: optimistic append → POST → reconcile.
+   *
+   *  Omitted in demo spaces and in the cue-card review catalog, where the
+   *  composer falls back to the local-only append that used to be the only
+   *  behaviour. Passing it is what makes a message reach anyone else. */
+  onSendMessage?: (body: string) => void | Promise<void>;
   /** The drawer shell's checkpoint. This tab is UNMOUNTED while the drawer is
    *  closed (that is how a closed drawer stops rendering + stops subscribing to
    *  the live-chat stream), so the draft, the reply target and the scroll
@@ -682,13 +698,30 @@ export function LiveChatTab({
     // Sending is an explicit "take me to the newest" — re-pin even if the
     // reader had scrolled back, so your own message is never off screen.
     stuckToBottom.current = true;
-    sendLiveChat({
-      username: currentUser.username,
-      avatarUrl: currentUser.avatarUrl,
-      badges: currentUser.badges,
-      body,
-      replyTo: reply ?? undefined,
-    });
+
+    /* ── ONE COMPOSER, TWO DESTINATIONS ──────────────────────────────────
+       In a REAL room `onSendMessage` is useRoomChat's send: optimistic
+       append, POST, reconcile against the server's row (and remove it again
+       if the send fails). In a demo space there is no server, so this falls
+       back to the local-only append that used to be the ONLY behaviour.
+
+       ⚠️ `replyTo` is deliberately kept on the local path only. The chat
+       route's schema is `{ body }` — it has no reply column — so threading a
+       reply through it would render a quote locally that no other person in
+       the room can see. Rather than invent a half-feature, the reply chrome
+       stays exactly as designed and the message itself sends as its body;
+       real threading needs a schema change, not a client trick. */
+    if (onSendMessage) {
+      void onSendMessage(body);
+    } else {
+      sendLiveChat({
+        username: currentUser.username,
+        avatarUrl: currentUser.avatarUrl,
+        badges: currentUser.badges,
+        body,
+        replyTo: reply ?? undefined,
+      });
+    }
     setDraft("");
     setReply(null);
   };
