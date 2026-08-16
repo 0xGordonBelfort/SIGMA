@@ -31,6 +31,7 @@ import { DEMO_MODE } from "@/lib/demoMode";
 // inside it instead of a second, parallel cohort.
 import { getPersonaByHandle } from "@/lib/mock-content";
 import { resetLiveChatForRoom } from "./chat/liveChatStore";
+import { useRoomChat } from "./hooks/useRoomChat";
 import { useRoomConnection } from "./hooks/useRoomConnection";
 import { RoomAudioProvider } from "./RoomAudioProvider";
 import { describeAudioFailure } from "./audioCopy";
@@ -1634,6 +1635,24 @@ export function NewLiveRoomPreview({
      The CREATOR is filtered out on purpose: they render as `currentHost`, not
      as a stage row, and the moderation route refuses to act on them anyway —
      listing them would offer a Kick button that can only ever 400. */
+  /* ── REAL CHAT ───────────────────────────────────────────────────────────
+     Same `moderationLive` gate as the roster and the moderation actions: a
+     real stream id gets the server-backed chat (history + broadcast + POST),
+     a demo `space-` room keeps the local log and its fixture cast.
+
+     Binding this also switches liveChatStore out of demo-furniture mode, so a
+     real room stops seeding a fabricated conversation and stops pushing an
+     invented line every 2.4s — which is live behaviour today, because
+     NEXT_PUBLIC_DEMO_MODE=1 is set on beta. */
+  const roomChat = useRoomChat(roomId ?? null, {
+    enabled: moderationLive,
+    // Only the optimistic row's author — the SERVER decides who actually
+    // wrote the message, so this can never be used to post as someone else.
+    viewer: currentUser
+      ? { username: currentUser.username, avatarUrl: currentUser.avatarUrl }
+      : null,
+  });
+
   const hydrateStage = useCallback(async () => {
     if (!moderationLive || !roomId) return;
     try {
@@ -3025,6 +3044,7 @@ export function NewLiveRoomPreview({
               onToggleVideo={toggleVideo}
               onToggleMute={toggleMute}
               onRemoveFromStage={removeFromStage}
+              onSendMessage={moderationLive ? roomChat.send : undefined}
               onKick={kickFromRoom}
               onBan={banFromRoom}
               // Ban is creator-only on the server (moderation route's
