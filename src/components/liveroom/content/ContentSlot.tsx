@@ -172,6 +172,9 @@ import type { DeckTarget } from "../decks/deckTarget";
 import { useLiveChat } from "../chat/liveChatStore";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+// THE app's one creator hover bubble (Follow + profile link) — the same one
+// the cue cards and the timeline callout header mount.
+import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
 import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 // THE shared callouts reader — the same hook the trade view and every other
 // callout surface uses. See the panel's note on why this is not a local fetch.
@@ -4132,50 +4135,51 @@ export function TokenCalloutsPanel({
               key={c.key}
               className="rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2"
             >
+              {/* ── TOP LEFT: WHAT WAS CALLED ───────────────────────────────
+                  The token leads the card (founder 2026-08-16). It used to be
+                  the caller's avatar here, which made every row look like a
+                  post by a person rather than a call on a token — and in the
+                  recent feed, where consecutive rows are different tokens, the
+                  token is the first thing a reader needs.
+                  Hover on the graphic OR the ticker opens the same profile
+                  bubble the cue cards use. */}
               <div className="flex items-center gap-2">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  // A REAL caller's own avatar when the API gave us one;
-                  // pravatar only backs the seeded demo rows.
-                  src={c.avatarUrl ?? pravatarFor(c.handle, 72)}
-                  alt=""
-                  aria-hidden
-                  loading="lazy"
-                  decoding="async"
-                  className="shrink-0 rounded-md object-cover bg-ink-900"
-                  style={{ width: 34, height: 34 }}
-                />
-                <div className="min-w-0 flex-1 flex flex-col leading-tight">
-                  {/* GREEN @handle (founder 2026-08-16). It was white; green is
-                      what the founder asked for and it matches the handle
-                      colour every other caller row in the app already uses. */}
-                  <div className="flex items-baseline gap-1.5 min-w-0">
-                    <span className="text-[13px] font-extrabold text-green-300 truncate">
-                      {handle}
+                <CreatorProfileHoverBubble
+                  creator={{
+                    handle: (c.subjectName ?? "").replace(/^\$/, ""),
+                    avatarUrl: c.tokenImageUrl,
+                    isReal: true,
+                  }}
+                  className="inline-flex min-w-0 shrink items-center gap-2"
+                >
+                  {c.tokenImageUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={c.tokenImageUrl}
+                      alt=""
+                      aria-hidden
+                      loading="lazy"
+                      decoding="async"
+                      className="shrink-0 rounded-lg object-cover bg-ink-900"
+                      style={{ width: 38, height: 38 }}
+                    />
+                  ) : (
+                    /* No artwork → a lettered tile, never a broken image. */
+                    <span
+                      aria-hidden
+                      className="shrink-0 inline-flex items-center justify-center rounded-lg bg-ink-800 text-[15px] font-extrabold text-ink-300"
+                      style={{ width: 38, height: 38 }}
+                    >
+                      {(c.subjectName ?? "?").replace(/^\$/, "").slice(0, 1)}
                     </span>
-                    {/* WHICH TOKEN THIS CALL IS ABOUT (founder 2026-08-16:
-                        "we must see the token name and info along with the
-                        caller"). Load-bearing in the RECENT feed, where
-                        consecutive rows are different tokens and a card
-                        without it is a claim about nothing in particular.
-                        Callout.subjectName — the label captured at call
-                        time — so it names the token as it was called. */}
-                    {c.subjectName ? (
-                      <span className="shrink-0 text-[11px] font-extrabold text-white/85 truncate">
-                        {c.subjectName}
-                      </span>
-                    ) : null}
-                  </div>
-                  {/* ⚠️ THE TIMESTAMP ONLY. The market cap moved OUT of this
-                      dim sub-line and onto its own bright row below (founder
-                      2026-08-16: "make the market cap and percentage gain much
-                      more visible — the current text is too dark"). It was
-                      10px ink-500, the faintest type on the card, carrying the
-                      one number the card exists to report. */}
-                  <span className="text-[10px] text-ink-500 tabular-nums truncate mt-0.5">
-                    {c.time}
+                  )}
+                  <span className="text-[15px] font-extrabold text-white truncate">
+                    {c.subjectName ?? "—"}
                   </span>
-                </div>
+                </CreatorProfileHoverBubble>
+                <span className="ml-auto shrink-0 text-[10px] text-ink-500 tabular-nums">
+                  {c.time}
+                </span>
                 <ItemMenuBtn onOpen={(rect) => onOpenMenu(rect, handle)} />
               </div>
 
@@ -4279,7 +4283,33 @@ export function TokenCalloutsPanel({
                     <span className="font-semibold text-ink-500">earned</span>
                   </span>
                 ) : null}
-                <div className="ml-auto shrink-0">
+                {/* ── WHO CALLED IT — bottom right, left of the heart ──────
+                    Same hover bubble as the token above, so both identities on
+                    the card behave the same way on hover and both route to a
+                    profile. */}
+                <CreatorProfileHoverBubble
+                  creator={{
+                    handle: c.handle,
+                    avatarUrl: c.avatarUrl,
+                    isReal: true,
+                  }}
+                  className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={c.avatarUrl ?? pravatarFor(c.handle, 48)}
+                    alt=""
+                    aria-hidden
+                    loading="lazy"
+                    decoding="async"
+                    className="shrink-0 rounded-md object-cover bg-ink-900"
+                    style={{ width: 18, height: 18 }}
+                  />
+                  <span className="text-[11.5px] font-extrabold text-green-300 truncate">
+                    {handle}
+                  </span>
+                </CreatorProfileHoverBubble>
+                <div className="shrink-0">
                   <CalloutHeartButton
                     calloutId={c.key}
                     handle={handle}

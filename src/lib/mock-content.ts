@@ -1261,6 +1261,7 @@ export interface MockMintCallout {
    *  mirroring Callout.subjectName on the real rows so one card renders both. */
   subjectName: string | null;
   mint: string;
+  tokenImageUrl: string | null;
   hasPosition: null;
   positionUsd: null;
   pnlUsd: null;
@@ -1321,6 +1322,9 @@ export function demoCalloutsForMint(mint: string): MockMintCallout[] {
           // carry, so the card renders one way for both.
           subjectName: `$${entry.ticker}`,
           mint,
+          // The demo cohort has no launch row; the card falls back to a
+          // lettered tile, exactly as it does for a real token with no art.
+          tokenImageUrl: null,
           hasPosition: null,
           positionUsd: null,
           pnlUsd: null,

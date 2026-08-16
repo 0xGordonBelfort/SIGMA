@@ -107,7 +107,13 @@ export async function GET(req: Request) {
   // The live cap the multiple is measured against. Null when the indexer has no
   // USD price (oracle down) — the multiple is then genuinely unknown, not 1x.
   const launch = await prisma.tokenLaunch
-    .findUnique({ where: { mint }, select: { marketCapUsd: true } })
+    .findUnique({
+      where: { mint },
+      // imageUrl: the card leads with the TOKEN graphic now, so the read that
+      // already fetches the live cap carries the artwork too rather than
+      // adding a second round trip per row.
+      select: { marketCapUsd: true, imageUrl: true },
+    })
     .catch(() => null);
   const currentMcapUsd =
     launch?.marketCapUsd != null ? Number(launch.marketCapUsd) : null;
@@ -131,6 +137,7 @@ export async function GET(req: Request) {
       quote: r.quote,
       subjectName: r.subjectName,
       mint,
+      tokenImageUrl: launch?.imageUrl ?? null,
       // No position store exists — see the header note.
       hasPosition: null,
       positionUsd: null,
