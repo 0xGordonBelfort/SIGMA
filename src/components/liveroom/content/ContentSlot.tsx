@@ -4123,6 +4123,10 @@ export function TokenCalloutsPanel({
           // a claim rather than a measurement.
           const multNum = c.mult ? parseFloat(c.mult) : null;
           const up = multNum != null && multNum >= 1;
+          // % since the call. A 1× multiple is 0% — the same measurement, the
+          // other unit — so this is derived from `multNum` rather than fetched
+          // or recomputed from caps, which would let the two drift.
+          const pctSinceCall = multNum != null ? (multNum - 1) * 100 : null;
           return (
             <div
               key={c.key}
@@ -4167,16 +4171,44 @@ export function TokenCalloutsPanel({
                   multiple keeps its tinted pill — it is the card's verdict —
                   but at 14px against the old 12px, and the cap now reads as a
                   value with a caption rather than as a caption. */}
-              <div className="mt-1.5 flex items-baseline gap-2">
+              <div className="mt-1.5 flex items-baseline gap-1.5">
+                {/* ⚠️ "CALLED AT", NOT "MCap" (founder 2026-08-16). The bare
+                    label was ambiguous on a card that also reports a multiple:
+                    it reads as the token's CURRENT cap, when it is the cap at
+                    the moment of the call — the baseline the whole row is
+                    measured from. Saying so is the difference between a number
+                    and a claim. */}
                 <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
-                  MCap
+                  Called at
                 </span>
                 <span className="text-[15px] font-extrabold tabular-nums text-white truncate">
                   {c.price ?? "—"}
                 </span>
+                {/* SINCE THE CALL — the same measurement the multiple carries,
+                    in the unit people actually quote gains in. 2.4x IS +140%;
+                    both are shown because the multiple is the app's own
+                    vocabulary (it drives the reward) and the percentage is
+                    everyone else's. Derived, never a second source: one is
+                    literally (m − 1) × 100 of the other, so they cannot
+                    disagree. Absent when the multiple is unmeasurable. */}
+                {pctSinceCall != null ? (
+                  <span
+                    className={cn(
+                      "ml-auto shrink-0 text-[13px] font-extrabold tabular-nums",
+                      up ? "text-green-300" : "text-rose-300"
+                    )}
+                  >
+                    {pctSinceCall >= 0 ? "+" : ""}
+                    {Math.abs(pctSinceCall) >= 100
+                      ? Math.round(pctSinceCall)
+                      : pctSinceCall.toFixed(1)}
+                    %
+                  </span>
+                ) : null}
                 <span
                   className={cn(
-                    "ml-auto shrink-0 text-[14px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg",
+                    "shrink-0 text-[14px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg",
+                    pctSinceCall == null && "ml-auto",
                     up
                       ? "text-green-300 bg-green-500/[0.16]"
                       : "text-rose-300 bg-rose-500/[0.16]"
