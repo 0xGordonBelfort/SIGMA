@@ -20,6 +20,8 @@
 // (Pinned + Super Chat content now live in the pull-down ContentDrawer.)
 
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useRouter } from "next/navigation";
+import { terminalLinks } from "@/lib/terminal/source";
 import { BondingBar } from "@/components/launchpad/tradeViewV2/BondingBar";
 import { bondingPctOf } from "@/lib/clip-studio";
 import {
@@ -3977,7 +3979,6 @@ function CalloutHeartButton({
 }) {
   const rewards = useDiamondRewards();
   const btnRef = useRef<HTMLButtonElement>(null);
-  const chipRef = useRef<HTMLSpanElement>(null);
   const [hearted, setHearted] = useState(false);
 
   const fire = () => {
@@ -3992,7 +3993,14 @@ function CalloutHeartButton({
     if (heartRect && claimHeartReward(heartRewardKey("callout", calloutId, null))) {
       rewards?.rewardFromHeart({
         heartRect,
-        diamondRect: chipRef.current?.getBoundingClientRect() ?? null,
+        /* NULL, and deliberately. This argument is the card's OWN ◆ counter —
+           the first diamond's destination — and the bus documents that a
+           surface without one must pass null "rather than aimed back at the
+           heart". The only candidate here was a ref on the heart's own glyph,
+           INSIDE the heart button, which made the diamond fly to itself. The
+           callout card has no ◆ counter (the ◆ on it is a static "earned"
+           figure, not a live balance), so that leg is skipped. */
+        diamondRect: null,
         // No creator element on this row to fly to — the handle is the closest
         // thing, and it is inside the same card, so the bus skips that leg
         // rather than aiming at something arbitrary.
@@ -4029,7 +4037,7 @@ function CalloutHeartButton({
           : "text-ink-500 hover:text-rose-300 hover:bg-white/[0.06]"
       )}
     >
-      <span ref={chipRef} className="inline-flex">
+      <span className="inline-flex">
         <Heart size={13} fill={hearted ? "currentColor" : "none"} />
       </span>
     </button>
@@ -4050,6 +4058,8 @@ type PanelCallout = {
 export function TokenCalloutsPanel({
   token,
   onOpenMenu,
+  onOpenToken,
+  pendingMint,
 }: {
   /** The token in view, or NULL to show recent calls across every token
    *  (founder 2026-08-16). Null is a MODE, not a missing prop: the panel is
@@ -4057,6 +4067,26 @@ export function TokenCalloutsPanel({
    *  "nothing selected" is a state worth rendering rather than an error. */
   token: FakeSigmaLaunch | null;
   onOpenMenu: (rect: DOMRect, label: string) => void;
+  /* ── THE CARD BODY'S CLICK (founder 2026-08-16) ───────────────────────────
+     "Clicking anywhere on a callout card except the heart button, three-dot
+      menu, or any hover bubble should link that token, open its chart in the
+      DEX drawer, and close the callouts panel."
+
+     Handed UP to the drawer rather than done here, for one hard reason: the
+     successful click is itself what UNMOUNTS this panel (the drawer's body
+     renders `detail` ahead of the tab), so any resolve-state kept locally
+     would evaporate mid-flight. The drawer owns the sequence; this panel only
+     reports which mint was tapped.
+
+     OPTIONAL, and omission is the gate: the two non-drawer mounts of this
+     panel (ContentSlot's own preview and the cue-card review catalog) pass
+     nothing and stay completely inert — no role, no tabIndex, no pointer
+     cursor. */
+  onOpenToken?: (mint: string) => void;
+  /** The mint whose chart is being resolved right now. Resolution can take a
+   *  real network round trip, and a card that looks inert for its duration
+   *  reads as a dead tap — so the tapped card says it is working. */
+  pendingMint?: string | null;
 }) {
   /* ── THE APP'S OWN CALLOUT SYSTEM, NOT A SECOND ONE ─────────────────────
      Founder 2026-08-16: "pipe directly into our existing callout system —
@@ -4074,6 +4104,11 @@ export function TokenCalloutsPanel({
      with it off. Real callers or an honest empty state; no third option. */
   const { rows, loading, error } = useTv2CalloutsFeed(token?.mint ?? null);
   const callouts = rows;
+  /* Both bubbles navigate. router.push, not <Link>: this card is a
+     role="button" region, and a real <a> inside it is the nested-interactive
+     trap this repo already documents. Same call SpeakerTile makes from inside
+     the room (SpeakerTile.tsx:86). */
+  const router = useRouter();
 
   /* Loading / error / empty are STATED, not papered over with fixtures — the
      same rule the rest of the callout surfaces follow. An empty list here is
@@ -4130,10 +4165,76 @@ export function TokenCalloutsPanel({
           // other unit — so this is derived from `multNum` rather than fetched
           // or recomputed from caps, which would let the two drift.
           const pctSinceCall = multNum != null ? (multNum - 1) * 100 : null;
+          // Both halves required: a host that wired the callback, and a row
+          // that actually knows which token it is about.
+          const interactive = !!onOpenToken && !!c.mint;
+          const pending = interactive && pendingMint === c.mint;
           return (
             <div
               key={c.key}
-              className="rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2"
+              /* ── CARD BODY = OPEN THE CALLED TOKEN ─────────────────────────
+                 Interactive only when the host wired `onOpenToken` AND the row
+                 knows its mint. A row without a mint stays inert rather than
+                 guessing from the ticker: two launches can share a ticker, and
+                 charting the wrong one under a bolt armed to buy it is worse
+                 than not responding to the tap.
+
+                 A <div role="button">, never a <button>: the card CONTAINS
+                 real buttons (♥, ⋯) and a nested button is invalid markup that
+                 hydrates badly — the trap this repo hit before. */
+              {...(interactive
+                ? {
+                    role: "button" as const,
+                    tabIndex: 0,
+                    "aria-label": `Open ${
+                      c.tokenName ?? c.tokenTicker ?? "token"
+                    } chart`,
+                    "aria-busy": pending || undefined,
+                  }
+                : {})}
+              onClick={
+                interactive
+                  ? (e) => {
+                      /* ⚠️ THE PORTAL GUARD, AND IT IS LOAD-BEARING. The hover
+                         bubbles render their profile card through createPortal
+                         into document.body. That escapes the DOM tree but NOT
+                         React's synthetic event system — a click on the card's
+                         Follow button still propagates along the REACT tree to
+                         this handler. It is not a DOM descendant of this div,
+                         so contains() is false and the click is rejected.
+                         (Same idiom as PostCard.tsx:752 and FeedTabs.tsx:948.)
+
+                         The ♥ and ⋯ stop propagation at the source, so they
+                         never arrive here at all. */
+                      if (!e.currentTarget.contains(e.target as Node)) return;
+                      /* A drag that SELECTS the caller's thesis ends as a
+                         click on this card. Opening a chart out from under a
+                         half-made selection — and, for a host, retargeting the
+                         room with it — is not what that gesture asked for. */
+                      if (!window.getSelection()?.isCollapsed) return;
+                      onOpenToken?.(c.mint!);
+                    }
+                  : undefined
+              }
+              onKeyDown={
+                interactive
+                  ? (e) => {
+                      // Enter on a focused ♥ or ⋯ must heart / open the menu,
+                      // NOT also open the chart. Neither stops keyboard
+                      // propagation, so the card checks the target itself.
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key !== "Enter" && e.key !== " ") return;
+                      e.preventDefault();
+                      onOpenToken?.(c.mint!);
+                    }
+                  : undefined
+              }
+              className={cn(
+                "rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2",
+                interactive &&
+                  "cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70",
+                pending && "opacity-60"
+              )}
             >
               {/* ── TOP LEFT: WHAT WAS CALLED ───────────────────────────────
                   The token leads the card (founder 2026-08-16). It used to be
@@ -4153,6 +4254,31 @@ export function TokenCalloutsPanel({
                     avatarUrl: c.tokenImageUrl,
                     isReal: true,
                   }}
+                  /* ⚠️ THIS HANDLE IS A TICKER, NOT A USERNAME. The shared
+                     hover card otherwise renders a `/profile/<handle>` anchor
+                     (TradeViewV2.tsx:371), and `/profile/WIF` is a guaranteed
+                     404 — the profile route does a bare username lookup and
+                     calls notFound(). Dropping the anchor is the honest
+                     option; a token has no user profile to link to. */
+                  handleIsResolved={false}
+                  /* ── TOKEN IDENTITY → THE TOKEN'S OWN PAGE ────────────────
+                     Founder 2026-08-16 asked a bubble click to open "that
+                     person's profile" instead of the card action. A token is
+                     not a person and has NO profile in this app, so the honest
+                     equivalent is its community page — `/c/<mint>`, which
+                     source.ts documents as 1:1 with the mint and is where a
+                     token's identity actually lives. Built through
+                     terminalLinks rather than by hand, as that file requires.
+
+                     Not the token's CREATOR either: the wire carries a wallet
+                     address, not a handle (serialize.ts:82), the relation is
+                     nullable, and every fixture creator name is invented — so
+                     there is no real person to route to. */
+                  onActivate={
+                    c.mint
+                      ? () => router.push(terminalLinks.community(c.mint!))
+                      : undefined
+                  }
                   className="inline-flex min-w-0 shrink items-center gap-2"
                 >
                   {c.tokenImageUrl ? (
@@ -4316,6 +4442,14 @@ export function TokenCalloutsPanel({
                     avatarUrl: c.avatarUrl,
                     isReal: true,
                   }}
+                  /* The caller IS a person, and `handle` is their real
+                     User.username on both callout routes — so this is the one
+                     bubble on the card whose profile link is genuine, and the
+                     click goes straight there. /profile is a dock-hosted
+                     route, so a docked room stays docked across it. */
+                  onActivate={() =>
+                    router.push(`/profile/${encodeURIComponent(c.handle)}`)
+                  }
                   className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5"
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
