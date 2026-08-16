@@ -24,7 +24,25 @@ export async function GET(
     where: { id },
     include: {
       creator: { select: PUBLIC_USER_SELECT },
-      hosts: { include: { user: { select: PUBLIC_USER_SELECT } } },
+      // ⚠️ `select`, NOT `include` — and the difference is a privacy one.
+      // `include` on this relation returns EVERY StreamHost scalar, and this
+      // route is deliberately unauthenticated (viewers hit it before joining).
+      // StreamHost gained `mutedAt` with the moderation work, so an `include`
+      // here would publish "who has been force-muted in this space" to anyone
+      // who can guess a stream id. Moderation state belongs behind the
+      // host-gated GET /api/streams/[id]/moderation, which is where the live
+      // room's roster reads it from.
+      hosts: {
+        select: {
+          id: true,
+          streamId: true,
+          userId: true,
+          slot: true,
+          joinedAt: true,
+          leftAt: true,
+          user: { select: PUBLIC_USER_SELECT },
+        },
+      },
       coHostInvites: {
         where: { status: "PENDING" },
         include: {

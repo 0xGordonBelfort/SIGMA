@@ -1582,10 +1582,23 @@ export function NewLiveRoomPreview({
   const [speakRequests, setSpeakRequests] = useState<SpeakRequest[]>(
     DEMO_MODE ? SEED_REQUESTS : []
   );
-  // Everyone on stage (NOT the host), each with INDEPENDENT flags. Juno = a
-  // co-host, Aria = a speaker.
+  /* ── IS THIS A REAL SPACE, OR DEMO FURNITURE? ────────────────────────────
+     Hoisted above the stage state because the SEED depends on it. Same
+     `space-` prefix test the reactions and ads persistence already use: an
+     embedded room with a real stream id is a real space; the standalone
+     preview and `space-…` demo rooms are not. */
+  const moderationLive =
+    embedded && typeof roomId === "string" && !roomId.startsWith("space-");
+
+  /* Everyone on stage (NOT the host), each with INDEPENDENT flags.
+     ⚠️ THE FIXTURE SEED IS FOR DEMO SURFACES ONLY, AND THAT MATTERS NOW.
+     In a REAL space this hydrates from the server (see the effect below), and
+     seeding invented people first would flash two strangers into the roster
+     and — far worse — offer them as Kick/Ban targets whose userIds
+     ("u-junodelta") belong to nobody. Real spaces therefore start EMPTY and
+     fill from the host rows. */
   const [stage, setStage] = useState<StageParticipant[]>(
-    DEMO_MODE
+    DEMO_MODE && !moderationLive
       ? [
           // Seeded video-ON so the Video content mode shows a populated
           // 3-tile grid (host + Juno + Aria) out of the box.
@@ -1594,6 +1607,98 @@ export function NewLiveRoomPreview({
         ]
       : []
   );
+
+  /* ── HYDRATE THE STAGE FROM THE SERVER'S HOST ROWS ───────────────────────
+     The roster used to be fixtures in every room, which is what made the
+     Kick/Ban controls undeliverable: they posted synthetic ids that matched
+     no User row. This is the other half of that feature.
+
+     GET /api/streams/[id] already returns `hosts` with a PUBLIC_USER_SELECT
+     join, so there is no new endpoint here — and because that route is
+     deliberately unauthenticated it returns only public columns, which is
+     exactly the set a roster row renders.
+
+     WHICH FLAGS COME FROM WHERE, because they do not all have the same
+     authority:
+       · muted  — SERVER. `mutedAt != null` is the durable force-mute the
+                  moderation route writes. Reading it here is what makes a
+                  reload show who is actually silenced instead of resetting
+                  everyone to "unmuted".
+       · cohost — SERVER, and always true: StreamHost IS the co-host row in
+                  this schema ("up to 4 equal hosts"). There is no
+                  speaker-vs-co-host column to read.
+       · video  — LOCAL. A presentation choice with no server counterpart, so
+                  a prior value is preserved across refetches rather than
+                  being reset to false under someone mid-broadcast.
+
+     The CREATOR is filtered out on purpose: they render as `currentHost`, not
+     as a stage row, and the moderation route refuses to act on them anyway —
+     listing them would offer a Kick button that can only ever 400. */
+  const hydrateStage = useCallback(async () => {
+    if (!moderationLive || !roomId) return;
+    try {
+      /* TWO SOURCES, ON PURPOSE.
+         · /api/streams/[id]      — public, unauthenticated: who is on stage,
+                                    with public profile columns only.
+         · …/moderation (GET)     — host-gated: who is force-muted. `mutedAt`
+                                    is deliberately NOT in the public payload
+                                    (see that route's `select` note), so mute
+                                    state has to come from here. A non-host
+                                    gets 403 and simply has no mute overlay —
+                                    which is correct, because the roster's
+                                    moderation controls are host-only anyway. */
+      const [streamRes, modRes] = await Promise.all([
+        fetch(`/api/streams/${roomId}`),
+        fetch(`/api/streams/${roomId}/moderation`).catch(() => null),
+      ]);
+      if (!streamRes.ok) return;
+      const json = await streamRes.json();
+
+      // ⚠️ THE PAYLOAD IS WRAPPED: { stream: { …, hosts: [] } }. Reading
+      // `json.hosts` here silently yielded [] — an empty roster with no error
+      // anywhere, which is exactly the failure that looks like "the feature
+      // does nothing" rather than "the feature is broken".
+      const stream = json?.stream ?? json;
+      const rows: any[] = Array.isArray(stream?.hosts) ? stream.hosts : [];
+      const creatorId: string | null = stream?.creatorId ?? null;
+
+      let mutedIds = new Set<string>();
+      if (modRes && modRes.ok) {
+        const mod = await modRes.json().catch(() => null);
+        mutedIds = new Set(
+          (mod?.mutedSpeakers ?? []).map((m: any) => m.userId)
+        );
+      }
+
+      setStage((prev) =>
+        rows
+          .filter((h) => h?.user?.username && h.userId !== creatorId)
+          .map((h) => {
+            const prior = prev.find((p) => p.host.userId === h.userId);
+            return {
+              host: {
+                userId: h.userId,
+                username: h.user.username,
+                displayName: h.user.displayName ?? null,
+                avatarUrl: h.user.avatarUrl ?? null,
+                isCreator: false,
+                badges: prior?.host.badges,
+              },
+              cohost: true,
+              video: prior?.video ?? false,
+              muted: mutedIds.has(h.userId),
+            } satisfies StageParticipant;
+          })
+      );
+    } catch {
+      // Offline / transient — keep whatever the roster already shows rather
+      // than blanking a host's stage list on one failed poll.
+    }
+  }, [moderationLive, roomId]);
+
+  useEffect(() => {
+    void hydrateStage();
+  }, [hydrateStage]);
   // Which participant is the room host (hand-off flips this). A joined
   // embedded room seeds the REAL host from the opener's meta — the viewer is
   // the host only in their own room (key={roomId} remounts per room, so the
@@ -2016,8 +2121,8 @@ export function NewLiveRoomPreview({
      is the ONLY behaviour in demo/mock spaces, which have no stream row to
      moderate. `moderationLive` is what tells those apart — the same
      `space-` prefix test the reactions and ads persistence already use. */
-  const moderationLive =
-    embedded && typeof roomId === "string" && !roomId.startsWith("space-");
+  // (`moderationLive` is declared up with the stage state — the seed depends
+  // on it.)
 
   const callModeration = useCallback(
     async (body: Record<string, unknown>) => {
@@ -2071,12 +2176,19 @@ export function NewLiveRoomPreview({
               : "Saved — but it could not be applied to the live room.\n\nThe change is recorded and will take effect when they next reconnect. Until then they may still be connected with their current permissions."
           );
         }
+        /* RECONCILE. The optimistic edit above was a guess about what the
+           server would do; this replaces it with what the server actually
+           did. It matters most for the cases the client cannot model: a kick
+           or ban deletes the host row (so the person leaves the roster for
+           real, not just locally), and a mute writes `mutedAt` (so the glyph
+           survives a reload instead of resetting to unmuted). */
+        void hydrateStage();
         return json;
       } catch {
         return null;
       }
     },
-    [moderationLive, roomId]
+    [moderationLive, roomId, hydrateStage]
   );
 
   /* Optimistic, but NOT credulous: if the server refuses (a co-host trying a
@@ -2126,13 +2238,17 @@ export function NewLiveRoomPreview({
         const json = await res.json().catch(() => null);
         if (!res.ok) {
           console.warn("[liveroom/moderation] removeFromStage", json?.error ?? res.status);
+          // The demotion did NOT happen — put them back rather than leaving
+          // the roster claiming a change the server rejected.
+          void hydrateStage();
           return;
         }
         if (json?.live?.stillPublishing) {
-          console.warn(
-            "[liveroom/moderation] removeFromStage: target may still be audible — LiveKit did not confirm silence"
+          window.alert(
+            "Removed from stage — but they may still be audible.\n\nThe change is recorded and applies when they reconnect, but the live room did not confirm they went silent."
           );
         }
+        void hydrateStage();
       })
       .catch(() => {});
   };
