@@ -50,6 +50,8 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type MouseEvent as ReactMouseEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -201,6 +203,8 @@ export function CreatorProfileHoverBubble({
   diamonds,
   wallet,
   className,
+  onActivate,
+  handleIsResolved,
   children,
 }: {
   creator: CueCreator;
@@ -214,6 +218,23 @@ export function CreatorProfileHoverBubble({
    *  Never pass a derived/seeded value — the chip renders "—" without it. */
   wallet?: string | null;
   className?: string;
+  /* ── OPT-IN CLICK (founder 2026-08-16) ────────────────────────────────────
+     Omitted, this component behaves EXACTLY as it always has: no onClick, no
+     role, no tabIndex, and — critically — no stopPropagation.
+
+     ⚠️ THE OMISSION IS THE WHOLE SAFETY MECHANISM. Three shipped surfaces
+     wrap this bubble in their own clickable region and RELY on the click
+     falling through to it: PostCard.tsx:743 (For You / Discover cue cards),
+     FeedTabs.tsx:938, and CreatorTokenTimelineList.tsx:801. An unconditional
+     stopPropagation here would silently kill "tap the creator area → open the
+     token ticket" on all three. So the swallow is scoped to call sites that
+     actually asked for it. */
+  onActivate?: (e: ReactMouseEvent | ReactKeyboardEvent) => void;
+  /** Pass false when `creator.handle` is NOT a real username (a ticker, say).
+   *  The shared hover card renders a `/profile/<handle>` anchor otherwise
+   *  (TradeViewV2.tsx:371), and for a non-username that anchor is a link to a
+   *  guaranteed 404. */
+  handleIsResolved?: boolean;
   children: ReactNode;
 }) {
   const triggerRef = useRef<HTMLSpanElement>(null);
@@ -341,6 +362,7 @@ export function CreatorProfileHoverBubble({
       str(wallet)?.trim() ||
       (DEMO_MODE && !real ? seededWallet(handle) : NO_VALUE),
     badges: real ? (real.badges.length > 0 ? real.badges : undefined) : demoBadges,
+    handleIsResolved,
   };
 
   // Diamond Points row: real points when the profile read has them, the card's
@@ -348,12 +370,37 @@ export function CreatorProfileHoverBubble({
   const diamondPoints =
     real?.diamondPoints ?? (DEMO_MODE && !real ? diamonds : undefined);
 
+  /* The trigger swallows the click BEFORE running the caller's handler, so a
+     host card's onClick never also fires. Both are gated on `onActivate` —
+     see the prop's note about the three surfaces that need fall-through. */
+  const activate = onActivate
+    ? (e: ReactMouseEvent | ReactKeyboardEvent) => {
+        e.stopPropagation();
+        onActivate(e);
+      }
+    : undefined;
+
   return (
     <span
       ref={triggerRef}
       className={className}
       onMouseEnter={openNow}
       onMouseLeave={scheduleClose}
+      onClick={activate}
+      onKeyDown={
+        activate
+          ? (e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              // Only when the trigger ITSELF is focused — never swallow a key
+              // meant for something focusable inside it.
+              if (e.target !== e.currentTarget) return;
+              e.preventDefault();
+              activate(e);
+            }
+          : undefined
+      }
+      role={onActivate ? "link" : undefined}
+      tabIndex={onActivate ? 0 : undefined}
     >
       {children}
       {open &&
@@ -368,6 +415,15 @@ export function CreatorProfileHoverBubble({
             style={{ left: pos.left, top: pos.top }}
             onMouseEnter={openNow}
             onMouseLeave={scheduleClose}
+            /* ⚠️ THE PORTAL DOES NOT ESCAPE REACT'S EVENT SYSTEM. This node is
+               mounted on document.body, but it is rendered as a React CHILD of
+               the trigger above, so a click on the card's Follow button or its
+               @handle link still propagates along the REACT tree into whatever
+               wraps the trigger. Without this, tapping Follow inside the bubble
+               would also fire the host card's click. Belt-and-braces with the
+               host's own contains() guard: this stops it at the source, that
+               one catches anything routed differently. */
+            onClick={onActivate ? (e) => e.stopPropagation() : undefined}
           >
             <div className="relative">
               <Tv2ProfileHoverCard p={profile} diamonds={diamondPoints} />

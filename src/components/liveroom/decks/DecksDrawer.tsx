@@ -66,6 +66,7 @@ import {
   Link2,
   Image as ImageIcon,
   Check,
+  AlertTriangle,
   Loader2,
   Zap,
 } from "lucide-react";
@@ -747,10 +748,19 @@ export function DecksDrawer({
 
   // Transient confirmation toast (bottom of the drawer) — fires when a card
   // action runs so the host sees it took effect.
-  const [toast, setToast] = useState<string | null>(null);
+  /* ⚠️ THE TONE IS NOT DECORATION. This pill hardcoded a green border and a
+     green ✓ because every caller was a confirmation. The callout card can now
+     FAIL to open a token, and printing "Couldn't open that token" beside a
+     green tick is precisely the dishonesty the note below was written against.
+     "warn" swaps the icon and border; "ok" is unchanged, so every existing
+     caller keeps the pill it already had. */
+  type ToastTone = "ok" | "warn";
+  const [toast, setToast] = useState<{ msg: string; tone: ToastTone } | null>(
+    null
+  );
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = (msg: string) => {
-    setToast(msg);
+  const showToast = (msg: string, tone: ToastTone = "ok") => {
+    setToast({ msg, tone });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 1900);
   };
@@ -917,6 +927,131 @@ export function DecksDrawer({
     if (s.kind === "token") setDexSelectedMint(s.launch.mint);
     applyDetail(s);
   };
+
+  /* ── A CALLOUT CARD WAS TAPPED (founder 2026-08-16) ───────────────────────
+     "Clicking anywhere on a callout card … should link that token, open its
+      chart in the DEX drawer, and close the callouts panel."
+
+     Lives HERE, not in the panel, because the click's own success unmounts the
+     panel — the body below renders `detail` ahead of the tab — so any resolve
+     state kept there would evaporate mid-flight.
+
+     ⚠️ RESOLUTION IS THE HARD PART, AND THE DECK'S OWN INVENTORY IS EMPTY IN
+     PRODUCTION (`DEX_TOKENS`/`PRESALES` are `DEMO_MODE ? … : []`). Matching a
+     callout against those alone would make every card dead outside demo. So
+     the ladder ends at the real per-mint route, and NEVER at a same-ticker
+     fixture: charting a different token than the one called — under a bolt
+     armed to buy it — is worse than declining the tap. */
+  const launchCache = useRef(new Map<string, FakeSigmaLaunch>());
+  /** Mints whose fetch is already out. Mashing a card — or two cards on the
+   *  same token — must not fire one DB round trip per tap. */
+  const launchInflight = useRef(new Map<string, Promise<FakeSigmaLaunch | null>>());
+  const resolveLaunch = useCallback(
+    async (mint: string): Promise<FakeSigmaLaunch | null> => {
+      const cached = launchCache.current.get(mint);
+      if (cached) return cached;
+      // 1. The room's linked token. The one REAL launch object this drawer
+      //    holds in every mode — same precedence `findTok` already applies.
+      const linked = linkedTokenRef.current;
+      if (linked?.mint === mint) return linked;
+      // 2. The demo cohort (WIF/BONK/… are fair launches).
+      const local =
+        DEX_TOKENS.find((l) => l.mint === mint) ??
+        PRESALES.find((l) => l.mint === mint);
+      if (local) return local;
+      // 3. The real row. `serializeForCard` is the shape every launch surface
+      //    consumes, and the route answers fixture mints behind the demo seam
+      //    too, so this one fetch covers both modes. 404 → an honest null.
+      const inflight = launchInflight.current.get(mint);
+      if (inflight) return inflight;
+      const p = (async () => {
+        try {
+          const res = await fetch(
+            `/api/launchpad/${encodeURIComponent(mint)}`,
+            { cache: "no-store" }
+          );
+          if (!res.ok) return null;
+          const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+          if (!body.launch) return null;
+          launchCache.current.set(mint, body.launch);
+          return body.launch;
+        } catch {
+          return null;
+        } finally {
+          launchInflight.current.delete(mint);
+        }
+      })();
+      launchInflight.current.set(mint, p);
+      return p;
+    },
+    []
+  );
+
+  /* ⚠️ THE RESOLVE IS ASYNC, SO THE TAP THAT STARTED IT MAY NO LONGER BE THE
+     ONE THAT MATTERS. Ladder steps 1–2 settle in a microtask; step 3 is a real
+     network fetch — and in production steps 1–2 are usually empty, so nearly
+     every first tap takes the slow path. Without a generation token the LAST
+     RESPONSE wins rather than the last click: tap a card that must be fetched,
+     tap a second that resolves instantly, and the first one lands afterwards
+     and re-points both the chart and — for a host — the room's broadcast
+     token at the card the reader already moved off. */
+  const openSeq = useRef(0);
+  /** Which mint is being resolved right now, so the card can say so instead of
+   *  looking dead for the length of a fetch. */
+  const [pendingMint, setPendingMint] = useState<string | null>(null);
+  /* `openRef` (declared above, kept current by its own effect) is what makes
+     the liveness check below possible: a resolve that lands after the drawer
+     was shut must not reopen a chart behind it. */
+  const openCalloutToken = useCallback(
+    async (mint: string) => {
+      const seq = ++openSeq.current;
+      setPendingMint(mint);
+      const launch = await resolveLaunch(mint);
+      // Superseded by a later tap, or the drawer closed while we waited.
+      // Both must abandon silently: the reader has already moved on, and the
+      // close-reset has cleared `detail` behind us.
+      if (seq !== openSeq.current) return;
+      setPendingMint(null);
+      if (!openRef.current) return;
+      if (!launch) {
+        // Never silently swallow the tap.
+        showToast("Couldn't open that token", "warn");
+        return;
+      }
+      /* (1) LINK IT TO THE ROOM — host only, and that is deliberate, not an
+         oversight. `onLinkToken` is passed as `isHost ? … : undefined`
+         (NewLiveRoomPreview.tsx:3163, "we default-deny here too"): retargeting
+         the room's token is a broadcast control, and the audience must never
+         hold one. The chart still opens for everyone. */
+      onLinkToken?.(launch);
+      /* (2) LEAVE THE CALLOUTS TAB. The panel unmounts either way once
+         `detail` is set, but the drawer's close-reset clears `detail` and NOT
+         `tab` — so without this, closing and reopening drops the reader back
+         on Callouts with no chart. */
+      setTab("dex");
+      /* (3) CHART IT. `openDetail`, never a bare setDetail: it also records
+         the DEX selection, and `applyDetail` aims the room's Fast-Buy bolt in
+         the SAME commit — no window where the bolt is armed on one token while
+         another's chart is on screen. `tone` decides whether the bolt treats
+         it as buyable, so it is derived, never hardcoded. */
+      openDetail({
+        kind: "token",
+        launch,
+        tone: launch.phase === "presale" ? "blue" : "green",
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onLinkToken, resolveLaunch]
+  );
+
+  // A drawer that closes mid-resolve invalidates whatever is in flight, so a
+  // reopen never inherits the old tap's chart.
+  useEffect(() => {
+    if (!open) {
+      openSeq.current += 1;
+      setPendingMint(null);
+    }
+  }, [open]);
 
   // The slide, authored ONCE and handed to both sliding layers (the seam
   // layer's scrim and the panel) in the same commit, so the two can never
@@ -1344,6 +1479,8 @@ export function DecksDrawer({
                   <TokenCalloutsPanel
                     token={calloutsToken}
                     onOpenMenu={(rect) => openCardMenuAt(rect)}
+                    onOpenToken={openCalloutToken}
+                    pendingMint={pendingMint}
                   />
                 ) : tab === "liquidity" ? (
                   <LiquidityPanel
@@ -1393,9 +1530,20 @@ export function DecksDrawer({
                   role="status"
                   aria-live="polite"
                 >
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-green-400/40 bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur">
-                    <Check size={14} className="text-green-300" />
-                    {toast}
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-full border bg-ink-800/95 px-3.5 py-2 text-[12px] font-semibold text-white shadow-2xl backdrop-blur",
+                      toast.tone === "warn"
+                        ? "border-amber-400/40"
+                        : "border-green-400/40"
+                    )}
+                  >
+                    {toast.tone === "warn" ? (
+                      <AlertTriangle size={14} className="text-amber-300" />
+                    ) : (
+                      <Check size={14} className="text-green-300" />
+                    )}
+                    {toast.msg}
                   </span>
                 </div>
               )}

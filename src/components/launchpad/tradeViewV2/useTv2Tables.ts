@@ -428,6 +428,12 @@ export interface Tv2CalloutRow {
   tokenName: string | null;
   /** Its ticker, set beside the name in a muted tone. */
   tokenTicker: string | null;
+  /** Mint of the CALLED token — the row's identity, and the only thing a
+   *  click can safely act on. Ticker is not a key: two launches can share
+   *  one, and charting the wrong "$X" under a bolt armed to buy it is the
+   *  failure this field exists to prevent. Null when the wire omits it,
+   *  which makes the row non-interactive rather than a guess. */
+  mint: string | null;
   /** Not served: greenDiamonds is private and not token-specific. */
   diamonds: null;
   /** The caller's quote/thesis from the quote-first call composer
@@ -451,6 +457,7 @@ interface CalloutsResponse {
     tokenImageUrl?: string | null;
     tokenName?: string | null;
     tokenTicker?: string | null;
+    mint?: string | null;
   }[];
 }
 
@@ -479,6 +486,7 @@ function toCalloutRows(data: CalloutsResponse | null | undefined): Tv2CalloutRow
     tokenImageUrl: c.tokenImageUrl ?? null,
     tokenName: c.tokenName ?? null,
     tokenTicker: c.tokenTicker ?? c.subjectName ?? null,
+    mint: c.mint ?? null,
     diamonds: null,
     note: c.quote ?? null,
     hearts: null,
@@ -532,6 +540,7 @@ export function useTv2Callouts(mint: string) {
         tokenImageUrl: c.tokenImageUrl ?? null,
         tokenName: c.tokenName ?? null,
         tokenTicker: c.tokenTicker ?? c.subjectName ?? null,
+        mint: c.mint ?? null,
         diamonds: null,
         note: c.quote ?? null,
         hearts: null,
