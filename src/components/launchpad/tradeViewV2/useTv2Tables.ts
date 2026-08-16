@@ -413,6 +413,13 @@ export interface Tv2CalloutRow {
   calledAtMcUsd: number | null;
   /** Multiple since the call. Null when the live cap is unknown. */
   mult: string | null;
+  /** The token's CURRENT market cap, formatted — where it sits now, against
+   *  the `price` it was called at. Null when the oracle has no price. */
+  currentPrice: string | null;
+  /** Display label for the token that was called (Callout.subjectName). The
+   *  card names WHICH token a call is about — load-bearing in the recent feed,
+   *  where consecutive rows can be different tokens. */
+  subjectName: string | null;
   /** Not served: greenDiamonds is private and not token-specific. */
   diamonds: null;
   /** The caller's quote/thesis from the quote-first call composer
@@ -429,8 +436,10 @@ interface CalloutsResponse {
     avatarUrl: string | null;
     calledAt: string;
     calledAtMarketCapUsd: number | null;
+    currentMarketCapUsd?: number | null;
     multiple: number | null;
     quote?: string | null;
+    subjectName?: string | null;
   }[];
 }
 
@@ -451,6 +460,11 @@ function toCalloutRows(data: CalloutsResponse | null | undefined): Tv2CalloutRow
         : null,
     calledAtMcUsd: c.calledAtMarketCapUsd,
     mult: c.multiple != null ? `${c.multiple.toFixed(1)}x` : null,
+    currentPrice:
+      c.currentMarketCapUsd != null
+        ? `$${tv2Compact(c.currentMarketCapUsd)}`
+        : null,
+    subjectName: c.subjectName ?? null,
     diamonds: null,
     note: c.quote ?? null,
     hearts: null,
@@ -496,6 +510,11 @@ export function useTv2Callouts(mint: string) {
             : null,
         calledAtMcUsd: c.calledAtMarketCapUsd,
         mult: c.multiple != null ? `${c.multiple.toFixed(1)}x` : null,
+        currentPrice:
+          c.currentMarketCapUsd != null
+            ? `$${tv2Compact(c.currentMarketCapUsd)}`
+            : null,
+        subjectName: c.subjectName ?? null,
         diamonds: null,
         note: c.quote ?? null,
         hearts: null,

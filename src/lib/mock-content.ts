@@ -1257,6 +1257,10 @@ export interface MockMintCallout {
   multiple: number | null;
   status: string;
   quote: string | null;
+  /** Display label for the token that was called — the demo cohort's ticker,
+   *  mirroring Callout.subjectName on the real rows so one card renders both. */
+  subjectName: string | null;
+  mint: string;
   hasPosition: null;
   positionUsd: null;
   pnlUsd: null;
@@ -1313,6 +1317,10 @@ export function demoCalloutsForMint(mint: string): MockMintCallout[] {
           multiple: current != null ? current / c.calledAtMcap : null,
           status: "OPEN",
           quote: c.quote,
+          // The demo cohort's label is its ticker — same field the real rows
+          // carry, so the card renders one way for both.
+          subjectName: `$${entry.ticker}`,
+          mint,
           hasPosition: null,
           positionUsd: null,
           pnlUsd: null,
