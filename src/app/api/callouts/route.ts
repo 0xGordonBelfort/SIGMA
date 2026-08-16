@@ -87,13 +87,14 @@ export async function GET(req: Request) {
     ? await prisma.tokenLaunch
         .findMany({
           where: { mint: { in: mints } },
-          select: { mint: true, marketCapUsd: true },
+          select: { mint: true, marketCapUsd: true, imageUrl: true },
         })
         .catch(() => [])
     : [];
   const capByMint = new Map(
     launches.map((l) => [l.mint, l.marketCapUsd != null ? Number(l.marketCapUsd) : null])
   );
+  const imageByMint = new Map(launches.map((l) => [l.mint, l.imageUrl ?? null]));
 
   const callouts = rows.map((r) => {
     const current = capByMint.get(r.subjectId) ?? null;
@@ -114,6 +115,7 @@ export async function GET(req: Request) {
       multiple,
       mint: r.subjectId,
       subjectName: r.subjectName,
+      tokenImageUrl: imageByMint.get(r.subjectId) ?? null,
       status: r.status,
       quote: r.quote,
       hasPosition: null,

@@ -420,6 +420,9 @@ export interface Tv2CalloutRow {
    *  card names WHICH token a call is about — load-bearing in the recent feed,
    *  where consecutive rows can be different tokens. */
   subjectName: string | null;
+  /** The called token's artwork, for the card's leading graphic. Null → the
+   *  card draws a lettered tile rather than a broken image. */
+  tokenImageUrl: string | null;
   /** Not served: greenDiamonds is private and not token-specific. */
   diamonds: null;
   /** The caller's quote/thesis from the quote-first call composer
@@ -440,6 +443,7 @@ interface CalloutsResponse {
     multiple: number | null;
     quote?: string | null;
     subjectName?: string | null;
+    tokenImageUrl?: string | null;
   }[];
 }
 
@@ -465,6 +469,7 @@ function toCalloutRows(data: CalloutsResponse | null | undefined): Tv2CalloutRow
         ? `$${tv2Compact(c.currentMarketCapUsd)}`
         : null,
     subjectName: c.subjectName ?? null,
+    tokenImageUrl: c.tokenImageUrl ?? null,
     diamonds: null,
     note: c.quote ?? null,
     hearts: null,
@@ -515,6 +520,7 @@ export function useTv2Callouts(mint: string) {
             ? `$${tv2Compact(c.currentMarketCapUsd)}`
             : null,
         subjectName: c.subjectName ?? null,
+        tokenImageUrl: c.tokenImageUrl ?? null,
         diamonds: null,
         note: c.quote ?? null,
         hearts: null,
