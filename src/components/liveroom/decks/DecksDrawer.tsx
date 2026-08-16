@@ -68,7 +68,6 @@ import {
   Check,
   AlertTriangle,
   Loader2,
-  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Sparkline } from "@/components/streams/Sparkline";
@@ -360,7 +359,21 @@ export interface DeckBuyMarker {
   /** Mint the fill was made against — the marker only draws on THIS chart. */
   mint: string;
   ticker: string;
-  /** SOL that went in. */
+  /** WHICH WAY (founder 2026-08-16: "green lightning bolt for buys and a red
+   *  lightning bolt for sells"). Previously absent because only buys were ever
+   *  recorded — the Quick Sell path wrote nothing at all. */
+  side: "buy" | "sell";
+  /** WHEN the fill confirmed, ms since epoch. This is what anchors the mark to
+   *  a point on the line instead of to the right edge: x comes from this, and
+   *  y from the series' own value at this time.
+   *
+   *  ⚠️ IT IS A TIME, NOT A PRICE, AND THAT DISTINCTION IS THE WHOLE POINT.
+   *  No venue returns a fill price — `swap`/`buy`/`sell` all resolve to
+   *  `{ signature, mint }` — so the mark states WHEN the trade happened and
+   *  lets the chart say where it was drawing at that moment. It must never
+   *  acquire a "filled at $X" label off that y, which would be a fabrication. */
+  at: number;
+  /** SOL that went in (buy) or was targeted out (sell). */
   solIn: number;
   /** Confirmed transaction signature. REAL fills only — a simulated fill has
    *  none. The absence is the point: there is no code path that can render a
@@ -483,7 +496,9 @@ export function DecksDrawer({
    *  render, so there is no commit in which a fill against one mint is handed
    *  to another mint's chart. (The previous shape needed a second `mint ===`
    *  gate here precisely because the prop could be one commit stale.) */
-  buyMarkers?: Record<string, DeckBuyMarker>;
+  /** Every fill of this session, per mint — a buy and a later sell are two
+   *  different points on the line, so this can no longer be one mark. */
+  buyMarkers?: Record<string, DeckBuyMarker[]>;
   /** The token linked to the ROOM. A deep-link for ITS ticker resolves to
    *  THIS row rather than to the deck's own inventory.
    *
@@ -3894,7 +3909,7 @@ function DetailView({
    *  "Trade" footer, which passes null — the token detail has no CTA of any
    *  kind since 2026-08-14 (see the token branch below). */
   /** A CONFIRMED bolt buy against THIS token — pre-matched by the drawer. */
-  buyMarker?: DeckBuyMarker | null;
+  buyMarker?: DeckBuyMarker[] | null;
   /* ⚠️ NO `chartOnly` PROP ANY MORE (founder 2026-08-14). It used to single
      out the bolt's route for the full-bleed, no-CTA chart. The token detail is
      now that layout on EVERY route, so the flag had exactly one possible value
@@ -3992,8 +4007,10 @@ function DetailView({
      on a chart that has neither. */
   const chartBoxRef = useRef<HTMLDivElement | null>(null);
   const [plotInset, setPlotInset] = useState(40);
-  const hasMarker = !!buyMarker;
-  const needsPlotEdge = hasMarker || !!watermarkTicker;
+  /* ⚠️ NO LONGER "is there a marker". The mark that needed the plot's right
+     edge is gone (it lives inside the engine now, pinned to the series), so the
+     watermark is the only thing left anchored to that edge. */
+  const needsPlotEdge = !!watermarkTicker;
   useEffect(() => {
     const box = chartBoxRef.current;
     if (!box || !needsPlotEdge) return;
@@ -4190,6 +4207,10 @@ function DetailView({
               key={subject.launch.mint}
               chart={chartToken}
               active
+              // This session's fills on THIS mint, pinned to the series inside
+              // the engine. Looked up by the mint on screen, so a fill against
+              // one token can never draw on another's chart.
+              tradeMarks={buyMarker ?? undefined}
               initialChartType="line"
               hideSearch
               scrollFriendly
@@ -4339,83 +4360,20 @@ function DetailView({
                 still exists for assistive tech via aria-label — that is not
                 visible chrome, so it does not re-introduce what was removed.
                 ── */}
-            {buyMarker && (
-              <div
-                className="pointer-events-none absolute inset-y-0 z-[65]"
-                // Pinned to the PLOT's right edge, not the box's: the price
-                // scale owns the strip to the right of it (42px on line, 52px
-                // + the card's own padding on candles) and the marker belongs
-                // over the drawn series, not on top of the axis labels.
-                style={{ right: plotInset }}
-                data-testid="deck-buy-marker"
-                // Not a style hook — the mark is identical either way. It is
-                // here so a test can assert THAT sameness without reading the
-                // accessible name.
-                data-simulated={buyMarker.simulated ? "true" : "false"}
-              >
-                {/* translate-x-1/2 centres the disc ON the purchase-time
-                    column (the wrapper is a zero-width anchor pinned at that
-                    x), -translate-y-1/2 centres it on the band. The double
-                    shadow is a dark 2px halo + drop shadow so a green disc
-                    still reads over a green line or a green candle.
+            {/* ⚠️ THE FIXED-BAND MARKER THAT LIVED HERE IS DELETED
+                (founder 2026-08-16: "show the trade directly on the chart line,
+                not floating next to it").
 
-                    The band is 58% — the same eyeline HostTradeBubbles puts a
-                    BUY on — but CLAMPED off the bottom: with the Buy CTA in
-                    place this chart got 77.8px at 1440×790, where a flat 58%
-                    lands the disc's bottom edge 0.8px INTO the Price / 24h Vol
-                    / Holders strip. The CTA is gone and the chart is taller
-                    (178.8px measured), so the clamp no longer bites at this
-                    size — it STAYS because the clamp is a floor for short
-                    rooms, not for one viewport. `min()` keeps 58% on every
-                    normal height and only lifts the mark on the short one.
+                It was pinned to the plot's RIGHT EDGE at `min(58%, calc(100% -
+                82px))` — a band, not a price — and its own doc conceded it
+                "claims nothing about the candle it filled at". It sat OUT HERE
+                because this component has no access to the chart's price scale.
 
-                    ⚠️ THE FLOOR IS 82px — 36 → 60 → 82, AND IT IS DERIVED, NOT
-                    TASTE (2026-08-15). This wrapper is `inset-y-0` on the chart
-                    BOX, and the box does not end where the drawn series ends:
-                    ChartSurface's stat strip is an IN-FLOW ROW under the plot
-                    rather than an overlay on it, so the box's bottom band is
-                    STRIP + its 4px mt + the chart's own 26px time-axis canvas,
-                    none of it plot. The floor is that band plus the disc's 8px
-                    half-height, plus 1px of slack.
-
-                    The band grew when the founder doubled the strip: 21.5 → 43
-                    ("twice as tall and with bolder text"), so 25.5 + 26 = 51.5
-                    became 47 + 26 = 73, and 60 became 82. KEEP THE TWO IN
-                    LOCKSTEP — the strip's height and this number are one fact
-                    written in two files.
-
-                    Why it cannot just stay at 60: the box's OWN height is
-                    unchanged (146.8px with a token linked, 178.8 without) and
-                    58% of those is 85.1px / 103.7px, but the series now ends at
-                    73.8px / 105.8px. At 60 the disc (16px, centred on `top`)
-                    landed ENTIRELY on the time axis at 146.8 and straddled it
-                    by 5.7px at 178.8 — the exact failure the 36 → 60 pass was
-                    written to end. At 82 the floor bites at BOTH sizes (top
-                    64.8 / 96.8) and the disc's bottom edge sits 1px above the
-                    axis on each. Measured at 1440×790. */}
-                <span
-                  role="img"
-                  style={{ top: "min(58%, calc(100% - 82px))" }}
-                  aria-label={
-                    buyMarker.simulated
-                      ? `Sample fill marker — ${String(Number(buyMarker.solIn.toFixed(4)))} SOL of $${buyMarker.ticker}. A demo token: no transaction was created and nothing was charged.`
-                      : `Buy marker — ${String(Number(buyMarker.solIn.toFixed(4)))} SOL of $${buyMarker.ticker}, confirmed on-chain${
-                          buyMarker.signature
-                            ? ` (${buyMarker.signature.slice(0, 8)}…)`
-                            : ""
-                        }. Placed at the time of the purchase.`
-                  }
-                  className="absolute right-0 flex h-4 w-4 -translate-y-1/2 translate-x-1/2 items-center justify-center rounded-full border border-green-200/80 bg-green-500 shadow-[0_0_0_2px_rgba(0,0,0,0.55),0_1px_6px_rgba(0,0,0,0.7)]"
-                >
-                  <Zap
-                    size={9}
-                    fill="currentColor"
-                    className="shrink-0 text-black"
-                    aria-hidden
-                  />
-                </span>
-              </div>
-            )}
+                The mark now lives INSIDE the engine, where the scale is, and is
+                pinned to the series: x from the fill's time, y from the value
+                the chart was drawing then. See ChartTradeMark in
+                TradingViewCandles.tsx. Leaving this block in place would draw a
+                second, meaningless mark for the same fill. */}
 
             {/* ── EVERY BESPOKE READOUT THAT USED TO SIT ON THIS CHART IS GONE
                 (founder 2026-08-13: "Remove all the messy metrics and UI that

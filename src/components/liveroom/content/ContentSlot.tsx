@@ -6015,6 +6015,27 @@ function tickerUp(t: string): boolean {
   return h % 2 === 0;
 }
 
+/* ── THE CHART CONTROLS' SKIN (founder 2026-08-16) ────────────────────────
+   "Change their color from black to match the blended style of the arrow so
+    they blend into the chart background."
+
+   The three tool triggers ship as `bg-black/70 backdrop-blur-md
+   border-ink-700 text-ink-100` (LaunchCandleChart.tsx:479/803/1444) — bright
+   plates sitting ON the chart. This is the arrow's treatment, verbatim, so the
+   arrow and the tools it opens read as one control instead of two designs.
+
+   `cn` is twMerge-backed, so these genuinely REPLACE the conflicting base
+   classes rather than piling up behind them. backdrop-blur-none is explicit
+   for the same reason it was dropped from the arrow: there is nothing to blur
+   once the fill matches the canvas behind it, and it was a compositing layer
+   over a surface that repaints every tick.
+
+   ⚠️ SHARED, NOT PASTED THREE TIMES. Three copies is how the fourth tool ships
+   black. */
+const CHART_TOOL_SKIN =
+  "bg-[#1d1d22]/90 backdrop-blur-none border-white/[0.07] text-ink-400 " +
+  "hover:text-white hover:border-white/20 hover:bg-[#1d1d22]";
+
 // Timeframe cycle: the visible label + the value fed to TradingViewCandles
 // (its CANDLE_COUNT keys are lowercase 1m/5m/15m/1h/4h/24h/7d, so each label
 // maps to a real, distinct candle density).
@@ -6048,8 +6069,29 @@ export function ChartSurface({
   portalMenus = false,
   candleLaunch,
   onControlsOpenChange,
+  tradeMarks,
 }: {
   chart?: ChartToken | null;
+  /* ── THIS SESSION'S FILLS, PINNED TO THE SERIES (founder 2026-08-16) ──────
+     "When a Quick Buy or Quick Sell executes, show the trade directly on the
+      chart line (not floating next to it)."
+
+     Passed straight THROUGH to the engine, deliberately: only the engine holds
+     the price scale, and the marker this replaces sat outside it on a fixed
+     band precisely because it could not reach one. Omitted ⇒ no overlay.
+     ⚠️ STRUCTURAL, NOT `import type { DeckBuyMarker }`. DecksDrawer imports
+     ChartSurface from this file, so importing its type back would close a
+     module cycle. The shape is DeckBuyMarker's; tsc still checks the call
+     site against it. */
+  tradeMarks?: {
+    mint: string;
+    ticker: string;
+    side: "buy" | "sell";
+    at: number;
+    solIn: number;
+    signature?: string;
+    simulated?: boolean;
+  }[];
   overlay?: boolean;
   /** Chart type the surface opens on. The DEX detail sheet passes "line" to get
    *  the green line chart; the room's Chart mode keeps the "candles" default. */
@@ -6335,6 +6377,30 @@ export function ChartSurface({
   /** Candles + a resolved launch → the dock card replaces this surface's own
    *  canvas. Line is never affected. */
   const cardActive = chartType === "candles" && !!cardToken;
+
+  /* Engine shape. The visible mark is a bare bolt — no figure, no label, the
+     founder's 2026-08-13 rule for the marker this replaces — so everything
+     descriptive lives in the accessible name.
+     ⚠️ The name says WHEN, never "filled at". There is no fill price to state:
+     y is the value this chart was drawing at that time, nothing more. */
+  const chartTradeMarks = useMemo(
+    () =>
+      (tradeMarks ?? []).map((m, i) => ({
+        id: m.signature ?? `${m.mint}-${m.at}-${i}`,
+        at: m.at,
+        side: m.side,
+        label: `${m.simulated ? "Sample " : ""}${
+          m.side === "buy" ? "buy" : "sell"
+        } marker — ${String(Number(m.solIn.toFixed(4)))} SOL of $${m.ticker}${
+          m.simulated
+            ? ". A demo token: no transaction was created and nothing was charged."
+            : m.signature
+              ? `, confirmed on-chain (${m.signature.slice(0, 8)}…).`
+              : "."
+        } Placed at the time of the trade.`,
+      })),
+    [tradeMarks]
+  );
 
   /* ⚠️ THE HEADER-SLIDE MACHINERY IS GONE (founder 2026-08-16).
      A ref, a width state, a `cardHeaderShifts` flag, an ARROW_LEAD_PX constant
@@ -6693,6 +6759,9 @@ export function ChartSurface({
                 passes neither prop and keeps its pills. */}
             <DockTokenChartCard
               token={cardToken}
+              // Same fills, the other engine. Without this the mark vanishes
+              // the moment the reader flips to candles.
+              tradeMarks={chartTradeMarks}
               hideRangePills
               range={cardRange}
               onRangeChange={setCardRange}
@@ -6795,6 +6864,7 @@ export function ChartSurface({
         aria-hidden={overlay || undefined}
       >
         <TradingViewCandles
+          tradeMarks={chartTradeMarks}
           seed={seed}
           up={up}
           priceUsd={priceUsd}
@@ -7307,16 +7377,21 @@ export function ChartSurface({
             (expand right), rotates 180° when open. */}
         <button
           type="button"
-          onClick={() =>
-            setControlsOpen((v) => {
-              const next = !v;
-              // Synchronously in the same event, so the panel's fullscreen
-              // button clears the search corner in the SAME commit the search
-              // pill appears in — see onControlsOpenChange's note.
-              onControlsOpenChange?.(next);
-              return next;
-            })
-          }
+          onClick={() => {
+            // Both setters fire in ONE event, so React batches them and the
+            // panel's fullscreen button clears the search corner in the SAME
+            // commit the search pill appears in — see onControlsOpenChange.
+            //
+            // ⚠️ NOT INSIDE A setControlsOpen UPDATER. It used to be, and that
+            // called the PARENT's setState from a function React is free to
+            // re-invoke during render — the "Cannot update a component while
+            // rendering a different component" warning this surface has been
+            // logging. Reading the current value here is equivalent: the flag
+            // is only ever flipped by this one click.
+            const next = !controlsOpen;
+            setControlsOpen(next);
+            onControlsOpenChange?.(next);
+          }}
           aria-label={
             controlsOpen ? "Hide chart controls" : "Show chart controls"
           }
@@ -7361,8 +7436,15 @@ export function ChartSurface({
           // way. That header is gone from every chart surface, so this group
           // now just expands into empty corner space and needs no ref.
           inert={!controlsOpen}
+          /* ⚠️ -translate-y-[5px] MIRRORS THE ARROW (founder 2026-08-16: the
+             tools "are sitting 5 pixels too low… put them on the same eye line
+             as the arrow"). The arrow lifts itself by 5px rather than the row
+             lifting, so anything else on the row stays 5px below it until it
+             opts in the same way. Same offset, same direction, one eye line.
+             Not fixed by moving the row: `absolute left-2 right-2 top-2` also
+             carries the watermark/search corner, which is already aligned. */
           className={
-            "flex items-center gap-1.5 min-w-0 transition-all duration-300 ease-out " +
+            "flex items-center gap-1.5 min-w-0 -translate-y-[5px] transition-all duration-300 ease-out " +
             (controlsOpen
               ? "max-w-[380px] opacity-100 pointer-events-auto"
               : "max-w-0 opacity-0 pointer-events-none")
@@ -7380,7 +7462,7 @@ export function ChartSurface({
               onChangeColor={setDrawingColor}
               onClearDrawings={() => setDrawings([])}
               hideChevron
-              triggerClassName="opacity-100"
+              triggerClassName={cn("opacity-100", CHART_TOOL_SKIN)}
               menuClassName="opacity-100"
             />
           )}
@@ -7388,7 +7470,7 @@ export function ChartSurface({
             value={indicators}
             onChange={setIndicators}
             hideChevron
-            triggerClassName="opacity-100"
+            triggerClassName={cn("opacity-100", CHART_TOOL_SKIN)}
             menuClassName="opacity-100"
           />
           {/* Chart type (candle/line) + timeframe — kept in the LEFT cluster so
@@ -7406,7 +7488,7 @@ export function ChartSurface({
             timeframes={timeframeOptions}
             timeframeValue={timeframeValue}
             onTimeframeChange={setTimeframe}
-            triggerClassName="opacity-100"
+            triggerClassName={cn("opacity-100", CHART_TOOL_SKIN)}
             menuClassName="opacity-100"
           />
         </div>
