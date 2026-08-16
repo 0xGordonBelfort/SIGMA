@@ -5893,78 +5893,17 @@ export function ChartSurface({
    *  canvas. Line is never affected. */
   const cardActive = chartType === "candles" && !!cardToken;
 
-  /* ── CANDLES BORROWS THE LINE CHART'S SHIFT, FROM THE SAME ELEMENT ───────
-     Founder 2026-08-14: "On the candlestick chart, make the collapse arrow in
-     the top left work the same way it does on the green line chart — when you
-     click it, the Market Cap should move to the right."
-
-     WHAT THE LINE CHART ACTUALLY DOES — there is no shift style anywhere. The
-     MCap header is the control row's LAST FLEX CHILD (rendered at the bottom
-     of that row, gated on `metricsUp`), and the COLLAPSING TOOL GROUP sitting
-     between it and the arrow animates `max-w-0 → max-w-[380px]` under
-     `transition-all duration-300 ease-out`. Ordinary flex reflow then carries
-     the header right by exactly that group's own width. Measured in the drawer
-     at 1440×790: MCap x 516 collapsed → 598 open.
-
-     WHY CANDLES CANNOT JUST DO THAT: with the dock card up, the header on
-     screen is DockTokenChartCard's own price header — a different subtree,
-     absolutely positioned under this control row, not a flex sibling of it. So
-     there is nothing for the tool group to push.
-
-     What IS shared is the DISTANCE, and it is read off the very element that
-     does the pushing rather than re-derived: `scrollWidth` on the tool group
-     reports its natural content width (70px here) whether the group is clamped
-     to max-w-0 or fully open, so line and candles physically cannot disagree
-     about how far MCap travels — add or remove a tool and both follow.
-
-     Measured whenever the card is up (`cardActive`): one property read in an
-     effect, no observer, no loop, and the width is re-read when the engine
-     swaps because the tool group's contents change with it.
-     ⚠️ WAS `cornerControls && cardActive` UNTIL 2026-08-15. The room was
-     excluded only because the room's arrow was parked at 42px with the header
-     on a row of its own; now that the room wears the drawer's arrangement, the
-     room's candles header slides exactly like the drawer's. The Docking
-     Station's OWN semi-expanded modal is still untouched — it renders
-     DockTokenChartCard directly, never through this surface, so it never sees
-     `headerLeadPx` at all. */
-  const chartToolsRef = useRef<HTMLDivElement | null>(null);
-  const [toolsSpanPx, setToolsSpanPx] = useState(0);
-  const cardHeaderShifts = cardActive;
-
-  /* ── THE ARROW'S PERMANENT SHARE OF THE CORNER ───────────────────────────
-     The collapse arrow now sits at top-2 on CANDLES too (founder 2026-08-15,
-     "the very top left of the chart"), which puts it on the same eye line as
-     the dock card's MCap price header. Something has to give way, and it is
-     the header — the arrow is what was specified.
-
-     28px chip (`h-7 w-7`) + the row's own 6px `gap-1.5`. Written as a named
-     constant rather than folded into the expression below because it is a
-     GEOMETRIC FACT about the button next to it: change the arrow's size class
-     and this must change with it, and a bare `34` in an arithmetic expression
-     is the kind of number nobody re-derives.
-
-     Unlike `toolsSpanPx` this is not measured. It cannot be: the tool group
-     reports a natural `scrollWidth` whether clamped or open, but the arrow is
-     never clamped, so there is no second state to reconcile — and paying for
-     a ref + effect to re-read a constant 28 would be measurement theatre. */
-  const ARROW_LEAD_PX = 34;
-  useEffect(() => {
-    if (!cardHeaderShifts) return;
-    const el = chartToolsRef.current;
-    if (!el) return;
-    const next = el.scrollWidth;
-    setToolsSpanPx((prev) => (prev === next ? prev : next));
-    // `showDrawing` is deliberately NOT a dep: it is `candles && !cardActive`,
-    // and this branch only runs while cardActive is true, so the drawing-tools
-    // trigger is never in the group whose width we are reading. (It is also
-    // declared below this line — referencing it here would be a TDZ throw.)
-    //
-    // The TIMEFRAME is not a dep either, and does not need to be: it lives
-    // INSIDE the chart-type dropdown's panel, so the group's own width is a
-    // function of which tools are mounted (which `chartType` covers) and never
-    // of the selected window. ⚠️ That stops being true the day a time control
-    // prints its label in this row — add the dep with it.
-  }, [cardHeaderShifts, chartType]);
+  /* ⚠️ THE HEADER-SLIDE MACHINERY IS GONE (founder 2026-08-16).
+     A ref, a width state, a `cardHeaderShifts` flag, an ARROW_LEAD_PX constant
+     and a measuring effect all existed for ONE purpose: sliding the dock
+     card's MCap header clear of the collapse arrow, and keeping that travel
+     identical between the line chart (which pushes the header by flex reflow)
+     and candles (where the header is a different subtree that cannot be
+     pushed). The header itself is now removed from every chart surface —
+     market cap moved into the bottom strip — so there is nothing to slide and
+     nothing to measure. Deleted rather than left inert: a ref + effect that
+     computes a number nobody reads is exactly the kind of code that reads as
+     load-bearing to the next person. */
 
   /* ── WHERE THE MCap HEADER SITS — ONE ANSWER NOW ─────────────────────────
      `metricsUp` is the one gate for BOTH the header and the stat strip: a
@@ -6006,27 +5945,6 @@ export function ChartSurface({
      painted over, and nothing has to sit behind the text. See the strip itself
      for the measurements, and for the ONE stated Video + Chart exception. */
   /* ONE definition of the header cells, rendered in exactly one place. */
-  const metricHeaderCells = chart?.marketCapUsd != null && (
-    <>
-      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
-        MCap
-      </span>
-      <span className="truncate text-[19px] font-extrabold leading-none tabular-nums text-white [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]">
-        {dockFmtUsdCompact(chart.marketCapUsd)}
-      </span>
-      {chart.change24h != null && (
-        <span
-          className={cn(
-            "shrink-0 text-[12px] font-extrabold tabular-nums [text-shadow:0_1px_3px_rgba(0,0,0,0.85)]",
-            chart.change24h >= 0 ? "text-[#4ade80]" : "text-[#fb7185]"
-          )}
-        >
-          {chart.change24h >= 0 ? "+" : ""}
-          {chart.change24h.toFixed(1)}%
-        </span>
-      )}
-    </>
-  );
 
   // Drawing overlay + its dropdown only apply to candles (mirrors launchpad) —
   // and NOT while the dock card is up, because the card brings its own chart
@@ -6356,11 +6274,18 @@ export function ChartSurface({
               // Still `undefined` — not 0 — when the card is not the one
               // drawing, which is what keeps the Docking Station's own modal
               // free of any inline padding at all.
-              headerLeadPx={
-                cardHeaderShifts
-                  ? ARROW_LEAD_PX + (controlsOpen ? toolsSpanPx : 0)
-                  : undefined
-              }
+              // ── NO HEADER ON A CHART SURFACE (founder 2026-08-16) ───────
+              // "Remove the Market Cap and percentage from the top of the
+              //  chart completely." Market cap moved into the strip below, so
+              //  the card's own header would print it twice on one surface.
+              //  This also retired `headerLeadPx` and the tool-group width
+              //  measurement that fed it: both existed only to slide that
+              //  header clear of the collapse arrow, and there is no longer a
+              //  header to slide.
+              hideHeader
+              // MCap · Price · 24h % — the one set every chart shows now,
+              // line and candles alike, drawer and room alike.
+              stripMetrics="mcapPriceChange"
               // ── THE STRIP STOPS SHRINKING ON CANDLES (founder 2026-08-15) ──
               // "Make sure the live room chart uses the exact same chart
               //  component and styling as the DEX drawer."
@@ -6476,17 +6401,19 @@ export function ChartSurface({
           can't bleed through it; the EXPANDED icons, search bar, and their
           menus also render at full opacity so they read clearly over any
           chart / video / timeframe. */}
-      {/* ⚠️ THE ROOM'S SECOND METRIC HEADER USED TO SIT HERE — an
-          `absolute left-2 right-2 top-2 z-[112]` row that rendered when
-          `metricsUp && !inlineMetricHeader`, i.e. on the room's mount only.
-          DELETED 2026-08-15 with `cornerControls`: the header now has exactly
-          ONE home, the collapse row's last flex child, on every mount. The
-          cells themselves (`metricHeaderCells`) are unchanged and unmoved —
-          only the second placement is gone. */}
-      {/* ── STAT STRIP — the same three cells under the chart: Price, 24h Vol,
-          Holders, through the modal's own StripStat, and the same stand-down
-          as the header above (the dock card ships its own Price / 24h Vol /
-          Holders strip on candles).
+      {/* ⚠️ NO METRIC HEADER OF ANY KIND LIVES ABOVE THIS CHART ANY MORE.
+          Two placements were tried and both are gone: an `absolute left-2
+          right-2 top-2` row (deleted 2026-08-15 with `cornerControls`), then
+          the collapse row's last flex child (deleted 2026-08-16 when the
+          founder asked for market cap and the percentage off the top of the
+          chart entirely). The figures did not disappear — they moved DOWN into
+          the strip below, where they are printed once. */}
+      {/* ── STAT STRIP — MCap · Price · 24h %, through the modal's own
+          StripStat. THE one metric set on every chart surface: line and
+          candles, drawer and room. On candles the dock card prints the
+          identical three via `stripMetrics="mcapPriceChange"`, which is why
+          this block stands down there — the set no longer changes with the
+          engine, only which component draws it.
 
           ── IN FLOW IN THE DEX DRAWER, NOT OVER THE CHART (founder 2026-08-14)
           "the bottom metrics on the green line chart in the DEX drawer still
@@ -6536,10 +6463,11 @@ export function ChartSurface({
           and nothing else: no plate, no scrim, no backdrop-blur, no new
           compositing layer, no pixel of geometry.
 
-          THAT SHADOW IS THIS SURFACE'S OWN PRECEDENT, not a new idea:
-          `metricHeaderCells` above already carries the identical
-          `0 1px 3px rgba(0,0,0,0.85)` and is signed off over video at a
-          MEASURED 1.48:1 raw contrast, with no plate, at 19px.
+          THAT SHADOW WAS THIS SURFACE'S OWN PRECEDENT: the top MCap header
+          carried the identical `0 1px 3px rgba(0,0,0,0.85)` and was signed off
+          over video at a MEASURED 1.48:1 raw contrast, with no plate, at 19px.
+          That header is gone (2026-08-16) but the precedent it set is what
+          this strip's shadow still rests on.
 
           WHY IT IS NEEDED, AND WHAT IT IS WORTH. Frame-independent worst case
           at this eye line (scrim α = 0.36, so a pure-white camera composites to
@@ -6656,21 +6584,41 @@ export function ChartSurface({
               NO BACKGROUND CAME WITH THE HEIGHT — the row's classes are a
               hairline and nothing else, and the extra height is padding and
               glyphs inside the cells. ── */}
+          {/* MCap · Price · 24h % — IDENTICAL to what the dock card prints on
+              candles (stripMetrics="mcapPriceChange"), so the strip does not
+              change contents when the engine changes underneath it. Each cell
+              still renders "—" through the shared formatters when its field is
+              absent: a pinned custom ticker has no launch row, and inventing a
+              figure on a trading surface is the one thing this strip must not
+              do. */}
           <StripStat
-            label="Price"
-            value={tv2FmtPrice(chart.priceUsd ?? 0)}
-            size="lg"
-          />
-          <StripStat
-            label="24h Vol"
+            label="MCap"
             value={
-              chart.volumeUsd24h != null ? dockFmtUsdCompact(chart.volumeUsd24h) : "—"
+              chart.marketCapUsd != null
+                ? dockFmtUsdCompact(chart.marketCapUsd)
+                : "—"
             }
             size="lg"
           />
           <StripStat
-            label="Holders"
-            value={chart.holders != null ? fmtCount(chart.holders) : "—"}
+            label="Price"
+            value={chart.priceUsd != null ? tv2FmtPrice(chart.priceUsd) : "—"}
+            size="lg"
+          />
+          <StripStat
+            label="24h"
+            value={
+              chart.change24h != null
+                ? `${chart.change24h >= 0 ? "+" : ""}${chart.change24h.toFixed(1)}%`
+                : "—"
+            }
+            tone={
+              chart.change24h == null
+                ? undefined
+                : chart.change24h >= 0
+                  ? "up"
+                  : "down"
+            }
             size="lg"
           />
         </div>
@@ -6899,11 +6847,10 @@ export function ChartSurface({
           // always did. Same rule, opposite-looking result, and the corner is
           // the thing the founder actually specified.
           //
-          // The collision with MCap is now solved the way the expanded state
-          // already solved it, by MOVING THE HEADER rather than the arrow:
-          // `headerLeadPx` carries a permanent arrow-width lead (see
-          // ARROW_LEAD_PX above). Nothing overlaps, and the arrow keeps the
-          // corner in every engine and every state.
+          // There is nothing left to collide WITH: the MCap header was removed
+          // from the top of every chart on 2026-08-16, which also retired the
+          // `headerLeadPx` / ARROW_LEAD_PX lead that used to slide it clear.
+          // The arrow simply owns the corner, in every engine and every state.
           "top-2",
           // A Super Chat owns the top eyeline while it slides/types — fade the
           // whole control bar out (and make it inert) until it clears, then fade
@@ -6967,11 +6914,9 @@ export function ChartSurface({
             the arrow-to-icons relationship; the search is what holds the
             right edge, one line up. Hidden on collapse, same as before. */}
         <div
-          // THE element whose growth moves the MCap header on the line chart —
-          // and, via its `scrollWidth`, the one that supplies the identical
-          // travel to the dock card's header on candles. See the
-          // `cardHeaderShifts` block above.
-          ref={chartToolsRef}
+          // Its width used to be measured, to slide the MCap header out of its
+          // way. That header is gone from every chart surface, so this group
+          // now just expands into empty corner space and needs no ref.
           inert={!controlsOpen}
           className={
             "flex items-center gap-1.5 min-w-0 transition-all duration-300 ease-out " +
@@ -7023,23 +6968,12 @@ export function ChartSurface({
           />
         </div>
 
-        {/* ── MCap · 24h — THE metric header, the only placement there is ────
-            Parented here so the arrow keeps the corner. It is the row's LAST
-            child, so the collapsing tool group between it and the arrow SLIDES
-            it right when the controls open instead of being drawn over it —
-            which is what lets the arrow stay at top-2 and MCap still read as
-            top-left on a chart only 78px tall.
-            `min-w-0` lets its inner truncate actually truncate; the row is
-            already pointer-events-none, so this readout can never eat a pan
-            over the chart. ── */}
-        {metricsUp && (
-          <div
-            className="flex min-w-0 items-baseline gap-1.5"
-            data-testid="liveroom-chart-metrics"
-          >
-            {metricHeaderCells}
-          </div>
-        )}
+        {/* ⚠️ THE TOP MCap · 24h HEADER IS GONE (founder 2026-08-16):
+            "Remove the Market Cap and percentage from the top of the chart
+             completely." Both figures now live in the BOTTOM strip, once, on
+            every chart — line and candles, drawer and room. The arrow row is
+            back to what its name says: the collapse arrow and the tool group,
+            nothing else. */}
       </div>
 
       {/* ⚠️ THE PIN-CHART DOT IS GONE (founder 2026-08-16).
