@@ -175,7 +175,7 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 // THE shared callouts reader — the same hook the trade view and every other
 // callout surface uses. See the panel's note on why this is not a local fetch.
-import { useTv2Callouts } from "@/components/launchpad/tradeViewV2/useTv2Tables";
+import { useTv2CalloutsFeed } from "@/components/launchpad/tradeViewV2/useTv2Tables";
 
 export type ContentMode =
   | "video"
@@ -4048,7 +4048,11 @@ export function TokenCalloutsPanel({
   token,
   onOpenMenu,
 }: {
-  token: FakeSigmaLaunch;
+  /** The token in view, or NULL to show recent calls across every token
+   *  (founder 2026-08-16). Null is a MODE, not a missing prop: the panel is
+   *  contextual with a chart open and a browsable feed without one, so
+   *  "nothing selected" is a state worth rendering rather than an error. */
+  token: FakeSigmaLaunch | null;
   onOpenMenu: (rect: DOMRect, label: string) => void;
 }) {
   /* ── THE APP'S OWN CALLOUT SYSTEM, NOT A SECOND ONE ─────────────────────
@@ -4065,7 +4069,7 @@ export function TokenCalloutsPanel({
      invented handles, pravatar stock photos, no thesis — gated on DEMO_MODE,
      which meant this tab showed made-up callers behind the flag and NOTHING
      with it off. Real callers or an honest empty state; no third option. */
-  const { rows, loading, error } = useTv2Callouts(token.mint);
+  const { rows, loading, error } = useTv2CalloutsFeed(token?.mint ?? null);
   const callouts = rows;
 
   /* Loading / error / empty are STATED, not papered over with fixtures — the
@@ -4083,7 +4087,9 @@ export function TokenCalloutsPanel({
     return (
       <div className="flex h-full items-center justify-center px-6 text-center">
         <div className="text-[11px] text-ink-500">
-          Couldn&apos;t load callouts for ${token.ticker}.
+          {token
+            ? `Couldn't load callouts for $${token.ticker}.`
+            : "Couldn't load recent callouts."}
         </div>
       </div>
     );
@@ -4096,8 +4102,9 @@ export function TokenCalloutsPanel({
             No callouts yet
           </div>
           <div className="mt-1 text-[11px] leading-snug text-ink-500">
-            Nobody has called ${token.ticker} yet. Calls made on it will show up
-            here.
+            {token
+              ? `Nobody has called $${token.ticker} yet. Calls made on it will show up here.`
+              : "No calls have been made yet. Recent calls across every token will show up here."}
           </div>
         </div>
       </div>
@@ -4189,7 +4196,10 @@ export function TokenCalloutsPanel({
         })}
       </div>
       <div className="px-1 py-1.5 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
-        {callouts.length} calls · ${token.ticker}
+        {/* The footer states WHICH set is on screen, so a browsable feed is
+            never mistaken for "these are this token's callers". */}
+        {callouts.length} {callouts.length === 1 ? "call" : "calls"} ·{" "}
+        {token ? `$${token.ticker}` : "recent"}
       </div>
     </div>
   );

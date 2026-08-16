@@ -16,6 +16,7 @@ import {
 import { fanoutCallout } from "@/lib/notifications";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { demoRecentCallouts } from "@/lib/mock-content";
 
 const Schema = z.object({
   subjectKind: z.enum(["TOKEN", "MARKET"]),
@@ -25,6 +26,103 @@ const Schema = z.object({
   // flow). Optional server-side so legacy clients keep working.
   quote: z.string().trim().max(280).optional(),
 });
+
+// GET /api/callouts — RECENT CALLS ACROSS EVERY TOKEN.
+//
+// The sibling of /api/callouts/by-mint, and deliberately the SAME response
+// shape: `{ callouts: [...] }` with identical field names, so one renderer and
+// one row mapper serve both. The DEX drawer's Callouts panel is contextual
+// when a token is open (by-mint) and falls back to this when it is not
+// (founder 2026-08-16), and a second shape would have meant a second card.
+//
+// Honest boundaries, same as by-mint: what a Callout row CAN say is who
+// called, when, the market cap at call time, and their quote. There is no
+// Position model, so hasPosition / pnl are absent rather than invented.
+//
+// TOKEN subjects only — a MARKET call has no mint and no market cap to
+// measure a multiple against, so it would render as a row of dashes.
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const requested = Number(searchParams.get("limit") ?? 24);
+  const limit = Math.max(
+    1,
+    Math.min(50, Number.isFinite(requested) ? requested : 24)
+  );
+
+  // Same demo seam by-mint already carries, for the same reason: with the flag
+  // on, the fixture mints are the only tokens with callers, so a real query
+  // returns nothing and the browsing feed reads as broken. Checked BEFORE the
+  // query so a demo request does not pay for a dead round trip. [] with the
+  // flag off, so a real deployment's feed comes only from the database.
+  if (DEMO_MODE) {
+    const demo = demoRecentCallouts(limit);
+    if (demo.length > 0) {
+      return NextResponse.json({ count: demo.length, callouts: demo });
+    }
+  }
+
+  const rows = await prisma.callout
+    .findMany({
+      where: { subjectKind: "TOKEN" },
+      orderBy: { createdAt: "desc" },
+      take: limit,
+      select: {
+        id: true,
+        createdAt: true,
+        calledAtMarketCapUsd: true,
+        subjectId: true,
+        status: true,
+        quote: true,
+        user: { select: { username: true, displayName: true, avatarUrl: true } },
+      },
+    })
+    .catch(() => []);
+
+  // One query for every mint on the page rather than a lookup per row — the
+  // multiple is measured against the CURRENT cap, so each row needs its own
+  // token's live figure and an N+1 here would be a round trip per call.
+  const mints = Array.from(new Set(rows.map((r) => r.subjectId)));
+  const launches = mints.length
+    ? await prisma.tokenLaunch
+        .findMany({
+          where: { mint: { in: mints } },
+          select: { mint: true, marketCapUsd: true },
+        })
+        .catch(() => [])
+    : [];
+  const capByMint = new Map(
+    launches.map((l) => [l.mint, l.marketCapUsd != null ? Number(l.marketCapUsd) : null])
+  );
+
+  const callouts = rows.map((r) => {
+    const current = capByMint.get(r.subjectId) ?? null;
+    const calledAt = r.calledAtMarketCapUsd;
+    // A 0 baseline means the call predates a usable market cap, and a missing
+    // current cap means the oracle is down — the multiple is then genuinely
+    // unknown, which is null, not 1x.
+    const multiple =
+      current != null && calledAt > 0 ? current / calledAt : null;
+    return {
+      id: r.id,
+      handle: r.user.username,
+      name: r.user.displayName ?? r.user.username,
+      avatarUrl: r.user.avatarUrl,
+      calledAt: r.createdAt.toISOString(),
+      calledAtMarketCapUsd: calledAt > 0 ? calledAt : null,
+      currentMarketCapUsd: current,
+      multiple,
+      mint: r.subjectId,
+      status: r.status,
+      quote: r.quote,
+      hasPosition: null,
+      positionUsd: null,
+      pnlUsd: null,
+      pnlPct: null,
+    };
+  });
+
+  return NextResponse.json({ count: callouts.length, callouts });
+}
 
 export async function POST(req: Request) {
   let user;

@@ -1274,6 +1274,23 @@ export interface MockMintCallout {
  *
  * EMPTY unless DEMO_MODE, and empty for any mint with no seeded callers.
  */
+/** Recent demo callouts across EVERY seeded mint, newest first.
+ *
+ *  The all-tokens sibling of demoCalloutsForMint, for the DEX drawer's
+ *  Callouts panel when no chart is open. Built by flattening the SAME
+ *  MINT_CALLOUTS table rather than a second cast, so the browsing feed and the
+ *  per-token list can never show a different story about the same call.
+ *  Returns [] with the flag off, exactly like its sibling. */
+export function demoRecentCallouts(limit = 24): MockMintCallout[] {
+  if (!DEMO_MODE) return [];
+  return Object.keys(MINT_CALLOUTS)
+    .flatMap((mint) => demoCalloutsForMint(mint))
+    .sort(
+      (a, b) => new Date(b.calledAt).getTime() - new Date(a.calledAt).getTime()
+    )
+    .slice(0, limit);
+}
+
 export function demoCalloutsForMint(mint: string): MockMintCallout[] {
   if (!DEMO_MODE) return [];
   const entry = MINT_CALLOUTS[mint];

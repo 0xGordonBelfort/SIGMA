@@ -1327,23 +1327,16 @@ export function DecksDrawer({
                      component. It reads the DEX tab's selected token, so the
                      list is "recent callouts for the token you are looking
                      at"; with none selected it says so instead of guessing. */
-                  calloutsToken ? (
-                    <TokenCalloutsPanel
-                      token={calloutsToken}
-                      onOpenMenu={(rect) => openCardMenuAt(rect)}
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center px-6 text-center">
-                      <div>
-                        <div className="text-[13px] font-semibold text-ink-300">
-                          No token selected
-                        </div>
-                        <div className="mt-1 text-[11px] leading-snug text-ink-500">
-                          Open a token from the DEX tab to see who called it.
-                        </div>
-                      </div>
-                    </div>
-                  )
+                  /* ⚠️ NO "no token selected" BRANCH ANY MORE (founder
+                     2026-08-16). The panel takes null as a MODE: with a chart
+                     open it shows that token's callers, without one it shows
+                     recent calls across every token — "contextual when you're
+                     looking at a chart, but still useful when you're just
+                     browsing". An empty tab was the worst of both. */
+                  <TokenCalloutsPanel
+                    token={calloutsToken}
+                    onOpenMenu={(rect) => openCardMenuAt(rect)}
+                  />
                 ) : tab === "liquidity" ? (
                   <LiquidityPanel
                     query={query}
