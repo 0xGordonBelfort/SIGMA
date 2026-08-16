@@ -21,6 +21,7 @@
 
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useRouter } from "next/navigation";
+import { createPortal } from "react-dom";
 import { terminalLinks } from "@/lib/terminal/source";
 import { BondingBar } from "@/components/launchpad/tradeViewV2/BondingBar";
 import { bondingPctOf } from "@/lib/clip-studio";
@@ -4044,6 +4045,95 @@ function CalloutHeartButton({
   );
 }
 
+/** Characters of thesis kept on the card (founder 2026-08-16). Past this the
+ *  text is cut and the full take lives behind the magnifier. */
+const THESIS_PREVIEW_CHARS = 50;
+
+/** The green magnifier beside a callout's thesis — hover it for the whole take.
+ *
+ *  ⚠️ THE BUBBLE IS PORTALED TO document.body, and that is not decoration. This
+ *  panel is `overflow-y-auto`, so a tooltip positioned inside the card is
+ *  CLIPPED by the scroll container — a case this repo has hit before, where
+ *  raising z-index never helps because the clip happens at paint. Fixed
+ *  positioning off a measured rect is the fix that works.
+ *
+ *  ⚠️ IT ALSO HAS TO SWALLOW ITS OWN CLICKS. The callout card is a click target
+ *  now (tap it and the token's chart opens), so a tap on the magnifier — or
+ *  anywhere in the portaled bubble, which propagates back along the REACT tree
+ *  — would otherwise open a chart the reader never asked for. */
+function ThesisPeek({ text }: { text: string }) {
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const closeTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (closeTimer.current) window.clearTimeout(closeTimer.current);
+    },
+    []
+  );
+
+  const open = () => {
+    if (closeTimer.current) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+    const r = btnRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const W = 260;
+    const M = 8;
+    const GAP = 8;
+    // Clamp into the viewport on both axes, and flip above the icon when there
+    // is no room below — the panel scrolls, so a card can sit anywhere.
+    const left = Math.min(Math.max(M, r.left), window.innerWidth - W - M);
+    const below = r.bottom + GAP;
+    // Height is unknown before paint; 132 is the cap set by max-h below.
+    const top =
+      below + 132 <= window.innerHeight ? below : Math.max(M, r.top - 132 - GAP);
+    setPos({ left, top });
+  };
+  const scheduleClose = () => {
+    closeTimer.current = window.setTimeout(() => setPos(null), 120);
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        // Hover is the founder's ask; focus does the same so the take is
+        // reachable without a pointer.
+        onMouseEnter={open}
+        onMouseLeave={scheduleClose}
+        onFocus={open}
+        onBlur={scheduleClose}
+        onClick={(e) => e.stopPropagation()}
+        aria-label="Read the full thesis"
+        data-testid="thesis-peek"
+        className="mt-[1px] shrink-0 inline-flex h-[15px] w-[15px] items-center justify-center rounded text-green-300/90 hover:text-green-200 transition"
+      >
+        <Search size={11} strokeWidth={2.75} />
+      </button>
+      {pos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            data-testid="thesis-peek-bubble"
+            onMouseEnter={open}
+            onMouseLeave={scheduleClose}
+            onClick={(e) => e.stopPropagation()}
+            style={{ left: pos.left, top: pos.top, width: 260 }}
+            className="fixed z-[210] max-h-[132px] overflow-y-auto rounded-xl border border-ink-700 bg-ink-900/97 px-3 py-2 text-[11.5px] leading-snug text-ink-200 shadow-2xl backdrop-blur"
+          >
+            {text}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+}
+
 /** A row as this panel renders it — the shape both sources normalize into. */
 type PanelCallout = {
   id: string;
@@ -4402,9 +4492,22 @@ export function TokenCalloutsPanel({
                   none, so this simply does not render there rather than
                   inventing a thesis and attributing it to someone. */}
               {c.note ? (
-                <p className="mt-1.5 text-[11.5px] leading-snug text-ink-300 line-clamp-3">
-                  {c.note}
-                </p>
+                /* ── THESIS, CUT TO ONE LINE (founder 2026-08-16) ──────────
+                   "Truncate the thesis to 50 characters in the main view …
+                    hover the green magnifying glass for the full thesis."
+                   Cards stay the same height however long the take is. The
+                   `truncate` is belt-and-braces on top of the character cut:
+                   50 characters of a wide glyph run can still overflow a
+                   narrow card, and a wrapped second line would defeat the
+                   point of cutting it at all. */
+                <div className="mt-1.5 flex items-start gap-1.5">
+                  <ThesisPeek text={c.note} />
+                  <p className="min-w-0 flex-1 truncate text-[11.5px] leading-snug text-ink-300">
+                    {c.note.length > THESIS_PREVIEW_CHARS
+                      ? `${c.note.slice(0, THESIS_PREVIEW_CHARS).trimEnd()}…`
+                      : c.note}
+                  </p>
+                </div>
               ) : null}
 
               {/* ── BOTTOM ROW — earned-on-this-call, and the heart ─────────

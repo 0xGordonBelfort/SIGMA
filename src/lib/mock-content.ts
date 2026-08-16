@@ -989,7 +989,13 @@ const MINT_CALLOUTS: Record<
     ticker: "WIF",
     callers: [
       // 1.84B / 43.5M  = 42.30× → board 42x
-      { handle: "tobimakes",     calledAtMcap: 43_500_000,  daysAgo: 9,  quote: "Pink hat, no leash. Calling it here." },
+      /* ⚠️ DELIBERATELY LONGER THAN THE 50-CHARACTER CARD PREVIEW. The callouts
+       panel cuts a thesis at THESIS_PREVIEW_CHARS and parks the rest behind
+       the green magnifier (founder 2026-08-16); with every demo take under
+       that limit the truncation and its hover bubble were unreachable in a
+       demo room, so the behaviour could not be seen or tested. Demo copy, in
+       the demo-copy file — no real caller is being quoted. */
+    { handle: "tobimakes",     calledAtMcap: 43_500_000,  daysAgo: 9,  quote: "Pink hat, no leash. Calling it here — the float is tiny, the holder count has doubled in a week, and nobody outside this room is watching it yet. Size accordingly." },
       // 1.84B / 67M    = 27.46× → board 27x
       { handle: "shippingdaily", calledAtMcap: 67_000_000,  daysAgo: 6,  quote: "Still early relative to the float." },
       // 1.84B / 148M   = 12.43× → board 12x
