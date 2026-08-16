@@ -7077,9 +7077,22 @@ export function ChartSurface({
           // row, the same gap it reads as against the plate today. Drawer-safe
           // either way: `onToggleChartPin` is room-only, so this button does
           // not exist on the drawer's mount.
+          // ── NUDGED 10px DOWN AND 10px LEFT (founder 2026-08-16) ──────────
+          // Right inset 11 → 21 (left is +right here), and the STRIP-PRESENT
+          // offset 55 → 45.
+          //
+          // ⚠️ ONLY THE 55 MOVED DOWN. The two branches answer different
+          // questions: 55 is clearance above the 43px stat strip — the number
+          // the chart rework changed, and the one the founder is looking at —
+          // while 11 is the plain bottom margin used when there is no strip at
+          // all (no linked token, so no market cap). Taking 10 off that one
+          // too would leave the dot 1px from the surface edge, reading as
+          // clipped rather than placed. The horizontal nudge applies to both,
+          // since they share one right inset and the dot should not jump
+          // sideways when a token is linked.
           className={cn(
-            "absolute right-[11px] z-[110] leading-none pointer-events-auto",
-            chart?.marketCapUsd != null ? "bottom-[55px]" : "bottom-[11px]"
+            "absolute right-[21px] z-[110] leading-none pointer-events-auto",
+            chart?.marketCapUsd != null ? "bottom-[45px]" : "bottom-[11px]"
           )}
         >
           <span
