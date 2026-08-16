@@ -230,6 +230,15 @@ export interface BuyOpts {
 /** Optional slippage guard for `sell` — on-chain `min_sol_out`. */
 export interface SellOpts {
   minSolOut?: bigint;
+  /** Execution preferences for THIS sell (priority fee, MEV) — the mirror of
+   *  BuyOpts.execution.
+   *
+   *  ⚠️ ADDED FOR QUICK SELL (2026-08-16). Without it the sell leg silently
+   *  ignored the ⚡ panel and fell back to the global stores, so a bolt armed
+   *  from a panel showing a 0.01 SOL priority fee would BUY with it and SELL
+   *  without it. Omitted, the builder reads the global stores exactly as
+   *  before, so every existing caller is unchanged. */
+  execution?: TradeExecutionOverrides;
 }
 
 /* ── On-chain Config read (cached) ───────────────────────────── */
@@ -672,7 +681,12 @@ export function useSigma(): UseSigmaApi {
         tokensIn,
         minSolOut: opts.minSolOut ?? 0n,
       });
-      const signature = await sendInstructions([ix], wallet.address);
+      const signature = await sendInstructions(
+        [ix],
+        wallet.address,
+        [],
+        opts.execution
+      );
       return { signature, mint: mint.toBase58() };
     },
     [wallet.address, sendInstructions, connection]
