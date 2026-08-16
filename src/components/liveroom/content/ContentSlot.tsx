@@ -6716,14 +6716,20 @@ export function ChartSurface({
           by this block — it never passes the prop. It is a sibling there
           precisely because the swap needs `controlsOpen`, which only exists in
           here. The day the drawer wants the swap too, it passes
-          `searchReplacesTickerOnExpand` and deletes that span; until then the
-          two are deliberately the same 13px/800 white/60 string so a reader can
-          diff them at a glance. ── */}
+          `searchReplacesTickerOnExpand` and deletes that span.
+
+          ⚠️ THE TWO ARE NO LONGER THE SAME STRING (founder 2026-08-16). They
+          used to be identical 13px/800 white/60 so a reader could diff them at
+          a glance; the ROOM's is now 19px at 18% opacity — matched to the MCap
+          number's 19px in the opposite corner, and dropped to a true
+          watermark's weight. The drawer keeps 13px/60%. If they are ever meant
+          to converge again, this is the note that says they diverged on
+          purpose rather than by drift. ── */}
       {searchReplacesTickerOnExpand && watermarkTicker && (
         <span
           aria-hidden={controlsOpen || undefined}
           className={cn(
-            "pointer-events-none absolute top-1.5 z-[111] select-none text-[13px] font-extrabold uppercase tracking-wide leading-none text-white/60 transition-opacity duration-300",
+            "pointer-events-none absolute top-1.5 z-[111] select-none text-[19px] font-extrabold uppercase tracking-wide leading-none text-white/[0.18] transition-opacity duration-300",
             controlsOpen || superChatActive ? "opacity-0" : "opacity-100"
           )}
           style={{ right: plotInset }}
@@ -6926,7 +6932,22 @@ export function ChartSurface({
           }
           aria-expanded={controlsOpen}
           title={controlsOpen ? "Hide controls" : "Show controls"}
-          className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-lg bg-black/85 backdrop-blur-md border border-ink-700 text-ink-200 hover:text-white hover:border-white/30 transition pointer-events-auto"
+          /* ── BLENDED, AND LIFTED 5px (founder 2026-08-16) ─────────────────
+             It was `bg-black/85 backdrop-blur-md border-ink-700 text-ink-200`
+             — a bright chip sitting ON the chart. Now it wears the chart's own
+             #1d1d22 canvas colour with a 7% hairline, so it reads as part of
+             the surface until you reach for it; hover still brightens, because
+             a control that never responds reads as decoration.
+             The backdrop-blur went with it: there is nothing to blur once the
+             fill matches what is behind it, and it was a compositing layer
+             over a canvas that repaints on every tick.
+
+             ⚠️ -translate-y-[5px], NOT a smaller `top` on the row. The row is
+             `absolute left-2 right-2 top-2` and the arrow is only its FIRST
+             child — the tool group and the MCap header ride the same line.
+             Moving the row would lift MCap too, which is not what was asked
+             and would break its alignment with the 19px watermark opposite. */
+          className="shrink-0 h-7 w-7 -translate-y-[5px] inline-flex items-center justify-center rounded-lg bg-[#1d1d22]/90 border border-white/[0.07] text-ink-400 hover:text-white hover:border-white/20 hover:bg-[#1d1d22] transition pointer-events-auto"
         >
           <ChevronRight
             size={15}
