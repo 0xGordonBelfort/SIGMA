@@ -109,6 +109,7 @@ model User {
   payments                Payment[]
   hostedStreams           StreamHost[]
   streamBans              StreamBan[]
+  dexBoostPurchases       DexBoostPurchase[]
   ownedStreams            Stream[]                  @relation("StreamCreator")
   messages                ChatMessage[]
   // Users this person referred
@@ -887,6 +888,43 @@ model StreamHost {
   @@unique([streamId, userId])
   @@unique([streamId, slot])
   @@index([streamId])
+}
+
+// A paid DEX Boost purchase. ONE ROW PER ON-CHAIN PAYMENT.
+//
+// A token's Boost Score is the SUM of quantity over these rows — deliberately
+// derived rather than stored as a running total on some token record, because
+// the sum is reconstructible from the chain and a denormalized counter is not:
+// if a counter and the payments ever disagree there is no way to tell which
+// one is lying. At boost volumes an aggregate is cheap.
+//
+// Boosts are keyed by NORMALIZED TICKER, not mint, matching the client store
+// this replaced — the same token carries different mint schemes across the
+// gold rows, the carousel and the purchase modal, so a mint key would not line
+// up between them.
+model DexBoostPurchase {
+  id       String @id @default(cuid())
+  // Uppercased, trimmed. Normalized by the route, never by the client.
+  ticker   String
+  userId   String
+  quantity Int
+  // What was ACTUALLY paid, in lamports, as verified on-chain. BigInt because
+  // Int tops out around 2.1e9 lamports (~2.1 SOL) and a large purchase passes
+  // that; never send it to a client without .toString().
+  lamports BigInt
+  // The payer, recorded so a purchase can be traced back to the wallet that
+  // signed it rather than only to the app account.
+  payerWallet String
+  // ⚠️ @unique IS THE REPLAY GUARD. One on-chain payment can be redeemed for
+  // boosts exactly once: a second POST carrying the same signature loses the
+  // insert race and is rejected, no matter how many requests arrive at once.
+  txSignature String   @unique
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([ticker])
+  @@index([userId])
 }
 
 // A user barred from a space. THE DURABLE HALF OF A BAN.
