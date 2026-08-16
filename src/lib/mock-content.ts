@@ -919,6 +919,19 @@ function fixtureMcap(ticker: string): number | null {
   return row && row.marketCapUsd > 0 ? row.marketCapUsd : null;
 }
 
+/* The called token's display NAME, from the SAME canonical row fixtureMcap
+ * reads. The callout card leads with the name and sets the ticker beside it
+ * muted; without this the demo cohort would render ticker-only and the two
+ * surfaces would disagree about what a callout looks like.
+ *
+ * ⚠️ LOOKUP, NOT INVENTION. Returns null for a ticker with no canonical row,
+ * and the card falls back to leading with the ticker. Never synthesize a name
+ * here — a fabricated token name on a card is indistinguishable from a real
+ * one to whoever is reading it. */
+function fixtureTokenName(ticker: string): string | null {
+  return FAKE_SIGMA_LAUNCHES.find((l) => l.ticker === ticker)?.name ?? null;
+}
+
 /* ── THE CALL LEDGER — one source for every multiple in the demo ───────
  *
  * This table is the ONLY place a demo call is written down. Both callout
@@ -1262,6 +1275,8 @@ export interface MockMintCallout {
   subjectName: string | null;
   mint: string;
   tokenImageUrl: string | null;
+  tokenName: string | null;
+  tokenTicker: string | null;
   hasPosition: null;
   positionUsd: null;
   pnlUsd: null;
@@ -1325,6 +1340,11 @@ export function demoCalloutsForMint(mint: string): MockMintCallout[] {
           // The demo cohort has no launch row; the card falls back to a
           // lettered tile, exactly as it does for a real token with no art.
           tokenImageUrl: null,
+          // Display name off the canonical launch table — the same row the
+          // market cap above comes from. Null for a ticker with no row, and
+          // the card then leads with the ticker instead.
+          tokenName: fixtureTokenName(entry.ticker),
+          tokenTicker: `$${entry.ticker}`,
           hasPosition: null,
           positionUsd: null,
           pnlUsd: null,
