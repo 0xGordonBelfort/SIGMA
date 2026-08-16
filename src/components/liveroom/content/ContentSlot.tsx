@@ -4124,7 +4124,25 @@ function ThesisPeek({ text }: { text: string }) {
             onMouseLeave={scheduleClose}
             onClick={(e) => e.stopPropagation()}
             style={{ left: pos.left, top: pos.top, width: 260 }}
-            className="fixed z-[210] max-h-[132px] overflow-y-auto rounded-xl border border-ink-700 bg-ink-900/97 px-3 py-2 text-[11.5px] leading-snug text-ink-200 shadow-2xl backdrop-blur"
+            /* ⚠️ A WHITE HAIRLINE, NOT AN INK ONE (founder 2026-08-16: "a very
+               faint, subtle border so it's easier to see against the
+               background"). It already had `border-ink-700` — #34343C against
+               a #18181B fill, dark on dark, which is exactly why the edge read
+               as absent. Alpha on white instead, so the border lifts off
+               WHATEVER is behind the bubble: it floats over cards, the chart
+               canvas and live video, and a fixed dark hex only works against
+               one of those. 12% is a hairline — visible at the edge, invisible
+               as a frame.
+
+               ⚠️ THE FILL WAS SILENTLY MISSING, AND THAT IS THE REAL REASON
+               THIS BUBBLE WAS HARD TO READ. It said `bg-ink-900/97`, and 97 is
+               not on Tailwind's opacity scale — an off-scale slash value
+               generates NO RULE AT ALL rather than erroring, so the bubble had
+               a fully transparent background and was nothing but an 8px
+               backdrop-blur. Bracket syntax is required for an arbitrary
+               opacity. Verified against the stylesheet: the `/97` rule did not
+               exist. */
+            className="fixed z-[210] max-h-[132px] overflow-y-auto rounded-xl border border-white/[0.12] bg-ink-900/[0.97] px-3 py-2 text-[11.5px] leading-snug text-ink-200 shadow-2xl backdrop-blur"
           >
             {text}
           </div>,
