@@ -3135,8 +3135,13 @@ export function DexPanel({
               title={`${t.name} ($${t.ticker})`}
               aria-label={`${t.name}, $${t.ticker}`}
               aria-current={selected ? "true" : undefined}
+              /* ── FOMO-REFERENCE ROW (founder 2026-08-16) ──────────────────
+                 py-3 (was 2.5): the reference rows carry more air, and the
+                 extra 4px is what makes the two-line stack read relaxed
+                 instead of packed. The hairline separator STAYS — "the lined
+                 style" is the founder's own name for this list. */
               className={cn(
-                "relative flex w-full items-center gap-3 border-b border-white/[0.06] px-3 py-2.5 text-left transition last:border-b-0",
+                "relative flex w-full items-center gap-3 border-b border-white/[0.06] px-3 py-3 text-left transition last:border-b-0",
                 selected
                   ? "bg-green-400/[0.07] shadow-[inset_2px_0_0_0_rgba(74,222,128,0.75)]"
                   : "hover:bg-white/[0.04]"
@@ -3155,12 +3160,17 @@ export function DexPanel({
                   tag="thumb"
                 />
               </span>
-              {/* NAME over PRICE — left-aligned beside the art. */}
+              {/* NAME over PRICE — left-aligned beside the art.
+                  ⚠️ FOMO TYPOGRAPHY (founder 2026-08-16): the reference label
+                  is a solid BOLD at ~14px, not black/extrabold at 13 — heavier
+                  type at a smaller size was what made our rows feel cramped
+                  next to the screenshot. The price drops to font-medium: it is
+                  the quiet line, and semibold made it compete with the name. */}
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                <span className="truncate text-[13px] font-extrabold text-white">
+                <span className="truncate text-[14px] font-bold text-white">
                   {t.name}
                 </span>
-                <span className="mt-0.5 truncate text-[12px] font-semibold tabular-nums text-ink-400">
+                <span className="mt-[3px] truncate text-[12.5px] font-medium tabular-nums text-ink-400">
                   {fmtPrice(t.priceUsd)}
                 </span>
               </span>
@@ -3169,19 +3179,30 @@ export function DexPanel({
                   the numbers are byte-identical to the DetailView this row
                   opens. */}
               <span className="flex shrink-0 flex-col items-end text-right leading-tight">
-                <span className="text-[13px] font-extrabold tabular-nums text-white">
+                {/* "$676.3K MC" — the reference sets the MC suffix at reading
+                    size on the value's own baseline, a word rather than our
+                    old 9px tracked micro-chip floating above it. */}
+                <span className="text-[14px] font-bold tabular-nums text-white">
                   {fmtCompactUsd(t.marketCapUsd)}
-                  <span className="ml-1 align-[1px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-ink-500">
+                  <span className="ml-1 text-[11px] font-semibold text-ink-500">
                     MC
                   </span>
                 </span>
+                {/* ▲/▼ + magnitude, the reference's change treatment. The
+                    NUMBER is still fmtPct's — same input, same one decimal —
+                    with the sign expressed as the triangle instead of "+"/"−",
+                    so the row and the DetailView it opens can never disagree
+                    about the value, only spell its sign differently. */}
                 <span
                   className={cn(
-                    "mt-0.5 text-[12px] font-extrabold tabular-nums",
+                    "mt-[3px] text-[12.5px] font-bold tabular-nums",
                     up ? "text-green-400" : "text-rose-400"
                   )}
                 >
-                  {fmtPct(t.change24h)}
+                  <span aria-hidden className="mr-0.5 text-[9px] align-[1px]">
+                    {up ? "\u25B2" : "\u25BC"}
+                  </span>
+                  {fmtPct(Math.abs(t.change24h)).replace(/^\+/, "")}
                 </span>
               </span>
             </button>
