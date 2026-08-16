@@ -4148,39 +4148,42 @@ export function TokenCalloutsPanel({
                   <span className="text-[13px] font-extrabold text-green-300 truncate">
                     {handle}
                   </span>
+                  {/* ⚠️ THE TIMESTAMP ONLY. The market cap moved OUT of this
+                      dim sub-line and onto its own bright row below (founder
+                      2026-08-16: "make the market cap and percentage gain much
+                      more visible — the current text is too dark"). It was
+                      10px ink-500, the faintest type on the card, carrying the
+                      one number the card exists to report. */}
                   <span className="text-[10px] text-ink-500 tabular-nums truncate mt-0.5">
-                    {c.price ? `Called at ${c.price} MC` : "Called"} · {c.time}
+                    {c.time}
                   </span>
                 </div>
+                <ItemMenuBtn onOpen={(rect) => onOpenMenu(rect, handle)} />
+              </div>
+
+              {/* ── THE FIGURES, PROMINENT ──────────────────────────────────
+                  Called-at market cap and the multiple, on their own line at
+                  full white / full tint instead of buried in the byline. The
+                  multiple keeps its tinted pill — it is the card's verdict —
+                  but at 14px against the old 12px, and the cap now reads as a
+                  value with a caption rather than as a caption. */}
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
+                  MCap
+                </span>
+                <span className="text-[15px] font-extrabold tabular-nums text-white truncate">
+                  {c.price ?? "—"}
+                </span>
                 <span
                   className={cn(
-                    "shrink-0 text-[12px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-md border",
+                    "ml-auto shrink-0 text-[14px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg",
                     up
-                      ? "text-green-300 border-green-500/40 bg-green-500/10"
-                      : "text-rose-300 border-rose-500/40 bg-rose-500/10"
+                      ? "text-green-300 bg-green-500/[0.16]"
+                      : "text-rose-300 bg-rose-500/[0.16]"
                   )}
                 >
                   {c.mult ?? "—"}
                 </span>
-                <span
-                  title="Diamonds earned on this callout"
-                  className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold tabular-nums text-green-300/90"
-                >
-                  <DiamondGlyph size={12} />
-                  {multNum != null ? formatPoints(calculateCalloutReward(multNum)) : "—"}
-                </span>
-                <CalloutHeartButton
-                  calloutId={c.key}
-                  handle={handle}
-                  // Seeded ids are `<mint>-call-N` and demo ids are
-                  // `demo-callout-…`; neither matches a Callout row, so neither
-                  // may POST. Only a real row can mint real diamonds.
-                  // Demo rows come back with `demo-callout-…` ids that match no
-                  // Callout row; hearting one must never POST, or a fabricated
-                  // caller would mint real diamonds.
-                  canPersist={!c.key.startsWith("demo-callout-")}
-                />
-                <ItemMenuBtn onOpen={(rect) => onOpenMenu(rect, handle)} />
               </div>
               {/* THESIS / QUOTE — the caller's own words, when the row is a
                   REAL callout. `deriveCallouts` is a seeded fixture and carries
@@ -4191,6 +4194,43 @@ export function TokenCalloutsPanel({
                   {c.note}
                 </p>
               ) : null}
+
+              {/* ── BOTTOM ROW — earned-on-this-call, and the heart ─────────
+                  ⚠️ NOT A LIVE DIAMOND COUNTER (founder 2026-08-16: "remove
+                  the diamond counter… you can show how many diamonds the
+                  caller earned from that specific call (based on the
+                  multiple)"). This is exactly that and nothing else: a pure
+                  function of THIS call's multiple, `calculateCalloutReward` —
+                  the same engine that pays the caller. It does not tick, it is
+                  not the caller's balance, and it is labelled "earned" so it
+                  cannot be read as one. Absent when the multiple is
+                  unmeasurable, because the reward is then unknown rather than
+                  zero.
+
+                  The heart sits at the bottom RIGHT, out of the identity row
+                  where it competed with the ⋯ for the same corner. */}
+              <div className="mt-1.5 flex items-center gap-2">
+                {multNum != null ? (
+                  <span
+                    title="Diamonds this call earned its caller, from its multiple"
+                    className="inline-flex items-center gap-1 text-[10.5px] font-bold tabular-nums text-green-300/80"
+                  >
+                    <DiamondGlyph size={11} />
+                    {formatPoints(calculateCalloutReward(multNum))}{" "}
+                    <span className="font-semibold text-ink-500">earned</span>
+                  </span>
+                ) : null}
+                <div className="ml-auto shrink-0">
+                  <CalloutHeartButton
+                    calloutId={c.key}
+                    handle={handle}
+                    // Demo rows come back with `demo-callout-…` ids that match
+                    // no Callout row; hearting one must never POST, or a
+                    // fabricated caller would mint real diamonds.
+                    canPersist={!c.key.startsWith("demo-callout-")}
+                  />
+                </div>
+              </div>
             </div>
           );
         })}

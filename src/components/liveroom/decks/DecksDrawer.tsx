@@ -668,7 +668,15 @@ export function DecksDrawer({
     (tab === "dex" ||
       tab === "creator" ||
       tab === "presales" ||
-      tab === "liquidity");
+      tab === "liquidity" ||
+      // ⚠️ CALLOUTS KEEPS THE SEARCH (founder 2026-08-16: "users need to be
+      // able to search tokens while browsing callouts"). It is the one tab
+      // here whose own content the query does NOT filter — the panel reads
+      // callouts, not the token list — so the field stays live purely so a
+      // reader can jump to a token without leaving the tab. `queryByTab`
+      // keeps its text per-tab, so switching back to DEX still shows whatever
+      // was typed there.
+      tab === "callouts");
   // The VAULT button fills the SAME slot the search field vacates, and only in the
   // diamonds view — the one place `showSearch` is false because of `diamondsView`.
   // NOTE what this deliberately does NOT depend on: hearting a cue card, opening a
