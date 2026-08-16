@@ -2014,8 +2014,9 @@ export function DockTokenChartCard({
   hideRangePills = false,
   range: controlledRange,
   onRangeChange,
-  headerLeadPx,
+  hideHeader = false,
   stripSize = "sm",
+  stripMetrics = "priceVolHolders",
 }: {
   token: Tv2TokenData;
   /** Suppress the top-right range pills. Live-room / DEX-drawer mounts only —
@@ -2025,21 +2026,18 @@ export function DockTokenChartCard({
    *  LaunchMiniChart already uses (`controlledRange ?? internalRange`). */
   range?: DockRange;
   onRangeChange?: (r: DockRange) => void;
-  /** Extra lead-in, in px, ahead of the price header's MCap block — nothing
-   *  else in the card moves.
+  /** Drop the card's own MCap + 24h price header entirely.
    *
-   *  ⚠️ DEX-DRAWER MOUNT ONLY, and OMITTING IT IS THE GATE. The Docking
-   *  Station's own semi-expanded modal (and the live room's chart) never pass
-   *  it, so `headerLeadPx` is `undefined` there, no inline padding is written,
-   *  no transition class is added, and the header renders byte-for-byte as it
-   *  did — range pills, Sample chip and all.
+   *  ⚠️ CHARTSURFACE MOUNTS ONLY (founder 2026-08-16: "remove the Market Cap
+   *  and percentage from the top of the chart completely"). Market cap now
+   *  lives in the BOTTOM strip on every chart, so a header printing it again
+   *  would be the same figure twice on one surface. The Docking Station's own
+   *  semi-expanded modal omits this and keeps its header exactly as shipped.
    *
-   *  It exists because the drawer's chart puts a collapse arrow over this card
-   *  and the founder wants opening it to slide MCap right, exactly as it
-   *  already does on the green line chart (where the header is a flex sibling
-   *  of the tools and is simply pushed). ChartSurface owns the value; this
-   *  card only spends it. */
-  headerLeadPx?: number;
+   *  This also retired `headerLeadPx`: that prop existed solely to slide THIS
+   *  header clear of ChartSurface's collapse arrow, and a header that no
+   *  longer renders has nothing to slide. */
+  hideHeader?: boolean;
   /** Scale of the Price / 24h Vol / Holders strip at the bottom of this card.
    *
    *  ⚠️ SAME OMIT-IS-THE-GATE IDIOM AS `headerLeadPx` ABOVE. Defaulting to
@@ -2057,6 +2055,16 @@ export function DockTokenChartCard({
    *  changed strip height on a Line⇄Candles toggle. One prop, one mount, both
    *  fixed: measured 22px → 43px in the room and drawer, dock modal unmoved. */
   stripSize?: "sm" | "lg";
+  /** WHICH three cells the strip prints.
+   *
+   *  "priceVolHolders" — Price / 24h Vol / Holders, the card's shipped set and
+   *  the default, so the dock's own modal is untouched.
+   *
+   *  "mcapPriceChange" — MCap / Price / 24h % (founder 2026-08-16), the one
+   *  set every CHART surface now shows: drawer and live room, line and
+   *  candles alike. Passed only by ChartSurface, which is also what moved
+   *  market cap down here from the header. */
+  stripMetrics?: "priceVolHolders" | "mcapPriceChange";
 }) {
   const l = token.launch;
   const [internalRange, setInternalRange] = useState<DockRange>("1D");
@@ -2135,21 +2143,8 @@ export function DockTokenChartCard({
           baseline (it was a 9px line of its own above it) and the ⚠️ SAMPLE
           badge moved up here from its own full-width row at the card's base
           — see the note at that badge. */}
-      <div
-        className={cn(
-          "flex shrink-0 items-center justify-between gap-2 px-3 pb-0.5 pt-1",
-          // Only a caller that actually asked for the lead-in gets a
-          // transition; without the prop this is the same one-class row it has
-          // always been. 300ms ease-out matches the chart tool group whose
-          // width the value comes from, so the two modes move in step.
-          headerLeadPx != null && "transition-[padding] duration-300 ease-out"
-        )}
-        // px-3 (12px) is the resting inset; the lead-in is added to it, so 0
-        // lands back on exactly the authored padding.
-        style={
-          headerLeadPx != null ? { paddingLeft: 12 + headerLeadPx } : undefined
-        }
-      >
+      {!hideHeader && (
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 pb-0.5 pt-1">
         <div className="flex min-w-0 items-baseline gap-1.5">
           <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
             MCap
@@ -2191,6 +2186,7 @@ export function DockTokenChartCard({
           <DockRangePills value={range} onChange={setRange} />
         )}
       </div>
+      )}
 
       {/* CHART — the real lightweight-charts engine, and the ONE element in
           the whole token view that absorbs the dock's spare height.
@@ -2222,21 +2218,50 @@ export function DockTokenChartCard({
           the phase-dependent fourth ("Curve") moved to the icon row in
           round 44, which also makes this strip's WIDTH phase-invariant. */}
       <div className="mt-1 grid shrink-0 grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] px-1">
-        <StripStat
-          label="Price"
-          value={tv2FmtPrice(l.priceUsd)}
-          size={stripSize}
-        />
-        <StripStat
-          label="24h Vol"
-          value={fmtUsdCompact(l.volumeUsd24h)}
-          size={stripSize}
-        />
-        <StripStat
-          label="Holders"
-          value={fmtCount(l.holders)}
-          size={stripSize}
-        />
+        {stripMetrics === "mcapPriceChange" ? (
+          <>
+            {/* MCap · Price · 24h % — the CHART set (founder 2026-08-16).
+                Market cap sits here because it was removed from the header
+                above; printing it in both places would be one figure twice on
+                one surface. The change cell is the only tinted one, and it
+                carries the SAME up/down hexes StripStat already uses, through
+                `tone` rather than a second colour vocabulary. */}
+            <StripStat
+              label="MCap"
+              value={fmtUsdCompact(l.marketCapUsd)}
+              size={stripSize}
+            />
+            <StripStat
+              label="Price"
+              value={tv2FmtPrice(l.priceUsd)}
+              size={stripSize}
+            />
+            <StripStat
+              label="24h"
+              value={`${l.change24h >= 0 ? "+" : ""}${l.change24h.toFixed(1)}%`}
+              tone={l.change24h >= 0 ? "up" : "down"}
+              size={stripSize}
+            />
+          </>
+        ) : (
+          <>
+            <StripStat
+              label="Price"
+              value={tv2FmtPrice(l.priceUsd)}
+              size={stripSize}
+            />
+            <StripStat
+              label="24h Vol"
+              value={fmtUsdCompact(l.volumeUsd24h)}
+              size={stripSize}
+            />
+            <StripStat
+              label="Holders"
+              value={fmtCount(l.holders)}
+              size={stripSize}
+            />
+          </>
+        )}
       </div>
     </div>
   );
