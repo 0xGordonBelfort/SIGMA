@@ -35,10 +35,33 @@
 // it was — no class in the modal branch changed.
 //
 // Opened from the gold Σ in the top nav. Boosts are keyed by ticker via the
-// shared useDexBoosts store. The "purchase" is presentational — wiring a
-// real payment rail (SOL charge / escrow) is a separate backend step.
+// shared useDexBoosts store.
+//
+// ── THE PURCHASE IS REAL AS OF 2026-08-16 ────────────────────────────────
+// This header used to end "the 'purchase' is presentational — wiring a real
+// payment rail is a separate backend step", and purchase() was:
+//
+//     boosts.addBoosts(ticker, safeQty);   // a localStorage counter
+//     setDone({ ticker, qty: safeQty });   // a success screen
+//
+// A SOL price on screen, a gold CTA, a celebration of the new rank, and no
+// charge — boosts were free and the leaderboard meant nothing.
+//
+// Now: SOL moves from the user's wallet to the platform treasury, the server
+// VERIFIES that transfer on-chain before crediting anything, and the score
+// lives in the database. The client cannot mint a boost; `addBoosts` no
+// longer exists.
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Connection,
+  PublicKey,
+  SystemProgram,
+  Transaction,
+  LAMPORTS_PER_SOL,
+} from "@solana/web3.js";
+import { readWindowSigner } from "@/lib/solana/useSigma";
+import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { createPortal } from "react-dom";
 import { ChevronUp, X } from "lucide-react";
@@ -137,12 +160,133 @@ export function PurchaseDexBoostsModal({
   const safeQty = Math.max(0, Math.floor(qty) || 0);
   const costSol = safeQty * SOL_PER_BOOST;
 
-  const purchase = () => {
-    if (!ticker || safeQty <= 0) return;
-    boosts.addBoosts(ticker, safeQty);
-    setDone({ ticker, qty: safeQty });
+  /* ── THE REAL PURCHASE ────────────────────────────────────────────────────
+     Four steps, in this order, and the order is the whole design:
+
+       1. ASK THE SERVER where to pay and what it costs. Not the local
+          constant and not NEXT_PUBLIC_PLATFORM_TREASURY — the address the
+          VERIFIER will check, so the payment cannot land somewhere the
+          server refuses to look. (See the GET handler's note.)
+       2. SEND THE SOL and wait for confirmation.
+       3. RECORD IT. The server re-derives the price, verifies the transfer
+          on-chain, and only then writes the boosts.
+       4. REFRESH the board from the server.
+
+     ⚠️ STEP 3 CAN FAIL AFTER STEP 2 SUCCEEDS. That is money spent with no
+     boosts yet, so it is NOT swallowed: the signature is surfaced to the user
+     and kept in state, because the recording call is idempotent on that
+     signature (unique index) and can safely be retried with it. Telling
+     someone "something went wrong" while holding their transaction id would
+     be the same dishonesty this change exists to remove. */
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingSig, setPendingSig] = useState<string | null>(null);
+
+  const recordPurchase = useCallback(
+    async (signature: string, tk: string, qty: number) => {
+      const res = await fetch("/api/dex/boosts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ticker: tk, quantity: qty, txSignature: signature }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const code = json?.error ?? `HTTP ${res.status}`;
+        // 409 = this payment was already redeemed. From the user's side that
+        // is a SUCCESS (a double-submit, or a retry that already landed), so
+        // it must not read as a failure.
+        if (res.status === 409) return true;
+        throw new Error(code);
+      }
+      return true;
+    },
+    []
+  );
+
+  const purchase = async () => {
+    if (!ticker || safeQty <= 0 || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // 1 — where to pay, per the verifier.
+      const cfgRes = await fetch("/api/dex/boosts");
+      const cfg = cfgRes.ok ? await cfgRes.json() : null;
+      const treasury: string | null = cfg?.treasury ?? null;
+      const price: number = Number(cfg?.solPerBoost) || SOL_PER_BOOST;
+      if (!treasury) {
+        throw new Error("TREASURY_NOT_CONFIGURED");
+      }
+
+      const signer = readWindowSigner();
+      if (!signer) {
+        throw new Error("WALLET_NOT_READY");
+      }
+
+      // 2 — send the SOL. Same recipe as WithdrawModal: explicit feePayer +
+      // fresh blockhash, signed through the Privy bridge (we never hold the
+      // key), then confirmed before we claim anything.
+      const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+      const from = new PublicKey(signer.address);
+      const lamports = Math.round(safeQty * price * LAMPORTS_PER_SOL);
+
+      const tx = new Transaction().add(
+        SystemProgram.transfer({
+          fromPubkey: from,
+          toPubkey: new PublicKey(treasury),
+          lamports,
+        })
+      );
+      const bh = await connection.getLatestBlockhash("confirmed");
+      tx.feePayer = from;
+      tx.recentBlockhash = bh.blockhash;
+
+      const signed = await signer.signTransaction(tx);
+      const sig = await connection.sendRawTransaction(signed.serialize(), {
+        preflightCommitment: "confirmed",
+      });
+      setPendingSig(sig);
+      await connection.confirmTransaction(
+        {
+          signature: sig,
+          blockhash: bh.blockhash,
+          lastValidBlockHeight: bh.lastValidBlockHeight,
+        },
+        "confirmed"
+      );
+
+      // 3 — record it. Boosts exist only after this succeeds.
+      await recordPurchase(sig, ticker, safeQty);
+
+      // 4 — re-read the board so the success screen's "now #N" is the real
+      // new rank, from the server, not an optimistic guess.
+      boosts.refresh();
+      setPendingSig(null);
+      setDone({ ticker, qty: safeQty });
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      setError(
+        msg === "WALLET_NOT_READY"
+          ? "Your Sigma wallet isn't ready to sign yet — reopen the panel or sign in again."
+          : msg === "TREASURY_NOT_CONFIGURED"
+            ? "Boost purchases are unavailable right now (no treasury configured)."
+            : msg === "PAYMENT_NOT_VERIFIED"
+              ? "We couldn't verify that payment on-chain. Nothing was credited."
+              : msg === "VERIFICATION_UNAVAILABLE"
+                ? "Your payment went through, but we couldn't reach Solana to confirm it. Try again — you won't be charged twice."
+                : /insufficient|0x1\b/i.test(msg)
+                  ? "Not enough SOL in your wallet for this purchase plus the network fee."
+                  : "That didn't go through. No boosts were credited."
+      );
+    } finally {
+      setBusy(false);
+    }
   };
-  const reset = () => setDone(null);
+
+  const reset = () => {
+    setDone(null);
+    setError(null);
+    setPendingSig(null);
+  };
   // Success rank reads LIVE post-purchase state (the store event re-renders
   // this modal), so "now #N" is the real new position — the dopamine beat.
   const doneRank = done ? boosts.rankOf(done.ticker) : null;
@@ -562,15 +706,41 @@ export function PurchaseDexBoostsModal({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={purchase}
-                disabled={!ticker || safeQty <= 0}
-                className="h-11 w-full rounded-xl bg-gradient-to-r from-amber-300 to-yellow-500 text-[15px] font-extrabold text-black transition hover:from-amber-200 hover:to-yellow-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Purchase {safeQty.toLocaleString()}{" "}
-                {safeQty === 1 ? "Boost" : "Boosts"}
-              </button>
+              <>
+                {/* A REAL PAYMENT CAN FAIL, so the surface has to be able to
+                    say so. This whole block is new: the old flow had no
+                    failure state because it could not fail — it charged
+                    nothing and always "succeeded". */}
+                {error && (
+                  <div className="mb-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11.5px] font-semibold leading-snug text-rose-200">
+                    {error}
+                    {pendingSig && (
+                      // Money left their wallet but the credit did not land.
+                      // Never hide that behind a generic error — the id is
+                      // what makes it recoverable, and the record call is
+                      // idempotent on it.
+                      <div className="mt-1 break-all font-mono text-[10px] text-rose-300/80">
+                        Your payment: {pendingSig}
+                      </div>
+                    )}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={purchase}
+                  disabled={!ticker || safeQty <= 0 || busy}
+                  className="h-11 w-full rounded-xl bg-gradient-to-r from-amber-300 to-yellow-500 text-[15px] font-extrabold text-black transition hover:from-amber-200 hover:to-yellow-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {busy ? (
+                    "Confirming payment…"
+                  ) : (
+                    <>
+                      Purchase {safeQty.toLocaleString()}{" "}
+                      {safeQty === 1 ? "Boost" : "Boosts"}
+                    </>
+                  )}
+                </button>
+              </>
             )}
           </div>
         </div>

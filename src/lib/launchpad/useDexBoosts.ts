@@ -1,6 +1,13 @@
 "use client";
 
-// useDexBoosts — localStorage-backed "Dex Boost" scores for the DEX.
+// useDexBoosts — SERVER-BACKED "Dex Boost" scores for the DEX.
+//
+// ⚠️ THIS WAS "localStorage-backed" UNTIL 2026-08-16, and that was the bug.
+// A token's Boost Score lived in one browser's localStorage, written by a
+// "purchase" that charged nothing — so boosts were free, invisible to every
+// other user, and gone on the next device. Scores now come from
+// GET /api/dex/boosts, which sums DexBoostPurchase rows, each one backed by a
+// SOL transfer this app verified on-chain before crediting.
 //
 // ROUND-21 REDESIGN (user):
 //   • PURCHASES ONLY — the old deterministic seeded base is GONE. A token's
@@ -42,24 +49,22 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
 
-// v2: the v1 key holds the retired preview seed (HABIBI/TRUMP/SAMO/FOXY) that
-// a demo browser may still be carrying — reading it would put those
-// non-canonical tickers back on the rail no matter what this file says. The
-// store only ever held presentational boost counts (no funds move), so
-// stepping the key costs nothing and guarantees one story on every machine.
-const STORAGE_KEY = "sigma:dex-boosts:v2";
+// ⚠️ THERE IS NO STORAGE KEY ANY MORE. `sigma:dex-boosts:v2` is retired: it
+// held per-browser "purchased" counts that nobody paid for. Scores are server
+// state now (GET /api/dex/boosts). Re-introducing a local key here would put
+// unpaid boosts back on a public leaderboard.
 const SYNC_EVENT = "sigma:dex-boosts:sync";
 const MAX_ENTRIES = 2000;
 const TOP_RANKS = 10;
 
-/** Headline price of a single Dex Boost, in SOL. Shared by the purchase modal
- *  and the "total SOL spent" readout in the boost popover. */
-export const SOL_PER_BOOST = 0.02;
+/* Price + key normalization now live in a SERVER-SAFE module, because the
+   route that verifies payment has to price the purchase itself and cannot
+   import a "use client" file. Re-exported here so existing importers are
+   unchanged. See boostPricing.ts for why there is exactly one copy. */
+export { SOL_PER_BOOST } from "./boostPricing";
+import { SOL_PER_BOOST, normalizeBoostTicker } from "./boostPricing";
 
-/** Normalize a ticker into the canonical boost key (shared across surfaces). */
-function keyFor(ticker: string): string {
-  return (ticker ?? "").trim().toUpperCase();
-}
+const keyFor = normalizeBoostTicker;
 
 interface BoostState {
   /** normalized-ticker → PURCHASED boost count (the WHOLE score now). */
@@ -108,49 +113,19 @@ function withBase(purchased: Record<string, number>): Record<string, number> {
   return out;
 }
 
-function sanitizeRecord(v: unknown): Record<string, number> {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-  const out: Record<string, number> = {};
-  let count = 0;
-  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-    if (count >= MAX_ENTRIES) break;
-    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
-      out[keyFor(k)] = Math.floor(val);
-      count++;
-    }
-  }
-  return out;
-}
+/* ── RETIRED: readStorage / writeStorage ─────────────────────────────────
+   The localStorage store IS the bug this change removes. It held "purchased"
+   boost counts that no one paid for — a per-browser number that ranked a
+   public leaderboard.
 
-function readStorage(): BoostState {
-  if (typeof window === "undefined") return EMPTY;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return EMPTY;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return EMPTY;
-    // Current shape { purchased } (a stale multiplierUntil from the old
-    // schema is simply ignored), or the legacy flat { TICKER: n }.
-    if ("purchased" in parsed || "multiplierUntil" in parsed) {
-      return { purchased: sanitizeRecord((parsed as BoostState).purchased) };
-    }
-    return { purchased: sanitizeRecord(parsed) };
-  } catch {
-    return EMPTY;
-  }
-}
+   Both functions are DELETED rather than kept as a cache, deliberately:
+   anything that still read that key would put unpaid boosts back on the rail,
+   which is exactly the failure being fixed. Scores now come from
+   GET /api/dex/boosts, which sums verified on-chain purchases.
 
-function writeStorage(state: BoostState): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    // Microtask (NOT synchronous) so other mounted instances re-render on the
-    // next tick rather than mid-handler — the React-safety dance.
-    queueMicrotask(() => window.dispatchEvent(new CustomEvent(SYNC_EVENT)));
-  } catch {
-    /* ignore quota / private-mode errors */
-  }
-}
+   Existing browsers may still carry `sigma:dex-boosts:v2`. It is left in
+   place and simply never read — inert, and cheaper than a migration that
+   touches every visitor's storage to delete a key nothing consults. */
 
 /** One leaderboard row — normalized ticker + its purchased score. */
 export interface BoostRankEntry {
@@ -175,9 +150,15 @@ export interface DexBoostsApi {
   rankOf: (ticker: string) => number | null;
   /** The live leaderboard, best first (default: the Top 10). */
   leaderboard: (limit?: number) => BoostRankEntry[];
-  /** Add `n` purchased boosts (the modal's "purchase"). Returns the new
-   *  total Boost Score. Presentational — moves no real funds. */
-  addBoosts: (ticker: string, n: number) => number;
+  /** Re-read the board from the server.
+   *
+   *  ⚠️ REPLACES `addBoosts(ticker, n)`, which granted boosts locally and for
+   *  free — it WAS the "purchase", and it moved no funds. Nothing on the
+   *  client can mint a boost any more; the only thing that creates one is a
+   *  verified on-chain payment recorded by POST /api/dex/boosts. Call this
+   *  after a purchase settles so every mounted surface picks up the new
+   *  totals in the same beat. */
+  refresh: () => void;
 }
 
 export function useDexBoosts(): DexBoostsApi {
@@ -191,15 +172,60 @@ export function useDexBoosts(): DexBoostsApi {
   // rail server-renders instead of popping in after mount.
   const [state, setState] = useState<BoostState>(EMPTY);
 
+  /* ── SCORES COME FROM THE SERVER NOW ─────────────────────────────────────
+     They used to come from localStorage, which is what made the whole feature
+     a lie: "buying" a boost incremented a number in ONE browser. Nobody else
+     ever saw it, a refresh in another browser wiped it, and the leaderboard
+     ranked whatever that one machine happened to have clicked.
+
+     GET /api/dex/boosts returns ticker → summed quantity over the verified
+     purchase rows, so every surface on every device ranks the same board.
+
+     localStorage is NOT the cache and is no longer read: a stale local map
+     would put unpaid boosts back on the rail, which is precisely the bug this
+     replaces. An unreachable server degrades to EMPTY — the rail's existing
+     empty state, which honestly skips its turn in the carousel. */
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const refresh = () => setState(readStorage());
-    refresh();
-    window.addEventListener("storage", refresh);
-    window.addEventListener(SYNC_EVENT, refresh);
+    let cancelled = false;
+
+    const refresh = async () => {
+      try {
+        const res = await fetch("/api/dex/boosts");
+        if (!res.ok) return;
+        const json = await res.json();
+        if (cancelled) return;
+        const scores = (json?.scores ?? {}) as Record<string, number>;
+        // Re-normalize defensively: the key a row was written under is the
+        // key we rank by, and a surface keying differently would silently
+        // read zero for a token that has boosts.
+        const purchased: Record<string, number> = {};
+        let count = 0;
+        for (const [t, n] of Object.entries(scores)) {
+          // Same MAX_ENTRIES ceiling the local store used to carry: the rail
+          // ranks over this map on every render, so an unbounded response
+          // would be a render-cost lever held by whatever fills the table.
+          if (count >= MAX_ENTRIES) break;
+          const k = keyFor(t);
+          const v = Number(n);
+          if (!k || !Number.isFinite(v) || v <= 0) continue;
+          purchased[k] = (purchased[k] ?? 0) + Math.floor(v);
+          count++;
+        }
+        setState({ purchased });
+      } catch {
+        /* offline — keep whatever is on screen rather than blanking the rail */
+      }
+    };
+
+    void refresh();
+    // A completed purchase dispatches SYNC_EVENT so every mounted consumer
+    // re-reads the board in the same beat the buyer sees their new rank.
+    const onSync = () => void refresh();
+    window.addEventListener(SYNC_EVENT, onSync);
     return () => {
-      window.removeEventListener("storage", refresh);
-      window.removeEventListener(SYNC_EVENT, refresh);
+      cancelled = true;
+      window.removeEventListener(SYNC_EVENT, onSync);
     };
   }, []);
 
@@ -253,27 +279,16 @@ export function useDexBoosts(): DexBoostsApi {
     [ranking]
   );
 
-  const addBoosts = useCallback(
-    (ticker: string, n: number) => {
-      const k = keyFor(ticker);
-      const add = Math.max(0, Math.floor(n));
-      if (k.length === 0 || add === 0) return effective[k] ?? 0;
-      // Only the REAL purchase is stored. The DEMO_MODE baseline is composed
-      // on read, so it can never be written into a browser and then replayed
-      // as "purchases" on a flag-off surface.
-      setState((prev) => {
-        const purchased = {
-          ...prev.purchased,
-          [k]: (prev.purchased[k] ?? 0) + add,
-        };
-        const next = { purchased };
-        writeStorage(next);
-        return next;
-      });
-      return (effective[k] ?? 0) + add;
-    },
-    [effective]
-  );
+  /* ⚠️ `addBoosts` IS GONE, AND ITS ABSENCE IS THE POINT.
+     It took a ticker and a quantity and granted them, locally, for free —
+     the entire "purchase". There is now no client-side way to create a boost
+     at all: the only thing that mints one is a verified on-chain payment
+     recorded by POST /api/dex/boosts. What the client can do is ask to be
+     told the new totals, which is this. */
+  const refresh = useCallback(() => {
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(new Event(SYNC_EVENT));
+  }, []);
 
   return {
     scoreOf,
@@ -283,7 +298,7 @@ export function useDexBoosts(): DexBoostsApi {
     multiplierActive,
     rankOf,
     leaderboard,
-    addBoosts,
+    refresh,
   };
 }
 

@@ -132,6 +132,68 @@ export async function verifyUsdcTransfers(
 }
 
 /**
+ * Verify a NATIVE SOL transfer that credited `toAddress` with at least
+ * `minLamports`, paid by `fromWallet`.
+ *
+ * The SOL sibling of verifyUsdcPayment, and it carries the same three
+ * properties, because they are the ones that make a payment proof a proof:
+ *
+ *   1. THE TX SUCCEEDED. `meta.err` non-null means nothing moved.
+ *   2. THE CLAIMANT SIGNED IT. Without this, any successful transaction that
+ *      credits the treasury — and the treasury is credited by badge, org,
+ *      creator-sub and super-chat flows all day — could be presented by a
+ *      DIFFERENT account as proof of their own payment. This is the whole
+ *      reason the caller must pass the payer.
+ *   3. THE AMOUNT IS READ FROM THE CHAIN, not from the client. The client
+ *      says how many boosts it wants; the server prices them and checks the
+ *      lamports actually delivered.
+ *
+ * Lamports come from the balance arrays rather than by walking instructions:
+ * pre/postBalances are positional against `message.accountKeys`, so a single
+ * indexed delta captures the net credit no matter how the transfer was
+ * composed (one instruction, several, or wrapped in a CPI).
+ *
+ * ⚠️ NET DELTA, DELIBERATELY. If a transaction both credits and debits the
+ * destination, only the net counts — which is the honest reading of "did this
+ * address end up with the money".
+ *
+ * Throws on RPC failure so callers can fail CLOSED; returns false for a
+ * missing/failed/short/unsigned transaction.
+ */
+export async function verifySolTransfer(opts: {
+  signature: string;
+  toAddress: string;
+  minLamports: bigint;
+  fromWallet: string;
+}): Promise<boolean> {
+  const payer = opts.fromWallet?.trim();
+  const dest = opts.toAddress?.trim();
+  if (!payer || !dest || opts.minLamports <= 0n) return false;
+
+  const tx: ParsedTransactionWithMeta | null =
+    await connection.getParsedTransaction(opts.signature, {
+      maxSupportedTransactionVersion: 0,
+    });
+  if (!tx || tx.meta?.err) return false;
+
+  const keys = tx.transaction.message.accountKeys;
+
+  const signedByPayer = keys.some(
+    (k) => k.signer && k.pubkey.toBase58() === payer
+  );
+  if (!signedByPayer) return false;
+
+  const idx = keys.findIndex((k) => k.pubkey.toBase58() === dest);
+  if (idx < 0) return false;
+
+  const pre = tx.meta?.preBalances?.[idx];
+  const post = tx.meta?.postBalances?.[idx];
+  if (pre == null || post == null) return false;
+
+  return BigInt(post) - BigInt(pre) >= opts.minLamports;
+}
+
+/**
  * Verify a wallet signature for sign-in-with-Solana style auth.
  * Frontend signs the message, server verifies it here.
  */
