@@ -4555,21 +4555,32 @@ export function TokenCalloutsPanel({
 
                   The heart sits at the bottom RIGHT, out of the identity row
                   where it competed with the ⋯ for the same corner. */}
-              <div className="mt-1.5 flex items-center gap-2">
-                {multNum != null ? (
+              {/* ── EARNED — its own eye line, right-aligned so it sits
+                  DIRECTLY ABOVE THE HEART (founder 2026-08-17), and worded
+                  "Earned ◆N" — the label leads, the figure follows. Still the
+                  pure function of THIS call's multiple, never a live
+                  counter. */}
+              {multNum != null ? (
+                <div className="mt-1.5 flex justify-end">
                   <span
                     title="Diamonds this call earned its caller, from its multiple"
                     className="inline-flex items-center gap-1 text-[10.5px] font-bold tabular-nums text-green-300/80"
                   >
+                    <span className="font-semibold text-ink-500">Earned</span>
                     <DiamondGlyph size={11} />
-                    {formatPoints(calculateCalloutReward(multNum))}{" "}
-                    <span className="font-semibold text-ink-500">earned</span>
+                    {formatPoints(calculateCalloutReward(multNum))}
                   </span>
-                ) : null}
-                {/* ── WHO CALLED IT — bottom right, left of the heart ──────
-                    Same hover bubble as the token above, so both identities on
-                    the card behave the same way on hover and both route to a
-                    profile. */}
+                </div>
+              ) : null}
+              {/* ── BOTTOM (founder 2026-08-17): caller chip bottom-LEFT —
+                  the same corner every other drawer bubble now parks its
+                  creator in — heart + count bottom-RIGHT. */}
+              <div
+                className={cn(
+                  "flex items-center gap-2",
+                  multNum != null ? "mt-0.5" : "mt-1.5"
+                )}
+              >
                 <CreatorProfileHoverBubble
                   creator={{
                     handle: c.handle,
@@ -4584,7 +4595,7 @@ export function TokenCalloutsPanel({
                   onActivate={() =>
                     router.push(`/profile/${encodeURIComponent(c.handle)}`)
                   }
-                  className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5"
+                  className="inline-flex min-w-0 shrink items-center gap-1.5"
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -4600,7 +4611,7 @@ export function TokenCalloutsPanel({
                     {handle}
                   </span>
                 </CreatorProfileHoverBubble>
-                <div className="shrink-0">
+                <div className="ml-auto shrink-0">
                   <CalloutHeartButton
                     calloutId={c.key}
                     handle={handle}
