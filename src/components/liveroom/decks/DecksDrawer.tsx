@@ -53,6 +53,7 @@ import {
   TrendingDown,
   Search,
   ChevronLeft,
+  ChevronRight,
   MoreVertical,
   Repeat2,
   Quote,
@@ -4528,13 +4529,55 @@ function MarketBetView({
     out.push(src[src.length - 1]);
     return out;
   }, [market.id, market.series]);
-  const n = dense.length;
+
+  /* ── TIMEFRAME CYCLE (founder 2026-08-17: "a small time interval selector
+     that shows one timeframe at a time with a small arrow to cycle").
+     Windows are slices of the SAME series — shorter frames show the most
+     recent stretch of the exact data the All view draws, so no window can
+     ever state odds the full chart does not. */
+  const TIMEFRAMES = [
+    { label: "5m", frac: 0.15 },
+    { label: "15m", frac: 0.25 },
+    { label: "30m", frac: 0.4 },
+    { label: "4h", frac: 0.65 },
+    { label: "1D", frac: 0.85 },
+    { label: "All", frac: 1 },
+  ] as const;
+  const [tfIdx, setTfIdx] = useState(TIMEFRAMES.length - 1); // opens on All
+  const tf = TIMEFRAMES[tfIdx];
+
+  /* ── BOTH LINES START AT THE BOTTOM LEFT (founder 2026-08-17: "just like a
+     normal token price chart — don't start them in the middle").
+     A short eased lead-in ramps EACH line from 0 up to its own first value —
+     yes to yes[0], no to (100 − yes[0]) — so the two rise together from the
+     same corner and only then diverge. During the ramp the NO line is
+     deliberately NOT the complement (the complement of 0 is 100, the top);
+     past it, complement arithmetic resumes and the lines can never disagree.
+     The ramp renders only on the All view: a windowed frame is mid-history,
+     where a floor-start would claim the odds were once 0 at that moment. */
+  const { yesLine, noLine } = useMemo(() => {
+    const win = Math.max(8, Math.ceil(dense.length * tf.frac));
+    const core = dense.slice(-win);
+    if (tf.frac < 1) {
+      return { yesLine: core, noLine: core.map((v) => 100 - v) };
+    }
+    const RAMP = Math.max(4, Math.round(core.length * 0.08));
+    const ease = (t: number) => 1 - Math.pow(1 - t, 2);
+    const ramp = (to: number) =>
+      Array.from({ length: RAMP }, (_, k) => ease(k / RAMP) * to);
+    return {
+      yesLine: [...ramp(core[0]), ...core],
+      noLine: [...ramp(100 - core[0]), ...core.map((v) => 100 - v)],
+    };
+  }, [dense, tf.frac]);
+
+  const n = yesLine.length;
   const PAD = 8;
   const xAt = (i: number) => (n > 1 ? (i / (n - 1)) * 100 : 0);
   const yAt = (pct: number) => PAD + ((100 - pct) / 100) * (100 - PAD * 2);
-  const yesPts = dense.map((v, i) => `${xAt(i)},${yAt(v)}`).join(" ");
-  const noPts = dense.map((v, i) => `${xAt(i)},${yAt(100 - v)}`).join(" ");
-  const yesNow = dense[n - 1] ?? market.yesPct;
+  const yesPts = yesLine.map((v, i) => `${xAt(i)},${yAt(v)}`).join(" ");
+  const noPts = noLine.map((v, i) => `${xAt(i)},${yAt(v)}`).join(" ");
+  const yesNow = yesLine[n - 1] ?? market.yesPct;
   return (
     /* ── THE DEX TOKEN CHART'S OWN LAYOUT, TWO LINES (founder 2026-08-17:
        "use that chart style almost to the exact"). Full-bleed: the chart IS
@@ -4611,14 +4654,29 @@ function MarketBetView({
         </svg>
         {/* ── TOP LEFT: THE MARKET'S IDENTITY, where the token chart parks its
             arrow group — square rounded graphic, question to its right. */}
-        <div className="pointer-events-none absolute left-2 top-2 right-16 flex items-center gap-2">
-          <span className="relative block h-[26px] w-[26px] shrink-0 overflow-hidden rounded-md bg-black">
+        {/* graphic 26 → 30px, title 12.5 → 14.5px (founder: "+10–20%"). */}
+        <div className="pointer-events-none absolute left-2 top-2 right-24 flex items-center gap-2">
+          <span className="relative block h-[30px] w-[30px] shrink-0 overflow-hidden rounded-md bg-black">
             <MotifArt seed={market.id} hue={hue} motif={motif} />
           </span>
-          <span className="min-w-0 truncate text-[12.5px] font-extrabold text-white/90">
+          <span className="min-w-0 truncate text-[14.5px] font-extrabold text-white/90">
             {market.question}
           </span>
         </div>
+        {/* ── TIMEFRAME CHIP, top right — one frame at a time, the arrow
+            cycles. Wears the chart controls' blended skin so it reads as part
+            of the surface, exactly like the token chart's tools. */}
+        <button
+          type="button"
+          onClick={() => setTfIdx((i) => (i + 1) % TIMEFRAMES.length)}
+          aria-label={`Timeframe ${tf.label} — tap to cycle`}
+          title="Cycle timeframe"
+          data-testid="market-tf-cycle"
+          className="absolute right-7 top-2 inline-flex h-6 items-center gap-1 rounded-lg bg-[#1d1d22]/90 border border-white/[0.07] px-2 text-[10px] font-extrabold uppercase tracking-wide text-ink-400 hover:text-white hover:border-white/20 transition"
+        >
+          {tf.label}
+          <ChevronRight size={10} />
+        </button>
         {/* current-probability tags riding the line ends */}
         <span
           className="absolute right-7 -translate-y-1/2 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-sky-300"
