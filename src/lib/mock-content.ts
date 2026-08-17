@@ -61,6 +61,13 @@ const PUMP_BADGE: UserBadge = {
   goldCheck: false,
 };
 
+const MATRIX_BADGE: UserBadge = {
+  kind: "GREEN_MATRIX",
+  orgSlug: "matrix",
+  orgName: "Matrix subscriber",
+  badgeUrl: null,
+};
+
 export const PERSONAS: MockPersona[] = [
   {
     id: "u_maya",
@@ -218,14 +225,14 @@ export const EXTRA_AUDIENCE: MockAudiencePersona[] = [
   // pool: a Syndicate can only be formed from Verified Badge holders, and
   // the pre-existing cast carried just five gold checks. Same audience()
   // shape, so every other EXTRA_AUDIENCE surface picks them up too.
-  audience("satsdealer", "Sats Dealer", [FOUNDER_BADGE]),
+  audience("satsdealer", "Sats Dealer", [FOUNDER_BADGE, MATRIX_BADGE]),
   audience("candlemath", "Candle Math", [FOUNDER_BADGE]),
-  audience("perpqueen", "Perp Queen", [FOUNDER_BADGE]),
+  audience("perpqueen", "Perp Queen", [FOUNDER_BADGE, MATRIX_BADGE]),
   audience("basisbaron", "Basis Baron", [FOUNDER_BADGE]),
-  audience("chartsurgeon", "Chart Surgeon", [FOUNDER_BADGE]),
+  audience("chartsurgeon", "Chart Surgeon", [FOUNDER_BADGE, MATRIX_BADGE]),
   audience("orderflow_ori", "Ori Flow", [FOUNDER_BADGE]),
   audience("greeksgreta", "Greta Greeks", [FOUNDER_BADGE]),
-  audience("fundingphil", "Funding Phil", [FOUNDER_BADGE]),
+  audience("fundingphil", "Funding Phil", [FOUNDER_BADGE, MATRIX_BADGE]),
   audience("wickhunterx", "Wick Hunter", [FOUNDER_BADGE]),
 ];
 

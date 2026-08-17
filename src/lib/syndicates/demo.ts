@@ -57,11 +57,26 @@ export interface SyndicateVM {
 export const SYNDICATE_MIN_MEMBERS = 3;
 export const SYNDICATE_MAX_MEMBERS = 8;
 
-/* ── The Verified Badge pool (member picker) ────────────────────────────
- * Gold-check carriers from the canonical cast: three hero personas plus
- * the verified-trader block in EXTRA_AUDIENCE. Filtering on goldCheck is
- * what enforces "Verified Badge holders only" — the Create flow simply
- * never offers anyone else. */
+/* ── Membership eligibility — THE enforcement point ─────────────────────
+ * Founder rule (2026-08-17): every Syndicate member must be a PAYING
+ * subscriber with the Verified badge — the Verified MATRIX Badge, or
+ * higher. Concretely a member's badges must include the GREEN_MATRIX
+ * subscriber badge or any gold-check badge (founder/org — the tiers
+ * above Matrix). Plain ORG/DELTA affiliation without the gold check does
+ * NOT qualify, and unbadged users never surface at all: the picker pool
+ * below is built through this predicate, toggle/create re-check it, and
+ * the real POST /api/syndicates must apply the SAME rule server-side. */
+export function isSyndicateEligible(badges: UserBadge[]): boolean {
+  return badges.some((b) => b.goldCheck || b.kind === "GREEN_MATRIX");
+}
+
+/* ── The eligible-member pool (member picker) ───────────────────────────
+ * Every eligible carrier in the canonical cast: the hero personas plus
+ * the verified-trader block in EXTRA_AUDIENCE (several of whom wear the
+ * Matrix subscriber badge alongside the gold check, so the picker shows
+ * the paid-verified tier the rule names). Built through
+ * isSyndicateEligible — the Create flow simply never offers anyone
+ * else. */
 export interface VerifiedUserVM {
   handle: string;
   displayName: string;
@@ -69,16 +84,14 @@ export interface VerifiedUserVM {
   badges: UserBadge[];
 }
 
-const hasGoldCheck = (badges: UserBadge[]) => badges.some((b) => b.goldCheck);
-
 export const VERIFIED_POOL: VerifiedUserVM[] = [
-  ...PERSONAS.filter((p) => hasGoldCheck(p.badges)).map((p) => ({
+  ...PERSONAS.filter((p) => isSyndicateEligible(p.badges)).map((p) => ({
     handle: p.username,
     displayName: p.displayName,
     avatarUrl: p.avatarUrl,
     badges: p.badges,
   })),
-  ...EXTRA_AUDIENCE.filter((a) => hasGoldCheck(a.badges)).map((a) => ({
+  ...EXTRA_AUDIENCE.filter((a) => isSyndicateEligible(a.badges)).map((a) => ({
     handle: a.username,
     displayName: a.displayName,
     avatarUrl: a.avatarUrl,
