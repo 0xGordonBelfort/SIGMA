@@ -119,7 +119,7 @@ import { DiamondListModal } from "@/components/diamonds/DiamondListModal";
 import { DiamondExplosion } from "@/components/diamonds/DiamondExplosion";
 import { useVaultScan } from "@/components/diamonds/useVaultScan";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
-import { TIERS, serialTag } from "@/lib/diamonds/tiers";
+import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
 import type { DeckTarget } from "./deckTarget";
@@ -5684,7 +5684,9 @@ function DiamondsMarket({
   // stays inside the same drawer — no full-screen modal / body portal).
   if (buyTarget) {
     return (
-      <DiamondBuyView
+      /* Founder 2026-08-17: Buy lands on the tier-floor CHART, not the old
+         confirm screen — DiamondBuyView survives unmounted for reference. */
+      <DiamondChartView
         key={buyTarget.id}
         bundle={buyTarget}
         spend={spendFor(buyTarget)}
@@ -5753,6 +5755,233 @@ function DiamondsMarket({
    sub-view (back header + scroll body + bottom CTA), so the flow never leaves
    the drawer. Confirm runs the REAL purchase execution passed in from the
    provider; on success it marks the piece owned (grid card reads "Owned"). */
+/* ── Diamond floor chart (founder 2026-08-17) — Buy on a diamond NFT opens
+   THIS instead of the confirm screen: the prediction chart's exact grammar,
+   three lines for the three tier floors.
+
+   ⚠️ THE ENDPOINTS ARE REAL, THE HISTORY IS DEMO FICTION. Each line ends at
+   its tier's CURRENT floor — min(ask) over the live bundle list, the same
+   figure the market header prints — and the walk up to it is a seeded
+   xorshift (deterministic per tier, never Math.random). Rising from the
+   bottom left is the founder's spec, same as the market chart's ramp.
+
+   ⚠️ LOG-SCALED Y, and it has to be. Gold's floor (~35 ◎) is ~25× green's
+   (~1.4 ◎); on a linear scale two of the three lines would be a flatline on
+   the floor of the plot. log1p keeps all three legible while the stacked
+   right-side tags state the REAL SOL figures. */
+function DiamondChartView({
+  bundle,
+  spend,
+  onConfirm,
+  onBack,
+}: {
+  bundle: DiamondBundleVM;
+  spend: {
+    solBalance: number;
+    walletConnected: boolean;
+    balanceLoading: boolean;
+    feeBufferSol: number;
+  };
+  onConfirm: () => void | Promise<void>;
+  onBack: () => void;
+}) {
+  void onBack; // exits ride the ◆ / tab icons, the chart views' way out
+  const seller = bundle.seller;
+  const price = bundle.priceSol;
+  const needed = price + spend.feeBufferSol;
+  const balanceKnown = spend.walletConnected && !spend.balanceLoading;
+  const canAfford = balanceKnown && spend.solBalance >= needed;
+  const [purchased, setPurchased] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    if (!canAfford || purchased || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await onConfirm();
+      setPurchased(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Purchase failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* Current floor per tier — min ask over the LIVE bundle list. A tier with
+     no listings draws no line rather than a fabricated floor. */
+  const floors = useMemo(() => {
+    const out: { tier: DiamondTier; floor: number }[] = [];
+    for (const tier of ["green", "gold", "blue"] as DiamondTier[]) {
+      const asks = DIAMOND_MARKET.bundles
+        .filter((b) => b.tier === tier)
+        .map((b) => b.priceSol);
+      if (asks.length > 0) out.push({ tier, floor: Math.min(...asks) });
+    }
+    return out;
+  }, []);
+  const maxFloor = Math.max(...floors.map((f) => f.floor), 1);
+
+  const PAD = 8;
+  const N = 64;
+  const logY = (v: number) =>
+    PAD + (1 - Math.log1p(v) / Math.log1p(maxFloor)) * (100 - PAD * 2);
+  const lines = useMemo(
+    () =>
+      floors.map(({ tier, floor }) => {
+        let x = 0;
+        for (const ch of `dfloor-${tier}`) x = (x * 31 + ch.charCodeAt(0)) >>> 0;
+        x = x || 1;
+        const rnd = () => {
+          x ^= x << 13;
+          x ^= x >>> 17;
+          x ^= x << 5;
+          x >>>= 0;
+          return x / 0xffffffff;
+        };
+        const ease = (t: number) => 1 - Math.pow(1 - t, 2.2);
+        const vals = Array.from({ length: N }, (_, i) => {
+          const t = i / (N - 1);
+          const base = floor * ease(t);
+          const amp = Math.sin(Math.PI * t) * floor * 0.06;
+          return Math.max(0, Math.min(floor * 1.04, base + (rnd() * 2 - 1) * amp));
+        });
+        vals[N - 1] = floor; // the endpoint is the REAL figure, exactly
+        const pts = vals
+          .map((v, i) => `${(i / (N - 1)) * 100},${logY(v)}`)
+          .join(" ");
+        return { tier, floor, pts };
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [floors, maxFloor]
+  );
+  const strokeFor = (tier: DiamondTier) => `rgb(${TIERS[tier].rgb})`;
+  const s = DIAMOND_MARKET.stats;
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col" data-testid="diamond-chart-view">
+      <div className="relative flex-1 min-h-0" data-testid="diamond-floor-chart">
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="absolute inset-y-0 left-0 h-full"
+          style={{ width: "calc(100% - 76px)" }}
+          aria-hidden
+        >
+          {[25, 50, 75].map((v) => (
+            <line
+              key={v}
+              x1="0"
+              x2="100"
+              y1={v}
+              y2={v}
+              stroke="rgba(255,255,255,0.05)"
+              strokeWidth={1}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+          {lines.map((l) => (
+            <polyline
+              key={l.tier}
+              points={l.pts}
+              fill="none"
+              stroke={strokeFor(l.tier)}
+              strokeWidth={1.8}
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          ))}
+        </svg>
+        {/* ── TOP LEFT: the SELLER's identity (founder: "creator's graphic +
+            their @handle to the right of it"). Real avatar when the listing
+            carries one; the seeded lettered tile otherwise — never a broken
+            image. */}
+        <div className="pointer-events-none absolute left-2 top-2 right-28 flex items-center gap-2">
+          {seller.avatarUrl ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={seller.avatarUrl}
+              alt=""
+              aria-hidden
+              className="h-[30px] w-[30px] shrink-0 rounded-md object-cover bg-ink-900"
+            />
+          ) : (
+            <CueAvatar name={seller.username} hue={45} sizePx={30} />
+          )}
+          <span className="min-w-0 truncate text-[14.5px] font-extrabold text-white/90">
+            @{seller.username}
+          </span>
+        </div>
+        {/* ── RIGHT: stacked tier floors, each tag riding its line's end. */}
+        <div className="absolute inset-y-0 right-1.5 flex w-[68px] flex-col items-end pointer-events-none">
+          {lines.map((l) => (
+            <span
+              key={l.tier}
+              data-testid={`floor-tag-${l.tier}`}
+              className="absolute right-0 -translate-y-1/2 rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums"
+              style={{
+                top: `${logY(l.floor)}%`,
+                color: `rgb(${TIERS[l.tier].rgb})`,
+                background: `rgba(${TIERS[l.tier].rgb},0.15)`,
+              }}
+            >
+              {TIERS[l.tier].short} {l.floor} ◎
+            </span>
+          ))}
+        </div>
+      </div>
+      {error && (
+        <p role="status" className="shrink-0 px-3 pb-1 text-center text-[11.5px] font-semibold text-rose-400">
+          {error}
+        </p>
+      )}
+      {/* ── BOTTOM STRIP — the prediction chart's metric band: this NFT's
+          facts + a compact Buy that runs the SAME confirm the old screen ran
+          (affordability-gated, honest error line above). */}
+      <div
+        className="shrink-0 flex items-center justify-between gap-2 border-t border-white/5 px-3 py-2 tabular-nums"
+        data-testid="diamond-chart-strip"
+      >
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          {TIERS[bundle.tier].short} {serialTag(bundle.serial)}{" "}
+          <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal" style={{ color: `rgb(${TIERS[bundle.tier].rgb})` }}>
+            {price} ◎
+          </span>
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          24h Vol{" "}
+          <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
+            {s.volume24hSol} ◎
+          </span>
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          Listings{" "}
+          <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
+            {s.listings}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={confirm}
+          disabled={!canAfford || purchased || busy}
+          data-testid="diamond-chart-buy"
+          className={cn(
+            "shrink-0 h-9 w-[120px] rounded-xl text-[12px] font-extrabold inline-flex items-center justify-center transition",
+            purchased
+              ? "bg-ink-800 text-green-300"
+              : canAfford && !busy
+                ? "bg-green-500 text-black hover:bg-green-400 active:scale-[0.99]"
+                : "bg-ink-800 text-ink-500 cursor-not-allowed"
+          )}
+        >
+          {purchased ? "Owned ✓" : busy ? "Buying…" : `Buy · ${price} ◎`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function DiamondBuyView({
   bundle,
   spend,
