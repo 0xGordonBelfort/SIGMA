@@ -120,6 +120,7 @@ import { DiamondExplosion } from "@/components/diamonds/DiamondExplosion";
 import { useVaultScan } from "@/components/diamonds/useVaultScan";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
 import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
 import type { DeckTarget } from "./deckTarget";
@@ -4743,7 +4744,11 @@ function MarketBetView({
         className="shrink-0 flex items-center justify-between border-t border-white/5 px-3 py-2 tabular-nums"
         data-testid="market-bet-strip"
       >
-        <span className="inline-flex min-w-0 items-center gap-1.5">
+        {/* data-fx-creator: the purchase reward's creator-diamond target. */}
+        <span
+          className="inline-flex min-w-0 items-center gap-1.5"
+          data-fx-creator
+        >
           <CueAvatar name={market.creator} hue={hue} sizePx={18} />
           <span className="truncate text-[12px] font-extrabold text-green-300">
             @{market.creator}
@@ -5641,16 +5646,42 @@ function DeckVaultPanel({
   // unmount this panel mid-scan — the user is charged and the NFT is delivered,
   // but the reveal is discarded and they never learn they won. So the scan
   // reports its in-flight window upward and the toggles lock for its duration.
+  const rewards = useDiamondRewards();
+  const panelRef = useRef<HTMLDivElement>(null);
   const guardedScan = useCallback(
     async (nonce: string) => {
       onBusyChange(true);
       try {
-        return await scan(nonce);
+        const result = await scan(nonce);
+        /* Founder 2026-08-17: the Vault joins the drawer-wide purchase
+           reward. Fired on a RESOLVED scan — a win delivers a diamond cNFT,
+           so a diamond flying to the user's counter is the honest receipt.
+           Origin = the vault chamber itself (the panel's center); no creator
+           leg — the Vault has no counterparty on screen. The reveal's own
+           DiamondExplosion below still runs; this adds the counter trickle
+           the other tabs have. A rejected scan (signed out, no balance,
+           rate-limited) throws past this line and celebrates nothing. */
+        const box = panelRef.current?.getBoundingClientRect();
+        if (box) {
+          rewards?.rewardFromHeart({
+            heartRect: new DOMRect(
+              box.left + box.width / 2 - 8,
+              box.top + box.height / 2 - 8,
+              16,
+              16
+            ),
+            diamondRect: null,
+            creatorRect: null,
+            amount: 1,
+            glyph: "none",
+          });
+        }
+        return result;
       } finally {
         onBusyChange(false);
       }
     },
-    [scan, onBusyChange]
+    [scan, onBusyChange, rewards]
   );
   // Never strand the lock if the panel unmounts some other way.
   useEffect(() => () => onBusyChange(false), [onBusyChange]);
@@ -5671,7 +5702,10 @@ function DeckVaultPanel({
     //     clientHeight and nothing changes visually).
     //   · `overscroll-contain` — a scroll that reaches this panel's end must not
     //     chain out to the drawer / the room behind it.
-    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain px-3 pt-1.5 pb-2">
+    <div
+      ref={panelRef}
+      className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain px-3 pt-1.5 pb-2"
+    >
       <DiamondVault
         compact
         balance={vault.balance ?? 0}
@@ -5839,6 +5873,9 @@ function DiamondChartView({
   const [purchased, setPurchased] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const rewards = useDiamondRewards();
+  const buyBtnRef = useRef<HTMLButtonElement>(null);
+  const sellerRef = useRef<HTMLDivElement>(null);
   const confirm = async () => {
     if (!canAfford || purchased || busy) return;
     setError(null);
@@ -5846,6 +5883,24 @@ function DiamondChartView({
     try {
       await onConfirm();
       setPurchased(true);
+      /* The drawer-wide purchase reward (founder 2026-08-17): explosion at
+         the control that spent — the room's bolt when it fired, else this
+         strip's own Buy — one diamond to the user's counter, one to the
+         seller identity top-left. Fired HERE, on confirmed success, so both
+         trigger paths (strip tap and bolt nonce) celebrate once and a failed
+         purchase never celebrates at all. */
+      const boltEl = document.querySelector('[data-testid="liveroom-bolt"]');
+      const heartRect =
+        (boltEl ?? buyBtnRef.current)?.getBoundingClientRect() ?? null;
+      if (heartRect) {
+        rewards?.rewardFromHeart({
+          heartRect,
+          diamondRect: null,
+          creatorRect: sellerRef.current?.getBoundingClientRect() ?? null,
+          amount: 1,
+          glyph: "none",
+        });
+      }
       onPurchased?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Purchase failed.");
@@ -5954,7 +6009,11 @@ function DiamondChartView({
             their @handle to the right of it"). Real avatar when the listing
             carries one; the seeded lettered tile otherwise — never a broken
             image. */}
-        <div className="pointer-events-none absolute left-2 top-2 right-28 flex items-center gap-2">
+        <div
+          ref={sellerRef}
+          className="pointer-events-none absolute left-2 top-2 right-28 flex items-center gap-2"
+          data-fx-creator
+        >
           {seller.avatarUrl ? (
             /* eslint-disable-next-line @next/next/no-img-element */
             <img
@@ -6019,6 +6078,7 @@ function DiamondChartView({
           </span>
         </span>
         <button
+          ref={buyBtnRef}
           type="button"
           onClick={confirm}
           disabled={!canAfford || purchased || busy}

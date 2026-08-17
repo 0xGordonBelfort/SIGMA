@@ -128,17 +128,22 @@ export interface HeartReward {
    *  card-level ◆ counter; that flight is then skipped (the footer flight
    *  still runs) rather than looping back onto the heart. */
   diamondRect?: DOMRect | null;
-  /** The token/call creator's avatar/handle. Currently NOT a flight target —
-   *  the first diamond goes to the card's ◆ counter instead (founder call,
-   *  supersedes f4d9cae). The prop and every caller's plumbing are kept so a
-   *  future round can restore a creator-bound flight without re-wiring. */
+  /** The token/call creator's avatar/handle — a FLIGHT TARGET again
+   *  (founder 2026-08-17: "one diamond trickling down to the counter, one
+   *  going to the creator", drawer-wide). The earlier round that stood this
+   *  leg down is superseded; every caller's plumbing survived untouched, so
+   *  restoring the flight here lights it up everywhere at once. Null/absent
+   *  → the leg is skipped, exactly as before. */
   creatorRect?: DOMRect | null;
   /** Diamonds sent to each destination (default 1). */
   amount?: number;
   /** Which cue floats up from the trigger — a heart (default) or a star.
    *  Lets a "star" action (e.g. watchlist) flutter a star instead of a heart
    *  while still firing the identical diamond reward. */
-  glyph?: "heart" | "star";
+  glyph?: "heart" | "star" | "none";
+  /* "none": a PURCHASE reward (bolt buys, diamond buys, vault wins) — the
+     explosion and both diamond flights run, but no ♥/★ floats up: a heart
+     over a buy would claim an action the user did not take. */
 }
 
 const DiamondRewardsCtx = createContext<DiamondRewardsValue | null>(null);
@@ -345,17 +350,26 @@ export function DiamondRewardsProvider({
       // spawns at the ◆ pill any more, which is now a DESTINATION.
       const heartFrom = center(reward.heartRect);
 
-      // (0) A heart (or star) icon floats up + fades from the trigger.
-      seq.current += 1;
-      const heartId = `h${seq.current}`;
-      setHearts((h) => [
-        ...h,
-        { id: heartId, x: heartFrom.x, y: heartFrom.y, glyph: reward.glyph ?? "heart" },
-      ]);
-      window.setTimeout(
-        () => setHearts((h) => h.filter((x) => x.id !== heartId)),
-        HEART_FLOAT_MS + 120
-      );
+      // (0) A heart (or star) icon floats up + fades from the trigger —
+      //     unless this is a purchase ("none"), where only diamonds fly.
+      if (reward.glyph !== "none") {
+        seq.current += 1;
+        const heartId = `h${seq.current}`;
+        setHearts((h) => [
+          ...h,
+          {
+            id: heartId,
+            x: heartFrom.x,
+            y: heartFrom.y,
+            // Narrowed by the guard above — "none" never reaches this array.
+            glyph: (reward.glyph ?? "heart") as "heart" | "star",
+          },
+        ]);
+        window.setTimeout(
+          () => setHearts((h) => h.filter((x) => x.id !== heartId)),
+          HEART_FLOAT_MS + 120
+        );
+      }
 
       // (1) Diamond explosion fanning up + out from BEHIND the tapped glyph.
       //     (Paint order in the portal puts the burst under the ♥/★.)
@@ -390,6 +404,14 @@ export function DiamondRewardsProvider({
             2400
           );
         }, arriveDiamond);
+      }
+
+      // (2b) THE CREATOR'S DIAMOND (restored 2026-08-17). One diamond flies
+      //      from the point of action to the creator's avatar/handle when the
+      //      surface handed us one. No balance credit here — the creator's
+      //      real credit is server-side; this flight is the visible receipt.
+      if (reward.creatorRect) {
+        spawn(heartFrom, center(reward.creatorRect), amount, 120);
       }
 
       // (3) One diamond flies from the tapped glyph down to the user's
