@@ -131,6 +131,12 @@ export interface BoltState {
    *  the room's visible disclosure of it is now the ⚡ Quick Buy panel that
    *  set it and the bolt's own "Buying 0.5 SOL of $X…" notice. */
   amountSol: number;
+  /** Set when the bolt is a PREDICTION BET (founder 2026-08-17: "the
+   *  lightning bolt should now represent betting on Yes or No for that
+   *  specific prediction"). Carries the outcome the drawer's YES/NO pair
+   *  armed plus the market's question for the accessible name. Null/absent →
+   *  the bolt is the token Fast Buy it always was, byte-identical. */
+  bet?: { side: "yes" | "no"; question: string } | null;
   /** Direction of the armed trade (founder 2026-08-16).
    *
    *  "buy"  — spend `amountSol` on the token; ARMED renders YELLOW.
@@ -504,7 +510,7 @@ function BoltButton({
   onBolt: () => void;
   buttonRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const { ticker, armed, amountSol, busy, mode = "buy" } = bolt;
+  const { ticker, armed, amountSol, busy, mode = "buy", bet = null } = bolt;
   const selling = mode === "sell";
   // Trim the preset to its shortest true form: 0.5 → "0.5", 1 → "1". Never
   // rounded — this is the figure the next tap spends, and it is still what the
@@ -514,17 +520,23 @@ function BoltButton({
   // spoken statement of what tap 2 does (the printed SOL figure was removed in
   // 2026-08-13), so a screen-reader user hearing "spends" before a SELL would
   // be told the opposite of the truth about their own money.
-  const label = busy
-    ? selling
-      ? `Selling ${amountLabel} SOL of $${ticker} — in progress`
-      : `Buying ${amountLabel} SOL of $${ticker} — in progress`
-    : armed
+  const label = bet
+    ? busy
+      ? `Placing ${amountLabel} SOL on ${bet.side.toUpperCase()} — in progress`
+      : armed
+        ? `Confirm bet — the next tap stakes ${amountLabel} SOL on ${bet.side.toUpperCase()} · ${bet.question}`
+        : `Bet on this market — pick YES or NO in the drawer · ${bet.question}`
+    : busy
       ? selling
-        ? `Confirm Fast Sell — the next tap sells about ${amountLabel} SOL of $${ticker}`
-        : `Confirm Fast Buy — the next tap spends ${amountLabel} SOL on $${ticker}`
-      : selling
-        ? `Fast Sell $${ticker} — opens its chart`
-        : `Fast Buy $${ticker} — opens its chart`;
+        ? `Selling ${amountLabel} SOL of $${ticker} — in progress`
+        : `Buying ${amountLabel} SOL of $${ticker} — in progress`
+      : armed
+        ? selling
+          ? `Confirm Fast Sell — the next tap sells about ${amountLabel} SOL of $${ticker}`
+          : `Confirm Fast Buy — the next tap spends ${amountLabel} SOL on $${ticker}`
+        : selling
+          ? `Fast Sell $${ticker} — opens its chart`
+          : `Fast Buy $${ticker} — opens its chart`;
   return (
     <button
       type="button"

@@ -91,6 +91,8 @@ import {
 import {
   DecksDrawer,
   type DeckBuyMarker,
+  type DeckBetMark,
+  type DeckMarket,
   type DeckOpenSubject,
 } from "./decks/DecksDrawer";
 import type { DeckTarget } from "./decks/deckTarget";
@@ -1060,6 +1062,26 @@ export function NewLiveRoomPreview({
    *
    * Still written in exactly one place — after an awaited, confirmed
    * dex.swap / sigma.buy — and still carrying only what the chain gave us. */
+  /* ── PREDICTION BETTING (founder 2026-08-17) ─────────────────────────────
+     The bolt's second job: with a prediction open in the drawer, the YES/NO
+     header pair arms an OUTCOME, and the bolt's tap stakes quickBuy.amountSol
+     on it. Same shape as the token arm: the drawer reports, the ROOM owns the
+     arm, and validity is re-derived at fire time rather than trusted. */
+  const [predictionArm, setPredictionArm] = useState<{
+    marketId: string;
+    side: "yes" | "no";
+  } | null>(null);
+  const [betMarkers, setBetMarkers] = useState<Record<string, DeckBetMark[]>>(
+    {}
+  );
+  const rememberBetMark = (marketId: string, m: DeckBetMark) =>
+    setBetMarkers((prev) => ({
+      ...prev,
+      [marketId]: [...(prev[marketId] ?? []), m].slice(
+        -MAX_TRADE_MARKS_PER_MINT
+      ),
+    }));
+
   /* ⚠️ A LIST PER MINT, NOT ONE MARK PER MINT (founder 2026-08-16). It used to
      be `Record<string, DeckBuyMarker>` holding "the latest confirmed fill per
      mint", which was defensible when the mark sat at the chart's right edge and
@@ -1157,6 +1179,25 @@ export function NewLiveRoomPreview({
   const chartedBuyableMint =
     decksOpen && deckSubject?.kind === "token" ? deckSubject.launch.mint : null;
 
+  /** The prediction on screen in the drawer, or null — the bolt's bet target.
+   *  Null the moment the drawer closes or moves off the market, so a stale
+   *  arm can never fire (same construction as chartedBuyableMint). */
+  const liveDeckMarket: DeckMarket | null =
+    decksOpen && deckSubject?.kind === "market" ? deckSubject.market : null;
+  const predictionArmed =
+    predictionArm !== null &&
+    liveDeckMarket !== null &&
+    predictionArm.marketId === liveDeckMarket.id;
+  // Retire an arm the moment its market is no longer the live subject —
+  // hygiene, mirroring the token arm's own effect below.
+  useEffect(() => {
+    setPredictionArm((k) =>
+      k === null || (liveDeckMarket && k.marketId === liveDeckMarket.id)
+        ? k
+        : null
+    );
+  }, [liveDeckMarket]);
+
   /** The identity of the trade the bolt would execute right now — null when
    *  there is no armable trade at all. Same builder used at fire time. */
   /* ⚠️ THE MODE IS PART OF THE KEY, and it has to be. The key's whole job is
@@ -1244,6 +1285,37 @@ export function NewLiveRoomPreview({
   // for the same reason: this button is fire-and-forget, so without it a
   // double-tap submits two real purchases.
   const boltInFlight = useRef<Set<string>>(new Set());
+
+  /* The bolt's tap while a PREDICTION is on screen. The arm came from the
+     drawer's YES/NO pair; this validates it against the live subject and
+     stakes. Every market the room can show today is a DEMO fixture, so the
+     stake is a SAMPLE — stated plainly, exactly like fixture token fills —
+     and the mark it leaves is flagged simulated. The real Quick Predict
+     escrow path plugs in here when the drawer carries on-chain market rows. */
+  const handlePredictionBolt = () => {
+    const market = liveDeckMarket;
+    if (!market) return;
+    if (!predictionArmed || !predictionArm) {
+      sayBolt(
+        `Pick YES or NO above the chart to arm a ${String(
+          Number(quickBuy.amountSol.toFixed(4))
+        )} SOL bet on this market.`
+      );
+      return;
+    }
+    const side = predictionArm.side;
+    const sol = quickBuy.amountSol;
+    rememberBetMark(market.id, {
+      side,
+      at: Date.now(),
+      sol,
+      simulated: true,
+    });
+    setPredictionArm(null);
+    sayBolt(
+      `SAMPLE bet — ${String(Number(sol.toFixed(4)))} SOL on ${side.toUpperCase()}. This is a demo market: no transaction was created and nothing was charged.`
+    );
+  };
 
   const handleBolt = () => {
     const token = boltTarget;
@@ -3229,6 +3301,11 @@ export function NewLiveRoomPreview({
               // the mint it is charting — a token the room need not be linked
               // to, now that the bolt buys whatever chart is open.
               buyMarkers={buyMarkers}
+              predictionArm={predictionArm}
+              onArmPrediction={(m, side) =>
+                setPredictionArm({ marketId: m.id, side })
+              }
+              betMarkers={betMarkers}
               // The bolt deep-links here and then buys THIS row, so the deck
               // must chart this row and not a same-ticker fixture.
               linkedToken={attachedToken}
@@ -3339,9 +3416,30 @@ export function NewLiveRoomPreview({
                   mode: quickBuy.mode,
                   busy: boltBusy,
                 }
-              : null
+              : liveDeckMarket
+                ? {
+                    /* PREDICTION MODE (founder 2026-08-17): with a market on
+                       screen the bolt bets YES/NO instead of buying. Ticker is
+                       unused in this mode — the bet payload names the market. */
+                    ticker: "",
+                    armed: predictionArmed,
+                    amountSol: quickBuy.amountSol,
+                    mode: "buy",
+                    busy: false,
+                    bet: {
+                      side: predictionArm?.side ?? "yes",
+                      question: liveDeckMarket.question,
+                    },
+                  }
+                : null
           }
-          onBolt={boltTarget ? handleBolt : undefined}
+          onBolt={
+            boltTarget
+              ? handleBolt
+              : liveDeckMarket
+                ? handlePredictionBolt
+                : undefined
+          }
           // The bolt's node, so a confirmed fill can measure its burst origin
           // off the real button instead of assuming where the bar put it.
           boltRef={boltButtonRef}

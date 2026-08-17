@@ -181,7 +181,7 @@ const PRESALES: FakeSigmaLaunch[] = DEMO_MODE ? activePresales() : [];
 const DIAMOND_MARKET = demoDiamondMarket();
 const DIAMOND_MARKET_LIVE = DEMO_MODE;
 
-interface DeckMarket {
+export interface DeckMarket {
   id: string;
   question: string;
   category: string;
@@ -455,7 +455,7 @@ type Subject =
 export type DeckOpenSubject =
   | { kind: "token"; launch: FakeSigmaLaunch }
   | { kind: "presale"; launch: FakeSigmaLaunch }
-  | { kind: "market" }
+  | { kind: "market"; market: DeckMarket }
   | { kind: "pool" };
 
 /** Subject → report. Presale is split out of `token` by PHASE (the authority),
@@ -464,13 +464,25 @@ export type DeckOpenSubject =
  *  the room as a buyable token. */
 function toOpenSubject(s: Subject | null): DeckOpenSubject | null {
   if (!s) return null;
-  if (s.kind === "market") return { kind: "market" };
+  // The market rides along (founder 2026-08-17) so the room can point the
+  // bolt at THIS prediction — same reason the token member carries its launch.
+  if (s.kind === "market") return { kind: "market", market: s.market };
   if (s.kind === "pool") return { kind: "pool" };
   /* Presales report as buyable tokens (founder 2026-08-17): the bolt's fire
      path carries the launchpad's own contribution branch — sigma.buy, no
      min-out, SOL escrowed by the program until graduation. See the
      DeckOpenSubject note above. */
   return { kind: "token", launch: s.launch };
+}
+
+/** A confirmed (or SAMPLE) prediction bet — the market chart's marker unit.
+ *  Time and stake only; the y the chart draws it at is the series' own value,
+ *  the same honesty rule the token trade marks carry. */
+export interface DeckBetMark {
+  side: "yes" | "no";
+  at: number;
+  sol: number;
+  simulated?: boolean;
 }
 
 /* ── Drawer shell ─────────────────────────────────────────────────────── */
@@ -485,6 +497,9 @@ export function DecksDrawer({
   buyMarkers,
   linkedToken,
   onOpenSubjectChange,
+  predictionArm,
+  onArmPrediction,
+  betMarkers,
 }: {
   open: boolean;
   onClose: () => void;
@@ -536,6 +551,16 @@ export function DecksDrawer({
    *  lightning bolt always buys whatever chart you're currently viewing in the
    *  drawer"). See DeckOpenSubject, and `applyDetail` for the timing rule. */
   onOpenSubjectChange?: (subject: DeckOpenSubject | null) => void;
+  /** Which outcome the room's bolt is currently armed on, if any — drives the
+   *  YES/NO pair's active state so the header and the bolt can never disagree
+   *  about what the next tap stakes. */
+  predictionArm?: { marketId: string; side: "yes" | "no" } | null;
+  /** Fired by the YES/NO pair (founder 2026-08-17: "clicking Yes or No should
+   *  arm the lightning bolt for that outcome"). Owned by the ROOM, like every
+   *  other bolt arm — the drawer only reports the choice. */
+  onArmPrediction?: (market: DeckMarket, side: "yes" | "no") => void;
+  /** This session's bets per market id — the market chart's markers. */
+  betMarkers?: Record<string, DeckBetMark[]>;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
@@ -731,7 +756,13 @@ export function DecksDrawer({
      Deliberately keyed on `detail` rather than on `!showSearch`: two controls
      silently sharing one negation is how they end up rendering on top of each
      other the day a third view hides the search. */
-  const showTradeMode = !!detail && !linkView && !diamondsView;
+  const showTradeMode =
+    !!detail && detail.kind !== "market" && !linkView && !diamondsView;
+  /* ── YES / NO — THE BOLT'S OUTCOME, IN THE HEADER (founder 2026-08-17):
+     "the search bar area should be replaced with Yes and No buttons (same
+      position and style as the Buy/Sell buttons)". Same slot, same geometry,
+     the predictions' own blue/orange voice. */
+  const showPredictMode = detail?.kind === "market" && !linkView && !diamondsView;
   // Short + clean so it never gets clipped in the dense header search field.
   const searchPlaceholder = "Search";
 
@@ -1401,6 +1432,45 @@ export function DecksDrawer({
                       })}
                     </div>
                   )}
+                  {/* YES / NO — the Buy/Sell pair's slot and geometry, the
+                      predictions' blue/orange voice. Tapping arms the ROOM's
+                      bolt for that outcome; the active face reflects
+                      `predictionArm` so this pair and the bolt can never
+                      disagree about what the next tap stakes. */}
+                  {showPredictMode && detail?.kind === "market" && (
+                    <div
+                      className="flex min-w-0 flex-1 items-center gap-1.5 pl-0.5"
+                      data-testid="deck-predict-mode"
+                    >
+                      {(["yes", "no"] as const).map((side) => {
+                        const active =
+                          predictionArm?.marketId === detail.market.id &&
+                          predictionArm?.side === side;
+                        return (
+                          <button
+                            key={side}
+                            type="button"
+                            onClick={() =>
+                              onArmPrediction?.(detail.market, side)
+                            }
+                            aria-pressed={active}
+                            data-testid={`deck-predict-${side}`}
+                            title={`Arm the lightning bolt to bet ${side.toUpperCase()}`}
+                            className={cn(
+                              "h-[38px] min-w-0 flex-1 rounded-lg text-[12px] font-extrabold uppercase tracking-wide transition",
+                              active
+                                ? side === "yes"
+                                  ? "bg-sky-500/[0.16] text-sky-300"
+                                  : "bg-orange-500/[0.16] text-orange-300"
+                                : "bg-ink-800/60 text-ink-400 hover:text-white"
+                            )}
+                          >
+                            {side}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                   {/* Shared search — SAME row as the icons, fills the remaining width.
                     Removing the per-panel search rows gives the cue cards more
                     vertical room. */}
@@ -1451,6 +1521,15 @@ export function DecksDrawer({
                   detail.kind === "pool" ? (
                     <AddLiquidityView
                       pool={detail.pool}
+                      onBack={() => applyDetail(null)}
+                    />
+                  ) : detail.kind === "market" ? (
+                    /* Predictions get their own bet surface (founder
+                       2026-08-17) — graphic, dual YES/NO lines, bet marks —
+                       instead of the token-centric DetailView chart. */
+                    <MarketBetView
+                      market={detail.market}
+                      marks={betMarkers?.[detail.market.id] ?? []}
                       onBack={() => applyDetail(null)}
                     />
                   ) : (
@@ -4379,6 +4458,228 @@ export function PoolCard({
         hearts={heartsFor(launch)}
         diamonds={poolDiamondsFor(pool)}
       />
+    </div>
+  );
+}
+
+/* ── Prediction bet view (in-drawer) — graphic · dual-line chart · marks ──
+   Founder 2026-08-17: "show the prediction's graphic at the top; under it a
+   dual-line chart — one blue line for Yes, one orange line for No, both
+   starting from the same left point; the chart should support trade markers
+   (small circles showing where the user bought Yes or No)."
+
+   ⚠️ THE TWO LINES ARE ONE SERIES, STATED TWICE. `market.series` is the YES
+   probability history; NO is its complement (100 − yes) by definition, so the
+   orange line is DERIVED rather than a second data source — the two can never
+   drift, and they share the left origin because index 0 is index 0.
+
+   ⚠️ MARKERS SIT ON THE LINE'S NEWEST POINT. The fixture series is static —
+   every bet lands "now", which IS the last index — and y is the series' own
+   value there, the same honesty rule the token trade marks carry: the mark
+   states WHEN and lets the chart say where it was drawing. Consecutive marks
+   nudge left a few px purely so they don't paint on top of each other. */
+function MarketBetView({
+  market,
+  marks,
+  onBack,
+}: {
+  market: DeckMarket;
+  marks: DeckBetMark[];
+  onBack: () => void;
+}) {
+  const hue = hueFor(market.id, 220);
+  const motif = motifFor(market.id);
+  const yes = market.series;
+  const n = yes.length;
+  // Chart geometry in percentage space: x spreads indexes 0..n-1 across the
+  // width, y maps 0..100% probability with a small breathing pad.
+  const PAD = 8; // % of height kept clear top and bottom
+  const xAt = (i: number) => (n > 1 ? (i / (n - 1)) * 100 : 0);
+  const yAt = (pct: number) => PAD + ((100 - pct) / 100) * (100 - PAD * 2);
+  const yesPts = yes.map((v, i) => `${xAt(i)},${yAt(v)}`).join(" ");
+  const noPts = yes.map((v, i) => `${xAt(i)},${yAt(100 - v)}`).join(" ");
+  const yesNow = yes[n - 1] ?? market.yesPct;
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Back header — question + the market's facts. */}
+      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-1">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back"
+          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="text-[13.5px] font-extrabold text-white truncate leading-tight">
+            {market.question}
+          </div>
+          <div className="text-[11px] text-ink-400 truncate leading-tight">
+            {market.category} · {fmtCompactUsd(market.volumeUsd)} vol · ends{" "}
+            {market.closesIn}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-2">
+        {/* The market's graphic, full-bleed at the top of the body. */}
+        <div className="relative h-24 w-full overflow-hidden rounded-xl bg-black">
+          <MotifArt seed={market.id} hue={hue} motif={motif} />
+        </div>
+
+        {/* Dual-line probability chart. Lines scale with the box
+            (preserveAspectRatio none); the markers are HTML dots positioned
+            in the same percentage space so they stay round and sit exactly
+            on the line they belong to. */}
+        {/* ── THE DEX LINE CHART'S GRAMMAR, TWO LINES (founder 2026-08-17:
+            "reference the dex token green line chart and layout… they should
+            look similar"). Same anatomy as the token line chart: dark plot,
+            faint horizontal gridlines, a narrow right scale with muted
+            tabular labels, soft area gradients under the lines, and the stat
+            strip riding the bottom edge of the SAME card. Blue = YES,
+            orange = NO, one series stated twice. */}
+        <div
+          className="relative h-[170px] w-full overflow-hidden rounded-xl border border-ink-800 bg-ink-950/60"
+          data-testid="market-bet-chart"
+        >
+          {/* right probability scale — the price scale's role */}
+          {[100, 75, 50, 25, 0].map((v) => (
+            <span
+              key={v}
+              className="pointer-events-none absolute right-1 -translate-y-1/2 text-[8.5px] font-semibold tabular-nums text-ink-600"
+              style={{ top: `${PAD + ((100 - v) / 100) * (100 - PAD * 2)}%` }}
+            >
+              {v}
+            </span>
+          ))}
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="absolute inset-y-0 left-0 right-6 h-full"
+            style={{ width: "calc(100% - 24px)" }}
+            aria-hidden
+          >
+            <defs>
+              <linearGradient id="mkt-yes-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+              </linearGradient>
+              <linearGradient id="mkt-no-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#fb923c" stopOpacity="0.14" />
+                <stop offset="100%" stopColor="#fb923c" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            {/* gridlines at the quartiles, the token chart's faint rule */}
+            {[25, 50, 75].map((v) => {
+              const y = PAD + ((100 - v) / 100) * (100 - PAD * 2);
+              return (
+                <line
+                  key={v}
+                  x1="0"
+                  x2="100"
+                  y1={y}
+                  y2={y}
+                  stroke="rgba(255,255,255,0.05)"
+                  strokeWidth={1}
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            })}
+            {/* area fills first, lines on top — the token chart's stacking */}
+            <polygon
+              points={`0,100 ${yesPts} 100,100`}
+              fill="url(#mkt-yes-fill)"
+            />
+            <polygon
+              points={`0,100 ${noPts} 100,100`}
+              fill="url(#mkt-no-fill)"
+            />
+            <polyline
+              points={yesPts}
+              fill="none"
+              stroke="#38bdf8"
+              strokeWidth={1.6}
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+            <polyline
+              points={noPts}
+              fill="none"
+              stroke="#fb923c"
+              strokeWidth={1.6}
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+          </svg>
+          {/* Current-probability tags riding each line's right end. */}
+          <span
+            className="absolute right-7 -translate-y-1/2 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-sky-300"
+            style={{ top: `${yAt(yesNow)}%` }}
+          >
+            YES {Math.round(yesNow)}%
+          </span>
+          <span
+            className="absolute right-7 -translate-y-1/2 rounded-md bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-orange-300"
+            style={{ top: `${yAt(100 - yesNow)}%` }}
+          >
+            NO {Math.round(100 - yesNow)}%
+          </span>
+          {/* Bet marks — circles on the line the bet backed. */}
+          {marks.map((m, i) => (
+            <span
+              key={`${m.at}-${i}`}
+              data-testid="bet-mark"
+              data-side={m.side}
+              role="img"
+              aria-label={`${m.simulated ? "Sample bet" : "Bet"} — ${String(
+                Number(m.sol.toFixed(4))
+              )} SOL on ${m.side.toUpperCase()}`}
+              className={cn(
+                "absolute h-[9px] w-[9px] -translate-x-1/2 -translate-y-1/2 rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)]",
+                m.side === "yes"
+                  ? "bg-sky-400 border-sky-100/80"
+                  : "bg-orange-400 border-orange-100/80"
+              )}
+              style={{
+                // In the PLOT's x-space (the svg stops 24px short of the
+                // scale gutter), nudged left per mark so they never stack.
+                left: `calc((100% - 24px) * ${xAt(n - 1) / 100} - ${i * 8}px)`,
+                top: `${yAt(m.side === "yes" ? yesNow : 100 - yesNow)}%`,
+              }}
+            />
+          ))}
+        </div>
+
+        {/* Bottom strip — the token chart's MCap/Price/24h band, in this
+            market's terms. */}
+        <div className="flex items-center justify-between rounded-xl border border-ink-800 bg-ink-950/60 px-3 py-1.5 tabular-nums">
+          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            Yes{" "}
+            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-sky-300">
+              {Math.round(yesNow)}%
+            </span>
+          </span>
+          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            No{" "}
+            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-orange-300">
+              {Math.round(100 - yesNow)}%
+            </span>
+          </span>
+          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            Vol{" "}
+            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
+              {fmtCompactUsd(market.volumeUsd)}
+            </span>
+          </span>
+          <span className="text-[10.5px] font-semibold text-ink-400">
+            Pick <span className="font-extrabold text-white">YES / NO</span>,
+            fire ⚡
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
