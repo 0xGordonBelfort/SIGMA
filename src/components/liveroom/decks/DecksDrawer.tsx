@@ -3167,10 +3167,10 @@ export function DexPanel({
                   next to the screenshot. The price drops to font-medium: it is
                   the quiet line, and semibold made it compete with the name. */}
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                <span className="truncate text-[14px] font-bold text-white">
+                <span className="truncate text-[15px] font-bold text-white">
                   {t.name}
                 </span>
-                <span className="mt-[3px] truncate text-[12.5px] font-medium tabular-nums text-ink-400">
+                <span className="mt-[3px] truncate text-[13px] font-medium tabular-nums text-ink-400">
                   {fmtPrice(t.priceUsd)}
                 </span>
               </span>
@@ -3182,11 +3182,14 @@ export function DexPanel({
                 {/* "$676.3K MC" — the reference sets the MC suffix at reading
                     size on the value's own baseline, a word rather than our
                     old 9px tracked micro-chip floating above it. */}
-                <span className="text-[14px] font-bold tabular-nums text-white">
+                <span className="text-[15px] font-bold tabular-nums text-white">
                   {fmtCompactUsd(t.marketCapUsd)}
-                  <span className="ml-1 text-[11px] font-semibold text-ink-500">
-                    MC
-                  </span>
+                  {/* Founder 2026-08-17: "make the letters MC larger and the
+                      same font color as the metrics to the left" — so the
+                      suffix now IS part of the metric: same size, same weight,
+                      same white. "$1.84B MC" reads as one figure, which is
+                      exactly how the FOMO rail sets it. */}
+                  <span className="ml-1 font-bold text-white">MC</span>
                 </span>
                 {/* ▲/▼ + magnitude, the reference's change treatment. The
                     NUMBER is still fmtPct's — same input, same one decimal —
@@ -3195,11 +3198,11 @@ export function DexPanel({
                     about the value, only spell its sign differently. */}
                 <span
                   className={cn(
-                    "mt-[3px] text-[12.5px] font-bold tabular-nums",
+                    "mt-[3px] text-[13px] font-bold tabular-nums",
                     up ? "text-green-400" : "text-rose-400"
                   )}
                 >
-                  <span aria-hidden className="mr-0.5 text-[9px] align-[1px]">
+                  <span aria-hidden className="mr-0.5 text-[10px] align-[1px]">
                     {up ? "\u25B2" : "\u25BC"}
                   </span>
                   {fmtPct(Math.abs(t.change24h)).replace(/^\+/, "")}
