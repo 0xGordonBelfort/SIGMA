@@ -31,6 +31,7 @@ import {
   type ReactNode,
   type RefObject,
   type MouseEvent as ReactMouseEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 // Mount only what is on screen — the panel + its slide stay put, the CONTENT
 // unmounts once the close animation has finished. See the module's header.
@@ -3237,6 +3238,307 @@ export function DexPanel({
   );
 }
 
+/* ── CALLOUT-FAMILY BUBBLES (founder 2026-08-17) ──────────────────────────
+   "I really like how the callouts look… apply that same design language to
+    Liquidity Pools, Creator Tokens, Pre-sales, Predictions. Same bubble
+    style, same background treatment, same visual weight and spacing."
+
+   These are the callout card's OWN classes, copied from TokenCalloutsPanel —
+   container, list rhythm and footer — so the four tabs and the Callouts tab
+   are one family by construction rather than by resemblance. The row grammar
+   is the callout card's too: identity line (38px art · bold name · muted
+   qualifier · ⋮), a figures line with the hero number large and the verdict
+   in a tinted pill on the right, and a bottom line with the live ♥/◆ stats
+   where the callout keeps its earned figure, and the "who" chip bottom-right
+   where the callout keeps its caller.
+
+   ⚠️ THE 2-UP CUE-CARD GRIDS THESE REPLACE ARE PANEL-LOCAL CHANGES ONLY. The
+   cue-card components themselves (TokenCard / PoolCard / PredictionCard) are
+   untouched and still exported — the cue-card system is the app-wide LOCKED
+   standard elsewhere, and the review catalog still renders them. Only the
+   DRAWER's presentation moved to the callout family, by founder request. */
+const DECK_BUBBLE =
+  "w-full rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2 text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70";
+const DECK_BUBBLE_LIST = "flex flex-col gap-1.5 pt-4 pb-2";
+const DECK_BUBBLE_SCROLLER = "flex-1 min-h-0 overflow-y-auto px-3 pr-2.5";
+/** The callout list's own footer line — states which set is on screen. */
+function DeckBubbleFooter({ count, label }: { count: number; label: string }) {
+  return (
+    <div className="px-1 py-1.5 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
+      {count} {label}
+    </div>
+  );
+}
+/** Enter/Space opens the bubble — but only when the BUBBLE itself is focused,
+ *  never a nested ♥ / ⋮ / YES-NO whose keydown bubbled up. Same guard every
+ *  clickable card in this file carries. */
+function bubbleKeydown(open: () => void) {
+  return (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      open();
+    }
+  };
+}
+
+/** Creator token / pre-sale, in the callout card's grammar. */
+function TokenBubble({
+  launch,
+  tone,
+  onOpen,
+  onMenu,
+}: {
+  launch: FakeSigmaLaunch;
+  tone: "green" | "blue";
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const isPresale = tone === "blue";
+  const pct = bondingPct(launch);
+  const vm = launchToTokenCueVM(launch);
+  const up = launch.change24h >= 0;
+  const open = () => onOpen({ kind: "token", launch, tone });
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={bubbleKeydown(open)}
+      aria-label={`${launch.name}, $${launch.ticker}`}
+      className={DECK_BUBBLE}
+    >
+      {/* identity line — art · name · muted ticker · status · ⋮ */}
+      <div className="flex items-center gap-2">
+        <span className="relative block h-[38px] w-[38px] shrink-0 overflow-hidden rounded-lg bg-black">
+          <CueCardArt
+            ticker={vm.ticker}
+            motif={vm.motif}
+            hue={vm.hue}
+            imageUrl={vm.imageUrl}
+            tag="thumb"
+          />
+        </span>
+        <span className="min-w-0 flex items-baseline gap-1.5">
+          <span className="truncate text-[15px] font-extrabold text-white">
+            {launch.name}
+          </span>
+          <span className="shrink-0 text-[12px] font-bold text-ink-400">
+            ${launch.ticker}
+          </span>
+        </span>
+        <span className="ml-auto shrink-0 text-[10px] font-bold uppercase tracking-wide text-ink-500">
+          {isPresale ? "Presale" : launch.isLive ? "Live" : ""}
+        </span>
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      {/* figures — hero large, context beside it, verdict pill right */}
+      <div className="mt-1.5 flex items-baseline gap-1.5">
+        <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
+          {isPresale ? "Raised" : "MC"}
+        </span>
+        <span className="text-[17px] font-extrabold tabular-nums text-white truncate">
+          {isPresale
+            ? `${Math.round(launch.raisedSol ?? 0)} SOL`
+            : fmtCompactUsd(launch.marketCapUsd)}
+        </span>
+        <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          {isPresale ? "Target" : "Price"}
+        </span>
+        <span className="text-[12.5px] font-bold tabular-nums text-ink-300 truncate">
+          {isPresale
+            ? `${Math.round(launch.graduationSol)} SOL`
+            : fmtPrice(launch.priceUsd)}
+        </span>
+        {!isPresale && (
+          <span
+            className={cn(
+              "ml-auto shrink-0 text-[13px] font-extrabold tabular-nums",
+              up ? "text-green-300" : "text-rose-300"
+            )}
+          >
+            {fmtPct(launch.change24h)}
+          </span>
+        )}
+        <span
+          className={cn(
+            "shrink-0 text-[14px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg",
+            isPresale && "ml-auto",
+            isPresale
+              ? "text-sky-300 bg-sky-500/[0.16]"
+              : "text-green-300 bg-green-500/[0.16]"
+          )}
+        >
+          {pct}%
+        </span>
+      </div>
+      {/* bottom — live ♥/◆ stats left, creator chip bottom-right (the
+          callout's caller position) */}
+      <div className="mt-1.5 flex items-center gap-2">
+        <CueStats
+          id={launch.mint}
+          hearts={heartsFor(launch)}
+          diamonds={diamondsFor(launch)}
+        />
+        <span className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5">
+          <CueAvatar name={launch.creator} hue={vm.hue} />
+          <span className="truncate text-[11.5px] font-extrabold text-green-300">
+            @{launch.creator}
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Liquidity pool, same grammar — TVL is the hero, APR is the pill. */
+function PoolBubble({
+  pool,
+  onOpen,
+  onMenu,
+}: {
+  pool: DeckPool;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const { launch, quote } = pool;
+  const seed = `${launch.ticker}-pool`;
+  const hue = hueFor(seed, 198);
+  const motif = motifFor(seed);
+  const open = () => onOpen({ kind: "pool", pool });
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={bubbleKeydown(open)}
+      aria-label={`$${launch.ticker} / ${quote} pool`}
+      className={DECK_BUBBLE}
+    >
+      <div className="flex items-center gap-2">
+        <span className="relative block h-[38px] w-[38px] shrink-0 overflow-hidden rounded-lg bg-black">
+          <MotifArt seed={seed} hue={hue} motif={motif} />
+        </span>
+        <span className="min-w-0 flex items-baseline gap-1.5">
+          <span className="truncate text-[15px] font-extrabold text-white">
+            ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
+          </span>
+          <span className="shrink-0 text-[12px] font-bold text-ink-400">
+            {pool.feePct}% fee
+          </span>
+        </span>
+        <span className="ml-auto" />
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      <div className="mt-1.5 flex items-baseline gap-1.5">
+        <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
+          TVL
+        </span>
+        <span className="text-[17px] font-extrabold tabular-nums text-white truncate">
+          {fmtCompactUsd(pool.tvlUsd)}
+        </span>
+        <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          24h Vol
+        </span>
+        <span className="text-[12.5px] font-bold tabular-nums text-ink-300 truncate">
+          {fmtCompactUsd(pool.volume24hUsd)}
+        </span>
+        <span className="ml-auto shrink-0 text-[14px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg text-sky-300 bg-sky-500/[0.16]">
+          {pool.aprPct}% APR
+        </span>
+      </div>
+      <div className="mt-1.5 flex items-center gap-2">
+        <CueStats
+          id={pool.id}
+          hearts={heartsFor(launch)}
+          diamonds={poolDiamondsFor(pool)}
+        />
+        <span className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5">
+          <CueAvatar name={launch.creator} hue={hue} />
+          <span className="truncate text-[11.5px] font-extrabold text-green-300">
+            @{launch.creator}
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Prediction market — the question is the identity, the leading side is the
+ *  pill (blue = YES ahead, orange = NO ahead, the cards' own convention). */
+function MarketBubble({
+  market,
+  onOpen,
+  onMenu,
+}: {
+  market: DeckMarket;
+  onOpen: (s: Subject) => void;
+  onMenu: (rect: DOMRect) => void;
+}) {
+  const hue = hueFor(market.id, 220);
+  const motif = motifFor(market.id);
+  const yesWinning = market.yesPct >= 50;
+  const winningPct = yesWinning ? market.yesPct : 100 - market.yesPct;
+  const open = () => onOpen({ kind: "market", market });
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={bubbleKeydown(open)}
+      aria-label={market.question}
+      className={DECK_BUBBLE}
+    >
+      <div className="flex items-start gap-2">
+        <span className="relative block h-[38px] w-[38px] shrink-0 overflow-hidden rounded-lg bg-black">
+          <MotifArt seed={market.id} hue={hue} motif={motif} />
+        </span>
+        <span className="min-w-0 flex-1 text-[13.5px] font-extrabold leading-snug text-white line-clamp-2">
+          {market.question}
+        </span>
+        <InlineMenuButton onMenu={onMenu} />
+      </div>
+      <div className="mt-1.5 flex items-baseline gap-1.5">
+        <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
+          Yes
+        </span>
+        <span className="text-[17px] font-extrabold tabular-nums text-white">
+          {market.yesPct}%
+        </span>
+        <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          Vol
+        </span>
+        <span className="text-[12.5px] font-bold tabular-nums text-ink-300 truncate">
+          {fmtCompactUsd(market.volumeUsd)}
+        </span>
+        <span className="shrink-0 text-[12.5px] font-bold text-ink-500 truncate">
+          ends {market.closesIn}
+        </span>
+        <span
+          className={cn(
+            "ml-auto shrink-0 text-[14px] font-extrabold tabular-nums px-2 py-0.5 rounded-lg",
+            yesWinning
+              ? "text-sky-300 bg-sky-500/[0.16]"
+              : "text-orange-300 bg-orange-500/[0.16]"
+          )}
+        >
+          {yesWinning ? "YES" : "NO"} {winningPct}%
+        </span>
+      </div>
+      <div className="mt-1.5 flex items-center gap-2">
+        <CueStats
+          id={market.id}
+          hearts={marketHeartsFor(market)}
+          diamonds={marketDiamondsFor(market)}
+        />
+        <span className="ml-auto shrink-0 text-[11px] font-bold text-ink-500">
+          {market.category}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /* ── Creator Tokens / Pre-Sales — 2-wide snap grid of square cards ────── */
 
 function CardGridPanel({
@@ -3259,7 +3561,6 @@ function CardGridPanel({
       t.ticker.toLowerCase().includes(q) ||
       t.name.toLowerCase().includes(q)
   );
-  const rows = chunk2(shown);
   // Baseline off the UNFILTERED list so typing in search never changes the
   // store's id set (which would re-fire the ledger hydration mid-keystroke).
   const engagementBaseline = useMemo<EngagementBaseline[]>(
@@ -3274,29 +3575,22 @@ function CardGridPanel({
   return (
     <CardEngagementScope items={engagementBaseline}>
       <div className="flex-1 min-h-0 flex flex-col">
-        {/* Vertical snap scrolling — each gesture lands on a whole pair of
-            cards (snap-always = scroll-snap-stop, scroll-pt matches the top
-            pad so the first row aligns cleanly; no half-cards left resting at
-            the top). The per-panel search row moved to the header, freeing
-            this vertical space so the cards get a comfortable cushion. */}
-        <div data-deck-scroll className={DECK_CARD_SCROLLER}>
-          {rows.map((pair, i) => (
-            <div
-              key={i}
-              className={DECK_CARD_ROW}
-              style={{ maxWidth: DECK_CARD_ROW_FIT }}
-            >
-              {pair.map((l) => (
-                <TokenCard
-                  key={l.mint}
-                  launch={l}
-                  tone={tone}
-                  onOpen={onOpen}
-                  onMenu={onMenu}
-                />
-              ))}
-            </div>
-          ))}
+        {/* Callout-family bubble list (founder 2026-08-17) — the 2-up snap
+            grid of cue cards this replaces lives on in TokenCard for every
+            other surface; the DRAWER's tabs now share the Callouts tab's
+            single-column rhythm. */}
+        <div data-deck-scroll className={DECK_BUBBLE_SCROLLER}>
+          <div className={DECK_BUBBLE_LIST}>
+            {shown.map((l) => (
+              <TokenBubble
+                key={l.mint}
+                launch={l}
+                tone={tone}
+                onOpen={onOpen}
+                onMenu={onMenu}
+              />
+            ))}
+          </div>
           {shown.length === 0 &&
             (launches.length === 0 ? (
               <DeckNoFeed />
@@ -3305,6 +3599,12 @@ function CardGridPanel({
                 Nothing here yet.
               </div>
             ))}
+          {shown.length > 0 && (
+            <DeckBubbleFooter
+              count={shown.length}
+              label={tone === "blue" ? "pre-sales" : "creator tokens"}
+            />
+          )}
         </div>
       </div>
     </CardEngagementScope>
@@ -3445,7 +3745,6 @@ function PredictionsPanel({
 }) {
   const q = query.trim().toLowerCase();
   const shown = MARKETS.filter((m) => !q || m.question.toLowerCase().includes(q));
-  const rows = chunk2(shown);
   const engagementBaseline = useMemo<EngagementBaseline[]>(
     () =>
       MARKETS.map((m) => ({
@@ -3457,24 +3756,19 @@ function PredictionsPanel({
   );
   return (
     <CardEngagementScope items={engagementBaseline}>
-      <div data-deck-scroll className={DECK_CARD_SCROLLER}>
-        {rows.map((pair, i) => (
-          <div
-            key={i}
-            className={DECK_CARD_ROW}
-            style={{ maxWidth: DECK_CARD_ROW_FIT }}
-          >
-            {pair.map((m) => (
-              <PredictionCard
-                key={m.id}
-                market={m}
-                onOpen={onOpen}
-                onMenu={onMenu}
-              />
-            ))}
-          </div>
-        ))}
-        {rows.length === 0 &&
+      {/* Callout-family bubbles — see the DECK_BUBBLE note. */}
+      <div data-deck-scroll className={DECK_BUBBLE_SCROLLER}>
+        <div className={DECK_BUBBLE_LIST}>
+          {shown.map((m) => (
+            <MarketBubble
+              key={m.id}
+              market={m}
+              onOpen={onOpen}
+              onMenu={onMenu}
+            />
+          ))}
+        </div>
+        {shown.length === 0 &&
           (MARKETS.length === 0 ? (
             <DeckNoFeed />
           ) : (
@@ -3484,6 +3778,9 @@ function PredictionsPanel({
               No markets match “{query}”.
             </div>
           ))}
+        {shown.length > 0 && (
+          <DeckBubbleFooter count={shown.length} label="markets" />
+        )}
       </div>
     </CardEngagementScope>
   );
@@ -3683,7 +3980,6 @@ function LiquidityPanel({
       p.launch.name.toLowerCase().includes(q) ||
       p.quote.toLowerCase().includes(q)
   );
-  const rows = chunk2(shown);
   const engagementBaseline = useMemo<EngagementBaseline[]>(
     () =>
       POOLS.map((p) => ({
@@ -3696,18 +3992,13 @@ function LiquidityPanel({
   return (
     <CardEngagementScope items={engagementBaseline}>
       <div className="flex-1 min-h-0 flex flex-col">
-        <div data-deck-scroll className={DECK_CARD_SCROLLER}>
-          {rows.map((pair, i) => (
-            <div
-              key={i}
-              className={DECK_CARD_ROW}
-              style={{ maxWidth: DECK_CARD_ROW_FIT }}
-            >
-              {pair.map((p) => (
-                <PoolCard key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
-              ))}
-            </div>
-          ))}
+        {/* Callout-family bubbles — see the DECK_BUBBLE note. */}
+        <div data-deck-scroll className={DECK_BUBBLE_SCROLLER}>
+          <div className={DECK_BUBBLE_LIST}>
+            {shown.map((p) => (
+              <PoolBubble key={p.id} pool={p} onOpen={onOpen} onMenu={onMenu} />
+            ))}
+          </div>
           {shown.length === 0 &&
             (POOLS.length === 0 ? (
               <DeckNoFeed />
@@ -3716,6 +4007,9 @@ function LiquidityPanel({
                 No pools found.
               </div>
             ))}
+          {shown.length > 0 && (
+            <DeckBubbleFooter count={shown.length} label="pools" />
+          )}
         </div>
       </div>
     </CardEngagementScope>
