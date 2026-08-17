@@ -1184,6 +1184,19 @@ export function NewLiveRoomPreview({
    *  arm can never fire (same construction as chartedBuyableMint). */
   const liveDeckMarket: DeckMarket | null =
     decksOpen && deckSubject?.kind === "market" ? deckSubject.market : null;
+  /** The diamond whose chart is open in the drawer — the bolt's purchase
+   *  target. Opening the chart IS tap one (founder 2026-08-17): the bolt
+   *  arrives ARMED in standard yellow, and the next tap buys exactly this
+   *  NFT. Null the moment the drawer closes / moves off it. */
+  const liveDiamond =
+    decksOpen && deckSubject?.kind === "diamond" ? deckSubject.bundle : null;
+  const [diamondFireNonce, setDiamondFireNonce] = useState(0);
+  const handleDiamondBolt = () => {
+    if (!liveDiamond) return;
+    // The drawer owns the spend (DiamondAccountProvider) — the room only
+    // signals. Guards (afford/owned/busy) live at the confirm itself.
+    setDiamondFireNonce((n) => n + 1);
+  };
   const predictionArmed =
     predictionArm !== null &&
     liveDeckMarket !== null &&
@@ -3319,6 +3332,7 @@ export function NewLiveRoomPreview({
                 setPredictionArm({ marketId: m.id, side })
               }
               betMarkers={betMarkers}
+              diamondFireNonce={diamondFireNonce}
               // The bolt deep-links here and then buys THIS row, so the deck
               // must chart this row and not a same-ticker fixture.
               linkedToken={attachedToken}
@@ -3444,14 +3458,33 @@ export function NewLiveRoomPreview({
                       question: liveDeckMarket.question,
                     },
                   }
-                : null
+                : liveDiamond
+                  ? {
+                      /* DIAMOND MODE (founder 2026-08-17): the open chart IS
+                         tap one, so armed is unconditionally true — standard
+                         yellow, "just like tokens" — and the next tap buys
+                         THIS NFT at its ask. amountSol carries the ask so the
+                         armed figure is the real spend, not the ⚡ preset. */
+                      ticker: "",
+                      armed: true,
+                      amountSol: liveDiamond.priceSol,
+                      mode: "buy",
+                      busy: false,
+                      diamond: {
+                        label: `${liveDiamond.tier === "gold" ? "Gold" : liveDiamond.tier === "blue" ? "Blue" : "Green"} #${String(liveDiamond.serial).padStart(4, "0")}`,
+                        priceSol: liveDiamond.priceSol,
+                      },
+                    }
+                  : null
           }
           onBolt={
             boltTarget
               ? handleBolt
               : liveDeckMarket
                 ? handlePredictionBolt
-                : undefined
+                : liveDiamond
+                  ? handleDiamondBolt
+                  : undefined
           }
           // The bolt's node, so a confirmed fill can measure its burst origin
           // off the real button instead of assuming where the bar put it.
