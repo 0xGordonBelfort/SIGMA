@@ -137,6 +137,10 @@ export interface BoltState {
    *  armed plus the market's question for the accessible name. Null/absent →
    *  the bolt is the token Fast Buy it always was, byte-identical. */
   bet?: { side: "yes" | "no"; question: string } | null;
+  /** Set when the bolt is a DIAMOND PURCHASE (founder 2026-08-17): opening a
+   *  diamond's chart IS tap one — the bolt arrives ARMED in the standard
+   *  yellow, and the next tap buys that exact NFT. */
+  diamond?: { label: string; priceSol: number } | null;
   /** Direction of the armed trade (founder 2026-08-16).
    *
    *  "buy"  — spend `amountSol` on the token; ARMED renders YELLOW.
@@ -510,7 +514,7 @@ function BoltButton({
   onBolt: () => void;
   buttonRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const { ticker, armed, amountSol, busy, mode = "buy", bet = null } = bolt;
+  const { ticker, armed, amountSol, busy, mode = "buy", bet = null, diamond = null } = bolt;
   const selling = mode === "sell";
   // Trim the preset to its shortest true form: 0.5 → "0.5", 1 → "1". Never
   // rounded — this is the figure the next tap spends, and it is still what the
@@ -520,7 +524,13 @@ function BoltButton({
   // spoken statement of what tap 2 does (the printed SOL figure was removed in
   // 2026-08-13), so a screen-reader user hearing "spends" before a SELL would
   // be told the opposite of the truth about their own money.
-  const label = bet
+  const label = diamond
+    ? busy
+      ? `Buying ${diamond.label} — in progress`
+      : armed
+        ? `Confirm purchase — the next tap buys ${diamond.label} for ${diamond.priceSol} ◎`
+        : `Buy ${diamond.label}`
+    : bet
     ? busy
       ? `Placing ${amountLabel} SOL on ${bet.side.toUpperCase()} — in progress`
       : armed

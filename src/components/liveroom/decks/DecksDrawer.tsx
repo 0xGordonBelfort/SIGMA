@@ -457,6 +457,9 @@ export type DeckOpenSubject =
   | { kind: "token"; launch: FakeSigmaLaunch }
   | { kind: "presale"; launch: FakeSigmaLaunch }
   | { kind: "market"; market: DeckMarket }
+  /** A diamond NFT's chart is open — its Buy is the bolt's second tap
+   *  (founder 2026-08-17). Reported by the diamonds view, not applyDetail. */
+  | { kind: "diamond"; bundle: DiamondBundleVM }
   | { kind: "pool" };
 
 /** Subject → report. Presale is split out of `token` by PHASE (the authority),
@@ -501,6 +504,7 @@ export function DecksDrawer({
   predictionArm,
   onArmPrediction,
   betMarkers,
+  diamondFireNonce,
 }: {
   open: boolean;
   onClose: () => void;
@@ -562,6 +566,11 @@ export function DecksDrawer({
   onArmPrediction?: (market: DeckMarket, side: "yes" | "no") => void;
   /** This session's bets per market id — the market chart's markers. */
   betMarkers?: Record<string, DeckBetMark[]>;
+  /** Increments each time the room's ARMED bolt is tapped while a diamond
+   *  chart is open — the drawer executes that diamond's purchase (the buy
+   *  machinery lives in the drawer's DiamondAccountProvider, so the room can
+   *  only signal, never spend directly). */
+  diamondFireNonce?: number;
 }) {
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
@@ -1564,7 +1573,18 @@ export function DecksDrawer({
                     // Diamond cards used to wire the ⋮ items to a fake "Posted /
                     // Sent via DM / Pinned" success toast with no action behind it —
                     // now they share the honest not-available fallback below.
-                    <DiamondsPanel onMenu={(rect) => openCardMenuAt(rect)} />
+                    <DiamondsPanel
+                      onMenu={(rect) => openCardMenuAt(rect)}
+                      // The open diamond IS a bolt subject (founder
+                      // 2026-08-17): report it so the room arms, and clear on
+                      // back/unmount/purchase so a stale arm cannot fire.
+                      onTarget={(b) =>
+                        onOpenSubjectChangeRef.current?.(
+                          b ? { kind: "diamond", bundle: b } : null
+                        )
+                      }
+                      fireNonce={diamondFireNonce}
+                    />
                   )
                 ) : tab === "dex" ? (
                   <DexPanel
@@ -5558,15 +5578,19 @@ function Metric({
    which useDiamondAccount requires, so no wallet / RPC / env is touched. */
 function DiamondsPanel({
   onMenu,
+  onTarget,
+  fireNonce,
 }: {
   onMenu: (rect: DOMRect, bundle: DiamondBundleVM) => void;
+  onTarget?: (bundle: DiamondBundleVM | null) => void;
+  fireNonce?: number;
 }) {
   return (
     <DiamondAccountProvider
       initialSolBalance={DIAMOND_MARKET.solBalance}
       onchainLive={false}
     >
-      <DiamondsMarket onMenu={onMenu} />
+      <DiamondsMarket onMenu={onMenu} onTarget={onTarget} fireNonce={fireNonce} />
     </DiamondAccountProvider>
   );
 }
@@ -5674,11 +5698,23 @@ function DeckVaultPanel({
 
 function DiamondsMarket({
   onMenu,
+  onTarget,
+  fireNonce,
 }: {
   onMenu: (rect: DOMRect, bundle: DiamondBundleVM) => void;
+  onTarget?: (bundle: DiamondBundleVM | null) => void;
+  fireNonce?: number;
 }) {
   const { spendFor, isOwned, buy } = useDiamondAccount();
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
+  /* Report the open diamond up as the bolt's subject — and null it on back
+     and on unmount, so the room's arm dies with the chart it was for. */
+  const onTargetRef = useRef(onTarget);
+  onTargetRef.current = onTarget;
+  useEffect(() => {
+    onTargetRef.current?.(buyTarget);
+    return () => onTargetRef.current?.(null);
+  }, [buyTarget]);
 
   // Buy → an in-drawer confirmation SCREEN for that NFT (replaces the grid,
   // stays inside the same drawer — no full-screen modal / body portal).
@@ -5692,6 +5728,10 @@ function DiamondsMarket({
         spend={spendFor(buyTarget)}
         onConfirm={() => buy(buyTarget)}
         onBack={() => setBuyTarget(null)}
+        fireNonce={fireNonce}
+        // A completed purchase retires the bolt subject — an armed bolt is
+        // one tap from spending, and there is nothing left to spend on.
+        onPurchased={() => onTargetRef.current?.(null)}
       />
     );
   }
@@ -5774,6 +5814,8 @@ function DiamondChartView({
   spend,
   onConfirm,
   onBack,
+  fireNonce,
+  onPurchased,
 }: {
   bundle: DiamondBundleVM;
   spend: {
@@ -5784,6 +5826,9 @@ function DiamondChartView({
   };
   onConfirm: () => void | Promise<void>;
   onBack: () => void;
+  /** Room bolt tap counter — each increment executes THIS diamond's buy. */
+  fireNonce?: number;
+  onPurchased?: () => void;
 }) {
   void onBack; // exits ride the ◆ / tab icons, the chart views' way out
   const seller = bundle.seller;
@@ -5801,12 +5846,24 @@ function DiamondChartView({
     try {
       await onConfirm();
       setPurchased(true);
+      onPurchased?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Purchase failed.");
     } finally {
       setBusy(false);
     }
   };
+
+  /* The room's armed bolt fired — run the SAME confirm the strip button
+     runs. Skips the mount value so opening the chart never buys by itself;
+     confirm()'s own guards (afford/purchased/busy) still apply. */
+  const lastNonce = useRef(fireNonce ?? 0);
+  useEffect(() => {
+    if (fireNonce == null || fireNonce === lastNonce.current) return;
+    lastNonce.current = fireNonce;
+    void confirm();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fireNonce]);
 
   /* Current floor per tier — min ask over the LIVE bundle list. A tier with
      no listings draws no line rather than a fabricated floor. */
