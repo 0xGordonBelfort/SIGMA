@@ -160,6 +160,7 @@ import { AudienceInviteSheet } from "./host/AudienceInviteSheet";
 // Type-only (erased at compile time, so no runtime cycle with the controller's
 // dynamic import of this module): the opened room's identity meta.
 import type { LiveRoomMeta } from "./LiveRoomController";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 
 const noop = () => {};
 
@@ -1125,6 +1126,28 @@ export function NewLiveRoomPreview({
    * then falls back to its shared default origin rather than guessing. */
   const boltButtonRef = useRef<HTMLButtonElement | null>(null);
   const roomFrameRef = useRef<HTMLDivElement | null>(null);
+  /* ── THE DRAWER-WIDE PURCHASE REWARD (founder 2026-08-17) ────────────────
+     Every bolt purchase — token, presale, prediction bet — fires the app's
+     ONE diamond bus: explosion at the bolt, one diamond down to the user's
+     PTS counter, one to the creator when a creator identity is on screen
+     (the chart surfaces mark theirs with [data-fx-creator]; a chart with no
+     creator on it skips that leg rather than aiming at nothing). glyph
+     "none": no ♥ floats — this is a buy, not a like. Null-bus (no provider)
+     no-ops, per the hook's contract. */
+  const rewards = useDiamondRewards();
+  const fireBoltDiamonds = () => {
+    const heartRect = boltButtonRef.current?.getBoundingClientRect() ?? null;
+    if (!heartRect) return;
+    const creatorEl = document.querySelector("[data-fx-creator]");
+    rewards?.rewardFromHeart({
+      heartRect,
+      diamondRect: null,
+      creatorRect: creatorEl?.getBoundingClientRect() ?? null,
+      amount: 1,
+      glyph: "none",
+    });
+  };
+
   const boltBurstOrigin = (): BurstOrigin | null => {
     const btn = boltButtonRef.current;
     const frame = roomFrameRef.current;
@@ -1337,6 +1360,7 @@ export function NewLiveRoomPreview({
       sol,
       simulated: true,
     });
+    fireBoltDiamonds();
     setPredictionArm(null);
     sayBolt(
       `SAMPLE bet — ${String(Number(sol.toFixed(4)))} SOL on ${side.toUpperCase()}. This is a demo market: no transaction was created and nothing was charged.`
@@ -1547,6 +1571,7 @@ export function NewLiveRoomPreview({
         solIn: solAmount,
         simulated: true,
       });
+      fireBoltDiamonds();
       // Kept to three lines at the notice's 300px / 11px: it shares the column
       // above the bolt with the burst and the celebration plate, and a longer
       // sentence grows UPWARD into them (the notice is pinned 98px off the
@@ -1773,6 +1798,7 @@ export function NewLiveRoomPreview({
         solIn: solAmount,
         signature: res.signature,
       });
+      fireBoltDiamonds();
       sayBolt(
         `Buy confirmed — ${solAmount} SOL of $${token.ticker} (${res.signature.slice(0, 8)}…).`
       );
