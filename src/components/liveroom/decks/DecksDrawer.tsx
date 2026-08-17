@@ -3167,10 +3167,15 @@ export function DexPanel({
                   next to the screenshot. The price drops to font-medium: it is
                   the quiet line, and semibold made it compete with the name. */}
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                <span className="truncate text-[15px] font-bold text-white">
+                <span className="truncate text-[16.5px] font-bold text-white">
                   {t.name}
                 </span>
-                <span className="mt-[3px] truncate text-[13px] font-medium tabular-nums text-ink-400">
+                {/* ⚠️ PRICE AND 24h ARE ONE TIER (founder 2026-08-17: "make
+                    sure the 24 hour percent metrics and price metrics are the
+                    same size etc") — same 14.5px, same semibold, on both
+                    second lines. Only the color differs: muted for the price,
+                    signal green/rose for the change. */}
+                <span className="mt-[3px] truncate text-[14.5px] font-semibold tabular-nums text-ink-400">
                   {fmtPrice(t.priceUsd)}
                 </span>
               </span>
@@ -3182,7 +3187,7 @@ export function DexPanel({
                 {/* "$676.3K MC" — the reference sets the MC suffix at reading
                     size on the value's own baseline, a word rather than our
                     old 9px tracked micro-chip floating above it. */}
-                <span className="text-[15px] font-bold tabular-nums text-white">
+                <span className="text-[16.5px] font-bold tabular-nums text-white">
                   {fmtCompactUsd(t.marketCapUsd)}
                   {/* Founder 2026-08-17: "make the letters MC larger and the
                       same font color as the metrics to the left" — so the
@@ -3198,11 +3203,12 @@ export function DexPanel({
                     about the value, only spell its sign differently. */}
                 <span
                   className={cn(
-                    "mt-[3px] text-[13px] font-bold tabular-nums",
+                    // Same tier as the price line opposite — see its note.
+                    "mt-[3px] text-[14.5px] font-semibold tabular-nums",
                     up ? "text-green-400" : "text-rose-400"
                   )}
                 >
-                  <span aria-hidden className="mr-0.5 text-[10px] align-[1px]">
+                  <span aria-hidden className="mr-0.5 text-[11px] align-[1px]">
                     {up ? "\u25B2" : "\u25BC"}
                   </span>
                   {fmtPct(Math.abs(t.change24h)).replace(/^\+/, "")}
