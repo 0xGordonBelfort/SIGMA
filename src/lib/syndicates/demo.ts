@@ -261,6 +261,13 @@ export function pnlForTimeframe(
   return Math.round(s.pnl7dUsd * mult) + Math.round(rnd() * 99) / 100;
 }
 
+/** Mock "Total Syndicate Payouts · this month" figure for the board's
+ *  head bubble — demo/dev-only, same gate as the member picker pool
+ *  (a real figure needs a real payouts pipeline; null → no bubble). */
+export function payoutsMonthUsd(): number | null {
+  return DEMO_MODE || process.env.NODE_ENV === "development" ? 124_590 : null;
+}
+
 /** Deterministic 24h % change per syndicate (the ticker-style delta shown
  *  beside every board row's PNL, independent of the selected window).
  *  Sign follows the crew's derived 24h dollar move; new local crews sit

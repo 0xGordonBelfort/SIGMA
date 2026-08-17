@@ -20,13 +20,14 @@
 // only.
 
 import { useMemo, useState } from "react";
-import { Medal, Plus, Swords, Users } from "lucide-react";
+import { Coins, Medal, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import { CommunitySpark } from "@/components/communities/CommunitySpark";
 import {
   formatPnlUsd,
+  payoutsMonthUsd,
   pct24hFor,
   pnlForTimeframe,
   SYNDICATE_MAX_MEMBERS,
@@ -85,14 +86,19 @@ function MemberStack({
             src={m.avatarUrl}
             alt={m.displayName}
             size={size}
-            className={cn("ring-2", ringClass)}
+            // !rounded-[4px]: Avatar's inline borderRadius has an 8px
+            // floor, which rounds a 16px avatar into a circle — the
+            // !important class wins over the inline style (the house
+            // override pattern, see DiamondLeaderboardPanel's
+            // !rounded-lg) and keeps the cluster square-rounded.
+            className={cn("!rounded-[4px] ring-2", ringClass)}
           />
         </span>
       ))}
       {extra > 0 && (
         <span
           className={cn(
-            "-ml-1.5 grid place-items-center rounded-md bg-ink-700 font-bold text-ink-200 ring-2",
+            "-ml-1.5 grid place-items-center rounded-[4px] bg-ink-700 font-bold text-ink-200 ring-2",
             ringClass
           )}
           style={{ width: size, height: size, fontSize: Math.max(7, size * 0.44) }}
@@ -391,6 +397,31 @@ export function SyndicatesBoard({
         </h2>
         <NewChip />
         <span className="flex-1" />
+        {/* Total payouts bubble — mock figure (payoutsMonthUsd, demo/dev
+            only) in the BagWork hero-money grammar. */}
+        {payoutsMonthUsd() != null && (
+          <div className="inline-flex items-center gap-2.5 rounded-xl bg-green-500/[0.08] px-3.5 py-2 ring-1 ring-inset ring-green-400/25">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
+              <Coins size={15} />
+            </span>
+            <span>
+              <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.16em] text-green-300/80">
+                Total Syndicate Payouts
+              </span>
+              <span className="mt-0.5 flex items-baseline gap-1.5">
+                <span
+                  className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
+                  style={{ textShadow: "0 0 12px rgba(74,222,128,0.5)" }}
+                >
+                  ${payoutsMonthUsd()!.toLocaleString("en-US")}
+                </span>
+                <span className="text-[10px] font-semibold text-ink-400">
+                  this month
+                </span>
+              </span>
+            </span>
+          </div>
+        )}
         <div
           role="tablist"
           aria-label="PnL timeframe"
