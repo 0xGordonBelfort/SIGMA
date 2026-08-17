@@ -97,6 +97,7 @@ import {
 // triggers the same purchase execution flow as /diamonds.
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { TokenCalloutsPanel } from "@/components/liveroom/content/ContentSlot";
+import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 import {
@@ -2750,7 +2751,16 @@ function CueStats({
 
 // The inline ⋮ menu button that sits in the card's title row (reports its rect so
 // the shared panel-anchored menu opens beside it, never clipped by the scroller).
-function InlineMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
+function InlineMenuButton({
+  onMenu,
+  frameless = false,
+}: {
+  onMenu: (rect: DOMRect) => void;
+  /** Drop the 1px inset ring (founder 2026-08-17, Liquidity Pools: "remove
+   *  the border around the three-dot menu"). Opt-in per call site so every
+   *  other card keeps the frame it shipped with. */
+  frameless?: boolean;
+}) {
   return (
     <button
       type="button"
@@ -2760,7 +2770,7 @@ function InlineMenuButton({ onMenu }: { onMenu: (rect: DOMRect) => void }) {
         onMenu(e.currentTarget.getBoundingClientRect());
       }}
       className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-md bg-white/[0.03] text-ink-400 transition hover:bg-white/10 hover:text-white active:scale-95"
-      style={{ boxShadow: "inset 0 0 0 1px rgba(255,255,255,.1)" }}
+      style={frameless ? undefined : { boxShadow: "inset 0 0 0 1px rgba(255,255,255,.1)" }}
     >
       <MoreVertical size={13} />
     </button>
@@ -3391,6 +3401,67 @@ function TokenBubble({
   );
 }
 
+/** The pool bubble's ♥ — callout-card placement (bare heart, bottom right)
+ *  on the REAL engagement store (cooldown, ledger, counts), not a second
+ *  heart implementation.
+ *
+ *  ⚠️ THE CREATOR LEG IS EXPLICIT (founder 2026-08-17: "one diamond goes to
+ *  the user, one to the creator"). `useCardEngagement.onHeart` has always
+ *  accepted a third `creatorRect` argument and every drawer call site left it
+ *  undefined — this is the first to pass it, aimed at the creator chip
+ *  bottom-left. The user's diamond needs no rect: the bus flies it to the
+ *  last visible registered counter (the nav PTS pill). */
+function BubbleHeart({
+  id,
+  creatorRef,
+  label,
+}: {
+  id: string;
+  creatorRef: RefObject<HTMLSpanElement | null>;
+  label: string;
+}) {
+  const eng = useContext(DeckCardEngagementContext);
+  const onRoomHeart = useContext(DeckHeartContext);
+  const hearted = eng ? eng.isHearted(id) : false;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!eng) return;
+        if (eng.isHearted(id)) {
+          // Cooldown: the store toasts; no FX for a heart that was not sent.
+          eng.onHeart(id, { heartRect: null, diamondRect: null });
+          return;
+        }
+        eng.onHeart(
+          id,
+          {
+            heartRect: e.currentTarget.getBoundingClientRect(),
+            // No ◆ counter on this bubble — null skips that leg rather than
+            // aiming a diamond at something arbitrary (the bus's own rule).
+            diamondRect: null,
+          },
+          creatorRef.current?.getBoundingClientRect() ?? null
+        );
+        onRoomHeart?.(); // ❤️ floats up over the room's video, as everywhere
+      }}
+      aria-label={hearted ? `Hearted ${label}` : `Heart ${label}`}
+      aria-pressed={hearted}
+      title={hearted ? "Hearted" : "Heart this pool"}
+      data-testid="pool-bubble-heart"
+      className={cn(
+        "shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-md transition",
+        hearted
+          ? "text-rose-300"
+          : "text-ink-500 hover:text-rose-300 hover:bg-white/[0.06]"
+      )}
+    >
+      <Heart size={13} fill={hearted ? "currentColor" : "none"} />
+    </button>
+  );
+}
+
 /** Liquidity pool, same grammar — TVL is the hero, APR is the pill. */
 function PoolBubble({
   pool,
@@ -3406,19 +3477,37 @@ function PoolBubble({
   const hue = hueFor(seed, 198);
   const motif = motifFor(seed);
   const open = () => onOpen({ kind: "pool", pool });
+  /* Where the creator's diamond flies TO — measured at tap time off the chip
+     itself, so layout changes can never leave the FX aimed at a stale spot. */
+  const creatorChipRef = useRef<HTMLSpanElement>(null);
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={open}
+      onClick={(e) => {
+        /* The profile hover card is portaled to document.body but its clicks
+           still propagate along the REACT tree to this handler — same guard
+           the callout card carries, for the same reason. */
+        if (!e.currentTarget.contains(e.target as Node)) return;
+        open();
+      }}
       onKeyDown={bubbleKeydown(open)}
       aria-label={`$${launch.ticker} / ${quote} pool`}
       className={DECK_BUBBLE}
     >
       <div className="flex items-center gap-2">
-        <span className="relative block h-[38px] w-[38px] shrink-0 overflow-hidden rounded-lg bg-black">
-          <MotifArt seed={seed} hue={hue} motif={motif} />
-        </span>
+        {/* Hover the art → the app-standard creator profile preview (founder
+            2026-08-17). No onActivate: hover/preview only, so a CLICK on the
+            art still falls through to the bubble and opens Add Liquidity —
+            the fall-through the bubble was built to preserve. */}
+        <CreatorProfileHoverBubble
+          creator={{ handle: launch.creator, avatarUrl: null, isReal: true }}
+          className="shrink-0"
+        >
+          <span className="relative block h-[38px] w-[38px] overflow-hidden rounded-lg bg-black">
+            <MotifArt seed={seed} hue={hue} motif={motif} />
+          </span>
+        </CreatorProfileHoverBubble>
         <span className="min-w-0 flex items-baseline gap-1.5">
           <span className="truncate text-[15px] font-extrabold text-white">
             ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
@@ -3428,7 +3517,7 @@ function PoolBubble({
           </span>
         </span>
         <span className="ml-auto" />
-        <InlineMenuButton onMenu={onMenu} />
+        <InlineMenuButton onMenu={onMenu} frameless />
       </div>
       <div className="mt-1.5 flex items-baseline gap-1.5">
         <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
@@ -3447,17 +3536,26 @@ function PoolBubble({
           {pool.aprPct}% APR
         </span>
       </div>
+      {/* ── BOTTOM (founder 2026-08-17): creator chip bottom-LEFT below the
+          TVL, bare heart bottom-RIGHT — the callout card's own corners. The
+          ♥/◆ CueStats row this replaces is pool-tab only; every other tab
+          keeps its counters. */}
       <div className="mt-1.5 flex items-center gap-2">
-        <CueStats
-          id={pool.id}
-          hearts={heartsFor(launch)}
-          diamonds={poolDiamondsFor(pool)}
-        />
-        <span className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5">
+        <span
+          ref={creatorChipRef}
+          className="inline-flex min-w-0 shrink items-center gap-1.5"
+        >
           <CueAvatar name={launch.creator} hue={hue} />
           <span className="truncate text-[11.5px] font-extrabold text-green-300">
             @{launch.creator}
           </span>
+        </span>
+        <span className="ml-auto shrink-0">
+          <BubbleHeart
+            id={pool.id}
+            creatorRef={creatorChipRef}
+            label={`the $${launch.ticker} / ${quote} pool`}
+          />
         </span>
       </div>
     </div>
