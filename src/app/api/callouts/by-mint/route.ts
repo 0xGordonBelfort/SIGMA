@@ -89,6 +89,7 @@ export async function GET(req: Request) {
         calledAtMarketCapUsd: true,
         status: true,
         quote: true,
+        heartCount: true,
         // The display label captured at call time — the card names WHICH
         // token was called, which matters most in the browsing feed where
         // rows span different tokens.
@@ -144,6 +145,7 @@ export async function GET(req: Request) {
       multiple,
       status: r.status,
       quote: r.quote,
+      heartCount: r.heartCount,
       subjectName: r.subjectName,
       mint,
       tokenImageUrl: launch?.imageUrl ?? null,

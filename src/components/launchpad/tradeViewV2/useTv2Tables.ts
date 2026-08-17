@@ -439,7 +439,10 @@ export interface Tv2CalloutRow {
   /** The caller's quote/thesis from the quote-first call composer
    *  (Callout.quote) — null for legacy quote-less calls. */
   note: string | null;
-  hearts: null;
+  /** Baseline heart count (Callout.heartCount / the demo seed) — null only
+   *  when the wire predates the field. The panel lays the reader's own tap
+   *  on top optimistically. */
+  hearts: number | null;
 }
 
 interface CalloutsResponse {
@@ -458,6 +461,7 @@ interface CalloutsResponse {
     tokenName?: string | null;
     tokenTicker?: string | null;
     mint?: string | null;
+    heartCount?: number | null;
   }[];
 }
 
@@ -489,7 +493,7 @@ function toCalloutRows(data: CalloutsResponse | null | undefined): Tv2CalloutRow
     mint: c.mint ?? null,
     diamonds: null,
     note: c.quote ?? null,
-    hearts: null,
+    hearts: c.heartCount ?? null,
   }));
 }
 
@@ -543,7 +547,7 @@ export function useTv2Callouts(mint: string) {
         mint: c.mint ?? null,
         diamonds: null,
         note: c.quote ?? null,
-        hearts: null,
+        hearts: c.heartCount ?? null,
       })),
     [data],
   );

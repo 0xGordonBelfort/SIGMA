@@ -1283,6 +1283,10 @@ export interface MockMintCallout {
   tokenImageUrl: string | null;
   tokenName: string | null;
   tokenTicker: string | null;
+  /** Baseline hearts on the call — deterministic demo fiction, same species
+   *  as the cue cards' seeded heartsFor(); the panel lays the reader's own
+   *  tap on top. */
+  heartCount: number;
   hasPosition: null;
   positionUsd: null;
   pnlUsd: null;
@@ -1351,6 +1355,12 @@ export function demoCalloutsForMint(mint: string): MockMintCallout[] {
           // the card then leads with the ticker instead.
           tokenName: fixtureTokenName(entry.ticker),
           tokenTicker: `$${entry.ticker}`,
+          // Seeded off the caller handle so it is stable across renders and
+          // differs per row — never random, never a live counter.
+          heartCount:
+            3 +
+            (Array.from(c.handle).reduce((a, ch) => a + ch.charCodeAt(0), 0) %
+              46),
           hasPosition: null,
           positionUsd: null,
           pnlUsd: null,

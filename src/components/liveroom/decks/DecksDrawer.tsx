@@ -456,9 +456,17 @@ function toOpenSubject(s: Subject | null): DeckOpenSubject | null {
   if (!s) return null;
   if (s.kind === "market") return { kind: "market" };
   if (s.kind === "pool") return { kind: "pool" };
-  return s.launch.phase === "presale" || s.tone === "blue"
-    ? { kind: "presale", launch: s.launch }
-    : { kind: "token", launch: s.launch };
+  /* ⚠️ FOUNDER OVERRIDE 2026-08-17: presales now report `kind: "token"` so
+     the room ARMS the Quick Buy bolt on them ("clicking a pre-sale bubble
+     should properly activate the token so the Quick Buy lightning bolt
+     works"). The money doctrine above still holds ON-CHAIN — a presale mint
+     has no active curve and no AMM pool, so a REAL presale buy fails closed
+     at quote time with the bolt's own error toast. Every presale the drawer
+     can show today is a DEMO fixture (PRESALES is DEMO-gated), where the
+     fire path takes the SAMPLE-fill branch with its honest notice. If real
+     presales ever reach this drawer, this is the line to revisit: the honest
+     activation for those is a CONTRIBUTION flow, not a curve buy. */
+  return { kind: "token", launch: s.launch };
 }
 
 /* ── Drawer shell ─────────────────────────────────────────────────────── */
@@ -3502,26 +3510,13 @@ function TokenBubble({
           {pct}%
         </span>
       </div>
-      {/* ── BOTTOM. Creator tab (founder 2026-08-17): chip bottom-LEFT with
-          the avatar one size up and its own hover-preview, bare heart
-          bottom-RIGHT — the diamond explosion still fires (user + creator
-          legs) but NO count is shown. Presales keep the ♥/◆ stats row they
-          shipped with until asked. */}
-      {isPresale ? (
-        <div className="mt-1.5 flex items-center gap-2">
-          <CueStats
-            id={launch.mint}
-            hearts={heartsFor(launch)}
-            diamonds={diamondsFor(launch)}
-          />
-          <span className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5">
-            <CueAvatar name={launch.creator} hue={vm.hue} />
-            <span className="truncate text-[11.5px] font-extrabold text-green-300">
-              @{launch.creator}
-            </span>
-          </span>
-        </div>
-      ) : (
+      {/* ── BOTTOM (founder 2026-08-17, both rounds): chip bottom-LEFT with
+          the avatar one size up and its own hover-preview, heart WITH its
+          count bottom-RIGHT — diamond explosion fires (user + creator legs),
+          heart count shown, diamond count NOT. Presales adopted the same row
+          in round two ("Pre-sales: move creator @handle + profile pic to
+          bottom left, heart to bottom right, do not show diamond count"). */}
+      {(
         <div className="mt-1.5 flex items-center gap-2">
           <CreatorProfileHoverBubble
             creator={{ handle: launch.creator, avatarUrl: null, isReal: true }}
@@ -3541,6 +3536,7 @@ function TokenBubble({
           <span className="ml-auto shrink-0">
             <BubbleHeart
               id={launch.mint}
+              hearts={heartsFor(launch)}
               creatorRef={creatorChipRef}
               label={`$${launch.ticker}`}
             />
@@ -3563,16 +3559,22 @@ function TokenBubble({
  *  last visible registered counter (the nav PTS pill). */
 function BubbleHeart({
   id,
+  hearts,
   creatorRef,
   label,
 }: {
   id: string;
+  /** Baseline heart count — the store lays this session's taps and the
+   *  ledger's totals on top (founder 2026-08-17: "show the heart count next
+   *  to the heart button"). */
+  hearts: number;
   creatorRef: RefObject<HTMLSpanElement | null>;
   label: string;
 }) {
   const eng = useContext(DeckCardEngagementContext);
   const onRoomHeart = useContext(DeckHeartContext);
   const hearted = eng ? eng.isHearted(id) : false;
+  const count = eng ? eng.heartsOf(id, hearts) : hearts;
   return (
     <button
       type="button"
@@ -3601,13 +3603,19 @@ function BubbleHeart({
       title={hearted ? "Hearted" : "Heart this pool"}
       data-testid="pool-bubble-heart"
       className={cn(
-        "shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-md transition",
+        "shrink-0 inline-flex items-center justify-center gap-1 h-6 rounded-md px-1.5 transition",
         hearted
           ? "text-rose-300"
           : "text-ink-500 hover:text-rose-300 hover:bg-white/[0.06]"
       )}
     >
       <Heart size={13} fill={hearted ? "currentColor" : "none"} />
+      {/* The COUNT, beside the glyph — the store's number, so it moves the
+          moment the tap lands and agrees with the ♥ figure the cue cards
+          show for the same id everywhere else. */}
+      <span className="text-[11px] font-bold tabular-nums leading-none">
+        {fmtCount(count)}
+      </span>
     </button>
   );
 }
@@ -3703,6 +3711,7 @@ function PoolBubble({
         <span className="ml-auto shrink-0">
           <BubbleHeart
             id={pool.id}
+            hearts={heartsFor(launch)}
             creatorRef={creatorChipRef}
             label={`the $${launch.ticker} / ${quote} pool`}
           />

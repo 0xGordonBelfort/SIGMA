@@ -74,6 +74,7 @@ export async function GET(req: Request) {
         subjectName: true,
         status: true,
         quote: true,
+        heartCount: true,
         user: { select: { username: true, displayName: true, avatarUrl: true } },
       },
     })
@@ -128,6 +129,7 @@ export async function GET(req: Request) {
       tokenTicker: tickerByMint.get(r.subjectId) ?? null,
       status: r.status,
       quote: r.quote,
+      heartCount: r.heartCount,
       hasPosition: null,
       positionUsd: null,
       pnlUsd: null,
