@@ -134,8 +134,6 @@ export function DexBoostRail({
           {loop.map((entry, i) => {
             const { launch } = entry;
             const rank = (i % entries.length) + 1;
-            const boostScore = boosts.scoreOf(launch.ticker);
-            const up = launch.change24h >= 0;
             return (
               // Large rectangular graphic card — shared with the Trending
               // rail, re-themed GOLD ("boost = gold" app-wide language).
@@ -151,36 +149,7 @@ export function DexBoostRail({
                 rankClass="text-amber-300"
                 hoverBorderClass="hover:border-amber-400/40"
                 focusRingClass="focus-visible:ring-amber-400/70"
-                chip={
-                  <span className="inline-flex items-baseline gap-1 rounded-md bg-black/65 px-1.5 py-1 leading-none backdrop-blur-sm">
-                    <span
-                      aria-hidden
-                      className="text-[11px] font-black leading-none text-amber-300"
-                    >
-                      Σ
-                    </span>
-                    <span className="text-[11px] font-extrabold leading-none tabular-nums text-amber-300">
-                      {fmtCompact(boostScore)}
-                    </span>
-                  </span>
-                }
-                stats={[
-                  {
-                    label: "Boosts",
-                    value: `Σ ${fmtCompact(boostScore)}`,
-                    tone: "amber",
-                  },
-                  {
-                    label: "24h",
-                    value: `${up ? "+" : ""}${launch.change24h.toFixed(1)}%`,
-                    tone: up ? "green" : "rose",
-                  },
-                ]}
                 hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
-                diamonds={engagement.diamondsOf(
-                  launch.mint,
-                  seedDiamonds(launch.mint)
-                )}
                 hearted={engagement.isHearted(launch.mint)}
                 onHeart={engagement.onHeart}
                 onStar={engagement.onStar}

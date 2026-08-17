@@ -1,38 +1,33 @@
 "use client";
 
 // TrendingRailCard — the large rectangular graphic card shared by the
-// Terminal's two top carousels (Trending Now + Dex Boost). Pump.fun-
-// trending proportions (212×132 — shrunk ~17% from the first 256×160
-// pass per user review) in the locked Sigma ink language:
+// Terminal's two top carousels (Trending Now + Dex Boost) and every
+// PageRailAlternator mount (Communities / Profile / For You).
+// Founder-simplified 2026-08-17 ("exact rules"):
 //
-//   • Full-bleed token art (real image cover, else the token emoji large
-//     on an ink radial — the board rows' fallback idiom) that zooms
-//     slightly on hover.
-//   • ALWAYS visible: $TICKER + the market cap big in the green-glow
-//     idiom, pinned bottom-left over a legibility gradient.
-//   • Resting overlays: rank numeral top-left + an optional per-rail chip
-//     top-right (LIVE / Σ boosts) — these fade OUT on hover while the
-//     detail overlay fades IN (the Communities trending-tile reveal
-//     pattern): a stat-chip row with the rest of the metrics.
-//   • Round 8: a locked-grammar reactions row BELOW the graphic (♥ hearts
-//     bottom-left · ◆ diamonds bottom-right since 2026-08-03, the founder's
-//     carousel-card order — the real CueCardReactions +
-//     lifted useCardEngagement state from the rails, riding the
-//     DiamondRewards bus), and a resting-visible ★ watchlist chip in the
-//     graphic's bottom-right corner wired to the SAME useLocalFavorites
-//     store the DEX table star + board-row "Add to Watchlist" use.
-//   • Click / Enter / Space anywhere else → onOpen(entry) — the same
-//     ?token= trading view the board rows open. Heart/star clicks stop
-//     propagation. All marquee mechanics stay in the rails.
+//   • REST shows ONLY the identity, bottom-left: $TICKER and the market
+//     cap — number and "MC" both WHITE at the same size — over the
+//     legibility gradient. No rank, no chips, no star, no reactions row.
+//   • HOVER (or keyboard focus) reveals: the watchlist ★ top-right, the
+//     ♥ heart bottom-right, and top-left the rank numeral in a
+//     square-rounded BORDER chip with the token's Σ Dex Boost points
+//     directly to its right (gold — the app-wide "boost = gold"
+//     language; read from the same useDexBoosts store the Dex Boost rail
+//     ranks with).
+//   • The heart is the REAL engagement tap — same onHeart bus
+//     (useCardEngagement → DiamondRewards) as before, so the flutter +
+//     diamond explosion FX are unchanged; only the trigger moved onto
+//     the art. diamondRect is null now (there is no ◆ counter on the
+//     card) — the bus skips the fly-to-counter leg and keeps the burst.
+//   • Click / Enter / Space anywhere else → onOpen(entry). Heart/star
+//     clicks stop propagation. All marquee mechanics stay in the rails.
 
-import { useRef, type ReactNode } from "react";
-import { Star } from "lucide-react";
+import { useRef } from "react";
+import { Heart, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
-import {
-  CueCardReactions,
-  type HeartTapRects,
-} from "@/components/cuecards/CueCardReactions";
+import type { HeartTapRects } from "@/components/cuecards/CueCardReactions";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { useDexBoosts } from "@/lib/launchpad/useDexBoosts";
 import type { TerminalEntry } from "./terminalData";
 
 function fmtCompact(n: number): string {
@@ -43,26 +38,10 @@ function fmtCompact(n: number): string {
   return Math.round(n).toString();
 }
 
-const MC_GLOW = { textShadow: "0 0 8px rgba(74,222,128,0.45)" } as const;
-
-export interface RailStat {
-  label: string;
-  value: string;
-  tone?: "green" | "rose" | "amber";
-}
-
-export function railStatsForEntry(entry: TerminalEntry): RailStat[] {
-  const up = entry.launch.change24h >= 0;
-  return [
-    {
-      label: "24h",
-      value: `${up ? "+" : ""}${entry.launch.change24h.toFixed(1)}%`,
-      tone: up ? "green" : "rose",
-    },
-    { label: "Volume", value: `$${fmtCompact(entry.launch.volumeUsd24h)}` },
-    { label: "Holders", value: fmtCompact(entry.launch.holders) },
-  ];
-}
+// Hover-only chrome: hidden at rest, revealed on card hover — and on
+// keyboard focus within, so the star/heart stay reachable without a mouse.
+const HOVER_REVEAL =
+  "opacity-0 transition-opacity duration-200 group-hover/cue:opacity-100 group-focus-within/cue:opacity-100 motion-reduce:opacity-100";
 
 export function TrendingRailCard({
   entry,
@@ -71,10 +50,7 @@ export function TrendingRailCard({
   rankClass = "text-ink-300",
   hoverBorderClass = "hover:border-white/30",
   focusRingClass = "focus-visible:ring-green-400/70",
-  chip,
-  stats,
   hearts,
-  diamonds,
   hearted,
   onHeart,
   onStar,
@@ -86,21 +62,15 @@ export function TrendingRailCard({
   rankClass?: string;
   hoverBorderClass?: string;
   focusRingClass?: string;
-  /** Optional resting chip, top-right (LIVE pill / Σ boosts). */
-  chip?: ReactNode;
-  /** Hover-revealed metric chips (per rail). */
-  stats: RailStat[];
-  /** Locked reactions row (◆ left · ♥ right) — counts + cooldown state
-   *  are LIFTED to the rail (useCardEngagement) so both marquee copies
-   *  of a token update on one tap. */
+  /** Heart count + cooldown state — LIFTED to the rail
+   *  (useCardEngagement) so both marquee copies of a token update on one
+   *  tap. */
   hearts: number;
-  diamonds: number;
   hearted: boolean;
   onHeart: (id: string, rects: HeartTapRects) => void;
   /** Round 17: star-ADD reward — floating ★ + diamond burst + point
-   *  credit on the shared DiamondRewards bus (the rail passes the lifted
-   *  engagement's onStar). Only invoked when the toggle ADDS the token;
-   *  un-star fires nothing. */
+   *  credit on the shared DiamondRewards bus. Only invoked when the
+   *  toggle ADDS the token; un-star fires nothing. */
   onStar?: (
     id: string,
     rects: HeartTapRects,
@@ -109,16 +79,16 @@ export function TrendingRailCard({
 }) {
   const { launch } = entry;
   // Watchlist star — the SAME localStorage favorites store the DEX table
-  // star column + board-row "Add to Watchlist" use (mint-keyed, synced
-  // across mounts via the store's sync event, so both marquee copies and
-  // the bottom-bar Watchlist drawer agree).
+  // star column + board-row "Add to Watchlist" use.
   const favorites = useLocalFavorites();
   const starred = favorites.has(launch.mint);
-  // FX geometry: the burst flies to the reactions row's ◆ chip (shared via
-  // this ref) and a diamond flies to the art (the creator stand-in — same
-  // role the DEX row's avatar plays).
+  // Σ Boost Score — same store the Dex Boost rail ranks with, so the
+  // hover readout and the gold rail can never disagree.
+  const boosts = useDexBoosts();
+  const boostScore = boosts.scoreOf(launch.ticker);
+  // FX geometry: the star's diamond flies to the art (the creator
+  // stand-in — same role the DEX row's avatar plays).
   const artRef = useRef<HTMLDivElement>(null);
-  const diamondChipRef = useRef<HTMLSpanElement>(null);
   return (
     <div
       role="button"
@@ -139,7 +109,8 @@ export function TrendingRailCard({
         focusRingClass
       )}
     >
-      {/* ── The graphic (212×132) — everything that was the whole card. ── */}
+      {/* ── The graphic (212×132) — the whole card since round 8's
+            reactions row was founder-retired (2026-08-17). ── */}
       <div
         ref={artRef}
         className={cn(
@@ -147,177 +118,165 @@ export function TrendingRailCard({
           hoverBorderClass
         )}
       >
-      {/* Full-bleed art — zooms slightly on hover (Communities reveal). */}
-      <div className="absolute inset-0 transition-transform duration-300 ease-out group-hover/cue:scale-[1.06]">
-        {launch.imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={launch.imageUrl}
-            alt=""
-            aria-hidden
-            loading="lazy"
-            decoding="async"
-            className="absolute inset-0 h-full w-full object-cover"
-          />
-        ) : (
-          <span
-            aria-hidden
-            className="absolute inset-0 flex items-center justify-center text-[58px] leading-none"
-            style={{
-              background:
-                "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.08) 0%, rgba(0,0,0,0) 62%)",
-            }}
-          >
-            {launch.emoji}
-          </span>
-        )}
-      </div>
-
-      {/* Legibility gradient — always on so the resting MC/$TICKER read. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-[58%] bg-gradient-to-t from-black/85 via-black/35 to-transparent"
-      />
-
-      {/* Resting chrome — rank + chip, fading OUT on hover. */}
-      <span
-        className={cn(
-          "pointer-events-none absolute left-1.5 top-1.5 rounded-md bg-black/60 px-1.5 py-0.5 font-mono text-[11px] font-bold tabular-nums backdrop-blur-sm transition-opacity duration-200 group-hover/cue:opacity-0",
-          rankClass
-        )}
-        style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
-      >
-        {rank}
-      </span>
-      {chip && (
-        <span className="pointer-events-none absolute right-1.5 top-1.5 transition-opacity duration-200 group-hover/cue:opacity-0">
-          {chip}
-        </span>
-      )}
-
-      {/* Hover-revealed detail — the rest of the metrics fade in above
-          the always-visible identity block (Communities tile pattern). */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 flex flex-col justify-start gap-1 p-2 opacity-0 transition-opacity duration-200 group-hover/cue:opacity-100 motion-reduce:opacity-100"
-        style={{
-          background:
-            "linear-gradient(to bottom, rgba(0,0,0,0.72), rgba(0,0,0,0.18) 40%, rgba(0,0,0,0) 62%)",
-        }}
-        data-testid="rail-card-hover"
-      >
-        <div className="flex flex-wrap gap-1">
-          {stats.map((s) => (
+        {/* Full-bleed art — zooms slightly on hover. */}
+        <div className="absolute inset-0 transition-transform duration-300 ease-out group-hover/cue:scale-[1.06]">
+          {launch.imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={launch.imageUrl}
+              alt=""
+              aria-hidden
+              loading="lazy"
+              decoding="async"
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+          ) : (
             <span
-              key={s.label}
-              className="rounded-md bg-black/65 px-1.5 py-0.5 backdrop-blur-sm"
+              aria-hidden
+              className="absolute inset-0 flex items-center justify-center text-[58px] leading-none"
+              style={{
+                background:
+                  "radial-gradient(circle at 50% 42%, rgba(255,255,255,0.08) 0%, rgba(0,0,0,0) 62%)",
+              }}
             >
-              <span className="block text-[7px] font-bold uppercase tracking-wide text-ink-400">
-                {s.label}
-              </span>
-              <span
-                className={cn(
-                  "mt-px block text-[10px] font-extrabold tabular-nums",
-                  s.tone === "green"
-                    ? "text-green-400"
-                    : s.tone === "rose"
-                      ? "text-rose-400"
-                      : s.tone === "amber"
-                        ? "text-amber-300"
-                        : "text-white"
-                )}
-              >
-                {s.value}
-              </span>
+              {launch.emoji}
             </span>
-          ))}
+          )}
         </div>
-      </div>
 
-      {/* ALWAYS visible — $TICKER + big green-glow market cap. */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2">
-        <span
-          className="block truncate text-[11.5px] font-extrabold tracking-tight text-white pr-7"
-          style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
-        >
-          ${launch.ticker}
-        </span>
-        <span className="mt-0.5 flex items-baseline gap-1">
-          <span
-            className="text-[17px] font-extrabold tabular-nums leading-none text-green-300"
-            style={MC_GLOW}
-          >
-            ${fmtCompact(launch.marketCapUsd)}
-          </span>
-          <span className="text-[8px] font-bold uppercase tracking-[0.08em] text-ink-400">
-            MC
-          </span>
-        </span>
-      </div>
-
-      {/* Watchlist ★ — resting-visible chip, bottom-right OF the graphic.
-          Same store + fill/color idiom as the DEX table's star column;
-          stopPropagation so toggling never opens the trading view.
-          Round 17: ADDING fires the recovered star reward (floating ★ +
-          diamond burst + point credit) via onStar — the DEX screener's
-          add-only rule; removing stays FX-free. */}
-      <button
-        type="button"
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const trigger = e.currentTarget as HTMLElement;
-          const added = favorites.toggle(launch.mint);
-          if (added && onStar) {
-            onStar(
-              launch.mint,
-              {
-                heartRect: trigger.getBoundingClientRect(),
-                diamondRect:
-                  diamondChipRef.current?.getBoundingClientRect() ?? null,
-              },
-              artRef.current?.getBoundingClientRect() ?? null
-            );
-          }
-        }}
-        aria-pressed={starred}
-        aria-label={
-          starred
-            ? `Remove $${launch.ticker} from watchlist`
-            : `Add $${launch.ticker} to watchlist — earns a diamond`
-        }
-        title={starred ? "Remove from Watchlist" : "Watchlist + earn a diamond"}
-        data-testid="rail-card-star"
-        className={cn(
-          "absolute bottom-1.5 right-1.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md bg-black/60 backdrop-blur-sm transition-colors",
-          starred
-            ? "text-yellow-300 hover:text-yellow-200"
-            : "text-white/70 hover:text-white"
-        )}
-      >
-        <Star
-          size={13}
-          fill={starred ? "currentColor" : "none"}
-          strokeWidth={1.8}
+        {/* Legibility gradient — always on so the resting MC/$TICKER read. */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[58%] bg-gradient-to-t from-black/85 via-black/35 to-transparent"
         />
-      </button>
-      </div>
 
-      {/* ── Reactions row — CAROUSEL card: ♥ hearts bottom-left · ◆
-          diamonds bottom-right (founder, 2026-08-03), OUTSIDE the graphic
-          (cue-card grammar). The heart is the REAL engagement tap:
-          DiamondRewards FX + 1h sigma:heart:<mint> cooldown via the rail's
-          useCardEngagement. ── */}
-      <CueCardReactions
-        order="heart-first"
-        id={launch.mint}
-        hearts={hearts}
-        diamonds={diamonds}
-        hearted={hearted}
-        onHeart={onHeart}
-        className="mt-1.5 px-1"
-        diamondRef={diamondChipRef}
-      />
+        {/* HOVER chrome, top-left — rank in a square-rounded border chip,
+            Σ boost points directly to its right. */}
+        <span
+          className={cn(
+            "pointer-events-none absolute left-1.5 top-1.5 z-10 flex items-center gap-1",
+            HOVER_REVEAL
+          )}
+          data-testid="rail-card-rank"
+        >
+          <span
+            className={cn(
+              "grid h-6 min-w-[24px] place-items-center rounded-md border border-white/25 bg-black/60 px-1 font-mono text-[11px] font-bold tabular-nums backdrop-blur-sm",
+              rankClass
+            )}
+            style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
+          >
+            {rank}
+          </span>
+          <span className="inline-flex h-6 items-baseline items-center gap-1 rounded-md bg-black/60 px-1.5 backdrop-blur-sm">
+            <span
+              aria-hidden
+              className="text-[11px] font-black leading-none text-amber-300"
+            >
+              Σ
+            </span>
+            <span className="text-[11px] font-extrabold leading-none tabular-nums text-amber-300">
+              {fmtCompact(boostScore)}
+            </span>
+          </span>
+        </span>
+
+        {/* REST identity — $TICKER + market cap, bottom-left. Number and
+            "MC" share one span: same size, same white (founder rule). */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2">
+          <span
+            className="block truncate text-[11.5px] font-extrabold tracking-tight text-white"
+            style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
+          >
+            ${launch.ticker}
+          </span>
+          <span
+            className="mt-0.5 block text-[17px] font-extrabold tabular-nums leading-none text-white"
+            style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
+          >
+            ${fmtCompact(launch.marketCapUsd)} MC
+          </span>
+        </div>
+
+        {/* HOVER star — top-right. Same favorites store + add-only reward
+            rule as before; only the seat and the reveal changed. */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const trigger = e.currentTarget as HTMLElement;
+            const added = favorites.toggle(launch.mint);
+            if (added && onStar) {
+              onStar(
+                launch.mint,
+                {
+                  heartRect: trigger.getBoundingClientRect(),
+                  diamondRect: null,
+                },
+                artRef.current?.getBoundingClientRect() ?? null
+              );
+            }
+          }}
+          aria-pressed={starred}
+          aria-label={
+            starred
+              ? `Remove $${launch.ticker} from watchlist`
+              : `Add $${launch.ticker} to watchlist — earns a diamond`
+          }
+          title={
+            starred ? "Remove from Watchlist" : "Watchlist + earn a diamond"
+          }
+          data-testid="rail-card-star"
+          className={cn(
+            "absolute right-1.5 top-1.5 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md bg-black/60 backdrop-blur-sm transition-colors focus-visible:opacity-100",
+            HOVER_REVEAL,
+            starred
+              ? "text-yellow-300 hover:text-yellow-200"
+              : "text-white/70 hover:text-white"
+          )}
+        >
+          <Star
+            size={13}
+            fill={starred ? "currentColor" : "none"}
+            strokeWidth={1.8}
+          />
+        </button>
+
+        {/* HOVER heart — bottom-right. The REAL engagement tap: same
+            DiamondRewards flutter + diamond explosion + 1h cooldown as the
+            retired reactions row (the rail's lifted onHeart), rose idiom
+            from CueCardReactions. */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onHeart(launch.mint, {
+              heartRect: e.currentTarget.getBoundingClientRect(),
+              diamondRect: null,
+            });
+          }}
+          aria-pressed={hearted}
+          aria-label={`Heart $${launch.ticker}`}
+          data-testid="rail-card-heart"
+          className={cn(
+            "absolute bottom-1.5 right-1.5 z-10 inline-flex h-6 items-center gap-1 rounded-md bg-black/60 px-1.5 backdrop-blur-sm transition will-change-transform active:scale-90 focus-visible:opacity-100",
+            HOVER_REVEAL,
+            hearted ? "text-rose-200" : "text-rose-300 hover:text-rose-200"
+          )}
+        >
+          <Heart
+            size={12}
+            fill={hearted ? "currentColor" : "none"}
+            strokeWidth={2}
+            className={cn("transition-transform", hearted && "scale-110")}
+          />
+          <span className="text-[10px] font-extrabold tabular-nums">
+            {fmtCompact(hearts)}
+          </span>
+        </button>
+      </div>
     </div>
   );
 }

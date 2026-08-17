@@ -27,7 +27,6 @@ import {
 import type { MarketCueCardVM, PresaleCueCardVM } from "@/lib/cuecards/types";
 import {
   TrendingRailCard,
-  railStatsForEntry,
 } from "@/components/launchpad/TrendingRailCard";
 import { TerminalTokenRow } from "@/components/launchpad/TerminalTokenRow";
 import {
@@ -852,9 +851,7 @@ export const reviewVariants: ReviewVariant[] = [
           rank={1}
           onOpen={noop}
           rankClass="text-sky-300"
-          stats={railStatsForEntry(railEntry)}
           hearts={2400}
-          diamonds={5200}
           hearted={false}
           onHeart={noop}
           onStar={noop}
