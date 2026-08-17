@@ -161,12 +161,10 @@ function PodiumCard({
   s,
   rank,
   value,
-  tfLabel,
 }: {
   s: SyndicateVM;
   rank: 1 | 2 | 3;
   value: number;
-  tfLabel: string;
 }) {
   const medal = MEDAL_TONES[rank - 1];
   const isNew = s.isLocal === true;
@@ -212,22 +210,25 @@ function PodiumCard({
       <div className="mt-0.5">
         <MembersLine count={s.members.length} />
       </div>
-      <div className="mt-2 flex items-end justify-between gap-2">
-        <div className="min-w-0">
-          <div className="font-mono text-[9px] font-extrabold uppercase tracking-[0.16em] text-ink-500">
-            {tfLabel} PnL
-          </div>
-          <div
-            className={cn(
-              "mt-0.5 truncate font-mono text-[16.5px] font-extrabold leading-none tabular-nums",
-              pnlClasses(value, isNew)
-            )}
-            style={pnlGlow(value, isNew)}
-          >
-            {formatPnlUsd(value)}
-          </div>
+      {/* Money in the row grammar (founder: same style as the lower
+          leaderboard rows) — "PNL" inside the money span so it is
+          pixel-identical to the amount, 24h delta beside it, avatar
+          cluster beneath. No micro-label: the rows carry none and the
+          timeframe pills already name the window. */}
+      <div className="mt-2">
+        <div
+          className={cn(
+            "truncate font-mono text-[16.5px] font-extrabold leading-none tabular-nums",
+            pnlClasses(value, isNew)
+          )}
+          style={pnlGlow(value, isNew)}
+        >
+          {formatPnlUsd(value)} PNL
+          <Delta24h s={s} isNew={isNew} />
         </div>
-        <MemberStack syndicate={s} size={18} max={4} ringClass="ring-ink-800" />
+        <div className="mt-2">
+          <MemberStack syndicate={s} size={18} max={4} ringClass="ring-ink-800" />
+        </div>
       </div>
     </article>
   );
@@ -302,8 +303,6 @@ export function SyndicatesBoard({
   onCreate: () => void;
 }) {
   const [tf, setTf] = useState<SyndicateTimeframe>("7d");
-  const tfLabel =
-    SYNDICATE_TIMEFRAMES.find((t) => t.key === tf)?.label ?? "7D";
 
   const ranked = useMemo(
     () =>
@@ -462,7 +461,6 @@ export function SyndicatesBoard({
             s={r.s}
             rank={(i + 1) as 1 | 2 | 3}
             value={r.value}
-            tfLabel={tfLabel}
           />
         ))}
       </div>
