@@ -210,15 +210,16 @@ function PodiumCard({
             medal.rank
           )}
         >
+          {/* Hollow crown (outline only, founder pass 9) + italic-black
+              placement type — the premium broadcast-graphics cut. */}
           <Crown
             size={30}
-            strokeWidth={2.25}
-            fill="currentColor"
+            strokeWidth={2}
             aria-hidden
             style={{ transform: "rotate(-14deg)", filter: medal.crownGlow }}
           />
           <span
-            className="ml-[3px] mt-1 text-[14px] font-black leading-none tracking-[0.08em]"
+            className="ml-[3px] mt-1 text-[15px] font-black italic leading-none tracking-[0.16em]"
             style={{ textShadow: medal.textGlow }}
           >
             {medal.label}

@@ -1,11 +1,15 @@
 "use client";
 
-// CommunitySpark — the green spark overlay on the bottom 30% of a grid
-// card's art (locked v9 grammar: pure glowing line + endpoint dot, NO area
-// fill). Rendering reuses the app-standard <Sparkline> (the cue-card /
-// CardTokenChart primitive); the series is deterministic per ticker with
-// its direction shaped by the real 24h change, mirroring the mockup's
-// paintSparkOverlay math.
+// CommunitySpark — the green chart overlay on community / syndicate card
+// art. Founder-updated 2026-08-17 to MATCH THE CREATOR TOKEN cue cards
+// (CueCardSpark "corner" grammar): the chart sits SCRUNCHED in the art's
+// bottom-right corner at rest and expands across the bottom half on card
+// hover, over a black legibility gradient. One deliberate difference from
+// the cue card: a subtle bottom gradient is present AT REST too (founder:
+// "so the text doesn't get washed out"), deepening to the cue-card hover
+// layer. The series stays deterministic per ticker with its direction
+// shaped by the real 24h change, and rendering reuses the app-standard
+// <Sparkline>. Parents must be `group` hosts (they all are).
 
 import { useMemo } from "react";
 import { Sparkline } from "@/components/streams/Sparkline";
@@ -35,28 +39,38 @@ export function CommunitySpark({
     return pts;
   }, [ticker, change24hPct]);
 
-  // Endpoint-dot vertical position as a fraction of the overlay height.
-  const last = points[points.length - 1];
-  const min = Math.min(...points);
-  const max = Math.max(...points);
-  const span = Math.max(1e-4, max - min);
-  const lastFrac = 1 - (last - min) / span; // 0 = top of overlay
-
   return (
-    <div
-      aria-hidden
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-[30%] transition-[filter] duration-200 group-hover:[filter:drop-shadow(0_0_6px_rgba(74,222,128,0.55))]"
-    >
-      <Sparkline points={points} strokeWidth={2.5} className="h-full w-full" />
-      {/* Glowing endpoint dot (mockup: 5px @ right edge). */}
-      <span
-        className="absolute h-[7px] w-[7px] -translate-y-1/2 rounded-full bg-green-300"
+    <>
+      {/* Resting legibility gradient — always on, sized to the scrunched
+          chart region so the art's bottom edge never washes out. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 bottom-0 top-[68%]"
         style={{
-          right: 4,
-          top: `calc(${(lastFrac * 100).toFixed(2)}% )`,
-          boxShadow: "0 0 10px rgba(134,239,172,0.95)",
+          background:
+            "linear-gradient(to top, rgba(0,0,0,0.72), rgba(0,0,0,0.28) 55%, rgba(0,0,0,0))",
         }}
       />
-    </div>
+      {/* Hover layer — the cue-card gradient, sized to the expanded chart
+          region (bottom half), fading in with it. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 bottom-0 top-1/2 opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+        style={{
+          background:
+            "linear-gradient(to top, rgba(0,0,0,0.82), rgba(0,0,0,0.4) 60%, rgba(0,0,0,0))",
+        }}
+      />
+      {/* Chart — scrunched bottom-right at rest; expands across the bottom
+          half on hover. Same insets/transitions as CueCardSpark "corner";
+          preserveAspectRatio-none SVG stretches smoothly between the two
+          footprints. Confined to the bottom half — never reaches the top. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute bottom-1.5 left-[54%] right-1.5 top-[70%] opacity-90 transition-all duration-300 ease-out group-hover:bottom-0 group-hover:left-0 group-hover:right-0 group-hover:top-1/2 group-hover:[filter:drop-shadow(0_0_6px_rgba(74,222,128,0.55))]"
+      >
+        <Sparkline points={points} strokeWidth={2.5} className="h-full w-full" />
+      </div>
+    </>
   );
 }
