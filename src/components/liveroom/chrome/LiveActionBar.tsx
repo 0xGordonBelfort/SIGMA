@@ -529,13 +529,13 @@ function BoltButton({
       ? `Buying ${diamond.label} — in progress`
       : armed
         ? `Confirm purchase — the next tap buys ${diamond.label} for ${diamond.priceSol} ◎`
-        : `Buy ${diamond.label}`
+        : `Buy ${diamond.label} for ${diamond.priceSol} ◎ — the first tap arms`
     : bet
     ? busy
       ? `Placing ${amountLabel} SOL on ${bet.side.toUpperCase()} — in progress`
       : armed
         ? `Confirm bet — the next tap stakes ${amountLabel} SOL on ${bet.side.toUpperCase()} · ${bet.question}`
-        : `Bet on this market — pick YES or NO in the drawer · ${bet.question}`
+        : `Bet ${amountLabel} SOL on ${bet.side.toUpperCase()} — the first tap arms · ${bet.question}`
     : busy
       ? selling
         ? `Selling ${amountLabel} SOL of $${ticker} — in progress`
