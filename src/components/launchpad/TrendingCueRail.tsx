@@ -29,7 +29,7 @@ import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
-import { TrendingRailCard, railStatsForEntry } from "./TrendingRailCard";
+import { TrendingRailCard } from "./TrendingRailCard";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { type TerminalEntry } from "./terminalData";
 import { rankEntriesByTrending } from "@/lib/terminal/trendingScore";
@@ -435,20 +435,7 @@ export function TrendingCueRail({
                 rank={rank}
                 onOpen={onOpen}
                 rankClass={meta.accent.text}
-                chip={
-                  launch.isLive ? (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-white backdrop-blur-sm">
-                      <span className="h-1 w-1 rounded-full bg-green-400 motion-safe:animate-pulse" />
-                      LIVE
-                    </span>
-                  ) : undefined
-                }
-                stats={railStatsForEntry(entry)}
                 hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
-                diamonds={engagement.diamondsOf(
-                  launch.mint,
-                  seedDiamonds(launch.mint)
-                )}
                 hearted={engagement.isHearted(launch.mint)}
                 onHeart={engagement.onHeart}
                 onStar={engagement.onStar}
