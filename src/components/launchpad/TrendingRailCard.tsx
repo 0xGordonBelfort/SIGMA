@@ -161,21 +161,25 @@ export function TrendingRailCard({
         >
           <span
             className={cn(
-              "grid h-6 min-w-[24px] place-items-center rounded-md border border-white/25 bg-black/60 px-1 font-mono text-[11px] font-bold tabular-nums backdrop-blur-sm",
+              "grid h-7 min-w-[28px] place-items-center rounded-md border border-white/30 bg-black/70 px-1.5 font-mono text-[13px] font-extrabold tabular-nums backdrop-blur-md",
               rankClass
             )}
             style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
           >
             {rank}
           </span>
-          <span className="inline-flex h-6 items-baseline items-center gap-1 rounded-md bg-black/60 px-1.5 backdrop-blur-sm">
+          <span className="inline-flex h-7 items-center gap-1 rounded-md bg-black/70 px-2 backdrop-blur-md">
             <span
               aria-hidden
-              className="text-[11px] font-black leading-none text-amber-300"
+              className="text-[13px] font-black leading-none text-amber-300"
+              style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
             >
               Σ
             </span>
-            <span className="text-[11px] font-extrabold leading-none tabular-nums text-amber-300">
+            <span
+              className="text-[13px] font-extrabold leading-none tabular-nums text-amber-300"
+              style={{ textShadow: "0 1px 4px rgba(0,0,0,0.9)" }}
+            >
               {fmtCompact(boostScore)}
             </span>
           </span>
