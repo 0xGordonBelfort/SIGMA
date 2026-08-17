@@ -746,11 +746,14 @@ function CommunityGridCard({
         <CommunitySpark ticker={c.ticker} change24hPct={c.change24hPct} />
         {c.live && <LivePill className="absolute left-2 top-2" />}
         {c.gated && (
+          // Gate lock — upsized chip (founder 2026-08-17): 28px, soft gold
+          // inset ring + faint glow so it reads as a premium seal, still
+          // the house dark-translucent chip underneath.
           <span
-            className="absolute right-2 top-2 grid h-[22px] w-[22px] place-items-center rounded-md bg-black/65 text-yellow-300 backdrop-blur-md"
+            className="absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg bg-black/65 text-yellow-300 ring-1 ring-inset ring-yellow-300/25 backdrop-blur-md shadow-[0_0_10px_-2px_rgba(253,224,71,0.35)]"
             title="Token-gated"
           >
-            <Lock size={11} strokeWidth={2.4} />
+            <Lock size={14} strokeWidth={2.25} />
           </span>
         )}
       </Link>
@@ -804,6 +807,10 @@ function CommunityGridCard({
           onDemoProfile={onDemoProfile}
           className="mt-[9px]"
           truncateHandle={10}
+          // The platform-proper handle affordance (cue timeline grammar):
+          // blue link that brightens on hover; the shared handleClass adds
+          // the underline.
+          handleClassName="text-blue-400 hover:text-blue-300"
           trailing={
             <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold tabular-nums text-ink-400">
               <Users size={11} strokeWidth={2.5} />
