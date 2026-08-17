@@ -2,18 +2,20 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Lock, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
-import { Avatar } from "@/components/ui/Avatar";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
+import { CreatorRow } from "@/components/cuecards/CreatorRow";
+import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
+import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 import { SyndicatesBoard } from "@/components/syndicates/SyndicatesBoard";
 import { CreateSyndicateModal } from "@/components/syndicates/CreateSyndicateModal";
 import { demoSyndicates, type SyndicateVM } from "@/lib/syndicates/demo";
@@ -707,24 +709,32 @@ function CommunityGridCard({
   onToast: (msg: ReactNode) => void;
   onDemoProfile: (handle: string) => void;
 }) {
-  const router = useRouter();
   const avatarRef = useRef<HTMLSpanElement>(null);
   const up = c.change24hPct >= 0;
+  // CueAgeStamp derives age from a timestamp; the VM carries whole days.
+  const createdAtIso = new Date(
+    Date.now() - c.ageDays * 86_400_000
+  ).toISOString();
 
   return (
+    // EXACT Creator Token grid-card clone (founder 2026-08-17, round 2:
+    // "mimic the creator token metrics and layout exactly"). Every class
+    // string below is CreatorTokenCueCard's grid layout verbatim, and the
+    // rows are the REAL cue components (CreatorRow, CueCardReactions,
+    // CueAgeStamp) — communities only substitute their own data: the gate
+    // lock on the art, the 24h Δ in the bond-LCD slot, and the member
+    // count in the contract-glyph slot.
     <article
-      className={cn(
-        "group relative min-w-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1.5",
-        styles.sweepHost
-      )}
+      className="group relative min-w-0 text-left transition-transform duration-200 ease-out will-change-transform hover:-translate-y-[3px]"
     >
-      {/* 1:1 art with hairline border, LIVE pill, gate lock, spark overlay */}
+      {/* 1:1 borderless art (cue thumb grammar) + LIVE pill, gate lock,
+          corner spark. */}
       <Link
         href={`/c/${c.mint}`}
         aria-label={`${c.name} community`}
-        className="relative block aspect-square overflow-hidden rounded-xl border border-ink-700 bg-black transition-[border-color,box-shadow] duration-200 group-hover:border-green-400/50 group-hover:shadow-[0_18px_44px_-18px_rgba(0,0,0,0.8),0_0_18px_-8px_rgba(74,222,128,0.22)]"
+        className="relative block aspect-square w-full cursor-pointer overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]"
       >
-        <span className="absolute inset-0 block transition-transform duration-300 ease-out group-hover:scale-[1.06]">
+        <span className="absolute inset-0 block transition-transform duration-300 ease-out group-hover:scale-[1.03]">
           <CommunityArt
             ticker={c.ticker}
             motif={c.motif}
@@ -734,7 +744,6 @@ function CommunityGridCard({
           />
         </span>
         <CommunitySpark ticker={c.ticker} change24hPct={c.change24hPct} />
-        <span className={styles.sweep} aria-hidden />
         {c.live && <LivePill className="absolute left-2 top-2" />}
         {c.gated && (
           <span
@@ -746,114 +755,86 @@ function CommunityGridCard({
         )}
       </Link>
 
-      {/* Below-art block — the Creator Token cue-card grammar (founder
-          2026-08-17: match the DEX drawer's token cards): title row, ONE
-          $ticker · Δ · age eyeline, the white MC line, then a compact
-          24px creator row. No stacked sub-line clutter. */}
-
-      {/* Title row — name + badges + ⋮ (borderless ghost). */}
-      <div className="mt-2 flex min-w-0 items-center gap-1.5 px-0.5">
+      {/* title row — 15px/700 + vertical ⋮ */}
+      <div className="mt-2.5 flex min-w-0 items-center gap-1.5 px-0.5">
         <Link
           href={`/c/${c.mint}`}
-          className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white transition-colors hover:text-green-300"
+          className="min-w-0 flex-1 truncate text-left text-[15px] font-bold leading-[1.3] tracking-[-0.01em] text-white transition-colors hover:text-green-300"
         >
           {c.name}
         </Link>
-        {c.badges.length > 0 && <BadgeRow badges={c.badges} size={14} max={2} />}
-        <span className="flex-1" />
         <CommunityMenu community={c} onToast={onToast} />
       </div>
 
-      {/* Eyeline — $ticker · 24h Δ (plain, no chip) · age. */}
-      <div className="mt-0.5 flex items-baseline gap-3 px-0.5 text-[12px] font-medium text-ink-400">
-        <span className="min-w-0 shrink truncate">${c.ticker}</span>
+      {/* ticker line — age stamp on the RIGHT (cue round-24 grammar). */}
+      <div className="mt-0.5 flex items-center justify-between gap-2 px-0.5 text-[12px] font-medium text-ink-400">
+        <span className="min-w-0 truncate">${c.ticker}</span>
+        <CueAgeStamp createdAt={createdAtIso} />
+      </div>
+
+      {/* MC line — 17px/800 + small label; the 24h Δ sits right-aligned on
+          this same eyeline (the cue card seats its bond LCD here). */}
+      <div className="mt-[7px] flex items-center justify-between gap-2 px-0.5">
+        <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+          {formatUsdCompact(c.marketCapUsd)}
+          <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
+            MC
+          </span>
+        </div>
         <span
           className={cn(
-            "shrink-0 font-semibold tabular-nums",
+            "shrink-0 text-[12px] font-semibold tabular-nums",
             up ? "text-green-400" : "text-rose-400"
           )}
         >
           {up ? "+" : ""}
           {c.change24hPct.toFixed(1)}%
         </span>
-        <span className="shrink-0">{fmtAge(c.ageDays)}</span>
       </div>
 
-      {/* MC line — the cue card's white money treatment. */}
-      <div className="mt-[7px] min-w-0 px-0.5 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
-        {formatUsdCompact(c.marketCapUsd)}
-        <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
-          MC
-        </span>
-      </div>
-
-      {/* Creator row — compact 24px pfp + @handle (cue CreatorRow scale). */}
-      <div className="mt-[9px] flex min-w-0 items-center gap-1.5 px-0.5">
-        <span ref={avatarRef} className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              c.creator.isReal
-                ? router.push(`/profile/${c.creator.handle}`)
-                : onDemoProfile(c.creator.handle)
-            }
-            aria-label={`@${c.creator.handle}'s profile`}
-            className="block transition hover:-translate-y-px"
-          >
-            <Avatar
-              src={c.creator.avatarUrl}
-              alt={c.creator.handle}
-              size={24}
-              className={cn(
-                "shrink-0",
-                c.live ? styles.liveRing : "ring-1 ring-ink-700"
-              )}
-            />
-          </button>
-          {c.live && (
-            <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-ink-900 bg-green-400 motion-safe:animate-pulse" />
-          )}
-        </span>
-        {!c.creator.handle ? (
-          // No creator identity exists for this launch (no Sigma owner, no
-          // on-chain address) — say so rather than render a fake @mention.
+      {/* creator row — the REAL cue CreatorRow (badges ride the creator,
+          BadgeRow size 12); member count sits FAR RIGHT in the cue card's
+          contract-glyph slot. Dropped entirely when the launch has no
+          resolvable identity — absence is honest (the cue hideCreator
+          rule). */}
+      {c.creator.handle ? (
+        <CreatorRow
+          ref={avatarRef}
+          creator={{ ...c.creator, badges: c.badges }}
+          onDemoProfile={onDemoProfile}
+          className="mt-[9px]"
+          truncateHandle={10}
+          trailing={
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold tabular-nums text-ink-400">
+              <Users size={11} strokeWidth={2.5} />
+              {formatCount(c.memberCount)}
+            </span>
+          }
+        />
+      ) : (
+        <div className="mt-[9px] flex items-center justify-between gap-2 px-0.5">
           <span className="min-w-0 truncate text-[12.5px] font-bold text-ink-400">
             Creator unknown
           </span>
-        ) : c.creator.isReal ? (
-          <Link
-            href={`/profile/${c.creator.handle}`}
-            className="min-w-0 truncate text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
-          >
-            @{c.creator.handle}
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onDemoProfile(c.creator.handle)}
-            className="min-w-0 truncate text-left text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
-          >
-            @{c.creator.handle}
-          </button>
-        )}
-      </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold tabular-nums text-ink-400">
+            <Users size={11} strokeWidth={2.5} />
+            {formatCount(c.memberCount)}
+          </span>
+        </div>
+      )}
 
-      {/* metrics row — ◆ left · members center · ♥ right. */}
-      <CommunityReactions
-        mint={c.mint}
+      {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right (the
+          cue grid order, founder 2026-08-03). */}
+      <CueCardReactions
+        order="heart-first"
+        id={c.mint}
         hearts={hearts}
         diamonds={diamonds}
-        members={c.memberCount}
         hearted={hearted}
-        onHeart={(mint, rects) =>
-          onHeart(
-            mint,
-            rects,
-            avatarRef.current?.getBoundingClientRect() ?? null
-          )
+        onHeart={(id, rects) =>
+          onHeart(id, rects, avatarRef.current?.getBoundingClientRect() ?? null)
         }
-        variant="grid"
-        className="mt-2 px-0.5"
+        className="mt-2.5 px-0.5"
       />
     </article>
   );
