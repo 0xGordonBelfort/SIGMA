@@ -32,7 +32,10 @@ import type { CommunityCardVM } from "@/lib/communities/discovery";
 // 24px, but a bare 24px target beside the community card's title link is too
 // small to hit reliably on a phone.
 const TRIGGER_CLASS =
-  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-white/10 hover:text-white hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)] active:scale-90";
+  // Borderless ghost (founder 2026-08-17: no box/ring around the ⋮ —
+  // the icon alone, hover gives it a soft fill). Keeps the -inset-2
+  // expanded hit area.
+  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[7px] text-ink-400 transition hover:-translate-y-px hover:bg-white/10 hover:text-white active:scale-90";
 
 /** Minimal LaunchCardData for the Q-card quote embed, built from the
  *  discovery VM (honest nulls where the VM has no real value). */

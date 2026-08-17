@@ -746,24 +746,49 @@ function CommunityGridCard({
         )}
       </Link>
 
-      {/* row1 — name + badges + $TICK + ⋮ (directly on the page bg). */}
+      {/* Below-art block — the Creator Token cue-card grammar (founder
+          2026-08-17: match the DEX drawer's token cards): title row, ONE
+          $ticker · Δ · age eyeline, the white MC line, then a compact
+          24px creator row. No stacked sub-line clutter. */}
+
+      {/* Title row — name + badges + ⋮ (borderless ghost). */}
       <div className="mt-2 flex min-w-0 items-center gap-1.5 px-0.5">
         <Link
           href={`/c/${c.mint}`}
-          className="min-w-0 truncate text-[13.5px] font-extrabold leading-tight tracking-tight text-white transition-colors hover:text-green-300"
+          className="min-w-0 truncate text-[15px] font-bold leading-[1.25] tracking-[-0.01em] text-white transition-colors hover:text-green-300"
         >
           {c.name}
         </Link>
         {c.badges.length > 0 && <BadgeRow badges={c.badges} size={14} max={2} />}
         <span className="flex-1" />
-        <span className="shrink-0 text-[11.5px] font-extrabold tabular-nums text-ink-400">
-          ${c.ticker}
-        </span>
         <CommunityMenu community={c} onToast={onToast} />
       </div>
 
-      {/* row2 — creator avatar + @handle + age·MC·chg sub-line. */}
-      <div className="mt-2 flex min-w-0 items-center gap-2.5 px-0.5">
+      {/* Eyeline — $ticker · 24h Δ (plain, no chip) · age. */}
+      <div className="mt-0.5 flex items-baseline gap-3 px-0.5 text-[12px] font-medium text-ink-400">
+        <span className="min-w-0 shrink truncate">${c.ticker}</span>
+        <span
+          className={cn(
+            "shrink-0 font-semibold tabular-nums",
+            up ? "text-green-400" : "text-rose-400"
+          )}
+        >
+          {up ? "+" : ""}
+          {c.change24hPct.toFixed(1)}%
+        </span>
+        <span className="shrink-0">{fmtAge(c.ageDays)}</span>
+      </div>
+
+      {/* MC line — the cue card's white money treatment. */}
+      <div className="mt-[7px] min-w-0 px-0.5 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
+        {formatUsdCompact(c.marketCapUsd)}
+        <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
+          MC
+        </span>
+      </div>
+
+      {/* Creator row — compact 24px pfp + @handle (cue CreatorRow scale). */}
+      <div className="mt-[9px] flex min-w-0 items-center gap-1.5 px-0.5">
         <span ref={avatarRef} className="relative shrink-0">
           <button
             type="button"
@@ -778,7 +803,7 @@ function CommunityGridCard({
             <Avatar
               src={c.creator.avatarUrl}
               alt={c.creator.handle}
-              size={40}
+              size={24}
               className={cn(
                 "shrink-0",
                 c.live ? styles.liveRing : "ring-1 ring-ink-700"
@@ -786,51 +811,31 @@ function CommunityGridCard({
             />
           </button>
           {c.live && (
-            <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-ink-900 bg-green-400 motion-safe:animate-pulse" />
+            <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border-2 border-ink-900 bg-green-400 motion-safe:animate-pulse" />
           )}
         </span>
-        <div className="min-w-0 flex-1">
-          {!c.creator.handle ? (
-            // No creator identity exists for this launch (no Sigma owner, no
-            // on-chain address) — say so rather than render a fake @mention.
-            <span className="block max-w-full truncate text-[12.5px] font-bold text-ink-400">
-              Creator unknown
-            </span>
-          ) : c.creator.isReal ? (
-            <Link
-              href={`/profile/${c.creator.handle}`}
-              className="block max-w-full truncate text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
-            >
-              @{c.creator.handle}
-            </Link>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onDemoProfile(c.creator.handle)}
-              className="block max-w-full truncate text-left text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
-            >
-              @{c.creator.handle}
-            </button>
-          )}
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] font-bold tabular-nums">
-            <span className="font-semibold text-ink-500">
-              {fmtAge(c.ageDays)}
-            </span>
-            <span className="text-ink-600">·</span>
-            <span className="text-green-300" style={MC_GLOW}>
-              {formatUsdCompact(c.marketCapUsd)}
-            </span>
-            <span className="text-[10px] font-semibold text-ink-500">MC</span>
-            <span
-              className={cn(
-                "text-[11px] font-extrabold",
-                up ? "text-green-300" : "text-rose-300"
-              )}
-            >
-              {up ? "▲" : "▼"} {Math.abs(c.change24hPct).toFixed(1)}%
-            </span>
-          </div>
-        </div>
+        {!c.creator.handle ? (
+          // No creator identity exists for this launch (no Sigma owner, no
+          // on-chain address) — say so rather than render a fake @mention.
+          <span className="min-w-0 truncate text-[12.5px] font-bold text-ink-400">
+            Creator unknown
+          </span>
+        ) : c.creator.isReal ? (
+          <Link
+            href={`/profile/${c.creator.handle}`}
+            className="min-w-0 truncate text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
+          >
+            @{c.creator.handle}
+          </Link>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onDemoProfile(c.creator.handle)}
+            className="min-w-0 truncate text-left text-[12.5px] font-bold text-sky-400 transition hover:text-sky-300 hover:underline hover:underline-offset-2"
+          >
+            @{c.creator.handle}
+          </button>
+        )}
       </div>
 
       {/* metrics row — ◆ left · members center · ♥ right. */}
