@@ -4224,29 +4224,42 @@ function AddLiquidityView({
             ${launch.ticker} / {quote} · {pool.feePct}% fee
           </div>
         </div>
+        {/* Pool stats live ON the header line — the standalone 3-up strip was
+            ~42px this view cannot afford (founder 2026-08-17: one screen, no
+            scrolling; the drawer's short variant gives this body ~236px). */}
+        <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-500 text-right leading-tight">
+          <span className="block">
+            TVL <span className="font-extrabold text-white">{fmtCompactUsd(pool.tvlUsd)}</span>
+            <span className="mx-1 text-ink-700">·</span>
+            APR <span className="font-extrabold text-green-300">{pool.aprPct}%</span>
+          </span>
+          <span className="block">
+            24h Vol <span className="font-extrabold text-white">{fmtCompactUsd(pool.volume24hUsd)}</span>
+          </span>
+        </span>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-3">
-        {/* Pool stats. */}
-        <div className="grid grid-cols-3 gap-2">
-          <Metric label="TVL" value={fmtCompactUsd(pool.tvlUsd)} />
-          <Metric label="APR" value={`${pool.aprPct}%`} tone="green" />
-          <Metric label="24h vol" value={fmtCompactUsd(pool.volume24hUsd)} />
-        </div>
-
-        {/* Deposit pair. */}
-        <div className="rounded-2xl border border-ink-700 bg-ink-950 p-3 space-y-2">
-          <div className="text-[10px] uppercase tracking-widest text-ink-500 font-bold">
-            Deposit
-          </div>
-          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+      {/* ── ONE SCREEN, NO SCROLL (founder 2026-08-17: "get everything on one
+          screen without scrolling… feels disconnected from the main swap UI").
+          The old body stacked a 3-up metric grid, a padded deposit box with
+          22px inputs, a three-LINE summary card and a full-width h-12 footer
+          CTA — taller than the drawer band, hence the parallax feel. Compress,
+          don't drop: every fact it showed is still here, in the swap panel's
+          own dense grammar. overflow-y-auto stays as an invisible safety valve
+          for the short-column room, but the content now FITS (verified:
+          scrollHeight === clientHeight at 1440×900). */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-1.5">
+        {/* Deposit pair — same rows, one size down (22px → 18px inputs,
+            py-2.5 → py-2), balance folded onto the input line. */}
+        <div className="rounded-2xl border border-ink-700 bg-ink-950 p-2.5 space-y-1.5">
+          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-1.5">
             <div className="flex items-center gap-2">
               <input
                 value={amtA}
                 onChange={(e) => setAmtA(e.target.value)}
                 inputMode="decimal"
                 placeholder="0.0"
-                className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+                className="flex-1 min-w-0 bg-transparent text-[18px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
               />
               <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
                 <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
@@ -4257,23 +4270,23 @@ function AddLiquidityView({
                 </span>
               </span>
             </div>
-            <div className="mt-1 text-[10px] text-ink-500">
+            <div className="text-[9.5px] text-ink-500">
               Balance 0 {launch.ticker}
             </div>
           </div>
-          <div className="flex justify-center -my-1">
-            <span className="h-7 w-7 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200 text-[15px] font-black leading-none">
+          <div className="flex justify-center -my-2 relative z-[1]">
+            <span className="h-6 w-6 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200 text-[13px] font-black leading-none">
               +
             </span>
           </div>
-          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-1.5">
             <div className="flex items-center gap-2">
               <input
                 value={amtB}
                 onChange={(e) => setAmtB(e.target.value)}
                 inputMode="decimal"
                 placeholder="0.0"
-                className="flex-1 min-w-0 bg-transparent text-[22px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+                className="flex-1 min-w-0 bg-transparent text-[18px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
               />
               <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
                 <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
@@ -4284,59 +4297,44 @@ function AddLiquidityView({
                 </span>
               </span>
             </div>
-            <div className="mt-1 text-[10px] text-ink-500">
+            <div className="text-[9.5px] text-ink-500">
               Balance {quote === "SOL" ? "0.35 SOL" : "40 USDC"}
             </div>
           </div>
         </div>
 
-        {/* Summary. */}
-        <div className="rounded-2xl border border-ink-800 bg-ink-950/60 px-3 py-2.5 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] text-ink-400">
-            <span>Pool share</span>
-            <span className="tabular-nums text-ink-200">~0.00%</span>
-          </div>
-          <div className="flex items-center justify-between text-[11px] text-ink-400">
-            <span>LP tokens</span>
-            <span className="tabular-nums text-ink-200">—</span>
-          </div>
-          <div className="flex items-center justify-between text-[11px] text-ink-400">
-            <span>Fee tier</span>
-            <span className="tabular-nums text-ink-200">{pool.feePct}%</span>
-          </div>
-        </div>
-      </div>
-
-      {/* CTA. */}
-      <div className="shrink-0 px-3 pt-2 pb-3 border-t border-white/5">
-        {/* Honest not-available notice — same error-line grammar as the
-            DiamondBuyView purchase error. */}
         {notLive && (
           <p
             role="status"
-            className="mb-2 px-1 text-center text-[12px] font-semibold text-rose-400"
+            className="px-1 text-center text-[12px] font-semibold text-rose-400"
           >
             Adding liquidity isn&apos;t available in rooms yet — no deposit was
             made.
           </p>
         )}
-        {/* APP-STANDARD GREEN CTA, NO GLOW. This was the file's only teal
-            button — bg-teal-400 with a 16px teal boxShadow — while every other
-            actionable CTA in the drawer uses the house
-            `bg-green-500 text-black hover:bg-green-400` recipe (see the pool
-            row's Add-Liquidity chip and the detail view's Trade → Swap).
-            Geometry (w-full h-12 rounded-2xl) is unchanged, so only the colour
-            and the glow move.
-            The Trade → Swap CTA below has since been de-glowed to match, so the
-            two now read as the same species of button. */}
-        <button
-          type="button"
-          onClick={() => setNotLive(true)}
-          className="w-full h-12 rounded-2xl bg-green-500 text-black font-extrabold text-sm inline-flex items-center justify-center gap-2 hover:bg-green-400 active:scale-[0.99] transition"
-        >
-          <Droplet size={15} fill="currentColor" />
-          Add Liquidity
-        </button>
+
+        {/* Summary + CTA on ONE line — the three-line summary card and the
+            full-width footer band collapsed into it. The button is ~25% of
+            the width it had (w-full ≈ 490 authored px → ~120), the house
+            green recipe unchanged (founder: "much smaller… '+ Liquidity'"). */}
+        <div className="flex items-center gap-2 pt-0.5">
+          <span className="min-w-0 flex-1 truncate text-[11px] text-ink-400 tabular-nums">
+            Share <span className="text-ink-200">~0.00%</span>
+            <span className="mx-1 text-ink-600">·</span>
+            LP <span className="text-ink-200">—</span>
+            <span className="mx-1 text-ink-600">·</span>
+            Fee <span className="text-ink-200">{pool.feePct}%</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setNotLive(true)}
+            data-testid="add-liquidity-cta"
+            className="shrink-0 h-9 w-[120px] rounded-xl bg-green-500 text-black font-extrabold text-[12px] inline-flex items-center justify-center gap-1.5 hover:bg-green-400 active:scale-[0.99] transition"
+          >
+            <Droplet size={13} fill="currentColor" />
+            + Liquidity
+          </button>
+        </div>
       </div>
     </div>
   );
