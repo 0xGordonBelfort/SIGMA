@@ -1142,9 +1142,11 @@ export function NewLiveRoomPreview({
     ? deckOpenSubject.kind === "token"
       ? deckOpenSubject.launch
       : null
-    : attachedToken && attachedToken.phase !== "presale"
-      ? attachedToken
-      : null;
+    : /* Founder 2026-08-17: presales ARE bolt targets now — contributions go
+         through the same program path the launchpad uses (escrowed, on-chain).
+         The phase !== "presale" exclusion that lived here enforced the old
+         no-buying doctrine and is retired with it. */
+      (attachedToken ?? null);
 
   /* ── THE MINT THE DRAWER IS ACTUALLY CHARTING ─────────────────────────
    * An arm is only ever valid against a chart that is ON SCREEN. This is null
@@ -1536,6 +1538,17 @@ export function NewLiveRoomPreview({
              is the honest reading of "sell about this much": the whole
              position is the most it can mean. */
       if (selling) {
+        if (token.phase === "presale") {
+          // A presale CONTRIBUTION is escrowed until graduation — there is
+          // nothing sellable yet, and the claim (sigma.claimPresale) only
+          // exists after the market finalizes. Refuse plainly before anything
+          // is signed rather than letting the quote fail cryptically.
+          sayBolt(
+            `$${token.ticker} is a presale — contributions can't be sold before graduation.`
+          );
+          setBoltArmKey(null);
+          return null;
+        }
         // The ATA the sell instruction will actually spend from, read off
         // the wallet that is going to sign — not off any cached UI figure.
         const held = await readTokenBalanceRaw(
@@ -1606,7 +1619,20 @@ export function NewLiveRoomPreview({
             true,
             { slippagePct, execution }
           )
-        : await (async () => {
+        : token.phase === "presale"
+          ? /* ── PRESALE CONTRIBUTION (founder 2026-08-17: "presales should be
+               purchasable directly from the DEX drawer and live room… we use
+               an escrow wallet, so it is on-chain and trackable").
+
+               THE LAUNCHPAD'S OWN PATH, VERBATIM — LaunchActionPanel has
+               always contributed to presales through the SAME sigma.buy call,
+               deliberately WITHOUT minTokensOut: contributions are
+               fixed-price and the program ignores min_tokens_out, so quoting
+               first (the live-curve guard below) would throw on a market that
+               is not trading yet. The escrow semantics live in the program;
+               tokens are claimed after graduation via sigma.claimPresale. */
+            await sigma.buy(mint, solAmount, { execution })
+          : await (async () => {
             const quote = await sigma.quoteBuy(mint, solAmount);
             const minTokensOut = applySlippage(quote, slippagePct);
             // FAIL CLOSED — the guard the AMM path already has and the curve
