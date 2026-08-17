@@ -4216,23 +4216,42 @@ function AddLiquidityView({
         >
           <ChevronLeft size={18} />
         </button>
-        {/* ── THE TOP BAR IS THE STATS BAR (founder 2026-08-17): ticker,
-            TVL, APR, 24h volume across the top — one even row. The "Add
-            Liquidity … % fee" title block is GONE: the button says the
-            first half and the fee lives in the summary line, so the header
-            said everything twice. */}
-        <span className="min-w-0 shrink-0 text-[14px] font-extrabold text-white truncate">
+        {/* Identity line: the pool's own square-rounded art (the SAME
+            MotifArt seed the bubble that opened this view paints, so the
+            reader lands on the graphic they tapped) beside the pair. */}
+        <span className="relative block h-[26px] w-[26px] shrink-0 overflow-hidden rounded-md bg-black">
+          <MotifArt
+            seed={`${launch.ticker}-pool`}
+            hue={hueFor(`${launch.ticker}-pool`, 198)}
+            motif={motifFor(`${launch.ticker}-pool`)}
+          />
+        </span>
+        <span className="min-w-0 flex-1 text-[14px] font-extrabold text-white truncate">
           ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
         </span>
-        <span className="min-w-0 flex-1 flex items-center justify-end gap-3 text-[11px] tabular-nums text-ink-500">
-          <span className="truncate">
-            TVL <span className="font-extrabold text-white">{fmtCompactUsd(pool.tvlUsd)}</span>
+      </div>
+
+      {/* ── STATS, ONE EYE LINE DOWN (founder 2026-08-17: "move TVL, APR and
+          24h Volume down one eye line below the token pair, using nice
+          thick/bold font"). Labels stay small caps; the FIGURES carry the
+          weight. */}
+      <div className="shrink-0 flex items-center justify-between px-3 pb-2 tabular-nums">
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          TVL{" "}
+          <span className="ml-0.5 text-[13px] font-extrabold normal-case tracking-normal text-white">
+            {fmtCompactUsd(pool.tvlUsd)}
           </span>
-          <span className="truncate">
-            APR <span className="font-extrabold text-green-300">{pool.aprPct}%</span>
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          APR{" "}
+          <span className="ml-0.5 text-[13px] font-extrabold normal-case tracking-normal text-green-300">
+            {pool.aprPct}%
           </span>
-          <span className="truncate">
-            24h Vol <span className="font-extrabold text-white">{fmtCompactUsd(pool.volume24hUsd)}</span>
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          24h Vol{" "}
+          <span className="ml-0.5 text-[13px] font-extrabold normal-case tracking-normal text-white">
+            {fmtCompactUsd(pool.volume24hUsd)}
           </span>
         </span>
       </div>
@@ -4256,8 +4275,11 @@ function AddLiquidityView({
         <div className="rounded-2xl border border-ink-700 bg-ink-950 p-2.5">
           <div className="flex items-stretch gap-2">
             <div className="min-w-0 flex-1 rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
-                <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
+              {/* Rectangle-rounded, on-brand (founder 2026-08-17) — the pill
+                  and its circular tile were the drawer's last rounded-full
+                  holdouts on this screen. */}
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+                <span className="h-5 w-5 rounded-[5px] inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
                   {launch.emoji}
                 </span>
                 <span className="text-[12px] font-bold text-white">
@@ -4282,8 +4304,8 @@ function AddLiquidityView({
               </span>
             </div>
             <div className="min-w-0 flex-1 rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
-                <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+                <span className="h-5 w-5 rounded-[5px] inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
                   {quote === "SOL" ? "◎" : "$"}
                 </span>
                 <span className="text-[12px] font-bold text-white">
@@ -4320,12 +4342,15 @@ function AddLiquidityView({
             the width it had (w-full ≈ 490 authored px → ~120), the house
             green recipe unchanged (founder: "much smaller… '+ Liquidity'"). */}
         <div className="flex items-center gap-2 pt-0.5">
-          <span className="min-w-0 flex-1 truncate text-[11px] text-ink-400 tabular-nums">
-            Share <span className="text-ink-200">~0.00%</span>
-            <span className="mx-1 text-ink-600">·</span>
-            LP <span className="text-ink-200">—</span>
-            <span className="mx-1 text-ink-600">·</span>
-            Fee tier <span className="text-ink-200">{pool.feePct}%</span>
+          {/* One size up and the values in white (founder 2026-08-17: "make
+              the fee tier text more legible"). */}
+          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-ink-400 tabular-nums">
+            Share <span className="font-extrabold text-white">~0.00%</span>
+            <span className="mx-1.5 text-ink-600">·</span>
+            LP <span className="font-extrabold text-white">—</span>
+            <span className="mx-1.5 text-ink-600">·</span>
+            <span className="font-extrabold text-white">{pool.feePct}%</span>{" "}
+            LP fee
           </span>
           {/* No glyph (founder 2026-08-17: "remove the teardrop icon") —
               "+ Liquidity" keeps the +, which does the icon's whole job in a
