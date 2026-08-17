@@ -423,14 +423,15 @@ type Subject =
  * on the room's bottom bar, so the room has to be told — continuously, and
  * without a frame of lag — which subject is on screen in here.
  *
- * ⚠️ THE SPLIT BETWEEN `token` AND `presale` IS A MONEY DECISION, NOT A LABEL.
- * Both open the SAME detail view (a chart), and both arrive as `Subject.kind ===
- * "token"`. But a `phase: "presale"` launch has no bonding curve yet — the
- * curve program requires `status == Active`, so a pre-sale mint sent to
- * `sigma.buy` quotes off an account that isn't trading and fails on-chain — and
- * there is no AMM pool either. It is therefore NOT a Fast Buy target, and the
- * room must be able to tell the two apart from this report alone rather than
- * re-deriving the phase itself.
+ * ⚠️ PRESALES ARE FAST-BUY TARGETS (founder correction 2026-08-17). The old
+ * split between `token` and `presale` enforced a no-buying doctrine that no
+ * longer matches the model: presale contributions go through the SAME
+ * program path the launchpad's own action panel uses — `sigma.buy` with no
+ * min-out (fixed price, the program ignores it), SOL escrowed on-chain until
+ * graduation, tokens claimed via `sigma.claimPresale` after finalize. The
+ * room's bolt now carries that exact branch, so a presale reports as a
+ * buyable `token` subject. The `presale` member survives in the type for any
+ * external consumer, but nothing in this file produces it any more.
  *
  * `market` (prediction) and `pool` (Add Liquidity) are reported for the same
  * reason: they are subjects the reader deliberately opened, and the room needs
@@ -456,16 +457,10 @@ function toOpenSubject(s: Subject | null): DeckOpenSubject | null {
   if (!s) return null;
   if (s.kind === "market") return { kind: "market" };
   if (s.kind === "pool") return { kind: "pool" };
-  /* ⚠️ FOUNDER OVERRIDE 2026-08-17: presales now report `kind: "token"` so
-     the room ARMS the Quick Buy bolt on them ("clicking a pre-sale bubble
-     should properly activate the token so the Quick Buy lightning bolt
-     works"). The money doctrine above still holds ON-CHAIN — a presale mint
-     has no active curve and no AMM pool, so a REAL presale buy fails closed
-     at quote time with the bolt's own error toast. Every presale the drawer
-     can show today is a DEMO fixture (PRESALES is DEMO-gated), where the
-     fire path takes the SAMPLE-fill branch with its honest notice. If real
-     presales ever reach this drawer, this is the line to revisit: the honest
-     activation for those is a CONTRIBUTION flow, not a curve buy. */
+  /* Presales report as buyable tokens (founder 2026-08-17): the bolt's fire
+     path carries the launchpad's own contribution branch — sigma.buy, no
+     min-out, SOL escrowed by the program until graduation. See the
+     DeckOpenSubject note above. */
   return { kind: "token", launch: s.launch };
 }
 
