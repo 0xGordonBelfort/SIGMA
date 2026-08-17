@@ -4216,24 +4216,22 @@ function AddLiquidityView({
         >
           <ChevronLeft size={18} />
         </button>
-        <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-extrabold text-white truncate leading-tight">
-            Add Liquidity
-          </div>
-          <div className="text-[11px] text-ink-400 truncate leading-tight">
-            ${launch.ticker} / {quote} · {pool.feePct}% fee
-          </div>
-        </div>
-        {/* Pool stats live ON the header line — the standalone 3-up strip was
-            ~42px this view cannot afford (founder 2026-08-17: one screen, no
-            scrolling; the drawer's short variant gives this body ~236px). */}
-        <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-500 text-right leading-tight">
-          <span className="block">
+        {/* ── THE TOP BAR IS THE STATS BAR (founder 2026-08-17): ticker,
+            TVL, APR, 24h volume across the top — one even row. The "Add
+            Liquidity … % fee" title block is GONE: the button says the
+            first half and the fee lives in the summary line, so the header
+            said everything twice. */}
+        <span className="min-w-0 shrink-0 text-[14px] font-extrabold text-white truncate">
+          ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
+        </span>
+        <span className="min-w-0 flex-1 flex items-center justify-end gap-3 text-[11px] tabular-nums text-ink-500">
+          <span className="truncate">
             TVL <span className="font-extrabold text-white">{fmtCompactUsd(pool.tvlUsd)}</span>
-            <span className="mx-1 text-ink-700">·</span>
+          </span>
+          <span className="truncate">
             APR <span className="font-extrabold text-green-300">{pool.aprPct}%</span>
           </span>
-          <span className="block">
+          <span className="truncate">
             24h Vol <span className="font-extrabold text-white">{fmtCompactUsd(pool.volume24hUsd)}</span>
           </span>
         </span>
@@ -4249,19 +4247,16 @@ function AddLiquidityView({
           for the short-column room, but the content now FITS (verified:
           scrollHeight === clientHeight at 1440×900). */}
       <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-1.5">
-        {/* Deposit pair — same rows, one size down (22px → 18px inputs,
-            py-2.5 → py-2), balance folded onto the input line. */}
-        <div className="rounded-2xl border border-ink-700 bg-ink-950 p-2.5 space-y-1.5">
-          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-1.5">
-            <div className="flex items-center gap-2">
-              <input
-                value={amtA}
-                onChange={(e) => setAmtA(e.target.value)}
-                inputMode="decimal"
-                placeholder="0.0"
-                className="flex-1 min-w-0 bg-transparent text-[18px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
-              />
-              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+        {/* ── DEPOSIT PAIR, SIDE BY SIDE (founder 2026-08-17: "try placing
+            the two token inputs side by side with a plus sign in the middle…
+            more breathing room"). Halving the stack's height is what buys the
+            air back: the boxes get py-2.5 again, the chip sits ABOVE its
+            input so each half owns a clean column, and the + joins them on
+            the shared centerline. */}
+        <div className="rounded-2xl border border-ink-700 bg-ink-950 p-2.5">
+          <div className="flex items-stretch gap-2">
+            <div className="min-w-0 flex-1 rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
                 <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-green-500/25 text-green-200">
                   {launch.emoji}
                 </span>
@@ -4269,26 +4264,25 @@ function AddLiquidityView({
                   {launch.ticker}
                 </span>
               </span>
-            </div>
-            <div className="text-[9.5px] text-ink-500">
-              Balance 0 {launch.ticker}
-            </div>
-          </div>
-          <div className="flex justify-center -my-2 relative z-[1]">
-            <span className="h-6 w-6 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200 text-[13px] font-black leading-none">
-              +
-            </span>
-          </div>
-          <div className="rounded-xl bg-ink-900 border border-ink-800 px-3 py-1.5">
-            <div className="flex items-center gap-2">
               <input
-                value={amtB}
-                onChange={(e) => setAmtB(e.target.value)}
+                value={amtA}
+                onChange={(e) => setAmtA(e.target.value)}
                 inputMode="decimal"
                 placeholder="0.0"
-                className="flex-1 min-w-0 bg-transparent text-[18px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+                aria-label={`${launch.ticker} amount`}
+                className="mt-1.5 w-full min-w-0 bg-transparent text-[19px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
               />
-              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
+              <div className="mt-0.5 text-[9.5px] text-ink-500 truncate">
+                Balance 0 {launch.ticker}
+              </div>
+            </div>
+            <div className="shrink-0 self-center">
+              <span className="h-6 w-6 rounded-full inline-flex items-center justify-center bg-ink-800 border border-ink-700 text-ink-200 text-[13px] font-black leading-none">
+                +
+              </span>
+            </div>
+            <div className="min-w-0 flex-1 rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
                 <span className="h-5 w-5 rounded-full inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
                   {quote === "SOL" ? "◎" : "$"}
                 </span>
@@ -4296,9 +4290,17 @@ function AddLiquidityView({
                   {quote}
                 </span>
               </span>
-            </div>
-            <div className="text-[9.5px] text-ink-500">
-              Balance {quote === "SOL" ? "0.35 SOL" : "40 USDC"}
+              <input
+                value={amtB}
+                onChange={(e) => setAmtB(e.target.value)}
+                inputMode="decimal"
+                placeholder="0.0"
+                aria-label={`${quote} amount`}
+                className="mt-1.5 w-full min-w-0 bg-transparent text-[19px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
+              />
+              <div className="mt-0.5 text-[9.5px] text-ink-500 truncate">
+                Balance {quote === "SOL" ? "0.35 SOL" : "40 USDC"}
+              </div>
             </div>
           </div>
         </div>
@@ -4323,15 +4325,17 @@ function AddLiquidityView({
             <span className="mx-1 text-ink-600">·</span>
             LP <span className="text-ink-200">—</span>
             <span className="mx-1 text-ink-600">·</span>
-            Fee <span className="text-ink-200">{pool.feePct}%</span>
+            Fee tier <span className="text-ink-200">{pool.feePct}%</span>
           </span>
+          {/* No glyph (founder 2026-08-17: "remove the teardrop icon") —
+              "+ Liquidity" keeps the +, which does the icon's whole job in a
+              120px button. */}
           <button
             type="button"
             onClick={() => setNotLive(true)}
             data-testid="add-liquidity-cta"
-            className="shrink-0 h-9 w-[120px] rounded-xl bg-green-500 text-black font-extrabold text-[12px] inline-flex items-center justify-center gap-1.5 hover:bg-green-400 active:scale-[0.99] transition"
+            className="shrink-0 h-9 w-[120px] rounded-xl bg-green-500 text-black font-extrabold text-[12px] inline-flex items-center justify-center hover:bg-green-400 active:scale-[0.99] transition"
           >
-            <Droplet size={13} fill="currentColor" />
             + Liquidity
           </button>
         </div>
