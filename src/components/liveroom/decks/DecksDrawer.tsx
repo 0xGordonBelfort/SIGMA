@@ -4226,7 +4226,8 @@ function AddLiquidityView({
             motif={motifFor(`${launch.ticker}-pool`)}
           />
         </span>
-        <span className="min-w-0 flex-1 text-[14px] font-extrabold text-white truncate">
+        {/* 14 → 16px (founder 2026-08-17: "+15%"). */}
+        <span className="min-w-0 flex-1 text-[16px] font-extrabold text-white truncate">
           ${launch.ticker} <span className="text-ink-500">/ {quote}</span>
         </span>
       </div>
@@ -4235,25 +4236,34 @@ function AddLiquidityView({
           24h Volume down one eye line below the token pair, using nice
           thick/bold font"). Labels stay small caps; the FIGURES carry the
           weight. */}
-      <div className="shrink-0 flex items-center justify-between px-3 pb-2 tabular-nums">
-        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-          TVL{" "}
-          <span className="ml-0.5 text-[13px] font-extrabold normal-case tracking-normal text-white">
-            {fmtCompactUsd(pool.tvlUsd)}
+      {/* Packed trio in ONE bubble (founder 2026-08-17: "closer together…
+          a bubble/rounded background around those three metrics… a little
+          more prominent"): the callout-family container, gap-5 instead of
+          full-width justify-between, labels 9 → 10px and figures 13 → 15px. */}
+      <div className="shrink-0 px-3 pb-2">
+        <div
+          data-testid="pool-stats-bubble"
+          className="inline-flex items-center gap-5 rounded-xl border border-ink-800/70 bg-white/[0.03] px-3 py-1.5 tabular-nums"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+            TVL{" "}
+            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
+              {fmtCompactUsd(pool.tvlUsd)}
+            </span>
           </span>
-        </span>
-        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-          APR{" "}
-          <span className="ml-0.5 text-[13px] font-extrabold normal-case tracking-normal text-green-300">
-            {pool.aprPct}%
+          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+            APR{" "}
+            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-green-300">
+              {pool.aprPct}%
+            </span>
           </span>
-        </span>
-        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-          24h Vol{" "}
-          <span className="ml-0.5 text-[13px] font-extrabold normal-case tracking-normal text-white">
-            {fmtCompactUsd(pool.volume24hUsd)}
+          <span className="text-[10px] font-bold uppercase tracking-wide text-ink-500">
+            24h Vol{" "}
+            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
+              {fmtCompactUsd(pool.volume24hUsd)}
+            </span>
           </span>
-        </span>
+        </div>
       </div>
 
       {/* ── ONE SCREEN, NO SCROLL (founder 2026-08-17: "get everything on one
