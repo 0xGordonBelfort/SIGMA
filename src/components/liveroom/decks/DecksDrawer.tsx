@@ -4487,198 +4487,211 @@ function MarketBetView({
   marks: DeckBetMark[];
   onBack: () => void;
 }) {
+  void onBack; // exits ride the tab icons, the token chart's own way out
   const hue = hueFor(market.id, 220);
   const motif = motifFor(market.id);
-  const yes = market.series;
-  const n = yes.length;
-  // Chart geometry in percentage space: x spreads indexes 0..n-1 across the
-  // width, y maps 0..100% probability with a small breathing pad.
-  const PAD = 8; // % of height kept clear top and bottom
+  /* ── "MAKE THEM LOOK ACTIVE LIKE A TOKEN CHART" (founder 2026-08-17) ─────
+     The fixture series is 8 points — drawn raw it reads as a folded ruler,
+     nothing like the token chart's living line. Upsample: linear interpolation
+     between the fixture's own points plus a small SEEDED wiggle (xorshift off
+     the market id — deterministic, SSR-stable, never Math.random). The
+     fixture's endpoints are preserved exactly, so the tags, the strip and the
+     bubble list all still state the same YES%. Presentation smoothing of a
+     demo fixture, not invented odds: the shape between the 8 real points is
+     already fiction either way. */
+  const dense = useMemo(() => {
+    const src = market.series;
+    if (src.length < 2) return src;
+    let x = 0;
+    for (const ch of market.id) x = (x * 31 + ch.charCodeAt(0)) >>> 0;
+    x = x || 1;
+    const rnd = () => {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      x >>>= 0;
+      return x / 0xffffffff;
+    };
+    const STEPS = 10; // points per fixture segment → ~70 for an 8-point series
+    const out: number[] = [];
+    for (let i = 0; i < src.length - 1; i++) {
+      for (let k = 0; k < STEPS; k++) {
+        const t = k / STEPS;
+        const base = src[i] + (src[i + 1] - src[i]) * t;
+        // Wiggle fades at segment ends so the REAL fixture points stay exact.
+        const amp = Math.sin(Math.PI * t) * 1.6;
+        out.push(
+          Math.min(97, Math.max(3, base + (rnd() * 2 - 1) * amp))
+        );
+      }
+    }
+    out.push(src[src.length - 1]);
+    return out;
+  }, [market.id, market.series]);
+  const n = dense.length;
+  const PAD = 8;
   const xAt = (i: number) => (n > 1 ? (i / (n - 1)) * 100 : 0);
   const yAt = (pct: number) => PAD + ((100 - pct) / 100) * (100 - PAD * 2);
-  const yesPts = yes.map((v, i) => `${xAt(i)},${yAt(v)}`).join(" ");
-  const noPts = yes.map((v, i) => `${xAt(i)},${yAt(100 - v)}`).join(" ");
-  const yesNow = yes[n - 1] ?? market.yesPct;
+  const yesPts = dense.map((v, i) => `${xAt(i)},${yAt(v)}`).join(" ");
+  const noPts = dense.map((v, i) => `${xAt(i)},${yAt(100 - v)}`).join(" ");
+  const yesNow = dense[n - 1] ?? market.yesPct;
   return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      {/* Back header — question + the market's facts. */}
-      <div className="shrink-0 flex items-center gap-2 px-2 pt-1 pb-1">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back"
-          className="h-8 w-8 rounded-full inline-flex items-center justify-center text-ink-300 hover:text-white hover:bg-ink-800 transition"
+    /* ── THE DEX TOKEN CHART'S OWN LAYOUT, TWO LINES (founder 2026-08-17:
+       "use that chart style almost to the exact"). Full-bleed: the chart IS
+       the drawer band, exactly like the token detail — no sub-view header
+       (the tab icons exit, the same way they exit a token chart). Where the
+       token chart's top-left arrow sits, the MARKET's identity: its square
+       rounded graphic with the question to its right. Where the token chart's
+       MCap/Price/24h strip rides, the market's facts: creator · Yes · No ·
+       Vol · Ends. */
+    <div className="flex-1 min-h-0 flex flex-col" data-testid="market-bet-view">
+      <div className="relative flex-1 min-h-0" data-testid="market-bet-chart">
+        {/* right probability scale — the price scale's role */}
+        {[100, 75, 50, 25, 0].map((v) => (
+          <span
+            key={v}
+            className="pointer-events-none absolute right-1 -translate-y-1/2 text-[8.5px] font-semibold tabular-nums text-ink-600"
+            style={{ top: `${PAD + ((100 - v) / 100) * (100 - PAD * 2)}%` }}
+          >
+            {v}
+          </span>
+        ))}
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="absolute inset-y-0 left-0 h-full"
+          style={{ width: "calc(100% - 24px)" }}
+          aria-hidden
         >
-          <ChevronLeft size={18} />
-        </button>
-        <div className="min-w-0 flex-1">
-          <div className="text-[13.5px] font-extrabold text-white truncate leading-tight">
+          <defs>
+            <linearGradient id="mkt-yes-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
+            </linearGradient>
+            <linearGradient id="mkt-no-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#fb923c" stopOpacity="0.14" />
+              <stop offset="100%" stopColor="#fb923c" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {[25, 50, 75].map((v) => {
+            const y = PAD + ((100 - v) / 100) * (100 - PAD * 2);
+            return (
+              <line
+                key={v}
+                x1="0"
+                x2="100"
+                y1={y}
+                y2={y}
+                stroke="rgba(255,255,255,0.05)"
+                strokeWidth={1}
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          })}
+          <polygon points={`0,100 ${yesPts} 100,100`} fill="url(#mkt-yes-fill)" />
+          <polygon points={`0,100 ${noPts} 100,100`} fill="url(#mkt-no-fill)" />
+          <polyline
+            points={yesPts}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth={1.8}
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+          <polyline
+            points={noPts}
+            fill="none"
+            stroke="#fb923c"
+            strokeWidth={1.8}
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        </svg>
+        {/* ── TOP LEFT: THE MARKET'S IDENTITY, where the token chart parks its
+            arrow group — square rounded graphic, question to its right. */}
+        <div className="pointer-events-none absolute left-2 top-2 right-16 flex items-center gap-2">
+          <span className="relative block h-[26px] w-[26px] shrink-0 overflow-hidden rounded-md bg-black">
+            <MotifArt seed={market.id} hue={hue} motif={motif} />
+          </span>
+          <span className="min-w-0 truncate text-[12.5px] font-extrabold text-white/90">
             {market.question}
-          </div>
-          <div className="text-[11px] text-ink-400 truncate leading-tight">
-            {market.category} · {fmtCompactUsd(market.volumeUsd)} vol · ends{" "}
-            {market.closesIn}
-          </div>
+          </span>
         </div>
-      </div>
-
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-2 space-y-2">
-        {/* The market's graphic, full-bleed at the top of the body. */}
-        <div className="relative h-24 w-full overflow-hidden rounded-xl bg-black">
-          <MotifArt seed={market.id} hue={hue} motif={motif} />
-        </div>
-
-        {/* Dual-line probability chart. Lines scale with the box
-            (preserveAspectRatio none); the markers are HTML dots positioned
-            in the same percentage space so they stay round and sit exactly
-            on the line they belong to. */}
-        {/* ── THE DEX LINE CHART'S GRAMMAR, TWO LINES (founder 2026-08-17:
-            "reference the dex token green line chart and layout… they should
-            look similar"). Same anatomy as the token line chart: dark plot,
-            faint horizontal gridlines, a narrow right scale with muted
-            tabular labels, soft area gradients under the lines, and the stat
-            strip riding the bottom edge of the SAME card. Blue = YES,
-            orange = NO, one series stated twice. */}
-        <div
-          className="relative h-[170px] w-full overflow-hidden rounded-xl border border-ink-800 bg-ink-950/60"
-          data-testid="market-bet-chart"
+        {/* current-probability tags riding the line ends */}
+        <span
+          className="absolute right-7 -translate-y-1/2 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-sky-300"
+          style={{ top: `${yAt(yesNow)}%` }}
         >
-          {/* right probability scale — the price scale's role */}
-          {[100, 75, 50, 25, 0].map((v) => (
-            <span
-              key={v}
-              className="pointer-events-none absolute right-1 -translate-y-1/2 text-[8.5px] font-semibold tabular-nums text-ink-600"
-              style={{ top: `${PAD + ((100 - v) / 100) * (100 - PAD * 2)}%` }}
-            >
-              {v}
-            </span>
-          ))}
-          <svg
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            className="absolute inset-y-0 left-0 right-6 h-full"
-            style={{ width: "calc(100% - 24px)" }}
-            aria-hidden
-          >
-            <defs>
-              <linearGradient id="mkt-yes-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.16" />
-                <stop offset="100%" stopColor="#38bdf8" stopOpacity="0" />
-              </linearGradient>
-              <linearGradient id="mkt-no-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#fb923c" stopOpacity="0.14" />
-                <stop offset="100%" stopColor="#fb923c" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            {/* gridlines at the quartiles, the token chart's faint rule */}
-            {[25, 50, 75].map((v) => {
-              const y = PAD + ((100 - v) / 100) * (100 - PAD * 2);
-              return (
-                <line
-                  key={v}
-                  x1="0"
-                  x2="100"
-                  y1={y}
-                  y2={y}
-                  stroke="rgba(255,255,255,0.05)"
-                  strokeWidth={1}
-                  vectorEffect="non-scaling-stroke"
-                />
-              );
-            })}
-            {/* area fills first, lines on top — the token chart's stacking */}
-            <polygon
-              points={`0,100 ${yesPts} 100,100`}
-              fill="url(#mkt-yes-fill)"
-            />
-            <polygon
-              points={`0,100 ${noPts} 100,100`}
-              fill="url(#mkt-no-fill)"
-            />
-            <polyline
-              points={yesPts}
-              fill="none"
-              stroke="#38bdf8"
-              strokeWidth={1.6}
-              vectorEffect="non-scaling-stroke"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-            <polyline
-              points={noPts}
-              fill="none"
-              stroke="#fb923c"
-              strokeWidth={1.6}
-              vectorEffect="non-scaling-stroke"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-          </svg>
-          {/* Current-probability tags riding each line's right end. */}
+          YES {Math.round(yesNow)}%
+        </span>
+        <span
+          className="absolute right-7 -translate-y-1/2 rounded-md bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-orange-300"
+          style={{ top: `${yAt(100 - yesNow)}%` }}
+        >
+          NO {Math.round(100 - yesNow)}%
+        </span>
+        {/* bet marks — circles on the line the bet backed */}
+        {marks.map((m, i) => (
           <span
-            className="absolute right-7 -translate-y-1/2 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-sky-300"
-            style={{ top: `${yAt(yesNow)}%` }}
-          >
-            YES {Math.round(yesNow)}%
+            key={`${m.at}-${i}`}
+            data-testid="bet-mark"
+            data-side={m.side}
+            role="img"
+            aria-label={`${m.simulated ? "Sample bet" : "Bet"} — ${String(
+              Number(m.sol.toFixed(4))
+            )} SOL on ${m.side.toUpperCase()}`}
+            className={cn(
+              "absolute h-[9px] w-[9px] -translate-x-1/2 -translate-y-1/2 rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)]",
+              m.side === "yes"
+                ? "bg-sky-400 border-sky-100/80"
+                : "bg-orange-400 border-orange-100/80"
+            )}
+            style={{
+              left: `calc((100% - 24px) - ${i * 8}px)`,
+              top: `${yAt(m.side === "yes" ? yesNow : 100 - yesNow)}%`,
+            }}
+          />
+        ))}
+      </div>
+      {/* ── BOTTOM STRIP — the token chart's metric band, in this market's
+          terms: the CREATOR leads (founder: "use that area to display the
+          creator of the market and prediction metrics"). */}
+      <div
+        className="shrink-0 flex items-center justify-between border-t border-white/5 px-3 py-2 tabular-nums"
+        data-testid="market-bet-strip"
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <CueAvatar name={market.creator} hue={hue} sizePx={18} />
+          <span className="truncate text-[12px] font-extrabold text-green-300">
+            @{market.creator}
           </span>
-          <span
-            className="absolute right-7 -translate-y-1/2 rounded-md bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-orange-300"
-            style={{ top: `${yAt(100 - yesNow)}%` }}
-          >
-            NO {Math.round(100 - yesNow)}%
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          Yes{" "}
+          <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-sky-300">
+            {Math.round(yesNow)}%
           </span>
-          {/* Bet marks — circles on the line the bet backed. */}
-          {marks.map((m, i) => (
-            <span
-              key={`${m.at}-${i}`}
-              data-testid="bet-mark"
-              data-side={m.side}
-              role="img"
-              aria-label={`${m.simulated ? "Sample bet" : "Bet"} — ${String(
-                Number(m.sol.toFixed(4))
-              )} SOL on ${m.side.toUpperCase()}`}
-              className={cn(
-                "absolute h-[9px] w-[9px] -translate-x-1/2 -translate-y-1/2 rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)]",
-                m.side === "yes"
-                  ? "bg-sky-400 border-sky-100/80"
-                  : "bg-orange-400 border-orange-100/80"
-              )}
-              style={{
-                // In the PLOT's x-space (the svg stops 24px short of the
-                // scale gutter), nudged left per mark so they never stack.
-                left: `calc((100% - 24px) * ${xAt(n - 1) / 100} - ${i * 8}px)`,
-                top: `${yAt(m.side === "yes" ? yesNow : 100 - yesNow)}%`,
-              }}
-            />
-          ))}
-        </div>
-
-        {/* Bottom strip — the token chart's MCap/Price/24h band, in this
-            market's terms. */}
-        <div className="flex items-center justify-between rounded-xl border border-ink-800 bg-ink-950/60 px-3 py-1.5 tabular-nums">
-          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-            Yes{" "}
-            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-sky-300">
-              {Math.round(yesNow)}%
-            </span>
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          No{" "}
+          <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-orange-300">
+            {Math.round(100 - yesNow)}%
           </span>
-          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-            No{" "}
-            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-orange-300">
-              {Math.round(100 - yesNow)}%
-            </span>
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          Vol{" "}
+          <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
+            {fmtCompactUsd(market.volumeUsd)}
           </span>
-          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-            Vol{" "}
-            <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
-              {fmtCompactUsd(market.volumeUsd)}
-            </span>
+        </span>
+        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+          Ends{" "}
+          <span className="ml-0.5 text-[12.5px] font-extrabold normal-case tracking-normal text-ink-200">
+            {market.closesIn}
           </span>
-          <span className="text-[10.5px] font-semibold text-ink-400">
-            Pick <span className="font-extrabold text-white">YES / NO</span>,
-            fire ⚡
-          </span>
-        </div>
+        </span>
       </div>
     </div>
   );
