@@ -1207,6 +1207,27 @@ export function NewLiveRoomPreview({
    *  arm can never fire (same construction as chartedBuyableMint). */
   const liveDeckMarket: DeckMarket | null =
     decksOpen && deckSubject?.kind === "market" ? deckSubject.market : null;
+  /* ── TWO-TAP, RESTORED (founder 2026-08-17, round three): the chart
+     opening no longer arms anything. The YES/NO pair still defaults to the
+     leader — that is the PICK — but the bolt stays GREEN until its own first
+     tap arms it (blue/orange per the pick), and the second tap stakes. Same
+     stored-key-vs-live-key construction as the token bolt: the key describes
+     the exact trade the next tap would make, so a changed side, market or
+     amount simply disarms. */
+  const [predictionBoltKey, setPredictionBoltKey] = useState<string | null>(
+    null
+  );
+  const predictionLiveKey =
+    liveDeckMarket && predictionArm
+      ? `${liveDeckMarket.id}|${predictionArm.side}|${quickBuy.amountSol}`
+      : null;
+  const predictionArmedByTap =
+    predictionBoltKey !== null && predictionBoltKey === predictionLiveKey;
+  useEffect(() => {
+    setPredictionBoltKey((k) =>
+      k === null || k === predictionLiveKey ? k : null
+    );
+  }, [predictionLiveKey]);
   /** The diamond whose chart is open in the drawer — the bolt's purchase
    *  target. Opening the chart IS tap one (founder 2026-08-17): the bolt
    *  arrives ARMED in standard yellow, and the next tap buys exactly this
@@ -1214,13 +1235,34 @@ export function NewLiveRoomPreview({
   const liveDiamond =
     decksOpen && deckSubject?.kind === "diamond" ? deckSubject.bundle : null;
   const [diamondFireNonce, setDiamondFireNonce] = useState(0);
+  /* Two-tap (founder 2026-08-17, round three): opening the chart shows a
+     GREEN bolt; tap one arms it yellow against THIS bundle at THIS ask; tap
+     two signals the drawer to buy. A different diamond (or a re-list at a
+     new price) changes the key and disarms. */
+  const [diamondBoltKey, setDiamondBoltKey] = useState<string | null>(null);
+  const diamondLiveKey = liveDiamond
+    ? `${liveDiamond.id}|${liveDiamond.priceSol}`
+    : null;
+  const diamondArmed =
+    diamondBoltKey !== null && diamondBoltKey === diamondLiveKey;
+  useEffect(() => {
+    setDiamondBoltKey((k) => (k === null || k === diamondLiveKey ? k : null));
+  }, [diamondLiveKey]);
   const handleDiamondBolt = () => {
     if (!liveDiamond) return;
-    // The drawer owns the spend (DiamondAccountProvider) — the room only
-    // signals. Guards (afford/owned/busy) live at the confirm itself.
+    if (!diamondArmed) {
+      // TAP 1 — arm.
+      setDiamondBoltKey(diamondLiveKey);
+      return;
+    }
+    // TAP 2 — the drawer owns the spend (DiamondAccountProvider); the room
+    // only signals. Guards (afford/owned/busy) live at the confirm itself.
+    setDiamondBoltKey(null);
     setDiamondFireNonce((n) => n + 1);
   };
-  const predictionArmed =
+  /* The PICK being valid for the live market — a prerequisite for arming,
+     no longer the arm itself. */
+  const predictionPicked =
     predictionArm !== null &&
     liveDeckMarket !== null &&
     predictionArm.marketId === liveDeckMarket.id;
@@ -1344,14 +1386,21 @@ export function NewLiveRoomPreview({
   const handlePredictionBolt = () => {
     const market = liveDeckMarket;
     if (!market) return;
-    if (!predictionArmed || !predictionArm) {
+    if (!predictionPicked || !predictionArm) {
       sayBolt(
-        `Pick YES or NO above the chart to arm a ${String(
+        `Pick YES or NO above the chart, then tap ⚡ to arm a ${String(
           Number(quickBuy.amountSol.toFixed(4))
-        )} SOL bet on this market.`
+        )} SOL bet.`
       );
       return;
     }
+    // ── TAP 1: arm against the exact trade on screen. ──
+    if (!predictionArmedByTap) {
+      setPredictionBoltKey(predictionLiveKey);
+      return;
+    }
+    // ── TAP 2: stake. ──
+    setPredictionBoltKey(null);
     const side = predictionArm.side;
     const sol = quickBuy.amountSol;
     rememberBetMark(market.id, {
@@ -3475,7 +3524,7 @@ export function NewLiveRoomPreview({
                        screen the bolt bets YES/NO instead of buying. Ticker is
                        unused in this mode — the bet payload names the market. */
                     ticker: "",
-                    armed: predictionArmed,
+                    armed: predictionArmedByTap,
                     amountSol: quickBuy.amountSol,
                     mode: "buy",
                     busy: false,
@@ -3492,7 +3541,7 @@ export function NewLiveRoomPreview({
                          THIS NFT at its ask. amountSol carries the ask so the
                          armed figure is the real spend, not the ⚡ preset. */
                       ticker: "",
-                      armed: true,
+                      armed: diamondArmed,
                       amountSol: liveDiamond.priceSol,
                       mode: "buy",
                       busy: false,
