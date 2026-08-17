@@ -26,6 +26,7 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
 import { demoExtrasFor } from "@/lib/communities/demo";
 import {
+  isSyndicateEligible,
   SYNDICATE_MAX_MEMBERS,
   SYNDICATE_MIN_MEMBERS,
   VERIFIED_POOL,
@@ -127,6 +128,10 @@ export function CreateSyndicateModal({
   const atCap = selected.length >= MAX_OTHERS;
 
   const toggle = (u: VerifiedUserVM) => {
+    // Belt-and-braces on top of the pre-filtered pool: nobody below the
+    // Verified Matrix tier can enter the selection, whatever path the
+    // click took.
+    if (!isSyndicateEligible(u.badges)) return;
     setSelected((prev) => {
       const has = prev.some((s) => s.handle === u.handle);
       if (has) return prev.filter((s) => s.handle !== u.handle);
@@ -156,6 +161,9 @@ export function CreateSyndicateModal({
       pnl7dPct: 0,
       // payoutWallet stays null client-side — the real create API resolves
       // each @handle's Privy embedded wallet server-side for payouts.
+      // The eligibility re-filter is the last line of client enforcement
+      // (the real API re-checks the same rule server-side): nothing below
+      // the Verified Matrix tier can reach a saved roster.
       members: [
         {
           handle: "you",
@@ -164,12 +172,14 @@ export function CreateSyndicateModal({
           founder: true,
           payoutWallet: null,
         },
-        ...selected.map((u) => ({
-          handle: u.handle,
-          displayName: u.displayName,
-          avatarUrl: u.avatarUrl,
-          payoutWallet: null,
-        })),
+        ...selected
+          .filter((u) => isSyndicateEligible(u.badges))
+          .map((u) => ({
+            handle: u.handle,
+            displayName: u.displayName,
+            avatarUrl: u.avatarUrl,
+            payoutWallet: null,
+          })),
       ],
       ageDays: 0,
       isLocal: true,
@@ -270,7 +280,7 @@ export function CreateSyndicateModal({
                 {memberTotal}/{SYNDICATE_MAX_MEMBERS} members
               </span>
               <span className="text-[10.5px] font-semibold text-ink-500">
-                you + {MIN_OTHERS}–{MAX_OTHERS} Verified Badge holders
+                you + {MIN_OTHERS}–{MAX_OTHERS} Verified Matrix members
               </span>
             </div>
 
@@ -314,8 +324,8 @@ export function CreateSyndicateModal({
               <input
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="Search Verified Badge holders by @handle…"
-                aria-label="Search Verified Badge holders"
+                placeholder="Search Verified Matrix members by @handle…"
+                aria-label="Search Verified Matrix members"
                 className="min-w-0 flex-1 bg-transparent text-[13.5px] text-white placeholder:text-ink-500 focus:outline-none"
               />
             </div>
@@ -341,7 +351,9 @@ export function CreateSyndicateModal({
                     <span className="min-w-0 flex-1">
                       <span className="flex min-w-0 items-center truncate text-[14px] font-bold text-white">
                         {u.displayName}
-                        <BadgeRow badges={u.badges} size={13} max={1} />
+                        {/* max 2: the gold check AND the Matrix subscriber
+                            glyph — the paid-verified tier the rule names. */}
+                        <BadgeRow badges={u.badges} size={13} max={2} />
                       </span>
                       <span className="block truncate text-[12.5px] text-ink-400">
                         @{u.handle}
@@ -364,12 +376,18 @@ export function CreateSyndicateModal({
                 <p className="px-2.5 py-6 text-center text-[12.5px] text-ink-500">
                   {offerPool.length === 0
                     ? "Verified member search is coming online — no one to add yet."
-                    : `No Verified Badge holder matches “${q.trim()}”.`}
+                    : `No eligible member matches “${q.trim()}” — Syndicates are Verified Matrix (or higher) only.`}
                 </p>
               )}
             </div>
 
             <p className="text-[11px] leading-snug text-ink-500">
+              Every member must hold the{" "}
+              <span className="font-bold text-ink-300">
+                Verified Matrix Badge
+              </span>{" "}
+              or higher — an active paid subscription with the verified
+              check. Non-verified accounts can&apos;t be searched or added.
               Payouts go straight to each member — their @handle&apos;s
               linked Privy wallet is the payout destination.
             </p>
