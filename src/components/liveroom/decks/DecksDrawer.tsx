@@ -57,9 +57,9 @@ import {
   Repeat2,
   Quote,
   Send,
-  Globe,
   ExternalLink,
   GraduationCap,
+  LineChart,
   Pin,
   PictureInPicture2,
   Heart,
@@ -3385,29 +3385,64 @@ function TokenBubble({
         {/* ── STATUS ICONS, LEFT OF THE ⋮ (founder 2026-08-17): the trenches
             row's own SocialIcon/XLogo components, not lookalikes. Rendered
             from what the LAUNCH actually carries — graduated cap on phase,
-            Σ → the token's community, X/Telegram derived exactly the way the
-            trenches derives them, Globe only when a website was set. No
+            X/Telegram derived exactly the way the trenches derives them. No
             golden-hour icon here: that flag lives on Terminal board entries,
             and this launch object has no such field to read. */}
         {!isPresale && (
+          /* Σ and the world icon are GONE (founder 2026-08-17: every creator
+             token launched on Sigma, so those indicators said nothing). In
+             their place: a chart icon whose hover shows the token's green
+             line, and a graduation cap that is ALWAYS present — yellow when
+             graduated, muted with the bonding %% while it is not, so the icon
+             answers "has it graduated?" in both directions. */
           <span
             className="flex shrink-0 items-center gap-1"
             onClick={(e) => e.stopPropagation()}
           >
-            {launch.phase === "graduated" && (
+            <span className="group/spark relative">
               <span
-                title="Graduated"
-                aria-label="Graduated"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/30"
+                aria-label={`$${launch.ticker} chart`}
+                title={`$${launch.ticker} chart`}
+                className="inline-flex h-6 w-6 cursor-default items-center justify-center rounded-md bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-green-300"
               >
-                <GraduationCap size={12} />
+                <LineChart size={12} />
               </span>
-            )}
-            <SocialIcon
-              icon={<span className="text-[11px] font-black leading-none">Σ</span>}
-              label={`$${launch.ticker} community`}
-              href={terminalLinks.community(launch.mint)}
-            />
+              {launch.chartSeries.length > 1 && (
+                <span className="pointer-events-none absolute right-0 top-[calc(100%+6px)] z-40 hidden w-44 rounded-xl border border-ink-700 bg-ink-900 p-2 shadow-xl group-hover/spark:block">
+                  <span className="block text-[9px] font-bold uppercase tracking-wide text-ink-500">
+                    ${launch.ticker} ·{" "}
+                    <span className={up ? "text-green-300" : "text-rose-300"}>
+                      {fmtPct(launch.change24h)}
+                    </span>
+                  </span>
+                  <span className="mt-1 block h-12">
+                    <Sparkline
+                      points={launch.chartSeries}
+                      className="h-full w-full"
+                      strokeWidth={2}
+                    />
+                  </span>
+                </span>
+              )}
+            </span>
+            <span
+              title={
+                launch.phase === "graduated"
+                  ? "Graduated"
+                  : `Not graduated · ${pct}% bonded`
+              }
+              aria-label={
+                launch.phase === "graduated" ? "Graduated" : "Not graduated"
+              }
+              className={cn(
+                "inline-flex h-6 w-6 items-center justify-center rounded-md ring-1 ring-inset",
+                launch.phase === "graduated"
+                  ? "bg-yellow-500/15 text-yellow-300 ring-yellow-400/40"
+                  : "bg-white/[0.03] text-ink-500 ring-white/10"
+              )}
+            >
+              <GraduationCap size={12} />
+            </span>
             <SocialIcon
               icon={<XLogo size={11} />}
               label="X / Twitter"
@@ -3418,17 +3453,6 @@ function TokenBubble({
               label="Telegram"
               href={launch.socials?.telegram ?? `https://t.me/${launch.creator}`}
             />
-            {launch.socials?.website && (
-              <SocialIcon
-                icon={<Globe size={12} className="text-sky-300" />}
-                label="Website"
-                href={
-                  /^https?:\/\//i.test(launch.socials.website)
-                    ? launch.socials.website
-                    : `https://${launch.socials.website}`
-                }
-              />
-            )}
             <SocialIcon
               icon={<ExternalLink size={12} />}
               label="Solscan"
