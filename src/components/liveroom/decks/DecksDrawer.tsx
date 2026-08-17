@@ -190,10 +190,16 @@ interface DeckMarket {
   closesIn: string;
   series: number[]; // yes-probability history for the sparkline
   fresh?: boolean;
+  /** Who opened the market — a persona handle in the demo cohort, so the
+   *  bubble's creator chip and its profile hover resolve the same way every
+   *  other demo surface's do. Same species of demo fiction as the fixture
+   *  launches' `creator`. */
+  creator: string;
 }
 const DEMO_MARKETS: DeckMarket[] = [
   {
     id: "m-sol",
+    creator: "tobimakes",
     question: "Will $SIGMA cross $3M market cap today?",
     category: "Crypto",
     yesPct: 63,
@@ -203,6 +209,7 @@ const DEMO_MARKETS: DeckMarket[] = [
   },
   {
     id: "m-host",
+    creator: "ariascout",
     question: "Does the host hit 2,000 listeners this stream?",
     category: "Stream",
     yesPct: 38,
@@ -213,6 +220,7 @@ const DEMO_MARKETS: DeckMarket[] = [
   },
   {
     id: "m-price",
+    creator: "junodelta",
     question: "SOL above $160 by Friday close?",
     category: "Crypto",
     yesPct: 71,
@@ -222,6 +230,7 @@ const DEMO_MARKETS: DeckMarket[] = [
   },
   {
     id: "m-launch",
+    creator: "ronanmint",
     question: "Will a token graduate on stream tonight?",
     category: "Launchpad",
     yesPct: 55,
@@ -3732,23 +3741,37 @@ function MarketBubble({
   const yesWinning = market.yesPct >= 50;
   const winningPct = yesWinning ? market.yesPct : 100 - market.yesPct;
   const open = () => onOpen({ kind: "market", market });
+  /* Creator-diamond destination — measured off the chip at tap time. */
+  const creatorChipRef = useRef<HTMLSpanElement>(null);
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={open}
+      onClick={(e) => {
+        // Portal guard — the chip's profile hover card lives on document.body
+        // but its clicks propagate along the REACT tree back to here.
+        if (!e.currentTarget.contains(e.target as Node)) return;
+        open();
+      }}
       onKeyDown={bubbleKeydown(open)}
       aria-label={market.question}
       className={DECK_BUBBLE}
     >
-      <div className="flex items-start gap-2">
+      {/* items-CENTER (founder 2026-08-17: "align the prediction title with
+          the graphic on the same eye line, exactly like tokens"). The genre
+          rides the top-right, left of a frameless ⋮ — the token bubbles'
+          status-cluster position. */}
+      <div className="flex items-center gap-2">
         <span className="relative block h-[38px] w-[38px] shrink-0 overflow-hidden rounded-lg bg-black">
           <MotifArt seed={market.id} hue={hue} motif={motif} />
         </span>
         <span className="min-w-0 flex-1 text-[13.5px] font-extrabold leading-snug text-white line-clamp-2">
           {market.question}
         </span>
-        <InlineMenuButton onMenu={onMenu} />
+        <span className="shrink-0 text-[10px] font-bold uppercase tracking-wide text-ink-500">
+          {market.category}
+        </span>
+        <InlineMenuButton onMenu={onMenu} frameless />
       </div>
       <div className="mt-1.5 flex items-baseline gap-1.5">
         <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-400">
@@ -3777,14 +3800,31 @@ function MarketBubble({
           {yesWinning ? "YES" : "NO"} {winningPct}%
         </span>
       </div>
+      {/* ── BOTTOM (founder 2026-08-17): creator chip bottom-LEFT with the
+          app-standard profile hover, heart + count bottom-RIGHT, NO diamond
+          count — the same corners every other tab now uses. */}
       <div className="mt-1.5 flex items-center gap-2">
-        <CueStats
-          id={market.id}
-          hearts={marketHeartsFor(market)}
-          diamonds={marketDiamondsFor(market)}
-        />
-        <span className="ml-auto shrink-0 text-[11px] font-bold text-ink-500">
-          {market.category}
+        <CreatorProfileHoverBubble
+          creator={{ handle: market.creator, avatarUrl: null, isReal: true }}
+          className="inline-flex min-w-0 shrink items-center gap-1.5"
+        >
+          <span
+            ref={creatorChipRef}
+            className="inline-flex min-w-0 items-center gap-1.5"
+          >
+            <CueAvatar name={market.creator} hue={hue} sizePx={18} />
+            <span className="truncate text-[11.5px] font-extrabold text-green-300">
+              @{market.creator}
+            </span>
+          </span>
+        </CreatorProfileHoverBubble>
+        <span className="ml-auto shrink-0">
+          <BubbleHeart
+            id={market.id}
+            hearts={marketHeartsFor(market)}
+            creatorRef={creatorChipRef}
+            label={market.question}
+          />
         </span>
       </div>
     </div>
