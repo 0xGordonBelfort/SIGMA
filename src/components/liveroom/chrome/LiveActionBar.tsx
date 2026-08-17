@@ -554,10 +554,17 @@ function BoltButton({
         // ARMED = one tap from spending real money, and the colour says WHICH
         // WAY: yellow to buy, RED to sell (founder 2026-08-16). Idle stays
         // green in both modes — nothing is committed yet, so nothing warns.
+        // A PREDICTION arm wears the OUTCOME's own color (founder
+        // 2026-08-17: "the lightning bolt should match that color — blue for
+        // Yes, orange for No"); token arms keep yellow-buy / red-sell.
         armed
-          ? selling
-            ? "border-rose-500 text-rose-300 hover:bg-rose-500/10"
-            : "border-yellow-400 text-yellow-300 hover:bg-yellow-400/10"
+          ? bet
+            ? bet.side === "yes"
+              ? "border-sky-400 text-sky-300 hover:bg-sky-400/10"
+              : "border-orange-400 text-orange-300 hover:bg-orange-400/10"
+            : selling
+              ? "border-rose-500 text-rose-300 hover:bg-rose-500/10"
+              : "border-yellow-400 text-yellow-300 hover:bg-yellow-400/10"
           : "border-green-400 text-green-400 hover:bg-green-400/10",
         busy && "opacity-60 cursor-not-allowed"
       )}
@@ -568,9 +575,13 @@ function BoltButton({
         // redundant on purpose, so the state survives a colourblind viewer
         // and a washed-out phone screen alike.
         boxShadow: armed
-          ? selling
-            ? "0 0 18px rgba(244, 63, 94, 0.95), 0 0 40px rgba(244, 63, 94, 0.6)"
-            : "0 0 18px rgba(250, 204, 21, 0.95), 0 0 40px rgba(250, 204, 21, 0.6)"
+          ? bet
+            ? bet.side === "yes"
+              ? "0 0 18px rgba(56, 189, 248, 0.95), 0 0 40px rgba(56, 189, 248, 0.6)"
+              : "0 0 18px rgba(251, 146, 60, 0.95), 0 0 40px rgba(251, 146, 60, 0.6)"
+            : selling
+              ? "0 0 18px rgba(244, 63, 94, 0.95), 0 0 40px rgba(244, 63, 94, 0.6)"
+              : "0 0 18px rgba(250, 204, 21, 0.95), 0 0 40px rgba(250, 204, 21, 0.6)"
           : "0 0 12px rgba(74, 222, 128, 0.75), 0 0 26px rgba(74, 222, 128, 0.5)",
       }}
     >
@@ -580,7 +591,11 @@ function BoltButton({
         strokeWidth={2}
         style={{
           filter: armed
-            ? "drop-shadow(0 0 6px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 14px rgba(250, 204, 21, 0.6))"
+            ? bet
+              ? bet.side === "yes"
+                ? "drop-shadow(0 0 6px rgba(56, 189, 248, 0.95)) drop-shadow(0 0 14px rgba(56, 189, 248, 0.6))"
+                : "drop-shadow(0 0 6px rgba(251, 146, 60, 0.95)) drop-shadow(0 0 14px rgba(251, 146, 60, 0.6))"
+              : "drop-shadow(0 0 6px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 14px rgba(250, 204, 21, 0.6))"
             : "drop-shadow(0 0 6px rgba(74, 222, 128, 0.95)) drop-shadow(0 0 14px rgba(74, 222, 128, 0.6))",
         }}
       />
