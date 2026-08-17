@@ -194,9 +194,18 @@ export function CommunitiesView({
 
   const handleSyndicateCreated = (s: SyndicateVM) => {
     setLocalSyndicates((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
-    // Land the creator on the board so "View leaderboard" closes onto
-    // their new crew already in the ranking.
+    // The one-screen modal closes immediately on create — land the
+    // creator on the board (their crew now heads the My Syndicate
+    // section) and confirm with the house toast.
     setTab("syndicates");
+    showToast(
+      <>
+        <Swords size={13} className="text-green-300" />
+        <span>
+          <b>{s.name}</b> is live on the Syndicates board
+        </span>
+      </>
+    );
   };
 
   // ── Filter / sort ────────────────────────────────────────────────────

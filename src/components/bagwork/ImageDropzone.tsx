@@ -11,10 +11,17 @@ export function ImageDropzone({
   value,
   onChange,
   className,
+  endpoint = "/api/upload/bounty-graphic",
+  label = "Add a cue-card graphic",
 }: {
   value: string | null;
   onChange: (url: string | null) => void;
   className?: string;
+  /** Upload route (defaults to the Bag Work bounty graphic endpoint —
+   *  other features pass their own, e.g. /api/upload/syndicate-graphic). */
+  endpoint?: string;
+  /** Empty-state headline (defaults to the Bag Work copy). */
+  label?: string;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -35,7 +42,7 @@ export function ImageDropzone({
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch("/api/upload/bounty-graphic", { method: "POST", body: form });
+      const res = await fetch(endpoint, { method: "POST", body: form });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message ?? data.error ?? "Upload failed.");
       onChange(data.publicUrl);
@@ -99,7 +106,7 @@ export function ImageDropzone({
             <span className="grid h-11 w-11 place-items-center rounded-2xl border border-ink-700/80 bg-ink-800/80 text-ink-300 transition group-hover:text-white">
               <ImagePlus size={20} />
             </span>
-            <span className="text-[13px] font-bold text-white">Add a cue-card graphic</span>
+            <span className="text-[13px] font-bold text-white">{label}</span>
             <span className="text-[11.5px] text-ink-400">Drag &amp; drop or click — images only, 8MB</span>
           </div>
         )}

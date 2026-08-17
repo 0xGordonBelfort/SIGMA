@@ -25,12 +25,20 @@ export interface SyndicateMemberVM {
   avatarUrl: string | null;
   /** The syndicate's founder (rendered first in rosters). */
   founder?: boolean;
+  /** Payout destination — the member's Privy embedded wallet, resolved
+   *  SERVER-SIDE from the @handle when the real POST /api/syndicates
+   *  lands (User.embeddedWalletAddress, the communities-gate pattern).
+   *  Always null in the demo layer: the fixture cast has no wallets and
+   *  the client must never invent one. */
+  payoutWallet?: string | null;
 }
 
 export interface SyndicateVM {
   id: string;
   name: string;
   tagline: string;
+  /** The crew's uploaded graphic; null → seeded procedural art. */
+  imageUrl?: string | null;
   /** Seed string for the CommunityArt painters (never rendered as text). */
   artSeed: string;
   motif: ArtMotif;
