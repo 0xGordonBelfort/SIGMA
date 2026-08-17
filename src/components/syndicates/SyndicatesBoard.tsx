@@ -20,7 +20,7 @@
 // only.
 
 import { useMemo, useState } from "react";
-import { Coins, Medal, Plus, Swords, Users } from "lucide-react";
+import { Coins, Crown, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { CommunityArt } from "@/components/communities/CommunityArt";
@@ -36,13 +36,29 @@ import {
   type SyndicateVM,
 } from "@/lib/syndicates/demo";
 
-// Same tones as /leaderboard, DiamondLeaderboardPanel and the callout
-// board (gold / silver / bronze); drop is the icon-glow variant since
-// textShadow can't reach an SVG stroke.
+// Same gold/silver/bronze family as /leaderboard, DiamondLeaderboardPanel
+// and the callout board. crownGlow is a double drop-shadow (dark seat +
+// color halo) for the podium crowns — filter, since textShadow can't
+// reach an SVG; textGlow is the matching placement-text treatment.
 const MEDAL_TONES = [
-  { rank: "text-yellow-400", shadow: "0 0 8px rgba(250, 204, 21, 0.7)", drop: "drop-shadow(0 0 5px rgba(250,204,21,0.55))" },
-  { rank: "text-zinc-200", shadow: "0 0 8px rgba(228, 228, 231, 0.6)", drop: "drop-shadow(0 0 5px rgba(228,228,231,0.4))" },
-  { rank: "text-amber-500", shadow: "0 0 8px rgba(217, 119, 6, 0.6)", drop: "drop-shadow(0 0 5px rgba(217,119,6,0.5))" },
+  {
+    rank: "text-yellow-400",
+    label: "1ST",
+    crownGlow: "drop-shadow(0 2px 2px rgba(0,0,0,0.85)) drop-shadow(0 0 10px rgba(250,204,21,0.6))",
+    textGlow: "0 1px 4px rgba(0,0,0,0.9), 0 0 8px rgba(250,204,21,0.6)",
+  },
+  {
+    rank: "text-zinc-200",
+    label: "2ND",
+    crownGlow: "drop-shadow(0 2px 2px rgba(0,0,0,0.85)) drop-shadow(0 0 10px rgba(228,228,231,0.5))",
+    textGlow: "0 1px 4px rgba(0,0,0,0.9), 0 0 8px rgba(228,228,231,0.5)",
+  },
+  {
+    rank: "text-amber-500",
+    label: "3RD",
+    crownGlow: "drop-shadow(0 2px 2px rgba(0,0,0,0.85)) drop-shadow(0 0 10px rgba(217,119,6,0.55))",
+    textGlow: "0 1px 4px rgba(0,0,0,0.9), 0 0 8px rgba(217,119,6,0.55)",
+  },
 ] as const;
 
 const GREEN_GLOW = { textShadow: "0 0 10px rgba(74,222,128,0.45)" } as const;
@@ -185,14 +201,28 @@ function PodiumCard({
           />
         </div>
         <CommunitySpark ticker={s.artSeed} change24hPct={s.pnl7dPct} />
+        {/* Placement mark — big tilted solid crown over bold "1ST/2ND/3RD"
+            (founder-upgraded from the old boxed medal chip): floating on
+            the art, seated by a dark drop-shadow + medal halo. */}
         <span
           className={cn(
-            "absolute left-2 top-2 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[11px] font-extrabold backdrop-blur-md",
+            "pointer-events-none absolute left-2.5 top-2.5 flex flex-col items-start",
             medal.rank
           )}
-          style={{ filter: medal.drop }}
         >
-          <Medal size={12} strokeWidth={2.5} />#{rank}
+          <Crown
+            size={30}
+            strokeWidth={2.25}
+            fill="currentColor"
+            aria-hidden
+            style={{ transform: "rotate(-14deg)", filter: medal.crownGlow }}
+          />
+          <span
+            className="ml-[3px] mt-1 text-[14px] font-black leading-none tracking-[0.08em]"
+            style={{ textShadow: medal.textGlow }}
+          >
+            {medal.label}
+          </span>
         </span>
         <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white backdrop-blur-md">
           <Users size={10} strokeWidth={2.5} />
