@@ -428,6 +428,9 @@ export interface Tv2CalloutRow {
   tokenName: string | null;
   /** Its ticker, set beside the name in a muted tone. */
   tokenTicker: string | null;
+  /** Raw current market cap (USD) — the display strings above are formatted,
+   *  and the Call composer's subject needs the REAL figure or none. */
+  currentMcUsd: number | null;
   /** Mint of the CALLED token — the row's identity, and the only thing a
    *  click can safely act on. Ticker is not a key: two launches can share
    *  one, and charting the wrong "$X" under a bolt armed to buy it is the
@@ -490,6 +493,7 @@ function toCalloutRows(data: CalloutsResponse | null | undefined): Tv2CalloutRow
     tokenImageUrl: c.tokenImageUrl ?? null,
     tokenName: c.tokenName ?? null,
     tokenTicker: c.tokenTicker ?? c.subjectName ?? null,
+    currentMcUsd: c.currentMarketCapUsd ?? null,
     mint: c.mint ?? null,
     diamonds: null,
     note: c.quote ?? null,
@@ -544,6 +548,7 @@ export function useTv2Callouts(mint: string) {
         tokenImageUrl: c.tokenImageUrl ?? null,
         tokenName: c.tokenName ?? null,
         tokenTicker: c.tokenTicker ?? c.subjectName ?? null,
+        currentMcUsd: c.currentMarketCapUsd ?? null,
         mint: c.mint ?? null,
         diamonds: null,
         note: c.quote ?? null,

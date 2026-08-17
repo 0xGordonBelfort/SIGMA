@@ -65,7 +65,11 @@ export function CreateCalloutComposer({
     if (!open) return;
     setQuery("");
     setFilter("ALL");
-    setSelected(null);
+    // A single-subject mount IS the selection (the token-page Call button,
+    // the callout panel's "Call" — both open this composer about one known
+    // token). The picker list still renders, so the choice stays visible and
+    // reversible; multi-subject mounts keep the explicit pick.
+    setSelected(subjects.length === 1 ? subjects[0] : null);
     setQuote("");
     setSubmitting(false);
     setError(null);

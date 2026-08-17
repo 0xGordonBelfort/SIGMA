@@ -23,6 +23,10 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { terminalLinks } from "@/lib/terminal/source";
+import {
+  CreateCalloutComposer,
+  type CalloutSubject,
+} from "@/components/launchpad/CreateCalloutComposer";
 import { BondingBar } from "@/components/launchpad/tradeViewV2/BondingBar";
 import { bondingPctOf } from "@/lib/clip-studio";
 import {
@@ -4074,7 +4078,16 @@ const THESIS_PREVIEW_CHARS = 50;
  *  now (tap it and the token's chart opens), so a tap on the magnifier — or
  *  anywhere in the portaled bubble, which propagates back along the REACT tree
  *  — would otherwise open a chart the reader never asked for. */
-function ThesisPeek({ text }: { text: string }) {
+function ThesisPeek({
+  text,
+  onCall,
+}: {
+  text: string;
+  /** Opens the Create Call composer about THIS card's token (founder
+   *  2026-08-17). Absent when the row has no mint — the button then simply
+   *  does not render, rather than opening a composer about nothing. */
+  onCall?: () => void;
+}) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const closeTimer = useRef<number | null>(null);
@@ -4155,8 +4168,31 @@ function ThesisPeek({ text }: { text: string }) {
                backdrop-blur. Bracket syntax is required for an arbitrary
                opacity. Verified against the stylesheet: the `/97` rule did not
                exist. */
-            className="fixed z-[210] max-h-[132px] overflow-y-auto rounded-xl border border-white/[0.12] bg-ink-900/[0.97] px-3 py-2 text-[11.5px] leading-snug text-ink-200 shadow-2xl backdrop-blur"
+            className="fixed z-[210] max-h-[152px] overflow-y-auto rounded-xl border border-white/[0.12] bg-ink-900/[0.97] px-3 py-2 text-[11.5px] leading-snug text-ink-200 shadow-2xl backdrop-blur"
           >
+            {/* Header: what this bubble IS, and the reply affordance (founder
+                2026-08-17: a "Thesis" label top-left, a Call button top-right
+                that opens the composer with this token selected). */}
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-500">
+                Thesis
+              </span>
+              {onCall && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPos(null); // the composer takes over; the peek closes
+                    onCall();
+                  }}
+                  data-testid="thesis-call-btn"
+                  className="inline-flex h-5 items-center gap-1 rounded-md bg-green-500/15 px-1.5 text-[10px] font-extrabold uppercase tracking-wide text-green-300 ring-1 ring-inset ring-green-400/30 transition hover:bg-green-500/25 hover:text-green-200"
+                >
+                  <Megaphone size={10} />
+                  Call
+                </button>
+              )}
+            </div>
             {text}
           </div>,
           document.body
@@ -4225,6 +4261,12 @@ export function TokenCalloutsPanel({
      with it off. Real callers or an honest empty state; no third option. */
   const { rows, loading, error } = useTv2CalloutsFeed(token?.mint ?? null);
   const callouts = rows;
+  /* The Create Call composer, opened from a thesis bubble's Call button with
+     that card's token pre-selected — the app's OWN composer (the one the
+     left-nav Create menu and the token page open), not a room-local copy, so
+     the post lands on the timeline through the same POST /api/callouts every
+     other call takes. */
+  const [callSubject, setCallSubject] = useState<CalloutSubject | null>(null);
   /* Both bubbles navigate. router.push, not <Link>: this card is a
      role="button" region, and a real <a> inside it is the nested-interactive
      trap this repo already documents. Same call SpeakerTile makes from inside
@@ -4532,7 +4574,25 @@ export function TokenCalloutsPanel({
                    narrow card, and a wrapped second line would defeat the
                    point of cutting it at all. */
                 <div className="mt-1.5 flex items-start gap-1.5">
-                  <ThesisPeek text={c.note} />
+                  <ThesisPeek
+                    text={c.note}
+                    onCall={
+                      c.mint
+                        ? () =>
+                            setCallSubject({
+                              kind: "TOKEN",
+                              id: c.mint!,
+                              name: c.tokenName ?? c.tokenTicker ?? "Token",
+                              sublabel: c.tokenTicker,
+                              imageUrl: c.tokenImageUrl,
+                              // The REAL current cap off this row's own wire
+                              // read, or none — never a formatted string
+                              // parsed back, never a guess.
+                              marketCapUsd: c.currentMcUsd,
+                            })
+                        : undefined
+                    }
+                  />
                   <p className="min-w-0 flex-1 truncate text-[11.5px] leading-snug text-ink-300">
                     {c.note.length > THESIS_PREVIEW_CHARS
                       ? `${c.note.slice(0, THESIS_PREVIEW_CHARS).trimEnd()}…`
@@ -4638,6 +4698,11 @@ export function TokenCalloutsPanel({
         {callouts.length} {callouts.length === 1 ? "call" : "calls"} ·{" "}
         {token ? `$${token.ticker}` : "recent"}
       </div>
+      <CreateCalloutComposer
+        open={callSubject !== null}
+        onClose={() => setCallSubject(null)}
+        subjects={callSubject ? [callSubject] : []}
+      />
     </div>
   );
 }
