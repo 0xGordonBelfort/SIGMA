@@ -677,22 +677,21 @@ export function DecksDrawer({
      neither can display a mode the other does not have. */
   const quickBuy = useQuickBuy();
 
-  const showSearch =
-    !linkView &&
-    !diamondsView &&
-    !detail &&
-    (tab === "dex" ||
-      tab === "creator" ||
-      tab === "presales" ||
-      tab === "liquidity" ||
-      // ⚠️ CALLOUTS KEEPS THE SEARCH (founder 2026-08-16: "users need to be
-      // able to search tokens while browsing callouts"). It is the one tab
-      // here whose own content the query does NOT filter — the panel reads
-      // callouts, not the token list — so the field stays live purely so a
-      // reader can jump to a token without leaving the tab. `queryByTab`
-      // keeps its text per-tab, so switching back to DEX still shows whatever
-      // was typed there.
-      tab === "callouts");
+  /* ⚠️ THE SLOT IS NEVER BLANK (founder 2026-08-17: "the search bar should
+     always be visible unless it's dynamically switched to another function —
+     no blank real estate"). So the search shows on EVERY tab, and the tab
+     allowlist that used to live here is gone — it existed to hide the field
+     on Predictions, the one tab whose panel ignored the query, and the fix
+     for a dead search box is to make the query WORK there (PredictionsPanel
+     filters by market question now), not to leave the slot empty.
+
+     The three exclusions that remain are each a SWITCH, not a hole:
+       · detail       → the Buy/Sell pair takes the slot
+       · diamondsView → the Vault button takes the slot
+       · linkView     → the Link Token view carries its OWN search field
+                        inside its own layout; a second one in the header
+                        would be a duplicate, not coverage. */
+  const showSearch = !linkView && !diamondsView && !detail;
   // The VAULT button fills the SAME slot the search field vacates, and only in the
   // diamonds view — the one place `showSearch` is false because of `diamondsView`.
   // NOTE what this deliberately does NOT depend on: hearting a cue card, opening a
@@ -1520,7 +1519,11 @@ export function DecksDrawer({
                     onMenu={openCardMenuAt}
                   />
                 ) : (
-                  <PredictionsPanel onOpen={openDetail} onMenu={openCardMenuAt} />
+                  <PredictionsPanel
+                    query={query}
+                    onOpen={openDetail}
+                    onMenu={openCardMenuAt}
+                  />
                 )}
 
                 {cardMenu && (
@@ -2902,8 +2905,12 @@ function SearchField({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
+        /* rounded-lg, not rounded-full (founder 2026-08-17: "the search bar
+           should be rectangle rounded corners") — a rectangle with soft
+           corners instead of the pill. One component, so the header slot and
+           the Link Token view change together. */
         className={cn(
-          "w-full rounded-full bg-ink-950 border border-ink-700 pl-9 pr-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition",
+          "w-full rounded-lg bg-ink-950 border border-ink-700 pl-9 pr-3 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition",
           dense ? "h-[38px]" : "h-10"
         )}
       />
@@ -3425,13 +3432,20 @@ export function TokenCard({
 /* ── Predictions — 2-wide snap grid of cue cards ──────────────────────── */
 
 function PredictionsPanel({
+  query = "",
   onOpen,
   onMenu,
 }: {
+  /** Header search, per-tab like every other deck. This panel used to ignore
+   *  it — which is WHY the search was hidden on this tab. The field is
+   *  always on screen now, so it has to do something honest here. */
+  query?: string;
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
-  const rows = chunk2(MARKETS);
+  const q = query.trim().toLowerCase();
+  const shown = MARKETS.filter((m) => !q || m.question.toLowerCase().includes(q));
+  const rows = chunk2(shown);
   const engagementBaseline = useMemo<EngagementBaseline[]>(
     () =>
       MARKETS.map((m) => ({
@@ -3460,7 +3474,16 @@ function PredictionsPanel({
             ))}
           </div>
         ))}
-        {rows.length === 0 && <DeckNoFeed />}
+        {rows.length === 0 &&
+          (MARKETS.length === 0 ? (
+            <DeckNoFeed />
+          ) : (
+            // Same distinction every other deck draws: an empty FEED and an
+            // empty FILTER are different facts.
+            <div className="pt-8 text-center text-[12px] text-ink-500">
+              No markets match “{query}”.
+            </div>
+          ))}
       </div>
     </CardEngagementScope>
   );
