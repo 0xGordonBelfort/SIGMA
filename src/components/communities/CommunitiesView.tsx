@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Lock, Search, Users } from "lucide-react";
+import { Lock, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -14,6 +14,10 @@ import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
+import { SyndicatesBoard } from "@/components/syndicates/SyndicatesBoard";
+import { CreateSyndicateModal } from "@/components/syndicates/CreateSyndicateModal";
+import { demoSyndicates, type SyndicateVM } from "@/lib/syndicates/demo";
+import { loadLocalSyndicates } from "@/lib/syndicates/store";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -36,6 +40,7 @@ import styles from "./CommunitiesView.module.css";
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
+type PageTab = "communities" | "syndicates";
 
 const GATE_FILTERS: { key: GateFilter; label: string }[] = [
   { key: "all", label: "All" },
@@ -58,6 +63,7 @@ const MC_GLOW = { textShadow: "0 0 8px rgba(74,222,128,0.4)" } as const;
 export function CommunitiesView({
   communities,
   railColumns,
+  syndicates,
 }: {
   communities: CommunityCardVM[];
   /** Optional host-supplied board columns for the trending carousel below.
@@ -66,6 +72,11 @@ export function CommunitiesView({
    *  passes a fixture so the rail renders populated there without touching
    *  the app-wide NEXT_PUBLIC_DEMO_MODE flag. */
   railColumns?: TerminalColumns;
+  /** Optional host-supplied Syndicates cohort — same contract as
+   *  railColumns: ABSENT on the real route (which sources the DEMO_MODE
+   *  cohort via demoSyndicates()); the dev-only /preview route passes the
+   *  fixture directly. */
+  syndicates?: SyndicateVM[];
 }) {
   // ── Search / filter / sort, MIRRORED IN THE URL ──────────────────────
   // These three were plain useState with nothing behind them, so leaving
@@ -83,6 +94,21 @@ export function CommunitiesView({
   // useSearchParams (not window.location) keeps SSR and the first client
   // render agreeing on a deep-linked ?gate=…&q=… load.
   const searchParams = useSearchParams();
+  const [tab, setTab] = useState<PageTab>(() =>
+    searchParams.get("tab") === "syndicates" ? "syndicates" : "communities"
+  );
+  // URL → state resync for the page tab. Unlike q/gate/sort (whose only
+  // writer is this component), ?tab= has an OUTSIDE writer: the left-nav
+  // "Communities" item router.pushes a clean /communities onto this same
+  // mounted route, and without this the page would stay stuck on the
+  // Syndicates tab under a URL that says otherwise. Also what makes
+  // Back/Forward restore the tab. No loop with the mirror effect below:
+  // once the mirror writes, url and state already agree.
+  useEffect(() => {
+    const urlTab: PageTab =
+      searchParams.get("tab") === "syndicates" ? "syndicates" : "communities";
+    setTab((cur) => (cur === urlTab ? cur : urlTab));
+  }, [searchParams]);
   const [q, setQ] = useState(() => searchParams.get("q") ?? "");
   const [gate, setGate] = useState<GateFilter>(() =>
     GATE_FILTERS.some((f) => f.key === searchParams.get("gate"))
@@ -105,6 +131,7 @@ export function CommunitiesView({
       if (isDefault) next.delete(key);
       else next.set(key, value);
     };
+    set("tab", tab, tab === "communities");
     set("q", q.trim(), q.trim() === "");
     set("gate", gate, gate === "all");
     set("sort", sort, sort === "trending");
@@ -113,7 +140,7 @@ export function CommunitiesView({
     if (url !== `${window.location.pathname}${window.location.search}`) {
       window.history.replaceState(window.history.state, "", url);
     }
-  }, [q, gate, sort]);
+  }, [tab, q, gate, sort]);
 
   // Lifted reaction state — one tap updates the community's trending tile,
   // grid card AND Top Earners row in lockstep. This IS the store that was
@@ -147,6 +174,30 @@ export function CommunitiesView({
     showToast,
     toastPortal,
   } = useCardEngagement(baselines);
+
+  // ── Syndicates tab ───────────────────────────────────────────────────
+  // Cohort = locally created crews (localStorage, hydrated AFTER mount so
+  // SSR and the first client render agree) on top of the host fixture
+  // (/preview) or the DEMO_MODE cohort. Ranking happens in the board.
+  const [createOpen, setCreateOpen] = useState(false);
+  const [localSyndicates, setLocalSyndicates] = useState<SyndicateVM[]>([]);
+  useEffect(() => {
+    setLocalSyndicates(loadLocalSyndicates());
+  }, []);
+  const allSyndicates = useMemo(() => {
+    const base = syndicates ?? demoSyndicates();
+    return [
+      ...localSyndicates,
+      ...base.filter((b) => !localSyndicates.some((l) => l.id === b.id)),
+    ];
+  }, [syndicates, localSyndicates]);
+
+  const handleSyndicateCreated = (s: SyndicateVM) => {
+    setLocalSyndicates((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
+    // Land the creator on the board so "View leaderboard" closes onto
+    // their new crew already in the ranking.
+    setTab("syndicates");
+  };
 
   // ── Filter / sort ────────────────────────────────────────────────────
   const norm = q.trim().toLowerCase();
@@ -216,6 +267,70 @@ export function CommunitiesView({
                wiring. CommunitiesTopBar itself still exists for the
                ?token= trading view. ──────────────────────────────────── */}
 
+        {/* ── Page tabs — Communities | Syndicates — + the Create CTA.
+               Segmented pill per the hub standard (DiamondMarketTabs
+               grammar); the Syndicates pill wears the green treatment when
+               active — founder-directed prominence for the competitive
+               surface. The Create Syndicate button stays visible on BOTH
+               tabs ("a prominent button on the Communities page"). ────── */}
+        <div className="mt-6 flex flex-wrap items-center gap-3">
+          <div
+            role="tablist"
+            aria-label="Communities sections"
+            className="inline-flex items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "communities"}
+              onClick={() => setTab("communities")}
+              className={cn(
+                "h-9 shrink-0 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                tab === "communities"
+                  ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                  : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+              )}
+            >
+              Communities
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "syndicates"}
+              onClick={() => setTab("syndicates")}
+              className={cn(
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                tab === "syndicates"
+                  ? "bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/40"
+                  : "text-ink-400 hover:bg-ink-800/40 hover:text-green-300"
+              )}
+            >
+              <Swords size={14} strokeWidth={2.5} />
+              Syndicates
+            </button>
+          </div>
+          <span className="flex-1" />
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-green-500 px-5 text-sm font-bold text-black shadow-[0_0_20px_-6px_rgba(74,222,128,0.55)] transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97]"
+          >
+            <Plus size={15} strokeWidth={2.5} />
+            Create Syndicate
+          </button>
+        </div>
+
+        {tab === "syndicates" ? (
+          /* ── Syndicates — the competitive board owns the whole page
+                below the tabs (no token rail, no community controls). ── */
+          <div className="mt-5">
+            <SyndicatesBoard
+              syndicates={allSyndicates}
+              onCreate={() => setCreateOpen(true)}
+            />
+          </div>
+        ) : (
+          <>
         {/* ── Trending rail — item 7: the platform-standard two-sided
                Trending ⇄ Dex Boost carousel, mounted verbatim rather than
                re-implemented. PageRailAlternator owns its own header (the
@@ -231,7 +346,7 @@ export function CommunitiesView({
                different — and with no live board feed it renders the
                alternator's honest empty strip until real board data exists
                (or NEXT_PUBLIC_DEMO_MODE=1 for design iteration). ────────── */}
-        <div className="mt-6">
+        <div className="mt-5">
           <PageRailAlternator columns={railColumns} />
         </div>
 
@@ -427,7 +542,18 @@ export function CommunitiesView({
             )}
           </aside>
         </div>
+          </>
+        )}
       </div>
+
+      {/* Create Syndicate — mounted at the view root (transform-free
+          ancestor) per the PostBountyModal in-place pattern. */}
+      {createOpen && (
+        <CreateSyndicateModal
+          onClose={() => setCreateOpen(false)}
+          onCreated={handleSyndicateCreated}
+        />
+      )}
 
       {/* Bottom-center toast (house pattern — local portal, no library). */}
       {toastPortal}

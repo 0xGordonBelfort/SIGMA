@@ -24,6 +24,7 @@ import { Check, Mic, Plus, RotateCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { CommunitiesView } from "@/components/communities/CommunitiesView";
+import { PREVIEW_SYNDICATES } from "@/lib/syndicates/demo";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
@@ -201,6 +202,7 @@ function CommunitiesPreview({
           <CommunitiesView
             communities={communities}
             railColumns={PREVIEW_COLUMNS}
+            syndicates={PREVIEW_SYNDICATES}
           />
         </div>
       </TopBarProvider>
