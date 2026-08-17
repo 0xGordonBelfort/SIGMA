@@ -1188,13 +1188,26 @@ export function NewLiveRoomPreview({
     predictionArm !== null &&
     liveDeckMarket !== null &&
     predictionArm.marketId === liveDeckMarket.id;
-  // Retire an arm the moment its market is no longer the live subject —
-  // hygiene, mirroring the token arm's own effect below.
+  /* DEFAULT TO THE LEADER (founder 2026-08-17: "automatically select the
+     outcome that's currently in the lead as the default"). Opening a market
+     arms its leading side; an explicit YES/NO choice on the SAME market is
+     kept; moving to another market (or off markets) re-defaults / clears.
+     ⚠️ This deliberately relaxes the "spend state only by deliberate tap"
+     bolt rule for predictions, by founder instruction — the default arm is
+     the product's ask, and the armed bolt announces itself in the outcome's
+     own color. */
   useEffect(() => {
+    if (!liveDeckMarket) {
+      setPredictionArm(null);
+      return;
+    }
     setPredictionArm((k) =>
-      k === null || (liveDeckMarket && k.marketId === liveDeckMarket.id)
+      k && k.marketId === liveDeckMarket.id
         ? k
-        : null
+        : {
+            marketId: liveDeckMarket.id,
+            side: liveDeckMarket.yesPct >= 50 ? "yes" : "no",
+          }
     );
   }, [liveDeckMarket]);
 

@@ -4555,12 +4555,15 @@ function MarketBetView({
      past it, complement arithmetic resumes and the lines can never disagree.
      The ramp renders only on the All view: a windowed frame is mid-history,
      where a floor-start would claim the odds were once 0 at that moment. */
+  /* Founder 2026-08-17 (round two): the ramp renders on EVERY timeframe —
+     "they should consistently originate from the bottom left across all time
+     ranges". The earlier build skipped it on windowed frames as a
+     mid-history nicety; consistency of origin is the product's call and it
+     wins. The ramp is a presentation lead-in, not data: past it, every drawn
+     point is the series' own. */
   const { yesLine, noLine } = useMemo(() => {
     const win = Math.max(8, Math.ceil(dense.length * tf.frac));
     const core = dense.slice(-win);
-    if (tf.frac < 1) {
-      return { yesLine: core, noLine: core.map((v) => 100 - v) };
-    }
     const RAMP = Math.max(4, Math.round(core.length * 0.08));
     const ease = (t: number) => 1 - Math.pow(1 - t, 2);
     const ramp = (to: number) =>
