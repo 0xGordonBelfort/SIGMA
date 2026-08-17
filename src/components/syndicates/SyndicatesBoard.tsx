@@ -27,6 +27,7 @@ import { CommunityArt } from "@/components/communities/CommunityArt";
 import { CommunitySpark } from "@/components/communities/CommunitySpark";
 import {
   formatPnlUsd,
+  pct24hFor,
   pnlForTimeframe,
   SYNDICATE_MAX_MEMBERS,
   SYNDICATE_TIMEFRAMES,
@@ -99,6 +100,35 @@ function MemberStack({
           {extra}+
         </span>
       )}
+    </span>
+  );
+}
+
+/** Ticker-style 24h delta beside a row's PNL. Kills the parent money
+ *  glow (textShadow inherits) so a red day never wears a green halo. */
+function Delta24h({ s, isNew }: { s: SyndicateVM; isNew: boolean }) {
+  if (isNew) {
+    return (
+      <span
+        className="ml-1.5 text-[11px] font-semibold text-ink-500"
+        style={{ textShadow: "none" }}
+      >
+        —
+      </span>
+    );
+  }
+  const pct = pct24hFor(s);
+  const up = pct >= 0;
+  return (
+    <span
+      className={cn(
+        "ml-1.5 text-[11px] font-extrabold tabular-nums",
+        up ? "text-green-300" : "text-rose-300"
+      )}
+      style={{ textShadow: "none" }}
+      title="24h change"
+    >
+      {up ? "▲" : "▼"} {Math.abs(pct).toFixed(1)}%
     </span>
   );
 }
@@ -242,10 +272,10 @@ function BoardRow({
             )}
             style={pnlGlow(value, isNew)}
           >
-            {formatPnlUsd(value)}
-            <span className="ml-1 text-[10px] font-semibold text-ink-500">
-              {"P&L"}
-            </span>
+            {/* "PNL" rides INSIDE the money span so it is pixel-identical
+                in size, font and color to the amount (founder spec). */}
+            {formatPnlUsd(value)} PNL
+            <Delta24h s={s} isNew={isNew} />
           </span>
           <span className="mt-1 flex justify-end">
             <MemberStack syndicate={s} size={16} max={3} />
@@ -279,6 +309,12 @@ export function SyndicatesBoard({
   const podium = ranked.slice(0, 3);
   const rest = ranked.slice(3);
 
+  // "My Syndicate" — the viewer's own (best-ranked locally created) crew,
+  // surfaced in its own section at the top of the tab. Hidden entirely
+  // when they aren't in one.
+  const mineIndex = ranked.findIndex((r) => r.s.isLocal);
+  const mine = mineIndex >= 0 ? ranked[mineIndex] : null;
+
   if (ranked.length === 0) {
     return (
       <div className="mx-auto flex w-full max-w-[720px] flex-col items-center justify-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/40 py-16 text-center">
@@ -302,6 +338,52 @@ export function SyndicatesBoard({
 
   return (
     <div className="mx-auto w-full max-w-[920px]">
+      {/* My Syndicate — the viewer's crew, rank and PNL (viewer-strip
+          green grammar from the diamond leaderboard). */}
+      {mine && (
+        <section className="mb-5" aria-label="My Syndicate">
+          <div className="mb-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ink-300">
+            My Syndicate
+          </div>
+          <div className="flex items-center gap-3 rounded-2xl border border-green-400/40 bg-green-500/[0.07] px-3.5 py-3">
+            <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+              <CommunityArt
+                ticker={mine.s.artSeed}
+                motif={mine.s.motif}
+                hue={mine.s.hue}
+                imageUrl={null}
+                tag="lb"
+              />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="min-w-0 truncate text-[14px] font-extrabold tracking-tight text-white">
+                  {mine.s.name}
+                </span>
+                {mine.s.isLocal && <NewChip />}
+              </span>
+              <span className="mt-0.5 block">
+                <MembersLine count={mine.s.members.length} />
+              </span>
+            </span>
+            <span className="shrink-0 text-right">
+              <span className="block font-mono text-[10px] font-extrabold uppercase tracking-[0.14em] text-green-300">
+                Rank #{mineIndex + 1}
+              </span>
+              <span
+                className={cn(
+                  "mt-0.5 block font-mono text-[13px] font-extrabold tabular-nums",
+                  pnlClasses(mine.value, mine.s.isLocal === true)
+                )}
+                style={pnlGlow(mine.value, mine.s.isLocal === true)}
+              >
+                {formatPnlUsd(mine.value)} PNL
+              </span>
+            </span>
+          </div>
+        </section>
+      )}
+
       {/* Head — title + New chip + timeframe pills */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 className="text-[20px] font-black leading-none tracking-tight text-white">
@@ -355,8 +437,9 @@ export function SyndicatesBoard({
       </div>
 
       {/* The rest of the field — flat dense list, straight under the
-          podium (the Your-rank strip that used to sit between them was
-          founder-removed 2026-08-17: it split the Top 3 from the field). */}
+          podium. Nothing sits between them by founder direction (the old
+          Your-rank strip split the Top 3 from the field); the viewer's
+          own crew lives in the My Syndicate section at the top instead. */}
       {rest.length > 0 && (
         <ol className="mt-5 space-y-0.5">
           {rest.map((r, i) => (
