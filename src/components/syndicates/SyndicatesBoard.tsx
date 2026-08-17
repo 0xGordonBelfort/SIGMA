@@ -243,6 +243,9 @@ function BoardRow({
             style={pnlGlow(value, isNew)}
           >
             {formatPnlUsd(value)}
+            <span className="ml-1 text-[10px] font-semibold text-ink-500">
+              {"P&L"}
+            </span>
           </span>
           <span className="mt-1 flex justify-end">
             <MemberStack syndicate={s} size={16} max={3} />
@@ -275,10 +278,6 @@ export function SyndicatesBoard({
   );
   const podium = ranked.slice(0, 3);
   const rest = ranked.slice(3);
-
-  // "Your rank" — the best-placed syndicate created in this browser.
-  const yourIndex = ranked.findIndex((r) => r.s.isLocal);
-  const yours = yourIndex >= 0 ? ranked[yourIndex] : null;
 
   if (ranked.length === 0) {
     return (
@@ -355,46 +354,11 @@ export function SyndicatesBoard({
         ))}
       </div>
 
-      {/* Your rank strip */}
-      <div className="mt-3 flex items-center gap-3 rounded-xl border border-ink-700 bg-ink-800/60 px-3 py-2.5">
-        <Avatar src={null} alt="You" size={32} />
-        <span className="min-w-0 flex-1">
-          <span className="block text-[10.5px] font-bold uppercase tracking-wide text-ink-400">
-            Your rank
-          </span>
-          <span className="mt-px block font-mono text-[13px] font-extrabold tabular-nums text-white">
-            # {yours ? yourIndex + 1 : "–"}
-          </span>
-        </span>
-        {yours ? (
-          <span className="shrink-0 text-right">
-            <span className="block text-[10.5px] font-bold uppercase tracking-wide text-ink-400">
-              PnL
-            </span>
-            <span
-              className={cn(
-                "mt-px block font-mono text-[13px] font-extrabold tabular-nums",
-                pnlClasses(yours.value, yours.s.isLocal === true)
-              )}
-            >
-              {formatPnlUsd(yours.value)}
-            </span>
-          </span>
-        ) : (
-          <button
-            type="button"
-            onClick={onCreate}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-green-500 px-3.5 text-[12px] font-bold text-black transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97]"
-          >
-            <Plus size={13} strokeWidth={2.5} />
-            Start one
-          </button>
-        )}
-      </div>
-
-      {/* The rest of the field — flat dense list */}
+      {/* The rest of the field — flat dense list, straight under the
+          podium (the Your-rank strip that used to sit between them was
+          founder-removed 2026-08-17: it split the Top 3 from the field). */}
       {rest.length > 0 && (
-        <ol className="mt-2 space-y-0.5">
+        <ol className="mt-5 space-y-0.5">
           {rest.map((r, i) => (
             <BoardRow key={r.s.id} s={r.s} rank={i + 4} value={r.value} />
           ))}

@@ -313,7 +313,7 @@ export function CommunitiesView({
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-green-500 px-5 text-sm font-bold text-black shadow-[0_0_20px_-6px_rgba(74,222,128,0.55)] transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97]"
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-green-500 px-5 text-sm font-bold text-black shadow-[0_0_20px_-6px_rgba(74,222,128,0.55)] transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97]"
           >
             <Plus size={15} strokeWidth={2.5} />
             Create Syndicate
