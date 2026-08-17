@@ -196,6 +196,18 @@ const DEMO_SYNDICATES: SyndicateVM[] = [
     ageDays: 55,
   },
   {
+    id: "syn-exit-liquidity",
+    name: "Exit Liquidity",
+    tagline: "Someone has to be it.",
+    artSeed: "EXITLIQ",
+    motif: "wave",
+    hue: 125,
+    pnl7dUsd: 54_209.18,
+    pnl7dPct: 1.1,
+    members: crew("satsdealer", "leofounder", "kyokineticx", "chartsurgeon", "candlemath"),
+    ageDays: 20,
+  },
+  {
     id: "syn-rug-insurance",
     name: "Rug Insurance",
     tagline: "Underwriting degeneracy since day one.",
@@ -247,6 +259,18 @@ export function pnlForTimeframe(
         : 4.5 + rnd() * 6.5;
   // Re-derive cents so every window reads like a real running total.
   return Math.round(s.pnl7dUsd * mult) + Math.round(rnd() * 99) / 100;
+}
+
+/** Deterministic 24h % change per syndicate (the ticker-style delta shown
+ *  beside every board row's PNL, independent of the selected window).
+ *  Sign follows the crew's derived 24h dollar move; new local crews sit
+ *  at 0 until they have a history. */
+export function pct24hFor(s: SyndicateVM): number {
+  if (s.pnl7dUsd === 0) return 0;
+  const rnd = mulberry32(seedFrom(`${s.id}-pct24h`));
+  const magnitude = 0.6 + rnd() * 16;
+  const sign = pnlForTimeframe(s, "24h") >= 0 ? 1 : -1;
+  return Math.round(sign * magnitude * 10) / 10;
 }
 
 /** Signed full-precision USD (the reference grammar): +$2,412,386.42. */
