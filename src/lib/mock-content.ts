@@ -186,10 +186,11 @@ function audience(
   };
 }
 
-/** 22 audience-only personas. Mix of plain handles, founder-style
+/** 31 audience-only personas. Mix of plain handles, founder-style
  *  handles, and crypto-flavoured ones so the grid reads like a real
  *  cross-section of Sigma. A handful carry org / founder badges so
- *  the BadgeRow inside tiles isn't always empty. */
+ *  the BadgeRow inside tiles isn't always empty; the trailing nine
+ *  verified traders exist for the Syndicates member pool. */
 export const EXTRA_AUDIENCE: MockAudiencePersona[] = [
   audience("nightcap", "Sam"),
   audience("miradev", "Mira", [DELTA_BADGE]),
@@ -213,6 +214,19 @@ export const EXTRA_AUDIENCE: MockAudiencePersona[] = [
   audience("amaribuilds", "Amari"),
   audience("orinwrites", "Orin"),
   audience("kestrelco", "Kestrel", [FOUNDER_BADGE]),
+  // Verified-trader block (gold check) — added for the Syndicates member
+  // pool: a Syndicate can only be formed from Verified Badge holders, and
+  // the pre-existing cast carried just five gold checks. Same audience()
+  // shape, so every other EXTRA_AUDIENCE surface picks them up too.
+  audience("satsdealer", "Sats Dealer", [FOUNDER_BADGE]),
+  audience("candlemath", "Candle Math", [FOUNDER_BADGE]),
+  audience("perpqueen", "Perp Queen", [FOUNDER_BADGE]),
+  audience("basisbaron", "Basis Baron", [FOUNDER_BADGE]),
+  audience("chartsurgeon", "Chart Surgeon", [FOUNDER_BADGE]),
+  audience("orderflow_ori", "Ori Flow", [FOUNDER_BADGE]),
+  audience("greeksgreta", "Greta Greeks", [FOUNDER_BADGE]),
+  audience("fundingphil", "Funding Phil", [FOUNDER_BADGE]),
+  audience("wickhunterx", "Wick Hunter", [FOUNDER_BADGE]),
 ];
 
 /* ─── Helpers ─────────────────────────────────────────────────────── */
