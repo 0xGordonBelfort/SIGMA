@@ -57,6 +57,9 @@ import {
   Repeat2,
   Quote,
   Send,
+  Globe,
+  ExternalLink,
+  GraduationCap,
   Pin,
   PictureInPicture2,
   Heart,
@@ -98,6 +101,8 @@ import {
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { TokenCalloutsPanel } from "@/components/liveroom/content/ContentSlot";
 import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
+import { SocialIcon, XLogo } from "@/components/launchpad/TerminalTokenRow";
+import { terminalLinks } from "@/lib/terminal/source";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 import {
@@ -2578,14 +2583,29 @@ function CueLcd({
 }
 
 // 16px square-rounded creator chip — painted letter avatar, matching the artifact.
-function CueAvatar({ name, hue }: { name: string; hue: number }) {
+function CueAvatar({
+  name,
+  hue,
+  sizePx = 16,
+}: {
+  name: string;
+  hue: number;
+  /** 16 everywhere it always was; the creator-token bubble passes 18
+   *  (founder 2026-08-17: "+10–15%"). */
+  sizePx?: number;
+}) {
   return (
     <span
-      className="relative block h-4 w-4 shrink-0 overflow-hidden rounded-[4px]"
-      style={{
-        background: `linear-gradient(135deg, hsl(${hue},22%,18%), hsl(${hue},18%,9%))`,
-      }}
+      style={{ width: sizePx, height: sizePx }}
+      className="relative block shrink-0 overflow-hidden rounded-[4px]"
     >
+      <span
+        aria-hidden
+        className="absolute inset-0"
+        style={{
+          background: `linear-gradient(135deg, hsl(${hue},22%,18%), hsl(${hue},18%,9%))`,
+        }}
+      />
       <span
         className="absolute inset-0 grid place-items-center text-[9px] font-black leading-none"
         style={{ color: `hsla(${hue},65%,62%,.95)` }}
@@ -3309,26 +3329,48 @@ function TokenBubble({
   const vm = launchToTokenCueVM(launch);
   const up = launch.change24h >= 0;
   const open = () => onOpen({ kind: "token", launch, tone });
+  /* Creator-diamond destination — measured off the chip at tap time. */
+  const creatorChipRef = useRef<HTMLSpanElement>(null);
+  const art = (
+    <span className="relative block h-[38px] w-[38px] overflow-hidden rounded-lg bg-black">
+      <CueCardArt
+        ticker={vm.ticker}
+        motif={vm.motif}
+        hue={vm.hue}
+        imageUrl={vm.imageUrl}
+        tag="thumb"
+      />
+    </span>
+  );
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={open}
+      onClick={(e) => {
+        // Portal guard — the hover bubbles' cards live on document.body but
+        // their clicks propagate along the REACT tree back to here.
+        if (!e.currentTarget.contains(e.target as Node)) return;
+        open();
+      }}
       onKeyDown={bubbleKeydown(open)}
       aria-label={`${launch.name}, $${launch.ticker}`}
       className={DECK_BUBBLE}
     >
-      {/* identity line — art · name · muted ticker · status · ⋮ */}
+      {/* identity line — art · name · muted ticker · status icons · ⋮ */}
       <div className="flex items-center gap-2">
-        <span className="relative block h-[38px] w-[38px] shrink-0 overflow-hidden rounded-lg bg-black">
-          <CueCardArt
-            ticker={vm.ticker}
-            motif={vm.motif}
-            hue={vm.hue}
-            imageUrl={vm.imageUrl}
-            tag="thumb"
-          />
-        </span>
+        {isPresale ? (
+          <span className="shrink-0">{art}</span>
+        ) : (
+          /* Hover the art → creator profile preview w/ Follow (founder
+             2026-08-17). Preview only — a CLICK still falls through and
+             opens the token detail. */
+          <CreatorProfileHoverBubble
+            creator={{ handle: launch.creator, avatarUrl: null, isReal: true }}
+            className="shrink-0"
+          >
+            {art}
+          </CreatorProfileHoverBubble>
+        )}
         <span className="min-w-0 flex items-baseline gap-1.5">
           <span className="truncate text-[15px] font-extrabold text-white">
             {launch.name}
@@ -3340,7 +3382,61 @@ function TokenBubble({
         <span className="ml-auto shrink-0 text-[10px] font-bold uppercase tracking-wide text-ink-500">
           {isPresale ? "Presale" : launch.isLive ? "Live" : ""}
         </span>
-        <InlineMenuButton onMenu={onMenu} />
+        {/* ── STATUS ICONS, LEFT OF THE ⋮ (founder 2026-08-17): the trenches
+            row's own SocialIcon/XLogo components, not lookalikes. Rendered
+            from what the LAUNCH actually carries — graduated cap on phase,
+            Σ → the token's community, X/Telegram derived exactly the way the
+            trenches derives them, Globe only when a website was set. No
+            golden-hour icon here: that flag lives on Terminal board entries,
+            and this launch object has no such field to read. */}
+        {!isPresale && (
+          <span
+            className="flex shrink-0 items-center gap-1"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {launch.phase === "graduated" && (
+              <span
+                title="Graduated"
+                aria-label="Graduated"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/30"
+              >
+                <GraduationCap size={12} />
+              </span>
+            )}
+            <SocialIcon
+              icon={<span className="text-[11px] font-black leading-none">Σ</span>}
+              label={`$${launch.ticker} community`}
+              href={terminalLinks.community(launch.mint)}
+            />
+            <SocialIcon
+              icon={<XLogo size={11} />}
+              label="X / Twitter"
+              href={launch.socials?.twitter ?? terminalLinks.twitter(launch.creator)}
+            />
+            <SocialIcon
+              icon={<Send size={12} />}
+              label="Telegram"
+              href={launch.socials?.telegram ?? `https://t.me/${launch.creator}`}
+            />
+            {launch.socials?.website && (
+              <SocialIcon
+                icon={<Globe size={12} className="text-sky-300" />}
+                label="Website"
+                href={
+                  /^https?:\/\//i.test(launch.socials.website)
+                    ? launch.socials.website
+                    : `https://${launch.socials.website}`
+                }
+              />
+            )}
+            <SocialIcon
+              icon={<ExternalLink size={12} />}
+              label="Solscan"
+              href={terminalLinks.solscanToken(launch.mint)}
+            />
+          </span>
+        )}
+        <InlineMenuButton onMenu={onMenu} frameless={!isPresale} />
       </div>
       {/* figures — hero large, context beside it, verdict pill right */}
       <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -3382,21 +3478,51 @@ function TokenBubble({
           {pct}%
         </span>
       </div>
-      {/* bottom — live ♥/◆ stats left, creator chip bottom-right (the
-          callout's caller position) */}
-      <div className="mt-1.5 flex items-center gap-2">
-        <CueStats
-          id={launch.mint}
-          hearts={heartsFor(launch)}
-          diamonds={diamondsFor(launch)}
-        />
-        <span className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5">
-          <CueAvatar name={launch.creator} hue={vm.hue} />
-          <span className="truncate text-[11.5px] font-extrabold text-green-300">
-            @{launch.creator}
+      {/* ── BOTTOM. Creator tab (founder 2026-08-17): chip bottom-LEFT with
+          the avatar one size up and its own hover-preview, bare heart
+          bottom-RIGHT — the diamond explosion still fires (user + creator
+          legs) but NO count is shown. Presales keep the ♥/◆ stats row they
+          shipped with until asked. */}
+      {isPresale ? (
+        <div className="mt-1.5 flex items-center gap-2">
+          <CueStats
+            id={launch.mint}
+            hearts={heartsFor(launch)}
+            diamonds={diamondsFor(launch)}
+          />
+          <span className="ml-auto inline-flex min-w-0 shrink items-center gap-1.5">
+            <CueAvatar name={launch.creator} hue={vm.hue} />
+            <span className="truncate text-[11.5px] font-extrabold text-green-300">
+              @{launch.creator}
+            </span>
           </span>
-        </span>
-      </div>
+        </div>
+      ) : (
+        <div className="mt-1.5 flex items-center gap-2">
+          <CreatorProfileHoverBubble
+            creator={{ handle: launch.creator, avatarUrl: null, isReal: true }}
+            className="inline-flex min-w-0 shrink items-center gap-1.5"
+          >
+            <span
+              ref={creatorChipRef}
+              className="inline-flex min-w-0 items-center gap-1.5"
+            >
+              {/* 16 → 18px (+12.5%). */}
+              <CueAvatar name={launch.creator} hue={vm.hue} sizePx={18} />
+              <span className="truncate text-[11.5px] font-extrabold text-green-300">
+                @{launch.creator}
+              </span>
+            </span>
+          </CreatorProfileHoverBubble>
+          <span className="ml-auto shrink-0">
+            <BubbleHeart
+              id={launch.mint}
+              creatorRef={creatorChipRef}
+              label={`$${launch.ticker}`}
+            />
+          </span>
+        </div>
+      )}
     </div>
   );
 }
