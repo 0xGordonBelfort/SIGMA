@@ -3973,14 +3973,22 @@ function CalloutHeartButton({
   calloutId,
   handle,
   canPersist,
+  initialHearts,
 }: {
   calloutId: string;
   handle: string;
   canPersist: boolean;
+  /** Baseline count off the wire (Callout.heartCount / the demo seed).
+   *  Null when the wire predates the field — the count is then simply not
+   *  printed rather than shown as a fabricated 0. */
+  initialHearts: number | null;
 }) {
   const rewards = useDiamondRewards();
   const btnRef = useRef<HTMLButtonElement>(null);
   const [hearted, setHearted] = useState(false);
+  // Optimistic +1 on the reader's own tap — the server's increment rides the
+  // same POST the tap already sends.
+  const count = initialHearts != null ? initialHearts + (hearted ? 1 : 0) : null;
 
   const fire = () => {
     if (hearted) return;
@@ -4032,7 +4040,7 @@ function CalloutHeartButton({
       title={hearted ? "Hearted" : "Heart this call"}
       data-testid="callout-heart"
       className={cn(
-        "shrink-0 inline-flex items-center justify-center h-6 w-6 rounded-md transition",
+        "shrink-0 inline-flex items-center justify-center h-6 px-1.5 rounded-md transition",
         hearted
           ? "text-rose-300"
           : "text-ink-500 hover:text-rose-300 hover:bg-white/[0.06]"
@@ -4041,6 +4049,11 @@ function CalloutHeartButton({
       <span className="inline-flex">
         <Heart size={13} fill={hearted ? "currentColor" : "none"} />
       </span>
+      {count != null && (
+        <span className="ml-1 text-[11px] font-bold tabular-nums leading-none">
+          {count}
+        </span>
+      )}
     </button>
   );
 }
@@ -4591,6 +4604,7 @@ export function TokenCalloutsPanel({
                   <CalloutHeartButton
                     calloutId={c.key}
                     handle={handle}
+                    initialHearts={c.hearts}
                     // Demo rows come back with `demo-callout-…` ids that match
                     // no Callout row; hearting one must never POST, or a
                     // fabricated caller would mint real diamonds.
