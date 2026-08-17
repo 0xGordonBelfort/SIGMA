@@ -180,7 +180,7 @@ function PodiumCard({
             ticker={s.artSeed}
             motif={s.motif}
             hue={s.hue}
-            imageUrl={null}
+            imageUrl={s.imageUrl ?? null}
             tag="podium"
           />
         </div>
@@ -256,7 +256,7 @@ function BoardRow({
             ticker={s.artSeed}
             motif={s.motif}
             hue={s.hue}
-            imageUrl={null}
+            imageUrl={s.imageUrl ?? null}
             tag="lb"
           />
         </span>
@@ -356,7 +356,7 @@ export function SyndicatesBoard({
                 ticker={mine.s.artSeed}
                 motif={mine.s.motif}
                 hue={mine.s.hue}
-                imageUrl={null}
+                imageUrl={mine.s.imageUrl ?? null}
                 tag="lb"
               />
             </span>
