@@ -678,7 +678,13 @@ export function DockColumn({
               <DockStation />
             </div>
             {dockOverride != null && (
-              <div data-testid="dock-semi-view">{dockOverride}</div>
+              // h-full/min-h-0: the shell is the fixed-height box — an
+              // auto-height host collapses every h-full panel inside it
+              // (natural-height content overflowing the shell is what
+              // clipped the leaderboard's dev-wallet footer).
+              <div data-testid="dock-semi-view" className="h-full min-h-0">
+                {dockOverride}
+              </div>
             )}
           </div>
         </div>
