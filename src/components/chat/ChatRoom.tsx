@@ -896,7 +896,9 @@ export function ChatRoom({
           <button
             type="button"
             onClick={livePin.onJoin}
-            className="flex w-full items-center gap-2.5 rounded-xl border border-green-400/50 bg-green-500/[0.1] px-3.5 py-2 text-left transition-colors hover:bg-green-500/[0.16]"
+            // Founder 2026-08-18: the live bar wears the same surface as
+            // the other strip bubbles — no border, green lettering only.
+            className="flex w-full items-center gap-2.5 rounded-xl bg-ink-900/80 px-3.5 py-2 text-left backdrop-blur-sm transition-colors hover:bg-ink-900"
           >
             <span className="relative flex h-2 w-2 shrink-0">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" />
@@ -906,7 +908,7 @@ export function ChatRoom({
               <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300">
                 Creator is Live
               </span>
-              <span className="block truncate text-[12.5px] font-semibold text-white">
+              <span className="block truncate text-[12.5px] font-semibold text-green-300">
                 {livePin.label}
               </span>
             </span>
