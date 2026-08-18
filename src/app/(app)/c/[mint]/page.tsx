@@ -14,6 +14,8 @@ import { checkCommunityAccessForUser } from "@/lib/communities/gate";
 import { CommunityPage } from "@/components/communities/CommunityPage";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
+import { demoExtrasFor } from "@/lib/communities/demo";
+import { getPersonaByHandle } from "@/lib/mock-content";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +34,11 @@ export default async function TokenCommunityPage({
       name: true,
       ticker: true,
       imageUrl: true,
+      marketCapUsd: true,
+      change24hPct: true,
+      createdById: true,
+      creatorAddress: true,
+      createdBy: { select: { username: true, avatarUrl: true } },
       community: {
         select: { id: true, gateMint: true, minHoldRaw: true, memberCount: true },
       },
@@ -50,6 +57,9 @@ export default async function TokenCommunityPage({
       ? [...demoFairLaunches(), ...demoPresales()].find((l) => l.mint === mint)
       : undefined;
     if (!demoLaunch) notFound();
+    // Creator identity + metrics for the room header — same resolution the
+    // discovery cards use (the persona cast resolves real /profile pages).
+    const persona = getPersonaByHandle(demoLaunch.creator);
 
     // Access is granted rather than gate-checked: there is no real token to
     // hold, so a gate check would always deny and the demo would show a
@@ -68,6 +78,13 @@ export default async function TokenCommunityPage({
         hasWallet
         balanceRaw="0"
         joined={false}
+        creator={{
+          handle: demoLaunch.creator,
+          avatarUrl: demoLaunch.mockHost?.avatarUrl ?? persona?.avatarUrl ?? null,
+          isReal: persona != null,
+        }}
+        marketCapUsd={demoLaunch.marketCapUsd ?? null}
+        change24hPct={demoLaunch.change24h ?? 0}
         // No Community row exists for a synthesized mint (and the upsert below
         // is deliberately out of reach here), so POST/DELETE …/join would 404.
         // The page says so rather than rolling back a fake join.
@@ -117,6 +134,36 @@ export default async function TokenCommunityPage({
       hasWallet={access.hasWallet}
       balanceRaw={access.balanceRaw}
       joined={joined}
+      // Creator identity in descending order of truth — the discovery
+      // cards' exact rules (Sigma owner → on-chain wallet, truncated →
+      // DEMO_MODE demo handle → empty ⇒ "Creator unknown").
+      creator={
+        launch.createdBy
+          ? {
+              handle: launch.createdBy.username,
+              avatarUrl: launch.createdBy.avatarUrl,
+              isReal: true,
+            }
+          : launch.creatorAddress
+            ? {
+                handle: `${launch.creatorAddress.slice(0, 4)}…${launch.creatorAddress.slice(-4)}`,
+                avatarUrl: null,
+                isReal: false,
+              }
+            : DEMO_MODE
+              ? {
+                  handle: demoExtrasFor(launch.ticker).demoHandle,
+                  avatarUrl: null,
+                  isReal: false,
+                }
+              : { handle: "", avatarUrl: null, isReal: false }
+      }
+      marketCapUsd={
+        launch.marketCapUsd != null ? Number(launch.marketCapUsd) : null
+      }
+      change24hPct={
+        launch.change24hPct != null ? Number(launch.change24hPct) : 0
+      }
     />
   );
 }
