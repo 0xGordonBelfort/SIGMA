@@ -214,23 +214,28 @@ function MessageRow({
   // heart.
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressFired = useRef(false);
-  // Rows near the TOP of the scroller clip an upward popup (overflow-y
-  // clips both axes) — measure the headroom above the anchor at open time
-  // against what THIS popup needs, and drop it DOWN when it won't fit.
-  const [dropDown, setDropDown] = useState(false);
+  // Rows near the TOP of the scroller clip an upward popup, and anchors
+  // near the RIGHT edge clip a left-anchored one (overflow-y clips both
+  // axes) — measure the room around the anchor at open time against what
+  // THIS popup needs and flip whichever side won't fit.
+  const [popupPos, setPopupPos] = useState({ down: false, right: false });
   const measureDrop = (el: HTMLElement | null, needAbove: number) => {
     const scroller = el?.closest("[data-chat-scroll]");
     if (!el || !scroller) return;
-    setDropDown(
-      el.getBoundingClientRect().top - scroller.getBoundingClientRect().top <
-        needAbove
-    );
+    const er = el.getBoundingClientRect();
+    const sr = scroller.getBoundingClientRect();
+    setPopupPos({
+      down: er.top - sr.top < needAbove,
+      right: sr.right - er.left < 208,
+    });
   };
   const startPress = (el: HTMLElement) => {
     longPressFired.current = false;
-    measureDrop(el, 130);
     pressTimer.current = setTimeout(() => {
+      // Measure only when the press COMPLETES — a plain heart tap must
+      // not restyle a sibling menu that is reading the shared position.
       longPressFired.current = true;
+      measureDrop(el, 130);
       onMenu("emoji");
     }, 450);
   };
@@ -278,7 +283,10 @@ function MessageRow({
               {canModerateUser ? (
                 <button
                   type="button"
-                  onClick={() => onMenu(menuOpen === "user" ? null : "user")}
+                  onClick={(e) => {
+                    measureDrop(e.currentTarget, 130);
+                    onMenu(menuOpen === "user" ? null : "user");
+                  }}
                   aria-label={`Moderate @${m.handle}`}
                   className="block transition hover:-translate-y-px"
                 >
@@ -298,7 +306,22 @@ function MessageRow({
                 />
               )}
               {menuOpen === "user" && (
-                <div role="menu" className={cn("absolute bottom-8 left-0", MENU_PANEL_CLASS)}>
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => onMenu(null)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                <div
+                  role="menu"
+                  className={cn(
+                    "absolute left-0",
+                    popupPos.down ? "top-8" : "bottom-8",
+                    MENU_PANEL_CLASS
+                  )}
+                >
                   <button type="button" role="menuitem" onClick={() => onKick(m)} className={MENU_ITEM_CLASS}>
                     Kick @{m.handle.slice(0, 10)}
                   </button>
@@ -306,6 +329,7 @@ function MessageRow({
                     Ban @{m.handle.slice(0, 10)}
                   </button>
                 </div>
+                </>
               )}
             </span>
           ) : (
@@ -407,10 +431,13 @@ function MessageRow({
               <div
                 role="menu"
                 aria-label="React with an emoji"
+                // w-max is load-bearing: an absolute box shrink-to-fits
+                // against its tiny anchor span otherwise, collapsing the
+                // 6 grid tracks to ~1px and piling the emojis up.
                 className={cn(
-                  "absolute z-30 grid grid-cols-6 gap-0.5 rounded-2xl border border-ink-600 bg-ink-800 p-1.5 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
-                  dropDown ? "top-8" : "bottom-8",
-                  mine ? "right-0 lg:left-0 lg:right-auto" : "left-0"
+                  "absolute z-30 grid w-max grid-cols-6 gap-0.5 rounded-2xl border border-ink-600 bg-ink-800 p-1.5 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
+                  popupPos.down ? "top-8" : "bottom-8",
+                  popupPos.right ? "right-0" : "left-0"
                 )}
               >
                 {[...REACTION_EMOJIS, "💎"].map((emoji) => (
@@ -456,12 +483,20 @@ function MessageRow({
             <MoreHorizontal size={13} />
           </button>
           {menuOpen === "actions" && (
+            <>
+              <button
+                type="button"
+                aria-label="Close menu"
+                onClick={() => onMenu(null)}
+                className="fixed inset-0 z-20 cursor-default"
+                tabIndex={-1}
+              />
             <div
               role="menu"
               className={cn(
                 "absolute",
-                dropDown ? "top-8" : "bottom-8",
-                mine ? "right-0 lg:left-0 lg:right-auto" : "left-0",
+                popupPos.down ? "top-8" : "bottom-8",
+                popupPos.right ? "right-0" : "left-0",
                 MENU_PANEL_CLASS
               )}
             >
@@ -488,6 +523,7 @@ function MessageRow({
                 </>
               )}
             </div>
+            </>
           )}
         </span>
       </div>

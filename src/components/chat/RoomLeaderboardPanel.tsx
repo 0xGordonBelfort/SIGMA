@@ -113,6 +113,9 @@ export function RoomLeaderboardPanel({
   };
 }) {
   const [shareFor, setShareFor] = useState<string | null>(null);
+  // Rows near the BOTTOM of the list scroller clip a downward menu
+  // (overflow clips both axes) — measure at open time and flip UP there.
+  const [shareUp, setShareUp] = useState(false);
   const [activityMode, setActivityMode] = useState<
     "call" | "calls" | "buysSells"
   >(composeCall ? "call" : "buysSells");
@@ -234,9 +237,16 @@ export function RoomLeaderboardPanel({
               <span className="relative shrink-0">
                 <button
                   type="button"
-                  onClick={() =>
-                    setShareFor(shareFor === r.handle ? null : r.handle)
-                  }
+                  onClick={(e) => {
+                    const scroller = e.currentTarget.closest("ol");
+                    if (scroller) {
+                      const room =
+                        scroller.getBoundingClientRect().bottom -
+                        e.currentTarget.getBoundingClientRect().bottom;
+                      setShareUp(room < 175);
+                    }
+                    setShareFor(shareFor === r.handle ? null : r.handle);
+                  }}
                   aria-label={`Share @${r.handle}'s row`}
                   className="grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 transition hover:bg-white/10 hover:text-white"
                 >
@@ -253,7 +263,11 @@ export function RoomLeaderboardPanel({
                     />
                     <div
                       role="menu"
-                      className={cn("absolute right-0 top-7", MENU_PANEL_CLASS)}
+                      className={cn(
+                        "absolute right-0",
+                        shareUp ? "bottom-7" : "top-7",
+                        MENU_PANEL_CLASS
+                      )}
                     >
                       {["Repost", "Quote post", "Send via DM", "Copy link"].map(
                         (label) => (
