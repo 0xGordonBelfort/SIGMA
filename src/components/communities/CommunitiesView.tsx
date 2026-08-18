@@ -10,6 +10,7 @@ import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useRouter } from "next/navigation";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
@@ -188,13 +189,16 @@ export function CommunitiesView({
   // tabs must not re-close it), and while OPEN the Top Communities panel
   // moves INTO the dock (the PredictionMarketsPageLayout dockOverride
   // pattern) — the in-page right rail hides so the grid takes the width.
-  const { setDockExtended, setDockOverride, dockExtended } = useDockUx();
+  const { setDockExtended, setDockOverride, dockExtended, providerPresent } =
+    useDockUx();
   const wideDesktop = useWideDesktop();
   useEffect(() => {
     setDockExtended(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const railInDock = wideDesktop && dockExtended;
+  // providerPresent: the no-provider preview fallback reads extended=true
+  // with no dock column — never switch to the dock-open layout there.
+  const railInDock = wideDesktop && dockExtended && providerPresent;
   const router = useRouter();
   // Gated-community "peek" (founder 2026-08-18): clicking a token-gated
   // card does NOT enter the chat — it opens the dock with the token's
@@ -501,8 +505,10 @@ export function CommunitiesView({
         {/* ── Grid + right rail ──────────────────────────────────────── */}
         <div
           className={cn(
-            "grid items-start gap-5",
-            !railInDock && "min-[1080px]:grid-cols-[minmax(0,1fr)_320px]"
+            "grid items-start",
+            railInDock
+              ? "gap-5"
+              : "gap-5 min-[1080px]:gap-8 min-[1080px]:grid-cols-[minmax(0,1fr)_320px]"
           )}
         >
           {empty ? (
@@ -528,7 +534,18 @@ export function CommunitiesView({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
+            <div
+              className={
+                railInDock
+                  ? // The For You Creators tab's EXACT dock-open grammar
+                    // (founder 2026-08-18): 3-up, cards shrink to fit
+                    // beside the station.
+                    CUE_GRID_3COL_CLASS
+                  : // Dock closed — the locked v9 auto-fill (reads 4-wide
+                    // at desktop beside the 320px rail).
+                    "grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-4 gap-y-6"
+              }
+            >
               {visible.map((c) => (
                 <CommunityGridCard
                   key={c.mint}

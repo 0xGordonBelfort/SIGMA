@@ -37,6 +37,11 @@ import {
 interface DockUxValue {
   /** Whether the Docking Station column is extended (visible). */
   dockExtended: boolean;
+  /** False when read through the no-provider fallback (standalone preview
+   *  shells) — layout that depends on a REAL dock column must gate on
+   *  this, or the fallback's `dockExtended: true` fakes an open dock that
+   *  isn't there. */
+  providerPresent: boolean;
   setDockExtended: (v: boolean) => void;
   toggleDock: () => void;
   /** Round 35 (item 4): a PAGE-requested dock column — the Terminal's
@@ -78,6 +83,7 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       dockExtended,
+      providerPresent: true,
       setDockExtended,
       toggleDock: () => setDockExtended(!dockExtended),
       pageDock,
@@ -92,6 +98,7 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
 
 const NO_PROVIDER_FALLBACK: DockUxValue = {
   dockExtended: true,
+  providerPresent: false,
   setDockExtended: () => {},
   toggleDock: () => {},
   pageDock: false,
