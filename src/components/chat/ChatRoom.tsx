@@ -31,6 +31,7 @@ import {
   Heart,
   ImagePlus,
   Loader2,
+  Headphones,
   MoreHorizontal,
   MoreVertical,
   Paperclip,
@@ -46,6 +47,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import {
   appendRoomMessage,
   banRoomUser,
+  ensureRoomLivePin,
   loadRoomState,
   recordRoomDiamonds,
   recordRoomHeart,
@@ -53,6 +55,7 @@ import {
   removeRoomMessage,
   seededHeartsFor,
   seedRoomHistory,
+  setRoomLivePinHidden,
   setRoomPin,
   type ChatAuthorVM,
   type ChatMessageVM,
@@ -211,8 +214,21 @@ function MessageRow({
   // heart.
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressFired = useRef(false);
-  const startPress = () => {
+  // Rows near the TOP of the scroller clip an upward popup (overflow-y
+  // clips both axes) — measure the headroom above the anchor at open time
+  // against what THIS popup needs, and drop it DOWN when it won't fit.
+  const [dropDown, setDropDown] = useState(false);
+  const measureDrop = (el: HTMLElement | null, needAbove: number) => {
+    const scroller = el?.closest("[data-chat-scroll]");
+    if (!el || !scroller) return;
+    setDropDown(
+      el.getBoundingClientRect().top - scroller.getBoundingClientRect().top <
+        needAbove
+    );
+  };
+  const startPress = (el: HTMLElement) => {
     longPressFired.current = false;
+    measureDrop(el, 130);
     pressTimer.current = setTimeout(() => {
       longPressFired.current = true;
       onMenu("emoji");
@@ -323,11 +339,6 @@ function MessageRow({
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
           {Object.keys(reactions).length > 0 && (
             <span className={cn("mt-0.5 flex flex-wrap gap-1", mine && "justify-end lg:justify-start")}>
-              {Object.entries(reactions).length > 3 && (
-                <span className="inline-flex items-center rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-bold tabular-nums text-ink-300 ring-1 ring-inset ring-white/10">
-                  +{Object.entries(reactions).length - 3}
-                </span>
-              )}
               {Object.entries(reactions).slice(0, 3).map(([emoji, count]) => (
                 <span
                   key={emoji}
@@ -341,6 +352,11 @@ function MessageRow({
                   )}
                 </span>
               ))}
+              {Object.entries(reactions).length > 3 && (
+                <span className="inline-flex items-center rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-bold tabular-nums text-ink-300 ring-1 ring-inset ring-white/10">
+                  +{Object.entries(reactions).length - 3}
+                </span>
+              )}
             </span>
           )}
         </div>
@@ -356,7 +372,7 @@ function MessageRow({
               }
               onHeart(m, e.currentTarget);
             }}
-            onPointerDown={startPress}
+            onPointerDown={(e) => startPress(e.currentTarget)}
             onPointerUp={endPress}
             onPointerLeave={endPress}
             onContextMenu={(e) => e.preventDefault()}
@@ -392,7 +408,8 @@ function MessageRow({
                 role="menu"
                 aria-label="React with an emoji"
                 className={cn(
-                  "absolute bottom-8 z-30 grid grid-cols-6 gap-0.5 rounded-2xl border border-ink-600 bg-ink-800 p-1.5 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
+                  "absolute z-30 grid grid-cols-6 gap-0.5 rounded-2xl border border-ink-600 bg-ink-800 p-1.5 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
+                  dropDown ? "top-8" : "bottom-8",
                   mine ? "right-0 lg:left-0 lg:right-auto" : "left-0"
                 )}
               >
@@ -425,7 +442,11 @@ function MessageRow({
         <span className="relative mb-1 shrink-0">
           <button
             type="button"
-            onClick={() => onMenu(menuOpen === "actions" ? null : "actions")}
+            onClick={(e) => {
+              // Admin menus run 5 items tall — need the full headroom.
+              measureDrop(e.currentTarget, isAdmin ? 250 : 140);
+              onMenu(menuOpen === "actions" ? null : "actions");
+            }}
             aria-label="Message actions"
             className={cn(
               "grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
@@ -438,7 +459,8 @@ function MessageRow({
             <div
               role="menu"
               className={cn(
-                "absolute bottom-8",
+                "absolute",
+                dropDown ? "top-8" : "bottom-8",
                 mine ? "right-0 lg:left-0 lg:right-auto" : "left-0",
                 MENU_PANEL_CLASS
               )}
@@ -536,7 +558,7 @@ export function ChatRoom({
   onEngagement?: (hearts: number, diamonds: number) => void;
   /** Creator-is-live special pin (founder 2026-08-18): a green bar at
    *  the top of the strip; clicking it joins the Live Space directly. */
-  livePin?: { label: string; onJoin: () => void };
+  livePin?: { label: string; listeners?: number; onJoin: () => void };
 }) {
   const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
@@ -619,28 +641,60 @@ export function ChatRoom({
         .sort((a, b) => (pinTimes[b.id] ?? 0) - (pinTimes[a.id] ?? 0)),
     [messages, pinTimes]
   );
+
+  // Founder 2026-08-18: ONE pin slot. The Creator-is-Live entry is a
+  // normal member of the pin stack, stamped when first seen — an admin
+  // pinning a message AFTER that moment covers it ("that's on them").
+  const [livePinMeta, setLivePinMeta] = useState<{
+    at: number;
+    hidden: boolean;
+  } | null>(null);
+  const liveActive = livePin !== undefined;
+  useEffect(() => {
+    if (liveActive) setLivePinMeta(ensureRoomLivePin(roomKey));
+    else setLivePinMeta(null);
+  }, [roomKey, liveActive]);
+  const liveShown = liveActive && livePinMeta !== null && !livePinMeta.hidden;
+  const pinStack = useMemo<
+    ({ kind: "msg"; m: ChatMessageVM; t: number } | { kind: "live"; t: number })[]
+  >(() => {
+    const entries: (
+      | { kind: "msg"; m: ChatMessageVM; t: number }
+      | { kind: "live"; t: number }
+    )[] = pinned.map((m) => ({ kind: "msg", m, t: pinTimes[m.id] ?? 0 }));
+    if (liveShown)
+      entries.push({ kind: "live", t: livePinMeta?.at ?? 0 });
+    return entries.sort((a, b) => b.t - a.t);
+  }, [pinned, pinTimes, liveShown, livePinMeta]);
   // Keep the cycling pointer valid as pins come and go.
   useEffect(() => {
-    if (pinnedIdx >= pinned.length) setPinnedIdx(0);
-  }, [pinned.length, pinnedIdx]);
+    if (pinnedIdx >= pinStack.length) setPinnedIdx(0);
+  }, [pinStack.length, pinnedIdx]);
 
   /** Telegram behavior: the bar shows ONE pin; clicking scrolls the feed
-   *  to that message (highlight flash) and advances to the next pin. */
+   *  to that message (highlight flash) and advances to the next pin. The
+   *  live entry has no message — its body click just cycles (Join chip
+   *  owns the join), or joins when it is the only pin. */
   const jumpToPinned = useCallback(() => {
-    if (pinned.length === 0) return;
-    const target = pinned[Math.min(pinnedIdx, pinned.length - 1)];
+    if (pinStack.length === 0) return;
+    const entry = pinStack[Math.min(pinnedIdx, pinStack.length - 1)];
+    if (entry.kind === "live") {
+      if (pinStack.length > 1) setPinnedIdx((i) => (i + 1) % pinStack.length);
+      else livePin?.onJoin();
+      return;
+    }
     const el = scrollRef.current?.querySelector(
-      `[data-msgid="${CSS.escape(target.id)}"]`
+      `[data-msgid="${CSS.escape(entry.m.id)}"]`
     );
     el?.scrollIntoView({
       block: "center",
       behavior: document.visibilityState === "visible" ? "smooth" : "auto",
     });
-    setHighlightId(target.id);
+    setHighlightId(entry.m.id);
     if (highlightTimer.current) clearTimeout(highlightTimer.current);
     highlightTimer.current = setTimeout(() => setHighlightId(null), 1400);
-    setPinnedIdx((i) => (i + 1) % pinned.length);
-  }, [pinned, pinnedIdx]);
+    setPinnedIdx((i) => (i + 1) % pinStack.length);
+  }, [pinStack, pinnedIdx, livePin]);
   useEffect(
     () => () => {
       if (highlightTimer.current) clearTimeout(highlightTimer.current);
@@ -883,58 +937,158 @@ export function ChatRoom({
     input.click();
   };
 
-  const currentPin =
-    pinned.length > 0 ? pinned[Math.min(pinnedIdx, pinned.length - 1)] : null;
+  const currentEntry =
+    pinStack.length > 0
+      ? pinStack[Math.min(pinnedIdx, pinStack.length - 1)]
+      : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* ── Strip: pinned bubble (narrower) + its ⋮ + Chat/Chart/Leaderboard
             tab buttons (founder 2026-08-18). ── */}
-      {(currentPin || panelTabs || livePin) && (
-        <div className="flex flex-col gap-1.5 px-3 pt-2">
-        {livePin && (
-          <button
-            type="button"
-            onClick={livePin.onJoin}
-            // Founder 2026-08-18: the live bar wears the same surface as
-            // the other strip bubbles — no border, green lettering only.
-            className="flex w-full items-center gap-2.5 rounded-xl bg-ink-900/80 px-3.5 py-2 text-left backdrop-blur-sm transition-colors hover:bg-ink-900"
-          >
-            <span className="relative flex h-2 w-2 shrink-0">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300">
-                Creator is Live
-              </span>
-              <span className="block truncate text-[12.5px] font-semibold text-green-300">
-                {livePin.label}
-              </span>
-            </span>
-            <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[11.5px] font-bold text-black">
-              <Radio size={12} /> Join
-            </span>
-          </button>
-        )}
-        <div className="flex items-center gap-2">
-          {currentPin && (
+      {(currentEntry || panelTabs) && (
+        <div className="flex items-center gap-2 px-3 pt-2">
+          {/* Founder 2026-08-18: the live entry IS a normal pin — same
+              charcoal bubble, notch stack, ⋮ menu; Join chip at its right.
+              It competes on recency, so ONE pin shows at a time. */}
+          {currentEntry?.kind === "live" && livePin && (
             <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
               <button
                 type="button"
                 onClick={jumpToPinned}
-                aria-label={`Pinned message ${Math.min(pinnedIdx, pinned.length - 1) + 1} of ${pinned.length} — jump to it`}
+                aria-label={
+                  pinStack.length > 1
+                    ? `Creator is live — pin ${Math.min(pinnedIdx, pinStack.length - 1) + 1} of ${pinStack.length}, show next`
+                    : "Creator is live — join the live room"
+                }
                 className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
               >
                 <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
-                  {(pinned.length > 3 ? [0, 1, 2] : pinned.map((_, i) => i)).map(
+                  {(pinStack.length > 3 ? [0, 1, 2] : pinStack.map((_, i) => i)).map(
                     (i) => (
                       <span
                         key={i}
                         className={cn(
                           "w-[3px] rounded-full",
-                          pinned.length > 3 ? "h-2" : "h-3",
-                          i === Math.min(pinnedIdx, pinned.length - 1) % 3
+                          pinStack.length > 3 ? "h-2" : "h-3",
+                          i === Math.min(pinnedIdx, pinStack.length - 1) % 3
+                            ? "bg-green-400"
+                            : "bg-green-400/30"
+                        )}
+                      />
+                    )
+                  )}
+                </span>
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300">
+                    Creator is Live
+                  </span>
+                  <span className="block truncate text-[12.5px] font-semibold text-green-300">
+                    {livePin.label}
+                  </span>
+                </span>
+                {typeof livePin.listeners === "number" && (
+                  <span className="ml-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold tabular-nums text-ink-300">
+                    <Headphones size={11} />
+                    {livePin.listeners >= 1000
+                      ? `${(livePin.listeners / 1000).toFixed(1)}K`
+                      : livePin.listeners}
+                    <span className="hidden font-semibold text-ink-500 sm:inline">
+                      listening
+                    </span>
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={livePin.onJoin}
+                className="mr-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[11.5px] font-bold text-black transition hover:bg-green-400"
+              >
+                <Radio size={12} /> Join
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinMenuOpen((v) => !v)}
+                aria-expanded={pinMenuOpen}
+                aria-label="Live pin actions"
+                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <MoreVertical size={14} />
+              </button>
+              {pinMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPinMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Live pin actions"
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          showToast(
+                            label === "Send via DM"
+                              ? "Live room link sent via DM"
+                              : `${label} — queued to your timeline`
+                          );
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          setRoomLivePinHidden(roomKey, true);
+                          setLivePinMeta((m) =>
+                            m ? { ...m, hidden: true } : m
+                          );
+                        }}
+                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
+                      >
+                        <PinOff size={14} /> Unpin
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {currentEntry?.kind === "msg" && (
+            <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={jumpToPinned}
+                aria-label={`Pinned message ${Math.min(pinnedIdx, pinStack.length - 1) + 1} of ${pinStack.length} — jump to it`}
+                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+              >
+                <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
+                  {(pinStack.length > 3 ? [0, 1, 2] : pinStack.map((_, i) => i)).map(
+                    (i) => (
+                      <span
+                        key={i}
+                        className={cn(
+                          "w-[3px] rounded-full",
+                          pinStack.length > 3 ? "h-2" : "h-3",
+                          i === Math.min(pinnedIdx, pinStack.length - 1) % 3
                             ? "bg-green-400"
                             : "bg-green-400/30"
                         )}
@@ -944,15 +1098,15 @@ export function ChatRoom({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300/90">
-                    Pinned{pinned.length > 1 ? ` ${Math.min(pinnedIdx, pinned.length - 1) + 1}/${pinned.length}` : ""}
+                    Pinned{pinStack.length > 1 ? ` ${Math.min(pinnedIdx, pinStack.length - 1) + 1}/${pinStack.length}` : ""}
                     <span className="ml-1.5 normal-case tracking-normal text-ink-500">
-                      {currentPin.displayName}
+                      {currentEntry.m.displayName}
                     </span>
                   </span>
                   <span className="block truncate text-[12.5px] text-ink-200">
-                    {currentPin.imageUrl && !currentPin.text
+                    {currentEntry.m.imageUrl && !currentEntry.m.text
                       ? "📷 Image"
-                      : currentPin.text}
+                      : currentEntry.m.text}
                   </span>
                 </span>
               </button>
@@ -1004,7 +1158,7 @@ export function ChatRoom({
                         role="menuitem"
                         onClick={() => {
                           setPinMenuOpen(false);
-                          togglePin(currentPin);
+                          togglePin(currentEntry.m);
                         }}
                         className={cn(MENU_ITEM_CLASS, "text-rose-300")}
                       >
@@ -1079,12 +1233,12 @@ export function ChatRoom({
             </div>
           )}
         </div>
-        </div>
       )}
 
       {/* ── Feed — full-bleed space wallpaper, narrow content column. ── */}
       <div
         ref={scrollRef}
+        data-chat-scroll
         className="flex-1 overflow-y-auto px-4 py-4"
         style={{ backgroundImage: SPACE_TILE_URI, backgroundSize: "260px 260px" }}
       >
