@@ -4,7 +4,15 @@
 // this route exists so design passes can run without signing in.
 import { notFound } from "next/navigation";
 import { FratRoom } from "@/components/frats/FratRoom";
-import { PREVIEW_FRATS } from "@/lib/frats/demo";
+import { fratFromSyndicate, PREVIEW_FRATS } from "@/lib/frats/demo";
+import { PREVIEW_SYNDICATES } from "@/lib/syndicates/demo";
+
+// Unified category: the bench resolves BOTH eras, mirroring the real
+// route (try ?id=<former-syndicate id> too).
+const PREVIEW_ALL = [
+  ...PREVIEW_FRATS,
+  ...PREVIEW_SYNDICATES.map(fratFromSyndicate),
+];
 
 export default async function FratPreviewPage({
   searchParams,
@@ -15,7 +23,7 @@ export default async function FratPreviewPage({
   const { id } = await searchParams;
   return (
     <div className="min-h-screen bg-ink-900 px-4 pt-4">
-      <FratRoom id={id ?? "sq-nightshift"} fixture={PREVIEW_FRATS} />
+      <FratRoom id={id ?? "sq-nightshift"} fixture={PREVIEW_ALL} />
     </div>
   );
 }

@@ -37,8 +37,22 @@ import {
 } from "@/lib/launchpad/demoLaunches";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
-import { demoFrats, type FratVM } from "@/lib/frats/demo";
-import { loadLocalFrats, loadFratLink, saveFratLink } from "@/lib/frats/store";
+import {
+  demoFrats,
+  fratFromSyndicate,
+  type FratMemberVM,
+  type FratVM,
+} from "@/lib/frats/demo";
+import { demoSyndicates } from "@/lib/syndicates/demo";
+import { loadLocalSyndicates } from "@/lib/syndicates/store";
+import { MembersPanel } from "@/components/frats/MembersPanel";
+import {
+  loadFratLink,
+  loadFratMembers,
+  loadLocalFrats,
+  saveFratLink,
+  saveFratMembers,
+} from "@/lib/frats/store";
 import { ensureRoomTokenPin, type ChatAuthorVM } from "@/lib/chat/store";
 
 const BACK_HREF = "/communities?tab=frats";
@@ -63,7 +77,13 @@ function useFratDock(
   linkedMint: string | null,
   pickerOpen: boolean,
   onPick: (t: PickedToken) => void,
-  onPickerClose: () => void
+  onPickerClose: () => void,
+  membersUx: {
+    open: boolean;
+    isAdmin: boolean;
+    onChange: (next: FratMemberVM[]) => void;
+    onClose: () => void;
+  }
 ) {
   const { setDockExtended, setDockOverride, providerPresent } = useDockUx();
   const wideDesktop = useWideDesktop();
@@ -86,6 +106,20 @@ function useFratDock(
       );
       return () => setDockOverride(null);
     }
+    if (membersUx.open) {
+      setDockExtended(true);
+      setDockOverride(
+        <MembersPanel
+          key={`members-${s.id}`}
+          fratName={s.name}
+          members={s.members}
+          isAdmin={membersUx.isAdmin}
+          onChange={membersUx.onChange}
+          onClose={membersUx.onClose}
+        />
+      );
+      return () => setDockOverride(null);
+    }
     if (panelMode === "chat" || !linkedMint) {
       // Clear the CONTENT only — the station stays as the user left it.
       setDockOverride(null);
@@ -94,7 +128,14 @@ function useFratDock(
     setDockExtended(true);
     const row = demoRowFor(linkedMint);
     if (panelMode === "leaderboard") {
-      const ticker = row?.ticker ?? "TOKEN";
+      if (!row) {
+        // Flag-off: no demo table to fabricate holders/activity from —
+        // degrade like the chart branch instead of inventing data.
+        setDockOverride(null);
+        setPanelMode("chat");
+        return;
+      }
+      const ticker = row.ticker;
       const rnd = mulberry32(seedFrom(`sq-holders-${linkedMint}`));
       const rows = s.members
         .map((m) => ({
@@ -178,7 +219,7 @@ function useFratDock(
     );
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s?.id, canDock, panelMode, linkedMint, pickerOpen]);
+  }, [s?.id, s?.members, canDock, panelMode, linkedMint, pickerOpen, membersUx.open]);
   return { panelMode, setPanelMode, canDock };
 }
 
@@ -195,28 +236,54 @@ export function FratRoom({
   const [state, setState] = useState<
     | { status: "loading" }
     | { status: "missing" }
-    | { status: "ready"; s: FratVM; member: boolean }
+    | {
+        status: "ready";
+        s: FratVM;
+        member: boolean;
+        /** The roster as SEEDED (pre-overlay) — chat history seeds from
+         *  this so a Manage-Members edit never re-rolls who said what. */
+        seedCast: FratVM["members"];
+      }
   >({ status: "loading" });
   const [linkedMint, setLinkedMint] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
 
   useEffect(() => {
-    const locals = loadLocalFrats();
-    const all = [...locals, ...(fixture ?? demoFrats())];
-    const s = all.find((x) => x.id === id);
+    // Unified category (founder 2026-08-18): the room resolves BOTH eras —
+    // frat stores + the former Syndicates cohort/localStorage, adapted.
+    const locals = [
+      ...loadLocalFrats(),
+      ...loadLocalSyndicates().map(fratFromSyndicate),
+    ];
+    const all = [
+      ...locals,
+      ...(fixture ?? [
+        ...demoFrats(),
+        ...demoSyndicates().map(fratFromSyndicate),
+      ]),
+    ];
+    let s = all.find((x) => x.id === id);
     if (!s) {
       setState({ status: "missing" });
       return;
     }
+    // Admin roster edits overlay the seeded members (Manage Members) —
+    // but chat history keeps seeding from the ORIGINAL roster.
+    const seedCast = s.members;
+    const overlay = loadFratMembers(s.id);
+    if (overlay) s = { ...s, members: overlay };
     const member =
       s.isLocal === true || DEMO_MODE || process.env.NODE_ENV === "development";
-    setState({ status: "ready", s, member });
+    setState({ status: "ready", s, member, seedCast });
     // Link overlay: the store beats the seeded value (demo frats can
     // link/unlink in-browser too).
     setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
   }, [id, fixture]);
 
-  const roomKey = `sq-${id}`;
+  // Former-syndicate crews shipped to beta with chat under `s-<id>` —
+  // keep that key so their history follows them into the unified room.
+  const roomKey = id.startsWith("syn-") ? `s-${id}` : `sq-${id}`;
   const announceRef = useRef<((text: string) => void) | null>(null);
 
   const onPick = (t: PickedToken) => {
@@ -229,18 +296,37 @@ export function FratRoom({
     announceRef.current?.(`@you linked $${t.ticker} to the frat`);
   };
 
+  // Admin roster edits persist to the overlay and update the live room
+  // (header count + panel) in place.
+  const onMembersChange = (next: FratMemberVM[]) => {
+    saveFratMembers(id, next);
+    setState((prev) =>
+      prev.status === "ready"
+        ? { ...prev, s: { ...prev.s, members: next } }
+        : prev
+    );
+  };
+
+  const roomIsAdmin =
+    (state.status === "ready" && state.s.isLocal === true) ||
+    DEMO_MODE ||
+    process.env.NODE_ENV === "development";
+
   const { panelMode, setPanelMode, canDock } = useFratDock(
     state.status === "ready" && state.member ? state.s : null,
     linkedMint,
     pickerOpen,
     onPick,
-    () => setPickerOpen(false)
+    () => setPickerOpen(false),
+    {
+      open: membersOpen,
+      isAdmin: roomIsAdmin,
+      onChange: onMembersChange,
+      onClose: () => setMembersOpen(false),
+    }
   );
 
-  const isAdmin =
-    (state.status === "ready" && state.s.isLocal === true) ||
-    DEMO_MODE ||
-    process.env.NODE_ENV === "development";
+  const isAdmin = roomIsAdmin;
   const [roomHearts, setRoomHearts] = useState(0);
   const [roomDiamonds, setRoomDiamonds] = useState(0);
   const diamondRef = useRef<HTMLSpanElement>(null);
@@ -314,7 +400,7 @@ export function FratRoom({
     );
   }
 
-  const cast: ChatAuthorVM[] = s.members.map((m) => ({
+  const cast: ChatAuthorVM[] = state.seedCast.map((m) => ({
     handle: m.handle,
     displayName: m.displayName,
     avatarUrl: m.avatarUrl,
@@ -348,9 +434,21 @@ export function FratRoom({
           <div className="truncate text-[14.5px] font-bold text-white">
             {s.name}
           </div>
-          <div className="mt-px flex items-center gap-1 text-[11.5px] tabular-nums text-ink-400">
-            <Users size={11} /> {formatCount(s.members.length)} members
-          </div>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setMembersOpen(true)}
+              aria-label="Manage registered members"
+              className="mt-px flex items-center gap-1 text-[11.5px] tabular-nums text-ink-400 transition hover:text-green-300"
+            >
+              <Users size={11} /> {formatCount(s.members.length)} members
+              <span className="font-bold text-green-300/90">· Manage</span>
+            </button>
+          ) : (
+            <div className="mt-px flex items-center gap-1 text-[11.5px] tabular-nums text-ink-400">
+              <Users size={11} /> {formatCount(s.members.length)} members
+            </div>
+          )}
         </div>
         <span
           ref={diamondRef}
@@ -403,6 +501,28 @@ export function FratRoom({
           when the dock can't host the picker (narrow viewport or no
           provider), the SAME panel renders centered, so the menu item is
           never a silent no-op. */}
+      {membersOpen && !canDock && (
+        <div className="fixed inset-0 z-[120] grid place-items-center px-4 py-6">
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setMembersOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Registered members"
+            className="relative h-[min(88vh,640px)] w-full max-w-md"
+          >
+            <MembersPanel
+              fratName={s.name}
+              members={s.members}
+              isAdmin={isAdmin}
+              onChange={onMembersChange}
+              onClose={() => setMembersOpen(false)}
+            />
+          </div>
+        </div>
+      )}
       {pickerOpen && !canDock && (
         <div className="fixed inset-0 z-[120] grid place-items-center px-4 py-6">
           <div
