@@ -1440,7 +1440,7 @@ export function ChatRoom({
                         }}
                         className={MENU_ITEM_CLASS}
                       >
-                        <Link2 size={14} className="text-green-300" /> Link a
+                        <Link2 size={14} className="text-green-300" /> Link
                         Token
                       </button>
                     )}
