@@ -209,6 +209,9 @@ export function CommunitiesView({
   const peekGatedChart = (c: CommunityCardVM, e: React.MouseEvent) => {
     if (!c.gated) return; // open community → the room docks its own chart
     if (!wideDesktop) return; // no dock below 1440 — fall through to the gate wall
+    // Second click on the card whose chart is ALREADY docked → enter (the
+    // founder's post-buy path: the server gate decides at /c/[mint]).
+    if (dockChartMint === c.mint) return;
     const launch = demoFairLaunches().find((l) => l.mint === c.mint);
     if (!launch) return; // mint outside the terminal registry — gate wall
     e.preventDefault();
@@ -301,6 +304,9 @@ export function CommunitiesView({
       const entry = terminalEntryFromLaunch(peekLaunch, "new");
       setDockOverride(
         <DockTokenSemiView
+          // key: a FRESH semi-view per token — internal chart state must
+          // never carry over from the previously peeked mint.
+          key={peekLaunch.mint}
           token={entryToTv2Token(entry)}
           onExpand={() =>
             router.push(`/launchpad?tab=dex&v2=${peekLaunch.mint}`, {

@@ -51,6 +51,7 @@ export function CommunityPage({
   balanceRaw,
   joined,
   creator,
+  viewerHandle,
   marketCapUsd,
   change24hPct,
   demo = false,
@@ -69,6 +70,8 @@ export function CommunityPage({
   /** Creator identity — same resolution rules as the discovery cards
    *  (Sigma owner → truncated on-chain wallet → demo handle → empty). */
   creator: { handle: string; avatarUrl: string | null; isReal: boolean };
+  /** The signed-in viewer's @handle (system join announcements). */
+  viewerHandle?: string | null;
   marketCapUsd: number | null;
   change24hPct: number;
   /** This page was synthesized from the demo cohort (see the DEMO FALLBACK
@@ -93,6 +96,7 @@ export function CommunityPage({
     setDockExtended(true);
     setDockOverride(
       <DockTokenSemiView
+        key={mint}
         token={entryToTv2Token(entry)}
         onExpand={() =>
           router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false })
@@ -107,7 +111,46 @@ export function CommunityPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Join / leave — optimistic, with rollback + a surfaced error on failure.
+  /** Join for the chat gate — resolves true when membership took. Demo
+   *  rooms join locally (no Community row exists to POST against; the old
+   *  honest-error would dead-end the founder's join-to-chat flow). */
+  async function join(): Promise<boolean> {
+    if (busy) return false;
+    if (isMember) return true;
+    if (demo) {
+      setIsMember(true);
+      setMembers((m) => m + 1);
+      return true;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/communities/${encodeURIComponent(mint)}/join`,
+        { method: "POST" }
+      );
+      if (!res.ok) {
+        setError(
+          res.status === 403
+            ? `You no longer hold enough $${ticker} to join.`
+            : "Couldn't join. Try again."
+        );
+        if (res.status === 403) router.refresh();
+        return false;
+      }
+      const data = await res.json();
+      setIsMember(!!data.joined);
+      if (typeof data.memberCount === "number") setMembers(data.memberCount);
+      return !!data.joined;
+    } catch {
+      setError("Couldn't join. Try again.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Leave (gate-wall lapsed-member link) — optimistic with rollback.
   async function toggleMembership() {
     if (busy) return;
     if (demo) {
@@ -305,13 +348,12 @@ export function CommunityPage({
             </span>
             {hasThreshold && (
               <span
-                className="inline-flex min-w-0 shrink items-center gap-1"
+                className="inline-flex shrink-0 items-center"
+                role="img"
+                aria-label={requirement}
                 title={`${requirement} · ${gateMint}`}
               >
-                <Lock size={10} className="shrink-0 text-yellow-300/80" />
-                <span className="hidden truncate min-[500px]:inline">
-                  {requirement}
-                </span>
+                <Lock size={10} className="text-yellow-300/80" />
               </span>
             )}
           </div>
@@ -345,49 +387,8 @@ export function CommunityPage({
             </span>
           </span>
 
-          <button
-            type="button"
-            onClick={toggleMembership}
-            disabled={busy}
-            aria-pressed={isMember}
-            aria-label={
-              isMember
-                ? "Joined — activate to leave the community"
-                : "Join community"
-            }
-            className={cn(
-              "group inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full px-3 text-[12px] font-bold transition active:scale-[0.98] disabled:opacity-60",
-              isMember
-                ? "bg-ink-800 text-white ring-1 ring-inset ring-white/10 hover:bg-ink-700"
-                : "bg-green-500 text-black hover:bg-green-400"
-            )}
-          >
-            {busy ? (
-              <>
-                <Loader2 size={13} className="animate-spin" />
-                <span className="sr-only">
-                  {isMember ? "Leaving…" : "Joining…"}
-                </span>
-              </>
-            ) : isMember ? (
-              <>
-                <Check
-                  size={13}
-                  className="group-hover:hidden group-focus-visible:hidden"
-                />
-                <span className="group-hover:hidden group-focus-visible:hidden">
-                  Joined
-                </span>
-                <span className="hidden group-hover:inline group-focus-visible:inline">
-                  Leave
-                </span>
-              </>
-            ) : (
-              <>
-                <Plus size={13} /> Join
-              </>
-            )}
-          </button>
+{/* Join moved beside the composer (founder 2026-08-18) — the
+              header keeps identity + metrics only. */}
         </div>
       </header>
 
@@ -400,7 +401,13 @@ export function CommunityPage({
         </div>
       )}
 
-      <ChatRoom roomKey={`c-${mint}`} roomName={name} cast={cast} />
+      <ChatRoom
+        roomKey={`c-${mint}`}
+        roomName={name}
+        cast={cast}
+        viewerHandle={viewerHandle ?? null}
+        joinGate={{ joined: isMember, busy, onJoin: join }}
+      />
     </div>
   );
 }
