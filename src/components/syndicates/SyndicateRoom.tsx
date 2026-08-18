@@ -14,7 +14,7 @@
 // Syndicates resolve CLIENT-side (demo cohort + localStorage), so this
 // component owns the lookup; the /s/[id] server page is a thin shell.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Lock, Swords, Users } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -126,6 +126,9 @@ export function SyndicateRoom({
     (state.status === "ready" && state.s.isLocal === true) ||
     DEMO_MODE ||
     process.env.NODE_ENV === "development";
+  const [roomHearts, setRoomHearts] = useState(0);
+  const [roomDiamonds, setRoomDiamonds] = useState(0);
+  const diamondRef = useRef<HTMLSpanElement>(null);
 
   if (state.status === "loading") {
     return <div className="min-h-[40vh]" aria-busy="true" />;
@@ -212,6 +215,18 @@ export function SyndicateRoom({
             <Users size={11} /> {formatCount(s.members.length)} members
           </div>
         </div>
+        <span
+          ref={diamondRef}
+          className="hidden shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-900/70 px-2 py-1 sm:inline-flex"
+        >
+          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-rose-300">
+            ♥ {formatCount(roomHearts)}
+          </span>
+          <span className="text-ink-700">·</span>
+          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300">
+            ◆ {formatCount(roomDiamonds)}
+          </span>
+        </span>
       </header>
 
       <ChatRoom
@@ -223,6 +238,11 @@ export function SyndicateRoom({
           options: ["leaderboard"],
           active: panelMode,
           onSelect: setPanelMode,
+        }}
+        engagementTargets={{ diamondRef }}
+        onEngagement={(h, d) => {
+          setRoomHearts(h);
+          setRoomDiamonds(d);
         }}
       />
     </div>

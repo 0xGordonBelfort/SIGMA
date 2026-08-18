@@ -292,8 +292,8 @@ export function RoomLeaderboardPanel({
           <div className="flex items-center gap-1 border-b border-white/[0.06] p-1.5">
             {(
               [
-                ...(composeCall ? ([["call", "Call"]] as const) : []),
-                ["calls", "Calls"],
+                ...(composeCall ? ([["call", "__icon__"]] as const) : []),
+                ["calls", "Recent Calls"],
                 ["buysSells", "Buys & Sells"],
               ] as ReadonlyArray<readonly [typeof activityMode, string]>
             ).map(([mode, label]) => (
@@ -309,7 +309,11 @@ export function RoomLeaderboardPanel({
                     : "text-ink-400 hover:bg-white/[0.05] hover:text-white"
                 )}
               >
-                {label}
+                {label === "__icon__" ? (
+                  <Megaphone size={13} aria-label="Call" />
+                ) : (
+                  label
+                )}
               </button>
             ))}
           </div>
@@ -340,7 +344,7 @@ export function RoomLeaderboardPanel({
               <textarea
                 value={thesis}
                 onChange={(e) => setThesis(e.target.value.slice(0, 180))}
-                rows={2}
+                rows={3}
                 placeholder={`Your thesis on $${composeCall.ticker}…`}
                 aria-label="Call thesis"
                 className="w-full resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-2 text-[12.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none"
@@ -367,7 +371,7 @@ export function RoomLeaderboardPanel({
               </button>
             </div>
           ) : (
-            <ul className="max-h-[130px] space-y-1 overflow-y-auto p-1.5">
+            <ul className="max-h-[150px] space-y-1 overflow-y-auto p-1.5 min-[1680px]:max-h-[260px]">
               {(activityMode === "calls"
                 ? [...postedCalls, ...activity.calls]
                 : activity.buysSells
