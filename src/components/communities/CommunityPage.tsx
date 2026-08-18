@@ -595,6 +595,10 @@ export function CommunityPage({
           creatorLive && creator.handle
             ? {
                 label: `@${creator.handle} is live — $${ticker} space`,
+                // Demo-layer listener count (seeded per mint) until the
+                // real streamId + LiveKit participant count is threaded.
+                listeners:
+                  140 + Math.floor(mulberry32(seedFrom(`live-${mint}`))() * 1080),
                 // The app-wide v2 live room; the mock-room id convention
                 // (space-<handle>) resolves the preview room until the
                 // real streamId is threaded (LiveSpaceCard's rule).

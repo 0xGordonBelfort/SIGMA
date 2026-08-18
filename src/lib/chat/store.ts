@@ -137,6 +137,12 @@ interface StoredRoomState {
   /** When each message was pinned (epoch ms) — the pinned bar shows the
    *  most RECENT pin first (founder 2026-08-18). */
   pinTimes: Record<string, number>;
+  /** When the Creator-is-Live entry joined the pin stack (epoch ms) — it
+   *  competes with message pins on recency, so an admin pinning AFTER the
+   *  creator goes live covers the live bar (founder 2026-08-18). */
+  livePinAt?: number;
+  /** Admin dismissed the live entry via its ⋮ Unpin. */
+  livePinHidden?: boolean;
 }
 
 const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
@@ -195,6 +201,9 @@ export function loadRoomState(roomKey: string): StoredRoomState {
         parsed.pinTimes && typeof parsed.pinTimes === "object"
           ? parsed.pinTimes
           : {},
+      livePinAt:
+        typeof parsed.livePinAt === "number" ? parsed.livePinAt : undefined,
+      livePinHidden: parsed.livePinHidden === true,
     };
   } catch {
     return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {}, pinTimes: {} };
@@ -225,6 +234,26 @@ export function setRoomPin(roomKey: string, id: string, pinned: boolean) {
 }
 
 /** Admin delete — hides the message (seeded or local) on every reload. */
+/** First sighting of the live entry stamps its stack recency; later
+ *  loads reuse the stamp so message pins made since keep covering it. */
+export function ensureRoomLivePin(roomKey: string): {
+  at: number;
+  hidden: boolean;
+} {
+  const state = loadRoomState(roomKey);
+  if (typeof state.livePinAt !== "number") {
+    state.livePinAt = Date.now();
+    save(roomKey, state);
+  }
+  return { at: state.livePinAt, hidden: state.livePinHidden === true };
+}
+
+export function setRoomLivePinHidden(roomKey: string, hidden: boolean) {
+  const state = loadRoomState(roomKey);
+  state.livePinHidden = hidden;
+  save(roomKey, state);
+}
+
 export function removeRoomMessage(roomKey: string, id: string) {
   const state = loadRoomState(roomKey);
   state.removed[id] = true;
