@@ -26,6 +26,7 @@ import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import { PERSONAS } from "@/lib/mock-content";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
@@ -59,6 +60,7 @@ export function CommunityPage({
   creator,
   viewerHandle,
   devWallet,
+  creatorLive = false,
   marketCapUsd,
   change24hPct,
   demo = false,
@@ -82,6 +84,9 @@ export function CommunityPage({
   /** The launch's on-chain creator wallet (real rows) — the leaderboard
    *  footer's Solscan target; null → demo metrics against the mint. */
   devWallet?: string | null;
+  /** The creator currently hosts a LIVE stream tagging this token —
+   *  auto-pins the "Creator is Live" bar (founder 2026-08-18). */
+  creatorLive?: boolean;
   marketCapUsd: number | null;
   change24hPct: number;
   /** This page was synthesized from the demo cohort (see the DEMO FALLBACK
@@ -111,6 +116,7 @@ export function CommunityPage({
   // cohort); the ✕ hands the dock back to its module stack.
   const { setDockExtended, setDockOverride } = useDockUx();
   const wideDesktop = useWideDesktop();
+  const { openRoom } = useLiveRoom();
   // Chat / Chart / Leaderboard (founder 2026-08-18) — Chart is the room
   // default (the station opens on the token's chart), Leaderboard swaps
   // the dock to the community's holder board, Chat retracts the station.
@@ -585,6 +591,17 @@ export function CommunityPage({
           setRoomHearts(h);
           setRoomDiamonds(d);
         }}
+        livePin={
+          creatorLive && creator.handle
+            ? {
+                label: `@${creator.handle} is live — $${ticker} space`,
+                // The app-wide v2 live room; the mock-room id convention
+                // (space-<handle>) resolves the preview room until the
+                // real streamId is threaded (LiveSpaceCard's rule).
+                onJoin: () => openRoom(`space-${creator.handle}`),
+              }
+            : undefined
+        }
       />
     </div>
   );

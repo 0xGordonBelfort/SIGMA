@@ -29,6 +29,7 @@ export default async function CommunityRoomPreview({
         balanceRaw="2500000000"
         joined={false}
         creator={{ handle: "lockedin", avatarUrl: null, isReal: false }}
+        creatorLive
         marketCapUsd={12_800_000}
         change24hPct={34.2}
         demo

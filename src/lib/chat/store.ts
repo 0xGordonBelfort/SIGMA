@@ -134,6 +134,9 @@ interface StoredRoomState {
   /** Viewer emoji reactions per message (long-press picker) — one per
    *  emoji per message. */
   reactions: Record<string, Record<string, number>>;
+  /** When each message was pinned (epoch ms) — the pinned bar shows the
+   *  most RECENT pin first (founder 2026-08-18). */
+  pinTimes: Record<string, number>;
 }
 
 const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
@@ -142,7 +145,7 @@ export function loadRoomState(roomKey: string): StoredRoomState {
   try {
     const raw = window.localStorage.getItem(key(roomKey));
     if (!raw)
-      return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {} };
+      return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {}, pinTimes: {} };
     const parsed = JSON.parse(raw) as Partial<StoredRoomState>;
     return {
       messages: Array.isArray(parsed.messages)
@@ -188,9 +191,13 @@ export function loadRoomState(roomKey: string): StoredRoomState {
         parsed.reactions && typeof parsed.reactions === "object"
           ? parsed.reactions
           : {},
+      pinTimes:
+        parsed.pinTimes && typeof parsed.pinTimes === "object"
+          ? parsed.pinTimes
+          : {},
     };
   } catch {
-    return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {} };
+    return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {}, pinTimes: {} };
   }
 }
 
@@ -212,6 +219,8 @@ export function appendRoomMessage(roomKey: string, msg: ChatMessageVM) {
 export function setRoomPin(roomKey: string, id: string, pinned: boolean) {
   const state = loadRoomState(roomKey);
   state.pins[id] = pinned;
+  if (pinned) state.pinTimes[id] = Date.now();
+  else delete state.pinTimes[id];
   save(roomKey, state);
 }
 
