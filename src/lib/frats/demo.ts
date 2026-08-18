@@ -10,8 +10,13 @@
 
 import { PERSONAS, EXTRA_AUDIENCE } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
+import type { UserBadge } from "@/components/org/BadgeIcon";
 import { demoExtrasFor, type ArtMotif } from "@/lib/communities/demo";
 import { demoMintForTicker } from "@/lib/launchpad/demoLaunches";
+import {
+  isSyndicateEligible,
+  type SyndicateVM,
+} from "@/lib/syndicates/demo";
 
 export interface FratMemberVM {
   handle: string;
@@ -41,6 +46,10 @@ export interface FratVM {
   /** Founder currently hosting a live space (demo seed — real streamIds
    *  thread through the same field the community rooms use). */
   isLive?: boolean;
+  /** Unified-category board rank inputs (founder 2026-08-18: ALL frats
+   *  appear on the leaderboard and accumulate P&L). Absent → $0/NEW. */
+  pnl7dUsd?: number;
+  pnl7dPct?: number;
 }
 
 // A group chat needs you + at least one other; the cap is generous —
@@ -57,6 +66,8 @@ export interface FratPickVM {
   handle: string;
   displayName: string;
   avatarUrl: string | null;
+  /** Shown in the picker; drives the verified counter (payout rule). */
+  badges: UserBadge[];
 }
 
 export const FRAT_POOL: FratPickVM[] = [
@@ -64,13 +75,86 @@ export const FRAT_POOL: FratPickVM[] = [
     handle: p.username,
     displayName: p.displayName,
     avatarUrl: p.avatarUrl,
+    badges: p.badges,
   })),
   ...EXTRA_AUDIENCE.map((a) => ({
     handle: a.username,
     displayName: a.displayName,
     avatarUrl: a.avatarUrl,
+    badges: a.badges,
   })),
 ];
+
+/* ── Verified-member rules (founder 2026-08-18, unified category) ──────
+ * Every frat boards + accumulates P&L; PAYOUTS unlock at 3 members who
+ * hold the Verified Matrix Badge or higher — the SAME predicate the
+ * Syndicates era used (isSyndicateEligible), so the tier never drifts.
+ * The real payout pipeline must re-derive this server-side. */
+export const PAYOUT_MIN_VERIFIED = 3;
+
+const badgesByHandle = new Map(FRAT_POOL.map((u) => [u.handle, u.badges]));
+
+export function isVerifiedHandle(handle: string): boolean {
+  // The mock cast can only ATTEST under demo/dev — flag-off, no handle
+  // (including "you") gets invented verification; the real badge system
+  // becomes the only source of truth when it lands.
+  if (!DEMO_MODE && process.env.NODE_ENV !== "development") return false;
+  if (handle === "you") return true;
+  const b = badgesByHandle.get(handle);
+  return b ? isSyndicateEligible(b) : false;
+}
+
+export function verifiedMemberCount(members: FratMemberVM[]): number {
+  return members.filter((m) => isVerifiedHandle(m.handle)).length;
+}
+
+/* ── Unified-category adapters ──────────────────────────────────────────
+ * The board keeps the LOCKED Syndicates design (its type included); the
+ * rooms are FratRoom. These map between the two shapes losslessly. */
+export function fratFromSyndicate(s: SyndicateVM): FratVM {
+  return {
+    id: s.id,
+    name: s.name,
+    tagline: s.tagline,
+    imageUrl: s.imageUrl ?? null,
+    artSeed: s.artSeed,
+    motif: s.motif,
+    hue: s.hue,
+    members: s.members.map((m) => ({
+      handle: m.handle,
+      displayName: m.displayName,
+      avatarUrl: m.avatarUrl,
+      ...(m.founder ? { founder: true } : {}),
+    })),
+    ageDays: s.ageDays,
+    ...(s.isLocal ? { isLocal: true } : {}),
+    pnl7dUsd: s.pnl7dUsd,
+    pnl7dPct: s.pnl7dPct,
+  };
+}
+
+export function boardRowFromFrat(f: FratVM): SyndicateVM {
+  return {
+    id: f.id,
+    name: f.name,
+    tagline: f.tagline,
+    imageUrl: f.imageUrl ?? null,
+    artSeed: f.artSeed,
+    motif: f.motif,
+    hue: f.hue,
+    pnl7dUsd: f.pnl7dUsd ?? 0,
+    pnl7dPct: f.pnl7dPct ?? 0,
+    members: f.members.map((m) => ({
+      handle: m.handle,
+      displayName: m.displayName,
+      avatarUrl: m.avatarUrl,
+      ...(m.founder ? { founder: true } : {}),
+      payoutWallet: null,
+    })),
+    ageDays: f.ageDays,
+    ...(f.isLocal ? { isLocal: true } : {}),
+  };
+}
 
 const poolByHandle = new Map(FRAT_POOL.map((u) => [u.handle, u]));
 
@@ -122,7 +206,7 @@ const DEMO_FRATS: FratVM[] = [
     "charts after midnight, sleep is exit liquidity",
     crew("kirawave", "satsdealer", "chartsurgeon", "perpqueen", "fundingphil"),
     4,
-    { isLive: true }
+    { isLive: true, pnl7dUsd: 84_312.44, pnl7dPct: 3.1 }
   ),
   frat(
     "sq-galleyclub",
@@ -131,35 +215,43 @@ const DEMO_FRATS: FratVM[] = [
     crew("junodelta", "ariascout", "tobimakes", "sorashapes"),
     11,
     // Already linked a token — the pre-graduation story beat.
-    { linkedMint: demoMintForTicker("CHILLGUY") }
+    {
+      linkedMint: demoMintForTicker("CHILLGUY"),
+      pnl7dUsd: 212_940.18,
+      pnl7dPct: 5.4,
+    }
   ),
   frat(
     "sq-sundaycandles",
     "Sunday Candles",
     "low-cap church, weekly confession thread",
     crew("candlemath", "wickhunterx", "greeksgreta"),
-    7
+    7,
+    { pnl7dUsd: -12_408.77, pnl7dPct: -1.9 }
   ),
   frat(
     "sq-ghostfloor",
     "Ghost Floor",
     "we haunt the order book",
     crew("nikoreaper", "hexnext", "echofm", "zaramints", "orderflow_ori"),
-    19
+    19,
+    { pnl7dUsd: 41_205.33, pnl7dPct: 2.2 }
   ),
   frat(
     "sq-copiumden",
     "Copium Den",
     "support group with a trading problem",
     crew("nightcap", "jasperj", "remyhandles"),
-    2
+    2,
+    { pnl7dUsd: -3_150.12, pnl7dPct: -0.8 }
   ),
   frat(
     "sq-quietcompound",
     "Quiet Compound",
     "no hype, just entries",
     crew("basisbaron", "oakglyph", "daltonbuilds", "miradev"),
-    31
+    31,
+    { pnl7dUsd: 148_775.91, pnl7dPct: 4.6 }
   ),
 ];
 

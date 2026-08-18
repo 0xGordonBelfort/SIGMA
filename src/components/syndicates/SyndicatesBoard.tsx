@@ -23,6 +23,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, Coins, Crown, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
 import { Avatar } from "@/components/ui/Avatar";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import {
@@ -210,7 +211,7 @@ function VolumePoolBox() {
             ${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </span>
           <span className="truncate text-[10px] font-semibold text-ink-400">
-            split 50/50 · Callouts &amp; Syndicates
+            split 50/50 · Callouts &amp; Frats
           </span>
         </span>
       </span>
@@ -235,7 +236,7 @@ function BoardRow({
   return (
     <li>
       <Link
-        href={`/s/${s.id}`}
+        href={`/sq/${s.id}`}
         className="flex items-center gap-3 py-2.5 pl-3.5 pr-4 transition-colors hover:bg-green-500/[0.04]"
       >
         {medal ? (
@@ -333,10 +334,10 @@ export function SyndicatesBoard({
     return (
       <div className="mx-auto flex w-full max-w-[720px] flex-col items-center justify-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/40 py-16 text-center">
         <Swords size={32} className="text-ink-400" />
-        <h2 className="font-semibold text-white">No Syndicates yet</h2>
+        <h2 className="font-semibold text-white">No Frats yet</h2>
         <p className="max-w-sm text-sm text-ink-400">
-          Form a crew of 3–8 Verified Badge holders and climb the combined
-          PnL leaderboard together.
+          Register your team and climb the combined PnL leaderboard —
+          payouts unlock at {PAYOUT_MIN_VERIFIED} Verified members.
         </p>
         <button
           type="button"
@@ -344,7 +345,7 @@ export function SyndicatesBoard({
           className="mt-1 inline-flex h-10 items-center gap-1.5 rounded-full bg-green-500 px-5 text-sm font-bold text-black transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97]"
         >
           <Plus size={15} strokeWidth={2.5} />
-          Create Syndicate
+          Create Frat
         </button>
       </div>
     );
@@ -356,7 +357,7 @@ export function SyndicatesBoard({
           boxes live on their own row below, so the head stays airy). */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 className="text-[20px] font-black leading-none tracking-tight text-white">
-          Sigma Syndicates
+          Sigma Frats
         </h2>
         <NewChip />
         <span className="flex-1" />
@@ -388,8 +389,9 @@ export function SyndicatesBoard({
         </div>
       </div>
       <p className="mt-1.5 max-w-[62ch] text-[12.5px] leading-snug text-ink-400">
-        Syndicates are crews of 3–8 Verified traders who ride together —
-        ranked by everyone&apos;s combined profit and loss.
+        Frats ride together — every crew boards and accumulates combined
+        P&amp;L. Payouts unlock at {PAYOUT_MIN_VERIFIED} Verified Matrix
+        members.
       </p>
 
       {/* Money row — Total Payouts bubble + the live volume-pool box
@@ -402,7 +404,7 @@ export function SyndicatesBoard({
             </span>
             <span>
               <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.16em] text-green-300/80">
-                Total Syndicate Payouts
+                Total Frat Payouts
               </span>
               <span className="mt-0.5 flex items-baseline gap-1.5">
                 <span
@@ -421,11 +423,11 @@ export function SyndicatesBoard({
         <VolumePoolBox />
       </div>
 
-      {/* My Syndicate — the viewer's crew, seated right above the field. */}
+      {/* My Frat — the viewer's crew, seated right above the field. */}
       {mine && (
-        <section className="mt-3.5" aria-label="My Syndicate">
+        <section className="mt-3.5" aria-label="My Frat">
           <Link
-            href={`/s/${mine.s.id}`}
+            href={`/sq/${mine.s.id}`}
             className="flex items-center gap-3 rounded-2xl border border-green-400/40 bg-green-500/[0.07] px-3.5 py-3 transition-colors hover:bg-green-500/[0.1]"
           >
             <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">

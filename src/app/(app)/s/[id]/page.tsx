@@ -1,17 +1,17 @@
-// Per-syndicate room (/s/[id]) — thin shell. Syndicates live in the demo
-// layer (demo cohort + the creator's localStorage), so resolution AND the
-// members-only decision happen in the client SyndicateRoom. When the real
-// Syndicate model lands, this page takes over the lookup + membership
-// check server-side (the community /c/[mint] pattern).
-import { SyndicateRoom } from "@/components/syndicates/SyndicateRoom";
+// Legacy Syndicates-era room route. The category unified into Frats
+// (founder 2026-08-18) and every board link moved to /sq/[id] — this
+// shell now just forwards old bookmarks/shared links into the unified
+// room. FratRoom keeps these ids' original `s-<id>` chat store, so
+// history follows the redirect.
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
-export default async function SyndicateRoomPage({
+export default async function LegacySyndicateRoomPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  return <SyndicateRoom id={id} />;
+  redirect(`/sq/${id}`);
 }

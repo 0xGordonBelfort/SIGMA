@@ -7,10 +7,11 @@
 // TODO: replace with POST/GET /api/frats (+ PATCH link) once the model
 // lands — the link endpoint must re-check the caller is a frat admin.
 
-import type { FratVM } from "./demo";
+import type { FratMemberVM, FratVM } from "./demo";
 
 const KEY = "sigma:squads:v1";
 const LINKS_KEY = "sigma:squad-links:v1";
+const MEMBERS_KEY = "sigma:frat-members:v1";
 
 export function loadLocalFrats(): FratVM[] {
   try {
@@ -85,6 +86,70 @@ export function loadFratLinks(): Record<string, string> {
     return out;
   } catch {
     return {};
+  }
+}
+
+/** Admin roster edits (Manage Members) — an overlay like links, so the
+ *  demo cohort's rosters are editable too. The real PATCH /api/frats
+ *  members endpoint must re-check the caller is the frat's admin. */
+export function loadFratMembers(fratId: string): FratMemberVM[] | null {
+  try {
+    const raw = window.localStorage.getItem(MEMBERS_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const v = (parsed as Record<string, unknown>)[fratId];
+    if (!Array.isArray(v)) return null;
+    const rows = v.filter(
+      (m): m is FratMemberVM =>
+        typeof m === "object" &&
+        m !== null &&
+        typeof (m as FratMemberVM).handle === "string" &&
+        typeof (m as FratMemberVM).displayName === "string"
+    );
+    return rows.length > 0 ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The whole roster-overlay map in one read (board rows). */
+export function loadFratMembersMap(): Record<string, FratMemberVM[]> {
+  try {
+    const raw = window.localStorage.getItem(MEMBERS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return {};
+    const out: Record<string, FratMemberVM[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(v)) continue;
+      const rows = v.filter(
+        (m): m is FratMemberVM =>
+          typeof m === "object" &&
+          m !== null &&
+          typeof (m as FratMemberVM).handle === "string" &&
+          typeof (m as FratMemberVM).displayName === "string"
+      );
+      if (rows.length > 0) out[k] = rows;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveFratMembers(fratId: string, members: FratMemberVM[]): void {
+  try {
+    const raw = window.localStorage.getItem(MEMBERS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    const map =
+      typeof parsed === "object" && parsed !== null
+        ? (parsed as Record<string, unknown>)
+        : {};
+    map[fratId] = members;
+    window.localStorage.setItem(MEMBERS_KEY, JSON.stringify(map));
+  } catch {
+    /* private mode / quota. */
   }
 }
 

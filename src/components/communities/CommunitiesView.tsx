@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Lock, MessageCircle, Plus, Search, Swords, Users } from "lucide-react";
+import { Lock, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -27,9 +27,13 @@ import { SyndicatesBoard } from "@/components/syndicates/SyndicatesBoard";
 import { CreateDockPanel } from "@/components/communities/CreateDockPanel";
 import { demoSyndicates, type SyndicateVM } from "@/lib/syndicates/demo";
 import { loadLocalSyndicates } from "@/lib/syndicates/store";
-import { FratsBoard } from "@/components/frats/FratsBoard";
-import { demoFrats, type FratVM } from "@/lib/frats/demo";
-import { loadLocalFrats, loadFratLinks } from "@/lib/frats/store";
+
+import {
+  boardRowFromFrat,
+  demoFrats,
+  type FratVM,
+} from "@/lib/frats/demo";
+import { loadFratMembersMap, loadLocalFrats } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -52,10 +56,11 @@ import styles from "./CommunitiesView.module.css";
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
-type PageTab = "communities" | "syndicates" | "frats";
+type PageTab = "communities" | "frats";
 
 function parsePageTab(v: string | null): PageTab {
-  return v === "syndicates" || v === "frats" ? v : "communities";
+  // Legacy deep links from the Syndicates era land on the unified tab.
+  return v === "frats" || v === "syndicates" ? "frats" : "communities";
 }
 
 const GATE_FILTERS: { key: GateFilter; label: string }[] = [
@@ -236,29 +241,46 @@ export function CommunitiesView({
   }, []);
   // ── Frats tab — same client-side cohort recipe as syndicates. ──────
   const [localFrats, setLocalFrats] = useState<FratVM[]>([]);
-  const [fratLinks, setFratLinks] = useState<Record<string, string>>({});
+  const [rosterOverlay, setRosterOverlay] = useState<
+    ReturnType<typeof loadFratMembersMap>
+  >({});
   useEffect(() => {
     setLocalFrats(loadLocalFrats());
-    setFratLinks(loadFratLinks());
+    setRosterOverlay(loadFratMembersMap());
   }, []);
-  const allFrats = useMemo(() => {
-    const base = demoFrats();
-    return [
-      ...localFrats,
-      ...base.filter((b) => !localFrats.some((l) => l.id === b.id)),
-      // In-room links overlay the seeded value (the store contract) so a
-      // token linked in the chat shows on the board without a reload.
-    ].map((s) =>
-      fratLinks[s.id] ? { ...s, linkedMint: fratLinks[s.id] } : s
-    );
-  }, [localFrats, fratLinks]);
-  const allSyndicates = useMemo(() => {
-    const base = syndicates ?? demoSyndicates();
-    return [
+  // ── The unified board list (founder 2026-08-18: Frats are THE
+  //    category — ALL frats board and accumulate P&L). Sources merge in
+  //    precedence order: local creations (both eras' stores) over the
+  //    host fixture / demo cohorts. The board keeps the locked
+  //    Syndicates-era design, so rows travel in its shape.
+  const allBoardFrats = useMemo(() => {
+    const rows: SyndicateVM[] = [
       ...localSyndicates,
-      ...base.filter((b) => !localSyndicates.some((l) => l.id === b.id)),
+      ...localFrats.map(boardRowFromFrat),
+      ...(syndicates ?? demoSyndicates()),
+      ...demoFrats().map(boardRowFromFrat),
     ];
-  }, [syndicates, localSyndicates]);
+    const seen = new Set<string>();
+    return rows
+      .filter((r) => {
+        if (seen.has(r.id)) return false;
+        seen.add(r.id);
+        return true;
+      })
+      // Manage-Members edits overlay the seeded roster here too, so the
+      // board's counts/avatar stacks agree with the room.
+      .map((r) =>
+        rosterOverlay[r.id]
+          ? {
+              ...r,
+              members: rosterOverlay[r.id].map((m) => ({
+                ...m,
+                payoutWallet: null,
+              })),
+            }
+          : r
+      );
+  }, [syndicates, localSyndicates, localFrats, rosterOverlay]);
 
   const handleFratCreated = (s: FratVM) => {
     setLocalFrats((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
@@ -266,23 +288,6 @@ export function CommunitiesView({
     // A frat IS its chat — land the founder in the room (which is its
     // own confirmation; a toast here would be unmounted by the push).
     router.push(`/sq/${s.id}`);
-  };
-
-  const handleSyndicateCreated = (s: SyndicateVM) => {
-    setLocalSyndicates((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
-    setCreateOpen(false);
-    // The one-screen modal closes immediately on create — land the
-    // creator on the board (their crew now heads the My Syndicate
-    // section) and confirm with the house toast.
-    setTab("syndicates");
-    showToast(
-      <>
-        <Swords size={13} className="text-green-300" />
-        <span>
-          <b>{s.name}</b> is live on the Syndicates board
-        </span>
-      </>
-    );
   };
 
   // ── Filter / sort ────────────────────────────────────────────────────
@@ -340,7 +345,6 @@ export function CommunitiesView({
         <CreateDockPanel
           onClose={() => setCreateOpen(false)}
           onFratCreated={handleFratCreated}
-          onSyndicateCreated={handleSyndicateCreated}
         />
       );
       return () => setDockOverride(null);
@@ -449,31 +453,16 @@ export function CommunitiesView({
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "syndicates"}
-              onClick={() => setTab("syndicates")}
-              className={cn(
-                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-                tab === "syndicates"
-                  ? "bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/40"
-                  : "text-ink-400 hover:bg-ink-800/40 hover:text-green-300"
-              )}
-            >
-              <Swords size={14} strokeWidth={2.5} />
-              Syndicates
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={tab === "frats"}
               onClick={() => setTab("frats")}
               className={cn(
                 "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
                 tab === "frats"
-                  ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
-                  : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                  ? "bg-green-500/15 text-green-300 ring-1 ring-inset ring-green-400/40"
+                  : "text-ink-400 hover:bg-ink-800/40 hover:text-green-300"
               )}
             >
-              <MessageCircle size={14} strokeWidth={2.5} />
+              <Swords size={14} strokeWidth={2.5} />
               Frats
             </button>
           </div>
@@ -503,20 +492,12 @@ export function CommunitiesView({
           <PageRailAlternator columns={railColumns} />
         </div>
 
-        {tab === "syndicates" ? (
-          /* ── Syndicates — the board owns the page below the shared
-                rail (no community controls). ── */
+        {tab === "frats" ? (
+          /* ── Frats — the unified board (locked Syndicates-era design)
+                owns the page below the shared rail. ── */
           <div className="mt-5">
             <SyndicatesBoard
-              syndicates={allSyndicates}
-              onCreate={() => setCreateOpen(true)}
-            />
-          </div>
-        ) : tab === "frats" ? (
-          /* ── Frats — group-chat list, same cushion as the grid. ── */
-          <div className="mt-5 px-1 sm:px-6 min-[1440px]:px-10">
-            <FratsBoard
-              frats={allFrats}
+              syndicates={allBoardFrats}
               onCreate={() => setCreateOpen(true)}
             />
           </div>
@@ -694,7 +675,6 @@ export function CommunitiesView({
             <CreateDockPanel
               onClose={() => setCreateOpen(false)}
               onFratCreated={handleFratCreated}
-              onSyndicateCreated={handleSyndicateCreated}
             />
           </div>
         </div>
