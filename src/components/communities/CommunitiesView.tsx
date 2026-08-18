@@ -10,6 +10,11 @@ import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { useRouter } from "next/navigation";
+import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
+import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
@@ -190,6 +195,22 @@ export function CommunitiesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const railInDock = wideDesktop && dockExtended;
+  const router = useRouter();
+  // Gated-community "peek" (founder 2026-08-18): clicking a token-gated
+  // card does NOT enter the chat — it opens the dock with the token's
+  // semi-expanded chart. State (not a direct setDockOverride call) so the
+  // single override effect below can arbitrate chart vs. panel.
+  const [dockChartMint, setDockChartMint] = useState<string | null>(null);
+
+  const peekGatedChart = (c: CommunityCardVM, e: React.MouseEvent) => {
+    if (!c.gated) return; // open community → the room docks its own chart
+    if (!wideDesktop) return; // no dock below 1440 — fall through to the gate wall
+    const launch = demoFairLaunches().find((l) => l.mint === c.mint);
+    if (!launch) return; // mint outside the terminal registry — gate wall
+    e.preventDefault();
+    setDockChartMint(c.mint);
+    setDockExtended(true);
+  };
 
   // ── Syndicates tab ───────────────────────────────────────────────────
   // Cohort = locally created crews (localStorage, hydrated AFTER mount so
@@ -263,18 +284,40 @@ export function CommunitiesView({
   );
 
   useEffect(() => {
-    if (!railInDock || tab !== "communities" || topCommunities.length === 0) {
+    if (!railInDock) {
       setDockOverride(null);
       return;
     }
-    setDockOverride(
-      <TopCommunitiesPanel
-        topCommunities={topCommunities}
-        onToast={showToast}
-      />
-    );
+    // Chart peek outranks the panel; ✕ (or the peeked mint vanishing)
+    // hands the dock to Top Communities, then to the module stack.
+    const peekLaunch = dockChartMint
+      ? demoFairLaunches().find((l) => l.mint === dockChartMint)
+      : undefined;
+    if (peekLaunch) {
+      const entry = terminalEntryFromLaunch(peekLaunch, "new");
+      setDockOverride(
+        <DockTokenSemiView
+          token={entryToTv2Token(entry)}
+          onExpand={() =>
+            router.push(`/launchpad?tab=dex&v2=${peekLaunch.mint}`, {
+              scroll: false,
+            })
+          }
+          onClose={() => setDockChartMint(null)}
+        />
+      );
+    } else if (tab === "communities" && topCommunities.length > 0) {
+      setDockOverride(
+        <TopCommunitiesPanel
+          topCommunities={topCommunities}
+          onToast={showToast}
+        />
+      );
+    } else {
+      setDockOverride(null);
+    }
     return () => setDockOverride(null);
-  }, [railInDock, tab, topCommunities, showToast, setDockOverride]);
+  }, [railInDock, dockChartMint, tab, topCommunities, showToast, setDockOverride, router]);
 
   const empty = communities.length === 0;
   const noMatch = !empty && visible.length === 0;
@@ -490,6 +533,7 @@ export function CommunitiesView({
                 <CommunityGridCard
                   key={c.mint}
                   c={c}
+                  onNavigate={peekGatedChart}
                   hearts={heartsOf(c.mint, c.hearts)}
                   diamonds={diamondsOf(c.mint, c.diamonds)}
                   hearted={isHearted(c.mint)}
@@ -744,8 +788,12 @@ function CommunityGridCard({
   onHeart,
   onToast,
   onDemoProfile,
+  onNavigate,
 }: {
   c: CommunityCardVM;
+  /** Intercepts community-bound clicks — the gated "peek chart in dock"
+   *  path preventDefault()s instead of navigating (founder 2026-08-18). */
+  onNavigate: (c: CommunityCardVM, e: React.MouseEvent) => void;
   hearts: number;
   diamonds: number;
   hearted: boolean;
@@ -780,6 +828,7 @@ function CommunityGridCard({
       <Link
         href={`/c/${c.mint}`}
         aria-label={`${c.name} community`}
+        onClick={(e) => onNavigate(c, e)}
         className="relative block aspect-square w-full cursor-pointer overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]"
       >
         <span className="absolute inset-0 block transition-transform duration-300 ease-out group-hover:scale-[1.03]">
@@ -810,6 +859,7 @@ function CommunityGridCard({
       <div className="mt-2.5 flex min-w-0 items-center gap-1.5 px-0.5">
         <Link
           href={`/c/${c.mint}`}
+          onClick={(e) => onNavigate(c, e)}
           className="min-w-0 flex-1 truncate text-left text-[15px] font-bold leading-[1.3] tracking-[-0.01em] text-white transition-colors hover:text-green-300"
         >
           {c.name}

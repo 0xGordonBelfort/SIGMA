@@ -19,6 +19,12 @@ import { formatCount } from "@/lib/streams/format";
 import { ChatRoom } from "@/components/chat/ChatRoom";
 import { PERSONAS } from "@/lib/mock-content";
 import type { ChatAuthorVM } from "@/lib/chat/store";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
+import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
+import { useEffect } from "react";
 
 // Per-community view at /c/[mint] — founder vision 2026-08-18: a
 // FULL-SCREEN Telegram-style chat room. The TOKEN-GATE decision is made
@@ -73,6 +79,30 @@ export function CommunityPage({
 }) {
   const router = useRouter();
   const [isMember, setIsMember] = useState(joined);
+  // Founder 2026-08-18: entering an open community's room auto-opens the
+  // Docking Station with the token's semi-expanded chart beside the chat.
+  // Only when the mint resolves through the terminal registry (the beta
+  // cohort); the ✕ hands the dock back to its module stack.
+  const { setDockExtended, setDockOverride } = useDockUx();
+  const wideDesktop = useWideDesktop();
+  useEffect(() => {
+    if (!allowed || !wideDesktop) return;
+    const launch = demoFairLaunches().find((l) => l.mint === mint);
+    if (!launch) return;
+    const entry = terminalEntryFromLaunch(launch, "new");
+    setDockExtended(true);
+    setDockOverride(
+      <DockTokenSemiView
+        token={entryToTv2Token(entry)}
+        onExpand={() =>
+          router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false })
+        }
+        onClose={() => setDockOverride(null)}
+      />
+    );
+    return () => setDockOverride(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowed, wideDesktop, mint]);
   const [members, setMembers] = useState(memberCount);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
