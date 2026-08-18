@@ -28,6 +28,18 @@ export const DOCK_PAGE_PREFIXES = [
   "/preview",
 ] as const;
 
+/** Dock pages that keep FULL-WIDTH content beside the column (founder
+ *  2026-08-18): the Communities hub + both chat rooms are designed
+ *  full-bleed — the X-style 680px reading cap is for the feed-like
+ *  pages only. Subset of DOCK_PAGE_PREFIXES. */
+export const FULL_WIDTH_DOCK_PREFIXES = ["/communities", "/c", "/s"] as const;
+
+export function isFullWidthDockPath(pathname: string): boolean {
+  return FULL_WIDTH_DOCK_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`)
+  );
+}
+
 export function isDockPath(pathname: string): boolean {
   return DOCK_PAGE_PREFIXES.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`)

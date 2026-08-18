@@ -34,7 +34,7 @@ import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
-import { isDockPath, isFixedPanePath } from "@/components/dock/constants";
+import { isDockPath, isFixedPanePath, isFullWidthDockPath } from "@/components/dock/constants";
 import {
   DockUxProvider,
   useDockUx,
@@ -534,7 +534,13 @@ function MainColumn({
         // the height chain so the page content can flex against it.
         <div
           className={cn(
-            "w-full min-[1440px]:max-w-[680px] min-[1440px]:mx-auto",
+            "w-full",
+            // Feed-like dock pages read in the X-style 680px column beside
+            // the dock; the full-width set (Communities hub + chat rooms,
+            // founder 2026-08-18) keeps the whole band — dock closed means
+            // truly full width, dock open just slides them left.
+            !isFullWidthDockPath(bannerPathname ?? "") &&
+              "min-[1440px]:max-w-[680px] min-[1440px]:mx-auto",
             fixedPanes && "lg:flex-1 lg:min-h-0 lg:flex lg:flex-col"
           )}
         >
