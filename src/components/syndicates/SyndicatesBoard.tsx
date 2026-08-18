@@ -19,19 +19,18 @@
 // from the other boards' "deliberately not a podium" rule — Syndicates
 // only.
 
-import { useMemo, useState } from "react";
-import { Coins, Crown, Plus, Swords, Users } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Activity, Coins, Crown, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { CommunityArt } from "@/components/communities/CommunityArt";
-import { CommunitySpark } from "@/components/communities/CommunitySpark";
 import {
   formatPnlUsd,
   payoutsMonthUsd,
   pct24hFor,
   pnlForTimeframe,
-  SYNDICATE_MAX_MEMBERS,
   SYNDICATE_TIMEFRAMES,
+  volumePoolUsdAt,
   type SyndicateTimeframe,
   type SyndicateVM,
 } from "@/lib/syndicates/demo";
@@ -172,100 +171,55 @@ function MembersLine({ count }: { count: number }) {
   );
 }
 
-/* ── Top-3 card — square art, info stacked below (reference grammar) ── */
-function PodiumCard({
-  s,
-  rank,
-  value,
-}: {
-  s: SyndicateVM;
-  rank: 1 | 2 | 3;
-  value: number;
-}) {
-  const medal = MEDAL_TONES[rank - 1];
-  const isNew = s.isLocal === true;
+/* ── Live 0.15% volume pool box — elongated, ticking (founder v3) ─────
+ * Value derives from the wall clock every ~900ms (volumePoolUsdAt), so
+ * it ticks up in real time and lands on the same figure for every
+ * viewer. Renders nothing while gated off — and on the server/first
+ * client render, so SSR and hydration always agree. */
+function VolumePoolBox() {
+  const [value, setValue] = useState<number | null>(null);
+  useEffect(() => {
+    const update = () => setValue(volumePoolUsdAt(Date.now()));
+    update();
+    const id = setInterval(update, 900);
+    return () => clearInterval(id);
+  }, []);
+  if (value == null) return null;
   return (
-    <article
-      className="group relative min-w-0 rounded-2xl border border-ink-700 bg-ink-800 p-3 transition-all duration-200 ease-out will-change-transform hover:-translate-y-1 hover:border-green-400/40 hover:shadow-[0_18px_44px_-18px_rgba(0,0,0,0.8),0_0_18px_-8px_rgba(74,222,128,0.18)]"
-      aria-label={`#${rank} — ${s.name}`}
-    >
-      {/* Square-rounded graphic with rank + members chips */}
-      <div className="relative aspect-square overflow-hidden rounded-xl bg-black ring-1 ring-ink-700">
-        <div className="absolute inset-0 transition-transform duration-300 ease-out group-hover:scale-[1.05]">
-          <CommunityArt
-            ticker={s.artSeed}
-            motif={s.motif}
-            hue={s.hue}
-            imageUrl={s.imageUrl ?? null}
-            tag="podium"
-          />
-        </div>
-        <CommunitySpark ticker={s.artSeed} change24hPct={s.pnl7dPct} />
-        {/* Placement mark — big tilted solid crown over bold "1ST/2ND/3RD"
-            (founder-upgraded from the old boxed medal chip): floating on
-            the art, seated by a dark drop-shadow + medal halo. */}
-        <span
-          className={cn(
-            "pointer-events-none absolute left-2.5 top-2.5 flex flex-col items-start",
-            medal.rank
-          )}
-        >
-          {/* Hollow crown (outline only, founder pass 9) + italic-black
-              placement type — the premium broadcast-graphics cut. */}
-          <Crown
-            size={30}
-            strokeWidth={2}
-            aria-hidden
-            style={{ transform: "rotate(-14deg)", filter: medal.crownGlow }}
-          />
-          <span
-            className="ml-[3px] mt-1 text-[15px] font-black italic leading-none tracking-[0.16em]"
-            style={{ textShadow: medal.textGlow }}
-          >
-            {medal.label}
+    <div className="flex min-w-[300px] flex-1 items-center gap-3 rounded-xl bg-green-500/[0.08] px-3.5 py-2 ring-1 ring-inset ring-green-400/25">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
+        <Activity size={15} />
+      </span>
+      <span className="min-w-0">
+        <span className="flex items-center gap-1.5 font-mono text-[9px] font-extrabold uppercase tracking-[0.16em] text-green-300/80">
+          0.15% Volume Pool
+          <span className="inline-flex items-center gap-1 rounded-full border border-green-400/40 bg-green-500/[0.07] px-1.5 py-px text-[8px] text-green-300">
+            <span
+              className="h-1 w-1 rounded-full bg-green-400 motion-safe:animate-pulse"
+              style={{ boxShadow: "0 0 6px rgba(74,222,128,0.9)" }}
+            />
+            LIVE
           </span>
         </span>
-        <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white backdrop-blur-md">
-          <Users size={10} strokeWidth={2.5} />
-          {s.members.length}/{SYNDICATE_MAX_MEMBERS}
+        <span className="mt-0.5 flex items-baseline gap-2">
+          <span
+            className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
+            style={{ textShadow: "0 0 12px rgba(74,222,128,0.5)" }}
+          >
+            ${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </span>
+          <span className="truncate text-[10px] font-semibold text-ink-400">
+            split 50/50 · Callouts &amp; Syndicates
+          </span>
         </span>
-      </div>
-
-      {/* Identity + money, off the art */}
-      <div className="mt-2.5 flex min-w-0 items-center gap-1.5">
-        <h3 className="min-w-0 truncate text-[15px] font-extrabold leading-tight tracking-tight text-white">
-          {s.name}
-        </h3>
-        {isNew && <NewChip />}
-      </div>
-      <div className="mt-0.5">
-        <MembersLine count={s.members.length} />
-      </div>
-      {/* Money in the row grammar (founder: same style as the lower
-          leaderboard rows) — "PNL" inside the money span so it is
-          pixel-identical to the amount, 24h delta beside it, avatar
-          cluster beneath. No micro-label: the rows carry none and the
-          timeframe pills already name the window. */}
-      <div className="mt-2">
-        <div
-          className={cn(
-            "truncate font-mono text-[16.5px] font-extrabold leading-none tabular-nums",
-            pnlClasses(value, isNew)
-          )}
-          style={pnlGlow(value, isNew)}
-        >
-          {formatPnlUsd(value)} PNL
-          <Delta24h s={s} isNew={isNew} />
-        </div>
-        <div className="mt-2">
-          <MemberStack syndicate={s} size={18} max={4} ringClass="ring-ink-800" />
-        </div>
-      </div>
-    </article>
+      </span>
+    </div>
   );
 }
 
-/* ── Flat list row — ranks 4+ (reference density) ─────────────────────── */
+/* ── Leaderboard row — ranks 1–3 wear the hollow crown + placement
+      mark in the rank cell (founder v3: no separate Top-3 section);
+      4+ keep the plain numeral. ─────────────────────────────────────── */
 function BoardRow({
   s,
   rank,
@@ -276,12 +230,35 @@ function BoardRow({
   value: number;
 }) {
   const isNew = s.isLocal === true;
+  const medal = rank <= 3 ? MEDAL_TONES[rank - 1] : null;
   return (
     <li>
       <div className="flex items-center gap-3 py-2.5 pl-3.5 pr-4 transition-colors hover:bg-green-500/[0.04]">
-        <span className="w-7 shrink-0 text-center text-[12.5px] font-bold tabular-nums text-ink-500">
-          {rank}.
-        </span>
+        {medal ? (
+          <span
+            className={cn(
+              "flex w-10 shrink-0 flex-col items-center",
+              medal.rank
+            )}
+          >
+            <Crown
+              size={16}
+              strokeWidth={2.25}
+              aria-hidden
+              style={{ transform: "rotate(-14deg)", filter: medal.crownGlow }}
+            />
+            <span
+              className="mt-0.5 text-[9.5px] font-black italic leading-none tracking-[0.14em]"
+              style={{ textShadow: medal.textGlow }}
+            >
+              {medal.label}
+            </span>
+          </span>
+        ) : (
+          <span className="w-10 shrink-0 text-center text-[12.5px] font-bold tabular-nums text-ink-500">
+            {rank}.
+          </span>
+        )}
         <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
           <CommunityArt
             ticker={s.artSeed}
@@ -342,12 +319,9 @@ export function SyndicatesBoard({
         .sort((a, b) => b.value - a.value),
     [syndicates, tf]
   );
-  const podium = ranked.slice(0, 3);
-  const rest = ranked.slice(3);
 
   // "My Syndicate" — the viewer's own (best-ranked locally created) crew,
-  // surfaced in its own section at the top of the tab. Hidden entirely
-  // when they aren't in one.
+  // surfaced above the board. Hidden entirely when they aren't in one.
   const mineIndex = ranked.findIndex((r) => r.s.isLocal);
   const mine = mineIndex >= 0 ? ranked[mineIndex] : null;
 
@@ -373,14 +347,79 @@ export function SyndicatesBoard({
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1080px]">
-      {/* My Syndicate — the viewer's crew, rank and PNL (viewer-strip
-          green grammar from the diamond leaderboard). */}
-      {mine && (
-        <section className="mb-5" aria-label="My Syndicate">
-          <div className="mb-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ink-300">
-            My Syndicate
+    <div className="mx-auto w-full max-w-[960px]">
+      {/* Head — title + New chip + timeframe pills (founder v3: the money
+          boxes live on their own row below, so the head stays airy). */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h2 className="text-[20px] font-black leading-none tracking-tight text-white">
+          Sigma Syndicates
+        </h2>
+        <NewChip />
+        <span className="flex-1" />
+        <div
+          role="tablist"
+          aria-label="PnL timeframe"
+          className="inline-flex items-center gap-1 rounded-xl border border-ink-700 bg-ink-850 p-1"
+        >
+          {SYNDICATE_TIMEFRAMES.map((t) => {
+            const active = t.key === tf;
+            return (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTf(t.key)}
+                className={cn(
+                  "h-7 rounded-lg px-2.5 font-mono text-[11px] font-extrabold tracking-wide transition",
+                  active
+                    ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                    : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                )}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <p className="mt-1.5 max-w-[62ch] text-[12.5px] leading-snug text-ink-400">
+        Syndicates are crews of 3–8 Verified traders who ride together —
+        ranked by everyone&apos;s combined profit and loss.
+      </p>
+
+      {/* Money row — Total Payouts bubble + the live volume-pool box
+          stretching beside it (founder v3). */}
+      <div className="mt-3.5 flex flex-wrap items-stretch gap-3">
+        {payoutsMonthUsd() != null && (
+          <div className="inline-flex items-center gap-2.5 rounded-xl bg-green-500/[0.08] px-3.5 py-2 ring-1 ring-inset ring-green-400/25">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
+              <Coins size={15} />
+            </span>
+            <span>
+              <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.16em] text-green-300/80">
+                Total Syndicate Payouts
+              </span>
+              <span className="mt-0.5 flex items-baseline gap-1.5">
+                <span
+                  className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
+                  style={{ textShadow: "0 0 12px rgba(74,222,128,0.5)" }}
+                >
+                  ${payoutsMonthUsd()!.toLocaleString("en-US")}
+                </span>
+                <span className="text-[10px] font-semibold text-ink-400">
+                  this month
+                </span>
+              </span>
+            </span>
           </div>
+        )}
+        <VolumePoolBox />
+      </div>
+
+      {/* My Syndicate — the viewer's crew, seated right above the field. */}
+      {mine && (
+        <section className="mt-3.5" aria-label="My Syndicate">
           <div className="flex items-center gap-3 rounded-2xl border border-green-400/40 bg-green-500/[0.07] px-3.5 py-3">
             <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
               <CommunityArt
@@ -420,94 +459,13 @@ export function SyndicatesBoard({
         </section>
       )}
 
-      {/* Head — title + New chip + timeframe pills */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h2 className="text-[20px] font-black leading-none tracking-tight text-white">
-          Sigma Syndicates
-        </h2>
-        <NewChip />
-        <span className="flex-1" />
-        {/* Total payouts bubble — mock figure (payoutsMonthUsd, demo/dev
-            only) in the BagWork hero-money grammar. */}
-        {payoutsMonthUsd() != null && (
-          <div className="inline-flex items-center gap-2.5 rounded-xl bg-green-500/[0.08] px-3.5 py-2 ring-1 ring-inset ring-green-400/25">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
-              <Coins size={15} />
-            </span>
-            <span>
-              <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.16em] text-green-300/80">
-                Total Syndicate Payouts
-              </span>
-              <span className="mt-0.5 flex items-baseline gap-1.5">
-                <span
-                  className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
-                  style={{ textShadow: "0 0 12px rgba(74,222,128,0.5)" }}
-                >
-                  ${payoutsMonthUsd()!.toLocaleString("en-US")}
-                </span>
-                <span className="text-[10px] font-semibold text-ink-400">
-                  this month
-                </span>
-              </span>
-            </span>
-          </div>
-        )}
-        <div
-          role="tablist"
-          aria-label="PnL timeframe"
-          className="inline-flex items-center gap-1 rounded-xl border border-ink-700 bg-ink-850 p-1"
-        >
-          {SYNDICATE_TIMEFRAMES.map((t) => {
-            const active = t.key === tf;
-            return (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTf(t.key)}
-                className={cn(
-                  "h-7 rounded-lg px-2.5 font-mono text-[11px] font-extrabold tracking-wide transition",
-                  active
-                    ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
-                    : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
-                )}
-              >
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      <p className="mt-1.5 max-w-[62ch] text-[12.5px] leading-snug text-ink-400">
-        Syndicates are crews of 3–8 Verified traders who ride together —
-        ranked by everyone&apos;s combined profit and loss.
-      </p>
-
-      {/* Founder layout v2 (2026-08-17): the Top 3 stack VERTICALLY on
-          the left — 1st on top, then 2nd, then 3rd — with the rest of the
-          field (ranks 4+) to their right in the standard bordered
-          leaderboard panel (the DiamondLeaderboardPanel shell). Collapses
-          back to one column under 880px. */}
-      <div className="mt-4 grid grid-cols-1 items-start gap-5 min-[880px]:grid-cols-[minmax(270px,330px)_minmax(0,1fr)]">
-        <div className="grid gap-4">
-          {podium.map((r, i) => (
-            <PodiumCard
-              key={r.s.id}
-              s={r.s}
-              rank={(i + 1) as 1 | 2 | 3}
-              value={r.value}
-            />
-          ))}
-        </div>
-        {rest.length > 0 && (
-          <ol className="overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 divide-y divide-ink-700">
-            {rest.map((r, i) => (
-              <BoardRow key={r.s.id} s={r.s} rank={i + 4} value={r.value} />
-            ))}
-          </ol>
-        )}
-      </div>
+      {/* The board — ONE standard leaderboard, all ranks (founder v3: no
+          separate Top-3 section; the crowns live in the rank cells). */}
+      <ol className="mt-3.5 overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 divide-y divide-ink-700">
+        {ranked.map((r, i) => (
+          <BoardRow key={r.s.id} s={r.s} rank={i + 1} value={r.value} />
+        ))}
+      </ol>
     </div>
   );
 }
