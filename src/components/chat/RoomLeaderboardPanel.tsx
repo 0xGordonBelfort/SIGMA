@@ -162,7 +162,7 @@ export function RoomLeaderboardPanel({
       </div>
       {/* Contained list — side borders + padding so rows never drift to
           the panel edges; scrolls independently above the footer. */}
-      <div className="mx-2.5 my-2 min-h-0 flex-1 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
+      <div className="mx-2.5 my-2 max-h-[524px] min-h-0 flex-1 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
       <ol className="h-full space-y-1.5 overflow-y-auto p-2">
         {rows.map((r, i) => {
           const medal = i < 3 ? MEDAL_TONES[i] : null;
@@ -385,7 +385,7 @@ export function RoomLeaderboardPanel({
               </button>
             </div>
           ) : (
-            <ul className="max-h-[150px] space-y-1 overflow-y-auto p-1.5 min-[1680px]:max-h-[260px]">
+            <ul className="max-h-[150px] space-y-1 overflow-y-auto p-1.5 min-[1680px]:max-h-[190px]">
               {(activityMode === "calls"
                 ? [...postedCalls, ...activity.calls]
                 : activity.buysSells
@@ -443,7 +443,7 @@ export function RoomLeaderboardPanel({
 function DevWalletBubble({ devWallet }: { devWallet: DevWalletFooter }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="mx-2.5 mb-2.5 flex h-12 shrink-0 items-center gap-2.5 rounded-xl border border-ink-600 bg-ink-850 px-3.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
+    <div className="mx-2.5 mb-3 mt-0.5 flex h-12 shrink-0 items-center gap-2.5 rounded-xl border border-ink-600 bg-ink-850 px-3.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
       <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
         <Wallet size={14} />
       </span>
