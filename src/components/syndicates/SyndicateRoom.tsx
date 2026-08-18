@@ -71,6 +71,7 @@ function useSyndicateDock(s: SyndicateVM | null) {
         title={`${s.name} leaderboard`}
         subtitle="member 7-day PnL"
         rows={rows}
+        onClose={() => setPanelMode("chat")}
       />
     );
     return () => setDockOverride(null);
