@@ -30,6 +30,8 @@ export interface ChatMessageVM extends ChatAuthorVM {
   /** Room announcement (e.g. "@user just joined the chat") — rendered as
    *  a centered pill, not a bubble. */
   system?: boolean;
+  /** Threaded reply — the quoted original renders above the body. */
+  replyTo?: { handle: string; displayName: string; text: string } | null;
 }
 
 const SEEDED_HISTORY_ON =
@@ -122,6 +124,13 @@ interface StoredRoomState {
   removed: Record<string, true>;
   /** Admin-banned handles — their messages are hidden on load. */
   banned: string[];
+  /** Viewer-added hearts per message id (deltas over the seeded base). */
+  hearts: Record<string, number>;
+  /** Viewer heart taps in this room (drives the every-25 diamond rule). */
+  heartTaps: number;
+  /** Diamonds minted in this room by the viewer's explosions (×2 per —
+   *  one to the room/token, one to the creator, live-room parity). */
+  diamonds: number;
 }
 
 const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
@@ -129,7 +138,8 @@ const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
 export function loadRoomState(roomKey: string): StoredRoomState {
   try {
     const raw = window.localStorage.getItem(key(roomKey));
-    if (!raw) return { messages: [], pins: {}, removed: {}, banned: [] };
+    if (!raw)
+      return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0 };
     const parsed = JSON.parse(raw) as Partial<StoredRoomState>;
     return {
       messages: Array.isArray(parsed.messages)
@@ -164,9 +174,16 @@ export function loadRoomState(roomKey: string): StoredRoomState {
       banned: Array.isArray(parsed.banned)
         ? parsed.banned.filter((h): h is string => typeof h === "string")
         : [],
+      hearts:
+        parsed.hearts && typeof parsed.hearts === "object"
+          ? parsed.hearts
+          : {},
+      heartTaps:
+        typeof parsed.heartTaps === "number" ? parsed.heartTaps : 0,
+      diamonds: typeof parsed.diamonds === "number" ? parsed.diamonds : 0,
     };
   } catch {
-    return { messages: [], pins: {}, removed: {}, banned: [] };
+    return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0 };
   }
 }
 
@@ -197,6 +214,27 @@ export function removeRoomMessage(roomKey: string, id: string) {
   state.removed[id] = true;
   state.messages = state.messages.filter((m) => m.id !== id);
   save(roomKey, state);
+}
+
+/** Viewer hearts a message — returns the room's new tap total (the
+ *  every-25 diamond rule counts TAPS, live-room parity). */
+export function recordRoomHeart(roomKey: string, msgId: string): number {
+  const state = loadRoomState(roomKey);
+  state.hearts[msgId] = (state.hearts[msgId] ?? 0) + 1;
+  state.heartTaps += 1;
+  save(roomKey, state);
+  return state.heartTaps;
+}
+
+export function recordRoomDiamonds(roomKey: string, n: number) {
+  const state = loadRoomState(roomKey);
+  state.diamonds += n;
+  save(roomKey, state);
+}
+
+/** Deterministic seeded heart baseline for a message (display floor). */
+export function seededHeartsFor(msgId: string): number {
+  return msgId.startsWith("seed-") ? seedFrom(msgId) % 9 : 0;
 }
 
 /** Admin ban — the handle's messages are hidden from the room. */

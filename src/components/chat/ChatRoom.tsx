@@ -28,6 +28,7 @@ import {
 import {
   AlertTriangle,
   Clapperboard,
+  Heart,
   ImagePlus,
   Loader2,
   MoreHorizontal,
@@ -38,6 +39,7 @@ import {
   PinOff,
   Send,
   Trash2,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
@@ -45,12 +47,18 @@ import {
   appendRoomMessage,
   banRoomUser,
   loadRoomState,
+  recordRoomDiamonds,
+  recordRoomHeart,
   removeRoomMessage,
+  seededHeartsFor,
   seedRoomHistory,
   setRoomPin,
   type ChatAuthorVM,
   type ChatMessageVM,
 } from "@/lib/chat/store";
+import { seedFrom } from "@/lib/communities/demo";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
 /** Room panel tabs (Chat / Chart / Leaderboard) — owned by the host room,
  *  rendered beside the pinned bubble. */
@@ -160,6 +168,11 @@ function MessageRow({
   onWarn,
   onKick,
   onBan,
+  onReply,
+  onShareDm,
+  hearts,
+  floating,
+  onHeart,
   onImageLoad,
 }: {
   m: ChatMessageVM;
@@ -177,6 +190,11 @@ function MessageRow({
   onWarn: (m: ChatMessageVM) => void;
   onKick: (m: ChatMessageVM) => void;
   onBan: (m: ChatMessageVM) => void;
+  onReply: (m: ChatMessageVM) => void;
+  onShareDm: (m: ChatMessageVM) => void;
+  hearts: number;
+  floating: number;
+  onHeart: (m: ChatMessageVM, el: HTMLElement) => void;
   onImageLoad?: () => void;
 }) {
   const mine = m.mine === true;
@@ -246,45 +264,98 @@ function MessageRow({
               {m.displayName}
             </span>
           )}
+          {m.replyTo && (
+            <span
+              className={cn(
+                "max-w-full truncate rounded-lg border-l-2 border-green-400/70 bg-white/[0.04] px-2 py-1 text-[11px] text-ink-300",
+                mine && "bg-black/10"
+              )}
+            >
+              <span className="font-bold text-green-300">
+                {m.replyTo.displayName}
+              </span>{" "}
+              {m.replyTo.text}
+            </span>
+          )}
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
         </div>
-        {isAdmin && (
-          <span className="relative mb-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => onMenu(menuOpen === "actions" ? null : "actions")}
-              aria-label="Message actions"
+        {/* Heart — every message, everyone. Local flutter per tap; every
+            25th room tap fires the app-wide explosion (see heartMessage). */}
+        <span className="relative mb-1 shrink-0">
+          <button
+            type="button"
+            onClick={(e) => onHeart(m, e.currentTarget)}
+            aria-label={`Heart this message${hearts > 0 ? ` (${hearts})` : ""}`}
+            className={cn(
+              "flex h-6 min-w-6 items-center gap-0.5 rounded-[7px] px-1 text-rose-300/80 opacity-60 transition hover:bg-white/10 hover:text-rose-200 group-hover/msg:opacity-100",
+              hearts > 0 && "opacity-100"
+            )}
+          >
+            <Heart size={12} fill={hearts > 0 ? "currentColor" : "none"} strokeWidth={2} />
+            {hearts > 0 && (
+              <span className="text-[10px] font-extrabold tabular-nums">
+                {hearts}
+              </span>
+            )}
+          </button>
+          {Array.from({ length: floating }).map((_, i) => (
+            <span
+              key={i}
+              aria-hidden
+              className="pointer-events-none absolute left-1 top-0 text-rose-300"
+              style={{ animation: "sigma-chat-heart-float 0.9s ease-out forwards" }}
+            >
+              <Heart size={11} fill="currentColor" />
+            </span>
+          ))}
+        </span>
+        <span className="relative mb-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => onMenu(menuOpen === "actions" ? null : "actions")}
+            aria-label="Message actions"
+            className={cn(
+              "grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
+              (m.pinned || menuOpen === "actions") && "text-green-300 opacity-100"
+            )}
+          >
+            <MoreHorizontal size={13} />
+          </button>
+          {menuOpen === "actions" && (
+            <div
+              role="menu"
               className={cn(
-                "grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
-                (m.pinned || menuOpen === "actions") && "text-green-300 opacity-100"
+                "absolute bottom-8",
+                mine ? "right-0" : "left-0",
+                MENU_PANEL_CLASS
               )}
             >
-              <MoreHorizontal size={13} />
-            </button>
-            {menuOpen === "actions" && (
-              <div
-                role="menu"
-                className={cn(
-                  "absolute bottom-8",
-                  mine ? "right-0" : "left-0",
-                  MENU_PANEL_CLASS
-                )}
-              >
-                <button type="button" role="menuitem" onClick={() => onTogglePin(m)} className={MENU_ITEM_CLASS}>
-                  {m.pinned ? <PinOff size={14} className="text-green-300" /> : <Pin size={14} className="text-green-300" />}
-                  {m.pinned ? "Unpin" : "Pin"}
+              <button type="button" role="menuitem" onClick={() => onReply(m)} className={MENU_ITEM_CLASS}>
+                Reply
+              </button>
+              {!mine && (
+                <button type="button" role="menuitem" onClick={() => onShareDm(m)} className={MENU_ITEM_CLASS}>
+                  Send DM
                 </button>
-                <button type="button" role="menuitem" onClick={() => onWarn(m)} className={MENU_ITEM_CLASS}>
-                  <AlertTriangle size={14} className="text-amber-300" /> Warn
-                </button>
-                <button type="button" role="menuitem" onClick={() => onDelete(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
-                  <Trash2 size={14} /> Delete
-                </button>
-              </div>
-            )}
-          </span>
-        )}
+              )}
+              {isAdmin && (
+                <>
+                  <button type="button" role="menuitem" onClick={() => onTogglePin(m)} className={MENU_ITEM_CLASS}>
+                    {m.pinned ? <PinOff size={14} className="text-green-300" /> : <Pin size={14} className="text-green-300" />}
+                    {m.pinned ? "Unpin" : "Pin"}
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => onWarn(m)} className={MENU_ITEM_CLASS}>
+                    <AlertTriangle size={14} className="text-amber-300" /> Warn
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => onDelete(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
+                    <Trash2 size={14} /> Delete
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </span>
       </div>
       {groupEnd && (
         <span className={cn("mt-1 px-1 text-[10.5px] font-medium text-ink-400", !mine && "pl-[42px]")}>
@@ -306,6 +377,8 @@ export function ChatRoom({
   joinGate,
   isAdmin = false,
   panelTabs,
+  engagementTargets,
+  onEngagement,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -335,6 +408,14 @@ export function ChatRoom({
     active: RoomPanelMode;
     onSelect: (mode: RoomPanelMode) => void;
   };
+  /** Header flight targets for the every-25-hearts diamond explosion
+   *  (live-room parity): the room's ◆ counter + the creator identity. */
+  engagementTargets?: {
+    diamondRef?: React.RefObject<HTMLElement | null>;
+    creatorRef?: React.RefObject<HTMLElement | null>;
+  };
+  /** Reports the room's heart/diamond totals for the header counter. */
+  onEngagement?: (hearts: number, diamonds: number) => void;
 }) {
   const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
@@ -364,6 +445,9 @@ export function ChatRoom({
       )
       .sort((a, b) => a.ts - b.ts);
     setMessages(merged);
+    setHeartDeltas(local.hearts);
+    setRoomTaps(local.heartTaps);
+    setRoomDiamondsAdded(local.diamonds);
     // The cast is stable per room; roomKey identifies the room.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomKey]);
@@ -438,7 +522,11 @@ export function ChatRoom({
   // post() never touches the draft — callers own it (caption snapshot
   // semantics for uploads).
   const post = useCallback(
-    (text: string, imageUrl?: string) => {
+    (
+      text: string,
+      imageUrl?: string,
+      replyTo?: ChatMessageVM["replyTo"]
+    ) => {
       const body = text.trim();
       if (body === "" && !imageUrl) return;
       const msg: ChatMessageVM = {
@@ -450,6 +538,7 @@ export function ChatRoom({
         imageUrl: imageUrl ?? null,
         ts: Date.now(),
         mine: true,
+        replyTo: replyTo ?? null,
       };
       appendRoomMessage(roomKey, msg);
       setMessages((prev) => [...(prev ?? []), msg]);
@@ -552,6 +641,63 @@ export function ChatRoom({
     );
     setOpenMenu(null);
     post_system(`@${m.handle} was banned from the chat`);
+  };
+
+  // ── Hearts + diamonds (live-room parity: every 25 taps → explosion,
+  //    one diamond to the room/token + one to the creator). ──
+  const rewards = useDiamondRewards();
+  const [heartDeltas, setHeartDeltas] = useState<Record<string, number>>({});
+  const [roomTaps, setRoomTaps] = useState(0);
+  const [roomDiamondsAdded, setRoomDiamondsAdded] = useState(0);
+  const [floats, setFloats] = useState<{ id: string; msgId: string }[]>([]);
+  // Seeded room baseline so the counter reads alive on first visit.
+  const baseHearts = 40 + (seedFrom(`${roomKey}-hearts`) % 180);
+  const baseDiamonds = Math.floor(baseHearts / 25);
+  const totalHearts = baseHearts + roomTaps;
+  const totalDiamonds = baseDiamonds + roomDiamondsAdded;
+  useEffect(() => {
+    onEngagement?.(totalHearts, totalDiamonds);
+  }, [totalHearts, totalDiamonds, onEngagement]);
+
+  const heartMessage = (m: ChatMessageVM, el: HTMLElement) => {
+    const taps = recordRoomHeart(roomKey, m.id);
+    setHeartDeltas((prev) => ({ ...prev, [m.id]: (prev[m.id] ?? 0) + 1 }));
+    setRoomTaps((prev) => prev + 1);
+    // Local flutter on every tap.
+    const floatId = `${m.id}-${Date.now().toString(36)}`;
+    setFloats((prev) => [...prev, { id: floatId, msgId: m.id }]);
+    setTimeout(
+      () => setFloats((prev) => prev.filter((f) => f.id !== floatId)),
+      950
+    );
+    // Every 25th tap: the app-wide explosion — one diamond flies to the
+    // room's ◆ counter, one to the creator (bus also credits the viewer's
+    // PTS footer).
+    if ((baseHearts + taps) % 25 === 0) {
+      rewards?.rewardFromHeart({
+        heartRect: el.getBoundingClientRect(),
+        diamondRect:
+          engagementTargets?.diamondRef?.current?.getBoundingClientRect() ??
+          null,
+        creatorRect:
+          engagementTargets?.creatorRef?.current?.getBoundingClientRect() ??
+          null,
+        glyph: "heart",
+      });
+      recordRoomDiamonds(roomKey, 2);
+      setRoomDiamondsAdded((prev) => prev + 2);
+    }
+  };
+
+  // ── Threaded replies ──
+  const [replyTarget, setReplyTarget] = useState<ChatMessageVM | null>(null);
+  const startReply = (m: ChatMessageVM) => {
+    setReplyTarget(m);
+    setOpenMenu(null);
+    // Highlight the original (the pinned-jump flash).
+    setHighlightId(m.id);
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    highlightTimer.current = setTimeout(() => setHighlightId(null), 1400);
   };
 
   const locked = joinGate != null && !joinGate.joined;
@@ -787,6 +933,14 @@ export function ChatRoom({
                   onWarn={warnUser}
                   onKick={kickUser}
                   onBan={banUser}
+                  onReply={startReply}
+                  onShareDm={(x) => {
+                    setOpenMenu(null);
+                    showToast(`Sent to @${x.handle} via DM`);
+                  }}
+                  hearts={seededHeartsFor(m.id) + (heartDeltas[m.id] ?? 0)}
+                  floating={floats.filter((f) => f.msgId === m.id).length}
+                  onHeart={heartMessage}
                   onImageLoad={onImageLoad}
                 />
               );
@@ -804,13 +958,49 @@ export function ChatRoom({
       )}
 
       {/* ── Composer — compact centered rectangle + paperclip attach menu. ── */}
+      <style>{`
+        @keyframes sigma-chat-heart-float {
+          from { transform: translateY(0); opacity: 0.95; }
+          to   { transform: translateY(-26px); opacity: 0; }
+        }
+      `}</style>
       <div className="border-t border-ink-800 bg-ink-900 p-2.5">
+        {replyTarget && (
+          <div className={cn("mb-1.5 flex items-center gap-2 rounded-lg border-l-2 border-green-400/70 bg-white/[0.04] px-2.5 py-1.5", COMPOSER_COLUMN)}>
+            <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-300">
+              Replying to{" "}
+              <span className="font-bold text-green-300">
+                {replyTarget.displayName}
+              </span>{" "}
+              — {replyTarget.text || "📷 Image"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReplyTarget(null)}
+              aria-label="Cancel reply"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-ink-500 transition hover:bg-white/10 hover:text-white"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (draft.trim() === "") return;
-            post(draft);
+            post(
+              draft,
+              undefined,
+              replyTarget
+                ? {
+                    handle: replyTarget.handle,
+                    displayName: replyTarget.displayName,
+                    text: replyTarget.text || "📷 Image",
+                  }
+                : undefined
+            );
             setDraft("");
+            setReplyTarget(null);
           }}
           className={cn("flex flex-col gap-1.5", COMPOSER_COLUMN)}
         >

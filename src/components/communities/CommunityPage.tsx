@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -117,6 +117,12 @@ export function CommunityPage({
   const [panelMode, setPanelMode] = useState<RoomPanelMode>("chart");
   // Admin chrome: the creator moderates their room; demo/dev lets the
   // beta walkthrough exercise the controls.
+  // Header ♥/◆ counters + the explosion flight targets (the ◆ counter
+  // chip and the creator cluster — live-room parity).
+  const [roomHearts, setRoomHearts] = useState(0);
+  const [roomDiamonds, setRoomDiamonds] = useState(0);
+  const diamondRef = useRef<HTMLSpanElement>(null);
+  const creatorRef = useRef<HTMLSpanElement>(null);
   const isAdmin =
     (viewerHandle != null && viewerHandle === creator.handle) ||
     process.env.NEXT_PUBLIC_DEMO_MODE === "1" ||
@@ -142,8 +148,8 @@ export function CommunityPage({
         }))
         .concat(
           PERSONAS.filter((per) => per.username !== creator.handle)
-            // 7 rows total (founder: make room for the bottom window).
-            .slice(0, 6)
+            // ~7 visible, the rest scroll (founder: full list scrollable).
+            .slice(0, 11)
             .map((per) => ({
               handle: per.username,
               displayName: per.displayName,
@@ -511,6 +517,21 @@ export function CommunityPage({
           </div>
         </div>
 
+        {/* Heart/diamond counter — the room's engagement totals; the ◆
+            chip is the explosion's flight target. */}
+        <span
+          ref={diamondRef}
+          className="hidden shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-900/70 px-2 py-1 sm:inline-flex"
+        >
+          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-rose-300">
+            ♥ {formatCount(roomHearts)}
+          </span>
+          <span className="text-ink-700">·</span>
+          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300">
+            ◆ {formatCount(roomDiamonds)}
+          </span>
+        </span>
+
         {/* RIGHT — the creator: @handle + name + square-rounded avatar,
             wrapped in the platform profile hover bubble (Follow inside). */}
         {creator.handle && (
@@ -518,7 +539,7 @@ export function CommunityPage({
             creator={creator}
             className="shrink-0"
           >
-            <span className="flex items-center gap-2.5">
+            <span ref={creatorRef} className="flex items-center gap-2.5">
               <span className="hidden text-right sm:block">
                 <span className="block max-w-[140px] truncate text-[12.5px] font-bold leading-tight text-white">
                   {creator.handle}
@@ -558,6 +579,11 @@ export function CommunityPage({
           options: ["chart", "leaderboard"],
           active: panelMode,
           onSelect: setPanelMode,
+        }}
+        engagementTargets={{ diamondRef, creatorRef }}
+        onEngagement={(h, d) => {
+          setRoomHearts(h);
+          setRoomDiamonds(d);
         }}
       />
     </div>
