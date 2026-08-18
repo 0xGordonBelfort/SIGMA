@@ -39,17 +39,23 @@ export function CreateCalloutComposer({
   open,
   onClose,
   subjects,
+  initialSubject = null,
 }: {
   open: boolean;
   onClose: () => void;
   subjects: CalloutSubject[];
+  /** Pre-selected subject (e.g. a chat room's own token) — the composer
+   *  opens ready to call it instead of at the picker. */
+  initialSubject?: CalloutSubject | null;
 }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"ALL" | "TOKEN" | "MARKET">("ALL");
-  const [selected, setSelected] = useState<CalloutSubject | null>(null);
+  const [selected, setSelected] = useState<CalloutSubject | null>(
+    initialSubject
+  );
   const [quote, setQuote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
