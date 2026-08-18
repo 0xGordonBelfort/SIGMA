@@ -126,7 +126,10 @@ function TextBubble({ body, mine }: { body: string; mine: boolean }) {
         "max-w-full rounded-2xl px-3.5 py-2 text-[14.5px] leading-snug shadow-sm",
         mine
           ? "rounded-br-md bg-green-500 text-black"
-          : "rounded-bl-md bg-ink-800 text-white ring-1 ring-inset ring-white/[0.06]"
+          : // Official two-tone (founder 2026-08-18): charcoal surface +
+            // ink-700 hairline — the Create-panel card relationship, so
+            // bubbles lift off the ink-900 base instead of sinking flat.
+            "rounded-bl-md border border-ink-700/70 bg-ink-800 text-white"
       )}
     >
       <p className="whitespace-pre-wrap break-words">{body}</p>
@@ -148,7 +151,7 @@ function ImageBubble({
   return (
     <div
       className={cn(
-        "max-w-[240px] overflow-hidden rounded-2xl shadow-sm ring-1 ring-inset ring-white/[0.08]",
+        "max-w-[240px] overflow-hidden rounded-2xl border border-ink-700/70 shadow-sm",
         mine ? "rounded-br-md" : "rounded-bl-md"
       )}
     >
@@ -1475,7 +1478,7 @@ export function ChatRoom({
       <div
         ref={scrollRef}
         data-chat-scroll
-        className="flex-1 overflow-y-auto px-4 py-4"
+        className="flex-1 overflow-y-auto bg-ink-900 px-4 py-4"
         style={{ backgroundImage: SPACE_TILE_URI, backgroundSize: "260px 260px" }}
       >
         {messages === null ? (
@@ -1549,7 +1552,7 @@ export function ChatRoom({
           to   { transform: translateY(-26px); opacity: 0; }
         }
       `}</style>
-      <div className="border-t border-ink-800 bg-ink-900 p-2.5">
+      <div className="border-t border-ink-700/70 bg-ink-900/85 p-2.5 backdrop-blur-md">
         {replyTarget && (
           <div className={cn("mb-1.5 flex items-center gap-2 rounded-lg border-l-2 border-green-400/70 bg-white/[0.04] px-2.5 py-1.5", COMPOSER_COLUMN)}>
             <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-300">
@@ -1668,7 +1671,7 @@ export function ChatRoom({
               }
               aria-label={`Message ${roomName}`}
               disabled={composerDisabled || locked}
-              className="h-9 min-w-0 flex-1 rounded-xl border border-ink-700 bg-ink-800 px-3.5 text-[13.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none disabled:opacity-60"
+              className="h-9 min-w-0 flex-1 rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-[13.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none disabled:opacity-60"
             />
             {locked ? (
               <button
