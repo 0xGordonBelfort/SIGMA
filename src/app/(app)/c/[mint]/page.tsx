@@ -60,6 +60,9 @@ export default async function TokenCommunityPage({
     // Creator identity + metrics for the room header — same resolution the
     // discovery cards use (the persona cast resolves real /profile pages).
     const persona = getPersonaByHandle(demoLaunch.creator);
+    // The session is real even when the community is synthesized — the
+    // join announcement should carry the viewer's actual @handle.
+    const demoViewer = await getCurrentUser();
 
     // Access is granted rather than gate-checked: there is no real token to
     // hold, so a gate check would always deny and the demo would show a
@@ -78,6 +81,7 @@ export default async function TokenCommunityPage({
         hasWallet
         balanceRaw="0"
         joined={false}
+        viewerHandle={demoViewer?.username ?? null}
         creator={{
           handle: demoLaunch.creator,
           avatarUrl: demoLaunch.mockHost?.avatarUrl ?? persona?.avatarUrl ?? null,
@@ -134,6 +138,7 @@ export default async function TokenCommunityPage({
       hasWallet={access.hasWallet}
       balanceRaw={access.balanceRaw}
       joined={joined}
+      viewerHandle={user?.username ?? null}
       // Creator identity in descending order of truth — the discovery
       // cards' exact rules (Sigma owner → on-chain wallet, truncated →
       // DEMO_MODE demo handle → empty ⇒ "Creator unknown").

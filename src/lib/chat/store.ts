@@ -27,6 +27,9 @@ export interface ChatMessageVM extends ChatAuthorVM {
   pinned?: boolean;
   /** Authored by the viewer in THIS browser. */
   mine?: boolean;
+  /** Room announcement (e.g. "@user just joined the chat") — rendered as
+   *  a centered pill, not a bubble. */
+  system?: boolean;
 }
 
 const SEEDED_HISTORY_ON =

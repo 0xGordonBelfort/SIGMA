@@ -148,6 +148,15 @@ function MessageRow({
   onImageLoad?: () => void;
 }) {
   const mine = m.mine === true;
+  if (m.system) {
+    return (
+      <div data-msgid={m.id} className="my-3 flex justify-center">
+        <span className="rounded-full bg-green-500/10 px-3 py-1 text-[11px] font-bold text-green-300 ring-1 ring-inset ring-green-400/25">
+          {m.text}
+        </span>
+      </div>
+    );
+  }
   return (
     <div
       data-msgid={m.id}
@@ -208,6 +217,8 @@ export function ChatRoom({
   cast,
   composerDisabled = false,
   composerHint,
+  viewerHandle,
+  joinGate,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -216,6 +227,17 @@ export function ChatRoom({
   cast: ChatAuthorVM[];
   composerDisabled?: boolean;
   composerHint?: ReactNode;
+  /** The viewer's @handle for system announcements (null → "you"). */
+  viewerHandle?: string | null;
+  /** Founder 2026-08-18 (open communities): typing is LOCKED until the
+   *  viewer joins — the composer shifts left and a long rounded-rectangle
+   *  Join button sits beside it. onJoin resolves true on success, which
+   *  posts the "@user just joined the chat" announcement. */
+  joinGate?: {
+    joined: boolean;
+    busy?: boolean;
+    onJoin: () => Promise<boolean>;
+  };
 }) {
   const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
@@ -385,6 +407,29 @@ export function ChatRoom({
     }
   }
 
+  const locked = joinGate != null && !joinGate.joined;
+  const handleJoin = async () => {
+    if (!joinGate || joinGate.busy) return;
+    const ok = await joinGate.onJoin();
+    if (!ok) return;
+    // Rosebot-style welcome: announce the join in the room.
+    post_system(`@${viewerHandle ?? "you"} just joined the chat`);
+  };
+  const post_system = (text: string) => {
+    const msg: ChatMessageVM = {
+      id: `local-sys-${Date.now().toString(36)}`,
+      handle: "system",
+      displayName: "System",
+      avatarUrl: null,
+      text,
+      ts: Date.now(),
+      mine: false,
+      system: true,
+    };
+    appendRoomMessage(roomKey, msg);
+    setMessages((prev) => [...(prev ?? []), msg]);
+  };
+
   const pickFile = (accept: string) => {
     const input = fileRef.current;
     if (!input) return;
@@ -547,7 +592,7 @@ export function ChatRoom({
             <button
               type="button"
               onClick={() => setAttachOpen((v) => !v)}
-              disabled={composerDisabled || uploading}
+              disabled={composerDisabled || locked || uploading}
               aria-expanded={attachOpen}
               aria-label="Add an attachment"
               title="Attach"
@@ -562,19 +607,41 @@ export function ChatRoom({
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder={composerDisabled ? "Read-only" : `Message ${roomName}…`}
+              placeholder={
+                locked
+                  ? `Join to chat in ${roomName}`
+                  : composerDisabled
+                    ? "Read-only"
+                    : `Message ${roomName}…`
+              }
               aria-label={`Message ${roomName}`}
-              disabled={composerDisabled}
+              disabled={composerDisabled || locked}
               className="h-9 min-w-0 flex-1 rounded-xl border border-ink-700 bg-ink-800 px-3.5 text-[13.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none disabled:opacity-60"
             />
-            <button
-              type="submit"
-              disabled={composerDisabled || draft.trim() === ""}
-              aria-label="Send message"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-500 text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
-            >
-              <Send size={15} />
-            </button>
+            {locked ? (
+              <button
+                type="button"
+                onClick={() => void handleJoin()}
+                disabled={joinGate?.busy}
+                aria-label={`Join ${roomName}`}
+                className="flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-green-500 px-8 text-[13px] font-bold text-black transition hover:bg-green-400 active:scale-[0.98] disabled:opacity-60"
+              >
+                {joinGate?.busy ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  "Join"
+                )}
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={composerDisabled || draft.trim() === ""}
+                aria-label="Send message"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-500 text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
+              >
+                <Send size={15} />
+              </button>
+            )}
           </div>
         </form>
       </div>
