@@ -49,6 +49,7 @@ import {
   loadRoomState,
   recordRoomDiamonds,
   recordRoomHeart,
+  recordRoomReaction,
   removeRoomMessage,
   seededHeartsFor,
   seedRoomHistory,
@@ -171,8 +172,11 @@ function MessageRow({
   onReply,
   onShareDm,
   hearts,
+  hearted,
   floating,
   onHeart,
+  reactions,
+  onReact,
   onImageLoad,
 }: {
   m: ChatMessageVM;
@@ -182,9 +186,9 @@ function MessageRow({
   /** Admin-only moderation chrome (founder 2026-08-18): the ⋮ menu on
    *  messages and the kick/ban menu on the sender identity. */
   isAdmin: boolean;
-  /** Which menu is open for this row: "actions" (⋮) | "user" | null. */
-  menuOpen: "actions" | "user" | null;
-  onMenu: (kind: "actions" | "user" | null) => void;
+  /** Which menu is open for this row: ⋮ | user moderation | emoji picker. */
+  menuOpen: "actions" | "user" | "emoji" | null;
+  onMenu: (kind: "actions" | "user" | "emoji" | null) => void;
   onTogglePin: (m: ChatMessageVM) => void;
   onDelete: (m: ChatMessageVM) => void;
   onWarn: (m: ChatMessageVM) => void;
@@ -193,10 +197,29 @@ function MessageRow({
   onReply: (m: ChatMessageVM) => void;
   onShareDm: (m: ChatMessageVM) => void;
   hearts: number;
+  hearted: boolean;
   floating: number;
   onHeart: (m: ChatMessageVM, el: HTMLElement) => void;
+  reactions: Record<string, number>;
+  onReact: (m: ChatMessageVM, emoji: string) => void;
   onImageLoad?: () => void;
 }) {
+  // Long-press (desktop hold or touch) on the heart opens the emoji
+  // picker; a completed long-press swallows the click so it doesn't ALSO
+  // heart.
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFired = useRef(false);
+  const startPress = () => {
+    longPressFired.current = false;
+    pressTimer.current = setTimeout(() => {
+      longPressFired.current = true;
+      onMenu("emoji");
+    }, 450);
+  };
+  const endPress = () => {
+    if (pressTimer.current) clearTimeout(pressTimer.current);
+    pressTimer.current = null;
+  };
   const mine = m.mine === true;
   if (m.system) {
     return (
@@ -279,26 +302,91 @@ function MessageRow({
           )}
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
+          {Object.keys(reactions).length > 0 && (
+            <span className={cn("mt-0.5 flex flex-wrap gap-1", mine && "justify-end")}>
+              {Object.entries(reactions).map(([emoji, count]) => (
+                <span
+                  key={emoji}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[11px] ring-1 ring-inset ring-white/10"
+                >
+                  {emoji}
+                  {count > 1 && (
+                    <span className="text-[9px] font-bold tabular-nums text-ink-300">
+                      {count}
+                    </span>
+                  )}
+                </span>
+              ))}
+            </span>
+          )}
         </div>
         {/* Heart — every message, everyone. Local flutter per tap; every
             25th room tap fires the app-wide explosion (see heartMessage). */}
         <span className="relative mb-1 shrink-0">
           <button
             type="button"
-            onClick={(e) => onHeart(m, e.currentTarget)}
-            aria-label={`Heart this message${hearts > 0 ? ` (${hearts})` : ""}`}
+            onClick={(e) => {
+              if (longPressFired.current) {
+                longPressFired.current = false;
+                return;
+              }
+              onHeart(m, e.currentTarget);
+            }}
+            onPointerDown={startPress}
+            onPointerUp={endPress}
+            onPointerLeave={endPress}
+            onContextMenu={(e) => e.preventDefault()}
+            aria-pressed={hearted}
+            aria-label={
+              hearted
+                ? `Hearted${hearts > 0 ? ` (${hearts})` : ""} — hold for reactions`
+                : `Heart this message${hearts > 0 ? ` (${hearts})` : ""} — hold for reactions`
+            }
             className={cn(
               "flex h-6 min-w-6 items-center gap-0.5 rounded-[7px] px-1 text-rose-300/80 opacity-60 transition hover:bg-white/10 hover:text-rose-200 group-hover/msg:opacity-100",
-              hearts > 0 && "opacity-100"
+              (hearts > 0 || hearted) && "opacity-100",
+              hearted && "text-rose-200"
             )}
           >
-            <Heart size={12} fill={hearts > 0 ? "currentColor" : "none"} strokeWidth={2} />
+            <Heart size={12} fill={hearted || hearts > 0 ? "currentColor" : "none"} strokeWidth={2} />
             {hearts > 0 && (
               <span className="text-[10px] font-extrabold tabular-nums">
                 {hearts}
               </span>
             )}
           </button>
+          {menuOpen === "emoji" && (
+            <>
+              <button
+                type="button"
+                aria-label="Close reactions"
+                onClick={() => onMenu(null)}
+                className="fixed inset-0 z-20 cursor-default"
+                tabIndex={-1}
+              />
+              <div
+                role="menu"
+                aria-label="React with an emoji"
+                className={cn(
+                  "absolute bottom-8 z-30 flex items-center gap-0.5 rounded-full border border-ink-600 bg-ink-800 px-1.5 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
+                  mine ? "right-0" : "left-0"
+                )}
+              >
+                {["🔥", "😂", "🚀", "💎", "😭", "🫡"].map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onReact(m, emoji)}
+                    aria-label={`React ${emoji}`}
+                    className="grid h-7 w-7 place-items-center rounded-full text-[15px] transition hover:scale-125 hover:bg-white/10"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           {Array.from({ length: floating }).map((_, i) => (
             <span
               key={i}
@@ -448,6 +536,7 @@ export function ChatRoom({
     setHeartDeltas(local.hearts);
     setRoomTaps(local.heartTaps);
     setRoomDiamondsAdded(local.diamonds);
+    setReactions(local.reactions);
     // The cast is stable per room; roomKey identifies the room.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomKey]);
@@ -602,7 +691,7 @@ export function ChatRoom({
   // confirmations (house pill grammar, self-contained).
   const [openMenu, setOpenMenu] = useState<{
     id: string;
-    kind: "actions" | "user";
+    kind: "actions" | "user" | "emoji";
   } | null>(null);
   const [pinMenuOpen, setPinMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -659,9 +748,24 @@ export function ChatRoom({
     onEngagement?.(totalHearts, totalDiamonds);
   }, [totalHearts, totalDiamonds, onEngagement]);
 
+  const [reactions, setReactions] = useState<
+    Record<string, Record<string, number>>
+  >({});
+  const addReaction = (m: ChatMessageVM, emoji: string) => {
+    if (!recordRoomReaction(roomKey, m.id, emoji)) return;
+    setReactions((prev) => ({
+      ...prev,
+      [m.id]: { ...(prev[m.id] ?? {}), [emoji]: 1 },
+    }));
+    setOpenMenu(null);
+  };
+
   const heartMessage = (m: ChatMessageVM, el: HTMLElement) => {
+    // ONE heart per message — repeat taps no-op (founder: no spamming).
+    if ((heartDeltas[m.id] ?? 0) >= 1) return;
     const taps = recordRoomHeart(roomKey, m.id);
-    setHeartDeltas((prev) => ({ ...prev, [m.id]: (prev[m.id] ?? 0) + 1 }));
+    if (taps === null) return;
+    setHeartDeltas((prev) => ({ ...prev, [m.id]: 1 }));
     setRoomTaps((prev) => prev + 1);
     // Local flutter on every tap.
     const floatId = `${m.id}-${Date.now().toString(36)}`;
@@ -938,9 +1042,12 @@ export function ChatRoom({
                     setOpenMenu(null);
                     showToast(`Sent to @${x.handle} via DM`);
                   }}
-                  hearts={seededHeartsFor(m.id) + (heartDeltas[m.id] ?? 0)}
+                  hearts={seededHeartsFor(m.id) + Math.min(1, heartDeltas[m.id] ?? 0)}
+                  hearted={(heartDeltas[m.id] ?? 0) >= 1}
                   floating={floats.filter((f) => f.msgId === m.id).length}
                   onHeart={heartMessage}
+                  reactions={reactions[m.id] ?? {}}
+                  onReact={addReaction}
                   onImageLoad={onImageLoad}
                 />
               );
