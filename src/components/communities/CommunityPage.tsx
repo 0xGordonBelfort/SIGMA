@@ -121,7 +121,8 @@ export function CommunityPage({
   useEffect(() => {
     if (!allowed || !wideDesktop) return;
     if (panelMode === "chat") {
-      setDockExtended(false);
+      // Clear the CONTENT only — the station stays open on its module
+      // stack (founder 2026-08-18: ✕ ≠ close the dock).
       setDockOverride(null);
       return;
     }
@@ -164,6 +165,7 @@ export function CommunityPage({
           rows={rows}
           onClose={() => setPanelMode("chat")}
           devWallet={{
+            contractAddress: mint,
             address: short(devWallet ?? mint),
             href: devWallet
               ? `https://solscan.io/account/${devWallet}`
@@ -236,6 +238,13 @@ export function CommunityPage({
       const data = await res.json();
       setIsMember(!!data.joined);
       if (typeof data.memberCount === "number") setMembers(data.memberCount);
+      if (data.joined) {
+        try {
+          window.localStorage.setItem(`sigma:community-joined:${mint}`, "1");
+        } catch {
+          /* private mode */
+        }
+      }
       return !!data.joined;
     } catch {
       setError("Couldn't join. Try again.");
@@ -513,7 +522,7 @@ export function CommunityPage({
         joinGate={{ joined: isMember, busy, onJoin: join }}
         isAdmin={isAdmin}
         panelTabs={{
-          options: ["chat", "chart", "leaderboard"],
+          options: ["chart", "leaderboard"],
           active: panelMode,
           onSelect: setPanelMode,
         }}
