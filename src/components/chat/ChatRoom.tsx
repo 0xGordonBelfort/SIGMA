@@ -58,6 +58,8 @@ import {
   type ChatMessageVM,
 } from "@/lib/chat/store";
 import { seedFrom } from "@/lib/communities/demo";
+import { REACTION_EMOJIS } from "@/components/post/ReactionButton";
+import { Radio } from "lucide-react";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
@@ -321,7 +323,12 @@ function MessageRow({
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
           {Object.keys(reactions).length > 0 && (
             <span className={cn("mt-0.5 flex flex-wrap gap-1", mine && "justify-end lg:justify-start")}>
-              {Object.entries(reactions).map(([emoji, count]) => (
+              {Object.entries(reactions).length > 3 && (
+                <span className="inline-flex items-center rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-bold tabular-nums text-ink-300 ring-1 ring-inset ring-white/10">
+                  +{Object.entries(reactions).length - 3}
+                </span>
+              )}
+              {Object.entries(reactions).slice(0, 3).map(([emoji, count]) => (
                 <span
                   key={emoji}
                   className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[11px] ring-1 ring-inset ring-white/10"
@@ -385,11 +392,11 @@ function MessageRow({
                 role="menu"
                 aria-label="React with an emoji"
                 className={cn(
-                  "absolute bottom-8 z-30 flex items-center gap-0.5 rounded-full border border-ink-600 bg-ink-800 px-1.5 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
+                  "absolute bottom-8 z-30 grid grid-cols-6 gap-0.5 rounded-2xl border border-ink-600 bg-ink-800 p-1.5 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
                   mine ? "right-0 lg:left-0 lg:right-auto" : "left-0"
                 )}
               >
-                {["🔥", "😂", "🚀", "💎", "😭", "🫡"].map((emoji) => (
+                {[...REACTION_EMOJIS, "💎"].map((emoji) => (
                   <button
                     key={emoji}
                     type="button"
@@ -489,6 +496,7 @@ export function ChatRoom({
   panelTabs,
   engagementTargets,
   onEngagement,
+  livePin,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -526,6 +534,9 @@ export function ChatRoom({
   };
   /** Reports the room's heart/diamond totals for the header counter. */
   onEngagement?: (hearts: number, diamonds: number) => void;
+  /** Creator-is-live special pin (founder 2026-08-18): a green bar at
+   *  the top of the strip; clicking it joins the Live Space directly. */
+  livePin?: { label: string; onJoin: () => void };
 }) {
   const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
@@ -559,6 +570,7 @@ export function ChatRoom({
     setRoomTaps(local.heartTaps);
     setRoomDiamondsAdded(local.diamonds);
     setReactions(local.reactions);
+    setPinTimes(local.pinTimes);
     // The cast is stable per room; roomKey identifies the room.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomKey]);
@@ -597,9 +609,15 @@ export function ChatRoom({
     if (isNearBottom(340)) scrollToBottom("auto");
   }, [isNearBottom, scrollToBottom]);
 
+  const [pinTimes, setPinTimes] = useState<Record<string, number>>({});
+  // Most-recent pin first (founder 2026-08-18); the seeded welcome pin
+  // carries no timestamp so it cycles last.
   const pinned = useMemo(
-    () => (messages ?? []).filter((m) => m.pinned),
-    [messages]
+    () =>
+      (messages ?? [])
+        .filter((m) => m.pinned)
+        .sort((a, b) => (pinTimes[b.id] ?? 0) - (pinTimes[a.id] ?? 0)),
+    [messages, pinTimes]
   );
   // Keep the cycling pointer valid as pins come and go.
   useEffect(() => {
@@ -661,9 +679,17 @@ export function ChatRoom({
     (m: ChatMessageVM) => {
       const next = !m.pinned;
       setRoomPin(roomKey, m.id, next);
+      setPinTimes((prev) => {
+        const out = { ...prev };
+        if (next) out[m.id] = Date.now();
+        else delete out[m.id];
+        return out;
+      });
       setMessages((prev) =>
         (prev ?? []).map((x) => (x.id === m.id ? { ...x, pinned: next } : x))
       );
+      // A fresh pin becomes the bar's default (index 0 after the sort).
+      if (next) setPinnedIdx(0);
     },
     [roomKey]
   );
@@ -864,8 +890,32 @@ export function ChatRoom({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* ── Strip: pinned bubble (narrower) + its ⋮ + Chat/Chart/Leaderboard
             tab buttons (founder 2026-08-18). ── */}
-      {(currentPin || panelTabs) && (
-        <div className="flex items-center gap-2 px-3 pt-2">
+      {(currentPin || panelTabs || livePin) && (
+        <div className="flex flex-col gap-1.5 px-3 pt-2">
+        {livePin && (
+          <button
+            type="button"
+            onClick={livePin.onJoin}
+            className="flex w-full items-center gap-2.5 rounded-xl border border-green-400/50 bg-green-500/[0.1] px-3.5 py-2 text-left transition-colors hover:bg-green-500/[0.16]"
+          >
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300">
+                Creator is Live
+              </span>
+              <span className="block truncate text-[12.5px] font-semibold text-white">
+                {livePin.label}
+              </span>
+            </span>
+            <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[11.5px] font-bold text-black">
+              <Radio size={12} /> Join
+            </span>
+          </button>
+        )}
+        <div className="flex items-center gap-2">
           {currentPin && (
             <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
               <button
@@ -946,6 +996,19 @@ export function ChatRoom({
                         {label}
                       </button>
                     ))}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          togglePin(currentPin);
+                        }}
+                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
+                      >
+                        <PinOff size={14} /> Unpin
+                      </button>
+                    )}
                   </div>
                 </>
               )}
@@ -1013,6 +1076,7 @@ export function ChatRoom({
               })}
             </div>
           )}
+        </div>
         </div>
       )}
 

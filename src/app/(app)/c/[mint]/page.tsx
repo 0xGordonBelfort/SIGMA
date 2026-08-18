@@ -83,6 +83,7 @@ export default async function TokenCommunityPage({
         joined={false}
         viewerHandle={demoViewer?.username ?? null}
         devWallet={null}
+        creatorLive={demoLaunch.isLive === true}
         creator={{
           handle: demoLaunch.creator,
           avatarUrl: demoLaunch.mockHost?.avatarUrl ?? persona?.avatarUrl ?? null,
@@ -117,6 +118,15 @@ export default async function TokenCommunityPage({
       })
     : { allowed: false, balanceRaw: "0", hasWallet: false };
 
+  // Creator-is-live (the discovery cards' real signal): one cheap LIVE
+  // stream lookup for this creator.
+  const creatorLive =
+    launch.createdById != null &&
+    (await prisma.stream.findFirst({
+      where: { creatorId: launch.createdById, status: "LIVE" },
+      select: { id: true },
+    })) != null;
+
   const joined =
     user != null &&
     (await prisma.communityMembership.findUnique({
@@ -141,6 +151,7 @@ export default async function TokenCommunityPage({
       joined={joined}
       viewerHandle={user?.username ?? null}
       devWallet={launch.creatorAddress ?? null}
+      creatorLive={creatorLive}
       // Creator identity in descending order of truth — the discovery
       // cards' exact rules (Sigma owner → on-chain wallet, truncated →
       // DEMO_MODE demo handle → empty ⇒ "Creator unknown").
