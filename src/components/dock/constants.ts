@@ -21,6 +21,7 @@ export const DOCK_PAGE_PREFIXES = [
   "/communities",
   "/c",
   "/s",
+  "/sq",
   // Dev-only layout replicas of /feed and /profile, now consolidated onto
   // the single /preview route (?view=foryou | profile). It 404s in
   // production, so this entry is inert there. The replicas need the dock
@@ -32,7 +33,12 @@ export const DOCK_PAGE_PREFIXES = [
  *  2026-08-18): the Communities hub + both chat rooms are designed
  *  full-bleed — the X-style 680px reading cap is for the feed-like
  *  pages only. Subset of DOCK_PAGE_PREFIXES. */
-export const FULL_WIDTH_DOCK_PREFIXES = ["/communities", "/c", "/s"] as const;
+export const FULL_WIDTH_DOCK_PREFIXES = [
+  "/communities",
+  "/c",
+  "/s",
+  "/sq",
+] as const;
 
 export function isFullWidthDockPath(pathname: string): boolean {
   return FULL_WIDTH_DOCK_PREFIXES.some(

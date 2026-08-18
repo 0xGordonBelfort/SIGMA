@@ -17,7 +17,7 @@
 // (demo/dev-gated) + the viewer's own messages and pin overrides in
 // localStorage. The real room API replaces the store, not this component.
 
-import {
+import React, {
   useCallback,
   useEffect,
   useMemo,
@@ -32,6 +32,8 @@ import {
   ImagePlus,
   Loader2,
   Headphones,
+  LineChart,
+  Link2,
   MoreHorizontal,
   MoreVertical,
   Paperclip,
@@ -48,6 +50,7 @@ import {
   appendRoomMessage,
   banRoomUser,
   ensureRoomLivePin,
+  ensureRoomTokenPin,
   loadRoomState,
   recordRoomDiamonds,
   recordRoomHeart,
@@ -57,6 +60,7 @@ import {
   seedRoomHistory,
   setRoomLivePinHidden,
   setRoomPin,
+  setRoomTokenPinHidden,
   type ChatAuthorVM,
   type ChatMessageVM,
 } from "@/lib/chat/store";
@@ -555,6 +559,9 @@ export function ChatRoom({
   engagementTargets,
   onEngagement,
   livePin,
+  tokenPin,
+  onLinkToken,
+  announceRef,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -595,6 +602,21 @@ export function ChatRoom({
   /** Creator-is-live special pin (founder 2026-08-18): a green bar at
    *  the top of the strip; clicking it joins the Live Space directly. */
   livePin?: { label: string; listeners?: number; onJoin: () => void };
+  /** Linked-token entry — a NORMAL pin-stack member like the live entry
+   *  (Frats' + → Link a Token). onOpen loads the chart in the dock. */
+  tokenPin?: {
+    label: string;
+    sub?: string;
+    glyph?: string | null;
+    imageUrl?: string | null;
+    onOpen: () => void;
+  };
+  /** Adds "Link a Token" to the + menu (Frat rooms). */
+  onLinkToken?: () => void;
+  /** Imperative system-announcement hook — the host writes
+   *  announceRef.current?.("@you linked $TICK") after out-of-chat actions
+   *  (token linking). Wired to the same post_system the join gate uses. */
+  announceRef?: React.MutableRefObject<((text: string) => void) | null>;
 }) {
   const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
@@ -691,17 +713,38 @@ export function ChatRoom({
     else setLivePinMeta(null);
   }, [roomKey, liveActive]);
   const liveShown = liveActive && livePinMeta !== null && !livePinMeta.hidden;
-  const pinStack = useMemo<
-    ({ kind: "msg"; m: ChatMessageVM; t: number } | { kind: "live"; t: number })[]
-  >(() => {
-    const entries: (
-      | { kind: "msg"; m: ChatMessageVM; t: number }
-      | { kind: "live"; t: number }
-    )[] = pinned.map((m) => ({ kind: "msg", m, t: pinTimes[m.id] ?? 0 }));
+  // The linked-token entry — same recency competition (Frats).
+  const [tokenPinMeta, setTokenPinMeta] = useState<{
+    at: number;
+    hidden: boolean;
+  } | null>(null);
+  const tokenActive = tokenPin !== undefined;
+  // Deps include the tokenPin OBJECT (hosts pass a memoized value): a
+  // relink swaps the identity, re-reading the fresh stamp/unhide that
+  // ensureRoomTokenPin(roomKey, true) just wrote — without this the
+  // mounted room ignores relinks until remount.
+  useEffect(() => {
+    if (tokenActive) setTokenPinMeta(ensureRoomTokenPin(roomKey));
+    else setTokenPinMeta(null);
+  }, [roomKey, tokenActive, tokenPin]);
+  const tokenShown =
+    tokenActive && tokenPinMeta !== null && !tokenPinMeta.hidden;
+  type PinEntry =
+    | { kind: "msg"; m: ChatMessageVM; t: number }
+    | { kind: "live"; t: number }
+    | { kind: "token"; t: number };
+  const pinStack = useMemo<PinEntry[]>(() => {
+    const entries: PinEntry[] = pinned.map((m) => ({
+      kind: "msg",
+      m,
+      t: pinTimes[m.id] ?? 0,
+    }));
     if (liveShown)
       entries.push({ kind: "live", t: livePinMeta?.at ?? 0 });
+    if (tokenShown)
+      entries.push({ kind: "token", t: tokenPinMeta?.at ?? 0 });
     return entries.sort((a, b) => b.t - a.t);
-  }, [pinned, pinTimes, liveShown, livePinMeta]);
+  }, [pinned, pinTimes, liveShown, livePinMeta, tokenShown, tokenPinMeta]);
   // Keep the cycling pointer valid as pins come and go.
   useEffect(() => {
     if (pinnedIdx >= pinStack.length) setPinnedIdx(0);
@@ -717,6 +760,11 @@ export function ChatRoom({
     if (entry.kind === "live") {
       if (pinStack.length > 1) setPinnedIdx((i) => (i + 1) % pinStack.length);
       else livePin?.onJoin();
+      return;
+    }
+    if (entry.kind === "token") {
+      if (pinStack.length > 1) setPinnedIdx((i) => (i + 1) % pinStack.length);
+      else tokenPin?.onOpen();
       return;
     }
     const el = scrollRef.current?.querySelector(
@@ -964,6 +1012,15 @@ export function ChatRoom({
     appendRoomMessage(roomKey, msg);
     setMessages((prev) => [...(prev ?? []), msg]);
   };
+  // Hand the host its announcement line (every render — post_system
+  // closes over fresh state; the cleanup nulls it on unmount).
+  useEffect(() => {
+    if (!announceRef) return;
+    announceRef.current = post_system;
+    return () => {
+      announceRef.current = null;
+    };
+  });
 
   const pickFile = (accept: string) => {
     const input = fileRef.current;
@@ -1108,6 +1165,129 @@ export function ChatRoom({
               )}
             </div>
           )}
+          {currentEntry?.kind === "token" && tokenPin && (
+            <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={jumpToPinned}
+                aria-label={
+                  pinStack.length > 1
+                    ? `Linked token — pin ${Math.min(pinnedIdx, pinStack.length - 1) + 1} of ${pinStack.length}, show next`
+                    : "Linked token — open the chart"
+                }
+                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+              >
+                <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
+                  {(pinStack.length > 3 ? [0, 1, 2] : pinStack.map((_, i) => i)).map(
+                    (i) => (
+                      <span
+                        key={i}
+                        className={cn(
+                          "w-[3px] rounded-full",
+                          pinStack.length > 3 ? "h-2" : "h-3",
+                          i === Math.min(pinnedIdx, pinStack.length - 1) % 3
+                            ? "bg-green-400"
+                            : "bg-green-400/30"
+                        )}
+                      />
+                    )
+                  )}
+                </span>
+                <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-ink-800 text-[15px] ring-1 ring-inset ring-ink-700">
+                  {tokenPin.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={tokenPin.imageUrl}
+                      alt=""
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    (tokenPin.glyph ?? "◆")
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300">
+                    Linked Token
+                  </span>
+                  <span className="block truncate text-[12.5px] font-semibold text-white">
+                    {tokenPin.label}
+                    {tokenPin.sub && (
+                      <span className="ml-1.5 font-semibold text-ink-400">
+                        {tokenPin.sub}
+                      </span>
+                    )}
+                  </span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={tokenPin.onOpen}
+                className="mr-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[11.5px] font-bold text-black transition hover:bg-green-400"
+              >
+                <LineChart size={12} /> Chart
+              </button>
+              <button
+                type="button"
+                onClick={() => setPinMenuOpen((v) => !v)}
+                aria-expanded={pinMenuOpen}
+                aria-label="Token pin actions"
+                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <MoreVertical size={14} />
+              </button>
+              {pinMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPinMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Token pin actions"
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          showToast(
+                            label === "Send via DM"
+                              ? "Token link sent via DM"
+                              : `${label} — queued to your timeline`
+                          );
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          setRoomTokenPinHidden(roomKey, true);
+                          setTokenPinMeta((m) =>
+                            m ? { ...m, hidden: true } : m
+                          );
+                        }}
+                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
+                      >
+                        <PinOff size={14} /> Unpin
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {currentEntry?.kind === "msg" && (
             <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
               <button
@@ -1208,6 +1388,7 @@ export function ChatRoom({
           )}
           {panelTabs && (
             <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
+              <span className="relative">
               <button
                 type="button"
                 onClick={() => setPlusMenuOpen((v) => !v)}
@@ -1229,7 +1410,11 @@ export function ChatRoom({
                   <div
                     role="menu"
                     aria-label="Room actions"
-                    className={cn("absolute left-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                    // right-0 on the button's OWN wrapper: the menu grows
+                    // LEFTWARD into the room, so it survives being the
+                    // only control in the strip (frats pre-link) where
+                    // left-0 ran ~106px past the room edge.
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
                   >
                     <button
                       type="button"
@@ -1242,9 +1427,24 @@ export function ChatRoom({
                     >
                       <Pin size={14} className="text-green-300" /> Pin to Profile
                     </button>
+                    {onLinkToken && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          onLinkToken();
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        <Link2 size={14} className="text-green-300" /> Link a
+                        Token
+                      </button>
+                    )}
                   </div>
                 </>
               )}
+              </span>
               {panelTabs.options.map((mode) => {
                 const active = panelTabs.active === mode;
                 const label =

@@ -494,7 +494,7 @@ function MainColumn({
           that budgets for the top bar ONLY — the banner above it would push
           the composer below the fold again. */}
       {showFollowFounderPrompt &&
-        !["/messages", "/c/", "/s/"].some((pfx) =>
+        !["/messages", "/c/", "/s/", "/sq/"].some((pfx) =>
           bannerPathname?.startsWith(pfx)
         ) && (
         <FollowFounderBanner />

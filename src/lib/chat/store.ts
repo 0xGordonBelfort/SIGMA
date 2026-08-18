@@ -143,6 +143,11 @@ interface StoredRoomState {
   livePinAt?: number;
   /** Admin dismissed the live entry via its ⋮ Unpin. */
   livePinHidden?: boolean;
+  /** When the linked-token entry joined the pin stack (epoch ms) — same
+   *  recency competition as the live entry (founder 2026-08-18). */
+  tokenPinAt?: number;
+  /** Admin dismissed the token entry via its ⋮ Unpin. */
+  tokenPinHidden?: boolean;
 }
 
 const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
@@ -204,6 +209,9 @@ export function loadRoomState(roomKey: string): StoredRoomState {
       livePinAt:
         typeof parsed.livePinAt === "number" ? parsed.livePinAt : undefined,
       livePinHidden: parsed.livePinHidden === true,
+      tokenPinAt:
+        typeof parsed.tokenPinAt === "number" ? parsed.tokenPinAt : undefined,
+      tokenPinHidden: parsed.tokenPinHidden === true,
     };
   } catch {
     return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {}, pinTimes: {} };
@@ -246,6 +254,27 @@ export function ensureRoomLivePin(roomKey: string): {
     save(roomKey, state);
   }
   return { at: state.livePinAt, hidden: state.livePinHidden === true };
+}
+
+/** First sighting of the token entry stamps its stack recency (fresh
+ *  links may re-stamp via `restamp` so a just-linked token surfaces). */
+export function ensureRoomTokenPin(
+  roomKey: string,
+  restamp = false
+): { at: number; hidden: boolean } {
+  const state = loadRoomState(roomKey);
+  if (typeof state.tokenPinAt !== "number" || restamp) {
+    state.tokenPinAt = Date.now();
+    if (restamp) state.tokenPinHidden = false;
+    save(roomKey, state);
+  }
+  return { at: state.tokenPinAt, hidden: state.tokenPinHidden === true };
+}
+
+export function setRoomTokenPinHidden(roomKey: string, hidden: boolean) {
+  const state = loadRoomState(roomKey);
+  state.tokenPinHidden = hidden;
+  save(roomKey, state);
 }
 
 export function setRoomLivePinHidden(roomKey: string, hidden: boolean) {

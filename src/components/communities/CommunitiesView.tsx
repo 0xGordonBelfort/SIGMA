@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Lock, Plus, Search, Swords, Users } from "lucide-react";
+import { Lock, MessageCircle, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -24,9 +24,12 @@ import { CreatorRow } from "@/components/cuecards/CreatorRow";
 import { CueCardReactions } from "@/components/cuecards/CueCardReactions";
 import { CueAgeStamp } from "@/components/cuecards/CueAgeStamp";
 import { SyndicatesBoard } from "@/components/syndicates/SyndicatesBoard";
-import { CreateSyndicateModal } from "@/components/syndicates/CreateSyndicateModal";
+import { CreateDockPanel } from "@/components/communities/CreateDockPanel";
 import { demoSyndicates, type SyndicateVM } from "@/lib/syndicates/demo";
 import { loadLocalSyndicates } from "@/lib/syndicates/store";
+import { FratsBoard } from "@/components/frats/FratsBoard";
+import { demoFrats, type FratVM } from "@/lib/frats/demo";
+import { loadLocalFrats, loadFratLinks } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -49,7 +52,11 @@ import styles from "./CommunitiesView.module.css";
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
-type PageTab = "communities" | "syndicates";
+type PageTab = "communities" | "syndicates" | "frats";
+
+function parsePageTab(v: string | null): PageTab {
+  return v === "syndicates" || v === "frats" ? v : "communities";
+}
 
 const GATE_FILTERS: { key: GateFilter; label: string }[] = [
   { key: "all", label: "All" },
@@ -104,7 +111,7 @@ export function CommunitiesView({
   // render agreeing on a deep-linked ?gate=…&q=… load.
   const searchParams = useSearchParams();
   const [tab, setTab] = useState<PageTab>(() =>
-    searchParams.get("tab") === "syndicates" ? "syndicates" : "communities"
+    parsePageTab(searchParams.get("tab"))
   );
   // URL → state resync for the page tab. Unlike q/gate/sort (whose only
   // writer is this component), ?tab= has an OUTSIDE writer: the left-nav
@@ -114,8 +121,7 @@ export function CommunitiesView({
   // Back/Forward restore the tab. No loop with the mirror effect below:
   // once the mirror writes, url and state already agree.
   useEffect(() => {
-    const urlTab: PageTab =
-      searchParams.get("tab") === "syndicates" ? "syndicates" : "communities";
+    const urlTab: PageTab = parsePageTab(searchParams.get("tab"));
     setTab((cur) => (cur === urlTab ? cur : urlTab));
   }, [searchParams]);
   const [q, setQ] = useState(() => searchParams.get("q") ?? "");
@@ -228,6 +234,24 @@ export function CommunitiesView({
   useEffect(() => {
     setLocalSyndicates(loadLocalSyndicates());
   }, []);
+  // ── Frats tab — same client-side cohort recipe as syndicates. ──────
+  const [localFrats, setLocalFrats] = useState<FratVM[]>([]);
+  const [fratLinks, setFratLinks] = useState<Record<string, string>>({});
+  useEffect(() => {
+    setLocalFrats(loadLocalFrats());
+    setFratLinks(loadFratLinks());
+  }, []);
+  const allFrats = useMemo(() => {
+    const base = demoFrats();
+    return [
+      ...localFrats,
+      ...base.filter((b) => !localFrats.some((l) => l.id === b.id)),
+      // In-room links overlay the seeded value (the store contract) so a
+      // token linked in the chat shows on the board without a reload.
+    ].map((s) =>
+      fratLinks[s.id] ? { ...s, linkedMint: fratLinks[s.id] } : s
+    );
+  }, [localFrats, fratLinks]);
   const allSyndicates = useMemo(() => {
     const base = syndicates ?? demoSyndicates();
     return [
@@ -236,8 +260,17 @@ export function CommunitiesView({
     ];
   }, [syndicates, localSyndicates]);
 
+  const handleFratCreated = (s: FratVM) => {
+    setLocalFrats((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
+    setCreateOpen(false);
+    // A frat IS its chat — land the founder in the room (which is its
+    // own confirmation; a toast here would be unmounted by the push).
+    router.push(`/sq/${s.id}`);
+  };
+
   const handleSyndicateCreated = (s: SyndicateVM) => {
     setLocalSyndicates((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
+    setCreateOpen(false);
     // The one-screen modal closes immediately on create — land the
     // creator on the board (their crew now heads the My Syndicate
     // section) and confirm with the house toast.
@@ -290,7 +323,29 @@ export function CommunitiesView({
     [communities]
   );
 
+  const canDock = wideDesktop && providerPresent;
+  // One station-open per create-flow ENTRY — re-runs of the effect (tab
+  // switches, orb retract flipping railInDock) must not force the column
+  // back open against the user's explicit retract.
+  const createOpenedDock = useRef(false);
   useEffect(() => {
+    // The + Create flow outranks everything and may OPEN the station
+    // (founder 2026-08-18: creation lives INSIDE the docking station).
+    if (createOpen && canDock) {
+      if (!createOpenedDock.current) {
+        createOpenedDock.current = true;
+        setDockExtended(true);
+      }
+      setDockOverride(
+        <CreateDockPanel
+          onClose={() => setCreateOpen(false)}
+          onFratCreated={handleFratCreated}
+          onSyndicateCreated={handleSyndicateCreated}
+        />
+      );
+      return () => setDockOverride(null);
+    }
+    createOpenedDock.current = false;
     if (!railInDock) {
       setDockOverride(null);
       return;
@@ -327,7 +382,10 @@ export function CommunitiesView({
       setDockOverride(null);
     }
     return () => setDockOverride(null);
-  }, [railInDock, dockChartMint, tab, topCommunities, showToast, setDockOverride, router]);
+    // Handlers are per-render identities; the states that MATTER are
+    // createOpen/canDock — same suppression recipe as the room hooks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createOpen, canDock, railInDock, dockChartMint, tab, topCommunities, showToast, setDockOverride, router]);
 
   const empty = communities.length === 0;
   const noMatch = !empty && visible.length === 0;
@@ -403,6 +461,21 @@ export function CommunitiesView({
               <Swords size={14} strokeWidth={2.5} />
               Syndicates
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "frats"}
+              onClick={() => setTab("frats")}
+              className={cn(
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                tab === "frats"
+                  ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                  : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+              )}
+            >
+              <MessageCircle size={14} strokeWidth={2.5} />
+              Frats
+            </button>
           </div>
           <span className="flex-1" />
           <button
@@ -411,7 +484,7 @@ export function CommunitiesView({
             className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-green-500 px-5 text-sm font-bold text-black shadow-[0_0_20px_-6px_rgba(74,222,128,0.55)] transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97]"
           >
             <Plus size={15} strokeWidth={2.5} />
-            Create Syndicate
+            Create
           </button>
         </div>
 
@@ -436,6 +509,14 @@ export function CommunitiesView({
           <div className="mt-5">
             <SyndicatesBoard
               syndicates={allSyndicates}
+              onCreate={() => setCreateOpen(true)}
+            />
+          </div>
+        ) : tab === "frats" ? (
+          /* ── Frats — group-chat list, same cushion as the grid. ── */
+          <div className="mt-5 px-1 sm:px-6 min-[1440px]:px-10">
+            <FratsBoard
+              frats={allFrats}
               onCreate={() => setCreateOpen(true)}
             />
           </div>
@@ -595,13 +676,28 @@ export function CommunitiesView({
         )}
       </div>
 
-      {/* Create Syndicate — mounted at the view root (transform-free
-          ancestor) per the PostBountyModal in-place pattern. */}
-      {createOpen && (
-        <CreateSyndicateModal
-          onClose={() => setCreateOpen(false)}
-          onCreated={handleSyndicateCreated}
-        />
+      {/* Create — the dock hosts the flow on wide screens; below 1440px
+          (or without a dock provider) the SAME panel renders as a
+          centered sheet so the flow is identical everywhere. */}
+      {createOpen && !canDock && (
+        <div className="fixed inset-0 z-[120] grid place-items-center px-4 py-6">
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setCreateOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create"
+            className="relative h-[min(92vh,760px)] w-full max-w-lg"
+          >
+            <CreateDockPanel
+              onClose={() => setCreateOpen(false)}
+              onFratCreated={handleFratCreated}
+              onSyndicateCreated={handleSyndicateCreated}
+            />
+          </div>
+        </div>
       )}
 
       {/* Bottom-center toast (house pattern — local portal, no library). */}

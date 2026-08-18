@@ -1,0 +1,421 @@
+"use client";
+
+// FratRoom — the full-screen Telegram-style room behind /sq/[id]
+// (founder 2026-08-18). Same engine and full feature set as the community
+// rooms (pins, reactions, hearts, admin tools, threading, live pin) with
+// one frat-only power: + → Link a Token. Linking pins the token in the
+// chat (a normal pin-stack member) and loads its chart + leaderboard in
+// the docking station — the graduation precursor ("later a Frat
+// graduates into a Syndicate when they launch a token").
+//
+// ACCESS mirrors SyndicateRoom: members only — your own frats always;
+// the demo cohort opens under DEMO_MODE / next dev. The real rooms API
+// must re-run the same membership check server-side.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, Lock, MessageCircle, Users } from "lucide-react";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { CommunityArt } from "@/components/communities/CommunityArt";
+import { ChatRoom, type RoomPanelMode } from "@/components/chat/ChatRoom";
+import {
+  RoomLeaderboardPanel,
+  type RoomActivityRow,
+} from "@/components/chat/RoomLeaderboardPanel";
+import { TokenPickerPanel, type PickedToken } from "@/components/chat/TokenPickerPanel";
+import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { mulberry32, seedFrom } from "@/lib/communities/demo";
+import { formatUsdCompact } from "@/lib/communities/format";
+import { formatCount } from "@/lib/streams/format";
+import {
+  DEMO_MARKET_ROWS,
+  demoFairLaunches,
+  demoMintForTicker,
+} from "@/lib/launchpad/demoLaunches";
+import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
+import { demoFrats, type FratVM } from "@/lib/frats/demo";
+import { loadLocalFrats, loadFratLink, saveFratLink } from "@/lib/frats/store";
+import { ensureRoomTokenPin, type ChatAuthorVM } from "@/lib/chat/store";
+
+const BACK_HREF = "/communities?tab=frats";
+
+// Resolution through the demo table is itself demo/dev-gated: a link
+// written while DEMO_MODE was on must degrade to the honest short-mint
+// rendering if the flag is later flipped off — never invented metadata.
+const ROW_BY_MINT = new Map(
+  DEMO_MARKET_ROWS.map((r) => [demoMintForTicker(r.ticker), r])
+);
+function demoRowFor(mint: string | null) {
+  if (!mint) return undefined;
+  if (!DEMO_MODE && process.env.NODE_ENV !== "development") return undefined;
+  return ROW_BY_MINT.get(mint);
+}
+
+/** Dock content for a frat: token picker > chart/leaderboard (when a
+ *  token is linked) > nothing. Same clear-content-not-station rule as the
+ *  other rooms. */
+function useFratDock(
+  s: FratVM | null,
+  linkedMint: string | null,
+  pickerOpen: boolean,
+  onPick: (t: PickedToken) => void,
+  onPickerClose: () => void
+) {
+  const { setDockExtended, setDockOverride, providerPresent } = useDockUx();
+  const wideDesktop = useWideDesktop();
+  // The dock can only HOST content when it's wide enough AND a provider
+  // exists (benches have none) — below that, the picker gets a centered
+  // sheet and Chart routes to the token page instead.
+  const canDock = wideDesktop && providerPresent;
+  const router = useRouter();
+  const [panelMode, setPanelMode] = useState<RoomPanelMode>("chat");
+  useEffect(() => {
+    if (!s || !canDock) return;
+    if (pickerOpen) {
+      setDockExtended(true);
+      setDockOverride(
+        <TokenPickerPanel
+          key={`picker-${s.id}`}
+          onPick={onPick}
+          onClose={onPickerClose}
+        />
+      );
+      return () => setDockOverride(null);
+    }
+    if (panelMode === "chat" || !linkedMint) {
+      // Clear the CONTENT only — the station stays as the user left it.
+      setDockOverride(null);
+      return;
+    }
+    setDockExtended(true);
+    const row = demoRowFor(linkedMint);
+    if (panelMode === "leaderboard") {
+      const ticker = row?.ticker ?? "TOKEN";
+      const rnd = mulberry32(seedFrom(`sq-holders-${linkedMint}`));
+      const rows = s.members
+        .map((m) => ({
+          handle: m.handle,
+          displayName: m.displayName,
+          avatarUrl: m.avatarUrl,
+        }))
+        .map((r, i) => ({
+          ...r,
+          value: `${(i === 0 ? 8 + rnd() * 5 : Math.max(0.3, (8 - i) * (0.5 + rnd() * 0.5))).toFixed(1)}%`,
+          valueSub: "held",
+        }));
+      const actRnd = mulberry32(seedFrom(`sq-activity-${linkedMint}`));
+      const actCast = s.members.map((m) => m.handle);
+      const buysSells: RoomActivityRow[] = Array.from({ length: 7 }, (_, i) => {
+        const buy = actRnd() > 0.4;
+        return {
+          id: `bs-${i}`,
+          kind: buy ? ("buy" as const) : ("sell" as const),
+          handle: actCast[Math.floor(actRnd() * actCast.length)],
+          headline: `${(2 + actRnd() * 40).toFixed(1)}K $${ticker} · ◎${(0.2 + actRnd() * 4).toFixed(1)}`,
+          time: `${Math.round(1 + i * 4 + actRnd() * 5)}m ago`,
+        };
+      });
+      const calls: RoomActivityRow[] = Array.from({ length: 4 }, (_, i) => ({
+        id: `call-${i}`,
+        kind: "call" as const,
+        handle: actCast[Math.floor(actRnd() * actCast.length)],
+        headline: `called $${ticker} @ ${formatUsdCompact((row?.marketCapUsd ?? 1_000_000) * (0.5 + actRnd() * 0.6))} MC`,
+        time: `${Math.round(6 + i * 30 + actRnd() * 15)}m ago`,
+      }));
+      setDockOverride(
+        <RoomLeaderboardPanel
+          key={`lb-${s.id}-${linkedMint}`}
+          title={`${s.name} leaderboard`}
+          subtitle={`top $${ticker} holders`}
+          rows={rows}
+          onClose={() => setPanelMode("chat")}
+          activity={{ buysSells, calls }}
+          composeCall={{
+            ticker,
+            name: row?.name ?? s.name,
+            imageUrl: null,
+            viewerHandle: null,
+          }}
+          devWallet={{
+            contractAddress: linkedMint,
+            address: `${linkedMint.slice(0, 4)}…${linkedMint.slice(-4)}`,
+            href: `https://solscan.io/token/${linkedMint}`,
+            holds: `holds ${(2 + rnd() * 6).toFixed(1)}%`,
+          }}
+        />
+      );
+      return () => setDockOverride(null);
+    }
+    // chart
+    const launch = demoFairLaunches().find((l) => l.mint === linkedMint);
+    if (!launch) {
+      // Flag-off dev: the picker's dev-gated rows have no launch entry —
+      // don't leave the Chart tab active over a dead dock.
+      setDockOverride(null);
+      setPanelMode("chat");
+      return;
+    }
+    const entry = terminalEntryFromLaunch(launch, "new");
+    setDockOverride(
+      <DockTokenSemiView
+        key={linkedMint}
+        token={entryToTv2Token(entry)}
+        onExpand={() =>
+          router.push(`/launchpad?tab=dex&v2=${linkedMint}`, { scroll: false })
+        }
+        onClose={() => setPanelMode("chat")}
+      />
+    );
+    return () => setDockOverride(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s?.id, canDock, panelMode, linkedMint, pickerOpen]);
+  return { panelMode, setPanelMode, canDock };
+}
+
+export function FratRoom({
+  id,
+  fixture,
+}: {
+  id: string;
+  /** Dev-only /sq-preview override — flag-off design bench resolves the
+   *  demo cohort without touching NEXT_PUBLIC_DEMO_MODE. */
+  fixture?: FratVM[];
+}) {
+  // Resolve AFTER mount — localStorage is client-only.
+  const [state, setState] = useState<
+    | { status: "loading" }
+    | { status: "missing" }
+    | { status: "ready"; s: FratVM; member: boolean }
+  >({ status: "loading" });
+  const [linkedMint, setLinkedMint] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  useEffect(() => {
+    const locals = loadLocalFrats();
+    const all = [...locals, ...(fixture ?? demoFrats())];
+    const s = all.find((x) => x.id === id);
+    if (!s) {
+      setState({ status: "missing" });
+      return;
+    }
+    const member =
+      s.isLocal === true || DEMO_MODE || process.env.NODE_ENV === "development";
+    setState({ status: "ready", s, member });
+    // Link overlay: the store beats the seeded value (demo frats can
+    // link/unlink in-browser too).
+    setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
+  }, [id, fixture]);
+
+  const roomKey = `sq-${id}`;
+  const announceRef = useRef<((text: string) => void) | null>(null);
+
+  const onPick = (t: PickedToken) => {
+    saveFratLink(id, t.mint);
+    // Fresh stamp + unhide so the just-linked token heads the pin stack.
+    ensureRoomTokenPin(roomKey, true);
+    setLinkedMint(t.mint);
+    setPickerOpen(false);
+    setPanelMode("chart");
+    announceRef.current?.(`@you linked $${t.ticker} to the frat`);
+  };
+
+  const { panelMode, setPanelMode, canDock } = useFratDock(
+    state.status === "ready" && state.member ? state.s : null,
+    linkedMint,
+    pickerOpen,
+    onPick,
+    () => setPickerOpen(false)
+  );
+
+  const isAdmin =
+    (state.status === "ready" && state.s.isLocal === true) ||
+    DEMO_MODE ||
+    process.env.NODE_ENV === "development";
+  const [roomHearts, setRoomHearts] = useState(0);
+  const [roomDiamonds, setRoomDiamonds] = useState(0);
+  const diamondRef = useRef<HTMLSpanElement>(null);
+  const { openRoom } = useLiveRoom();
+
+  const linkedRow = demoRowFor(linkedMint) ?? null;
+  const roomRouter = useRouter();
+  const tokenPin = useMemo(() => {
+    if (!linkedMint) return undefined;
+    return {
+      label: linkedRow ? `$${linkedRow.ticker} · ${linkedRow.name}` : `${linkedMint.slice(0, 4)}…${linkedMint.slice(-4)}`,
+      sub: linkedRow ? `${formatUsdCompact(linkedRow.marketCapUsd)} MC` : undefined,
+      glyph: linkedRow?.emoji ?? null,
+      // Without a dock to host the chart, Chart goes to the REAL token
+      // page — never a silent no-op.
+      onOpen: () =>
+        canDock
+          ? setPanelMode("chart")
+          : roomRouter.push(`/launchpad?tab=dex&v2=${linkedMint}`, {
+              scroll: false,
+            }),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedMint, linkedRow, canDock]);
+
+  if (state.status === "loading") {
+    return <div className="min-h-[40vh]" aria-busy="true" />;
+  }
+
+  if (state.status === "missing") {
+    return (
+      <div className="mx-auto max-w-md pt-10 text-center">
+        <span className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-ink-800 text-ink-300 ring-1 ring-inset ring-white/10">
+          <MessageCircle size={22} />
+        </span>
+        <h1 className="text-lg font-bold text-white">Frat not found</h1>
+        <p className="mx-auto mt-1 max-w-sm text-sm text-ink-400">
+          This frat isn&apos;t on the board (or was created in a different
+          browser).
+        </p>
+        <Link
+          href={BACK_HREF}
+          className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-green-300 transition hover:text-green-200"
+        >
+          <ArrowLeft size={15} /> Back to Frats
+        </Link>
+      </div>
+    );
+  }
+
+  const { s, member } = state;
+
+  if (!member) {
+    return (
+      <div className="mx-auto max-w-md pt-10 text-center">
+        <span className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-ink-800 text-ink-300 ring-1 ring-inset ring-white/10">
+          <Lock size={22} />
+        </span>
+        <h1 className="text-lg font-bold text-white">{s.name} is members-only</h1>
+        <p className="mx-auto mt-1 max-w-sm text-sm text-ink-400">
+          Only the {s.members.length} members of this Frat can enter its
+          chat.
+        </p>
+        <Link
+          href={BACK_HREF}
+          className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-green-300 transition hover:text-green-200"
+        >
+          <ArrowLeft size={15} /> Back to Frats
+        </Link>
+      </div>
+    );
+  }
+
+  const cast: ChatAuthorVM[] = s.members.map((m) => ({
+    handle: m.handle,
+    displayName: m.displayName,
+    avatarUrl: m.avatarUrl,
+  }));
+
+  const founder = s.members[0];
+  const liveListeners =
+    140 + Math.floor(mulberry32(seedFrom(`sq-live-${s.id}`))() * 900);
+
+  return (
+    // The Messages shell's full-height recipe (see /messages/layout.tsx).
+    <div className="-mx-4 flex h-[calc(100dvh-4rem)] flex-col overflow-hidden pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:-mb-6 lg:-mt-4 lg:h-[calc(100vh-60px)] lg:pb-0">
+      <header className="mx-3 mt-2 flex h-[60px] shrink-0 items-center gap-3 rounded-2xl border border-ink-700/70 bg-ink-900/85 px-3 backdrop-blur-md">
+        <Link
+          href={BACK_HREF}
+          aria-label="Back to Frats"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-300 transition hover:bg-white/10 hover:text-white"
+        >
+          <ArrowLeft size={17} />
+        </Link>
+        <span className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+          <CommunityArt
+            ticker={s.artSeed}
+            motif={s.motif}
+            hue={s.hue}
+            imageUrl={s.imageUrl ?? null}
+            tag="room"
+          />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[14.5px] font-bold text-white">
+            {s.name}
+          </div>
+          <div className="mt-px flex items-center gap-1 text-[11.5px] tabular-nums text-ink-400">
+            <Users size={11} /> {formatCount(s.members.length)} members
+          </div>
+        </div>
+        <span
+          ref={diamondRef}
+          className="hidden shrink-0 items-center gap-2 rounded-lg border border-ink-700 bg-ink-900/70 px-2 py-1 sm:inline-flex"
+        >
+          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-rose-300">
+            ♥ {formatCount(roomHearts)}
+          </span>
+          <span className="text-ink-700">·</span>
+          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300">
+            ◆ {formatCount(roomDiamonds)}
+          </span>
+        </span>
+      </header>
+
+      <ChatRoom
+        roomKey={roomKey}
+        roomName={s.name}
+        cast={cast}
+        isAdmin={isAdmin}
+        panelTabs={{
+          // Chart/Leaderboard only exist once a token is linked; the +
+          // button (Pin to Profile / Link a Token) renders regardless.
+          options: linkedMint && canDock ? ["chart", "leaderboard"] : [],
+          active: panelMode,
+          onSelect: setPanelMode,
+        }}
+        onLinkToken={() => setPickerOpen(true)}
+        tokenPin={tokenPin}
+        announceRef={announceRef}
+        livePin={
+          s.isLive && founder
+            ? {
+                label: `@${founder.handle} is live — ${s.name} space`,
+                listeners: liveListeners,
+                // Mock-room convention (space-<handle>) until real
+                // streamIds thread through (LiveSpaceCard's rule).
+                onJoin: () => openRoom(`space-${founder.handle}`),
+              }
+            : undefined
+        }
+        engagementTargets={{ diamondRef }}
+        onEngagement={(h, d) => {
+          setRoomHearts(h);
+          setRoomDiamonds(d);
+        }}
+      />
+
+      {/* Link-a-Token fallback — same sheet recipe as the Create flow:
+          when the dock can't host the picker (narrow viewport or no
+          provider), the SAME panel renders centered, so the menu item is
+          never a silent no-op. */}
+      {pickerOpen && !canDock && (
+        <div className="fixed inset-0 z-[120] grid place-items-center px-4 py-6">
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setPickerOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Link a Token"
+            className="relative h-[min(88vh,640px)] w-full max-w-md"
+          >
+            <TokenPickerPanel
+              onPick={onPick}
+              onClose={() => setPickerOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
