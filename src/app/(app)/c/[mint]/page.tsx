@@ -82,6 +82,7 @@ export default async function TokenCommunityPage({
         balanceRaw="0"
         joined={false}
         viewerHandle={demoViewer?.username ?? null}
+        devWallet={null}
         creator={{
           handle: demoLaunch.creator,
           avatarUrl: demoLaunch.mockHost?.avatarUrl ?? persona?.avatarUrl ?? null,
@@ -139,6 +140,7 @@ export default async function TokenCommunityPage({
       balanceRaw={access.balanceRaw}
       joined={joined}
       viewerHandle={user?.username ?? null}
+      devWallet={launch.creatorAddress ?? null}
       // Creator identity in descending order of truth — the discovery
       // cards' exact rules (Sigma owner → on-chain wallet, truncated →
       // DEMO_MODE demo handle → empty ⇒ "Creator unknown").

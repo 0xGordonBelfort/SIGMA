@@ -55,6 +55,7 @@ export function CommunityPage({
   joined,
   creator,
   viewerHandle,
+  devWallet,
   marketCapUsd,
   change24hPct,
   demo = false,
@@ -75,6 +76,9 @@ export function CommunityPage({
   creator: { handle: string; avatarUrl: string | null; isReal: boolean };
   /** The signed-in viewer's @handle (system join announcements). */
   viewerHandle?: string | null;
+  /** The launch's on-chain creator wallet (real rows) — the leaderboard
+   *  footer's Solscan target; null → demo metrics against the mint. */
+  devWallet?: string | null;
   marketCapUsd: number | null;
   change24hPct: number;
   /** This page was synthesized from the demo cohort (see the DEMO FALLBACK
@@ -146,6 +150,12 @@ export function CommunityPage({
           value: `${(i === 0 ? 9 + rnd() * 6 : Math.max(0.4, (9 - i) * (0.6 + rnd() * 0.5))).toFixed(1)}%`,
           valueSub: "held",
         }));
+      // Dev-wallet footer: real creator wallet when the launch has one;
+      // demo mints link Solscan at the token page. Fees-paid shows for the
+      // creator viewing their own room (isAdmin covers the demo unlock).
+      const short = (s: string) =>
+        s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+      const walletRnd = mulberry32(seedFrom(`devwallet-${mint}`));
       setDockOverride(
         <RoomLeaderboardPanel
           key={`lb-${mint}`}
@@ -153,6 +163,16 @@ export function CommunityPage({
           subtitle={`top $${ticker} holders`}
           rows={rows}
           onClose={() => setPanelMode("chat")}
+          devWallet={{
+            address: short(devWallet ?? mint),
+            href: devWallet
+              ? `https://solscan.io/account/${devWallet}`
+              : `https://solscan.io/token/${mint}`,
+            holds: `holds ${(2 + walletRnd() * 7).toFixed(1)}%`,
+            feesPaid: isAdmin
+              ? `◎${(4 + walletRnd() * 18).toFixed(1)}`
+              : undefined,
+          }}
         />
       );
       return () => setDockOverride(null);
