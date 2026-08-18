@@ -236,12 +236,24 @@ function MessageRow({
       data-msgid={m.id}
       className={cn(
         "group/msg flex flex-col rounded-xl px-1.5 transition-colors duration-500",
-        mine ? "items-end" : "items-start",
+        // Founder 2026-08-18: ONE rail on desktop — own messages stay
+        // LEFT at lg+ (the green bubble is the identity) so the convo
+        // never ping-pongs across a wide room; mobile keeps the classic
+        // right-side split.
+        mine ? "items-end lg:items-start" : "items-start",
         newGroup ? "mt-3" : "mt-0.5",
         highlighted && "bg-green-500/10"
       )}
     >
-      <div className={cn("flex max-w-[80%] items-end gap-2", mine && "flex-row-reverse")}>
+      <div
+        className={cn(
+          "flex max-w-[80%] items-end gap-2",
+          mine && "flex-row-reverse lg:flex-row"
+        )}
+      >
+        {/* Desktop-only gutter so own bubbles line up with the avatar
+            column of everyone else's. */}
+        {mine && <span className="hidden w-[26px] shrink-0 lg:block" aria-hidden />}
         {!mine &&
           (newGroup ? (
             <span className="relative">
@@ -281,7 +293,12 @@ function MessageRow({
           ) : (
             <span className="w-[26px] shrink-0" aria-hidden />
           ))}
-        <div className={cn("flex min-w-0 flex-col gap-1", mine ? "items-end" : "items-start")}>
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-1",
+            mine ? "items-end lg:items-start" : "items-start"
+          )}
+        >
           {!mine && newGroup && (
             <span className="px-1 text-[11px] font-bold text-ink-300">
               {m.displayName}
@@ -303,7 +320,7 @@ function MessageRow({
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
           {Object.keys(reactions).length > 0 && (
-            <span className={cn("mt-0.5 flex flex-wrap gap-1", mine && "justify-end")}>
+            <span className={cn("mt-0.5 flex flex-wrap gap-1", mine && "justify-end lg:justify-start")}>
               {Object.entries(reactions).map(([emoji, count]) => (
                 <span
                   key={emoji}
@@ -369,7 +386,7 @@ function MessageRow({
                 aria-label="React with an emoji"
                 className={cn(
                   "absolute bottom-8 z-30 flex items-center gap-0.5 rounded-full border border-ink-600 bg-ink-800 px-1.5 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]",
-                  mine ? "right-0" : "left-0"
+                  mine ? "right-0 lg:left-0 lg:right-auto" : "left-0"
                 )}
               >
                 {["🔥", "😂", "🚀", "💎", "😭", "🫡"].map((emoji) => (
@@ -415,7 +432,7 @@ function MessageRow({
               role="menu"
               className={cn(
                 "absolute bottom-8",
-                mine ? "right-0" : "left-0",
+                mine ? "right-0 lg:left-0 lg:right-auto" : "left-0",
                 MENU_PANEL_CLASS
               )}
             >
@@ -446,7 +463,12 @@ function MessageRow({
         </span>
       </div>
       {groupEnd && (
-        <span className={cn("mt-1 px-1 text-[10.5px] font-medium text-ink-400", !mine && "pl-[42px]")}>
+        <span
+          className={cn(
+            "mt-1 px-1 text-[10.5px] font-medium text-ink-400",
+            !mine ? "pl-[42px]" : "lg:pl-[42px]"
+          )}
+        >
           {formatTime(m.ts)}
         </span>
       )}
