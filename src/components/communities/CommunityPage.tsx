@@ -240,7 +240,7 @@ export function CommunityPage({
       {/* ── Room header — creator identity + token graphic/metrics. ── */}
       {/* lg:pr-12 clears the fixed Max orb (top-[60px] right-3) that
           floats over this band on desktop. */}
-      <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-ink-800 bg-ink-900/85 px-3 backdrop-blur-md lg:pr-12">
+      <header className="mx-3 mt-2 flex h-[60px] shrink-0 items-center gap-3 rounded-2xl border border-ink-700/70 bg-ink-900/85 px-3 backdrop-blur-md lg:pr-12">
         <Link
           href="/communities"
           aria-label="All communities"

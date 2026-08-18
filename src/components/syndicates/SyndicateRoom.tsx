@@ -124,7 +124,7 @@ export function SyndicateRoom({
     // The Messages shell's full-height recipe (see /messages/layout.tsx).
     <div className="-mx-4 flex h-[calc(100dvh-4rem)] flex-col overflow-hidden pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:-mb-6 lg:-mt-4 lg:h-[calc(100vh-60px)] lg:pb-0">
       {/* ── Simple header — logo + name, nothing else (founder spec). ── */}
-      <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-ink-800 bg-ink-900/85 px-3 backdrop-blur-md">
+      <header className="mx-3 mt-2 flex h-[60px] shrink-0 items-center gap-3 rounded-2xl border border-ink-700/70 bg-ink-900/85 px-3 backdrop-blur-md">
         <Link
           href={BACK_HREF}
           aria-label="Back to Syndicates"

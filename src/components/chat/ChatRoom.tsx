@@ -52,8 +52,10 @@ function formatTime(ts: number): string {
   });
 }
 
-/** The narrow Telegram column every band shares (strip / feed / composer). */
-const COLUMN = "mx-auto w-full max-w-[680px]";
+/** The composer's centered cap — the ONE band that stays narrow
+ *  (founder 2026-08-18: the chat area runs full width, the message bar
+ *  does not). */
+const COMPOSER_COLUMN = "mx-auto w-full max-w-[560px]";
 
 /* ── Space wallpaper — hand-drawn doodle tile (stars, moon, rocket,
       planet) stroked in the house green at ~0.2 alpha. Encoded once;
@@ -398,12 +400,12 @@ export function ChatRoom({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* ── Pinned bar — ONE message, Telegram-exact: click = jump + cycle. ── */}
       {currentPin && (
-        <div className="border-b border-ink-800 bg-ink-900/70 backdrop-blur-sm">
+        <div className="px-3 pt-2">
           <button
             type="button"
             onClick={jumpToPinned}
             aria-label={`Pinned message ${Math.min(pinnedIdx, pinned.length - 1) + 1} of ${pinned.length} — jump to it`}
-            className={cn(COLUMN, "flex items-center gap-2.5 px-4 py-2 text-left transition-colors hover:bg-white/[0.03]")}
+            className="flex w-full items-center gap-2.5 rounded-xl border border-ink-700/70 bg-ink-900/80 px-4 py-2 text-left backdrop-blur-sm transition-colors hover:bg-ink-900"
           >
             {/* Telegram's little segment stack: one notch per pin. */}
             <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
@@ -455,7 +457,7 @@ export function ChatRoom({
             No messages yet — say gm.
           </div>
         ) : (
-          <div className={cn(COLUMN, "flex flex-col")}>
+          <div className="flex w-full flex-col">
             {messages.map((m, i) => {
               const prev = messages[i - 1];
               const next = messages[i + 1];
@@ -488,7 +490,7 @@ export function ChatRoom({
             post(draft);
             setDraft("");
           }}
-          className={cn("flex flex-col gap-1.5", COLUMN, "max-w-[560px]")}
+          className={cn("flex flex-col gap-1.5", COMPOSER_COLUMN)}
         >
           {error && (
             <p role="alert" className="text-[12.5px] text-red-400">
