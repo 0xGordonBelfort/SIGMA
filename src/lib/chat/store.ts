@@ -131,6 +131,9 @@ interface StoredRoomState {
   /** Diamonds minted in this room by the viewer's explosions (×2 per —
    *  one to the room/token, one to the creator, live-room parity). */
   diamonds: number;
+  /** Viewer emoji reactions per message (long-press picker) — one per
+   *  emoji per message. */
+  reactions: Record<string, Record<string, number>>;
 }
 
 const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
@@ -139,7 +142,7 @@ export function loadRoomState(roomKey: string): StoredRoomState {
   try {
     const raw = window.localStorage.getItem(key(roomKey));
     if (!raw)
-      return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0 };
+      return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {} };
     const parsed = JSON.parse(raw) as Partial<StoredRoomState>;
     return {
       messages: Array.isArray(parsed.messages)
@@ -181,9 +184,13 @@ export function loadRoomState(roomKey: string): StoredRoomState {
       heartTaps:
         typeof parsed.heartTaps === "number" ? parsed.heartTaps : 0,
       diamonds: typeof parsed.diamonds === "number" ? parsed.diamonds : 0,
+      reactions:
+        parsed.reactions && typeof parsed.reactions === "object"
+          ? parsed.reactions
+          : {},
     };
   } catch {
-    return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0 };
+    return { messages: [], pins: {}, removed: {}, banned: [], hearts: {}, heartTaps: 0, diamonds: 0, reactions: {} };
   }
 }
 
@@ -216,14 +223,35 @@ export function removeRoomMessage(roomKey: string, id: string) {
   save(roomKey, state);
 }
 
-/** Viewer hearts a message — returns the room's new tap total (the
- *  every-25 diamond rule counts TAPS, live-room parity). */
-export function recordRoomHeart(roomKey: string, msgId: string): number {
+/** Viewer hearts a message — ONE heart per message (founder 2026-08-18:
+ *  no spamming). Returns the room's tap total, or null when the message
+ *  was already hearted (no-op). */
+export function recordRoomHeart(
+  roomKey: string,
+  msgId: string
+): number | null {
   const state = loadRoomState(roomKey);
-  state.hearts[msgId] = (state.hearts[msgId] ?? 0) + 1;
+  if ((state.hearts[msgId] ?? 0) >= 1) return null;
+  state.hearts[msgId] = 1;
   state.heartTaps += 1;
   save(roomKey, state);
   return state.heartTaps;
+}
+
+/** Viewer reacts with an emoji (long-press picker) — one per emoji per
+ *  message; returns false when already placed. */
+export function recordRoomReaction(
+  roomKey: string,
+  msgId: string,
+  emoji: string
+): boolean {
+  const state = loadRoomState(roomKey);
+  const forMsg = state.reactions[msgId] ?? {};
+  if (forMsg[emoji]) return false;
+  forMsg[emoji] = 1;
+  state.reactions[msgId] = forMsg;
+  save(roomKey, state);
+  return true;
 }
 
 export function recordRoomDiamonds(roomKey: string, n: number) {
