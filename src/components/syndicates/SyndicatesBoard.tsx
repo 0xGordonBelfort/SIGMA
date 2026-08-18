@@ -278,7 +278,7 @@ function BoardRow({
   const isNew = s.isLocal === true;
   return (
     <li>
-      <div className="flex items-center gap-3 rounded-xl px-2.5 py-2 transition-colors hover:bg-white/[0.04]">
+      <div className="flex items-center gap-3 py-2.5 pl-3.5 pr-4 transition-colors hover:bg-green-500/[0.04]">
         <span className="w-7 shrink-0 text-center text-[12.5px] font-bold tabular-nums text-ink-500">
           {rank}.
         </span>
@@ -316,7 +316,7 @@ function BoardRow({
             <Delta24h s={s} isNew={isNew} />
           </span>
           <span className="mt-1 flex justify-end">
-            <MemberStack syndicate={s} size={16} max={3} />
+            <MemberStack syndicate={s} size={16} max={3} ringClass="ring-ink-800" />
           </span>
         </span>
       </div>
@@ -373,7 +373,7 @@ export function SyndicatesBoard({
   }
 
   return (
-    <div className="mx-auto w-full max-w-[920px]">
+    <div className="mx-auto w-full max-w-[1080px]">
       {/* My Syndicate — the viewer's crew, rank and PNL (viewer-strip
           green grammar from the diamond leaderboard). */}
       {mine && (
@@ -423,7 +423,7 @@ export function SyndicatesBoard({
       {/* Head — title + New chip + timeframe pills */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 className="text-[20px] font-black leading-none tracking-tight text-white">
-          Syndicates
+          Sigma Syndicates
         </h2>
         <NewChip />
         <span className="flex-1" />
@@ -484,29 +484,30 @@ export function SyndicatesBoard({
         ranked by everyone&apos;s combined profit and loss.
       </p>
 
-      {/* Top 3 — larger square-art cards */}
-      <div className="mt-4 grid grid-cols-1 gap-3 min-[640px]:grid-cols-3">
-        {podium.map((r, i) => (
-          <PodiumCard
-            key={r.s.id}
-            s={r.s}
-            rank={(i + 1) as 1 | 2 | 3}
-            value={r.value}
-          />
-        ))}
-      </div>
-
-      {/* The rest of the field — flat dense list, straight under the
-          podium. Nothing sits between them by founder direction (the old
-          Your-rank strip split the Top 3 from the field); the viewer's
-          own crew lives in the My Syndicate section at the top instead. */}
-      {rest.length > 0 && (
-        <ol className="mt-5 space-y-0.5">
-          {rest.map((r, i) => (
-            <BoardRow key={r.s.id} s={r.s} rank={i + 4} value={r.value} />
+      {/* Founder layout v2 (2026-08-17): the Top 3 stack VERTICALLY on
+          the left — 1st on top, then 2nd, then 3rd — with the rest of the
+          field (ranks 4+) to their right in the standard bordered
+          leaderboard panel (the DiamondLeaderboardPanel shell). Collapses
+          back to one column under 880px. */}
+      <div className="mt-4 grid grid-cols-1 items-start gap-5 min-[880px]:grid-cols-[minmax(270px,330px)_minmax(0,1fr)]">
+        <div className="grid gap-4">
+          {podium.map((r, i) => (
+            <PodiumCard
+              key={r.s.id}
+              s={r.s}
+              rank={(i + 1) as 1 | 2 | 3}
+              value={r.value}
+            />
           ))}
-        </ol>
-      )}
+        </div>
+        {rest.length > 0 && (
+          <ol className="overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 divide-y divide-ink-700">
+            {rest.map((r, i) => (
+              <BoardRow key={r.s.id} s={r.s} rank={i + 4} value={r.value} />
+            ))}
+          </ol>
+        )}
+      </div>
     </div>
   );
 }
