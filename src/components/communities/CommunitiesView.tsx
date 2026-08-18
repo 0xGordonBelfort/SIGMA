@@ -435,6 +435,9 @@ export function CommunitiesView({
           </div>
         ) : (
           <>
+        {/* Founder 2026-08-18: ONLY the carousel is full bleed — everything
+            below it breathes with side cushion. */}
+        <div className="px-1 sm:px-6 min-[1440px]:px-10">
         {/* ── All communities: head + controls ───────────────────────── */}
         <div className="mb-3.5 mt-5 flex items-center gap-2.5">
           <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ink-300">
@@ -535,16 +538,18 @@ export function CommunitiesView({
             </div>
           ) : (
             <div
-              className={
+              className={cn(
                 railInDock
-                  ? // The For You Creators tab's EXACT dock-open grammar
-                    // (founder 2026-08-18): 3-up, cards shrink to fit
-                    // beside the station.
-                    CUE_GRID_3COL_CLASS
-                  : // Dock closed — the locked v9 auto-fill (reads 4-wide
-                    // at desktop beside the 320px rail).
-                    "grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-4 gap-y-6"
-              }
+                  ? // Dock OPEN — the For You Creators tab EXACTLY: its
+                    // 3-up class INSIDE the feed's 680px centered column
+                    // (that cap is what sizes its cards), so the two
+                    // surfaces match by construction. Centered, cushion
+                    // on both sides, never edge-to-edge.
+                    cn("mx-auto w-full max-w-[680px]", CUE_GRID_3COL_CLASS)
+                  : // Dock CLOSED — a FIXED 4-wide ceiling (auto-fill was
+                    // flowing 5 at wide widths, founder complaint).
+                    "grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 min-[1240px]:grid-cols-4"
+              )}
             >
               {visible.map((c) => (
                 <CommunityGridCard
@@ -578,6 +583,7 @@ export function CommunitiesView({
             )}
           </aside>
           )}
+        </div>
         </div>
           </>
         )}
