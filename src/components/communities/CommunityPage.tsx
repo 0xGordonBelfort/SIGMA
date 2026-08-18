@@ -152,6 +152,7 @@ export function CommunityPage({
           title={`${name} leaderboard`}
           subtitle={`top $${ticker} holders`}
           rows={rows}
+          onClose={() => setPanelMode("chat")}
         />
       );
       return () => setDockOverride(null);
