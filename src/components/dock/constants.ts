@@ -15,6 +15,12 @@ export const DOCK_PAGE_PREFIXES = [
   "/profile",
   "/notifications",
   "/clips",
+  // Founder 2026-08-18: the Max orb opens the Docking Station (pushing
+  // content left, the For You/Profile behavior) on the Communities +
+  // Syndicates surfaces AND inside both chat rooms.
+  "/communities",
+  "/c",
+  "/s",
   // Dev-only layout replicas of /feed and /profile, now consolidated onto
   // the single /preview route (?view=foryou | profile). It 404s in
   // production, so this entry is inert there. The replicas need the dock

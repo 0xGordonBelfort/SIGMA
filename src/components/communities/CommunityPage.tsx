@@ -238,7 +238,9 @@ export function CommunityPage({
     // under the 60px shell bar (mobile subtracts its own chrome).
     <div className="-mx-4 flex h-[calc(100dvh-4rem)] flex-col overflow-hidden pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:-mb-6 lg:-mt-4 lg:h-[calc(100vh-60px)] lg:pb-0">
       {/* ── Room header — creator identity + token graphic/metrics. ── */}
-      <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-ink-800 bg-ink-900/85 px-3 backdrop-blur-md">
+      {/* lg:pr-12 clears the fixed Max orb (top-[60px] right-3) that
+          floats over this band on desktop. */}
+      <header className="flex h-[60px] shrink-0 items-center gap-3 border-b border-ink-800 bg-ink-900/85 px-3 backdrop-blur-md lg:pr-12">
         <Link
           href="/communities"
           aria-label="All communities"
