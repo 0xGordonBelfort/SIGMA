@@ -331,9 +331,24 @@ export function CommunitiesView({
           </button>
         </div>
 
+        {/* ── Trending rail — the platform-standard two-sided Trending ⇄
+               Dex Boost carousel, mounted verbatim rather than
+               re-implemented (PageRailAlternator owns its own header).
+               Founder 2026-08-17: the rail sits ABOVE the tab switch and
+               stays visible on BOTH the Communities and Syndicates tabs.
+
+               NOTE: this rail ranks TOKENS. Every token maps 1:1 to its
+               community via mint (terminalLinks.community) — and with no
+               live board feed it renders the alternator's honest empty
+               strip until real board data exists (or
+               NEXT_PUBLIC_DEMO_MODE=1 for design iteration). ──────────── */}
+        <div className="mt-5">
+          <PageRailAlternator columns={railColumns} />
+        </div>
+
         {tab === "syndicates" ? (
-          /* ── Syndicates — the competitive board owns the whole page
-                below the tabs (no token rail, no community controls). ── */
+          /* ── Syndicates — the board owns the page below the shared
+                rail (no community controls). ── */
           <div className="mt-5">
             <SyndicatesBoard
               syndicates={allSyndicates}
@@ -342,25 +357,6 @@ export function CommunitiesView({
           </div>
         ) : (
           <>
-        {/* ── Trending rail — item 7: the platform-standard two-sided
-               Trending ⇄ Dex Boost carousel, mounted verbatim rather than
-               re-implemented. PageRailAlternator owns its own header (the
-               title tile travels with each rail so the crossfade swaps the
-               title in the same move), which is why the local "TRENDING NOW"
-               heading is gone with it. Same instance the Profile header and
-               the For You middle column mount, so all three stay in lockstep
-               by construction.
-
-               NOTE: this rail ranks TOKENS, where the retired marquee ranked
-               COMMUNITIES. Every token maps 1:1 to its community via mint
-               (terminalLinks.community), but the content is genuinely
-               different — and with no live board feed it renders the
-               alternator's honest empty strip until real board data exists
-               (or NEXT_PUBLIC_DEMO_MODE=1 for design iteration). ────────── */}
-        <div className="mt-5">
-          <PageRailAlternator columns={railColumns} />
-        </div>
-
         {/* ── All communities: head + controls ───────────────────────── */}
         <div className="mb-3.5 mt-5 flex items-center gap-2.5">
           <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-ink-300">

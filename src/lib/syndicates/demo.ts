@@ -289,6 +289,24 @@ export function payoutsMonthUsd(): number | null {
   return DEMO_MODE || process.env.NODE_ENV === "development" ? 124_590 : null;
 }
 
+/* ── The 0.15% volume pool (live ticker) ────────────────────────────────
+ * Every AMM trade contributes 0.15% of volume into the community pool,
+ * split 50/50 between Callouts and Syndicates. No fee indexer exists yet,
+ * so the board's live box derives a deterministic demo value from the
+ * wall clock — floor + elapsed × rate, calibrated so the Syndicates half
+ * of the current cycle sits near the mock payouts figure ($124,590).
+ * Demo/dev-gated like the payouts bubble; null → the box doesn't render.
+ * TODO: real fee-pool aggregation. */
+const POOL_FLOOR_USD = 8_400;
+const POOL_EPOCH_MS = Date.parse("2026-08-15T00:00:00Z");
+const POOL_RATE_PER_SEC = 0.93;
+
+export function volumePoolUsdAt(nowMs: number): number | null {
+  if (!(DEMO_MODE || process.env.NODE_ENV === "development")) return null;
+  const elapsedSec = Math.max(0, (nowMs - POOL_EPOCH_MS) / 1000);
+  return POOL_FLOOR_USD + elapsedSec * POOL_RATE_PER_SEC;
+}
+
 /** Deterministic 24h % change per syndicate (the ticker-style delta shown
  *  beside every board row's PNL, independent of the selected window).
  *  Sign follows the crew's derived 24h dollar move; new local crews sit
