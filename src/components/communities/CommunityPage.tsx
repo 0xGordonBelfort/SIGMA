@@ -16,7 +16,10 @@ import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
-import { ChatRoom } from "@/components/chat/ChatRoom";
+import { ChatRoom, type RoomPanelMode } from "@/components/chat/ChatRoom";
+import { RoomLeaderboardPanel } from "@/components/chat/RoomLeaderboardPanel";
+import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
+import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import { PERSONAS } from "@/lib/mock-content";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
@@ -82,18 +85,84 @@ export function CommunityPage({
 }) {
   const router = useRouter();
   const [isMember, setIsMember] = useState(joined);
+  // Demo rooms have no membership row — persist the local join so a
+  // reload doesn't demand a re-join under the announcement it already
+  // posted (hydrated AFTER mount, SSR-safe).
+  useEffect(() => {
+    if (!demo) return;
+    try {
+      if (window.localStorage.getItem(`sigma:community-joined:${mint}`))
+        setIsMember(true);
+    } catch {
+      /* private mode — session-only join is fine */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demo, mint]);
   // Founder 2026-08-18: entering an open community's room auto-opens the
   // Docking Station with the token's semi-expanded chart beside the chat.
   // Only when the mint resolves through the terminal registry (the beta
   // cohort); the ✕ hands the dock back to its module stack.
   const { setDockExtended, setDockOverride } = useDockUx();
   const wideDesktop = useWideDesktop();
+  // Chat / Chart / Leaderboard (founder 2026-08-18) — Chart is the room
+  // default (the station opens on the token's chart), Leaderboard swaps
+  // the dock to the community's holder board, Chat retracts the station.
+  const [panelMode, setPanelMode] = useState<RoomPanelMode>("chart");
+  // Admin chrome: the creator moderates their room; demo/dev lets the
+  // beta walkthrough exercise the controls.
+  const isAdmin =
+    (viewerHandle != null && viewerHandle === creator.handle) ||
+    process.env.NEXT_PUBLIC_DEMO_MODE === "1" ||
+    process.env.NODE_ENV === "development";
   useEffect(() => {
     if (!allowed || !wideDesktop) return;
-    const launch = demoFairLaunches().find((l) => l.mint === mint);
-    if (!launch) return;
-    const entry = terminalEntryFromLaunch(launch, "new");
+    if (panelMode === "chat") {
+      setDockExtended(false);
+      setDockOverride(null);
+      return;
+    }
     setDockExtended(true);
+    if (panelMode === "leaderboard") {
+      // Deterministic top-holders board: the room cast + hand levels.
+      const rnd = mulberry32(seedFrom(`holders-${mint}`));
+      const rows = [creator.handle ? creator : null]
+        .filter((x): x is typeof creator => x != null)
+        .map((c) => ({
+          handle: c.handle,
+          displayName: `@${c.handle}`,
+          avatarUrl: c.avatarUrl,
+        }))
+        .concat(
+          PERSONAS.filter((per) => per.username !== creator.handle)
+            .slice(0, 7)
+            .map((per) => ({
+              handle: per.username,
+              displayName: per.displayName,
+              avatarUrl: per.avatarUrl,
+            }))
+        )
+        .map((r, i) => ({
+          ...r,
+          value: `${(i === 0 ? 9 + rnd() * 6 : Math.max(0.4, (9 - i) * (0.6 + rnd() * 0.5))).toFixed(1)}%`,
+          valueSub: "held",
+        }));
+      setDockOverride(
+        <RoomLeaderboardPanel
+          key={`lb-${mint}`}
+          title={`${name} leaderboard`}
+          subtitle={`top $${ticker} holders`}
+          rows={rows}
+        />
+      );
+      return () => setDockOverride(null);
+    }
+    // chart
+    const launch = demoFairLaunches().find((l) => l.mint === mint);
+    if (!launch) {
+      setDockOverride(null);
+      return;
+    }
+    const entry = terminalEntryFromLaunch(launch, "new");
     setDockOverride(
       <DockTokenSemiView
         key={mint}
@@ -101,12 +170,12 @@ export function CommunityPage({
         onExpand={() =>
           router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false })
         }
-        onClose={() => setDockOverride(null)}
+        onClose={() => setPanelMode("chat")}
       />
     );
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed, wideDesktop, mint]);
+  }, [allowed, wideDesktop, mint, panelMode]);
   const [members, setMembers] = useState(memberCount);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,6 +189,11 @@ export function CommunityPage({
     if (demo) {
       setIsMember(true);
       setMembers((m) => m + 1);
+      try {
+        window.localStorage.setItem(`sigma:community-joined:${mint}`, "1");
+      } catch {
+        /* private mode */
+      }
       return true;
     }
     setBusy(true);
@@ -322,13 +396,16 @@ export function CommunityPage({
           <ArrowLeft size={17} />
         </Link>
 
-        {/* Creator pfp + name (the room's host). */}
-        <Avatar
-          src={creator.avatarUrl}
-          alt={creator.handle || "Creator"}
-          size={36}
-          className="shrink-0 !rounded-xl"
-        />
+        {/* LEFT — token identity + metrics (founder 2026-08-18: MC/Δ
+            moved to this side). */}
+        <span className="hidden h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[9px] bg-ink-900 text-ink-400 ring-1 ring-ink-700 sm:inline-flex">
+          {imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+          ) : (
+            <Users size={16} />
+          )}
+        </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-[14.5px] font-bold text-white">
@@ -338,12 +415,24 @@ export function CommunityPage({
               ${ticker}
             </span>
           </div>
-          <div className="mt-px flex min-w-0 items-center gap-2 text-[11.5px] text-ink-400">
-            <span className="truncate font-semibold">
-              {creator.handle ? `@${creator.handle}` : "Creator unknown"}
+          <div className="mt-px flex min-w-0 items-center gap-2 text-[11.5px] tabular-nums text-ink-400">
+            <span className="shrink-0 font-extrabold text-white">
+              {formatUsdCompact(marketCapUsd)}
+              <span className="ml-0.5 text-[9px] font-semibold text-ink-500">
+                MC
+              </span>
+            </span>
+            <span
+              className={cn(
+                "shrink-0 font-semibold",
+                up ? "text-green-400" : "text-rose-400"
+              )}
+            >
+              {up ? "+" : ""}
+              {change24hPct.toFixed(1)}%
             </span>
             <span className="text-ink-600">·</span>
-            <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
+            <span className="inline-flex shrink-0 items-center gap-1">
               <Users size={11} /> {formatCount(members)}
             </span>
             {hasThreshold && (
@@ -359,37 +448,31 @@ export function CommunityPage({
           </div>
         </div>
 
-        {/* Token graphic + metrics. */}
-        <div className="flex shrink-0 items-center gap-2.5">
-          <span className="hidden h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[9px] bg-ink-900 text-ink-400 ring-1 ring-ink-700 sm:inline-flex">
-            {imageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
-            ) : (
-              <Users size={16} />
-            )}
-          </span>
-          <span className="hidden text-right sm:block">
-            <span className="block text-[13px] font-extrabold tabular-nums leading-tight text-white">
-              {formatUsdCompact(marketCapUsd)}
-              <span className="ml-1 text-[9px] font-semibold tracking-[0.04em] text-ink-500">
-                MC
+        {/* RIGHT — the creator: @handle + name + square-rounded avatar,
+            wrapped in the platform profile hover bubble (Follow inside). */}
+        {creator.handle && (
+          <CreatorProfileHoverBubble
+            creator={creator}
+            className="shrink-0"
+          >
+            <span className="flex items-center gap-2.5">
+              <span className="hidden text-right sm:block">
+                <span className="block max-w-[140px] truncate text-[12.5px] font-bold leading-tight text-white">
+                  {creator.handle}
+                </span>
+                <span className="block max-w-[140px] truncate text-[11px] font-semibold leading-tight text-blue-400">
+                  @{creator.handle}
+                </span>
               </span>
+              <Avatar
+                src={creator.avatarUrl}
+                alt={creator.handle}
+                size={36}
+                className="shrink-0 !rounded-xl ring-1 ring-ink-700"
+              />
             </span>
-            <span
-              className={cn(
-                "block text-[10.5px] font-semibold tabular-nums leading-tight",
-                up ? "text-green-400" : "text-rose-400"
-              )}
-            >
-              {up ? "+" : ""}
-              {change24hPct.toFixed(1)}%
-            </span>
-          </span>
-
-{/* Join moved beside the composer (founder 2026-08-18) — the
-              header keeps identity + metrics only. */}
-        </div>
+          </CreatorProfileHoverBubble>
+        )}
       </header>
 
       {error && (
@@ -407,6 +490,12 @@ export function CommunityPage({
         cast={cast}
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
+        isAdmin={isAdmin}
+        panelTabs={{
+          options: ["chat", "chart", "leaderboard"],
+          active: panelMode,
+          onSelect: setPanelMode,
+        }}
       />
     </div>
   );

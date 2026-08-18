@@ -19,7 +19,11 @@ import Link from "next/link";
 import { ArrowLeft, Lock, Swords, Users } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { CommunityArt } from "@/components/communities/CommunityArt";
-import { ChatRoom } from "@/components/chat/ChatRoom";
+import { ChatRoom, type RoomPanelMode } from "@/components/chat/ChatRoom";
+import { RoomLeaderboardPanel } from "@/components/chat/RoomLeaderboardPanel";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { mulberry32, seedFrom } from "@/lib/communities/demo";
+import { formatPnlUsd } from "@/lib/syndicates/demo";
 import { formatCount } from "@/lib/streams/format";
 import {
   demoSyndicates,
@@ -29,6 +33,51 @@ import { loadLocalSyndicates } from "@/lib/syndicates/store";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 
 const BACK_HREF = "/communities?tab=syndicates";
+
+function useSyndicateDock(s: SyndicateVM | null) {
+  const { setDockExtended, setDockOverride } = useDockUx();
+  const wideDesktop = useWideDesktop();
+  const [panelMode, setPanelMode] = useState<RoomPanelMode>("chat");
+  useEffect(() => {
+    if (!s || !wideDesktop) return;
+    if (panelMode !== "leaderboard") {
+      setDockExtended(false);
+      setDockOverride(null);
+      return;
+    }
+    // Member PnL split — deterministic shares of the crew's combined 7d.
+    const rnd = mulberry32(seedFrom(`split-${s.id}`));
+    const weights = s.members.map(() => 0.5 + rnd());
+    const total = weights.reduce((a, b) => a + b, 0);
+    const rows = s.members
+      .map((m, i) => ({
+        handle: m.handle,
+        displayName: m.displayName,
+        avatarUrl: m.avatarUrl,
+        share: (s.pnl7dUsd * weights[i]) / total,
+      }))
+      .sort((a, b) => b.share - a.share)
+      .map((r) => ({
+        handle: r.handle,
+        displayName: r.displayName,
+        avatarUrl: r.avatarUrl,
+        value: formatPnlUsd(r.share),
+        valueSub: "7d PnL",
+      }));
+    setDockExtended(true);
+    setDockOverride(
+      <RoomLeaderboardPanel
+        key={`lb-${s.id}`}
+        title={`${s.name} leaderboard`}
+        subtitle="member 7-day PnL"
+        rows={rows}
+      />
+    );
+    return () => setDockOverride(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s?.id, wideDesktop, panelMode]);
+  return { panelMode, setPanelMode };
+}
 
 export function SyndicateRoom({
   id,
@@ -63,6 +112,18 @@ export function SyndicateRoom({
       process.env.NODE_ENV === "development";
     setState({ status: "ready", s, member });
   }, [id, fixture]);
+
+  // Hooks run unconditionally — the dock hook guards on a null syndicate
+  // internally (loading / missing / walled states dock nothing).
+  const { panelMode, setPanelMode } = useSyndicateDock(
+    state.status === "ready" && state.member ? state.s : null
+  );
+  // Admin chrome: your own crew (you founded it), or demo/dev so the beta
+  // walkthrough can exercise moderation.
+  const isAdmin =
+    (state.status === "ready" && state.s.isLocal === true) ||
+    DEMO_MODE ||
+    process.env.NODE_ENV === "development";
 
   if (state.status === "loading") {
     return <div className="min-h-[40vh]" aria-busy="true" />;
@@ -151,7 +212,17 @@ export function SyndicateRoom({
         </div>
       </header>
 
-      <ChatRoom roomKey={`s-${s.id}`} roomName={s.name} cast={cast} />
+      <ChatRoom
+        roomKey={`s-${s.id}`}
+        roomName={s.name}
+        cast={cast}
+        isAdmin={isAdmin}
+        panelTabs={{
+          options: ["chat", "leaderboard"],
+          active: panelMode,
+          onSelect: setPanelMode,
+        }}
+      />
     </div>
   );
 }
