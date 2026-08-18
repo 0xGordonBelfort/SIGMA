@@ -17,7 +17,14 @@ import { Avatar } from "@/components/ui/Avatar";
 import { formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import { ChatRoom, type RoomPanelMode } from "@/components/chat/ChatRoom";
-import { RoomLeaderboardPanel } from "@/components/chat/RoomLeaderboardPanel";
+import {
+  RoomLeaderboardPanel,
+  type RoomActivityRow,
+} from "@/components/chat/RoomLeaderboardPanel";
+import {
+  CreateCalloutComposer,
+  type CalloutSubject,
+} from "@/components/launchpad/CreateCalloutComposer";
 import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import { PERSONAS } from "@/lib/mock-content";
@@ -112,6 +119,17 @@ export function CommunityPage({
   // default (the station opens on the token's chart), Leaderboard swaps
   // the dock to the community's holder board, Chat retracts the station.
   const [panelMode, setPanelMode] = useState<RoomPanelMode>("chart");
+  // Create Call, pre-filled with this room's token (Megaphone button in
+  // the strip → the real callout composer).
+  const [callOpen, setCallOpen] = useState(false);
+  const callSubject: CalloutSubject = {
+    kind: "TOKEN",
+    id: mint,
+    name,
+    sublabel: ticker,
+    imageUrl,
+    marketCapUsd: marketCapUsd ?? null,
+  };
   // Admin chrome: the creator moderates their room; demo/dev lets the
   // beta walkthrough exercise the controls.
   const isAdmin =
@@ -157,6 +175,28 @@ export function CommunityPage({
       const short = (s: string) =>
         s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
       const walletRnd = mulberry32(seedFrom(`devwallet-${mint}`));
+      // Seeded token activity: recent buys/sells + calls from the cast.
+      const actRnd = mulberry32(seedFrom(`activity-${mint}`));
+      const actCast = [creator.handle, ...PERSONAS.map((p) => p.username)]
+        .filter(Boolean)
+        .slice(0, 8);
+      const buysSells: RoomActivityRow[] = Array.from({ length: 7 }, (_, i) => {
+        const buy = actRnd() > 0.4;
+        return {
+          id: `bs-${i}`,
+          kind: buy ? ("buy" as const) : ("sell" as const),
+          handle: actCast[Math.floor(actRnd() * actCast.length)],
+          headline: `${(2 + actRnd() * 60).toFixed(1)}K $${ticker} · ◎${(0.2 + actRnd() * 6).toFixed(1)}`,
+          time: `${Math.round(1 + i * 3 + actRnd() * 4)}m ago`,
+        };
+      });
+      const calls: RoomActivityRow[] = Array.from({ length: 5 }, (_, i) => ({
+        id: `call-${i}`,
+        kind: "call" as const,
+        handle: actCast[Math.floor(actRnd() * actCast.length)],
+        headline: `called $${ticker} @ ${formatUsdCompact((marketCapUsd ?? 1_000_000) * (0.5 + actRnd() * 0.6))} MC`,
+        time: `${Math.round(4 + i * 26 + actRnd() * 15)}m ago`,
+      }));
       setDockOverride(
         <RoomLeaderboardPanel
           key={`lb-${mint}`}
@@ -164,6 +204,7 @@ export function CommunityPage({
           subtitle={`top $${ticker} holders`}
           rows={rows}
           onClose={() => setPanelMode("chat")}
+          activity={{ buysSells, calls }}
           devWallet={{
             contractAddress: mint,
             address: short(devWallet ?? mint),
@@ -526,6 +567,14 @@ export function CommunityPage({
           active: panelMode,
           onSelect: setPanelMode,
         }}
+        onCall={() => setCallOpen(true)}
+      />
+
+      <CreateCalloutComposer
+        open={callOpen}
+        onClose={() => setCallOpen(false)}
+        subjects={[callSubject]}
+        initialSubject={callSubject}
       />
     </div>
   );

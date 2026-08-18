@@ -7,8 +7,18 @@
 // grammar verbatim), values in the board's green-300/rose-300 mono
 // glow — plus an ✕ in the top-right to clear the panel from the dock.
 
-import { useState } from "react";
-import { Check, Copy, Crown, ExternalLink, Plus, Wallet, X } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  Check,
+  Copy,
+  Crown,
+  ExternalLink,
+  Megaphone,
+  MoreVertical,
+  Plus,
+  Wallet,
+  X,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 
@@ -33,6 +43,21 @@ const MEDAL_TONES = [
     textGlow: "0 1px 4px rgba(0,0,0,0.9), 0 0 8px rgba(217,119,6,0.55)",
   },
 ] as const;
+
+export interface RoomActivityRow {
+  id: string;
+  kind: "buy" | "sell" | "call";
+  handle: string;
+  /** e.g. "12.4K $GRIND · ◎2.1" or "called $GRIND @ $12.8M MC". */
+  headline: string;
+  /** e.g. "2m ago". */
+  time: string;
+}
+
+const MENU_PANEL_CLASS =
+  "z-30 w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]";
+const MENU_ITEM_CLASS =
+  "flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-white transition hover:bg-white/[0.06]";
 
 export interface RoomLeaderRow {
   handle: string;
@@ -63,6 +88,7 @@ export function RoomLeaderboardPanel({
   rows,
   onClose,
   devWallet,
+  activity,
 }: {
   title: string;
   subtitle: string;
@@ -72,7 +98,21 @@ export function RoomLeaderboardPanel({
   /** Persistent ~40px footer band: the token's dev-wallet metrics +
    *  Solscan. The list scrolls independently above it. */
   devWallet?: DevWalletFooter;
+  /** Token activity for the bottom section — Buys & Sells ⇄ Calls
+   *  toggle (founder 2026-08-18). Omitted (syndicates) → no section. */
+  activity?: { buysSells: RoomActivityRow[]; calls: RoomActivityRow[] };
 }) {
+  const [shareFor, setShareFor] = useState<string | null>(null);
+  const [activityMode, setActivityMode] = useState<"buysSells" | "calls">(
+    "buysSells"
+  );
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (text: string) => {
+    setToast(text);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2200);
+  };
   return (
     <section className="flex h-full flex-col overflow-hidden">
       <div className="flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2.5 pt-3">
@@ -178,11 +218,134 @@ export function RoomLeaderboardPanel({
                   </span>
                 )}
               </span>
+              {/* Borderless vertical ⋮ — the standard sharing options. */}
+              <span className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShareFor(shareFor === r.handle ? null : r.handle)
+                  }
+                  aria-label={`Share @${r.handle}'s row`}
+                  className="grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 transition hover:bg-white/10 hover:text-white"
+                >
+                  <MoreVertical size={13} />
+                </button>
+                {shareFor === r.handle && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Close menu"
+                      onClick={() => setShareFor(null)}
+                      className="fixed inset-0 z-20 cursor-default"
+                      tabIndex={-1}
+                    />
+                    <div
+                      role="menu"
+                      className={cn("absolute right-0 top-7", MENU_PANEL_CLASS)}
+                    >
+                      {["Repost", "Quote post", "Send via DM", "Copy link"].map(
+                        (label) => (
+                          <button
+                            key={label}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setShareFor(null);
+                              showToast(
+                                label === "Copy link"
+                                  ? "Link copied"
+                                  : `${label} — queued to your timeline`
+                              );
+                            }}
+                            className={MENU_ITEM_CLASS}
+                          >
+                            {label}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </>
+                )}
+              </span>
             </li>
           );
         })}
       </ol>
       </div>
+
+      {/* Token activity — Buys & Sells ⇄ Calls (founder 2026-08-18). */}
+      {activity && (
+        <div className="mx-2.5 mb-2 shrink-0 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
+          <div className="flex items-center gap-2 border-b border-white/[0.06] px-2.5 py-1.5">
+            <span className="text-[11px] font-extrabold tracking-tight text-white">
+              {activityMode === "buysSells" ? "Buys & Sells" : "Recent Calls"}
+            </span>
+            <div className="ml-auto inline-flex items-center gap-1 rounded-lg border border-ink-700 bg-ink-850 p-0.5">
+              {(
+                [
+                  ["buysSells", "Buys & Sells"],
+                  ["calls", "Calls"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setActivityMode(mode)}
+                  aria-pressed={activityMode === mode}
+                  className={cn(
+                    "h-6 rounded-md px-2 text-[10px] font-extrabold transition",
+                    activityMode === mode
+                      ? "bg-green-500 text-black"
+                      : "text-ink-400 hover:text-white"
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <ul className="max-h-[150px] space-y-1 overflow-y-auto p-1.5">
+            {activity[activityMode].map((a) => (
+              <li
+                key={a.id}
+                className="flex items-center gap-2 rounded-lg border border-ink-800/70 bg-white/[0.02] px-2.5 py-1.5"
+              >
+                {a.kind === "call" ? (
+                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-green-500/10 text-green-300">
+                    <Megaphone size={11} />
+                  </span>
+                ) : (
+                  <span
+                    className={cn(
+                      "shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider",
+                      a.kind === "buy"
+                        ? "bg-green-500/15 text-green-300"
+                        : "bg-rose-500/15 text-rose-300"
+                    )}
+                  >
+                    {a.kind}
+                  </span>
+                )}
+                <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-ink-200">
+                  <span className="font-bold text-white">@{a.handle}</span>{" "}
+                  {a.headline}
+                </span>
+                <span className="shrink-0 text-[10px] font-semibold tabular-nums text-ink-500">
+                  {a.time}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {toast && (
+        <div className="pointer-events-none flex justify-center pb-1">
+          <span className="animate-sigma-pop-in rounded-xl border border-ink-600 bg-ink-800 px-4 py-2 text-[12px] font-semibold text-white shadow-2xl">
+            {toast}
+          </span>
+        </div>
+      )}
 
       {/* Dev-wallet footer — a proper bordered bubble (founder v3:
           bigger + bolder), pinned under the independently-scrolling
