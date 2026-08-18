@@ -9,6 +9,7 @@ import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { LivePill } from "@/components/streams/LivePill";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
@@ -177,6 +178,19 @@ export function CommunitiesView({
     toastPortal,
   } = useCardEngagement(baselines);
 
+  // ── Docking Station behavior (founder 2026-08-18) ────────────────────
+  // Closed by DEFAULT on this page (mount-only — reopening then switching
+  // tabs must not re-close it), and while OPEN the Top Communities panel
+  // moves INTO the dock (the PredictionMarketsPageLayout dockOverride
+  // pattern) — the in-page right rail hides so the grid takes the width.
+  const { setDockExtended, setDockOverride, dockExtended } = useDockUx();
+  const wideDesktop = useWideDesktop();
+  useEffect(() => {
+    setDockExtended(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const railInDock = wideDesktop && dockExtended;
+
   // ── Syndicates tab ───────────────────────────────────────────────────
   // Cohort = locally created crews (localStorage, hydrated AFTER mount so
   // SSR and the first client render agree) on top of the host fixture
@@ -248,11 +262,28 @@ export function CommunitiesView({
     [communities]
   );
 
+  useEffect(() => {
+    if (!railInDock || tab !== "communities" || topCommunities.length === 0) {
+      setDockOverride(null);
+      return;
+    }
+    setDockOverride(
+      <TopCommunitiesPanel
+        topCommunities={topCommunities}
+        onToast={showToast}
+      />
+    );
+    return () => setDockOverride(null);
+  }, [railInDock, tab, topCommunities, showToast, setDockOverride]);
+
   const empty = communities.length === 0;
   const noMatch = !empty && visible.length === 0;
 
   return (
-    <div className="relative mx-auto max-w-[1440px]">
+    // Full available width (founder 2026-08-18): the carousel runs from
+    // the left nav to the Docking Station edge — the old centered 1440px
+    // cap left dead gutters on wide screens.
+    <div className="relative">
       {/* Subtle green grid backdrop fading out down the page (v9). */}
       <div
         aria-hidden
@@ -425,7 +456,12 @@ export function CommunitiesView({
         </div>
 
         {/* ── Grid + right rail ──────────────────────────────────────── */}
-        <div className="grid items-start gap-5 min-[1080px]:grid-cols-[minmax(0,1fr)_320px]">
+        <div
+          className={cn(
+            "grid items-start gap-5",
+            !railInDock && "min-[1080px]:grid-cols-[minmax(0,1fr)_320px]"
+          )}
+        >
           {empty ? (
             <EmptyState
               title="No communities yet"
@@ -449,7 +485,7 @@ export function CommunitiesView({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-4 gap-y-6">
+            <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
               {visible.map((c) => (
                 <CommunityGridCard
                   key={c.mint}
@@ -465,89 +501,22 @@ export function CommunitiesView({
             </div>
           )}
 
-          {/* Right rail — Top Communities leaderboard (all-real market-cap
-              data); order-first + horizontal snap carousel under 1080px. */}
+          {/* Right rail — Top Communities leaderboard; while the dock is
+              OPEN the panel lives THERE instead (dockOverride below), so
+              the rail hides and the grid takes the width. */}
+          {!railInDock && (
           <aside
             aria-label="Top Communities leaderboard"
             className="flex min-w-0 flex-col gap-4 max-[1079px]:order-first max-[1079px]:gap-3"
           >
-            {/* Nothing to rank on an empty board: the panel would render as a
-                bordered card holding only its own header, contradicting the
-                "No communities yet" empty state in the column beside it. */}
             {topCommunities.length > 0 && (
-            <section className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
-              <div className="mb-1 flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2 pt-1.5">
-                <span className="text-[13px] font-extrabold tracking-tight text-white">
-                  Top Communities
-                </span>
-                <span className="ml-auto text-[10.5px] font-semibold text-ink-500">
-                  by market cap
-                </span>
-              </div>
-              <ol className={RAIL_LIST_CLASS}>
-                {topCommunities.map((c, i) => {
-                  const up = c.change24hPct >= 0;
-                  return (
-                    <li key={c.mint} className={RAIL_ROW_CLASS}>
-                      <span
-                        className={cn(
-                          "w-[18px] shrink-0 text-center text-[11.5px] font-bold tabular-nums",
-                          i < 3 ? "text-green-300" : "text-ink-400"
-                        )}
-                        style={i < 3 ? MC_GLOW : undefined}
-                      >
-                        {i + 1}
-                      </span>
-                      {/* Community profile picture — 36px square-rounded art,
-                          → the community PROFILE (/c/[mint]). */}
-                      <Link
-                        href={`/c/${c.mint}`}
-                        aria-label={`${c.name} community`}
-                        className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[7px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
-                      >
-                        <CommunityArt
-                          ticker={c.ticker}
-                          motif={c.motif}
-                          hue={c.hue}
-                          imageUrl={c.imageUrl}
-                          tag="lb"
-                        />
-                      </Link>
-                      <span className="min-w-0 flex-1">
-                        <Link
-                          href={`/c/${c.mint}`}
-                          className="block max-w-full truncate text-left text-[12.5px] font-bold text-white transition hover:text-green-300"
-                        >
-                          {c.name}
-                        </Link>
-                        <span className="mt-px block truncate text-[10.5px] font-semibold tabular-nums text-ink-500">
-                          ${c.ticker} · {formatCount(c.memberCount)} members
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-right tabular-nums">
-                        <span
-                          className="block text-[12px] font-extrabold text-green-300"
-                          style={MC_GLOW}
-                        >
-                          {formatUsdCompact(c.marketCapUsd)}
-                        </span>
-                        <span
-                          className={cn(
-                            "mt-px block text-[10px] font-extrabold",
-                            up ? "text-green-300" : "text-rose-300"
-                          )}
-                        >
-                          {up ? "▲" : "▼"} {Math.abs(c.change24hPct).toFixed(1)}%
-                        </span>
-                      </span>
-                      <CommunityMenu community={c} onToast={showToast} />
-                    </li>
-                  );
-                })}
-              </ol>
-            </section>
+              <TopCommunitiesPanel
+                topCommunities={topCommunities}
+                onToast={showToast}
+              />
             )}
           </aside>
+          )}
         </div>
           </>
         )}
@@ -573,6 +542,89 @@ const RAIL_LIST_CLASS =
   "no-scrollbar flex snap-x gap-2 overflow-x-auto p-1 pb-2 min-[1080px]:flex-col min-[1080px]:snap-none min-[1080px]:gap-0 min-[1080px]:overflow-visible min-[1080px]:p-0";
 const RAIL_ROW_CLASS =
   "flex w-[232px] shrink-0 snap-start items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.02] p-2 transition max-[1079px]:hover:-translate-y-0.5 max-[1079px]:hover:border-white/20 max-[1079px]:hover:bg-white/5 min-[1080px]:w-auto min-[1080px]:border-0 min-[1080px]:bg-transparent min-[1080px]:px-2.5 min-[1080px]:py-[7px] min-[1080px]:hover:translate-x-0.5 min-[1080px]:hover:bg-white/[0.04]";
+
+// ── Top Communities panel — ONE implementation for both seats: the page
+//    right rail (dock closed) and the Docking Station (dockOverride while
+//    open — founder 2026-08-18). All-real market-cap data.
+function TopCommunitiesPanel({
+  topCommunities,
+  onToast,
+}: {
+  topCommunities: CommunityCardVM[];
+  onToast: (msg: ReactNode) => void;
+}) {
+  return (
+    <section className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
+      <div className="mb-1 flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2 pt-1.5">
+        <span className="text-[13px] font-extrabold tracking-tight text-white">
+          Top Communities
+        </span>
+        <span className="ml-auto text-[10.5px] font-semibold text-ink-500">
+          by market cap
+        </span>
+      </div>
+      <ol className={RAIL_LIST_CLASS}>
+        {topCommunities.map((c, i) => {
+          const up = c.change24hPct >= 0;
+          return (
+            <li key={c.mint} className={RAIL_ROW_CLASS}>
+              <span
+                className={cn(
+                  "w-[18px] shrink-0 text-center text-[11.5px] font-bold tabular-nums",
+                  i < 3 ? "text-green-300" : "text-ink-400"
+                )}
+                style={i < 3 ? MC_GLOW : undefined}
+              >
+                {i + 1}
+              </span>
+              <Link
+                href={`/c/${c.mint}`}
+                aria-label={`${c.name} community`}
+                className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[7px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
+              >
+                <CommunityArt
+                  ticker={c.ticker}
+                  motif={c.motif}
+                  hue={c.hue}
+                  imageUrl={c.imageUrl}
+                  tag="lb"
+                />
+              </Link>
+              <span className="min-w-0 flex-1">
+                <Link
+                  href={`/c/${c.mint}`}
+                  className="block max-w-full truncate text-left text-[12.5px] font-bold text-white transition hover:text-green-300"
+                >
+                  {c.name}
+                </Link>
+                <span className="mt-px block truncate text-[10.5px] font-semibold tabular-nums text-ink-500">
+                  ${c.ticker} · {formatCount(c.memberCount)} members
+                </span>
+              </span>
+              <span className="shrink-0 text-right tabular-nums">
+                <span
+                  className="block text-[12px] font-extrabold text-green-300"
+                  style={MC_GLOW}
+                >
+                  {formatUsdCompact(c.marketCapUsd)}
+                </span>
+                <span
+                  className={cn(
+                    "mt-px block text-[10px] font-extrabold",
+                    up ? "text-green-300" : "text-rose-300"
+                  )}
+                >
+                  {up ? "▲" : "▼"} {Math.abs(c.change24hPct).toFixed(1)}%
+                </span>
+              </span>
+              <CommunityMenu community={c} onToast={onToast} />
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
 
 // ── Trending tile ──────────────────────────────────────────────────────
 function TrendingTile({
