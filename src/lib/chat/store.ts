@@ -118,6 +118,10 @@ interface StoredRoomState {
   /** Pin overrides by message id — covers seeded ids too, so an unpinned
    *  welcome post stays unpinned across reloads. */
   pins: Record<string, boolean>;
+  /** Admin-deleted message ids (covers seeded ids). */
+  removed: Record<string, true>;
+  /** Admin-banned handles — their messages are hidden on load. */
+  banned: string[];
 }
 
 const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
@@ -125,7 +129,7 @@ const key = (roomKey: string) => `sigma:chat:${roomKey}:v1`;
 export function loadRoomState(roomKey: string): StoredRoomState {
   try {
     const raw = window.localStorage.getItem(key(roomKey));
-    if (!raw) return { messages: [], pins: {} };
+    if (!raw) return { messages: [], pins: {}, removed: {}, banned: [] };
     const parsed = JSON.parse(raw) as Partial<StoredRoomState>;
     return {
       messages: Array.isArray(parsed.messages)
@@ -153,9 +157,16 @@ export function loadRoomState(roomKey: string): StoredRoomState {
         : [],
       pins:
         parsed.pins && typeof parsed.pins === "object" ? parsed.pins : {},
+      removed:
+        parsed.removed && typeof parsed.removed === "object"
+          ? parsed.removed
+          : {},
+      banned: Array.isArray(parsed.banned)
+        ? parsed.banned.filter((h): h is string => typeof h === "string")
+        : [],
     };
   } catch {
-    return { messages: [], pins: {} };
+    return { messages: [], pins: {}, removed: {}, banned: [] };
   }
 }
 
@@ -177,5 +188,20 @@ export function appendRoomMessage(roomKey: string, msg: ChatMessageVM) {
 export function setRoomPin(roomKey: string, id: string, pinned: boolean) {
   const state = loadRoomState(roomKey);
   state.pins[id] = pinned;
+  save(roomKey, state);
+}
+
+/** Admin delete — hides the message (seeded or local) on every reload. */
+export function removeRoomMessage(roomKey: string, id: string) {
+  const state = loadRoomState(roomKey);
+  state.removed[id] = true;
+  state.messages = state.messages.filter((m) => m.id !== id);
+  save(roomKey, state);
+}
+
+/** Admin ban — the handle's messages are hidden from the room. */
+export function banRoomUser(roomKey: string, handle: string) {
+  const state = loadRoomState(roomKey);
+  if (!state.banned.includes(handle)) state.banned.push(handle);
   save(roomKey, state);
 }

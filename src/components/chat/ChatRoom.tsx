@@ -26,24 +26,38 @@ import {
   type ReactNode,
 } from "react";
 import {
+  AlertTriangle,
   Clapperboard,
   ImagePlus,
   Loader2,
+  MoreHorizontal,
   Paperclip,
   Pin,
   PinOff,
   Send,
+  Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import {
   appendRoomMessage,
+  banRoomUser,
   loadRoomState,
+  removeRoomMessage,
   seedRoomHistory,
   setRoomPin,
   type ChatAuthorVM,
   type ChatMessageVM,
 } from "@/lib/chat/store";
+
+/** Room panel tabs (Chat / Chart / Leaderboard) — owned by the host room,
+ *  rendered beside the pinned bubble. */
+export type RoomPanelMode = "chat" | "chart" | "leaderboard";
+
+const MENU_PANEL_CLASS =
+  "z-30 w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]";
+const MENU_ITEM_CLASS =
+  "flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-white transition hover:bg-white/[0.06]";
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], {
@@ -136,15 +150,31 @@ function MessageRow({
   newGroup,
   groupEnd,
   highlighted,
+  isAdmin,
+  menuOpen,
+  onMenu,
   onTogglePin,
+  onDelete,
+  onWarn,
+  onKick,
+  onBan,
   onImageLoad,
 }: {
   m: ChatMessageVM;
   newGroup: boolean;
   groupEnd: boolean;
-  /** Flash target of a pinned-bar jump. */
   highlighted: boolean;
+  /** Admin-only moderation chrome (founder 2026-08-18): the ⋮ menu on
+   *  messages and the kick/ban menu on the sender identity. */
+  isAdmin: boolean;
+  /** Which menu is open for this row: "actions" (⋮) | "user" | null. */
+  menuOpen: "actions" | "user" | null;
+  onMenu: (kind: "actions" | "user" | null) => void;
   onTogglePin: (m: ChatMessageVM) => void;
+  onDelete: (m: ChatMessageVM) => void;
+  onWarn: (m: ChatMessageVM) => void;
+  onKick: (m: ChatMessageVM) => void;
+  onBan: (m: ChatMessageVM) => void;
   onImageLoad?: () => void;
 }) {
   const mine = m.mine === true;
@@ -157,6 +187,7 @@ function MessageRow({
       </div>
     );
   }
+  const canModerateUser = isAdmin && !mine;
   return (
     <div
       data-msgid={m.id}
@@ -170,12 +201,40 @@ function MessageRow({
       <div className={cn("flex max-w-[80%] items-end gap-2", mine && "flex-row-reverse")}>
         {!mine &&
           (newGroup ? (
-            <Avatar
-              src={m.avatarUrl}
-              alt={m.displayName}
-              size={26}
-              className="mb-0.5 shrink-0 !rounded-lg"
-            />
+            <span className="relative">
+              {canModerateUser ? (
+                <button
+                  type="button"
+                  onClick={() => onMenu(menuOpen === "user" ? null : "user")}
+                  aria-label={`Moderate @${m.handle}`}
+                  className="block transition hover:-translate-y-px"
+                >
+                  <Avatar
+                    src={m.avatarUrl}
+                    alt={m.displayName}
+                    size={26}
+                    className="mb-0.5 shrink-0 !rounded-lg"
+                  />
+                </button>
+              ) : (
+                <Avatar
+                  src={m.avatarUrl}
+                  alt={m.displayName}
+                  size={26}
+                  className="mb-0.5 shrink-0 !rounded-lg"
+                />
+              )}
+              {menuOpen === "user" && (
+                <div role="menu" className={cn("absolute bottom-8 left-0", MENU_PANEL_CLASS)}>
+                  <button type="button" role="menuitem" onClick={() => onKick(m)} className={MENU_ITEM_CLASS}>
+                    Kick @{m.handle.slice(0, 10)}
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => onBan(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
+                    Ban @{m.handle.slice(0, 10)}
+                  </button>
+                </div>
+              )}
+            </span>
           ) : (
             <span className="w-[26px] shrink-0" aria-hidden />
           ))}
@@ -188,18 +247,42 @@ function MessageRow({
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
         </div>
-        <button
-          type="button"
-          onClick={() => onTogglePin(m)}
-          aria-label={m.pinned ? "Unpin message" : "Pin message"}
-          title={m.pinned ? "Unpin" : "Pin"}
-          className={cn(
-            "mb-1 grid h-6 w-6 shrink-0 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
-            m.pinned && "text-green-300 opacity-100"
-          )}
-        >
-          {m.pinned ? <PinOff size={12} /> : <Pin size={12} />}
-        </button>
+        {isAdmin && (
+          <span className="relative mb-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onMenu(menuOpen === "actions" ? null : "actions")}
+              aria-label="Message actions"
+              className={cn(
+                "grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
+                (m.pinned || menuOpen === "actions") && "text-green-300 opacity-100"
+              )}
+            >
+              <MoreHorizontal size={13} />
+            </button>
+            {menuOpen === "actions" && (
+              <div
+                role="menu"
+                className={cn(
+                  "absolute bottom-8",
+                  mine ? "right-0" : "left-0",
+                  MENU_PANEL_CLASS
+                )}
+              >
+                <button type="button" role="menuitem" onClick={() => onTogglePin(m)} className={MENU_ITEM_CLASS}>
+                  {m.pinned ? <PinOff size={14} className="text-green-300" /> : <Pin size={14} className="text-green-300" />}
+                  {m.pinned ? "Unpin" : "Pin"}
+                </button>
+                <button type="button" role="menuitem" onClick={() => onWarn(m)} className={MENU_ITEM_CLASS}>
+                  <AlertTriangle size={14} className="text-amber-300" /> Warn
+                </button>
+                <button type="button" role="menuitem" onClick={() => onDelete(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
+                  <Trash2 size={14} /> Delete
+                </button>
+              </div>
+            )}
+          </span>
+        )}
       </div>
       {groupEnd && (
         <span className={cn("mt-1 px-1 text-[10.5px] font-medium text-ink-400", !mine && "pl-[42px]")}>
@@ -219,6 +302,8 @@ export function ChatRoom({
   composerHint,
   viewerHandle,
   joinGate,
+  isAdmin = false,
+  panelTabs,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -237,6 +322,16 @@ export function ChatRoom({
     joined: boolean;
     busy?: boolean;
     onJoin: () => Promise<boolean>;
+  };
+  /** Admin chrome: only the room admin pins, moderates messages and
+   *  kicks/bans users. */
+  isAdmin?: boolean;
+  /** Chat / Chart / Leaderboard buttons beside the pinned bubble — the
+   *  host room owns what each mode docks. */
+  panelTabs?: {
+    options: RoomPanelMode[];
+    active: RoomPanelMode;
+    onSelect: (mode: RoomPanelMode) => void;
   };
 }) {
   const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
@@ -257,6 +352,11 @@ export function ChatRoom({
     const seeded = seedRoomHistory(roomKey, roomName, cast, now);
     const local = loadRoomState(roomKey);
     const merged = [...seeded, ...local.messages]
+      .filter(
+        (m) =>
+          !local.removed[m.id] &&
+          (m.system === true || !local.banned.includes(m.handle))
+      )
       .map((m) =>
         local.pins[m.id] !== undefined ? { ...m, pinned: local.pins[m.id] } : m
       )
@@ -407,6 +507,50 @@ export function ChatRoom({
     }
   }
 
+  // One open row-menu at a time; a toast strip for lightweight action
+  // confirmations (house pill grammar, self-contained).
+  const [openMenu, setOpenMenu] = useState<{
+    id: string;
+    kind: "actions" | "user";
+  } | null>(null);
+  const [pinMenuOpen, setPinMenuOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2400);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    []
+  );
+
+  const deleteMessage = (m: ChatMessageVM) => {
+    removeRoomMessage(roomKey, m.id);
+    setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
+    setOpenMenu(null);
+    showToast("Message deleted");
+  };
+  const warnUser = (m: ChatMessageVM) => {
+    setOpenMenu(null);
+    post_system(`@${m.handle} was warned by an admin`);
+  };
+  const kickUser = (m: ChatMessageVM) => {
+    setOpenMenu(null);
+    post_system(`@${m.handle} was kicked from the chat`);
+  };
+  const banUser = (m: ChatMessageVM) => {
+    banRoomUser(roomKey, m.handle);
+    setMessages((prev) =>
+      (prev ?? []).filter((x) => x.system || x.handle !== m.handle)
+    );
+    setOpenMenu(null);
+    post_system(`@${m.handle} was banned from the chat`);
+  };
+
   const locked = joinGate != null && !joinGate.joined;
   const handleJoin = async () => {
     if (!joinGate || joinGate.busy) return;
@@ -443,47 +587,120 @@ export function ChatRoom({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* ── Pinned bar — ONE message, Telegram-exact: click = jump + cycle. ── */}
-      {currentPin && (
-        <div className="px-3 pt-2">
-          <button
-            type="button"
-            onClick={jumpToPinned}
-            aria-label={`Pinned message ${Math.min(pinnedIdx, pinned.length - 1) + 1} of ${pinned.length} — jump to it`}
-            className="flex w-full items-center gap-2.5 rounded-xl border border-ink-700/70 bg-ink-900/80 px-4 py-2 text-left backdrop-blur-sm transition-colors hover:bg-ink-900"
-          >
-            {/* Telegram's little segment stack: one notch per pin. */}
-            <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
-              {(pinned.length > 3 ? [0, 1, 2] : pinned.map((_, i) => i)).map(
-                (i) => (
-                  <span
-                    key={i}
-                    className={cn(
-                      "w-[3px] rounded-full",
-                      pinned.length > 3 ? "h-2" : "h-3",
-                      i === Math.min(pinnedIdx, pinned.length - 1) % 3
-                        ? "bg-green-400"
-                        : "bg-green-400/30"
-                    )}
-                  />
-                )
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300/90">
-                Pinned{pinned.length > 1 ? ` ${Math.min(pinnedIdx, pinned.length - 1) + 1}/${pinned.length}` : ""}
-                <span className="ml-1.5 normal-case tracking-normal text-ink-500">
-                  {currentPin.displayName}
+      {/* ── Strip: pinned bubble (narrower) + its ⋮ + Chat/Chart/Leaderboard
+            tab buttons (founder 2026-08-18). ── */}
+      {(currentPin || panelTabs) && (
+        <div className="flex items-center gap-2 px-3 pt-2">
+          {currentPin && (
+            <div className="relative flex min-w-0 max-w-[560px] flex-1 items-center rounded-xl border border-ink-700/70 bg-ink-900/80 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={jumpToPinned}
+                aria-label={`Pinned message ${Math.min(pinnedIdx, pinned.length - 1) + 1} of ${pinned.length} — jump to it`}
+                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-white/[0.03]"
+              >
+                <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
+                  {(pinned.length > 3 ? [0, 1, 2] : pinned.map((_, i) => i)).map(
+                    (i) => (
+                      <span
+                        key={i}
+                        className={cn(
+                          "w-[3px] rounded-full",
+                          pinned.length > 3 ? "h-2" : "h-3",
+                          i === Math.min(pinnedIdx, pinned.length - 1) % 3
+                            ? "bg-green-400"
+                            : "bg-green-400/30"
+                        )}
+                      />
+                    )
+                  )}
                 </span>
-              </span>
-              <span className="block truncate text-[12.5px] text-ink-200">
-                {currentPin.imageUrl && !currentPin.text
-                  ? "📷 Image"
-                  : currentPin.text}
-              </span>
-            </span>
-            <Pin size={14} className="shrink-0 text-green-300" />
-          </button>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300/90">
+                    Pinned{pinned.length > 1 ? ` ${Math.min(pinnedIdx, pinned.length - 1) + 1}/${pinned.length}` : ""}
+                    <span className="ml-1.5 normal-case tracking-normal text-ink-500">
+                      {currentPin.displayName}
+                    </span>
+                  </span>
+                  <span className="block truncate text-[12.5px] text-ink-200">
+                    {currentPin.imageUrl && !currentPin.text
+                      ? "📷 Image"
+                      : currentPin.text}
+                  </span>
+                </span>
+              </button>
+              {/* ⋮ inside the pinned area — repost / quote / react / DM. */}
+              <button
+                type="button"
+                onClick={() => setPinMenuOpen((v) => !v)}
+                aria-expanded={pinMenuOpen}
+                aria-label="Pinned message actions"
+                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <MoreHorizontal size={14} />
+              </button>
+              {pinMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPinMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Pinned message actions"
+                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPinMenuOpen(false);
+                          showToast(
+                            label === "Send via DM"
+                              ? "Pinned message sent via DM"
+                              : `${label} — queued to your timeline`
+                          );
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {panelTabs && (
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {panelTabs.options.map((mode) => {
+                const active = panelTabs.active === mode;
+                const label =
+                  mode === "chat" ? "Chat" : mode === "chart" ? "Chart" : "Leaderboard";
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => panelTabs.onSelect(mode)}
+                    aria-pressed={active}
+                    className={cn(
+                      "h-8 rounded-lg border px-3 text-[11.5px] font-bold transition",
+                      active
+                        ? "border-green-400/50 bg-green-500/15 text-green-300"
+                        : "border-ink-700 bg-ink-900/70 text-ink-400 hover:border-ink-600 hover:text-white"
+                    )}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -517,7 +734,19 @@ export function ChatRoom({
                   newGroup={newGroup}
                   groupEnd={groupEnd}
                   highlighted={highlightId === m.id}
-                  onTogglePin={togglePin}
+                  isAdmin={isAdmin}
+                  menuOpen={openMenu?.id === m.id ? openMenu.kind : null}
+                  onMenu={(kind) =>
+                    setOpenMenu(kind ? { id: m.id, kind } : null)
+                  }
+                  onTogglePin={(x) => {
+                    togglePin(x);
+                    setOpenMenu(null);
+                  }}
+                  onDelete={deleteMessage}
+                  onWarn={warnUser}
+                  onKick={kickUser}
+                  onBan={banUser}
                   onImageLoad={onImageLoad}
                 />
               );
@@ -525,6 +754,14 @@ export function ChatRoom({
           </div>
         )}
       </div>
+
+      {toast && (
+        <div className="pointer-events-none flex justify-center pb-1">
+          <span className="animate-sigma-pop-in rounded-xl border border-ink-600 bg-ink-800 px-4 py-2 text-[12.5px] font-semibold text-white shadow-2xl">
+            {toast}
+          </span>
+        </div>
+      )}
 
       {/* ── Composer — compact centered rectangle + paperclip attach menu. ── */}
       <div className="border-t border-ink-800 bg-ink-900 p-2.5">
