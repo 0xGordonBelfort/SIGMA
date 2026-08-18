@@ -21,10 +21,6 @@ import {
   RoomLeaderboardPanel,
   type RoomActivityRow,
 } from "@/components/chat/RoomLeaderboardPanel";
-import {
-  CreateCalloutComposer,
-  type CalloutSubject,
-} from "@/components/launchpad/CreateCalloutComposer";
 import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import { PERSONAS } from "@/lib/mock-content";
@@ -119,17 +115,6 @@ export function CommunityPage({
   // default (the station opens on the token's chart), Leaderboard swaps
   // the dock to the community's holder board, Chat retracts the station.
   const [panelMode, setPanelMode] = useState<RoomPanelMode>("chart");
-  // Create Call, pre-filled with this room's token (Megaphone button in
-  // the strip → the real callout composer).
-  const [callOpen, setCallOpen] = useState(false);
-  const callSubject: CalloutSubject = {
-    kind: "TOKEN",
-    id: mint,
-    name,
-    sublabel: ticker,
-    imageUrl,
-    marketCapUsd: marketCapUsd ?? null,
-  };
   // Admin chrome: the creator moderates their room; demo/dev lets the
   // beta walkthrough exercise the controls.
   const isAdmin =
@@ -157,7 +142,8 @@ export function CommunityPage({
         }))
         .concat(
           PERSONAS.filter((per) => per.username !== creator.handle)
-            .slice(0, 7)
+            // 7 rows total (founder: make room for the bottom window).
+            .slice(0, 6)
             .map((per) => ({
               handle: per.username,
               displayName: per.displayName,
@@ -205,6 +191,12 @@ export function CommunityPage({
           rows={rows}
           onClose={() => setPanelMode("chat")}
           activity={{ buysSells, calls }}
+          composeCall={{
+            ticker,
+            name,
+            imageUrl,
+            viewerHandle: viewerHandle ?? null,
+          }}
           devWallet={{
             contractAddress: mint,
             address: short(devWallet ?? mint),
@@ -567,14 +559,6 @@ export function CommunityPage({
           active: panelMode,
           onSelect: setPanelMode,
         }}
-        onCall={() => setCallOpen(true)}
-      />
-
-      <CreateCalloutComposer
-        open={callOpen}
-        onClose={() => setCallOpen(false)}
-        subjects={[callSubject]}
-        initialSubject={callSubject}
       />
     </div>
   );
