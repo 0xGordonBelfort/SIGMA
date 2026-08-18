@@ -493,7 +493,10 @@ function MainColumn({
       {/* Not on /messages: its shell is a 100vh−60px fixed-height pane pair
           that budgets for the top bar ONLY — the banner above it would push
           the composer below the fold again. */}
-      {showFollowFounderPrompt && !bannerPathname?.startsWith("/messages") && (
+      {showFollowFounderPrompt &&
+        !["/messages", "/c/", "/s/"].some((pfx) =>
+          bannerPathname?.startsWith(pfx)
+        ) && (
         <FollowFounderBanner />
       )}
       {children}

@@ -20,6 +20,7 @@
 // only.
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { Activity, Coins, Crown, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
@@ -233,7 +234,10 @@ function BoardRow({
   const medal = rank <= 3 ? MEDAL_TONES[rank - 1] : null;
   return (
     <li>
-      <div className="flex items-center gap-3 py-2.5 pl-3.5 pr-4 transition-colors hover:bg-green-500/[0.04]">
+      <Link
+        href={`/s/${s.id}`}
+        className="flex items-center gap-3 py-2.5 pl-3.5 pr-4 transition-colors hover:bg-green-500/[0.04]"
+      >
         {medal ? (
           <span
             className={cn(
@@ -296,7 +300,7 @@ function BoardRow({
             <MemberStack syndicate={s} size={16} max={3} ringClass="ring-ink-800" />
           </span>
         </span>
-      </div>
+      </Link>
     </li>
   );
 }
@@ -420,7 +424,10 @@ export function SyndicatesBoard({
       {/* My Syndicate — the viewer's crew, seated right above the field. */}
       {mine && (
         <section className="mt-3.5" aria-label="My Syndicate">
-          <div className="flex items-center gap-3 rounded-2xl border border-green-400/40 bg-green-500/[0.07] px-3.5 py-3">
+          <Link
+            href={`/s/${mine.s.id}`}
+            className="flex items-center gap-3 rounded-2xl border border-green-400/40 bg-green-500/[0.07] px-3.5 py-3 transition-colors hover:bg-green-500/[0.1]"
+          >
             <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
               <CommunityArt
                 ticker={mine.s.artSeed}
@@ -455,7 +462,7 @@ export function SyndicatesBoard({
                 {formatPnlUsd(mine.value)} PNL
               </span>
             </span>
-          </div>
+          </Link>
         </section>
       )}
 
