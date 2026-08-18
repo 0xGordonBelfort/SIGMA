@@ -3,14 +3,7 @@
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  ArrowLeft,
-  Check,
-  Loader2,
-  Lock,
-  Plus,
-  Users,
-} from "lucide-react";
+import { ArrowLeft, Check, Diamond, Loader2, Lock, Plus, Users } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
@@ -540,7 +533,7 @@ export function CommunityPage({
           </span>
           <span className="text-ink-700">·</span>
           <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300">
-            ◆ {formatCount(roomDiamonds)}
+            <Diamond size={11} strokeWidth={2.5} /> {formatCount(roomDiamonds)}
           </span>
         </span>
 

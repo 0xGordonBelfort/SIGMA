@@ -366,34 +366,15 @@ function MessageRow({
               {m.replyTo.text}
             </span>
           )}
+          <span className="relative flex max-w-full flex-col gap-1">
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
-          {Object.keys(reactions).length > 0 && (
-            <span className={cn("mt-0.5 flex flex-wrap gap-1", mine && "justify-end lg:justify-start")}>
-              {Object.entries(reactions).slice(0, 3).map(([emoji, count]) => (
-                <span
-                  key={emoji}
-                  className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[11px] ring-1 ring-inset ring-white/10"
-                >
-                  {emoji}
-                  {count > 1 && (
-                    <span className="text-[9px] font-bold tabular-nums text-ink-300">
-                      {count}
-                    </span>
-                  )}
-                </span>
-              ))}
-              {Object.entries(reactions).length > 3 && (
-                <span className="inline-flex items-center rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-bold tabular-nums text-ink-300 ring-1 ring-inset ring-white/10">
-                  +{Object.entries(reactions).length - 3}
-                </span>
-              )}
-            </span>
-          )}
-        </div>
-        {/* Heart — every message, everyone. Local flutter per tap; every
-            25th room tap fires the app-wide explosion (see heartMessage). */}
-        <span className="relative mb-1 shrink-0">
+          {/* Heart — a corner badge at the bubble's bottom-right
+              (founder 2026-08-18). HOLLOW until the viewer hearts it.
+              Local flutter per tap; every 25th room tap fires the
+              app-wide explosion (see heartMessage). */}
+          <span className="absolute -bottom-2 -right-1.5">
+          <span className="relative">
           <button
             type="button"
             onClick={(e) => {
@@ -414,12 +395,12 @@ function MessageRow({
                 : `Heart this message${hearts > 0 ? ` (${hearts})` : ""} — hold for reactions`
             }
             className={cn(
-              "flex h-6 min-w-6 items-center gap-0.5 rounded-[7px] px-1 text-rose-300/80 opacity-60 transition hover:bg-white/10 hover:text-rose-200 group-hover/msg:opacity-100",
+              "flex h-5 min-w-5 items-center gap-0.5 rounded-full border border-ink-700/70 bg-ink-900/90 px-1 text-rose-300/80 opacity-0 shadow-sm transition hover:text-rose-200 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-100",
               (hearts > 0 || hearted) && "opacity-100",
               hearted && "text-rose-200"
             )}
           >
-            <Heart size={12} fill={hearted || hearts > 0 ? "currentColor" : "none"} strokeWidth={2} />
+            <Heart size={11} fill={hearted ? "currentColor" : "none"} strokeWidth={2} />
             {hearts > 0 && (
               <span className="text-[10px] font-extrabold tabular-nums">
                 {hearts}
@@ -473,6 +454,31 @@ function MessageRow({
             </span>
           ))}
         </span>
+          </span>
+          </span>
+          {Object.keys(reactions).length > 0 && (
+            <span className={cn("mt-1.5 flex flex-wrap gap-1", mine && "justify-end lg:justify-start")}>
+              {Object.entries(reactions).slice(0, 3).map(([emoji, count]) => (
+                <span
+                  key={emoji}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[11px] ring-1 ring-inset ring-white/10"
+                >
+                  {emoji}
+                  {count > 1 && (
+                    <span className="text-[9px] font-bold tabular-nums text-ink-300">
+                      {count}
+                    </span>
+                  )}
+                </span>
+              ))}
+              {Object.entries(reactions).length > 3 && (
+                <span className="inline-flex items-center rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-bold tabular-nums text-ink-300 ring-1 ring-inset ring-white/10">
+                  +{Object.entries(reactions).length - 3}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
         <span className="relative mb-1 shrink-0">
           <button
             type="button"
@@ -883,6 +889,41 @@ export function ChatRoom({
     kind: "actions" | "user" | "emoji";
   } | null>(null);
   const [pinMenuOpen, setPinMenuOpen] = useState(false);
+  // Profile pin — a persisted per-room toggle (founder 2026-08-18: the +
+  // item flips to "Unpin" once pinned). Local flag until a real
+  // profile-pin API lands.
+  const [profilePinned, setProfilePinned] = useState(false);
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("sigma:profile-pins:v1");
+      const arr: unknown = raw ? JSON.parse(raw) : [];
+      setProfilePinned(Array.isArray(arr) && arr.includes(roomKey));
+    } catch {
+      setProfilePinned(false);
+    }
+  }, [roomKey]);
+  const toggleProfilePin = () => {
+    try {
+      const raw = window.localStorage.getItem("sigma:profile-pins:v1");
+      const arr: unknown = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(arr)
+        ? arr.filter((x): x is string => typeof x === "string")
+        : [];
+      const next = profilePinned
+        ? list.filter((k) => k !== roomKey)
+        : [...list.filter((k) => k !== roomKey), roomKey];
+      window.localStorage.setItem(
+        "sigma:profile-pins:v1",
+        JSON.stringify(next)
+      );
+    } catch {
+      /* private mode — session-only toggle still flips below. */
+    }
+    setProfilePinned((v) => !v);
+    showToast(
+      profilePinned ? "Removed from your profile" : "Room pinned to your profile"
+    );
+  };
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1329,6 +1370,40 @@ export function ChatRoom({
                   </span>
                 </span>
               </button>
+              {/* Heart the pinned message from the bar itself (founder
+                  2026-08-18) — same one-per-message rule as the feed. */}
+              <button
+                type="button"
+                onClick={(e) => heartMessage(currentEntry.m, e.currentTarget)}
+                aria-pressed={(heartDeltas[currentEntry.m.id] ?? 0) >= 1}
+                aria-label={
+                  (heartDeltas[currentEntry.m.id] ?? 0) >= 1
+                    ? "Hearted"
+                    : "Heart this pinned message"
+                }
+                className={cn(
+                  "mr-0.5 flex h-7 min-w-7 shrink-0 items-center justify-center gap-0.5 rounded-lg px-1 text-rose-300/80 transition hover:bg-white/10 hover:text-rose-200",
+                  (heartDeltas[currentEntry.m.id] ?? 0) >= 1 && "text-rose-200"
+                )}
+              >
+                <Heart
+                  size={12}
+                  fill={
+                    (heartDeltas[currentEntry.m.id] ?? 0) >= 1
+                      ? "currentColor"
+                      : "none"
+                  }
+                  strokeWidth={2}
+                />
+                {seededHeartsFor(currentEntry.m.id) +
+                  Math.min(1, heartDeltas[currentEntry.m.id] ?? 0) >
+                  0 && (
+                  <span className="text-[10px] font-extrabold tabular-nums">
+                    {seededHeartsFor(currentEntry.m.id) +
+                      Math.min(1, heartDeltas[currentEntry.m.id] ?? 0)}
+                  </span>
+                )}
+              </button>
               {/* ⋮ inside the pinned area — repost / quote / react / DM. */}
               <button
                 type="button"
@@ -1424,11 +1499,20 @@ export function ChatRoom({
                       role="menuitem"
                       onClick={() => {
                         setPlusMenuOpen(false);
-                        showToast("Room pinned to your profile");
+                        toggleProfilePin();
                       }}
                       className={MENU_ITEM_CLASS}
                     >
-                      <Pin size={14} className="text-green-300" /> Pin to Profile
+                      {profilePinned ? (
+                        <>
+                          <PinOff size={14} className="text-green-300" /> Unpin
+                        </>
+                      ) : (
+                        <>
+                          <Pin size={14} className="text-green-300" /> Pin to
+                          Profile
+                        </>
+                      )}
                     </button>
                     {onLinkToken && (
                       <button
