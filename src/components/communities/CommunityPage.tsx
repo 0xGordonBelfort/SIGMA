@@ -14,7 +14,7 @@ import {
 import { Card } from "@/components/ui/Card";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
-import { formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
+import { formatCompact, formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import { ChatRoom, type RoomPanelMode } from "@/components/chat/ChatRoom";
 import {
@@ -162,11 +162,17 @@ export function CommunityPage({
               avatarUrl: per.avatarUrl,
             }))
         )
-        .map((r, i) => ({
-          ...r,
-          value: `${(i === 0 ? 9 + rnd() * 6 : Math.max(0.4, (9 - i) * (0.6 + rnd() * 0.5))).toFixed(1)}%`,
-          valueSub: "held",
-        }));
+        .map((r, i) => {
+          const pct =
+            i === 0 ? 9 + rnd() * 6 : Math.max(0.4, (9 - i) * (0.6 + rnd() * 0.5));
+          return {
+            ...r,
+            value: `${pct.toFixed(1)}%`,
+            // Founder 2026-08-18: the actual amount held under the %, not
+            // the word "held" (demo 1B-supply convention: pct × 10M).
+            valueSub: formatCompact(pct * 10_000_000),
+          };
+        });
       // Dev-wallet footer: real creator wallet when the launch has one;
       // demo mints link Solscan at the token page. Fees-paid shows for the
       // creator viewing their own room (isAdmin covers the demo unlock).
