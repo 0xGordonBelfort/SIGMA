@@ -28,7 +28,7 @@ import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
-import { formatUsdCompact } from "@/lib/communities/format";
+import { formatCompact, formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import {
   DEMO_MARKET_ROWS,
@@ -102,11 +102,17 @@ function useFratDock(
           displayName: m.displayName,
           avatarUrl: m.avatarUrl,
         }))
-        .map((r, i) => ({
-          ...r,
-          value: `${(i === 0 ? 8 + rnd() * 5 : Math.max(0.3, (8 - i) * (0.5 + rnd() * 0.5))).toFixed(1)}%`,
-          valueSub: "held",
-        }));
+        .map((r, i) => {
+          const pct =
+            i === 0 ? 8 + rnd() * 5 : Math.max(0.3, (8 - i) * (0.5 + rnd() * 0.5));
+          return {
+            ...r,
+            value: `${pct.toFixed(1)}%`,
+            // Founder 2026-08-18: the actual amount held under the %, not
+            // the word "held" (demo 1B-supply convention: pct × 10M).
+            valueSub: formatCompact(pct * 10_000_000),
+          };
+        });
       const actRnd = mulberry32(seedFrom(`sq-activity-${linkedMint}`));
       const actCast = s.members.map((m) => m.handle);
       const buysSells: RoomActivityRow[] = Array.from({ length: 7 }, (_, i) => {
