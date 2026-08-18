@@ -41,7 +41,8 @@ function useSyndicateDock(s: SyndicateVM | null) {
   useEffect(() => {
     if (!s || !wideDesktop) return;
     if (panelMode !== "leaderboard") {
-      setDockExtended(false);
+      // Clear the CONTENT only — the station itself stays as the user
+      // left it (founder 2026-08-18: ✕ ≠ close the dock).
       setDockOverride(null);
       return;
     }
@@ -219,7 +220,7 @@ export function SyndicateRoom({
         cast={cast}
         isAdmin={isAdmin}
         panelTabs={{
-          options: ["chat", "leaderboard"],
+          options: ["leaderboard"],
           active: panelMode,
           onSelect: setPanelMode,
         }}

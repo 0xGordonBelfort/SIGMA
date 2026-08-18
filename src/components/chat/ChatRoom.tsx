@@ -31,7 +31,9 @@ import {
   ImagePlus,
   Loader2,
   MoreHorizontal,
+  MoreVertical,
   Paperclip,
+  Plus,
   Pin,
   PinOff,
   Send,
@@ -514,6 +516,7 @@ export function ChatRoom({
     kind: "actions" | "user";
   } | null>(null);
   const [pinMenuOpen, setPinMenuOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = useCallback((text: string) => {
@@ -637,7 +640,7 @@ export function ChatRoom({
                 aria-label="Pinned message actions"
                 className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
               >
-                <MoreHorizontal size={14} />
+                <MoreVertical size={14} />
               </button>
               {pinMenuOpen && (
                 <>
@@ -677,7 +680,44 @@ export function ChatRoom({
             </div>
           )}
           {panelTabs && (
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPlusMenuOpen((v) => !v)}
+                aria-expanded={plusMenuOpen}
+                aria-label="Room actions"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-900/70 text-ink-400 transition hover:border-ink-600 hover:text-white"
+              >
+                <Plus size={14} />
+              </button>
+              {plusMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setPlusMenuOpen(false)}
+                    className="fixed inset-0 z-20 cursor-default"
+                    tabIndex={-1}
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Room actions"
+                    className={cn("absolute left-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        showToast("Room pinned to your profile");
+                      }}
+                      className={MENU_ITEM_CLASS}
+                    >
+                      <Pin size={14} className="text-green-300" /> Pin to Profile
+                    </button>
+                  </div>
+                </>
+              )}
               {panelTabs.options.map((mode) => {
                 const active = panelTabs.active === mode;
                 const label =

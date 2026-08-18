@@ -7,7 +7,8 @@
 // grammar verbatim), values in the board's green-300/rose-300 mono
 // glow — plus an ✕ in the top-right to clear the panel from the dock.
 
-import { Crown, ExternalLink, Wallet, X } from "lucide-react";
+import { useState } from "react";
+import { Check, Copy, Crown, ExternalLink, Plus, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 
@@ -52,6 +53,8 @@ export interface DevWalletFooter {
   holds: string;
   /** Creator-viewing-own-room extra (founder 2026-08-18): fees paid. */
   feesPaid?: string;
+  /** Full contract address — the footer's copy button target. */
+  contractAddress: string;
 }
 
 export function RoomLeaderboardPanel({
@@ -72,8 +75,20 @@ export function RoomLeaderboardPanel({
 }) {
   return (
     <section className="flex h-full flex-col overflow-hidden">
-      <div className="flex items-center gap-2 border-b border-white/[0.06] px-3.5 pb-2.5 pt-3">
-        <span className="text-[13px] font-extrabold tracking-tight text-white">
+      <div className="flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2.5 pt-3">
+        {/* The station's + seat stays visible over this panel (founder
+            2026-08-18): it returns to the module stack, where the full
+            add-module flow lives. */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Back to dock modules"
+          title="Dock modules"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+        <span className="ml-1 text-[13px] font-extrabold tracking-tight text-white">
           {title}
         </span>
         <span className="ml-auto text-[10.5px] font-semibold text-ink-500">
@@ -93,14 +108,15 @@ export function RoomLeaderboardPanel({
       {/* Contained list — side borders + padding so rows never drift to
           the panel edges; scrolls independently above the footer. */}
       <div className="mx-2.5 my-2 min-h-0 flex-1 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
-      <ol className="h-full divide-y divide-ink-700/70 overflow-y-auto">
+      <ol className="h-full space-y-1.5 overflow-y-auto p-2">
         {rows.map((r, i) => {
           const medal = i < 3 ? MEDAL_TONES[i] : null;
           const down = r.value.startsWith("−") || r.value.startsWith("-");
           return (
             <li
               key={r.handle}
-              className="flex items-center gap-3 py-2.5 pl-3.5 pr-4 transition-colors hover:bg-green-500/[0.04]"
+              // The DEX drawer's callout-bubble charcoal (founder pick).
+              className="flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] py-2.5 pl-2.5 pr-3.5 transition-colors hover:border-ink-700 hover:bg-white/[0.05]"
             >
               {medal ? (
                 // The Syndicates board's crown rank cell, verbatim.
@@ -168,39 +184,71 @@ export function RoomLeaderboardPanel({
       </ol>
       </div>
 
-      {/* Fixed dev-wallet footer — full dock width, ~40px, always visible. */}
-      {devWallet && (
-        <div className="flex h-10 shrink-0 items-center gap-2 border-t border-ink-700 bg-ink-900/85 px-3.5">
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md border border-green-400/30 bg-green-500/10 text-green-400">
-            <Wallet size={12} />
-          </span>
-          <span className="shrink-0 font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">
-            Dev wallet
-          </span>
+      {/* Dev-wallet footer — a proper bordered bubble (founder v3:
+          bigger + bolder), pinned under the independently-scrolling
+          list, with a copy-CA button. */}
+      {devWallet && <DevWalletBubble devWallet={devWallet} />}
+    </section>
+  );
+}
+
+function DevWalletBubble({ devWallet }: { devWallet: DevWalletFooter }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="mx-2.5 mb-2.5 flex h-12 shrink-0 items-center gap-2.5 rounded-xl border border-ink-600 bg-ink-850 px-3.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
+      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
+        <Wallet size={14} />
+      </span>
+      <span className="min-w-0">
+        <span className="block font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">
+          Dev wallet
+        </span>
+        <span className="flex items-center gap-2">
           <span
-            className="min-w-0 truncate font-mono text-[11px] font-semibold text-ink-300"
+            className="truncate font-mono text-[12px] font-bold text-white"
             title={devWallet.address}
           >
             {devWallet.address}
           </span>
-          <span className="shrink-0 text-[11px] font-bold tabular-nums text-green-300">
-            {devWallet.holds}
-          </span>
-          {devWallet.feesPaid && (
-            <span className="shrink-0 text-[11px] font-bold tabular-nums text-ink-300">
-              · fees {devWallet.feesPaid}
-            </span>
-          )}
-          <a
-            href={devWallet.href}
-            target="_blank"
-            rel="noreferrer"
-            className="ml-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-ink-600 bg-ink-800 px-2 text-[11px] font-bold text-white transition hover:border-green-400/50 hover:text-green-300"
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard
+                .writeText(devWallet.contractAddress)
+                .then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                })
+                .catch(() => {});
+            }}
+            aria-label="Copy contract address"
+            title="Copy contract address"
+            className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-ink-400 transition hover:bg-white/10 hover:text-white"
           >
-            Solscan <ExternalLink size={11} />
-          </a>
-        </div>
+            {copied ? (
+              <Check size={11} className="text-green-300" />
+            ) : (
+              <Copy size={11} />
+            )}
+          </button>
+        </span>
+      </span>
+      <span className="shrink-0 text-[12px] font-extrabold tabular-nums text-green-300">
+        {devWallet.holds}
+      </span>
+      {devWallet.feesPaid && (
+        <span className="shrink-0 text-[12px] font-bold tabular-nums text-ink-200">
+          · fees {devWallet.feesPaid}
+        </span>
       )}
-    </section>
+      <a
+        href={devWallet.href}
+        target="_blank"
+        rel="noreferrer"
+        className="ml-auto inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-ink-600 bg-ink-800 px-2.5 text-[12px] font-bold text-white transition hover:border-green-400/50 hover:text-green-300"
+      >
+        Solscan <ExternalLink size={12} />
+      </a>
+    </div>
   );
 }
