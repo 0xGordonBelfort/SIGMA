@@ -23,7 +23,8 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, Coins, Crown, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
+import { PAYOUT_MIN_VERIFIED, verifiedMemberCount } from "@/lib/frats/demo";
+import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import {
@@ -278,6 +279,14 @@ function BoardRow({
             <span className="min-w-0 truncate text-[13.5px] font-bold text-white">
               {s.name}
             </span>
+            {verifiedMemberCount(s.members) >= PAYOUT_MIN_VERIFIED && (
+              <span
+                title={`Payouts eligible — ${PAYOUT_MIN_VERIFIED}+ Verified members`}
+                className="inline-flex shrink-0 items-center text-green-400"
+              >
+                <HollowCheckSeal size={14} strokeWidth={2.5} />
+              </span>
+            )}
             {isNew && <NewChip />}
           </span>
           <span className="mt-0.5 block">
@@ -444,6 +453,14 @@ export function SyndicatesBoard({
                 <span className="min-w-0 truncate text-[14px] font-extrabold tracking-tight text-white">
                   {mine.s.name}
                 </span>
+                {verifiedMemberCount(mine.s.members) >= PAYOUT_MIN_VERIFIED && (
+                  <span
+                title={`Payouts eligible — ${PAYOUT_MIN_VERIFIED}+ Verified members`}
+                className="inline-flex shrink-0 items-center text-green-400"
+              >
+                    <HollowCheckSeal size={14} strokeWidth={2.5} />
+                  </span>
+                )}
                 {mine.s.isLocal && <NewChip />}
               </span>
               <span className="mt-0.5 block">
