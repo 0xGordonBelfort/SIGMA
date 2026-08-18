@@ -664,12 +664,19 @@ export function PreviewShell({
    *  Go Live override (and vice versa). */
   const go = useCallback(
     (nextView: PreviewView, nextForce: GoLiveForce) => {
-      const qs = nextForce
-        ? `?view=${nextView}&goLive=${nextForce}`
-        : `?view=${nextView}`;
+      // Start from the live URL, not the useSearchParams snapshot — views
+      // mirror their own state into the URL via history.replaceState (e.g.
+      // CommunitiesView's ?tab=), which the router hook never observes.
+      const sp = new URLSearchParams(window.location.search);
+      sp.set("view", nextView);
+      if (nextForce) {
+        sp.set("goLive", nextForce);
+      } else {
+        sp.delete("goLive");
+      }
       // scroll:false — swapping views must not yank the page to the top (the
       // fixed-pane shells own their own scroll regions).
-      router.push(`/preview${qs}`, { scroll: false });
+      router.push(`/preview?${sp.toString()}`, { scroll: false });
     },
     [router]
   );
