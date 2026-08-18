@@ -30,7 +30,6 @@ import {
   Clapperboard,
   ImagePlus,
   Loader2,
-  Megaphone,
   MoreHorizontal,
   MoreVertical,
   Paperclip,
@@ -307,7 +306,6 @@ export function ChatRoom({
   joinGate,
   isAdmin = false,
   panelTabs,
-  onCall,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -337,9 +335,6 @@ export function ChatRoom({
     active: RoomPanelMode;
     onSelect: (mode: RoomPanelMode) => void;
   };
-  /** Opens the Create Call composer pre-filled with the room's token —
-   *  renders the Megaphone button left of the +. */
-  onCall?: () => void;
 }) {
   const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
@@ -686,17 +681,6 @@ export function ChatRoom({
           )}
           {panelTabs && (
             <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
-              {onCall && (
-                <button
-                  type="button"
-                  onClick={onCall}
-                  aria-label="Create a call on this token"
-                  title="Call"
-                  className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-ink-700 bg-ink-900/70 text-ink-400 transition hover:border-ink-600 hover:text-green-300"
-                >
-                  <Megaphone size={14} />
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => setPlusMenuOpen((v) => !v)}

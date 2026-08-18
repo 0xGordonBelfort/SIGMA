@@ -89,6 +89,7 @@ export function RoomLeaderboardPanel({
   onClose,
   devWallet,
   activity,
+  composeCall,
 }: {
   title: string;
   subtitle: string;
@@ -101,11 +102,22 @@ export function RoomLeaderboardPanel({
   /** Token activity for the bottom section — Buys & Sells ⇄ Calls
    *  toggle (founder 2026-08-18). Omitted (syndicates) → no section. */
   activity?: { buysSells: RoomActivityRow[]; calls: RoomActivityRow[] };
+  /** Founder direction change 2026-08-18: an INLINE pre-filled call
+   *  composer as the bottom window's DEFAULT tab — no blacked-out modal.
+   *  Posting drops the call into the Calls tab optimistically. */
+  composeCall?: {
+    ticker: string;
+    name: string;
+    imageUrl: string | null;
+    viewerHandle: string | null;
+  };
 }) {
   const [shareFor, setShareFor] = useState<string | null>(null);
-  const [activityMode, setActivityMode] = useState<"buysSells" | "calls">(
-    "buysSells"
-  );
+  const [activityMode, setActivityMode] = useState<
+    "call" | "calls" | "buysSells"
+  >(composeCall ? "call" : "buysSells");
+  const [thesis, setThesis] = useState("");
+  const [postedCalls, setPostedCalls] = useState<RoomActivityRow[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = (text: string) => {
@@ -273,69 +285,124 @@ export function RoomLeaderboardPanel({
       </ol>
       </div>
 
-      {/* Token activity — Buys & Sells ⇄ Calls (founder 2026-08-18). */}
+      {/* Bottom window — Call (default, inline composer) / Calls /
+          Buys & Sells (founder direction change 2026-08-18). */}
       {activity && (
         <div className="mx-2.5 mb-2 shrink-0 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
-          <div className="flex items-center gap-2 border-b border-white/[0.06] px-2.5 py-1.5">
-            <span className="text-[11px] font-extrabold tracking-tight text-white">
-              {activityMode === "buysSells" ? "Buys & Sells" : "Recent Calls"}
-            </span>
-            <div className="ml-auto inline-flex items-center gap-1 rounded-lg border border-ink-700 bg-ink-850 p-0.5">
-              {(
-                [
-                  ["buysSells", "Buys & Sells"],
-                  ["calls", "Calls"],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setActivityMode(mode)}
-                  aria-pressed={activityMode === mode}
-                  className={cn(
-                    "h-6 rounded-md px-2 text-[10px] font-extrabold transition",
-                    activityMode === mode
-                      ? "bg-green-500 text-black"
-                      : "text-ink-400 hover:text-white"
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <ul className="max-h-[150px] space-y-1 overflow-y-auto p-1.5">
-            {activity[activityMode].map((a) => (
-              <li
-                key={a.id}
-                className="flex items-center gap-2 rounded-lg border border-ink-800/70 bg-white/[0.02] px-2.5 py-1.5"
-              >
-                {a.kind === "call" ? (
-                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-green-500/10 text-green-300">
-                    <Megaphone size={11} />
-                  </span>
-                ) : (
-                  <span
-                    className={cn(
-                      "shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider",
-                      a.kind === "buy"
-                        ? "bg-green-500/15 text-green-300"
-                        : "bg-rose-500/15 text-rose-300"
-                    )}
-                  >
-                    {a.kind}
-                  </span>
+          <div className="flex items-center gap-1 border-b border-white/[0.06] p-1.5">
+            {(
+              [
+                ...(composeCall ? ([["call", "Call"]] as const) : []),
+                ["calls", "Calls"],
+                ["buysSells", "Buys & Sells"],
+              ] as ReadonlyArray<readonly [typeof activityMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setActivityMode(mode)}
+                aria-pressed={activityMode === mode}
+                className={cn(
+                  "h-7 rounded-lg px-2.5 text-[10.5px] font-extrabold transition",
+                  activityMode === mode
+                    ? "bg-green-500 text-black"
+                    : "text-ink-400 hover:bg-white/[0.05] hover:text-white"
                 )}
-                <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-ink-200">
-                  <span className="font-bold text-white">@{a.handle}</span>{" "}
-                  {a.headline}
-                </span>
-                <span className="shrink-0 text-[10px] font-semibold tabular-nums text-ink-500">
-                  {a.time}
-                </span>
-              </li>
+              >
+                {label}
+              </button>
             ))}
-          </ul>
+          </div>
+
+          {activityMode === "call" && composeCall ? (
+            /* Inline pre-filled composer — token locked in, one thesis
+               line, post. */
+            <div className="space-y-2 p-2.5">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-900 ring-1 ring-ink-700">
+                  {composeCall.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={composeCall.imageUrl}
+                      alt=""
+                      aria-hidden
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Megaphone size={13} className="text-green-300" />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-white">
+                  Calling{" "}
+                  <span className="text-green-300">${composeCall.ticker}</span>
+                </span>
+              </div>
+              <textarea
+                value={thesis}
+                onChange={(e) => setThesis(e.target.value.slice(0, 180))}
+                rows={2}
+                placeholder={`Your thesis on $${composeCall.ticker}…`}
+                aria-label="Call thesis"
+                className="w-full resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-2 text-[12.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={thesis.trim() === ""}
+                onClick={() => {
+                  const row: RoomActivityRow = {
+                    id: `posted-${Date.now().toString(36)}`,
+                    kind: "call",
+                    handle: composeCall.viewerHandle ?? "you",
+                    headline: `called $${composeCall.ticker} — “${thesis.trim()}”`,
+                    time: "now",
+                  };
+                  setPostedCalls((prev) => [row, ...prev]);
+                  setThesis("");
+                  setActivityMode("calls");
+                  showToast(`Call posted on $${composeCall.ticker}`);
+                }}
+                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-green-500 text-[12px] font-bold text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
+              >
+                <Megaphone size={13} /> Post Call
+              </button>
+            </div>
+          ) : (
+            <ul className="max-h-[130px] space-y-1 overflow-y-auto p-1.5">
+              {(activityMode === "calls"
+                ? [...postedCalls, ...activity.calls]
+                : activity.buysSells
+              ).map((a) => (
+                <li
+                  key={a.id}
+                  className="flex items-center gap-2 rounded-lg border border-ink-800/70 bg-white/[0.02] px-2.5 py-1.5"
+                >
+                  {a.kind === "call" ? (
+                    <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-green-500/10 text-green-300">
+                      <Megaphone size={11} />
+                    </span>
+                  ) : (
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider",
+                        a.kind === "buy"
+                          ? "bg-green-500/15 text-green-300"
+                          : "bg-rose-500/15 text-rose-300"
+                      )}
+                    >
+                      {a.kind}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-ink-200">
+                    <span className="font-bold text-white">@{a.handle}</span>{" "}
+                    {a.headline}
+                  </span>
+                  <span className="shrink-0 text-[10px] font-semibold tabular-nums text-ink-500">
+                    {a.time}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
