@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Lock, MessageCircle, Users } from "lucide-react";
+import { ArrowLeft, Diamond, Lock, MessageCircle, Users } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import { ChatRoom, type RoomPanelMode } from "@/components/chat/ChatRoom";
@@ -459,7 +459,7 @@ export function FratRoom({
           </span>
           <span className="text-ink-700">·</span>
           <span className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300">
-            ◆ {formatCount(roomDiamonds)}
+            <Diamond size={11} strokeWidth={2.5} /> {formatCount(roomDiamonds)}
           </span>
         </span>
       </header>
