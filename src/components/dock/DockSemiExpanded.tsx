@@ -2620,8 +2620,8 @@ function DockTokenSemiRedesign({
             </div>
           </div>
           {/* Stagger band — avatar half over the banner edge (h-24, -mt-12),
-              name to its RIGHT below the banner, ◆+♥ at the band's right. */}
-          <div className="flex items-end justify-between gap-3">
+              name to its RIGHT below the banner. */}
+          <div className="flex items-end gap-3">
             <div className="flex min-w-0 items-end gap-3">
               <div className="relative -mt-12 ml-2 shrink-0">
                 <div className="rounded-2xl border border-white/10">
@@ -2682,11 +2682,46 @@ function DockTokenSemiRedesign({
                 </div>
               </div>
             </div>
-            {/* ◆ + ♥ — directly below the banner's bottom-right corner. The
-                ♥ is the engagement bar's own EngagementButton on the same
+          </div>
+        </div>
+
+        {/* ── 2. Trades | Callouts — deliberately SHORT. De-carded
+               (founder round 2): a full-bleed band on the surface itself,
+               founder round 3: boxed again in the modal's thin white
+               hairline (rounded, inset) so the band is not full bleed. ── */}
+        <div className="mx-2 shrink-0">
+          {/* Tab buttons live OUTSIDE the box (founder round 5): the
+              hairline encloses just the metrics list below them. */}
+          <div className="flex items-center justify-between px-2 py-1.5">
+            <div className="flex items-center gap-1">
+            {(
+              [
+                ["trades", "Trades"],
+                ["callouts", "Callouts"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                aria-pressed={tab === key}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide transition",
+                  tab === key
+                    ? "border-ink-700 bg-white/[0.06] text-white"
+                    : "border-transparent text-ink-400 hover:text-ink-200"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+            </div>
+            {/* ◆ + ♥ — right side of the tab strip, same eyeline as the two
+                tabs, directly above the bubble's top-right (founder round 6).
+                The ♥ is the engagement bar's own EngagementButton on the same
                 useCardEngagement write path; its reward flight lands on the
                 borderless session-◆ beside it. */}
-            <div className="flex shrink-0 items-center gap-2.5 self-start pt-2 pr-1">
+            <div className="flex shrink-0 items-center gap-2.5 pr-1">
               <span
                 ref={diamondRef}
                 className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
@@ -2721,38 +2756,6 @@ function DockTokenSemiRedesign({
                 />
               </span>
             </div>
-          </div>
-        </div>
-
-        {/* ── 2. Trades | Callouts — deliberately SHORT. De-carded
-               (founder round 2): a full-bleed band on the surface itself,
-               founder round 3: boxed again in the modal's thin white
-               hairline (rounded, inset) so the band is not full bleed. ── */}
-        <div className="mx-2 shrink-0">
-          {/* Tab buttons live OUTSIDE the box (founder round 5): the
-              hairline encloses just the metrics list below them. */}
-          <div className="flex items-center gap-1 px-2 py-1.5">
-            {(
-              [
-                ["trades", "Trades"],
-                ["callouts", "Callouts"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTab(key)}
-                aria-pressed={tab === key}
-                className={cn(
-                  "rounded-lg border px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide transition",
-                  tab === key
-                    ? "border-ink-700 bg-white/[0.06] text-white"
-                    : "border-transparent text-ink-400 hover:text-ink-200"
-                )}
-              >
-                {label}
-              </button>
-            ))}
           </div>
           {/* Both lists are h-full + overflow-y-auto — the fixed box below
               is what keeps this section short. 151px = exactly THREE full
