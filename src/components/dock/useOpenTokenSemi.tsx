@@ -93,7 +93,7 @@ export function useOpenTokenSemi(): {
           // ours, so card B's tap would otherwise keep card A's ticket.
           close();
           openInDock(
-            <DockTakeoverFrame label="Creator token" bare onClose={dismiss}>
+            <DockTakeoverFrame label="Creator token" bare seamless={!presale} onClose={dismiss}>
               <Semi
                 token={token}
                 presale={presale}

@@ -75,6 +75,7 @@ export function DockSemiPreviewClient() {
               key={launch.mint}
               label="Creator token"
               bare
+              seamless
               onClose={() => {}}
             >
               <DockTokenSemiView

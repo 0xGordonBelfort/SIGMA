@@ -874,18 +874,23 @@ export function LaunchpadPageLayout({
     }
     const entry = terminalEntryFromLaunch(semiLaunch);
     setDockOverride(
-      <DockTokenSemiView
-        token={entryToTv2Token(entry)}
-        presale={isPresaleTab}
+      // The redesigned token layout is full-bleed: escape the dock shell's
+      // px-3 the same way the seamless DockTakeoverFrame does. Pre-sales
+      // keep the shipped inset layout, so no escape there.
+      <div className={cn("h-full min-h-0", !isPresaleTab && "-mx-3")}>
+        <DockTokenSemiView
+          token={entryToTv2Token(entry)}
+          presale={isPresaleTab}
         onExpand={() => openTokenV2(entry)}
         // ✕ clears the tab's SELECTION rather than the dock override
         // directly: the override is derived from `semiLaunch` by the effect
         // above, so clearing it here would be undone on the next render.
         // Deselecting is also what returns the dock to its module stack.
-        onClose={() =>
-          setSelectedByTab((prev) => ({ ...prev, [railKey]: null }))
-        }
-      />
+          onClose={() =>
+            setSelectedByTab((prev) => ({ ...prev, [railKey]: null }))
+          }
+        />
+      </div>
     );
     return () => setDockOverride(null);
   }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey]);

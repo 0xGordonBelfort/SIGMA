@@ -2525,7 +2525,7 @@ function DockTokenSemiRedesign({
   const c = token.creator;
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
-  const [tab, setTab] = useState<"callouts" | "trades">("callouts");
+  const [tab, setTab] = useState<"callouts" | "trades">("trades");
   const [range, setRange] = useState<DockRange>("1D");
 
   // The token's own banner leads; a creator banner is the only honest
@@ -2541,8 +2541,11 @@ function DockTokenSemiRedesign({
         style={frameH != null ? { height: frameH } : undefined}
         data-testid="dock-semi-token"
       >
-        {/* ── 1. Banner + avatar header (ProfileHeader grammar) ─────── */}
-        <div className="shrink-0">
+        {/* ── 1. Banner + avatar header (ProfileHeader grammar). px-2:
+               the surface is full-bleed but the bordered banner plate keeps
+               a slim inset (founder round 2: only the banner + avatar keep
+               their borders). ─────────────────────────────────────────── */}
+        <div className="shrink-0 px-2">
           <div className="relative w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-800 aspect-[3/1]">
             {bannerUrl ? (
               bannerIsVideo ? (
@@ -2625,13 +2628,15 @@ function DockTokenSemiRedesign({
           </div>
         </div>
 
-        {/* ── 2. Callouts | Buys & Sells — deliberately SHORT ───────── */}
-        <div className={cn(CARD, "shrink-0 overflow-hidden")}>
+        {/* ── 2. Trades | Callouts — deliberately SHORT. De-carded
+               (founder round 2): a full-bleed band on the surface itself,
+               hairline strip divider only — no inner ring. ─────────────── */}
+        <div className="shrink-0 overflow-hidden">
           <div className="flex items-center gap-1 border-b border-ink-800/60 px-2 py-1.5">
             {(
               [
+                ["trades", "Trades"],
                 ["callouts", "Callouts"],
-                ["trades", "Buys & Sells"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -2666,7 +2671,7 @@ function DockTokenSemiRedesign({
                control floats over the chart's top-right instead (the same
                move the room makes with ChartSurface's top-left arrow tool —
                one chart, one time selector). ───────────────────────────── */}
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 flex-1 flex-col [&>*]:rounded-none [&>*]:border-0">
           <DockTokenChartCard
             token={token}
             hideHeader

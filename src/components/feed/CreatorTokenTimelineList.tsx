@@ -553,6 +553,7 @@ export function CreatorTokenTimelineList({
           // scroll. The ticket now owns both — `onClose` goes straight to
           // its eye-line ✕ below, so there is exactly one close control.
           bare
+          seamless
           onClose={() => {
             releaseDock();
             setDockedMint(null);

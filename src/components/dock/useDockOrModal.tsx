@@ -257,14 +257,30 @@ export function DockTakeoverFrame({
    * reason: a child that passes it MUST render its own close.
    */
   bare = false,
+  /**
+   * REDESIGN (feat/dock-semi-redesign, founder round 2): drop the frame's
+   * OWN ring entirely and escape the dock shell's px-3 so the child paints
+   * full-bleed to the shell's single border — "get rid of the inner
+   * border". Opt-in from the creator-token mounts only; every other
+   * takeover (and the pre-sale ticket) keeps the shipped double chrome.
+   */
+  seamless = false,
 }: {
   label: string;
   onClose: () => void;
   children: ReactNode;
   bare?: boolean;
+  seamless?: boolean;
 }) {
   return (
-    <div className="flex h-[min(908px,calc(100vh-94px))] min-h-0 flex-col overflow-hidden rounded-2xl border border-ink-700 bg-ink-950">
+    <div
+      className={cn(
+        "flex h-[min(908px,calc(100vh-94px))] min-h-0 flex-col overflow-hidden",
+        seamless
+          ? "-mx-3 rounded-none"
+          : "rounded-2xl border border-ink-700 bg-ink-950"
+      )}
+    >
       {!bare && (
         <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
           <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
