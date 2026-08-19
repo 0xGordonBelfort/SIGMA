@@ -295,6 +295,7 @@ import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { CreatorSubscribeModal } from "@/components/profile/CreatorSubscribeModal";
+import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 
 /** The V2 column's card plate (TradeViewV2's CARD constant, restated —
  *  it isn't exported and importing a string wouldn't survive review
@@ -306,6 +307,21 @@ const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
 // consumer uses (the r27 Swap adaptation precedent).
 const DockTv2Chart = dynamic(
   () => import("@/components/launchpad/tradeViewV2/Tv2Chart"),
+  { ssr: false, loading: () => null }
+);
+
+// REDESIGN (round 9): the live room's WHOLE chart surface — the collapsed
+// top-left arrow that expands the chart tools + timeframe control (founder:
+// "the exact chart tool/time expanding arrow that we use for the charts
+// inside the live room"). Dynamic ssr:false like DockTv2Chart — and, load-
+// bearing here, dynamic also breaks a module cycle: ContentSlot statically
+// imports THIS file (DockTokenChartCard, DOCK_RANGES), so a static import
+// back would be circular. The ChartToken import below is type-only (erased).
+const DockChartSurface = dynamic(
+  () =>
+    import("@/components/liveroom/content/ContentSlot").then((m) => ({
+      default: m.ChartSurface,
+    })),
   { ssr: false, loading: () => null }
 );
 
@@ -2763,7 +2779,23 @@ function DockTokenSemiRedesign({
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
   const [tab, setTab] = useState<"callouts" | "trades">("trades");
-  const [range, setRange] = useState<DockRange>("1D");
+  // The live room's ChartSurface identity row — the launch's OWN figures,
+  // nothing fabricated (ChartToken's documented contract).
+  const chartToken = useMemo<ChartToken>(
+    () => ({
+      seed: l.mint,
+      up: l.change24h >= 0,
+      priceUsd: l.priceUsd,
+      ticker: l.ticker,
+      marketCapUsd: l.marketCapUsd,
+      change24h: l.change24h,
+      volumeUsd24h: l.volumeUsd24h,
+      holders: l.holders,
+      mint: l.mint,
+      hostWallet: c.wallet ?? null,
+    }),
+    [l, c.wallet]
+  );
 
   // ♥/◆ metrics (founder round 3) — the SAME machinery the engagement bar
   // uses: useCardEngagement owns the hearted state + the /api/cue-hearts
@@ -3018,27 +3050,26 @@ function DockTokenSemiRedesign({
                land here next. ─────────────────────────────────────────── */}
         <div className="h-10 shrink-0" data-testid="dock-semi-button-band" />
 
-        {/* ── 3. The chart below the button band, taking the REMAINING
-               space (shorter now that the trades box + band sit above it).
-               Round 4: boxed in the modal's thin white hairline with
-               rounded corners, inset like the tabs box — the wrapper
-               selectors restyle DockTokenChartCard's own card ring without
-               touching the shipped component. hideHeader still swallows
-               DockRangePills, so the window control floats over the
-               chart's top-right (one chart, one time selector). ────────── */}
-        <div className="relative mx-2 flex min-h-0 flex-1 flex-col [&>*]:rounded-xl [&>*]:border [&>*]:border-white/10">
-          <DockTokenChartCard
-            token={token}
-            hideHeader
-            hideRangePills
-            range={range}
-            onRangeChange={setRange}
-            stripMetrics="mcapPriceChange"
-            stripSize="lg"
+        {/* ── 3. The chart — now the live room's OWN ChartSurface, mounted
+               whole (founder round 9: "the exact chart tool/time expanding
+               arrow that we use for the charts inside the live room …
+               replace what we currently have with that mechanic"). The
+               floating DockRangePills are GONE: the surface's collapsed
+               top-left arrow expands the chart tools + timeframe control
+               and is the sole time selector, exactly as in the room and
+               the DEX drawer (which mounts this same component — the
+               sanctioned reuse precedent). Candles still render the same
+               DockTokenChartCard inside it; keyed by mint so switching
+               tokens resets the window (the drawer's discipline). */}
+        <div className="relative mx-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/10">
+          <DockChartSurface
+            key={l.mint}
+            chart={chartToken}
+            active
+            hideSearch
+            portalMenus
+            candleLaunch={l}
           />
-          <div className="absolute right-2 top-1.5 z-10">
-            <DockRangePills value={range} onChange={setRange} />
-          </div>
         </div>
 
         {/* ── 4. Live Room five-button bar, pinned at the very bottom.
