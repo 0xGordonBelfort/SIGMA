@@ -2717,9 +2717,13 @@ function DockFollowSubscribeButton({
                 : "Following"
           }
           data-testid="dock-semi-follow"
+          // 102px = the measured Following/Unfollow width (88.5px) + the
+          // founder's 15% (round 8). Fixed across all three labels so the
+          // hover flip to Unfollow never resizes the button.
+          style={{ minWidth: 102 }}
           className={cn(
             RECT,
-            "px-4",
+            "justify-center px-4",
             !following
               ? "bg-green-500 text-black hover:bg-green-400"
               : hovering
