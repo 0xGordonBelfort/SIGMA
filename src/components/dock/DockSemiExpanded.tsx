@@ -290,6 +290,7 @@ import {
 } from "@/components/prediction-markets/PredictionPageRightRail";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
 import { CalloutsList } from "@/components/launchpad/CalloutsList";
+import { HoldersList } from "@/components/launchpad/HoldersList";
 import { RecentTradesBody } from "@/components/launchpad/TradingDataPanel";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
@@ -2778,7 +2779,7 @@ function DockTokenSemiRedesign({
   const c = token.creator;
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
-  const [tab, setTab] = useState<"callouts" | "trades">("trades");
+  const [tab, setTab] = useState<"callouts" | "trades" | "holders">("trades");
   // The live room's ChartSurface identity row — the launch's OWN figures,
   // nothing fabricated (ChartToken's documented contract).
   const chartToken = useMemo<ChartToken>(
@@ -2972,6 +2973,7 @@ function DockTokenSemiRedesign({
               [
                 ["trades", "Trades"],
                 ["callouts", "Callouts"],
+                ["holders", "Holders"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -3038,6 +3040,8 @@ function DockTokenSemiRedesign({
           <div className="h-[151px] min-h-0 overflow-hidden rounded-xl border border-white/10">
             {tab === "callouts" ? (
               <CalloutsList launch={l} />
+            ) : tab === "holders" ? (
+              <HoldersList launch={l} />
             ) : (
               <RecentTradesBody launch={l} />
             )}
