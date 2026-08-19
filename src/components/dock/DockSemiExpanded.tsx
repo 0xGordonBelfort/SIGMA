@@ -303,6 +303,12 @@ import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
+// Round 17 — the live room's bonding-curve / ATH mechanic. The BAR ONLY
+// (founder: no label above, no SOL footer below): the BondingCurveBar
+// engine BondingBar wraps, mounted with BondingBar's exact skins — green
+// curve fill / gold ATH fill, live %, sparkler — and the house formula.
+import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
+import { bondingPctOf } from "@/lib/clip-studio";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -2964,6 +2970,10 @@ function DockTokenSemiRedesign({
     () => FAKE_SIGMA_LAUNCHES.find((f) => f.mint === l.mint),
     [l.mint]
   );
+  // ATH for the bonding bar's graduated face: real rows carry athUsd: null
+  // (no aggregate indexed — the bar then hides the value, never invents
+  // one); fixtures show their own figure, exactly what the room displays.
+  const bondingAthUsd = l.athUsd ?? fixtureLaunch?.athUsd ?? null;
   const creatorIsLive =
     c.handle != null &&
     liveRoomCtl != null &&
@@ -3655,9 +3665,59 @@ function DockTokenSemiRedesign({
                a side only writes the shared ⚡ store; mode is part of the
                arm key, so a flip DISARMS an armed bolt (never re-arms). */}
         <div
-          className="mx-2 flex h-10 shrink-0 items-center justify-end gap-1.5"
+          className="mx-2 flex h-10 shrink-0 items-center justify-between gap-3"
           data-testid="dock-semi-button-band"
         >
+          {/* Bonding curve / ATH — the live room's mechanic, BAR ONLY
+              (founder round 17: no label above, no SOL text below, ~18%
+              shorter so the band reads cohesive). Skins are BondingBar's
+              verbatim: green curve fill with the live %, gold full bar +
+              real ATH value once graduated (never a fabricated high).
+              portalBursts=false — the milestone portal aims at the TV2
+              header and would paint over this modal. */}
+          <div
+            className="flex min-w-0 max-w-[250px] flex-1 items-center gap-2.5"
+            data-testid="dock-semi-bonding"
+          >
+            <div className="min-w-0 flex-1">
+              <BondingCurveBar
+                seed={l.mint}
+                metrics={null}
+                progress={
+                  l.phase === "graduated" ? 100 : bondingPctOf(l)
+                }
+                showPercent
+                sparkler
+                loop={false}
+                portalBursts={false}
+                percentClassName={
+                  l.phase === "graduated"
+                    ? "hidden"
+                    : "w-12 shrink-0 text-right text-[14px] font-bold tabular-nums text-white"
+                }
+                barClassName="rounded-full h-[11px] border-transparent bg-[#242824]"
+                fillStyle={
+                  l.phase === "graduated"
+                    ? {
+                        background:
+                          "linear-gradient(90deg, #a16207 0%, #eab308 55%, #fde047 100%)",
+                      }
+                    : {
+                        background:
+                          "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
+                      }
+                }
+              />
+            </div>
+            {l.phase === "graduated" &&
+              bondingAthUsd != null &&
+              bondingAthUsd > 0 && (
+                <span className="shrink-0 text-[14px] font-bold tabular-nums text-white">
+                  {fmtUsdCompact(bondingAthUsd)}
+                </span>
+              )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
           {(["buy", "sell"] as const).map((m) => {
             const active = quickBuy.mode === m;
             return (
@@ -3683,6 +3743,7 @@ function DockTokenSemiRedesign({
               </button>
             );
           })}
+          </div>
         </div>
 
         {/* ── 3. The chart — now the live room's OWN ChartSurface, mounted
