@@ -17,6 +17,10 @@ import {
 } from "@/components/launchpad/fakeLaunches";
 import { fakeLaunchToTv2Token } from "@/components/launchpad/fakeLaunchToTv2Token";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
+import {
+  LiveRoomProvider,
+  LiveRoomHost,
+} from "@/components/liveroom/LiveRoomController";
 import { cn } from "@/lib/utils";
 
 // Fixture rows ship without banner art, but the redesign's headline feature
@@ -42,6 +46,11 @@ export function DockSemiPreviewClient() {
   }, [launch]);
 
   return (
+    // LiveRoomProvider + Host: the LIVE pill's openRoom needs the app's
+    // room controller. No dock slot registers in this sandbox, so the
+    // controller's own fallback presents the room as the MODAL surface —
+    // fine for judging the pill; judge the true dock flip in the real app.
+    <LiveRoomProvider>
     <main
       className="min-h-screen w-full flex flex-col items-center justify-center gap-4 py-8 px-4"
       style={{ background: "#0b0b0b" }}
@@ -87,6 +96,8 @@ export function DockSemiPreviewClient() {
           </DiamondRewardsProvider>
         </div>
       </div>
+      <LiveRoomHost currentUser={null} />
     </main>
+    </LiveRoomProvider>
   );
 }

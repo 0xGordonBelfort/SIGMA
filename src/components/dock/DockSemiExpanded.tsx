@@ -294,6 +294,15 @@ import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { CreatorSubscribeModal } from "@/components/profile/CreatorSubscribeModal";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+// Round 16 — the LIVE pill's two halves: the canonical liveness signal
+// (useLiveRooms 30s poller + the fixture flag for the demo cohort) and the
+// controller call that flips the docking station to the ONE persistent live
+// room. LiveRoomController only type-imports/dynamic-imports the room, so
+// this static import closes no module cycle.
+import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
+import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -2939,6 +2948,52 @@ function DockTokenSemiRedesign({
   const rewards = useDiamondRewards();
   const sessionDiamonds = rewards?.bonus ?? 0;
 
+  /* ── LIVE pill (founder round 16) ──────────────────────────────────
+     "Is the creator live?" is re-derived from mint + handle because
+     entryToTv2Token drops the fixture's isLive: the REAL signal is
+     useLiveRooms (LIVE Stream rows featuring this mint, hosted by this
+     creator); the DEMO signal is FakeSigmaLaunch.isLive recovered by mint
+     lookup (exactly 3 live fixtures). Clicking flips the docking station
+     to the persistent live room instantly — openRoom(id, {surface:
+     "dock"}), the LiveSpacesModule/TopBar join convention. The semi view
+     stays MOUNTED (AppShell CSS-hides the dock shell behind the room and
+     restores it on minimize) — never clear the override here. */
+  const liveRoomCtl = useOptionalLiveRoom();
+  const liveInfo = useLiveRooms(l.mint, c.handle);
+  const fixtureLaunch = useMemo(
+    () => FAKE_SIGMA_LAUNCHES.find((f) => f.mint === l.mint),
+    [l.mint]
+  );
+  const creatorIsLive =
+    c.handle != null &&
+    liveRoomCtl != null &&
+    (liveInfo.creatorLive || (DEMO_MODE && !!fixtureLaunch?.isLive));
+  const joinCreatorSpace = useCallback(() => {
+    if (!c.handle || !liveRoomCtl) return;
+    // Real cuid when a LIVE Stream row exists; the space-<handle> demo id
+    // otherwise. NEVER the fixture's "sigma-live-*" id — those are not
+    // Stream rows and would fire doomed /api/streams/* fetches.
+    liveRoomCtl.openRoom(
+      liveInfo.creatorStreamId ?? `space-${c.handle}`,
+      {
+        surface: "dock",
+        meta: {
+          title: `@${c.handle}'s space`,
+          hostName:
+            fixtureLaunch?.mockHost?.displayName ?? c.displayName ?? c.handle,
+          hostUsername: c.handle,
+          hostAvatarUrl:
+            fixtureLaunch?.mockHost?.avatarUrl ?? c.avatarUrl ?? null,
+          ...(liveInfo.totalListeners
+            ? { listenerCount: liveInfo.totalListeners }
+            : DEMO_MODE
+              ? { listenerCount: demoRoomListeners(l.mint, l.marketCapUsd) }
+              : {}),
+        },
+      }
+    );
+  }, [c.handle, c.displayName, c.avatarUrl, liveRoomCtl, liveInfo, fixtureLaunch, l.mint, l.marketCapUsd]);
+
   /* ── Quick Buy bolt (founder round 12) ─────────────────────────────
      Σ in the footer arms (tap 1) and swaps to the ⚡; the bolt's second
      tap fires the buy or sell per the ⚡ panel / the Buy-Sell pair in the
@@ -3380,6 +3435,28 @@ function DockTokenSemiRedesign({
               )
             ) : (
               <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
+            )}
+            {/* LIVE pill — top-left of the banner (founder round 16):
+                borderless black-gradient rectangle, pulsating green dot;
+                one click flips the docking station to the creator's live
+                room instantly. */}
+            {creatorIsLive && (
+              <div className="absolute left-2 top-2">
+                <button
+                  type="button"
+                  onClick={joinCreatorSpace}
+                  data-testid="dock-semi-live-pill"
+                  aria-label={`@${c.handle} is live — open their space`}
+                  title={`@${c.handle} is live — open their space`}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-gradient-to-r from-black/90 to-black/55 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-white transition hover:from-black hover:to-black/70 active:scale-95"
+                >
+                  <span className="relative flex h-2 w-2" aria-hidden>
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
+                  </span>
+                  LIVE
+                </button>
+              </div>
             )}
             {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
                 chrome ExpandButton ships so the pair reads as one control
