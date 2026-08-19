@@ -2528,6 +2528,33 @@ function DockTokenSemiRedesign({
   const [tab, setTab] = useState<"callouts" | "trades">("trades");
   const [range, setRange] = useState<DockRange>("1D");
 
+  // ♥/◆ metrics (founder round 3) — the SAME machinery the engagement bar
+  // uses: useCardEngagement owns the hearted state + the /api/cue-hearts
+  // write, and onHeart's {heartRect, diamondRect} pair is what launches the
+  // DiamondRewards flight (the "diamond explosion") from the ♥ onto the ◆.
+  const engagementItems = useMemo(
+    () => [
+      {
+        id: l.mint,
+        hearts: seedHearts(l.mint),
+        diamonds: seedDiamonds(l.mint),
+      },
+    ],
+    [l.mint]
+  );
+  const { heartsOf, isHearted, onHeart, toastPortal } =
+    useCardEngagement(engagementItems);
+  const hearts = heartsOf(l.mint, engagementItems[0].hearts);
+  const hearted = isHearted(l.mint);
+  const heartRef = useRef<HTMLSpanElement>(null);
+  const diamondRef = useRef<HTMLSpanElement>(null);
+  // Session ◆ — the same useDiamondRewards().bonus quantity the bordered
+  // DockTokenDiamondChip showed (and the left rail's PTS counter shows);
+  // round 3 renders it borderless. Hearting bumps it via the reward bus,
+  // so the flight lands on a number that actually moves.
+  const rewards = useDiamondRewards();
+  const sessionDiamonds = rewards?.bonus ?? 0;
+
   // The token's own banner leads; a creator banner is the only honest
   // stand-in. Neither → the profile page's gradient fallback.
   const bannerUrl = l.bannerUrl ?? c.bannerUrl;
@@ -2541,10 +2568,13 @@ function DockTokenSemiRedesign({
         style={frameH != null ? { height: frameH } : undefined}
         data-testid="dock-semi-token"
       >
-        {/* ── 1. Banner + avatar header (ProfileHeader grammar). px-2:
-               the surface is full-bleed but the bordered banner plate keeps
-               a slim inset (founder round 2: only the banner + avatar keep
-               their borders). ─────────────────────────────────────────── */}
+        {/* ── 1. Banner + avatar header (founder round 3). ProfileHeader's
+               plate + half-over avatar stay, but every border is now the
+               modal's one thin white hairline (border-white/10 — the thick
+               ring-4 is gone), ⤢/✕ overlay the banner's top-right, ◆+♥
+               metrics sit at the band's right directly below the banner,
+               and the name moved to the avatar's RIGHT with a bolder
+               $TICKER · @handle · age line under it. ─────────────────── */}
         <div className="shrink-0 px-2">
           <div className="relative w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-800 aspect-[3/1]">
             {bannerUrl ? (
@@ -2570,31 +2600,11 @@ function DockTokenSemiRedesign({
             ) : (
               <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
             )}
-          </div>
-          {/* Stagger band — avatar exactly half over the banner edge
-              (h-24 avatar, -mt-12), controls right on the same band. */}
-          <div className="flex items-end justify-between gap-3">
-            <div className="relative -mt-12 ml-2 shrink-0">
-              <div className="rounded-2xl ring-4 ring-ink-900">
-                {l.imageUrl ? (
-                  <Avatar
-                    src={l.imageUrl}
-                    alt={l.name}
-                    size={96}
-                    className="!rounded-2xl"
-                  />
-                ) : (
-                  <span
-                    aria-hidden
-                    className="flex h-24 w-24 items-center justify-center rounded-2xl bg-ink-900 text-[40px]"
-                  >
-                    {l.emoji}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="pt-3 flex items-center gap-2">
-              <DockTokenDiamondChip />
+            {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
+                chrome ExpandButton ships so the pair reads as one control
+                set (founder: "put a thin border around the X button so it
+                matches the expand button"). */}
+            <div className="absolute right-2 top-2 flex items-center gap-2">
               <ExpandButton onExpand={onExpand} />
               {onClose && (
                 <button
@@ -2602,36 +2612,123 @@ function DockTokenSemiRedesign({
                   onClick={onClose}
                   aria-label="Close"
                   title="Close"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-400 transition hover:text-white"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
                 >
                   <X size={14} />
                 </button>
               )}
             </div>
           </div>
-          {/* Name + meta — beneath the staggered avatar (profile order). */}
-          <div className="mt-3 ml-2 min-w-0">
-            <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold leading-tight">
-              <span className="truncate">{l.name}</span>
-              <DockTokenCurveChip token={token} />
-            </h1>
-            <div className="mt-0.5">
-              <DockProvenance
-                lead={`$${l.ticker}`}
-                avatarUrl={c.avatarUrl}
-                handle={c.handle ?? tv2ShortAddr(c.wallet ?? l.creator)}
-                handleTitle={c.wallet}
-                when={tv2Ago(l.launchedAt).replace(" ago", "")}
-                whenTitle={new Date(l.launchedAt).toLocaleString()}
-              />
+          {/* Stagger band — avatar half over the banner edge (h-24, -mt-12),
+              name to its RIGHT below the banner, ◆+♥ at the band's right. */}
+          <div className="flex items-end justify-between gap-3">
+            <div className="flex min-w-0 items-end gap-3">
+              <div className="relative -mt-12 ml-2 shrink-0">
+                <div className="rounded-2xl border border-white/10">
+                  {l.imageUrl ? (
+                    <Avatar
+                      src={l.imageUrl}
+                      alt={l.name}
+                      size={96}
+                      className="!rounded-2xl"
+                    />
+                  ) : (
+                    <span
+                      aria-hidden
+                      className="flex h-24 w-24 items-center justify-center rounded-2xl bg-ink-900 text-[40px]"
+                    >
+                      {l.emoji}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="min-w-0 pb-0.5">
+                <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold leading-tight">
+                  <span className="truncate">{l.name}</span>
+                  <DockTokenCurveChip token={token} />
+                </h1>
+                {/* Bolder, brighter take on the DockProvenance line (its
+                    10px/ink-500 grammar read too faint here — founder). Same
+                    facts, same honesty chain: handle is c.handle or the
+                    SHORT wallet, never l.creator (see DockTokenSemiView's
+                    burn note). */}
+                <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] font-extrabold leading-tight">
+                  <span className="shrink-0 text-ink-200">${l.ticker}</span>
+                  <span className="shrink-0 text-ink-600">·</span>
+                  {c.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={c.avatarUrl}
+                      alt=""
+                      aria-hidden
+                      loading="lazy"
+                      decoding="async"
+                      className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
+                    />
+                  ) : null}
+                  <span
+                    className="truncate text-amber-300"
+                    title={c.wallet}
+                  >
+                    @{c.handle ?? tv2ShortAddr(c.wallet ?? l.creator)}
+                  </span>
+                  <span className="shrink-0 text-ink-600">·</span>
+                  <span
+                    className="shrink-0 text-ink-400"
+                    title={new Date(l.launchedAt).toLocaleString()}
+                  >
+                    {tv2Ago(l.launchedAt).replace(" ago", "")}
+                  </span>
+                </div>
+              </div>
+            </div>
+            {/* ◆ + ♥ — directly below the banner's bottom-right corner. The
+                ♥ is the engagement bar's own EngagementButton on the same
+                useCardEngagement write path; its reward flight lands on the
+                borderless session-◆ beside it. */}
+            <div className="flex shrink-0 items-center gap-2.5 self-start pt-2 pr-1">
+              <span
+                ref={diamondRef}
+                className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
+                title="Diamonds you have earned this session — the same running total the PTS counter in the left rail is showing."
+                data-testid="dock-semi-header-diamonds"
+              >
+                <DiamondGlyph size={12} glow />
+                {sessionDiamonds > 0 ? sessionDiamonds : "0"}
+              </span>
+              <span ref={heartRef} className="relative inline-flex">
+                <EngagementButton
+                  icon={
+                    <Heart
+                      size={13}
+                      className={hearted ? "fill-rose-400 text-rose-400" : ""}
+                      strokeWidth={2}
+                    />
+                  }
+                  count={hearts}
+                  active={hearted}
+                  activeClass="text-rose-300"
+                  label={hearted ? "Unheart" : "Heart"}
+                  onClick={() =>
+                    onHeart(l.mint, {
+                      heartRect:
+                        heartRef.current?.getBoundingClientRect() ?? null,
+                      diamondRect:
+                        diamondRef.current?.getBoundingClientRect() ?? null,
+                    })
+                  }
+                  compact
+                />
+              </span>
             </div>
           </div>
         </div>
 
         {/* ── 2. Trades | Callouts — deliberately SHORT. De-carded
                (founder round 2): a full-bleed band on the surface itself,
-               hairline strip divider only — no inner ring. ─────────────── */}
-        <div className="shrink-0 overflow-hidden">
+               founder round 3: boxed again in the modal's thin white
+               hairline (rounded, inset) so the band is not full bleed. ── */}
+        <div className="mx-2 shrink-0 overflow-hidden rounded-xl border border-white/10">
           <div className="flex items-center gap-1 border-b border-ink-800/60 px-2 py-1.5">
             {(
               [
@@ -2710,6 +2807,7 @@ function DockTokenSemiRedesign({
             bottomInset={0}
           />
         </div>
+        {toastPortal}
       </div>
     </Tv2TokenProvider>
   );
