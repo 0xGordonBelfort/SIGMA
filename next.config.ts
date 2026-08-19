@@ -30,6 +30,12 @@ const nextConfig: NextConfig = {
   // silently reverts, a page that won't compile). Set NEXT_DIST_DIR per port
   // and each server gets its own build output.
   distDir: process.env.NEXT_DIST_DIR || ".next",
+  // Worktree dev servers symlink node_modules back into the main checkout;
+  // Turbopack refuses symlinks that resolve outside its inferred root, so the
+  // worktree launcher widens the root to the common parent via this env var.
+  ...(process.env.NEXT_TURBOPACK_ROOT
+    ? { turbopack: { root: process.env.NEXT_TURBOPACK_ROOT } }
+    : {}),
   reactStrictMode: true,
   images: {
     formats: ["image/avif", "image/webp"],

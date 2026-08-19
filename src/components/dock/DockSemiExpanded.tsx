@@ -286,6 +286,10 @@ import {
   TraderRowComponent,
 } from "@/components/prediction-markets/PredictionPageRightRail";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
+import { CalloutsList } from "@/components/launchpad/CalloutsList";
+import { RecentTradesBody } from "@/components/launchpad/TradingDataPanel";
+import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
+import { Avatar } from "@/components/ui/Avatar";
 
 /** The V2 column's card plate (TradeViewV2's CARD constant, restated —
  *  it isn't exported and importing a string wouldn't survive review
@@ -2488,6 +2492,224 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
    raised/target in the tooltip), so the view is phase-invariant and the
    fact survived. See the note at that strip. */
 
+/* ─────────────────────────────────────────────────────────────────────
+ * REDESIGN (feat/dock-semi-redesign, founder spec 2026-08-19): the TOKEN
+ * semi-expanded layout rebuilt as
+ *   1. the Profile page's banner + avatar header (ProfileHeader's exact
+ *      grammar: rounded-2xl aspect-[3/1] plate, 96px squared avatar half
+ *      over the banner edge via -mt-12, ring-4 ring-ink-900),
+ *   2. a SHORT Callouts | Buys & Sells tab card (the live CalloutsList +
+ *      RecentTradesBody components, not lookalikes),
+ *   3. the chart as THE flex-1 child, mounted the way the Live Spaces room
+ *      mounts this same card (hideHeader + mcapPriceChange strip at lg —
+ *      MCap lives in the bottom strip, printed once), pills kept because
+ *      this surface has no ChartSurface arrow tool to hand the window to,
+ *   4. the Live Room's five-button LiveActionBar pinned at the very
+ *      bottom — navigational placeholders this round; the founder defines
+ *      each button's job next round.
+ * Pre-Sales and Predictions keep their shipped layouts untouched:
+ * DockTokenSemiView delegates here only when the row is NOT a pre-sale.
+ * ──────────────────────────────────────────────────────────────────── */
+const SEMI_NOOP = () => {};
+
+function DockTokenSemiRedesign({
+  token,
+  onExpand,
+  onClose,
+}: {
+  token: Tv2TokenData;
+  onExpand: () => void;
+  onClose?: () => void;
+}) {
+  const l = token.launch;
+  const c = token.creator;
+  const frameRef = useRef<HTMLDivElement>(null);
+  const frameH = useDockFrameHeight(frameRef);
+  const [tab, setTab] = useState<"callouts" | "trades">("callouts");
+  const [range, setRange] = useState<DockRange>("1D");
+
+  // The token's own banner leads; a creator banner is the only honest
+  // stand-in. Neither → the profile page's gradient fallback.
+  const bannerUrl = l.bannerUrl ?? c.bannerUrl;
+  const bannerIsVideo = l.bannerUrl != null && l.bannerMediaType === "video";
+
+  return (
+    <Tv2TokenProvider value={token}>
+      <div
+        ref={frameRef}
+        className={cn("flex min-h-0 flex-col gap-1.5 py-1.5", DOCK_FRAME_H)}
+        style={frameH != null ? { height: frameH } : undefined}
+        data-testid="dock-semi-token"
+      >
+        {/* ── 1. Banner + avatar header (ProfileHeader grammar) ─────── */}
+        <div className="shrink-0">
+          <div className="relative w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-800 aspect-[3/1]">
+            {bannerUrl ? (
+              bannerIsVideo ? (
+                <video
+                  src={bannerUrl}
+                  autoPlay
+                  muted
+                  loop
+                  playsInline
+                  aria-hidden
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={bannerUrl}
+                  alt=""
+                  aria-hidden
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+              )
+            ) : (
+              <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
+            )}
+          </div>
+          {/* Stagger band — avatar exactly half over the banner edge
+              (h-24 avatar, -mt-12), controls right on the same band. */}
+          <div className="flex items-end justify-between gap-3">
+            <div className="relative -mt-12 ml-2 shrink-0">
+              <div className="rounded-2xl ring-4 ring-ink-900">
+                {l.imageUrl ? (
+                  <Avatar
+                    src={l.imageUrl}
+                    alt={l.name}
+                    size={96}
+                    className="!rounded-2xl"
+                  />
+                ) : (
+                  <span
+                    aria-hidden
+                    className="flex h-24 w-24 items-center justify-center rounded-2xl bg-ink-900 text-[40px]"
+                  >
+                    {l.emoji}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="pt-3 flex items-center gap-2">
+              <DockTokenDiamondChip />
+              <ExpandButton onExpand={onExpand} />
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close"
+                  title="Close"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-400 transition hover:text-white"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+          {/* Name + meta — beneath the staggered avatar (profile order). */}
+          <div className="mt-3 ml-2 min-w-0">
+            <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold leading-tight">
+              <span className="truncate">{l.name}</span>
+              <DockTokenCurveChip token={token} />
+            </h1>
+            <div className="mt-0.5">
+              <DockProvenance
+                lead={`$${l.ticker}`}
+                avatarUrl={c.avatarUrl}
+                handle={c.handle ?? tv2ShortAddr(c.wallet ?? l.creator)}
+                handleTitle={c.wallet}
+                when={tv2Ago(l.launchedAt).replace(" ago", "")}
+                whenTitle={new Date(l.launchedAt).toLocaleString()}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* ── 2. Callouts | Buys & Sells — deliberately SHORT ───────── */}
+        <div className={cn(CARD, "shrink-0 overflow-hidden")}>
+          <div className="flex items-center gap-1 border-b border-ink-800/60 px-2 py-1.5">
+            {(
+              [
+                ["callouts", "Callouts"],
+                ["trades", "Buys & Sells"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                aria-pressed={tab === key}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide transition",
+                  tab === key
+                    ? "border-ink-700 bg-white/[0.06] text-white"
+                    : "border-transparent text-ink-400 hover:text-ink-200"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {/* Both lists are h-full + overflow-y-auto — the fixed box below
+              is what keeps this section short. */}
+          <div className="h-[124px] min-h-0">
+            {tab === "callouts" ? (
+              <CalloutsList launch={l} />
+            ) : (
+              <RecentTradesBody launch={l} />
+            )}
+          </div>
+        </div>
+
+        {/* ── 3. THE flex-1 child: the chart, live-room mount. hideHeader
+               also swallows the header's DockRangePills, so the window
+               control floats over the chart's top-right instead (the same
+               move the room makes with ChartSurface's top-left arrow tool —
+               one chart, one time selector). ───────────────────────────── */}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <DockTokenChartCard
+            token={token}
+            hideHeader
+            hideRangePills
+            range={range}
+            onRangeChange={setRange}
+            stripMetrics="mcapPriceChange"
+            stripSize="lg"
+          />
+          <div className="absolute right-2 top-1.5 z-10">
+            <DockRangePills value={range} onChange={setRange} />
+          </div>
+        </div>
+
+        {/* ── 4. Live Room five-button bar, pinned at the very bottom.
+               76 = LiveActionBar's ACTION_BAR_PX; bottomInset 0 makes the
+               absolute band fill this wrapper exactly. ───────────────── */}
+        <div className="relative shrink-0" style={{ height: 76 }}>
+          <LiveActionBar
+            isHost={false}
+            micOn={false}
+            toggleMic={SEMI_NOOP}
+            myRequestPending={false}
+            toggleSpeakRequest={SEMI_NOOP}
+            viewMode="AUDIO"
+            onOpenChat={SEMI_NOOP}
+            onOpenSuperChat={SEMI_NOOP}
+            onOpenCreateClip={SEMI_NOOP}
+            onOpenPresale={SEMI_NOOP}
+            onOpenDecks={SEMI_NOOP}
+            onEmojiReact={SEMI_NOOP}
+            spamMode="off"
+            onCycleSpamMode={SEMI_NOOP}
+            onHeart={SEMI_NOOP}
+            transparent
+            bottomInset={0}
+          />
+        </div>
+      </div>
+    </Tv2TokenProvider>
+  );
+}
+
 export function DockTokenSemiView({
   token,
   presale = false,
@@ -2510,6 +2732,13 @@ export function DockTokenSemiView({
   // A pre-sale has no trade history to chart — treat the tab's flag and
   // the row's own phase as equivalent signals.
   const isPresale = presale || l.phase === "presale";
+  // REDESIGN branch (see DockTokenSemiRedesign above): every non-pre-sale
+  // token gets the new layout; pre-sales continue into the shipped JSX.
+  if (!isPresale) {
+    return (
+      <DockTokenSemiRedesign token={token} onExpand={onExpand} onClose={onClose} />
+    );
+  }
   const c = token.creator;
   // ── Round 43: the identity SUB row collapsed into the META line. ───
   // It used to be its own 14px row under the title reading
