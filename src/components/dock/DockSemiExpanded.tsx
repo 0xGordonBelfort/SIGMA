@@ -2753,8 +2753,10 @@ function DockTokenSemiRedesign({
             ))}
           </div>
           {/* Both lists are h-full + overflow-y-auto — the fixed box below
-              is what keeps this section short. */}
-          <div className="h-[124px] min-h-0">
+              is what keeps this section short. 151px = exactly THREE full
+              trade rows (50.25px pitch, measured), founder round 4: "I need
+              to see 3 eye lines of trades below the tabs." */}
+          <div className="h-[151px] min-h-0">
             {tab === "callouts" ? (
               <CalloutsList launch={l} />
             ) : (
@@ -2763,12 +2765,21 @@ function DockTokenSemiRedesign({
           </div>
         </div>
 
-        {/* ── 3. THE flex-1 child: the chart, live-room mount. hideHeader
-               also swallows the header's DockRangePills, so the window
-               control floats over the chart's top-right instead (the same
-               move the room makes with ChartSurface's top-left arrow tool —
-               one chart, one time selector). ───────────────────────────── */}
-        <div className="relative flex min-h-0 flex-1 flex-col [&>*]:rounded-none [&>*]:border-0">
+        {/* ── Reserved band (founder round 4): a gap wide enough for the
+               few RECTANGLE BUTTONS coming between the trades bubble and
+               the chart. Placeholder space only this round — the buttons
+               land here next. ─────────────────────────────────────────── */}
+        <div className="h-10 shrink-0" data-testid="dock-semi-button-band" />
+
+        {/* ── 3. The chart below the button band, taking the REMAINING
+               space (shorter now that the trades box + band sit above it).
+               Round 4: boxed in the modal's thin white hairline with
+               rounded corners, inset like the tabs box — the wrapper
+               selectors restyle DockTokenChartCard's own card ring without
+               touching the shipped component. hideHeader still swallows
+               DockRangePills, so the window control floats over the
+               chart's top-right (one chart, one time selector). ────────── */}
+        <div className="relative mx-2 flex min-h-0 flex-1 flex-col [&>*]:rounded-xl [&>*]:border [&>*]:border-white/10">
           <DockTokenChartCard
             token={token}
             hideHeader
