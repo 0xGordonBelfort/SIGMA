@@ -373,7 +373,7 @@ function MessageRow({
               (founder 2026-08-18). HOLLOW until the viewer hearts it.
               Local flutter per tap; every 25th room tap fires the
               app-wide explosion (see heartMessage). */}
-          <span className="absolute -bottom-2 -right-1.5">
+          <span className="absolute -bottom-2.5 -right-2">
           <span className="relative">
           <button
             type="button"
@@ -395,14 +395,14 @@ function MessageRow({
                 : `Heart this message${hearts > 0 ? ` (${hearts})` : ""} — hold for reactions`
             }
             className={cn(
-              "flex h-5 min-w-5 items-center gap-0.5 rounded-full border border-ink-700/70 bg-ink-900/90 px-1 text-rose-300/80 opacity-0 shadow-sm transition hover:text-rose-200 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-100",
+              "flex h-6 min-w-6 items-center gap-1 rounded-full border border-ink-700/70 bg-ink-900/90 px-1.5 text-rose-300/80 opacity-0 shadow-sm transition hover:scale-105 hover:text-rose-200 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-100",
               (hearts > 0 || hearted) && "opacity-100",
               hearted && "text-rose-200"
             )}
           >
-            <Heart size={11} fill={hearted ? "currentColor" : "none"} strokeWidth={2} />
+            <Heart size={13} fill={hearted ? "currentColor" : "none"} strokeWidth={2.25} />
             {hearts > 0 && (
-              <span className="text-[10px] font-extrabold tabular-nums">
+              <span className="text-[11px] font-extrabold tabular-nums">
                 {hearts}
               </span>
             )}
@@ -457,7 +457,7 @@ function MessageRow({
           </span>
           </span>
           {Object.keys(reactions).length > 0 && (
-            <span className={cn("mt-1.5 flex flex-wrap gap-1", mine && "justify-end lg:justify-start")}>
+            <span className={cn("mt-2.5 flex max-w-full flex-wrap gap-1 pr-9", mine && "justify-end lg:justify-start")}>
               {Object.entries(reactions).slice(0, 3).map(([emoji, count]) => (
                 <span
                   key={emoji}
