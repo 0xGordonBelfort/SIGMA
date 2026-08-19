@@ -2728,8 +2728,10 @@ function DockTokenSemiRedesign({
                (founder round 2): a full-bleed band on the surface itself,
                founder round 3: boxed again in the modal's thin white
                hairline (rounded, inset) so the band is not full bleed. ── */}
-        <div className="mx-2 shrink-0 overflow-hidden rounded-xl border border-white/10">
-          <div className="flex items-center gap-1 border-b border-ink-800/60 px-2 py-1.5">
+        <div className="mx-2 shrink-0">
+          {/* Tab buttons live OUTSIDE the box (founder round 5): the
+              hairline encloses just the metrics list below them. */}
+          <div className="flex items-center gap-1 px-2 py-1.5">
             {(
               [
                 ["trades", "Trades"],
@@ -2756,7 +2758,7 @@ function DockTokenSemiRedesign({
               is what keeps this section short. 151px = exactly THREE full
               trade rows (50.25px pitch, measured), founder round 4: "I need
               to see 3 eye lines of trades below the tabs." */}
-          <div className="h-[151px] min-h-0">
+          <div className="h-[151px] min-h-0 overflow-hidden rounded-xl border border-white/10">
             {tab === "callouts" ? (
               <CalloutsList launch={l} />
             ) : (
