@@ -186,8 +186,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Bell,
-  // Round 7 — the Follow ⇄ Subscribe rectangle's two state glyphs.
-  Check,
   Clock,
   Droplet,
   Flame,
@@ -208,7 +206,6 @@ import {
   Send,
   Star,
   TrendingUp,
-  Lock,
   UserRound,
   // 2026-08-07 — the token hero's control row (✕ at the far right, the
   // expand control to its left) that replaced the media band.
@@ -2709,17 +2706,29 @@ function DockFollowSubscribeButton({
   const RECT =
     "h-8 rounded-lg text-[12px] font-extrabold inline-flex items-center gap-1.5 transition active:scale-[0.97] disabled:opacity-60";
 
+  const [demoSubOpen, setDemoSubOpen] = useState(false);
   const onSubscribeClick = () => {
     if (fixture) {
       if (subscribed) {
+        // Clicking Subscribed un-simulates — the demo cohort's manage door.
         setStatus((prev) => (prev ? { ...prev, subscribed: false } : prev));
       } else {
-        setStatus((prev) => (prev ? { ...prev, subscribed: true } : prev));
-        showToast(<span>Demo cohort — subscription simulated.</span>);
+        // Founder round 14: subscribing goes through a small details sheet,
+        // never straight to a state flip.
+        setDemoSubOpen(true);
       }
       return;
     }
     setSubsOpen(true);
+  };
+  const confirmDemoSub = () => {
+    setStatus((prev) => (prev ? { ...prev, subscribed: true } : prev));
+    setDemoSubOpen(false);
+    showToast(
+      <span>
+        Subscribed to @{handle} — demo cohort, nothing was charged.
+      </span>
+    );
   };
 
   return (
@@ -2736,25 +2745,21 @@ function DockFollowSubscribeButton({
               : `Subscribe to @${handle}`
           }
           data-testid="dock-semi-subscribe"
+          // Same fixed width as the Follow face (founder round 14: the flip
+          // must not resize the slot) — and a PLAIN label: no icon, no
+          // price. The price lives in the sheet this opens.
+          style={{ minWidth: 102 }}
           className={cn(
             RECT,
-            "px-3",
+            "justify-center px-3",
             subscribed
               ? "border border-green-400/60 bg-green-400/10 text-green-300 hover:bg-green-400/20"
               : "bg-green-500 text-black hover:bg-green-400"
           )}
         >
-          {subscribed ? (
-            <>
-              <Check size={12} strokeWidth={3} />
-              Subscribed
-            </>
-          ) : (
-            <>
-              <Lock size={12} strokeWidth={2.5} />
-              Subscribe{status?.priceUsd != null ? ` · $${status.priceUsd}/mo` : ""}
-            </>
-          )}
+          {/* Plain labels both ways — icons pushed the face past the
+              Follow slot's 102px (founder: never wider than Follow). */}
+          {subscribed ? "Subscribed" : "Subscribe"}
         </button>
       ) : (
         <button
@@ -2788,6 +2793,77 @@ function DockFollowSubscribeButton({
         >
           {!following ? "Follow" : hovering ? "Unfollow" : "Following"}
         </button>
+      )}
+      {/* Demo-cohort subscribe sheet — a SMALL frame-scoped dialog with
+          the details + one-tap subscribe (the real cohort opens the real
+          CreatorSubscribeModal below, which owns the actual USDC flow). */}
+      {demoSubOpen && fixture && (
+        <div
+          className="absolute inset-0 z-[70] grid place-items-center bg-black/60 p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Subscribe to @${handle}`}
+          data-testid="dock-semi-demo-sub"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDemoSubOpen(false);
+          }}
+        >
+          <div className="w-full max-w-[300px] rounded-2xl border border-ink-700/70 bg-ink-900/95 p-4 shadow-[0_24px_60px_rgba(0,0,0,0.7)] backdrop-blur-sm">
+            <div className="flex items-center gap-2.5">
+              {creator.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={creator.avatarUrl}
+                  alt=""
+                  aria-hidden
+                  className="h-10 w-10 shrink-0 rounded-xl bg-ink-800 object-cover"
+                />
+              ) : (
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-ink-800 text-[16px] font-black text-ink-300">
+                  {(handle[0] ?? "?").toUpperCase()}
+                </span>
+              )}
+              <div className="min-w-0 flex-1 leading-tight">
+                <div className="truncate text-[13.5px] font-extrabold text-white">
+                  {creator.displayName ?? `@${handle}`}
+                </div>
+                <div className="truncate text-[11px] font-bold text-amber-300">
+                  @{handle}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDemoSubOpen(false)}
+                aria-label="Close"
+                title="Close"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-400 transition hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="mt-3 text-[20px] font-extrabold tabular-nums text-white">
+              ${status?.priceUsd ?? "—"}
+              <span className="ml-1 text-[12px] font-bold text-ink-400">
+                / month
+              </span>
+            </div>
+            <p className="mt-1.5 text-[11.5px] font-semibold leading-snug text-ink-300">
+              Subscriber-only posts and gated rooms from @{handle}. Billed
+              monthly in USDC — cancel anytime.
+            </p>
+            <button
+              type="button"
+              onClick={confirmDemoSub}
+              className="mt-3.5 h-9 w-full rounded-lg bg-green-500 text-[12px] font-extrabold uppercase tracking-wide text-black transition hover:bg-green-400 active:scale-[0.98]"
+              data-testid="dock-semi-demo-sub-confirm"
+            >
+              Subscribe
+            </button>
+            <p className="mt-2 text-center text-[10px] font-bold text-amber-300/80">
+              Demo cohort — simulated; nothing is charged.
+            </p>
+          </div>
+        </div>
       )}
       {(flip || subscribed) && !fixture && (
         <CreatorSubscribeModal
@@ -3350,6 +3426,14 @@ function DockTokenSemiRedesign({
               <div className="min-w-0 pb-0.5">
                 <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold leading-tight">
                   <span className="truncate">{l.name}</span>
+                  {/* Creation metric — directly right of the title
+                      (founder round 14; it closed the meta line before). */}
+                  <span
+                    className="shrink-0 text-[12px] font-extrabold text-ink-400"
+                    title={new Date(l.launchedAt).toLocaleString()}
+                  >
+                    {tv2Ago(l.launchedAt).replace(" ago", "")}
+                  </span>
                   <DockTokenCurveChip token={token} />
                 </h1>
                 {/* Bolder, brighter take on the DockProvenance line (its
@@ -3381,13 +3465,6 @@ function DockTokenSemiRedesign({
                     creatorBadges.badges.length > 0 && (
                       <BadgeRow badges={creatorBadges.badges} size={14} />
                     )}
-                  <span className="shrink-0 text-ink-600">·</span>
-                  <span
-                    className="shrink-0 text-ink-400"
-                    title={new Date(l.launchedAt).toLocaleString()}
-                  >
-                    {tv2Ago(l.launchedAt).replace(" ago", "")}
-                  </span>
                 </div>
               </div>
             </div>
