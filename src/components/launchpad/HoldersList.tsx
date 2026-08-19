@@ -32,7 +32,16 @@ interface MockHolder {
   recentDeltaPct: number | null;
 }
 
-export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
+export function HoldersList({
+  launch,
+  compact = false,
+}: {
+  launch: FakeSigmaLaunch;
+  /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
+   *  the dock semi-modal's 151px bubble shows three full eyelines with
+   *  this on. Default off: every shipped mount is byte-identical. */
+  compact?: boolean;
+}) {
   // The holder cohort is fabricated (fake @handles / wallets). Generate it
   // only in demo mode; a real beta renders an honest placeholder (below)
   // until on-chain holder indexing lands rather than impersonating holders.
@@ -58,7 +67,12 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="flex flex-col gap-1.5 px-3 py-3">
+      <div
+        className={cn(
+          "flex flex-col gap-1.5",
+          compact ? "px-2.5 py-1.5" : "px-3 py-3"
+        )}
+      >
         {holders.map((h) => {
           const handle = h.username ? `@${h.username}` : null;
           const shortWallet = `${h.wallet.slice(0, 4)}…${h.wallet.slice(-4)}`;
@@ -66,7 +80,10 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
           return (
             <div
               key={h.wallet}
-              className="flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-3.5 py-2.5"
+              className={cn(
+                "flex items-center rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors",
+                compact ? "gap-2 px-2.5 py-1" : "gap-3 px-3.5 py-2.5"
+              )}
               title={`#${h.rank} · ${h.wallet}`}
             >
               <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
@@ -80,7 +97,11 @@ export function HoldersList({ launch }: { launch: FakeSigmaLaunch }) {
                 loading="lazy"
                 decoding="async"
                 className="shrink-0 rounded-md object-cover bg-ink-900"
-                style={{ width: 40, height: 40 }}
+                style={
+                  compact
+                    ? { width: 28, height: 28 }
+                    : { width: 40, height: 40 }
+                }
               />
               {/* Identity — @handle to the LEFT of the abbreviated
                   wallet (when known), with % held on the subline. */}

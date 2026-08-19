@@ -3033,15 +3033,17 @@ function DockTokenSemiRedesign({
               </span>
             </div>
           </div>
-          {/* Both lists are h-full + overflow-y-auto — the fixed box below
-              is what keeps this section short. 151px = exactly THREE full
-              trade rows (50.25px pitch, measured), founder round 4: "I need
-              to see 3 eye lines of trades below the tabs." */}
+          {/* All three lists are h-full + overflow-y-auto — the fixed
+              151px box is what keeps this section short, and it NEVER
+              changes height (founder round 11: "do not extend or change
+              the bubble height"). Three full eyelines per metric instead
+              come from the lists' compact density variant below (Trades
+              is already 3 × 50.25px rows at this height). */}
           <div className="h-[151px] min-h-0 overflow-hidden rounded-xl border border-white/10">
             {tab === "callouts" ? (
-              <CalloutsList launch={l} />
+              <CalloutsList launch={l} compact />
             ) : tab === "holders" ? (
-              <HoldersList launch={l} />
+              <HoldersList launch={l} compact />
             ) : (
               <RecentTradesBody launch={l} />
             )}

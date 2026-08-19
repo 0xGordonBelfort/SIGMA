@@ -42,7 +42,16 @@ interface CalloutRow {
   ageLabel: string;
 }
 
-export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
+export function CalloutsList({
+  launch,
+  compact = false,
+}: {
+  launch: FakeSigmaLaunch;
+  /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
+   *  the dock semi-modal's 151px bubble shows three full eyelines with
+   *  this on. Default off: every shipped mount is byte-identical. */
+  compact?: boolean;
+}) {
   // Real read path (skipped entirely in DEMO_MODE — empty mint = no fetch).
   const { rows, loading, error } = useTv2Callouts(DEMO_MODE ? "" : launch.mint);
 
@@ -97,7 +106,12 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="flex flex-col gap-2 px-3 py-3">
+      <div
+        className={cn(
+          "flex flex-col",
+          compact ? "gap-1.5 px-2.5 py-1.5" : "gap-2 px-3 py-3"
+        )}
+      >
         {callouts.map((c) => {
           const handle = `@${c.username}`;
           const up = (c.multiple ?? 1) >= 1;
@@ -116,7 +130,10 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
           return (
             <div
               key={c.id}
-              className="rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-3.5 py-3"
+              className={cn(
+                "rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors",
+                compact ? "px-2.5 py-1" : "px-3.5 py-3"
+              )}
             >
               <div className="flex items-center gap-3">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -127,13 +144,22 @@ export function CalloutsList({ launch }: { launch: FakeSigmaLaunch }) {
                   loading="lazy"
                   decoding="async"
                   className="shrink-0 rounded-md object-cover bg-ink-900"
-                  style={{ width: 36, height: 36 }}
+                  style={
+                    compact
+                      ? { width: 26, height: 26 }
+                      : { width: 36, height: 36 }
+                  }
                 />
                 <div className="min-w-0 flex-1 flex flex-col leading-tight">
                   <span className="text-[13px] font-extrabold text-white truncate">
                     {handle}
                   </span>
-                  <span className="text-[10px] text-ink-500 tabular-nums truncate mt-1">
+                  <span
+                    className={cn(
+                      "text-[10px] text-ink-500 tabular-nums truncate",
+                      compact ? "mt-0.5" : "mt-1"
+                    )}
+                  >
                     {c.calledAtMc != null
                       ? `Called at $${formatCompact(c.calledAtMc)} MC · `
                       : "Called "}
