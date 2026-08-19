@@ -3676,7 +3676,9 @@ function DockTokenSemiRedesign({
               portalBursts=false — the milestone portal aims at the TV2
               header and would paint over this modal. */}
           <div
-            className="flex min-w-0 max-w-[250px] flex-1 items-center gap-2.5"
+            // ml-5 = the founder's 20px breathing room off the band's left
+            // edge (round 17: "so it's not hugging the left side so hard").
+            className="ml-5 flex min-w-0 max-w-[250px] flex-1 items-center gap-2.5"
             data-testid="dock-semi-bonding"
           >
             <div className="min-w-0 flex-1">
