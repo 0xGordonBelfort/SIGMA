@@ -186,6 +186,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Bell,
+  // Round 7 — the Follow ⇄ Subscribe rectangle's two state glyphs.
+  Check,
   Clock,
   Droplet,
   Flame,
@@ -206,6 +208,7 @@ import {
   Send,
   Star,
   TrendingUp,
+  Lock,
   UserRound,
   // 2026-08-07 — the token hero's control row (✕ at the far right, the
   // expand control to its left) that replaced the media band.
@@ -290,6 +293,8 @@ import { CalloutsList } from "@/components/launchpad/CalloutsList";
 import { RecentTradesBody } from "@/components/launchpad/TradingDataPanel";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { CreatorSubscribeModal } from "@/components/profile/CreatorSubscribeModal";
 
 /** The V2 column's card plate (TradeViewV2's CARD constant, restated —
  *  it isn't exported and importing a string wouldn't survive review
@@ -2512,6 +2517,234 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
  * ──────────────────────────────────────────────────────────────────── */
 const SEMI_NOOP = () => {};
 
+/* ─── Follow ⇄ Subscribe (founder round 7) ────────────────────────────
+ * The green rectangle in the banner band's bottom-right. Follow first;
+ * once the follow is secured it FLIPS to Subscribe — but only when the
+ * creator wears the verified GREEN_MATRIX badge AND has activated
+ * creator subscriptions (ProfileHeader's subsSellable grammar, read from
+ * the same two endpoints, opening the same CreatorSubscribeModal — the
+ * button and the sheet can never disagree). A live subscription outranks
+ * everything and renders Subscribed ✓ (the manage/cancel door).
+ *
+ * Honesty seams:
+ *  • creator.handle null (no Sigma user owns the launch wallet) → no
+ *    button at all; there is nothing real to follow.
+ *  • The badges probe answering 404 USER_NOT_FOUND under DEMO_MODE marks
+ *    the DEMO COHORT (fixture creators): follow flips locally, matrix +
+ *    an activated $7/$19 product are seeded per handle, and subscribe
+ *    simulates — the standard fixture-behaves-locally convention. A real
+ *    user's missing subs product (creator-subs 404) stays an honest
+ *    "sells nothing" and never seeds.
+ */
+function DockFollowSubscribeButton({
+  creator,
+  showToast,
+}: {
+  creator: Tv2TokenData["creator"];
+  showToast: (node: React.ReactNode) => void;
+}) {
+  const handle = creator.handle;
+  const [following, setFollowing] = useState(false);
+  const [followLoading, setFollowLoading] = useState(false);
+  const [hovering, setHovering] = useState(false);
+  const [subsOpen, setSubsOpen] = useState(false);
+  const [status, setStatus] = useState<{
+    fixture: boolean;
+    matrix: boolean;
+    sellable: boolean;
+    priceUsd: number | null;
+    subscribed: boolean;
+  } | null>(null);
+
+  const loadStatus = useCallback(async () => {
+    if (!handle) return;
+    try {
+      const bRes = await fetch(
+        `/api/users/${encodeURIComponent(handle)}/badges`
+      );
+      if (bRes.ok) {
+        const { badges } = (await bRes.json()) as {
+          badges?: { kind: string }[];
+        };
+        const matrix = !!badges?.some((b) => b.kind === "GREEN_MATRIX");
+        let sellable = false;
+        let priceUsd: number | null = null;
+        let subscribed = false;
+        if (matrix) {
+          const sRes = await fetch(
+            `/api/creator-subs/${encodeURIComponent(handle)}`
+          );
+          if (sRes.ok) {
+            const s = (await sRes.json()) as {
+              enabled?: boolean;
+              priceUsd?: number | null;
+              subscribed?: boolean;
+              subStatus?: string | null;
+            };
+            sellable =
+              !!s.enabled && s.subStatus !== "SELF" && s.priceUsd != null;
+            priceUsd = s.priceUsd ?? null;
+            subscribed = !!s.subscribed && s.subStatus !== "SELF";
+          }
+        }
+        setStatus({ fixture: false, matrix, sellable, priceUsd, subscribed });
+        return;
+      }
+      if (bRes.status === 404 && DEMO_MODE) {
+        const seed = [...handle].reduce((a, ch) => a + ch.charCodeAt(0), 0);
+        const matrix = seed % 2 === 0;
+        setStatus({
+          fixture: true,
+          matrix,
+          sellable: matrix,
+          priceUsd: matrix ? (seed % 3 === 0 ? 19 : 7) : null,
+          subscribed: false,
+        });
+        return;
+      }
+      setStatus({
+        fixture: false,
+        matrix: false,
+        sellable: false,
+        priceUsd: null,
+        subscribed: false,
+      });
+    } catch {
+      setStatus(null);
+    }
+  }, [handle]);
+
+  useEffect(() => {
+    void loadStatus();
+  }, [loadStatus]);
+
+  const toggleFollow = useCallback(async () => {
+    if (!handle || followLoading) return;
+    const next = !following;
+    setFollowing(next);
+    if (status?.fixture) return;
+    setFollowLoading(true);
+    try {
+      const res = await fetch(
+        `/api/users/${encodeURIComponent(handle)}/follow`,
+        { method: next ? "POST" : "DELETE" }
+      );
+      if (!res.ok) {
+        setFollowing(!next);
+        showToast(
+          <span>
+            {res.status === 401
+              ? "Sign in to follow."
+              : `Couldn't ${next ? "follow" : "unfollow"} @${handle}.`}
+          </span>
+        );
+      }
+    } catch {
+      setFollowing(!next);
+      showToast(<span>Couldn&apos;t reach Sigma. Try again.</span>);
+    } finally {
+      setFollowLoading(false);
+    }
+  }, [handle, following, followLoading, status, showToast]);
+
+  if (!handle) return null;
+
+  const subscribed = !!status?.subscribed;
+  const flip = following && !!status?.matrix && !!status?.sellable;
+  const RECT =
+    "h-8 rounded-lg text-[12px] font-extrabold inline-flex items-center gap-1.5 transition active:scale-[0.97] disabled:opacity-60";
+
+  const onSubscribeClick = () => {
+    if (status?.fixture) {
+      if (subscribed) {
+        setStatus((prev) => (prev ? { ...prev, subscribed: false } : prev));
+      } else {
+        setStatus((prev) => (prev ? { ...prev, subscribed: true } : prev));
+        showToast(<span>Demo cohort — subscription simulated.</span>);
+      }
+      return;
+    }
+    setSubsOpen(true);
+  };
+
+  return (
+    <>
+      {subscribed || flip ? (
+        <button
+          type="button"
+          onClick={onSubscribeClick}
+          aria-haspopup={status?.fixture ? undefined : "dialog"}
+          aria-expanded={status?.fixture ? undefined : subsOpen}
+          title={
+            subscribed
+              ? "Manage or cancel your subscription"
+              : `Subscribe to @${handle}`
+          }
+          data-testid="dock-semi-subscribe"
+          className={cn(
+            RECT,
+            "px-3",
+            subscribed
+              ? "border border-green-400/60 bg-green-400/10 text-green-300 hover:bg-green-400/20"
+              : "bg-green-500 text-black hover:bg-green-400"
+          )}
+        >
+          {subscribed ? (
+            <>
+              <Check size={12} strokeWidth={3} />
+              Subscribed
+            </>
+          ) : (
+            <>
+              <Lock size={12} strokeWidth={2.5} />
+              Subscribe{status?.priceUsd != null ? ` · $${status.priceUsd}/mo` : ""}
+            </>
+          )}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void toggleFollow()}
+          onMouseEnter={() => setHovering(true)}
+          onMouseLeave={() => setHovering(false)}
+          disabled={followLoading}
+          aria-pressed={following}
+          title={
+            !following
+              ? `Follow @${handle}`
+              : hovering
+                ? "Unfollow"
+                : "Following"
+          }
+          data-testid="dock-semi-follow"
+          className={cn(
+            RECT,
+            "px-4",
+            !following
+              ? "bg-green-500 text-black hover:bg-green-400"
+              : hovering
+                ? "border border-red-500/40 bg-red-500/10 text-red-400"
+                : "border border-green-300 bg-green-400/20 text-green-300"
+          )}
+        >
+          {!following ? "Follow" : hovering ? "Unfollow" : "Following"}
+        </button>
+      )}
+      {(flip || subscribed) && !status?.fixture && (
+        <CreatorSubscribeModal
+          username={handle}
+          displayName={creator.displayName}
+          avatarUrl={creator.avatarUrl}
+          open={subsOpen}
+          onClose={() => setSubsOpen(false)}
+          onChanged={() => void loadStatus()}
+        />
+      )}
+    </>
+  );
+}
+
+
 function DockTokenSemiRedesign({
   token,
   onExpand,
@@ -2542,7 +2775,7 @@ function DockTokenSemiRedesign({
     ],
     [l.mint]
   );
-  const { heartsOf, isHearted, onHeart, toastPortal } =
+  const { heartsOf, isHearted, onHeart, showToast, toastPortal } =
     useCardEngagement(engagementItems);
   const hearts = heartsOf(l.mint, engagementItems[0].hearts);
   const hearted = isHearted(l.mint);
@@ -2620,8 +2853,10 @@ function DockTokenSemiRedesign({
             </div>
           </div>
           {/* Stagger band — avatar half over the banner edge (h-24, -mt-12),
-              name to its RIGHT below the banner. */}
-          <div className="flex items-end gap-3">
+              name to its RIGHT below the banner, Follow ⇄ Subscribe at the
+              band's right directly below the banner (founder round 7 — the
+              slot ◆+♥ held before they moved to the tab strip). */}
+          <div className="flex items-end justify-between gap-3">
             <div className="flex min-w-0 items-end gap-3">
               <div className="relative -mt-12 ml-2 shrink-0">
                 <div className="rounded-2xl border border-white/10">
@@ -2681,6 +2916,9 @@ function DockTokenSemiRedesign({
                   </span>
                 </div>
               </div>
+            </div>
+            <div className="shrink-0 self-start pt-2 pr-1">
+              <DockFollowSubscribeButton creator={c} showToast={showToast} />
             </div>
           </div>
         </div>
