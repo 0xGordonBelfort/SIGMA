@@ -282,14 +282,20 @@ export function BadgeRow({
   // "Δ · gold · Δ": the founder's custom image (a Δ), then the gold check,
   // then the team Δ. Two deltas, and a delta BEFORE the gold check.
   //
-  // Rule: the gold check always leads, then up to MAX_DELTAS Δ-family marks,
-  // then anything else. Still at most ONE gold check — a founder who also owns
-  // an org can carry two goldCheck sources and only the first may render.
-  // The Δ bucket is no longer one-only (platform grants stack with a paid
-  // seat), but it stays a single ORDERED bucket so a Δ can never jump ahead of
-  // the gold check the way it did in that regression.
+  // Rule: the CHECK badges lead — the gold check first, then the matrix
+  // seal — and the Δ family always comes after them (founder 2026-08-19:
+  // "delta badges always come second, placed after the green matrix badge
+  // or the gold check badge"), then anything else. Still at most ONE gold
+  // check — a founder who also owns an org can carry two goldCheck sources
+  // and only the first may render. The Δ bucket is no longer one-only
+  // (platform grants stack with a paid seat), but it stays a single ORDERED
+  // bucket so a Δ can never jump ahead of the checks the way it did in that
+  // regression.
   const ordered = (() => {
     const gold = badges.filter((b) => b.goldCheck);
+    const matrix = badges.filter(
+      (b) => !b.goldCheck && b.kind === "GREEN_MATRIX"
+    );
     const family = badges.filter((b) => !b.goldCheck && isDeltaFamily(b));
     // Granted platform Δs lead the family: when the cap (or a call site's
     // `max`) clips the row, the platform mark is the one worth keeping over a
@@ -299,9 +305,12 @@ export function BadgeRow({
       ...family.filter((b) => b.kind === "PLATFORM_DELTA"),
       ...family.filter((b) => b.kind === "DELTA"),
     ]).slice(0, MAX_DELTAS);
-    const rest = badges.filter((b) => !b.goldCheck && !isDeltaFamily(b));
+    const rest = badges.filter(
+      (b) => !b.goldCheck && !isDeltaFamily(b) && b.kind !== "GREEN_MATRIX"
+    );
     return dedupeBadges([
       ...(gold.length ? [gold[0]] : []),
+      ...matrix,
       ...deltas,
       ...rest,
     ]);

@@ -3312,18 +3312,20 @@ function DockTokenSemiRedesign({
               badgeUrl: null,
               goldCheck: true,
             });
-          if (seed % 3 === 0)
-            badges.push({
-              kind: "DELTA",
-              orgSlug: "_demo_org",
-              orgName: "Sigma Labs",
-              badgeUrl: null,
-            });
           if (seed % 2 === 0)
             badges.push({
               kind: "GREEN_MATRIX",
               orgSlug: "_matrix",
               orgName: "Matrix subscriber",
+              badgeUrl: null,
+            });
+          // Δ always AFTER the check badges (founder 2026-08-19) — BadgeRow
+          // canonicalizes anyway, but the seed shouldn't contradict it.
+          if (seed % 3 === 0)
+            badges.push({
+              kind: "DELTA",
+              orgSlug: "_demo_org",
+              orgName: "Sigma Labs",
               badgeUrl: null,
             });
           if (!cancelled) setCreatorBadges({ badges, fixture: true });
