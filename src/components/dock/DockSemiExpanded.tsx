@@ -296,6 +296,7 @@ import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { CreatorSubscribeModal } from "@/components/profile/CreatorSubscribeModal";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -2602,9 +2603,14 @@ const SEMI_MAX_TRADE_MARKS = 20;
  */
 function DockFollowSubscribeButton({
   creator,
+  probe,
   showToast,
 }: {
   creator: Tv2TokenData["creator"];
+  /** The parent's shared creator-badges probe — the meta line's BadgeRow
+   *  and this button's matrix gate read the SAME answer (round 13; the
+   *  button previously fetched /badges itself). null = unresolved. */
+  probe: { badges: UserBadge[]; fixture: boolean } | null;
   showToast: (node: React.ReactNode) => void;
 }) {
   const handle = creator.handle;
@@ -2612,71 +2618,56 @@ function DockFollowSubscribeButton({
   const [followLoading, setFollowLoading] = useState(false);
   const [hovering, setHovering] = useState(false);
   const [subsOpen, setSubsOpen] = useState(false);
+  const fixture = !!probe?.fixture;
+  const matrix = !!probe?.badges.some((b) => b.kind === "GREEN_MATRIX");
   const [status, setStatus] = useState<{
-    fixture: boolean;
-    matrix: boolean;
     sellable: boolean;
     priceUsd: number | null;
     subscribed: boolean;
   } | null>(null);
 
   const loadStatus = useCallback(async () => {
-    if (!handle) return;
+    if (!handle || probe == null) return;
+    if (!matrix) {
+      setStatus({ sellable: false, priceUsd: null, subscribed: false });
+      return;
+    }
+    if (fixture) {
+      // Demo cohort: an activated $7/$19 product per handle (round 7's
+      // formula, unchanged) so the flip stays reviewable.
+      const seed = [...handle].reduce((a, ch) => a + ch.charCodeAt(0), 0);
+      setStatus({
+        sellable: true,
+        priceUsd: seed % 3 === 0 ? 19 : 7,
+        subscribed: false,
+      });
+      return;
+    }
     try {
-      const bRes = await fetch(
-        `/api/users/${encodeURIComponent(handle)}/badges`
+      const sRes = await fetch(
+        `/api/creator-subs/${encodeURIComponent(handle)}`
       );
-      if (bRes.ok) {
-        const { badges } = (await bRes.json()) as {
-          badges?: { kind: string }[];
+      if (sRes.ok) {
+        const s = (await sRes.json()) as {
+          enabled?: boolean;
+          priceUsd?: number | null;
+          subscribed?: boolean;
+          subStatus?: string | null;
         };
-        const matrix = !!badges?.some((b) => b.kind === "GREEN_MATRIX");
-        let sellable = false;
-        let priceUsd: number | null = null;
-        let subscribed = false;
-        if (matrix) {
-          const sRes = await fetch(
-            `/api/creator-subs/${encodeURIComponent(handle)}`
-          );
-          if (sRes.ok) {
-            const s = (await sRes.json()) as {
-              enabled?: boolean;
-              priceUsd?: number | null;
-              subscribed?: boolean;
-              subStatus?: string | null;
-            };
-            sellable =
-              !!s.enabled && s.subStatus !== "SELF" && s.priceUsd != null;
-            priceUsd = s.priceUsd ?? null;
-            subscribed = !!s.subscribed && s.subStatus !== "SELF";
-          }
-        }
-        setStatus({ fixture: false, matrix, sellable, priceUsd, subscribed });
-        return;
-      }
-      if (bRes.status === 404 && DEMO_MODE) {
-        const seed = [...handle].reduce((a, ch) => a + ch.charCodeAt(0), 0);
-        const matrix = seed % 2 === 0;
         setStatus({
-          fixture: true,
-          matrix,
-          sellable: matrix,
-          priceUsd: matrix ? (seed % 3 === 0 ? 19 : 7) : null,
-          subscribed: false,
+          sellable:
+            !!s.enabled && s.subStatus !== "SELF" && s.priceUsd != null,
+          priceUsd: s.priceUsd ?? null,
+          subscribed: !!s.subscribed && s.subStatus !== "SELF",
         });
         return;
       }
-      setStatus({
-        fixture: false,
-        matrix: false,
-        sellable: false,
-        priceUsd: null,
-        subscribed: false,
-      });
+      // 404 = this account honestly sells nothing (the profile's reading).
+      setStatus({ sellable: false, priceUsd: null, subscribed: false });
     } catch {
       setStatus(null);
     }
-  }, [handle]);
+  }, [handle, probe, matrix, fixture]);
 
   useEffect(() => {
     void loadStatus();
@@ -2686,7 +2677,7 @@ function DockFollowSubscribeButton({
     if (!handle || followLoading) return;
     const next = !following;
     setFollowing(next);
-    if (status?.fixture) return;
+    if (fixture) return;
     setFollowLoading(true);
     try {
       const res = await fetch(
@@ -2714,12 +2705,12 @@ function DockFollowSubscribeButton({
   if (!handle) return null;
 
   const subscribed = !!status?.subscribed;
-  const flip = following && !!status?.matrix && !!status?.sellable;
+  const flip = following && matrix && !!status?.sellable;
   const RECT =
     "h-8 rounded-lg text-[12px] font-extrabold inline-flex items-center gap-1.5 transition active:scale-[0.97] disabled:opacity-60";
 
   const onSubscribeClick = () => {
-    if (status?.fixture) {
+    if (fixture) {
       if (subscribed) {
         setStatus((prev) => (prev ? { ...prev, subscribed: false } : prev));
       } else {
@@ -2737,8 +2728,8 @@ function DockFollowSubscribeButton({
         <button
           type="button"
           onClick={onSubscribeClick}
-          aria-haspopup={status?.fixture ? undefined : "dialog"}
-          aria-expanded={status?.fixture ? undefined : subsOpen}
+          aria-haspopup={fixture ? undefined : "dialog"}
+          aria-expanded={fixture ? undefined : subsOpen}
           title={
             subscribed
               ? "Manage or cancel your subscription"
@@ -2798,7 +2789,7 @@ function DockFollowSubscribeButton({
           {!following ? "Follow" : hovering ? "Unfollow" : "Following"}
         </button>
       )}
-      {(flip || subscribed) && !status?.fixture && (
+      {(flip || subscribed) && !fixture && (
         <CreatorSubscribeModal
           username={handle}
           displayName={creator.displayName}
@@ -3205,6 +3196,73 @@ function DockTokenSemiRedesign({
   const bannerUrl = l.bannerUrl ?? c.bannerUrl;
   const bannerIsVideo = l.bannerUrl != null && l.bannerMediaType === "video";
 
+  /* ── Creator badges (founder round 13): affiliate gold checks, Δ seats,
+     the matrix seal — the app-wide BadgeRow set, fetched ONCE and shared:
+     rendered on the meta line and handed to the Follow ⇄ Subscribe button
+     for its matrix gate. 404 USER_NOT_FOUND under DEMO_MODE = the demo
+     cohort: badges seed per handle (even charCode sum → matrix, %3 → a Δ
+     seat, %5 → a gold-check org) so the marks are reviewable on fixtures;
+     a real user's answer is always exactly what /badges returns. ── */
+  const [creatorBadges, setCreatorBadges] = useState<{
+    badges: UserBadge[];
+    fixture: boolean;
+  } | null>(null);
+  useEffect(() => {
+    const handle = c.handle;
+    if (!handle) {
+      setCreatorBadges(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/users/${encodeURIComponent(handle)}/badges`
+        );
+        if (res.ok) {
+          const { badges } = (await res.json()) as { badges?: UserBadge[] };
+          if (!cancelled)
+            setCreatorBadges({ badges: badges ?? [], fixture: false });
+          return;
+        }
+        if (res.status === 404 && DEMO_MODE) {
+          const seed = [...handle].reduce((a, ch) => a + ch.charCodeAt(0), 0);
+          const badges: UserBadge[] = [];
+          if (seed % 5 === 0)
+            badges.push({
+              kind: "ORG",
+              orgSlug: "_demo_org",
+              orgName: "Sigma Labs",
+              badgeUrl: null,
+              goldCheck: true,
+            });
+          if (seed % 3 === 0)
+            badges.push({
+              kind: "DELTA",
+              orgSlug: "_demo_org",
+              orgName: "Sigma Labs",
+              badgeUrl: null,
+            });
+          if (seed % 2 === 0)
+            badges.push({
+              kind: "GREEN_MATRIX",
+              orgSlug: "_matrix",
+              orgName: "Matrix subscriber",
+              badgeUrl: null,
+            });
+          if (!cancelled) setCreatorBadges({ badges, fixture: true });
+          return;
+        }
+        if (!cancelled) setCreatorBadges({ badges: [], fixture: false });
+      } catch {
+        if (!cancelled) setCreatorBadges(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [c.handle]);
+
   return (
     <Tv2TokenProvider value={token}>
       <div
@@ -3319,6 +3377,10 @@ function DockTokenSemiRedesign({
                   >
                     @{c.handle ?? tv2ShortAddr(c.wallet ?? l.creator)}
                   </span>
+                  {creatorBadges != null &&
+                    creatorBadges.badges.length > 0 && (
+                      <BadgeRow badges={creatorBadges.badges} size={14} />
+                    )}
                   <span className="shrink-0 text-ink-600">·</span>
                   <span
                     className="shrink-0 text-ink-400"
@@ -3330,7 +3392,11 @@ function DockTokenSemiRedesign({
               </div>
             </div>
             <div className="shrink-0 self-start pt-2 pr-1">
-              <DockFollowSubscribeButton creator={c} showToast={showToast} />
+              <DockFollowSubscribeButton
+                creator={c}
+                probe={creatorBadges}
+                showToast={showToast}
+              />
             </div>
           </div>
         </div>
