@@ -297,6 +297,32 @@ import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { CreatorSubscribeModal } from "@/components/profile/CreatorSubscribeModal";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
+// ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
+// trade stack is imported VERBATIM — "the bolt is a second entry point into
+// that one path, never a second implementation of it" (NewLiveRoomPreview).
+import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import {
+  NoWalletError,
+  TxError,
+  useSigma,
+  readWindowSigner,
+} from "@/lib/solana/useSigma";
+import { useSigmaDex } from "@/lib/solana/useSigmaDex";
+import { applySlippage } from "@/lib/solana/marketDecode";
+import {
+  readTokenBalanceRaw,
+  quoteSellTokensForTargetSol,
+} from "@/lib/solana/quickSell";
+import { getConnection as getSolanaConnection } from "@/lib/solanaConfig";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import {
+  FastBuyCelebration,
+  type FastBuyFill,
+  type BurstOrigin,
+} from "@/components/liveroom/money/SuperChatCelebration";
 
 /** The V2 column's card plate (TradeViewV2's CARD constant, restated —
  *  it isn't exported and importing a string wouldn't survive review
@@ -2534,6 +2560,27 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
  * ──────────────────────────────────────────────────────────────────── */
 const SEMI_NOOP = () => {};
 
+/* Quick Buy bolt arm key — the live room's exact mechanism (armKeyFor,
+ * NewLiveRoomPreview): the arm is a KEY describing THE TRADE THE NEXT TAP
+ * WOULD MAKE, never a boolean. armed is DERIVED by comparing the stored key
+ * to the live key on every render, so any divergence — amount moved, buy⇄sell
+ * flipped, Quick Buy toggled off, venue flipped by graduation — disarms in
+ * the same render, with no window in which the button lies. */
+const semiArmKeyFor = (
+  mint: string | null,
+  isAmm: boolean,
+  on: boolean,
+  amountSol: number,
+  mode: "buy" | "sell"
+): string | null =>
+  mint
+    ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}|${mode}`
+    : null;
+
+/* Same cap the room keeps per mint — a long session cannot grow the chart's
+ * fill markers without bound. */
+const SEMI_MAX_TRADE_MARKS = 20;
+
 /* ─── Follow ⇄ Subscribe (founder round 7) ────────────────────────────
  * The green rectangle in the banner band's bottom-right. Follow first;
  * once the follow is secured it FLIPS to Subscribe — but only when the
@@ -2825,6 +2872,334 @@ function DockTokenSemiRedesign({
   const rewards = useDiamondRewards();
   const sessionDiamonds = rewards?.bonus ?? 0;
 
+  /* ── Quick Buy bolt (founder round 12) ─────────────────────────────
+     Σ in the footer arms (tap 1) and swaps to the ⚡; the bolt's second
+     tap fires the buy or sell per the ⚡ panel / the Buy-Sell pair in the
+     button band. The state machine mirrors the live room's line for line;
+     the modal's own chart IS the charted subject, so the key's mint is
+     always this launch. */
+  const quickBuy = useQuickBuy();
+  const sigma = useSigma();
+  const dex = useSigmaDex();
+  const { price: solUsd } = useSolUsd();
+  const [boltArmKey, setBoltArmKey] = useState<string | null>(null);
+  const [boltBusy, setBoltBusy] = useState(false);
+  const boltInFlight = useRef<Set<string>>(new Set());
+  const boltRef = useRef<HTMLButtonElement | null>(null);
+  const [boltNotice, setBoltNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [fastBuyFill, setFastBuyFill] = useState<FastBuyFill | null>(null);
+  const fastBuyKey = useRef(0);
+  const [tradeMarks, setTradeMarks] = useState<
+    {
+      mint: string;
+      ticker: string;
+      side: "buy" | "sell";
+      at: number;
+      solIn: number;
+      signature?: string;
+      simulated?: boolean;
+    }[]
+  >([]);
+
+  // The bolt's only report surface — the room's notice pill, 4200ms.
+  const sayBolt = useCallback((msg: string) => {
+    setBoltNotice(msg);
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setBoltNotice(null), 4200);
+  }, []);
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    },
+    []
+  );
+
+  // Venue by MINT, the room's rule: graduated → AMM, else bonding curve.
+  // Baked into the arm key so a curve arm can never fire on the AMM.
+  const boltIsAmm = l.phase === "graduated";
+  const boltLiveArmKey = semiArmKeyFor(
+    l.mint,
+    boltIsAmm,
+    quickBuy.on,
+    quickBuy.amountSol,
+    quickBuy.mode
+  );
+  /* DERIVED, never stored — the room's load-bearing line. */
+  const boltArmed = boltArmKey !== null && boltArmKey === boltLiveArmKey;
+  // Retire a stale key so a dead arm can never resurrect when state
+  // cycles back (the room's effect, verbatim).
+  useEffect(() => {
+    setBoltArmKey((k) => (k === null || k === boltLiveArmKey ? k : null));
+  }, [boltLiveArmKey]);
+
+  /* Burst origin as a PERCENTAGE of this modal's frame (button rect over
+     frame rect, both read at fire time) so ancestor scaling cancels —
+     never viewport pixels, never hardcoded. */
+  const boltBurstOrigin = useCallback((): BurstOrigin | null => {
+    const btn = boltRef.current;
+    const frame = frameRef.current;
+    if (!btn || !frame) return null;
+    const b = btn.getBoundingClientRect();
+    const f = frame.getBoundingClientRect();
+    if (!f.width || !f.height) return null;
+    return {
+      xPct: ((b.left + b.width / 2 - f.left) / f.width) * 100,
+      yPct: ((b.top + b.height / 2 - f.top) / f.height) * 100,
+    };
+  }, []);
+
+  // The app's ONE diamond bus, exactly as the room fires it on a purchase:
+  // burst at the bolt, glyph "none" (a buy, not a like).
+  const fireBoltDiamonds = useCallback(() => {
+    const heartRect = boltRef.current?.getBoundingClientRect() ?? null;
+    if (!heartRect) return;
+    const creatorEl = document.querySelector("[data-fx-creator]");
+    rewards?.rewardFromHeart({
+      heartRect,
+      diamondRect: null,
+      creatorRect: creatorEl?.getBoundingClientRect() ?? null,
+      amount: 1,
+      glyph: "none",
+    });
+  }, [rewards]);
+
+  const rememberMark = useCallback(
+    (m: {
+      side: "buy" | "sell";
+      solIn: number;
+      signature?: string;
+      simulated?: boolean;
+    }) =>
+      setTradeMarks((prev) =>
+        [
+          ...prev,
+          { mint: l.mint, ticker: l.ticker, at: Date.now(), ...m },
+        ].slice(-SEMI_MAX_TRADE_MARKS)
+      ),
+    [l.mint, l.ticker]
+  );
+
+  // The shipped trading-reward rule; null while the oracle is silent — no
+  // figure prints, never a guessed one (FastBuyFill's contract).
+  const buyDiamondsFor = (solIn: number): number | null =>
+    solUsd == null
+      ? null
+      : Math.floor(solIn * solUsd * TRADE_DIAMONDS_PER_USD);
+
+  // Σ tap — ARM. Refuses when the master switch is off: an armed face
+  // would be a promise tap 2 refuses to keep.
+  const armBolt = useCallback(() => {
+    if (!quickBuy.on) {
+      sayBolt(
+        "Quick Buy is off — turn it on in the ⚡ panel in the top bar to buy from here."
+      );
+      return;
+    }
+    setBoltArmKey(boltLiveArmKey);
+  }, [quickBuy.on, boltLiveArmKey, sayBolt]);
+
+  const handleBolt = () => {
+    const isConfirmTap =
+      boltArmKey !== null &&
+      boltLiveArmKey !== null &&
+      boltArmKey === boltLiveArmKey;
+    if (!isConfirmTap) {
+      armBolt();
+      return;
+    }
+    // ── TAP 2 — disarm first (failures then need no revert), then the
+    // room's guard ladder, then the on-chain submit. ──
+    setBoltArmKey(null);
+    if (!quickBuy.on) {
+      sayBolt(
+        "Quick Buy is off — turn it on in the ⚡ panel in the top bar to buy from here."
+      );
+      return;
+    }
+    const solAmount = quickBuy.amountSol;
+    if (!(solAmount > 0)) {
+      sayBolt("Set a Quick Buy amount in the ⚡ panel first.");
+      return;
+    }
+    const venue = boltIsAmm ? dex : sigma;
+    // Demo-token double check ABOVE venue.configured (doctrine 2026-08-13)
+    // so fixture tokens get the honest SAMPLE message in every environment.
+    let mintPk: PublicKey | null = null;
+    try {
+      mintPk = new PublicKey(l.mint);
+    } catch {
+      mintPk = null;
+    }
+    const isMockEntry = getTerminalEntryByMint(l.mint) !== null;
+    if (!mintPk || isMockEntry) {
+      fastBuyKey.current += 1;
+      setFastBuyFill({
+        key: fastBuyKey.current,
+        ticker: l.ticker,
+        solIn: solAmount,
+        simulated: true,
+        origin: boltBurstOrigin(),
+      });
+      rememberMark({ side: quickBuy.mode, solIn: solAmount, simulated: true });
+      fireBoltDiamonds();
+      sayBolt(
+        `$${l.ticker} is a demo token — SAMPLE fill only. No transaction was created and nothing was charged.`
+      );
+      return;
+    }
+    if (!venue.configured) {
+      sayBolt(
+        boltIsAmm
+          ? "The DEX program isn't configured in this environment."
+          : "The launchpad program isn't configured in this environment."
+      );
+      return;
+    }
+    if (boltInFlight.current.has(l.mint)) {
+      sayBolt(`$${l.ticker} — a trade is already in progress.`);
+      return;
+    }
+    boltInFlight.current.add(l.mint);
+    setBoltBusy(true);
+    (async () => {
+      const mint = mintPk!;
+      if (!venue.ready) {
+        await venue.connect();
+        // RE-READ readiness — connect() resolves even when dismissed, and
+        // the rule is NEVER auto-buy after a connect.
+        sayBolt(
+          venue.ready
+            ? `Wallet connected — tap the bolt again to trade $${l.ticker}.`
+            : `Connect a wallet to trade $${l.ticker}. Nothing was charged.`
+        );
+        return;
+      }
+      const selling = quickBuy.mode === "sell";
+      sayBolt(
+        selling
+          ? `Selling ~${solAmount} SOL of $${l.ticker}…`
+          : `Buying ${solAmount} SOL of $${l.ticker}…`
+      );
+      // Params from the user's ⚡ panel — never the Terminal presets: a
+      // one-tap button must never spend a figure the user did not choose.
+      const slippagePct = quickBuy.maxSlippagePct;
+      const execution = {
+        priorityFeeSol: quickBuy.priorityFeeSol,
+        mevProtection: quickBuy.mevProtection,
+      };
+      if (selling) {
+        if (l.phase === "presale") {
+          sayBolt(
+            `$${l.ticker} is a presale — contributions can't be sold before graduation.`
+          );
+          return;
+        }
+        const held = await readTokenBalanceRaw(
+          getSolanaConnection(),
+          mint,
+          readWindowSigner()?.address ?? null
+        );
+        if (held <= 0n) {
+          sayBolt(`You hold 0 of $${l.ticker}.`);
+          return;
+        }
+        const target = BigInt(Math.round(solAmount * LAMPORTS_PER_SOL));
+        let tokensIn = await quoteSellTokensForTargetSol(
+          { fetchMarket: sigma.fetchMarket, fetchPool: dex.fetchPool },
+          mint,
+          target,
+          boltIsAmm
+        );
+        if (tokensIn <= 0n) {
+          sayBolt(
+            `Can't size a ${solAmount} SOL sell of $${l.ticker} right now.`
+          );
+          return;
+        }
+        if (tokensIn > held) tokensIn = held;
+        const sellRes = boltIsAmm
+          ? await dex.swap(mint, tokensIn, false, { slippagePct, execution })
+          : await (async () => {
+              const quote = await sigma.quoteSell(mint, tokensIn);
+              const minSolOut = applySlippage(quote, slippagePct);
+              // Fail-closed: a min-out of 0 is an UNPROTECTED sell.
+              if (minSolOut <= 0n) {
+                throw new TxError({
+                  message:
+                    "amount too small — the quote rounds below the protectable minimum at this slippage.",
+                  code: "AMOUNT_TOO_SMALL",
+                });
+              }
+              return sigma.sell(mint, tokensIn, { minSolOut, execution });
+            })();
+        rememberMark({
+          side: "sell",
+          solIn: solAmount,
+          ...(sellRes?.signature ? { signature: sellRes.signature } : {}),
+        });
+        sayBolt(`Sold $${l.ticker}.`);
+        return;
+      }
+      const res = boltIsAmm
+        ? await dex.swap(
+            mint,
+            BigInt(Math.round(solAmount * LAMPORTS_PER_SOL)),
+            true,
+            { slippagePct, execution }
+          )
+        : l.phase === "presale"
+          ? // Presale CONTRIBUTION — the launchpad's own path, deliberately
+            // WITHOUT minTokensOut (escrowed until graduation; quoting a
+            // presale throws).
+            await sigma.buy(mint, solAmount, { execution })
+          : await (async () => {
+              const quote = await sigma.quoteBuy(mint, solAmount);
+              const minTokensOut = applySlippage(quote, slippagePct);
+              if (minTokensOut <= 0n) {
+                throw new TxError({
+                  message:
+                    "amount too small — the quote rounds below the protectable minimum at this slippage.",
+                  code: "AMOUNT_TOO_SMALL",
+                });
+              }
+              return sigma.buy(mint, solAmount, { minTokensOut, execution });
+            })();
+      // Past this line the transaction is CONFIRMED — the only point at
+      // which this modal may celebrate.
+      fastBuyKey.current += 1;
+      setFastBuyFill({
+        key: fastBuyKey.current,
+        ticker: l.ticker,
+        solIn: solAmount,
+        signature: res.signature,
+        diamonds: buyDiamondsFor(solAmount),
+        origin: boltBurstOrigin(),
+      });
+      rememberMark({ side: "buy", solIn: solAmount, signature: res.signature });
+      fireBoltDiamonds();
+      sayBolt(
+        `Buy confirmed — ${solAmount} SOL of $${l.ticker} (${res.signature.slice(0, 8)}…).`
+      );
+    })()
+      .catch((err) => {
+        console.error("[Dock semi] Bolt fast trade failed:", err);
+        sayBolt(
+          err instanceof NoWalletError
+            ? "Trade failed — wallet not ready. Reconnect and try again."
+            : err instanceof TxError
+              ? `Trade failed — ${err.code}: ${err.message}`
+              : err instanceof Error && err.message
+                ? `Trade failed — ${err.message}`
+                : "Trade failed — the trade did not go through."
+        );
+      })
+      .finally(() => {
+        boltInFlight.current.delete(l.mint);
+        setBoltBusy(false);
+      });
+  };
+
   // The token's own banner leads; a creator banner is the only honest
   // stand-in. Neither → the profile page's gradient fallback.
   const bannerUrl = l.bannerUrl ?? c.bannerUrl;
@@ -2834,7 +3209,7 @@ function DockTokenSemiRedesign({
     <Tv2TokenProvider value={token}>
       <div
         ref={frameRef}
-        className={cn("flex min-h-0 flex-col gap-1.5 py-1.5", DOCK_FRAME_H)}
+        className={cn("relative flex min-h-0 flex-col gap-1.5 py-1.5", DOCK_FRAME_H)}
         style={frameH != null ? { height: frameH } : undefined}
         data-testid="dock-semi-token"
       >
@@ -3050,11 +3425,43 @@ function DockTokenSemiRedesign({
           </div>
         </div>
 
-        {/* ── Reserved band (founder round 4): a gap wide enough for the
-               few RECTANGLE BUTTONS coming between the trades bubble and
-               the chart. Placeholder space only this round — the buttons
-               land here next. ─────────────────────────────────────────── */}
-        <div className="h-10 shrink-0" data-testid="dock-semi-button-band" />
+        {/* ── The button band (founder rounds 4 + 12): the bolt's
+               DIRECTION, right side. The DEX drawer's Buy/Sell pair
+               verbatim (borderless, active = the same green/rose wash the
+               armed bolt turns, inactive greyed) — fixed padding instead
+               of the drawer's slot-filling flex-1, right-aligned. Clicking
+               a side only writes the shared ⚡ store; mode is part of the
+               arm key, so a flip DISARMS an armed bolt (never re-arms). */}
+        <div
+          className="mx-2 flex h-10 shrink-0 items-center justify-end gap-1.5"
+          data-testid="dock-semi-button-band"
+        >
+          {(["buy", "sell"] as const).map((m) => {
+            const active = quickBuy.mode === m;
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => writeQuickBuy({ ...quickBuy, mode: m })}
+                aria-pressed={active}
+                data-testid={`dock-semi-trade-mode-${m}`}
+                title={
+                  m === "buy" ? "Lightning bolt buys" : "Lightning bolt sells"
+                }
+                className={cn(
+                  "h-[38px] rounded-lg px-6 text-[12px] font-extrabold uppercase tracking-wide transition",
+                  active
+                    ? m === "buy"
+                      ? "bg-green-500/[0.16] text-green-300"
+                      : "bg-rose-500/[0.16] text-rose-300"
+                    : "bg-ink-800/60 text-ink-400 hover:text-white"
+                )}
+              >
+                {m}
+              </button>
+            );
+          })}
+        </div>
 
         {/* ── 3. The chart — now the live room's OWN ChartSurface, mounted
                whole (founder round 9: "the exact chart tool/time expanding
@@ -3075,6 +3482,7 @@ function DockTokenSemiRedesign({
             hideSearch
             portalMenus
             candleLaunch={l}
+            tradeMarks={tradeMarks.length ? tradeMarks : undefined}
           />
         </div>
 
@@ -3090,7 +3498,10 @@ function DockTokenSemiRedesign({
             toggleSpeakRequest={SEMI_NOOP}
             viewMode="AUDIO"
             onOpenChat={SEMI_NOOP}
-            onOpenSuperChat={SEMI_NOOP}
+            // Σ's job in THIS modal (founder round 12): tap 1 arms Quick
+            // Buy — the face swaps to the ⚡ — and the bolt's tap 2 fires.
+            // No Super Chat here.
+            onOpenSuperChat={armBolt}
             onOpenCreateClip={SEMI_NOOP}
             onOpenPresale={SEMI_NOOP}
             onOpenDecks={SEMI_NOOP}
@@ -3100,8 +3511,39 @@ function DockTokenSemiRedesign({
             onHeart={SEMI_NOOP}
             transparent
             bottomInset={0}
+            bolt={
+              boltArmed || boltBusy
+                ? {
+                    ticker: l.ticker,
+                    armed: boltArmed,
+                    amountSol: quickBuy.amountSol,
+                    mode: quickBuy.mode,
+                    busy: boltBusy,
+                  }
+                : null
+            }
+            onBolt={boltArmed || boltBusy ? handleBolt : undefined}
+            boltRef={boltRef}
           />
         </div>
+        {/* The bolt's report pill — the room's notice, frame-scoped, above
+            the action bar. role=status so screen readers hear the spend. */}
+        {boltNotice && (
+          <div
+            className="pointer-events-none absolute inset-x-0 z-[46] flex justify-center px-6"
+            style={{ bottom: 88 }}
+            role="status"
+            aria-live="polite"
+            data-testid="dock-semi-bolt-notice"
+          >
+            <div className="max-w-[300px] rounded-xl border border-green-400/35 bg-black/90 px-3 py-2 text-center text-[11px] font-bold leading-snug text-white shadow-[0_6px_24px_rgba(0,0,0,0.7)] backdrop-blur-sm">
+              {boltNotice}
+            </div>
+          </div>
+        )}
+        {/* Confirmed-fill burst, frame-scoped (never the fixed full-window
+            DiamondExplosion), erupting from the bolt's measured origin. */}
+        <FastBuyCelebration fill={fastBuyFill} />
         {toastPortal}
       </div>
     </Tv2TokenProvider>
