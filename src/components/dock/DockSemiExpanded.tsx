@@ -186,6 +186,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Bell,
+  // Round 18 — the chat gate wall's requirement ticks + lock chip.
+  Check,
   Clock,
   Droplet,
   Flame,
@@ -206,6 +208,7 @@ import {
   Send,
   Star,
   TrendingUp,
+  Lock,
   UserRound,
   // 2026-08-07 — the token hero's control row (✕ at the far right, the
   // expand control to its left) that replaced the media band.
@@ -309,6 +312,14 @@ import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
 // curve fill / gold ATH fill, live %, sparkler — and the house formula.
 import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
 import { bondingPctOf } from "@/lib/clip-studio";
+// Round 18 — the chat drawer mounts the REAL Frats/Communities chat engine
+// (ChatRoom + lib/chat/store) on the token's community key c-<mint>: same
+// history, same pinned messages, same hearts as /c/[mint]. The live room's
+// liveChatStore is a different (mock live-chat) engine — deliberately NOT
+// used; only the room drawer's slide MECHANIC is borrowed.
+import { ChatRoom } from "@/components/chat/ChatRoom";
+import type { ChatAuthorVM } from "@/lib/chat/store";
+import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -2616,6 +2627,8 @@ const SEMI_MAX_TRADE_MARKS = 20;
 function DockFollowSubscribeButton({
   creator,
   probe,
+  following,
+  onFollowingChange,
   showToast,
 }: {
   creator: Tv2TokenData["creator"];
@@ -2623,10 +2636,13 @@ function DockFollowSubscribeButton({
    *  and this button's matrix gate read the SAME answer (round 13; the
    *  button previously fetched /badges itself). null = unresolved. */
   probe: { badges: UserBadge[]; fixture: boolean } | null;
+  /** Lifted (round 18): the banner button, the chat-drawer header button
+   *  and the chat gate all read ONE follow truth owned by the parent. */
+  following: boolean;
+  onFollowingChange: (next: boolean) => void;
   showToast: (node: React.ReactNode) => void;
 }) {
   const handle = creator.handle;
-  const [following, setFollowing] = useState(false);
   const [followLoading, setFollowLoading] = useState(false);
   const [hovering, setHovering] = useState(false);
   const [subsOpen, setSubsOpen] = useState(false);
@@ -2688,7 +2704,7 @@ function DockFollowSubscribeButton({
   const toggleFollow = useCallback(async () => {
     if (!handle || followLoading) return;
     const next = !following;
-    setFollowing(next);
+    onFollowingChange(next);
     if (fixture) return;
     setFollowLoading(true);
     try {
@@ -2697,7 +2713,7 @@ function DockFollowSubscribeButton({
         { method: next ? "POST" : "DELETE" }
       );
       if (!res.ok) {
-        setFollowing(!next);
+        onFollowingChange(!next);
         showToast(
           <span>
             {res.status === 401
@@ -2707,12 +2723,12 @@ function DockFollowSubscribeButton({
         );
       }
     } catch {
-      setFollowing(!next);
+      onFollowingChange(!next);
       showToast(<span>Couldn&apos;t reach Sigma. Try again.</span>);
     } finally {
       setFollowLoading(false);
     }
-  }, [handle, following, followLoading, status, showToast]);
+  }, [handle, following, followLoading, fixture, onFollowingChange, showToast]);
 
   if (!handle) return null;
 
@@ -3406,6 +3422,144 @@ function DockTokenSemiRedesign({
     };
   }, [c.handle]);
 
+  // ONE follow truth (round 18) — banner button, drawer-header button and
+  // the chat gate all share it.
+  const [following, setFollowing] = useState(false);
+
+  /* ── Chat drawer (founder round 18) ────────────────────────────────
+     The footer's Chat button slides a drawer in FROM THE LEFT over the
+     chart (the live room ChatDrawer's 320ms mechanic, rotated to
+     translateX) holding the token's REAL community chat: ChatRoom on
+     roomKey c-<mint> — the exact history, pinned messages and hearts
+     /c/[mint] shows, because everything in lib/chat/store keys on that
+     roomKey. Gate model: the community's token gate (server truth =
+     checkCommunityAccessForUser via the join POST; the client read is
+     presentational and fail-closed) PLUS the founder's follow
+     requirement — both must pass before a gated chat unlocks. */
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatEverOpen, setChatEverOpen] = useState(false);
+  const toggleChat = useCallback(() => {
+    setChatOpen((v) => !v);
+    setChatEverOpen(true);
+  }, []);
+  const chatRoomKey = `c-${l.mint}`;
+  // Cast parity with /c/[mint] (CommunityPage's exact recipe): creator
+  // voice first — persona avatar, NOT the token art Tv2 carries — then
+  // five personas.
+  const chatCast = useMemo<ChatAuthorVM[]>(() => {
+    const persona = c.handle ? getPersonaByHandle(c.handle) : null;
+    return [
+      {
+        handle: c.handle || "creator",
+        displayName: c.handle ? `@${c.handle}` : "Creator",
+        avatarUrl: persona?.avatarUrl ?? c.avatarUrl,
+      },
+      ...PERSONAS.filter((p) => p.username !== c.handle)
+        .slice(0, 5)
+        .map((p) => ({
+          handle: p.username,
+          displayName: p.displayName,
+          avatarUrl: p.avatarUrl,
+        })),
+    ];
+  }, [c.handle, c.avatarUrl]);
+
+  // Membership (composer join gate) — CommunityPage's recipe verbatim:
+  // real POST first; demo-cohort mints have no Community row (the POST
+  // 404s), so DEMO_MODE joins locally under the same localStorage key
+  // /c/[mint] uses.
+  const [chatJoined, setChatJoined] = useState(false);
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [realGateBlocked, setRealGateBlocked] = useState(false);
+  useEffect(() => {
+    try {
+      setChatJoined(
+        window.localStorage.getItem(`sigma:community-joined:${l.mint}`) != null
+      );
+    } catch {
+      /* localStorage unavailable */
+    }
+  }, [l.mint]);
+  const joinCommunity = useCallback(async () => {
+    if (joinBusy) return false;
+    setJoinBusy(true);
+    try {
+      const res = await fetch(
+        `/api/communities/${encodeURIComponent(l.mint)}/join`,
+        { method: "POST" }
+      );
+      if (res.ok) {
+        setChatJoined(true);
+        try {
+          window.localStorage.setItem(`sigma:community-joined:${l.mint}`, "1");
+        } catch {}
+        return true;
+      }
+      if (res.status === 403) {
+        // GATE_NOT_MET — the server gate is the authority; surface the wall.
+        setRealGateBlocked(true);
+        return false;
+      }
+      if (DEMO_MODE) {
+        setChatJoined(true);
+        try {
+          window.localStorage.setItem(`sigma:community-joined:${l.mint}`, "1");
+        } catch {}
+        return true;
+      }
+      return false;
+    } catch {
+      if (DEMO_MODE) {
+        setChatJoined(true);
+        return true;
+      }
+      return false;
+    } finally {
+      setJoinBusy(false);
+    }
+  }, [l.mint, joinBusy]);
+
+  /* Token gate. DEMO cohort: /c/[mint] force-allows demo mints (no
+     Community row exists), so the reviewable gate is SEEDED per mint —
+     odd charCode sum → an any-holder gate, and a session SAMPLE buy
+     through the bolt satisfies the hold (demo holdings ARE the demo
+     fills). Real rows: gated-ness surfaces from the join POST's 403
+     (no GET endpoint exposes minHoldRaw yet) and the hold check is the
+     presentational fail-closed ATA read the bolt already uses. */
+  const chatGateSeed = useMemo(
+    () => [...l.mint].reduce((a, ch) => a + ch.charCodeAt(0), 0),
+    [l.mint]
+  );
+  const chatIsFixture = !!fixtureLaunch;
+  const chatGated = chatIsFixture
+    ? chatGateSeed % 2 === 1
+    : realGateBlocked;
+  const [chatHeldRaw, setChatHeldRaw] = useState<bigint | null>(null);
+  useEffect(() => {
+    if (!chatEverOpen || chatIsFixture) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const pk = new PublicKey(l.mint);
+        const bal = await readTokenBalanceRaw(
+          getSolanaConnection(),
+          pk,
+          readWindowSigner()?.address ?? null
+        );
+        if (!cancelled) setChatHeldRaw(bal);
+      } catch {
+        if (!cancelled) setChatHeldRaw(0n);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [chatEverOpen, chatIsFixture, l.mint]);
+  const chatHoldsOk = chatIsFixture
+    ? tradeMarks.some((m) => m.side === "buy")
+    : (chatHeldRaw ?? 0n) > 0n;
+  const chatWall = chatGated && !(chatHoldsOk && following);
+
   return (
     <Tv2TokenProvider value={token}>
       <div
@@ -3561,6 +3715,8 @@ function DockTokenSemiRedesign({
               <DockFollowSubscribeButton
                 creator={c}
                 probe={creatorBadges}
+                following={following}
+                onFollowingChange={setFollowing}
                 showToast={showToast}
               />
             </div>
@@ -3769,6 +3925,158 @@ function DockTokenSemiRedesign({
             candleLaunch={l}
             tradeMarks={tradeMarks.length ? tradeMarks : undefined}
           />
+          {/* ── Chat drawer (founder round 18) — slides in FROM THE LEFT
+                 over the chart: the room ChatDrawer's slide (320ms
+                 cubic-bezier, inert + pointer-events gating) rotated to
+                 translateX. Body = the REAL community chat (ChatRoom,
+                 roomKey c-<mint>): its built-in pinned strip carries the
+                 main room's pins verbatim. ─────────────────────────── */}
+          <div
+            className="absolute inset-0 z-30 overflow-hidden"
+            aria-hidden={!chatOpen}
+            inert={!chatOpen}
+            style={{ pointerEvents: chatOpen ? "auto" : "none" }}
+          >
+            <div
+              className="absolute inset-0 flex flex-col bg-ink-900"
+              style={{
+                transform: chatOpen ? "translateX(0)" : "translateX(-100%)",
+                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+              }}
+              data-testid="dock-semi-chat-drawer"
+            >
+              {/* Header: room identity · Follow ⇄ Subscribe · ✕. The
+                  follow button is the SAME lifted state as the banner's —
+                  following here also satisfies the gate's follow leg. */}
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
+                <div className="min-w-0 flex-1 leading-tight">
+                  <div className="truncate text-[13px] font-extrabold text-white">
+                    {l.name}
+                  </div>
+                  <div className="truncate text-[10.5px] font-bold text-ink-400">
+                    Community chat
+                    {c.handle ? (
+                      <>
+                        {" · "}
+                        <span className="text-amber-300">@{c.handle}</span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <DockFollowSubscribeButton
+                  creator={c}
+                  probe={creatorBadges}
+                  following={following}
+                  onFollowingChange={setFollowing}
+                  showToast={showToast}
+                />
+                <button
+                  type="button"
+                  onClick={() => setChatOpen(false)}
+                  aria-label="Close chat"
+                  title="Close chat"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              {/* Body: the real room. The gate wall overlays the BODY only
+                  so the header's Follow button stays reachable — following
+                  is half of unlocking a gated chat. */}
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                {chatEverOpen && (
+                  <ChatRoom
+                    key={chatRoomKey}
+                    roomKey={chatRoomKey}
+                    roomName={l.name}
+                    cast={chatCast}
+                    joinGate={{
+                      joined: chatJoined,
+                      busy: joinBusy,
+                      onJoin: joinCommunity,
+                    }}
+                  />
+                )}
+                {chatWall && (
+                  <div
+                    className="absolute inset-0 z-40 overflow-hidden"
+                    data-testid="dock-semi-chat-gate"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {/* GatedContentWall's shimmer + the stream overlay's
+                        cover — the house lock grammar. */}
+                    <div
+                      aria-hidden
+                      className="absolute inset-0 scale-110 bg-gradient-to-br from-green-500/15 via-ink-800 to-ink-950 blur-2xl"
+                    />
+                    <div className="absolute inset-0 bg-black/60 backdrop-blur-md" />
+                    <div className="relative flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center">
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-green-400/50 bg-green-400/10 text-green-300">
+                        <Lock size={17} />
+                      </span>
+                      <div className="text-[14px] font-extrabold text-white">
+                        This chat is token-gated
+                      </div>
+                      <p className="max-w-[34ch] text-[12px] font-semibold text-ink-300">
+                        Hold ${l.ticker} to enter
+                        {c.handle ? ` — and follow @${c.handle}` : ""}.
+                      </p>
+                      <div className="flex w-full max-w-[250px] flex-col gap-1.5">
+                        <div className="flex items-center gap-2 rounded-lg bg-white/[0.04] px-2.5 py-1.5 text-left">
+                          <span
+                            className={cn(
+                              "inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full",
+                              chatHoldsOk
+                                ? "bg-green-500/20 text-green-300"
+                                : "bg-white/10 text-ink-400"
+                            )}
+                          >
+                            <Check size={11} strokeWidth={3} />
+                          </span>
+                          <span className="min-w-0 flex-1 text-[11px] font-bold leading-tight text-white">
+                            Hold ${l.ticker}
+                            <span className="block text-[9.5px] font-semibold text-ink-400">
+                              {chatIsFixture
+                                ? chatHoldsOk
+                                  ? "Session buy detected"
+                                  : "You hold none yet"
+                                : chatHeldRaw == null
+                                  ? "Checking your wallet…"
+                                  : chatHeldRaw > 0n
+                                    ? "Requirement met"
+                                    : "You hold none yet"}
+                            </span>
+                          </span>
+                        </div>
+                        {c.handle && (
+                          <div className="flex items-center gap-2 rounded-lg bg-white/[0.04] px-2.5 py-1.5 text-left">
+                            <span
+                              className={cn(
+                                "inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full",
+                                following
+                                  ? "bg-green-500/20 text-green-300"
+                                  : "bg-white/10 text-ink-400"
+                              )}
+                            >
+                              <Check size={11} strokeWidth={3} />
+                            </span>
+                            <span className="min-w-0 flex-1 text-[11px] font-bold leading-tight text-white">
+                              Follow @{c.handle}
+                              <span className="block text-[9.5px] font-semibold text-ink-400">
+                                {following
+                                  ? "Requirement met"
+                                  : "Use the Follow button above"}
+                              </span>
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* ── 4. Live Room five-button bar, pinned at the very bottom.
@@ -3782,7 +4090,7 @@ function DockTokenSemiRedesign({
             myRequestPending={false}
             toggleSpeakRequest={SEMI_NOOP}
             viewMode="AUDIO"
-            onOpenChat={SEMI_NOOP}
+            onOpenChat={toggleChat}
             // Σ's job in THIS modal (founder round 12): tap 1 arms Quick
             // Buy — the face swaps to the ⚡ — and the bolt's tap 2 fires.
             // No Super Chat here.
