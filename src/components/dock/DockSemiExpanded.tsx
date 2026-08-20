@@ -321,11 +321,6 @@ import { bondingPctOf } from "@/lib/clip-studio";
 import { ChatRoom } from "@/components/chat/ChatRoom";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
-// Round 19 — the $ drawer's old-school swap: the Sigma Swap interface
-// (Liquidity → Swap tab) verbatim — token in/out, flip, live rate + price
-// impact + min received, slippage popover, animated CTA. DEMO-gated inside
-// itself (production renders its honest unavailable card).
-import { SwapPanel } from "@/components/launchpad/SwapPanel";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -4095,10 +4090,13 @@ function DockTokenSemiRedesign({
               </div>
             </div>
           </div>
-          {/* ── Swap drawer (founder round 19) — the $ button's bottom
-                 drawer: same height + slide as the chat drawer. Inside,
-                 the classic Sigma Swap (token both sides, amounts, price
-                 impact, slippage, full flow), pre-pointed at this token. */}
+          {/* ── Trade drawer (founder rounds 19 + 19b) — the $ button's
+                 bottom drawer: same height + slide as the chat drawer.
+                 Inside: THE BUY/SELL TICKET from the pre-redesign
+                 semi-expanded modal, mounted exactly as it was there —
+                 TradePanel (the V2 trade-submission path, untouchable)
+                 with the slippage readout in its aboveBalance slot. It
+                 reads this token from the surrounding Tv2TokenProvider. */}
           <div
             className="absolute inset-0 z-30 overflow-hidden"
             aria-hidden={!swapOpen}
@@ -4116,10 +4114,10 @@ function DockTokenSemiRedesign({
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
                 <div className="min-w-0 flex-1 leading-tight">
                   <div className="truncate text-[13px] font-extrabold text-white">
-                    Swap
+                    Trade
                   </div>
                   <div className="truncate text-[10.5px] font-bold text-ink-400">
-                    SOL ⇄{" "}
+                    Buy & sell{" "}
                     <span className="text-green-300">${l.ticker}</span>
                   </div>
                 </div>
@@ -4135,7 +4133,13 @@ function DockTokenSemiRedesign({
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
                 {swapEverOpen && (
-                  <SwapPanel initialFrom="SOL" initialTo={l.ticker} />
+                  <TradePanel
+                    aboveBalance={
+                      <div className="flex justify-end">
+                        <DockSlipReadout />
+                      </div>
+                    }
+                  />
                 )}
               </div>
             </div>
