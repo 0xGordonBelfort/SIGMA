@@ -1,0 +1,320 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { createHash } from "node:crypto";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
+import { routeIntent, providerFor, dispatchFor } from "@/lib/execution/router";
+import { assetFor, microUsdToRaw } from "@/lib/ledger/assets";
+import { availableBalance } from "@/lib/ledger/accounts";
+import { resolveWallet } from "@/lib/wallets/resolve";
+import { lockForIntent } from "@/lib/execution/settlement";
+import { caip2For, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+
+// POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
+//
+// ── THIS IS THE QUICK BUY SEAM ──
+// The existing Quick Buy UI speaks ONE language: "spend N SOL on this token,
+// with S% slippage". That contract does not change. When the target token is
+// on Solana the client never reaches this route at all — it calls the existing
+// useTokenTrade().buy() exactly as before. This route exists only for the
+// three EVM destinations.
+//
+// Two conversions happen here rather than on the client, deliberately:
+//
+//  1. SOL → USD. Quick Buy's amount is denominated in SOL (see
+//     src/lib/quickbuy.ts: `amountSol`), but a cross-chain buy is funded from
+//     the USD balance. Doing the conversion server-side keeps ONE oracle
+//     (fetchSolUsd, 60s cached) as the source of truth and stops a client
+//     proposing its own exchange rate — which would otherwise be a way to
+//     spend more of the ledger than the UI displayed.
+//
+//  2. Slippage %, → bps, clamped. The client may request; it may not exceed
+//     the server's ceiling.
+//
+// The response is exactly what useSignAndSubmit() consumes. This route does
+// NOT sign, and it does not broadcast.
+
+const MAX_SLIPPAGE_BPS = 1_000; // 10%, matching Quick Buy's own clamp
+const QUOTE_TTL_MS = 30_000;
+
+const BodySchema = z.object({
+  targetChain: z.enum(SIGMA_CHAINS as unknown as [SigmaChain, ...SigmaChain[]]),
+  /** Destination token contract (EVM) — lowercased server-side. */
+  targetToken: z.string().min(3).max(64),
+  /** HINT ONLY. The authoritative value comes back from the rail — see below. */
+  targetDecimals: z.number().int().min(0).max(36).optional(),
+  /** Quick Buy's own unit. Converted here, never on the client. */
+  amountSol: z.number().positive().max(100),
+  slippagePct: z.number().min(0).max(50),
+  /** Client-supplied dedup key so a double-tap of the bolt is one order. */
+  idempotencyKey: z.string().min(8).max(128),
+});
+
+export async function POST(req: Request) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+  }
+
+  let body: z.infer<typeof BodySchema>;
+  try {
+    body = BodySchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  // A Solana target must never reach here — that is the existing DEX's job and
+  // routing it through a bridge would add cost and latency to the app's most
+  // common trade. Refuse loudly rather than silently doing the slow thing.
+  if (body.targetChain === "solana") {
+    return NextResponse.json(
+      {
+        error: "USE_EXISTING_DEX",
+        detail:
+          "Solana targets are handled by useTokenTrade(); they are never bridged.",
+      },
+      { status: 400 }
+    );
+  }
+
+  // ── Scope the client's key to the USER, server-side ──
+  // CrossChainIntent.idempotencyKey is globally unique, and the client's key is
+  // (chain, token, one-of-five-presets, 10s bucket) — no user in it. Two users
+  // tapping the same preset on the same trending token in the same window
+  // collided, and the second got a nonsensical 404. Prefixing here means a
+  // client can never construct a key that reaches another user's row.
+  const scopedKey = `${user.id}:${body.idempotencyKey}`;
+  const existing = await prisma.crossChainIntent.findUnique({
+    where: { idempotencyKey: scopedKey },
+  });
+  if (existing) {
+    // A replay is only useful while the original is still signable. Once it has
+    // been swept or has failed, handing back its dead payload guarantees a 409
+    // at /submit and leaves the user unable to retry until the bucket rolls.
+    if (
+      existing.state !== "SIGNING" ||
+      existing.quoteExpiresAt.getTime() < Date.now()
+    ) {
+      return NextResponse.json(
+        { error: "QUOTE_STALE_RETRY", state: existing.state },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json({
+      intentId: existing.id,
+      chain: "solana",
+      kind: "solana-tx",
+      payload: (existing.quote as { payload?: string })?.payload ?? "",
+      expiresAt: existing.quoteExpiresAt.toISOString(),
+      replayed: true,
+    });
+  }
+
+  // ── SOL → micro-USD, server-side ──
+  let solUsd: number;
+  try {
+    solUsd = await fetchSolUsd();
+  } catch {
+    // Refuse rather than fall back to a stale constant. points.ts can afford a
+    // fallback rate because it is scoring; sizing a real trade cannot.
+    return NextResponse.json({ error: "ORACLE_UNAVAILABLE" }, { status: 503 });
+  }
+  // Round DOWN: never size a trade larger than the oracle supports.
+  const notionalMicroUsd = BigInt(
+    Math.floor(body.amountSol * solUsd * 1_000_000)
+  );
+  if (notionalMicroUsd <= 0n) {
+    return NextResponse.json({ error: "AMOUNT_TOO_SMALL" }, { status: 400 });
+  }
+
+  // ── Can they afford it? ──
+  const available = await availableBalance(user.id);
+  if (available < notionalMicroUsd) {
+    return NextResponse.json(
+      {
+        error: "INSUFFICIENT_BALANCE",
+        availableMicroUsd: available.toString(),
+        requiredMicroUsd: notionalMicroUsd.toString(),
+      },
+      { status: 402 }
+    );
+  }
+
+  // ── Where does the value come from, and where does it land? ──
+  // Sell side is Solana USDC (the funding base). Buy side is the user's own
+  // wallet on the destination chain.
+  const sellChain: SigmaChain = "solana";
+  const sellAsset = assetFor(sellChain);
+  const [sender, recipient] = await Promise.all([
+    resolveWallet(user.id, sellChain),
+    resolveWallet(user.id, body.targetChain),
+  ]);
+  if (!sender) {
+    return NextResponse.json({ error: "NO_SOLANA_WALLET" }, { status: 409 });
+  }
+  if (!recipient) {
+    // The destination wallet is provisioned by Privy and linked by
+    // EmbeddedWalletLinker. Absent means provisioning has not completed.
+    return NextResponse.json(
+      { error: "NO_DESTINATION_WALLET", chain: body.targetChain },
+      { status: 409 }
+    );
+  }
+
+  const slippageBps = Math.min(
+    MAX_SLIPPAGE_BPS,
+    Math.round(body.slippagePct * 100)
+  );
+
+  const intent = {
+    userId: user.id,
+    sell: {
+      chain: sellChain,
+      token: sellAsset.address,
+      decimals: sellAsset.decimals,
+      amountRaw: microUsdToRaw(notionalMicroUsd, sellAsset.decimals),
+    },
+    buy: {
+      chain: body.targetChain,
+      token: body.targetToken.toLowerCase(),
+      // A starting guess; the rail's reply overrides it before anything is
+      // persisted or used to compute a floor.
+      decimals: body.targetDecimals ?? 18,
+    },
+    slippageBps,
+    recipient: recipient.address,
+    sender: sender.address,
+  };
+
+  if (dispatchFor(intent).kind === "solana-native") {
+    return NextResponse.json({ error: "USE_EXISTING_DEX" }, { status: 400 });
+  }
+
+  const decision = await routeIntent(intent);
+  if (!decision) {
+    return NextResponse.json(
+      { error: "NO_ROUTE", chain: body.targetChain },
+      { status: 422 }
+    );
+  }
+
+  const built = await providerFor(decision.best.provider).build(
+    intent,
+    decision.best
+  );
+
+  // ── Bind the built bytes to the intent ──
+  // The submit route re-derives this from whatever it is handed and refuses a
+  // mismatch. Hashing the MESSAGE (not the whole transaction) is what makes it
+  // stable across the user adding their signature.
+  let builtMessageHash: string | null = null;
+  if (built.kind === "solana-tx") {
+    const { VersionedTransaction } = await import("@solana/web3.js");
+    const hex = built.payload.startsWith("0x")
+      ? built.payload.slice(2)
+      : built.payload;
+    const tx = VersionedTransaction.deserialize(
+      new Uint8Array(Buffer.from(hex, "hex"))
+    );
+    builtMessageHash = createHash("sha256")
+      .update(Buffer.from(tx.message.serialize()))
+      .digest("hex");
+  }
+
+  const expiresAt = new Date(Date.now() + QUOTE_TTL_MS);
+  const row = await prisma.crossChainIntent.create({
+    data: {
+      userId: user.id,
+      // Recorded from the DECISION, never hardcoded — the row must say which
+      // rail actually won, or support, analytics and the status poller all
+      // read a provider that was never used.
+      provider: decision.best.provider,
+      state: "SIGNING",
+      sellCaip2: caip2For(sellChain),
+      sellToken: intent.sell.token,
+      sellDecimals: intent.sell.decimals,
+      sellRaw: built.actualInRaw,
+      notionalMicroUsd,
+      buyCaip2: caip2For(body.targetChain),
+      buyToken: intent.buy.token,
+      // TRUE decimals from the rail, not the client's claim. min-out is
+      // derived from this, so a wrong exponent here is an unprotected swap
+      // that looks protected.
+      buyDecimals: decision.best.buyDecimals,
+      buyMinRaw: built.minReceiveRaw,
+      providerOrderId: built.providerOrderId,
+      quote: {
+        payload: built.payload,
+        kind: built.kind,
+        netMicroUsd: decision.best.netMicroUsd.toString(),
+        feesMicroUsd: decision.best.feesMicroUsd.toString(),
+        solUsd,
+        amountSol: body.amountSol,
+        considered: decision.considered.map((c) => ({
+          provider: c.provider,
+          netMicroUsd: c.netMicroUsd?.toString() ?? null,
+          rejected: c.rejected ?? null,
+        })),
+      },
+      quoteExpiresAt: expiresAt,
+      builtMessageHash,
+      lastValidBlockHeight: built.lastValidBlockHeight,
+      idempotencyKey: scopedKey,
+    },
+    select: { id: true },
+  });
+
+  // ── RESERVE THE FUNDS BEFORE THE USER CAN SIGN ──
+  // The balance check above is advisory: it is a read, and two concurrent
+  // quotes would both pass it. THIS is the enforcement — an atomic
+  // USER_AVAILABLE -> USER_LOCKED transfer whose floor guard rejects the
+  // second of two overlapping trades against the same dollars.
+  //
+  // It locks `sellRaw` (what actually leaves the wallet), not the headline
+  // notional: deBridge's prependOperatingExpenses makes those differ, and
+  // locking the smaller figure would let a signed trade spend more than was
+  // reserved.
+  const lock = await lockForIntent({
+    id: row.id,
+    userId: user.id,
+    sellRaw: built.actualInRaw,
+    sellDecimals: intent.sell.decimals,
+  });
+  if (!lock.ok) {
+    // Roll the intent forward to a terminal state rather than leaving a
+    // SIGNING row the user could still submit against.
+    // No lock was taken, so there is nothing to release — but the row must not
+    // stay SIGNING or the user could still submit against it.
+    await prisma.crossChainIntent.updateMany({
+      where: { id: row.id, state: "SIGNING" },
+      data: {
+        state: "FAILED",
+        failureCode: "INSUFFICIENT_BALANCE_AT_LOCK",
+        terminalAt: new Date(),
+      },
+    });
+    return NextResponse.json({ error: "INSUFFICIENT_BALANCE" }, { status: 402 });
+  }
+
+  return NextResponse.json({
+    intentId: row.id,
+    chain: sellChain,
+    kind: built.kind,
+    payload: built.payload,
+    expiresAt: expiresAt.toISOString(),
+    quote: {
+      notionalMicroUsd: notionalMicroUsd.toString(),
+      feesMicroUsd: decision.best.feesMicroUsd.toString(),
+      minReceiveRaw: built.minReceiveRaw.toString(),
+      // What the user actually receives, and what it is worth — so the UI can
+      // show "≈ 0.0426 WETH (~$99.13)" and warn when costBps is ugly.
+      estimatedOutRaw: decision.best.estimatedOutRaw.toString(),
+      buyDecimals: decision.best.buyDecimals,
+      outUsdMicro: decision.best.outUsdMicro.toString(),
+      costBps: decision.best.costBps,
+      provider: decision.best.provider,
+      solUsd,
+    },
+  });
+}

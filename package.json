@@ -33,7 +33,10 @@
     "sidecars:install": "bash scripts/ops/install-launchd.sh",
     "sidecars:uninstall": "bash scripts/ops/uninstall-launchd.sh",
     "sidecars:status": "bash scripts/ops/status.sh",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "watch:deposits": "tsx scripts/usdc-deposit-watcher.ts",
+    "watch:intents": "tsx scripts/intent-watcher.ts",
+    "check:gas": "tsx scripts/check-gas-config.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -53,7 +56,9 @@
     "@livekit/components-react": "^2.6.5",
     "@livekit/components-styles": "^1.1.4",
     "@prisma/client": "^5.22.0",
+    "@privy-io/node": "^0.29.0",
     "@privy-io/react-auth": "^3.23.1",
+    "@solana-program/memo": "^0.10.0",
     "@solana/spl-token": "^0.4.14",
     "@solana/wallet-adapter-base": "^0.9.23",
     "@solana/wallet-adapter-phantom": "^0.9.24",
@@ -76,6 +81,7 @@
     "stripe": "^17.1.0",
     "tailwind-merge": "^2.5.3",
     "tweetnacl": "^1.0.3",
+    "viem": "^2.47.12",
     "zod": "^3.23.8"
   },
   "devDependencies": {
