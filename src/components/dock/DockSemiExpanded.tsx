@@ -4122,8 +4122,8 @@ function DockTokenSemiRedesign({
               />
             </div>
             {l.phase === "graduated" && bondingAthMcUsd != null && (
-              <span className="flex shrink-0 items-baseline gap-1">
-                <span className="text-[10px] font-extrabold uppercase tracking-wide text-ink-400">
+              <span className="ml-[5px] flex shrink-0 items-baseline gap-1">
+                <span className="text-[12px] font-extrabold uppercase tracking-wide text-ink-200">
                   ATH
                 </span>
                 <span className="text-[14px] font-bold tabular-nums text-white">
