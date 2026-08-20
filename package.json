@@ -36,7 +36,8 @@
     "postinstall": "prisma generate",
     "watch:deposits": "tsx scripts/usdc-deposit-watcher.ts",
     "watch:intents": "tsx scripts/intent-watcher.ts",
-    "check:gas": "tsx scripts/check-gas-config.ts"
+    "check:gas": "tsx scripts/check-gas-config.ts",
+    "preflight:multichain": "tsx scripts/preflight-multichain.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
