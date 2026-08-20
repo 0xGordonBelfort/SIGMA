@@ -230,7 +230,12 @@ import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
 import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
 import { postCallout } from "@/lib/launchpad/postCallout";
 import { cn } from "@/lib/utils";
-import { useTradePresets } from "@/lib/launchpad/tradePresets";
+import {
+  useTradePresets,
+  updatePreset,
+  setActivePreset,
+  PRESET_IDS,
+} from "@/lib/launchpad/tradePresets";
 import {
   Tv2TokenProvider,
   tv2Ago,
@@ -2605,6 +2610,63 @@ const semiArmKeyFor = (
     ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}|${mode}`
     : null;
 
+/* Slippage section for the settings sub-drawer (founder round 22b): the
+ * ticket's REAL slippage — the active ⚡ Trade Settings preset — edited in
+ * place, in the priority form's exact visual grammar. One source of truth:
+ * updatePreset writes the same store DockSlipReadout and the submit path
+ * read, so the readout moves the moment a chip is tapped. */
+function DockSlippageSection() {
+  const presets = useTradePresets();
+  const active = presets.presets[presets.active];
+  return (
+    <div className="px-4 pt-3">
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="text-[12px] font-bold text-[#86efac]">Slippage</span>
+        <span className="text-[12px] font-semibold text-ink-500">
+          preset {presets.active} · {active.slippagePct}%
+        </span>
+      </div>
+      <div className="mb-2 grid grid-cols-3 gap-0 rounded-xl border border-ink-700 bg-ink-900 p-1">
+        {PRESET_IDS.map((id) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setActivePreset(id)}
+            aria-pressed={presets.active === id}
+            className={cn(
+              "h-9 rounded-lg text-[13px] font-bold transition-colors",
+              presets.active === id
+                ? "bg-[#22c55e]/20 text-[#86efac] shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)]"
+                : "text-ink-400 hover:text-white"
+            )}
+          >
+            {id} · {presets.presets[id].slippagePct}%
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-5 gap-2">
+        {[5, 10, 15, 20, 25].map((pct) => (
+          <button
+            key={pct}
+            type="button"
+            onClick={() => updatePreset(presets.active, { slippagePct: pct })}
+            aria-pressed={active.slippagePct === pct}
+            data-testid={`dock-semi-slip-${pct}`}
+            className={cn(
+              "h-9 rounded-lg text-[12.5px] font-extrabold tabular-nums transition-colors",
+              active.slippagePct === pct
+                ? "bg-[#22c55e]/20 text-[#86efac] shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)]"
+                : "bg-ink-900 text-ink-400 shadow-[inset_0_0_0_1px_#232723] hover:text-white"
+            )}
+          >
+            {pct}%
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /* Scale-to-fit for the trade drawer (founder round 20b: "everything must
  * fit in that drawer, nothing can be cut off, shrink things dynamically").
  * The house pattern — an authored composition uniformly SCALED, never
@@ -4048,13 +4110,19 @@ function DockTokenSemiRedesign({
                   Trade settings
                 </div>
               </div>
-              <div className="min-h-0 flex-1 overflow-y-auto">
+              {/* ONE cohesive view, never scrolled (founder round 22b):
+                  slippage — the ticket's active-preset figure — then the
+                  priority form, uniformly scaled to the drawer. */}
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {tradeSettingsOpen && (
-                  <PriorityFeeModal
-                    variant="inline"
-                    open
-                    onClose={() => setTradeSettingsOpen(false)}
-                  />
+                  <DockFitScale>
+                    <DockSlippageSection />
+                    <PriorityFeeModal
+                      variant="inline"
+                      open
+                      onClose={() => setTradeSettingsOpen(false)}
+                    />
+                  </DockFitScale>
                 )}
               </div>
             </div>
