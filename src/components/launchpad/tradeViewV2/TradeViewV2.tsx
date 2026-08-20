@@ -2539,6 +2539,7 @@ export function TradePanel({
    *  page, every other caller) renders exactly as before. */
   aboveBalance,
   populate,
+  controlsSize = "md",
 }: {
   aboveBalance?: React.ReactNode;
   /** ADDITIVE external fill (the dock trade drawer's quick-populate row).
@@ -2550,6 +2551,10 @@ export function TradePanel({
    *  (every other caller) the ticket behaves exactly as before — this is
    *  an input seam, the trade-submission path is untouched. */
   populate?: { addUsd: number; key: number } | null;
+  /** Control sizing (dock trade drawer, founder 2026-08-20): "lg" lifts
+   *  the Buy/Sell toggles and the CTA ~12% and bumps the balance row's
+   *  legibility. Default "md" keeps every other mount byte-identical. */
+  controlsSize?: "md" | "lg";
 } = {}) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
@@ -2753,7 +2758,8 @@ export function TradePanel({
             setPctPreset(null);
           }}
           className={cx(
-            "h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
+            controlsSize === "lg" ? "h-[50px]" : "h-11",
+            "rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
             side === "buy"
               ? "bg-[#4ade80] text-[#052e16]"
               : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
@@ -2768,7 +2774,8 @@ export function TradePanel({
             setPctPreset(null);
           }}
           className={cx(
-            "h-11 rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
+            controlsSize === "lg" ? "h-[50px]" : "h-11",
+            "rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
             side === "sell"
               ? "bg-[#fb7185] text-[#450a12]"
               : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
@@ -2808,9 +2815,26 @@ export function TradePanel({
       {aboveBalance}
 
       {/* Balance row */}
-      <div className="flex items-center justify-between text-[12.5px]">
-        <span className="text-[#8b938b]">
-          Balance <span className="font-semibold text-[#c9d1c9]">{solLabel} SOL</span>{" "}
+      <div
+        className={cx(
+          "flex items-center justify-between",
+          controlsSize === "lg" ? "text-[14px]" : "text-[12.5px]"
+        )}
+      >
+        <span
+          className={
+            controlsSize === "lg" ? "text-[#a8b2a8]" : "text-[#8b938b]"
+          }
+        >
+          Balance{" "}
+          <span
+            className={cx(
+              "font-semibold",
+              controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
+            )}
+          >
+            {solLabel} SOL
+          </span>{" "}
           <span>({usdLabel})</span>
         </span>
         <span className="flex items-center gap-2.5">
@@ -2863,7 +2887,8 @@ export function TradePanel({
         onClick={() => void handleSubmit()}
         disabled={submitting}
         className={cx(
-          "mt-3 h-12 w-full rounded-xl text-[15px] font-bold transition",
+          controlsSize === "lg" ? "h-[54px]" : "h-12",
+          "mt-3 w-full rounded-xl text-[15px] font-bold transition",
           submitting
             ? "cursor-wait bg-[#232723] text-[#8b938b]"
             : side === "sell"

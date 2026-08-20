@@ -4184,6 +4184,7 @@ function DockTokenSemiRedesign({
                 {swapEverOpen && (
                   <DockFitScale>
                     <TradePanel
+                      controlsSize="lg"
                       populate={tradeFill}
                       aboveBalance={
                         <div className="flex justify-end">
