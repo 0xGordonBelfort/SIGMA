@@ -30,10 +30,21 @@ const previewBanner = (seed: string) =>
   `https://picsum.photos/seed/${seed}-banner/960/320`;
 
 export function DockSemiPreviewClient() {
-  const candidates = useMemo(
-    () => FAKE_SIGMA_LAUNCHES.filter((l) => l.phase !== "presale").slice(0, 4),
-    []
-  );
+  const candidates = useMemo(() => {
+    const live = FAKE_SIGMA_LAUNCHES.filter((l) => l.phase !== "presale").slice(
+      0,
+      4
+    );
+    // ATH showcase (founder 2026-08-20: "show me the flip") — the first row
+    // presented AS GRADUATED, so the bonding bar wears its gold all-time-high
+    // face and the rest of the modal renders the graduated state (AMM venue,
+    // no curve chip). Preview framing only; the value printed is the
+    // fixture's own athUsd.
+    const grad = live[0]
+      ? [{ ...live[0], isLive: false, phase: "graduated" as const }]
+      : [];
+    return [...live, ...grad];
+  }, []);
   const [idx, setIdx] = useState(0);
   const launch = candidates[idx];
   const token = useMemo(() => {
@@ -59,7 +70,7 @@ export function DockSemiPreviewClient() {
       <div className="flex items-center gap-2">
         {candidates.map((l, i) => (
           <button
-            key={l.mint}
+            key={`${l.mint}-${l.phase}`}
             type="button"
             onClick={() => setIdx(i)}
             className={cn(
@@ -70,6 +81,7 @@ export function DockSemiPreviewClient() {
             )}
           >
             ${l.ticker}
+            {l.phase === "graduated" ? " · ATH" : ""}
           </button>
         ))}
       </div>
@@ -81,7 +93,7 @@ export function DockSemiPreviewClient() {
         <div data-testid="dock-semi-view" className="h-full min-h-0">
           <DiamondRewardsProvider>
             <DockTakeoverFrame
-              key={launch.mint}
+              key={`${launch.mint}-${launch.phase}`}
               label="Creator token"
               bare
               seamless
