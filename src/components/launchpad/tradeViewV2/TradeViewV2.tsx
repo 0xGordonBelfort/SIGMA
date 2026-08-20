@@ -2540,6 +2540,7 @@ export function TradePanel({
   aboveBalance,
   populate,
   controlsSize = "md",
+  onOpenTradeSettings,
 }: {
   aboveBalance?: React.ReactNode;
   /** ADDITIVE external fill (the dock trade drawer's quick-populate row).
@@ -2555,6 +2556,10 @@ export function TradePanel({
    *  the Buy/Sell toggles and the CTA ~12% and bumps the balance row's
    *  legibility. Default "md" keeps every other mount byte-identical. */
   controlsSize?: "md" | "lg";
+  /** When provided, the settings gear calls THIS instead of opening the
+   *  PriorityFeeModal — the dock trade drawer slides its settings in as a
+   *  sub-drawer. Omitted (every other mount): the modal, unchanged. */
+  onOpenTradeSettings?: () => void;
 } = {}) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
@@ -2871,7 +2876,9 @@ export function TradePanel({
             type="button"
             aria-label="Trade settings"
             title="Transaction priority fee"
-            onClick={() => setFeeModalOpen(true)}
+            onClick={() =>
+              onOpenTradeSettings ? onOpenTradeSettings() : setFeeModalOpen(true)
+            }
             className="text-[#8b938b] hover:text-white"
           >
             <Settings size={14} />

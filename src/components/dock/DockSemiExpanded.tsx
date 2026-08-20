@@ -188,6 +188,8 @@ import {
   Bell,
   // Round 18 — the chat gate wall's requirement ticks + lock chip.
   Check,
+  // Round 22 — the settings sub-drawer's Back affordance.
+  ChevronLeft,
   Clock,
   DollarSign,
   Droplet,
@@ -319,6 +321,7 @@ import { bondingPctOf } from "@/lib/clip-studio";
 // liveChatStore is a different (mock live-chat) engine — deliberately NOT
 // used; only the room drawer's slide MECHANIC is borrowed.
 import { ChatRoom } from "@/components/chat/ChatRoom";
+import { PriorityFeeModal } from "@/components/launchpad/PriorityFeeModal";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
@@ -3496,12 +3499,18 @@ function DockTokenSemiRedesign({
   const [swapEverOpen, setSwapEverOpen] = useState(false);
   const toggleChat = useCallback(() => {
     setSwapOpen(false);
+    setTradeSettingsOpen(false);
     setChatOpen((v) => !v);
     setChatEverOpen(true);
   }, []);
+  // Settings sub-drawer (founder round 22): the ticket's gear slides the
+  // Transaction Priority / Slippage form in as a SECOND drawer over the
+  // trade drawer, same shell + motion; ← Back returns to the ticket.
+  const [tradeSettingsOpen, setTradeSettingsOpen] = useState(false);
   const toggleSwap = useCallback(() => {
     setChatOpen(false);
     setSwapOpen((v) => !v);
+    setTradeSettingsOpen(false);
     setSwapEverOpen(true);
   }, []);
   // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
@@ -4003,6 +4012,53 @@ function DockTokenSemiRedesign({
             candleLaunch={l}
             tradeMarks={tradeMarks.length ? tradeMarks : undefined}
           />
+          {/* ── Trade-settings sub-drawer (founder round 22) — the gear's
+                 Transaction Priority / Slippage form as a SECOND drawer over
+                 the trade drawer: same shell, same 320ms slide. ← Back
+                 returns to the ticket (the trade drawer stays beneath). */}
+          <div
+            className="absolute inset-0 z-[35] overflow-hidden"
+            aria-hidden={!tradeSettingsOpen}
+            inert={!tradeSettingsOpen}
+            style={{ pointerEvents: tradeSettingsOpen ? "auto" : "none" }}
+          >
+            <div
+              className="absolute inset-0 flex flex-col bg-ink-900"
+              style={{
+                transform: tradeSettingsOpen
+                  ? "translateY(0)"
+                  : "translateY(100%)",
+                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+              }}
+              data-testid="dock-semi-trade-settings"
+            >
+              <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => setTradeSettingsOpen(false)}
+                  aria-label="Back to trade"
+                  title="Back to trade"
+                  data-testid="dock-semi-trade-settings-back"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-ink-700 bg-ink-900/60 pl-1.5 pr-2.5 text-[11px] font-extrabold text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <ChevronLeft size={14} />
+                  Back
+                </button>
+                <div className="min-w-0 flex-1 truncate text-right text-[10.5px] font-bold text-ink-400">
+                  Trade settings
+                </div>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {tradeSettingsOpen && (
+                  <PriorityFeeModal
+                    variant="inline"
+                    open
+                    onClose={() => setTradeSettingsOpen(false)}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
           {/* ── Chat drawer (founder round 18) — slides UP FROM THE BOTTOM
                  over the chart: the room ChatDrawer's slide, verbatim
                  (320ms cubic-bezier, inert + pointer-events gating). Body = the REAL community chat (ChatRoom,
@@ -4187,10 +4243,19 @@ function DockTokenSemiRedesign({
                       controlsSize="lg"
                       populate={tradeFill}
                       aboveBalance={
-                        <div className="flex justify-end">
+                        <div className="flex items-center justify-between">
+                          {/* Which token this ticket trades (founder round
+                              22) — greyed, small, right above the balance. */}
+                          <span
+                            className="text-[11px] font-bold uppercase tracking-wide text-ink-500"
+                            data-testid="dock-semi-trade-ticker"
+                          >
+                            ${l.ticker}
+                          </span>
                           <DockSlipReadout />
                         </div>
                       }
+                      onOpenTradeSettings={() => setTradeSettingsOpen(true)}
                     />
                     {/* Quick-populate row — same geometry, but wearing the
                         quick-trade BUY toggle's exact face (founder r20d:
@@ -4272,6 +4337,7 @@ function DockTokenSemiRedesign({
             onClick={() => {
               setSwapOpen(false);
               setChatOpen(false);
+              setTradeSettingsOpen(false);
             }}
           />
         )}

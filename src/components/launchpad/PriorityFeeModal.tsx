@@ -30,9 +30,15 @@ const LEVELS: { id: PriorityLevel; label: string }[] = [
 export function PriorityFeeModal({
   open,
   onClose,
+  variant = "modal",
 }: {
   open: boolean;
   onClose: () => void;
+  /** "inline" renders the same form as a plain block (no portal, no
+   *  backdrop, no card chrome, no ✕ — the host supplies the shell and the
+   *  way back). Added for the dock trade drawer's settings sub-drawer;
+   *  default "modal" keeps every other mount byte-identical. */
+  variant?: "modal" | "inline";
 }) {
   // Draft state — initialised from the saved config each time the modal opens,
   // committed only on Save.
@@ -64,36 +70,38 @@ export function PriorityFeeModal({
     onClose();
   };
 
-  return createPortal(
-    <div
-      // z-[340]: above every surface that can open this modal — the swap
-      // ticket's cog lives inside LaunchDetailModal (z-[200]) and
-      // FullSwapModal (z-[330]); at the old z-[140] it opened BEHIND them.
-      className="fixed inset-0 z-[340] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-    >
+  const card = (
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[480px] max-w-[94vw] rounded-2xl border border-ink-700 bg-ink-800 p-5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85)]"
+        className={cn(
+          variant === "modal"
+            ? "w-[480px] max-w-[94vw] rounded-2xl border border-ink-700 bg-ink-800 p-5 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.85)]"
+            : "w-full p-4"
+        )}
       >
         {/* Header */}
         <div className="mb-1.5 flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <h2 className="text-[18px] font-extrabold tracking-tight text-white">
+            <h2
+              className={cn(
+                "font-extrabold tracking-tight text-white",
+                variant === "modal" ? "text-[18px]" : "text-[15px]"
+              )}
+            >
               Transaction Priority Fee
             </h2>
             <HelpCircle size={15} className="text-ink-500" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-white/[0.06] hover:text-white"
-          >
-            <X size={18} />
-          </button>
+          {variant === "modal" && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-white/[0.06] hover:text-white"
+            >
+              <X size={18} />
+            </button>
+          )}
         </div>
         <p className="mb-4 text-[13px] leading-snug text-ink-400">
           Fee settings are applied across all Sigma features, including Swap and
@@ -185,6 +193,20 @@ export function PriorityFeeModal({
           Save
         </button>
       </div>
+  );
+
+  if (variant === "inline") return card;
+  return createPortal(
+    <div
+      // z-[340]: above every surface that can open this modal — the swap
+      // ticket's cog lives inside LaunchDetailModal (z-[200]) and
+      // FullSwapModal (z-[330]); at the old z-[140] it opened BEHIND them.
+      className="fixed inset-0 z-[340] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+    >
+      {card}
     </div>,
     document.body
   );
