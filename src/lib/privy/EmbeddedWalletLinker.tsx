@@ -67,6 +67,37 @@ export function EmbeddedWalletLinker() {
   // per render for the life of the page.
   const failuresRef = useRef(0);
 
+  // ── WHY THIS LOGS ──
+  // Every gate below is a SILENT early return, and when the linker did nothing
+  // there was no way to tell which one fired: the server saw no request at all,
+  // so there was nothing to inspect server-side either. Diagnosing it cost
+  // several round trips of guessing. One line, once per state change, makes the
+  // reason self-evident.
+  const gateRef = useRef<string | null>(null);
+  useEffect(() => {
+    const reason = !ready
+      ? "privy not ready"
+      : linkedWallets.length === 0
+        ? "linkedWallets is EMPTY — Privy is not exposing wallets on user.linkedAccounts"
+        : !identityToken
+          ? "identityToken is null — enable 'Return user data in an identity token' in the Privy dashboard, then log OUT and back in"
+          : null;
+    if (reason !== gateRef.current) {
+      gateRef.current = reason;
+      if (reason) {
+        console.warn(`[sigma-wallet] linker idle: ${reason}`, {
+          ready,
+          linkedWallets: linkedWallets.length,
+          hasIdentityToken: !!identityToken,
+        });
+      } else {
+        console.info("[sigma-wallet] linker: all gates open, linking…", {
+          linkedWallets: linkedWallets.length,
+        });
+      }
+    }
+  }, [ready, linkedWallets, identityToken]);
+
   useEffect(() => {
     if (!ready || linkedWallets.length === 0) return;
     if (!identityToken) return; // not signed in to Privy yet
