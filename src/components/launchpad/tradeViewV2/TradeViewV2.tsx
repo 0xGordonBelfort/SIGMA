@@ -2538,8 +2538,18 @@ export function TradePanel({
    *  hence a slot rather than something the dock can wrap. Omitted (the V2
    *  page, every other caller) renders exactly as before. */
   aboveBalance,
+  populate,
 }: {
   aboveBalance?: React.ReactNode;
+  /** ADDITIVE external fill (the dock trade drawer's quick-populate row).
+   *  Each press hands a fresh {addUsd, key} object; the effect below keys
+   *  on its identity and ADDS the figure to the current USD amount —
+   *  founder: 500 once → \$500, again → \$1000, a third → \$1500. A SOL-unit
+   *  figure is never silently converted: the base resets to 0 when the
+   *  ticket was in SOL (the unit toggle's own no-mixing rule). Omitted
+   *  (every other caller) the ticket behaves exactly as before — this is
+   *  an input seam, the trade-submission path is untouched. */
+  populate?: { addUsd: number; key: number } | null;
 } = {}) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
@@ -2548,6 +2558,16 @@ export function TradePanel({
   // cycles USD ⇄ SOL; switching clears the amount so a $14,000 figure
   // can't silently become ◎14,000.
   const [unit, setUnit] = useState<"USD" | "SOL">("USD");
+  useEffect(() => {
+    if (!populate) return;
+    const base = unit === "USD" ? amount : 0;
+    setUnit("USD");
+    setAmount(base + populate.addUsd);
+    setPctPreset(null);
+    // Deliberately keyed on the populate object alone (one shot per press);
+    // unit/amount are read from the closing render, which is current.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [populate]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);

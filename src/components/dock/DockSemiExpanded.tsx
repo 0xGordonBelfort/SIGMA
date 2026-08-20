@@ -3454,6 +3454,17 @@ function DockTokenSemiRedesign({
     setSwapOpen((v) => !v);
     setSwapEverOpen(true);
   }, []);
+  // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
+  // stacking via TradePanel's populate seam (500, 500 again → \$1000…).
+  const tradeFillKey = useRef(0);
+  const [tradeFill, setTradeFill] = useState<{
+    addUsd: number;
+    key: number;
+  } | null>(null);
+  const fillTrade = useCallback((addUsd: number) => {
+    tradeFillKey.current += 1;
+    setTradeFill({ addUsd, key: tradeFillKey.current });
+  }, []);
   const chatRoomKey = `c-${l.mint}`;
   // Cast parity with /c/[mint] (CommunityPage's exact recipe): creator
   // voice first — persona avatar, NOT the token art Tv2 carries — then
@@ -3887,6 +3898,10 @@ function DockTokenSemiRedesign({
                 </span>
               )}
           </div>
+          {/* The quick Buy/Sell toggles hide while the trade drawer is up
+              (founder round 20: the ticket owns direction there — cleaner
+              look); they return when it closes. */}
+          {!swapOpen && (
           <div className="flex shrink-0 items-center gap-1.5">
           {(["buy", "sell"] as const).map((m) => {
             const active = quickBuy.mode === m;
@@ -3914,6 +3929,7 @@ function DockTokenSemiRedesign({
             );
           })}
           </div>
+          )}
         </div>
 
         {/* ── 3. The chart — now the live room's OWN ChartSurface, mounted
@@ -4111,35 +4127,39 @@ function DockTokenSemiRedesign({
               }}
               data-testid="dock-semi-swap-drawer"
             >
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
-                <div className="min-w-0 flex-1 leading-tight">
-                  <div className="truncate text-[13px] font-extrabold text-white">
-                    Trade
-                  </div>
-                  <div className="truncate text-[10.5px] font-bold text-ink-400">
-                    Buy & sell{" "}
-                    <span className="text-green-300">${l.ticker}</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSwapOpen(false)}
-                  aria-label="Close swap"
-                  title="Close swap"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
+              {/* No header (founder round 20): the ticket owns the whole
+                  drawer. Close = tap anywhere outside (the root catcher
+                  below) or the $ footer button again. */}
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 pb-2 pt-2">
                 {swapEverOpen && (
-                  <TradePanel
-                    aboveBalance={
-                      <div className="flex justify-end">
-                        <DockSlipReadout />
-                      </div>
-                    }
-                  />
+                  <>
+                    <div className="min-h-0 flex-1 overflow-hidden">
+                      <TradePanel
+                        populate={tradeFill}
+                        aboveBalance={
+                          <div className="flex justify-end">
+                            <DockSlipReadout />
+                          </div>
+                        }
+                      />
+                    </div>
+                    {/* Quick-populate row — black-gradient rectangles,
+                        white figures, no border, no $ glyph (founder). */}
+                    <div className="flex shrink-0 items-center gap-1.5 pt-2">
+                      {[50, 100, 250, 500].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => fillTrade(v)}
+                          data-testid={`dock-semi-trade-fill-${v}`}
+                          title={`Add $${v}`}
+                          className="h-9 min-w-0 flex-1 rounded-lg bg-gradient-to-b from-black/85 to-black/50 text-[13px] font-extrabold tabular-nums text-white transition hover:from-black hover:to-black/65 active:scale-[0.97]"
+                        >
+                          {v}
+                        </button>
+                      ))}
+                    </div>
+                  </>
                 )}
               </div>
             </div>
@@ -4189,6 +4209,21 @@ function DockTokenSemiRedesign({
             boltRef={boltRef}
           />
         </div>
+        {/* Click-anywhere-outside closes an open drawer (founder round 20)
+            — the room's transparent catcher: z-[25] sits below the drawers
+            and the action bar (both z-30), above everything else, so any
+            tap outside the drawer or the footer dismisses. */}
+        {(swapOpen || chatOpen) && (
+          <button
+            type="button"
+            aria-label="Close drawer"
+            className="absolute inset-0 z-[25] cursor-default"
+            onClick={() => {
+              setSwapOpen(false);
+              setChatOpen(false);
+            }}
+          />
+        )}
         {/* The bolt's report pill — the room's notice, frame-scoped, above
             the action bar. role=status so screen readers hear the spend. */}
         {boltNotice && (
