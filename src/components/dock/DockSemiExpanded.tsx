@@ -3198,6 +3198,17 @@ function DockTokenSemiRedesign({
   // (no aggregate indexed — the bar then hides the value, never invents
   // one); fixtures show their own figure, exactly what the room displays.
   const bondingAthUsd = l.athUsd ?? fixtureLaunch?.athUsd ?? null;
+  // Founder 2026-08-20: the readout prints the ATH MARKET CAP, not the ATH
+  // price — converted with the token's own supply (mcap ÷ price, the same
+  // scaling useTv2Series applies to draw mcap candles). Unknown supply →
+  // no figure, never a guess.
+  const bondingAthMcUsd =
+    bondingAthUsd != null &&
+    bondingAthUsd > 0 &&
+    l.priceUsd > 0 &&
+    l.marketCapUsd > 0
+      ? bondingAthUsd * (l.marketCapUsd / l.priceUsd)
+      : null;
   const creatorIsLive =
     c.handle != null &&
     liveRoomCtl != null &&
@@ -4110,13 +4121,16 @@ function DockTokenSemiRedesign({
                 }
               />
             </div>
-            {l.phase === "graduated" &&
-              bondingAthUsd != null &&
-              bondingAthUsd > 0 && (
-                <span className="shrink-0 text-[14px] font-bold tabular-nums text-white">
-                  {fmtUsdCompact(bondingAthUsd)}
+            {l.phase === "graduated" && bondingAthMcUsd != null && (
+              <span className="flex shrink-0 items-baseline gap-1">
+                <span className="text-[10px] font-extrabold uppercase tracking-wide text-ink-400">
+                  ATH
                 </span>
-              )}
+                <span className="text-[14px] font-bold tabular-nums text-white">
+                  {fmtUsdCompact(bondingAthMcUsd)}
+                </span>
+              </span>
+            )}
           </div>
           {/* The quick Buy/Sell toggles hide while the trade drawer is up
               (founder round 20: the ticket owns direction there — cleaner
