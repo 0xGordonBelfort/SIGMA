@@ -32,6 +32,9 @@ import * as PrivySdkModule from "@privy-io/react-auth";
 // embedded EOA owns a smart account whose paymaster sponsors gas, so those
 // chains stay gasless without the backend holding any key.
 import { SmartWalletsProvider } from "@privy-io/react-auth/smart-wallets";
+// Solana wallets live ONLY behind this subpath — the root useWallets() is
+// EVM-only. Requires @solana-program/memo, which the subpath imports statically.
+import { useWallets as useSolanaWalletsHook } from "@privy-io/react-auth/solana";
 import { paymasterContext } from "@/lib/gas/policy";
 // npm i viem — not previously a dependency of this repo.
 import { base, bsc } from "viem/chains";
@@ -155,38 +158,69 @@ function SnapshotPublisher({
 
   const { ready, authenticated, user } = usePrivy();
   const { wallets } = useWallets();
-
-  // ── Addresses come from linkedAccounts, NOT from useWallets() ──────────
-  // The root `useWallets()` hook is EVM-only in v3 (`ConnectedWallet extends
-  // BaseConnectedEthereumWallet`), so before this change it returned [] for
-  // an app provisioning Solana wallets only — which is why every wallet
-  // surface fell back to the display-only /api/me address.
-  //
-  // `user.linkedAccounts` carries BOTH chains, and each wallet entry has an
-  // explicit `chainType: 'ethereum' | 'solana'` plus the Privy server wallet
-  // id. It needs no extra dependency, unlike the `/solana` subpath (see
-  // PrivyLinkedWallet's docblock). Signing still goes through the wallet
-  // objects; this is purely the address inventory.
-  const linkedWallets: PrivyLinkedWallet[] = useMemo(() => {
-    const accounts = (user?.linkedAccounts ?? []) as Array<
-      Record<string, unknown>
-    >;
-    return accounts
-      .filter((a) => a.type === "wallet" && typeof a.address === "string")
-      .map((a) => ({
-        address: a.address as string,
-        chainType: (a.chainType === "solana" ? "solana" : "ethereum") as
-          | "solana"
-          | "ethereum",
-        privyWalletId: (a.id as string | null | undefined) ?? null,
-        walletClientType: a.walletClientType as string | undefined,
-        imported: a.imported as boolean | undefined,
-        delegated: a.delegated as boolean | undefined,
-      }));
-  }, [user]);
   const { fundWallet } = useFundWalletHook();
   const { importWallet } = useImportWalletHook();
   const { connectWallet } = useConnectWalletHook();
+
+  // ── WHERE THE WALLETS ACTUALLY ARE ──
+  //
+  // An earlier version read these from `user.linkedAccounts`. That was wrong,
+  // and it failed SILENTLY: with customAuth the array contained two non-wallet
+  // accounts (the email and the custom-JWT account), so the filter matched
+  // nothing, `linkedWallets` was always empty, and the linker returned early
+  // without ever calling the server. Nothing errored anywhere.
+  //
+  // Meanwhile Privy HAD created both wallets — the dashboard showed an SVM and
+  // an EVM wallet provisioned one second apart. They are exposed through the
+  // hooks, not through linkedAccounts:
+  //
+  //   root  useWallets()  -> EVM only (ConnectedWallet extends
+  //                          BaseConnectedEthereumWallet)
+  //   /solana useWallets() -> Solana only (ConnectedStandardSolanaWallet)
+  //
+  // So read BOTH and tag each side explicitly. Never infer chain from the
+  // address shape.
+  const { wallets: solanaWallets } = useSolanaWalletsHook();
+
+  const linkedWallets: PrivyLinkedWallet[] = useMemo(() => {
+    const evm: PrivyLinkedWallet[] = wallets.map((w) => ({
+      address: w.address,
+      chainType: "ethereum" as const,
+      privyWalletId: null,
+      walletClientType: w.walletClientType,
+      imported: (w as { imported?: boolean }).imported,
+      delegated: (w as { delegated?: boolean }).delegated,
+    }));
+
+    // ConnectedStandardSolanaWallet exposes `address` and signing methods only
+    // — no chainType and no walletClientType. The hook returns Solana wallets
+    // exclusively, so the chain is implied rather than read.
+    const sol: PrivyLinkedWallet[] = (solanaWallets ?? []).map((w) => ({
+      address: w.address,
+      chainType: "solana" as const,
+      privyWalletId: null,
+    }));
+
+    const all = [...sol, ...evm];
+
+    if (typeof window !== "undefined") {
+      const sig = `${authenticated}:${sol.length}:${evm.length}`;
+      const g = window as unknown as Record<string, unknown>;
+      if (g.__sigmaLinkedSig__ !== sig) {
+        g.__sigmaLinkedSig__ = sig;
+        console.info(
+          "[sigma-wallet] wallets :: " +
+            JSON.stringify({
+              authenticated,
+              solana: sol.length,
+              evm: evm.length,
+              addrs: all.map((w) => `${w.chainType}:${w.address.slice(0, 8)}`),
+            })
+        );
+      }
+    }
+    return all;
+  }, [wallets, solanaWallets, authenticated]);
 
   // Privy doesn't guarantee stable identities for the action callbacks
   // across renders, so route them through stable wrappers — otherwise
