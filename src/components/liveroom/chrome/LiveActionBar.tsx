@@ -180,6 +180,8 @@ export function LiveActionBar({
   bolt,
   onBolt,
   boltRef,
+  decksIcon,
+  decksLabel,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -244,6 +246,12 @@ export function LiveActionBar({
    *  button (see boltBurstOrigin in NewLiveRoomPreview) — a ref, not a
    *  querySelector, so two rooms on one page can never read each other's. */
   boltRef?: React.Ref<HTMLButtonElement>;
+  /** Override the rightmost button's face/label (default BarChart3 /
+   *  "Open Decks") — the dock's semi-expanded modal points this slot at
+   *  its Swap drawer with a $ face. Omit everywhere else: the live room's
+   *  bar is byte-identical without them. */
+  decksIcon?: React.ReactNode;
+  decksLabel?: string;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
   // The bolt only takes the centre slot when BOTH the linked-token state and
@@ -464,9 +472,12 @@ export function LiveActionBar({
           )}
         >
           <RoundIconButton
-            label={onOpenDecks ? "Open Decks" : "Open presale & predictions"}
+            label={
+              decksLabel ??
+              (onOpenDecks ? "Open Decks" : "Open presale & predictions")
+            }
             onClick={onOpenDecks ?? onOpenPresale}
-            icon={<BarChart3 size={16} />}
+            icon={decksIcon ?? <BarChart3 size={16} />}
             size="sm"
           />
         </span>

@@ -189,6 +189,7 @@ import {
   // Round 18 — the chat gate wall's requirement ticks + lock chip.
   Check,
   Clock,
+  DollarSign,
   Droplet,
   Flame,
   Globe,
@@ -320,6 +321,11 @@ import { bondingPctOf } from "@/lib/clip-studio";
 import { ChatRoom } from "@/components/chat/ChatRoom";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
+// Round 19 — the $ drawer's old-school swap: the Sigma Swap interface
+// (Liquidity → Swap tab) verbatim — token in/out, flip, live rate + price
+// impact + min received, slippage popover, animated CTA. DEMO-gated inside
+// itself (production renders its honest unavailable card).
+import { SwapPanel } from "@/components/launchpad/SwapPanel";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -3437,9 +3443,21 @@ function DockTokenSemiRedesign({
      requirement — both must pass before a gated chat unlocks. */
   const [chatOpen, setChatOpen] = useState(false);
   const [chatEverOpen, setChatEverOpen] = useState(false);
+  /* ── Swap drawer (founder round 19) — the far-right $ button. Same
+     shell, same height, same slide as the chat drawer; the two are
+     mutually exclusive (opening one closes the other, the room's own
+     drawer discipline). */
+  const [swapOpen, setSwapOpen] = useState(false);
+  const [swapEverOpen, setSwapEverOpen] = useState(false);
   const toggleChat = useCallback(() => {
+    setSwapOpen(false);
     setChatOpen((v) => !v);
     setChatEverOpen(true);
+  }, []);
+  const toggleSwap = useCallback(() => {
+    setChatOpen(false);
+    setSwapOpen((v) => !v);
+    setSwapEverOpen(true);
   }, []);
   const chatRoomKey = `c-${l.mint}`;
   // Cast parity with /c/[mint] (CommunityPage's exact recipe): creator
@@ -4077,6 +4095,51 @@ function DockTokenSemiRedesign({
               </div>
             </div>
           </div>
+          {/* ── Swap drawer (founder round 19) — the $ button's bottom
+                 drawer: same height + slide as the chat drawer. Inside,
+                 the classic Sigma Swap (token both sides, amounts, price
+                 impact, slippage, full flow), pre-pointed at this token. */}
+          <div
+            className="absolute inset-0 z-30 overflow-hidden"
+            aria-hidden={!swapOpen}
+            inert={!swapOpen}
+            style={{ pointerEvents: swapOpen ? "auto" : "none" }}
+          >
+            <div
+              className="absolute inset-0 flex flex-col bg-ink-900"
+              style={{
+                transform: swapOpen ? "translateY(0)" : "translateY(100%)",
+                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+              }}
+              data-testid="dock-semi-swap-drawer"
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
+                <div className="min-w-0 flex-1 leading-tight">
+                  <div className="truncate text-[13px] font-extrabold text-white">
+                    Swap
+                  </div>
+                  <div className="truncate text-[10.5px] font-bold text-ink-400">
+                    SOL ⇄{" "}
+                    <span className="text-green-300">${l.ticker}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSwapOpen(false)}
+                  aria-label="Close swap"
+                  title="Close swap"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
+                {swapEverOpen && (
+                  <SwapPanel initialFrom="SOL" initialTo={l.ticker} />
+                )}
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* ── 4. Live Room five-button bar, pinned at the very bottom.
@@ -4097,7 +4160,10 @@ function DockTokenSemiRedesign({
             onOpenSuperChat={armBolt}
             onOpenCreateClip={SEMI_NOOP}
             onOpenPresale={SEMI_NOOP}
-            onOpenDecks={SEMI_NOOP}
+            // Round 19: the far-right slot is the SWAP drawer — $ face.
+            onOpenDecks={toggleSwap}
+            decksIcon={<DollarSign size={16} />}
+            decksLabel="Open swap"
             onEmojiReact={SEMI_NOOP}
             spamMode="off"
             onCycleSpamMode={SEMI_NOOP}
