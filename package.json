@@ -77,6 +77,8 @@
     "livekit-server-sdk": "^2.7.2",
     "lucide-react": "^0.451.0",
     "next": "15.5.23",
+    "ox": "^0.8.9",
+    "permissionless": "^0.2.57",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "stripe": "^17.1.0",
