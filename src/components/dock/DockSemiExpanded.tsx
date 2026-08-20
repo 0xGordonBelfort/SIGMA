@@ -2602,6 +2602,56 @@ const semiArmKeyFor = (
     ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}|${mode}`
     : null;
 
+/* Scale-to-fit for the trade drawer (founder round 20b: "everything must
+ * fit in that drawer, nothing can be cut off, shrink things dynamically").
+ * The house pattern — an authored composition uniformly SCALED, never
+ * reflowed: measure the child's natural height against the available box
+ * and apply one transform, width-compensated (layout width 100/f%, scaled
+ * back by f) so the shrunken content still spans the drawer edge-to-edge.
+ * scrollHeight is layout-space (transforms don't move it), so there is no
+ * observer feedback loop; the 0.01 epsilon kills residual jitter. */
+function DockFitScale({ children }: { children: React.ReactNode }) {
+  const outerRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(1);
+  useEffect(() => {
+    const outer = outerRef.current;
+    const inner = innerRef.current;
+    if (!outer || !inner) return;
+    const measure = () => {
+      const avail = outer.clientHeight;
+      const need = inner.scrollHeight;
+      if (!avail || !need) return;
+      const next = Math.min(1, avail / need);
+      setScale((prev) => (Math.abs(prev - next) > 0.01 ? next : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(outer);
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <div ref={outerRef} className="relative min-h-0 flex-1 overflow-hidden">
+      <div
+        ref={innerRef}
+        className="absolute inset-x-0 top-0"
+        style={
+          scale < 1
+            ? {
+                width: `${100 / scale}%`,
+                transform: `scale(${scale})`,
+                transformOrigin: "top left",
+              }
+            : undefined
+        }
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /* Same cap the room keeps per mint — a long session cannot grow the chart's
  * fill markers without bound. */
 const SEMI_MAX_TRADE_MARKS = 20;
@@ -4132,17 +4182,15 @@ function DockTokenSemiRedesign({
                   below) or the $ footer button again. */}
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 pb-2 pt-2">
                 {swapEverOpen && (
-                  <>
-                    <div className="min-h-0 flex-1 overflow-hidden">
-                      <TradePanel
-                        populate={tradeFill}
-                        aboveBalance={
-                          <div className="flex justify-end">
-                            <DockSlipReadout />
-                          </div>
-                        }
-                      />
-                    </div>
+                  <DockFitScale>
+                    <TradePanel
+                      populate={tradeFill}
+                      aboveBalance={
+                        <div className="flex justify-end">
+                          <DockSlipReadout />
+                        </div>
+                      }
+                    />
                     {/* Quick-populate row — black-gradient rectangles,
                         white figures, no border, no $ glyph (founder). */}
                     <div className="flex shrink-0 items-center gap-1.5 pt-2">
@@ -4159,7 +4207,7 @@ function DockTokenSemiRedesign({
                         </button>
                       ))}
                     </div>
-                  </>
+                  </DockFitScale>
                 )}
               </div>
             </div>
