@@ -4191,8 +4191,10 @@ function DockTokenSemiRedesign({
                         </div>
                       }
                     />
-                    {/* Quick-populate row — black-gradient rectangles,
-                        white figures, no border, no $ glyph (founder). */}
+                    {/* Quick-populate row — same geometry, but wearing the
+                        quick-trade BUY toggle's exact face (founder r20d:
+                        the black gradient read too dark): the green wash
+                        that predicts the armed bolt. No border, no $. */}
                     <div className="flex shrink-0 items-center gap-1.5 pt-2">
                       {[50, 100, 250, 500].map((v) => (
                         <button
@@ -4201,7 +4203,7 @@ function DockTokenSemiRedesign({
                           onClick={() => fillTrade(v)}
                           data-testid={`dock-semi-trade-fill-${v}`}
                           title={`Add $${v}`}
-                          className="h-9 min-w-0 flex-1 rounded-lg bg-gradient-to-b from-black/85 to-black/50 text-[13px] font-extrabold tabular-nums text-white transition hover:from-black hover:to-black/65 active:scale-[0.97]"
+                          className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
                         >
                           {v}
                         </button>
