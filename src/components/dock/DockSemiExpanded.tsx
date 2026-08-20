@@ -3427,9 +3427,8 @@ function DockTokenSemiRedesign({
   const [following, setFollowing] = useState(false);
 
   /* ── Chat drawer (founder round 18) ────────────────────────────────
-     The footer's Chat button slides a drawer in FROM THE LEFT over the
-     chart (the live room ChatDrawer's 320ms mechanic, rotated to
-     translateX) holding the token's REAL community chat: ChatRoom on
+     The footer's Chat button slides a drawer UP FROM THE BOTTOM over the
+     chart (the live room ChatDrawer's 320ms mechanic, verbatim) holding the token's REAL community chat: ChatRoom on
      roomKey c-<mint> — the exact history, pinned messages and hearts
      /c/[mint] shows, because everything in lib/chat/store keys on that
      roomKey. Gate model: the community's token gate (server truth =
@@ -3925,10 +3924,9 @@ function DockTokenSemiRedesign({
             candleLaunch={l}
             tradeMarks={tradeMarks.length ? tradeMarks : undefined}
           />
-          {/* ── Chat drawer (founder round 18) — slides in FROM THE LEFT
-                 over the chart: the room ChatDrawer's slide (320ms
-                 cubic-bezier, inert + pointer-events gating) rotated to
-                 translateX. Body = the REAL community chat (ChatRoom,
+          {/* ── Chat drawer (founder round 18) — slides UP FROM THE BOTTOM
+                 over the chart: the room ChatDrawer's slide, verbatim
+                 (320ms cubic-bezier, inert + pointer-events gating). Body = the REAL community chat (ChatRoom,
                  roomKey c-<mint>): its built-in pinned strip carries the
                  main room's pins verbatim. ─────────────────────────── */}
           <div
@@ -3939,8 +3937,10 @@ function DockTokenSemiRedesign({
           >
             <div
               className="absolute inset-0 flex flex-col bg-ink-900"
+              // Founder round 18b: slide UP from the BOTTOM — the room
+              // ChatDrawer's native direction, verbatim.
               style={{
-                transform: chatOpen ? "translateX(0)" : "translateX(-100%)",
+                transform: chatOpen ? "translateY(0)" : "translateY(100%)",
                 transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
               }}
               data-testid="dock-semi-chat-drawer"
@@ -4011,7 +4011,7 @@ function DockTokenSemiRedesign({
                     />
                     <div className="absolute inset-0 bg-black/60 backdrop-blur-md" />
                     <div className="relative flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center">
-                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-green-400/50 bg-green-400/10 text-green-300">
+                      <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-green-400/50 bg-green-400/10 text-green-300">
                         <Lock size={17} />
                       </span>
                       <div className="text-[14px] font-extrabold text-white">
