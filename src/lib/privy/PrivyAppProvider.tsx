@@ -69,6 +69,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Transaction } from "@solana/web3.js";
+import type { PrivyChainType } from "@/lib/wallets/chains";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 
@@ -91,7 +92,30 @@ export type PrivyWalletEntry = {
   walletClientType?: string;
   chainId?: string;
   type?: string;
+  /** Tagged by PrivySdkHost. The SDK's root `useWallets()` is EVM-ONLY
+   *  (`ConnectedWallet extends BaseConnectedEthereumWallet`), so entries from
+   *  it are always "ethereum". Never infer this from the address shape. */
+  chainType?: PrivyChainType;
   signTransaction?: (tx: Transaction) => Promise<Transaction>;
+};
+
+/** One wallet as reported by Privy on `user.linkedAccounts`.
+ *
+ *  THIS IS THE SOURCE OF TRUTH FOR ADDRESSES, and it is the only one that
+ *  covers both chains. The root `useWallets()` hook returns EVM wallets only;
+ *  Solana wallets are behind the `@privy-io/react-auth/solana` subpath, which
+ *  statically imports `@solana-program/memo` — a package this repo does not
+ *  have installed, so importing it type-checks and then throws at runtime.
+ *  `linkedAccounts` needs no extra dependency and carries `chainType`
+ *  directly, which is why the wallet layer reads addresses from here. */
+export type PrivyLinkedWallet = {
+  address: string;
+  chainType: PrivyChainType;
+  /** Privy's server wallet id. Null/undefined for non-custodied wallets. */
+  privyWalletId?: string | null;
+  walletClientType?: string;
+  imported?: boolean;
+  delegated?: boolean;
 };
 
 /**
@@ -106,6 +130,8 @@ export type PrivySnapshot = {
   authenticated: boolean;
   user: { wallet?: { address: string } } | null;
   wallets: PrivyWalletEntry[];
+  /** Every wallet Privy has linked to this user, both chains. See the type. */
+  linkedWallets: PrivyLinkedWallet[];
   fundWallet: (address?: string) => Promise<void>;
   importWallet: () => Promise<void>;
   connectWallet: () => Promise<void>;
@@ -116,6 +142,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   authenticated: false,
   user: null,
   wallets: [],
+  linkedWallets: [],
   fundWallet: async () => {},
   importWallet: async () => {},
   connectWallet: async () => {},

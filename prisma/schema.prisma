@@ -226,6 +226,12 @@ model User {
   auctionBids     AuctionBid[] @relation("AuctionBidder")
   auctionsWon     Auction[]    @relation("AuctionWinner")
 
+  // Multi-chain wallets (Solana + EVM). THE source of truth for addresses.
+  // `embeddedWalletAddress` / `walletAddress` above are retained as deprecated
+  // read-only mirrors of the primary Solana row — see prisma/sql/001-wallet.sql
+  // and src/lib/wallets/resolve.ts.
+  wallets Wallet[] @relation("UserWallets")
+
   @@index([username])
   @@index([walletAddress])
 }
@@ -3338,4 +3344,386 @@ model TesterReport {
 
   @@index([status, createdAt])
   @@index([reporterId])
+}
+
+// ──────────────────────────────────────────────────────────
+// MULTI-CHAIN WALLETS
+// ──────────────────────────────────────────────────────────
+
+enum WalletChainType {
+  SOLANA
+  EVM
+}
+
+enum WalletProvider {
+  // Provisioned and custodied by Privy for this user.
+  PRIVY_EMBEDDED
+  // User-connected (Phantom, MetaMask, ...) or manually declared.
+  EXTERNAL
+  // ERC-4337 smart account. `ownerWalletId` points at the EOA that owns it.
+  // Only populated if the gas layer lands on 4337 rather than EIP-7702.
+  SMART_ACCOUNT
+}
+
+/// One row per (user, chain, address). Replaces User.embeddedWalletAddress as
+/// the source of truth for "where does this user hold funds on chain X".
+///
+/// KEY DESIGN POINTS
+/// - Uniqueness is (caip2, address), NOT address alone. The same Privy EVM EOA
+///   is a legitimate, separate row on Base (eip155:8453) and BNB (eip155:56),
+///   because isPrimary, provider and smart-account ownership are per-chain facts.
+///   Mirrors the composite-natural-key idiom of DexSwap.@@unique([txSig, eventIndex]).
+/// - "One primary per (userId, caip2)" is a PARTIAL unique index and lives in
+///   prisma/sql/001-wallet.sql. Prisma cannot express it: the naive
+///   @@unique([userId, caip2, isPrimary]) expresses the exact INVERSE — it would
+///   cap a user at one NON-primary wallet per chain.
+/// - EVM addresses are stored lowercase, enforced by a CHECK constraint in the
+///   same SQL file so a writer bypassing the API cannot defeat the unique index.
+model Wallet {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation("UserWallets", fields: [userId], references: [id], onDelete: Cascade)
+
+  /// CAIP-2 chain id. See src/lib/wallets/chains.ts for the registry.
+  caip2     String
+  chainType WalletChainType
+  /// Canonical form: lowercase for EVM, verbatim base58 for Solana.
+  address   String
+
+  provider WalletProvider @default(PRIVY_EMBEDDED)
+
+  /// The wallet Sigma spends from on this chain. At most one per (userId, caip2).
+  isPrimary Boolean @default(false)
+
+  /// Privy's server wallet id (`Wallet.id` in the SDK), when Privy custodies it.
+  /// Null for EXTERNAL wallets. Not unique: one Privy EVM wallet backs both EVM rows.
+  privyWalletId String?
+
+  /// Set when provider = SMART_ACCOUNT: the Wallet row for the owning EOA.
+  ownerWalletId String?
+  ownerWallet   Wallet?  @relation("SmartAccountOwner", fields: [ownerWalletId], references: [id], onDelete: SetNull)
+  ownedAccounts Wallet[] @relation("SmartAccountOwner")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([caip2, address])
+  @@index([userId])
+  @@index([userId, caip2])
+  @@index([address])
+}
+
+// ──────────────────────────────────────────────────────────
+// VIRTUAL USD LEDGER  (double-entry)
+// ──────────────────────────────────────────────────────────
+// UNIT OF ACCOUNT: integer micro-USD. 1_000_000 == $1.00. BigInt everywhere —
+// never Float, never Decimal, never a JS number. Range at 2^63 is ±$9.2e12.
+//
+// INVARIANTS, in order of importance:
+//   1. Every LedgerTransfer's entries sum to zero (debits == credits).
+//   2. The sum of ALL LedgerAccount.balanceMicroUsd is zero, globally.
+//   3. Entries are append-only. A mistake is corrected by a REVERSING transfer,
+//      never by UPDATE or DELETE.
+// (1) and (2) are enforced by triggers in prisma/sql/003-ledger.sql, not by
+// application code, because application code is exactly what we are guarding against.
+
+enum LedgerOwnerType {
+  USER
+  PLATFORM
+  EXTERNAL
+}
+
+enum LedgerAccountKind {
+  /// Spendable. This is "the USD Balance" the user sees.
+  USER_AVAILABLE
+  /// Deposited but not yet final (below the chain's confirmation threshold).
+  USER_PENDING
+  /// Committed to an in-flight trade; not spendable, not yet spent.
+  USER_LOCKED
+  /// Platform revenue. Sharded — see ownerId.
+  PLATFORM_FEE
+  /// Gas the platform has paid on users' behalf.
+  PLATFORM_GAS
+  /// Contra-account representing everything outside this ledger. Deposits
+  /// credit it, withdrawals debit it. It is expected to be deeply NEGATIVE;
+  /// its magnitude is the total custody the ledger believes it holds.
+  EXTERNAL_WORLD
+}
+
+enum LedgerDirection {
+  DEBIT
+  CREDIT
+}
+
+enum LedgerTransferStatus {
+  POSTED
+  /// Superseded by a reversing transfer. The entries remain; nothing is deleted.
+  REVERSED
+}
+
+/// One account per (ownerType, ownerId, kind, currency).
+///
+/// `balanceMicroUsd` is a CACHE of SUM(debits) - SUM(credits) over this
+/// account's entries. It is only ever moved by the atomic guarded UPDATE in
+/// src/lib/ledger/postTransfer.ts — never by a read-then-write.
+model LedgerAccount {
+  id        String            @id @default(cuid())
+  ownerType LedgerOwnerType
+  /// User.id for USER accounts. For PLATFORM_FEE this is the SHARD INDEX
+  /// ("0".."15"): every trade credits fees, and a single row would serialize
+  /// the whole platform behind one row lock. For EXTERNAL_WORLD it is the caip2.
+  ownerId   String
+  kind      LedgerAccountKind
+  /// ISO-4217-ish. "USD" only, for now; present so a second unit of account
+  /// cannot be introduced by accident without a schema change.
+  currency  String            @default("USD")
+  /// Chain scope, or "" for accounts that are deliberately chain-agnostic.
+  ///
+  /// NOT nullable, and that is load-bearing: Postgres treats NULLs as DISTINCT
+  /// in a unique index, so a nullable caip2 in the key below would let the same
+  /// (owner, kind) be created without limit. "" is the explicit "not scoped"
+  /// sentinel.
+  ///
+  /// USER_AVAILABLE and USER_LOCKED are "" — a unified spendable balance is the
+  /// whole point. USER_PENDING and EXTERNAL_WORLD are per-chain, so that value
+  /// held against one chain can never be consumed to settle another's reorg.
+  caip2     String            @default("")
+
+  /// Signed, micro-USD. Debit-normal: positive for the USER and PLATFORM
+  /// account kinds, deeply negative for EXTERNAL_WORLD.
+  /// (Do not write a star followed by a slash in a /// comment here — Prisma
+  /// emits these as JSDoc and that sequence closes the block, producing a
+  /// generated client that does not parse.)
+  balanceMicroUsd BigInt @default(0)
+
+  /// True for accounts that may never go negative (all the asset accounts).
+  /// EXTERNAL_WORLD is the only account with this false.
+  hasFloor Boolean @default(true)
+
+  entries   LedgerEntry[]
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@unique([ownerType, ownerId, kind, currency, caip2])
+  @@index([kind])
+  @@index([ownerType, ownerId])
+}
+
+/// A balanced set of entries applied atomically. This is the unit of change.
+model LedgerTransfer {
+  id   String @id @default(cuid())
+  kind String
+
+  /// The real-world event, WITHOUT any retry counter:
+  ///   dep:eip155:8453:0xabc…:3      (chain, tx hash, log index)
+  ///   dep:solana:5eyk…:5xY…:2       (chain, signature, instruction index)
+  /// Deliberately NOT unique — a deposit reversed by a reorg and then
+  /// re-observed legitimately produces a SECOND transfer for the same event.
+  naturalKey String?
+  /// Increments per re-post of the same naturalKey. 0 for the first.
+  attempt    Int     @default(0)
+
+  /// `<naturalKey>#<attempt>` for natural-keyed transfers. THE dedup guarantee:
+  /// a unique index, so a concurrent double-credit is a database error rather
+  /// than a race the application has to win.
+  idempotencyKey String @unique
+
+  status LedgerTransferStatus @default(POSTED)
+
+  /// Set on a reversing transfer; points at the transfer being undone.
+  reversalOfId String?
+  reversalOf   LedgerTransfer?  @relation("TransferReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy   LedgerTransfer[] @relation("TransferReversal")
+
+  entries  LedgerEntry[]
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([naturalKey])
+  @@index([kind, createdAt])
+  @@index([status])
+}
+
+/// Append-only. Never updated, never deleted.
+model LedgerEntry {
+  id         String          @id @default(cuid())
+  transferId String
+  transfer   LedgerTransfer  @relation(fields: [transferId], references: [id], onDelete: Restrict)
+  accountId  String
+  account    LedgerAccount   @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  direction LedgerDirection
+  /// ALWAYS POSITIVE. Sign lives in `direction`, never in the amount.
+  amountMicroUsd BigInt
+
+  createdAt DateTime @default(now())
+
+  @@index([transferId])
+  @@index([accountId, createdAt])
+}
+
+/// Watcher checkpoint, one row per chain.
+///
+/// In Postgres, NOT in /tmp. The existing sigma-indexer keeps its slot cursor
+/// at /tmp/sigma-indexer.slot, which is fine for chart data and is not fine for
+/// a money path: this machine's temp cleaner has wiped working state overnight,
+/// and a lost cursor means re-scanning from zero or silently skipping deposits.
+model ChainCursor {
+  /// CAIP-2. Matches src/lib/wallets/chains.ts.
+  caip2 String @id
+
+  /// EVM: last fully-processed block number. Solana: last processed slot.
+  lastBlock BigInt @default(0)
+  /// EVM: hash of lastBlock, used to DETECT reorgs (hash mismatch on re-read).
+  /// Solana: last processed signature.
+  lastBlockHash String?
+
+  /// EVM only. A rolling window of recently-committed {block, hash} pairs,
+  /// newest first, as JSON: [{"b":"1000","h":"0x.."}, ...].
+  ///
+  /// WHY THIS EXISTS: with only `lastBlockHash` we can detect that the tip
+  /// moved, but not HOW DEEP the fork goes. The old code rewound a fixed
+  /// distance and then nulled the hash — which disabled the next round of
+  /// detection entirely. A fork deeper than that fixed distance left deposits
+  /// credited on the orphaned branch that were never reversed and never
+  /// re-scanned; they then cleared the finality gate and became spendable
+  /// money that exists on no chain.
+  ///
+  /// With a window we can walk back to the deepest block whose recorded hash
+  /// still matches the canonical chain and rewind to exactly there.
+  recentHashes Json?
+
+  updatedAt DateTime @updatedAt
+}
+
+// ──────────────────────────────────────────────────────────
+// CROSS-CHAIN EXECUTION
+// ──────────────────────────────────────────────────────────
+
+enum IntentState {
+  /// Priced, not yet authorised by the user. Nothing is locked.
+  QUOTED
+  /// Funds locked in the ledger; awaiting the user's signature.
+  SIGNING
+  /// Source transaction broadcast.
+  SOURCE_SUBMITTED
+  /// Source transaction confirmed; the order is live on the rail.
+  SOURCE_CONFIRMED
+  /// Rail has the order; waiting for a taker to fill on the destination.
+  BRIDGE_PENDING
+  /// Destination execution in flight.
+  DEST_PENDING
+  /// Bought asset delivered. Terminal, happy.
+  FILLED
+  /// Bridged, but the destination swap did not execute — the user holds the
+  /// intermediate asset on the DESTINATION chain. Terminal only after
+  /// remediation; see the execution layer's docs.
+  PARTIAL
+  /// Rail returned the funds to the source chain. Terminal.
+  REFUNDED
+  /// Quote expired before signing. Terminal, nothing moved.
+  EXPIRED
+  /// Unrecoverable. Terminal, needs an operator.
+  FAILED
+  /// The rail reported failure but WHERE the money ended up is unknown.
+  /// Deliberately NOT auto-refunded (the source escrow may be consumed) and
+  /// deliberately OUT of the watcher's poll set, so it stops re-hitting the
+  /// provider every tick. An operator resolves it to FILLED or REFUNDED.
+  NEEDS_REVIEW
+}
+
+enum IntentProvider {
+  DEBRIDGE_DLN
+  LIFI
+  /// Same-chain Solana, executed by the EXISTING Sigma DEX. Never bridged.
+  SIGMA_SOLANA
+}
+
+/// One user intent to spend value on one chain and receive a token on another.
+///
+/// All four chains are equal peers here: sell/buy are (caip2, token) pairs and
+/// nothing in this model privileges Solana. The only asymmetry is that a
+/// same-chain Solana trade never enters the cross-chain path at all — it is
+/// dispatched to the existing DEX before an intent row is ever created.
+model CrossChainIntent {
+  id     String @id @default(cuid())
+  userId String
+
+  state    IntentState    @default(QUOTED)
+  provider IntentProvider
+
+  /// Sell side — always a stablecoin from the user's USD balance today.
+  sellCaip2    String
+  sellToken    String
+  sellDecimals Int
+  /// Raw token units on the sell chain.
+  sellRaw      BigInt
+  /// The same amount in the ledger's unit, so settlement never re-derives it.
+  notionalMicroUsd BigInt
+
+  /// Buy side — an arbitrary token on any supported chain.
+  buyCaip2    String
+  buyToken    String
+  buyDecimals Int
+  /// Server-computed floor, enforced on-chain. Never trust a client value.
+  buyMinRaw   BigInt
+  /// What the rail actually delivered. Null until DEST confirms.
+  buyFilledRaw BigInt?
+
+  /// Provider's own order identifier, for status polling and support.
+  providerOrderId String?
+  /// Verbatim quote snapshot, so a dispute can be reconstructed.
+  quote           Json
+  /// Expiry of the quote that authorised this intent. A UI/product deadline.
+  quoteExpiresAt  DateTime
+
+  /// The last Solana block height at which the BUILT transaction can still
+  /// land (from the blockhash deBridge signed it against).
+  ///
+  /// THIS, NOT `quoteExpiresAt`, GATES RELEASING THE LOCK. A wall-clock TTL is
+  /// a guess about the chain: a 30s quote expiry against a ~60-90s blockhash
+  /// lifetime meant the sweeper could return a user's funds to spendable while
+  /// their signed transaction was still perfectly landable — they submit it to
+  /// any public RPC, the trade executes, and the ledger has already given the
+  /// money back. Releasing only once `getBlockHeight() > this` makes the
+  /// release provably safe.
+  lastValidBlockHeight BigInt?
+
+  /// SHA-256 of the exact unsigned message bytes the server built and handed
+  /// to the client.
+  ///
+  /// THIS IS WHAT MAKES "SUBMIT ONLY" SAFE. The backend never signs, but it
+  /// DOES move the ledger when a submission is accepted — so it must prove the
+  /// bytes the user signed are the bytes it quoted. Without this, a client
+  /// could sign an unrelated transaction, hand it in, and have the server
+  /// broadcast it AND lock/settle the ledger against a trade that never
+  /// happened. Comparing the message hash (not the signed blob, which differs
+  /// by the signature) is the check.
+  builtMessageHash String?
+
+  /// Leg transaction hashes.
+  sourceTxId String?
+  destTxId   String?
+
+  /// Ledger transfers this intent produced, in order.
+  lockTransferId   String?
+  settleTransferId String?
+
+  /// When PARTIAL: what the user is actually holding and where.
+  strandedCaip2 String?
+  strandedToken String?
+  strandedRaw   BigInt?
+
+  /// Caller-supplied dedup key. A retried submit must not create a second order.
+  idempotencyKey String @unique
+
+  failureCode String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  terminalAt  DateTime?
+
+  @@index([userId, createdAt])
+  @@index([state])
+  @@index([providerOrderId])
 }

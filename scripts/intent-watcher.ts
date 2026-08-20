@@ -1,0 +1,475 @@
+#!/usr/bin/env tsx
+// intent-watcher — drives cross-chain intents to a terminal state and settles
+// the ledger.
+//
+//   npm run watch:intents
+//
+// Runs as a sidecar for the same reason the deposit watcher does: a Next route
+// is request-scoped and cannot hold a polling loop. Shares that watcher's
+// proven shape — Postgres-backed state, a single-writer advisory lock, and
+// per-row error isolation so one poisoned intent cannot head-block the queue.
+//
+// ── WHAT IT IS RESPONSIBLE FOR ──
+//   SOURCE_SUBMITTED → SOURCE_CONFIRMED → BRIDGE_PENDING → FILLED | REFUNDED
+//                                                        ↘ PARTIAL
+//   plus sweeping intents abandoned in SIGNING past their quote expiry.
+//
+// Every transition that moves money calls into settlement.ts, whose transfers
+// are keyed on the intent id — so a crash between "provider says filled" and
+// "ledger settled" is recovered by simply running again.
+
+import { createHash } from "node:crypto";
+import bs58 from "bs58";
+import { PrismaClient, type IntentState } from "@prisma/client";
+import { Connection } from "@solana/web3.js";
+import { providerFor } from "../src/lib/execution/router";
+import {
+  abandonIntent,
+  lockExists,
+  refundIntent,
+  settleIntent,
+  strandIntent,
+  type IntentRow,
+} from "../src/lib/execution/settlement";
+import { caip2For, chainForCaip2, type SigmaChain } from "../src/lib/wallets/chains";
+import type { ProviderId } from "../src/lib/execution/types";
+
+const prisma = new PrismaClient();
+
+const POLL_MS = intFromEnv("INTENT_POLL_MS", 8_000);
+/** How long an intent may sit unfilled before it is escalated, not reversed. */
+const STUCK_AFTER_MS = intFromEnv("INTENT_STUCK_AFTER_MS", 30 * 60_000);
+const BATCH = 200;
+const LOCK_NS = 0x5163; // "SQ" — distinct from the deposit watcher's namespace
+
+function intFromEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  // `Number("8s")` is NaN and setTimeout(NaN) fires immediately, turning the
+  // loop into an unthrottled hammer. Validate rather than trust.
+  if (!Number.isFinite(n) || n <= 0) {
+    console.warn(`[intents] ${name}="${raw}" is not a positive number; using ${fallback}`);
+    return fallback;
+  }
+  return n;
+}
+
+/* ─────────────────────────── single writer ─────────────────────────────── */
+
+/**
+ * Two instances would both drive the same intent and could double-settle.
+ * The ledger's idempotency keys make that survivable, but "survivable" is not
+ * a reason to run two writers — a lease is cheaper than reasoning about races.
+ *
+ * NOTE: a session-level advisory lock needs a NON-POOLED connection. Under
+ * PgBouncer transaction pooling the lock lands on a backend you never see
+ * again, which is worse than no lock because it looks like it worked.
+ */
+async function acquireLock(): Promise<boolean> {
+  const rows = await prisma.$queryRaw<Array<{ locked: boolean }>>`
+    SELECT pg_try_advisory_lock(${LOCK_NS}::int, hashtext('sigma-intent-watcher')::int) AS locked;`;
+  return rows[0]?.locked === true;
+}
+
+/* ────────────────────────────── the loop ───────────────────────────────── */
+
+/** States the watcher is still responsible for advancing. */
+const OPEN_STATES: IntentState[] = [
+  "SOURCE_SUBMITTED",
+  "SOURCE_CONFIRMED",
+  "BRIDGE_PENDING",
+  "DEST_PENDING",
+];
+
+async function tick(connection: Connection) {
+  await sweepAbandoned(connection);
+
+  const open = await prisma.crossChainIntent.findMany({
+    where: { state: { in: OPEN_STATES } },
+    orderBy: { createdAt: "asc" },
+    take: BATCH,
+  });
+
+  for (const intent of open) {
+    // PER-ROW ISOLATION. settleIntent/refundIntent throw on a real accounting
+    // fault, and an unguarded throw here would abort the pass and re-select
+    // the same row first on every subsequent poll — blocking every other
+    // user's trade behind one broken one.
+    try {
+      await advance(intent, connection);
+    } catch (e) {
+      console.error(`[intents] ${intent.id} failed to advance:`, e);
+    }
+  }
+}
+
+/**
+ * Release funds locked for intents the user never signed.
+ *
+ * Without this a user who opens a quote and walks away has their balance
+ * committed forever: the lock is taken at quote time (so two overlapping
+ * trades cannot share dollars), and nothing else ever releases a SIGNING row.
+ */
+async function sweepAbandoned(connection: Connection) {
+  const stale = await prisma.crossChainIntent.findMany({
+    where: { state: "SIGNING", quoteExpiresAt: { lt: new Date() } },
+    take: BATCH,
+  });
+  if (stale.length === 0) return;
+
+  // ── THE CLOCK DOES NOT DECIDE WHEN A TRANSACTION IS DEAD. THE CHAIN DOES. ──
+  // `quoteExpiresAt` is 30s; a Solana blockhash is landable for ~60-90s. An
+  // earlier version released the lock on the wall clock alone, so a user could
+  // sign, let the quote lapse, get their balance back, and THEN submit the
+  // still-valid bytes to any public RPC — the trade executes, custody drops,
+  // and the ledger has already refunded them. Releasing only once the chain is
+  // provably past the transaction's last valid height closes that window.
+  let head: bigint | null = null;
+  try {
+    head = BigInt(await connection.getBlockHeight("confirmed"));
+  } catch (e) {
+    console.warn("[intents] cannot read block height; deferring sweep", e);
+    return;
+  }
+
+  for (const intent of stale) {
+    try {
+      if (intent.lastValidBlockHeight !== null && head <= intent.lastValidBlockHeight) {
+        continue; // still landable — do NOT give the money back yet
+      }
+      if (intent.lastValidBlockHeight === null && !(await lockExists(intent.id))) {
+        // No lock and no height to reason about: just close the row.
+        await prisma.crossChainIntent.updateMany({
+          where: { id: intent.id, state: "SIGNING" },
+          data: { state: "EXPIRED", failureCode: "ABANDONED_BEFORE_SIGNING", terminalAt: new Date() },
+        });
+        continue;
+      }
+      const res = await abandonIntent(
+        intent,
+        ["SIGNING"],
+        "EXPIRED",
+        "ABANDONED_BEFORE_SIGNING"
+      );
+      if (res.ok) {
+        console.log(`[intents] ${intent.id} expired unsigned; lock released`);
+      }
+    } catch (e) {
+      console.error(`[intents] ${intent.id} could not release lock:`, e);
+    }
+  }
+}
+
+async function advance(
+  intent: {
+    id: string;
+    userId: string;
+    state: IntentState;
+    provider: ProviderId;
+    sellCaip2: string;
+    sellRaw: bigint;
+    sellDecimals: number;
+    buyCaip2: string;
+    buyToken: string;
+    buyMinRaw: bigint;
+    providerOrderId: string | null;
+    sourceTxId: string | null;
+    builtMessageHash: string | null;
+    lockTransferId: string | null;
+    settleTransferId: string | null;
+    createdAt: Date;
+  },
+  connection: Connection
+) {
+  // ── 1. Confirm the source transaction actually landed ──
+  // Until it does there is no order, and asking the provider about an order
+  // id it has never seen returns a misleading "pending".
+  if (intent.state === "SOURCE_SUBMITTED") {
+    const chain = chainForCaip2(intent.sellCaip2);
+    if (chain === "solana" && intent.sourceTxId) {
+      // Reject a signature that is not even well-formed before spending an RPC
+      // call on it. Base58 decode also stops a malformed string poisoning this
+      // row on every tick forever.
+      try {
+        if (bs58.decode(intent.sourceTxId).length !== 64) throw new Error("len");
+      } catch {
+        await prisma.crossChainIntent.updateMany({
+          where: { id: intent.id, state: "SOURCE_SUBMITTED" },
+          data: { state: "NEEDS_REVIEW", failureCode: "MALFORMED_SIGNATURE" },
+        });
+        return;
+      }
+
+      const st = await connection.getSignatureStatuses([intent.sourceTxId], {
+        searchTransactionHistory: true,
+      });
+      const s = st.value[0];
+      if (!s) return; // not visible yet; try again next tick
+      if (s.err) {
+        // The source transaction failed outright. No stablecoin left the
+        // wallet, so the lock must be returned in full.
+        await abandonIntent(
+          intent,
+          ["SOURCE_SUBMITTED"],
+          "FAILED",
+          "SOURCE_TX_REVERTED"
+        );
+        console.warn(`[intents] ${intent.id} source tx reverted; refunded`);
+        return;
+      }
+      if (s.confirmationStatus !== "confirmed" && s.confirmationStatus !== "finalized") {
+        return;
+      }
+
+      // ── RESTORE THE BINDING THAT SPONSORSHIP REMOVED ──
+      //
+      // On the sponsored path Privy broadcasts, so the submit route never saw
+      // the signed bytes and could not compare them to what we built. The
+      // client simply told us a signature. Without this check, a caller could
+      // report ANY confirmed signature — including one from an unrelated
+      // transaction, or another user's — and the watcher would happily settle
+      // their locked balance against it.
+      //
+      // So: fetch what actually landed and compare ITS message hash to the one
+      // recorded at build time. `message.serialize()` excludes signatures, so
+      // it is exactly the value the submit route computes on the user-pays
+      // path — the same binding, enforced one step later.
+      if (intent.builtMessageHash) {
+        const landed = await connection.getTransaction(intent.sourceTxId, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        });
+        if (!landed) return; // visible in statuses but not yet fetchable; retry
+
+        const landedHash = createHash("sha256")
+          .update(Buffer.from(landed.transaction.message.serialize()))
+          .digest("hex");
+
+        if (landedHash !== intent.builtMessageHash) {
+          // NOT the transaction we built. Do not settle, do not refund — we do
+          // not know what this signature did or whose it is. Hold the lock and
+          // escalate; releasing on an unverified claim is exactly how a caller
+          // would drain their own locked balance back out.
+          await prisma.crossChainIntent.updateMany({
+            where: { id: intent.id, state: "SOURCE_SUBMITTED" },
+            data: {
+              state: "NEEDS_REVIEW",
+              failureCode: "SIGNATURE_DOES_NOT_MATCH_INTENT",
+            },
+          });
+          console.error(
+            `[intents] ${intent.id}: reported signature ${intent.sourceTxId} ` +
+              `landed a DIFFERENT transaction (message hash ` +
+              `${landedHash.slice(0, 16)} != built ` +
+              `${intent.builtMessageHash.slice(0, 16)}). Lock held; needs review.`
+          );
+          return;
+        }
+      }
+    }
+    await prisma.crossChainIntent.updateMany({
+      where: { id: intent.id, state: "SOURCE_SUBMITTED" },
+      data: { state: "BRIDGE_PENDING" },
+    });
+    return;
+  }
+
+  // ── 2. Ask the rail what happened ──
+  if (!intent.providerOrderId) {
+    // Nothing to poll. Escalate rather than guess — an order we cannot
+    // identify must never be auto-refunded, because the funds may well be in
+    // flight and refunding would pay the user twice.
+    console.error(
+      `[intents] ${intent.id} is ${intent.state} with no providerOrderId; ` +
+        `cannot poll. Needs operator review.`
+    );
+    return;
+  }
+
+  const status = await providerFor(intent.provider).status(
+    intent.providerOrderId,
+    intent.sourceTxId ?? ""
+  );
+
+  switch (status.state) {
+    case "FILLED": {
+      // ── PARTIAL DETECTION ──
+      // The rail reports the order as fulfilled, but "fulfilled" means the
+      // taker delivered SOMETHING. If what landed is below the min we
+      // enforced, or the rail tells us the destination call reverted, the
+      // user is holding the intermediate asset on the far side rather than
+      // the token they asked for.
+      const filled = status.filledRaw ?? null;
+      const shortfall = filled !== null && filled < intent.buyMinRaw;
+
+      if (status.stranded || shortfall) {
+        await handlePartial(intent, status.stranded ?? null, filled);
+        return;
+      }
+
+      // The stablecoin genuinely left our custody and the user holds the
+      // bought token in their own wallet on the destination chain.
+      const res = await settleIntent(intent, OPEN_STATES);
+      if (res.ok) {
+        await prisma.crossChainIntent.updateMany({
+          where: { id: intent.id },
+          data: { destTxId: status.destTxId ?? null, buyFilledRaw: filled },
+        });
+        console.log(`[intents] ${intent.id} FILLED`);
+      }
+      return;
+    }
+
+    case "REFUNDED": {
+      // The order was cancelled and the escrow unwound on the SOURCE chain.
+      // Nothing left custody, so the whole lock returns to spendable.
+      const res = await refundIntent(intent, OPEN_STATES, "RAIL_REFUNDED");
+      if (res.ok) console.warn(`[intents] ${intent.id} REFUNDED by the rail`);
+      return;
+    }
+
+    case "PARTIAL": {
+      // A provider reporting PARTIAL directly. Previously this fell into
+      // `default:` and was written back as BRIDGE_PENDING — a STRANDED trade
+      // silently reclassified as "still in flight", looping forever with the
+      // user's funds locked.
+      await handlePartial(intent, status.stranded ?? null, status.filledRaw ?? null);
+      return;
+    }
+
+    case "DEST_PENDING": {
+      // Forward-only. The old `default:` wrote BRIDGE_PENDING unconditionally,
+      // which DEMOTED a destination-executing order back a step and then made
+      // the stuck-escalation guard permanently true for it.
+      await prisma.crossChainIntent.updateMany({
+        where: { id: intent.id, state: { in: ["SOURCE_SUBMITTED", "SOURCE_CONFIRMED", "BRIDGE_PENDING"] } },
+        data: { state: "DEST_PENDING" },
+      });
+      return;
+    }
+
+    case "FAILED": {
+      // Terminal per the rail, but WHERE the money ended up is not something
+      // a status string can tell us. Do NOT auto-refund: if the source escrow
+      // was consumed, refunding pays the user twice out of platform funds.
+      // Move it OUT of the poll set. Leaving it in BRIDGE_PENDING meant the
+      // watcher re-hit the provider and re-logged this every 8 seconds forever.
+      // NEEDS_REVIEW is terminal for the watcher, not for the operator, and the
+      // lock stays held on purpose — the funds' whereabouts are unknown.
+      await prisma.crossChainIntent.updateMany({
+        where: { id: intent.id, state: { in: OPEN_STATES } },
+        data: { state: "NEEDS_REVIEW", failureCode: "RAIL_FAILED_NEEDS_REVIEW" },
+      });
+      console.error(
+        `[intents] ${intent.id} reported FAILED by the rail. NOT auto-refunding ` +
+          `— the source escrow may already be consumed. Operator must confirm ` +
+          `on chain and then either refund or settle.`
+      );
+      return;
+    }
+
+    default: {
+      // Still in flight. Escalate if it has been far too long, but never act:
+      // a slow fill is not a failed one, and DLN orders can legitimately sit
+      // waiting for a taker.
+      const age = Date.now() - intent.createdAt.getTime();
+      if (age > STUCK_AFTER_MS && intent.state !== "DEST_PENDING") {
+        console.warn(
+          `[intents] ${intent.id} still ${status.state} after ` +
+            `${Math.round(age / 60_000)}m — taker liquidity may be thin on ` +
+            `${intent.buyCaip2}. Not acting; escalating.`
+        );
+      }
+      if (intent.state !== "BRIDGE_PENDING") {
+        await prisma.crossChainIntent.update({
+          where: { id: intent.id },
+          data: { state: "BRIDGE_PENDING" },
+        });
+      }
+      return;
+    }
+  }
+}
+
+/**
+ * The bridge delivered, but not what the user asked for.
+ *
+ * ── WHY THE LEDGER SETTLES ANYWAY ──
+ * The stablecoin left our custody on the source chain. That is a fact about
+ * the world, and the ledger has to record it or the custody reconciler will
+ * report a shortfall that does not exist. So the lock is released against
+ * EXTERNAL_WORLD exactly as a fill would be — the difference is that the
+ * intent is marked PARTIAL and the stranded asset is recorded, because the
+ * USER is owed a resolution even though the BOOKS are square.
+ *
+ * ── REMEDIATION IS DELIBERATELY NOT AUTOMATIC ──
+ * The obvious move is to retry the destination swap. It is also the move most
+ * likely to compound the loss: the reason the first attempt failed is usually
+ * that the destination price moved past the min-out, and firing again into the
+ * same conditions burns more gas to fail again. Worse, an automatic retry loop
+ * on a token with no liquidity is unbounded.
+ *
+ * So this records the position precisely and surfaces it. The user's real
+ * options are to retry at a fresh quote, or to bridge the stranded asset back
+ * — both of which are ordinary new intents, and both of which should be the
+ * user's choice because both cost money.
+ */
+async function handlePartial(
+  intent: IntentRow & { buyCaip2: string; buyToken: string },
+  stranded: { chain: SigmaChain; token: string; raw: bigint } | null,
+  filledRaw: bigint | null
+) {
+  // `stranded.chain` is a SigmaChain slug ("base"), NOT a CAIP-2. The column
+  // holds CAIP-2 ("eip155:8453") and its fallback below is a real CAIP-2, so
+  // writing the slug raw would mix two formats in one column and make every
+  // chainForCaip2() lookup on it return null.
+  const strandedCaip2 = stranded ? caip2For(stranded.chain) : intent.buyCaip2;
+
+  const res = await strandIntent(intent, OPEN_STATES, {
+    buyFilledRaw: filledRaw,
+    strandedCaip2,
+    strandedToken: stranded?.token ?? intent.buyToken,
+    strandedRaw: stranded?.raw ?? filledRaw,
+  });
+  if (!res.ok) return; // another writer resolved it first
+
+  console.error(
+    `[intents] ${intent.id} PARTIAL — the user holds ` +
+      `${stranded?.raw ?? filledRaw} of ${stranded?.token ?? intent.buyToken} ` +
+      `on ${strandedCaip2} instead of the token they bought. Ledger is square ` +
+      `(the stablecoin did leave custody); the USER needs a resolution. ` +
+      `No automatic retry — see the docblock above.`
+  );
+}
+
+/* ──────────────────────────────── main ─────────────────────────────────── */
+
+async function main() {
+  if (!(await acquireLock())) {
+    console.log("[intents] another instance holds the lock; exiting");
+    process.exit(0);
+  }
+  console.log("[intents] watcher started");
+
+  const connection = new Connection(
+    process.env.SOLANA_RPC_URL ??
+      process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
+      "https://api.mainnet-beta.solana.com",
+    "confirmed"
+  );
+
+  for (;;) {
+    try {
+      await tick(connection);
+    } catch (e) {
+      console.error("[intents] tick failed:", e);
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+}
+
+main().catch((e) => {
+  console.error("[intents] fatal:", e);
+  process.exit(1);
+});
