@@ -2541,17 +2541,21 @@ export function TradePanel({
   populate,
   controlsSize = "md",
   onOpenTradeSettings,
+  onUnitChange,
 }: {
   aboveBalance?: React.ReactNode;
   /** ADDITIVE external fill (the dock trade drawer's quick-populate row).
-   *  Each press hands a fresh {addUsd, key} object; the effect below keys
-   *  on its identity and ADDS the figure to the current USD amount —
-   *  founder: 500 once → \$500, again → \$1000, a third → \$1500. A SOL-unit
-   *  figure is never silently converted: the base resets to 0 when the
-   *  ticket was in SOL (the unit toggle's own no-mixing rule). Omitted
-   *  (every other caller) the ticket behaves exactly as before — this is
+   *  Each press hands a fresh {add, unit, key} object; the effect below
+   *  keys on its identity and ADDS the figure to the current amount in
+   *  that unit — founder: 500 once → \$500, again → \$1000. A figure in the
+   *  OTHER unit is never silently converted: the base resets to 0 when
+   *  the ticket's unit differs (the unit toggle's own no-mixing rule).
+   *  Omitted (every other caller) the ticket behaves exactly as before —
    *  an input seam, the trade-submission path is untouched. */
-  populate?: { addUsd: number; key: number } | null;
+  populate?: { add: number; unit: "USD" | "SOL"; key: number } | null;
+  /** Reports unit-toggle flips (USD ⇄ SOL) so a host can retune its own
+   *  chrome — the dock drawer flips its quick-populate row to SOL presets. */
+  onUnitChange?: (unit: "USD" | "SOL") => void;
   /** Control sizing (dock trade drawer, founder 2026-08-20): "lg" lifts
    *  the Buy/Sell toggles and the CTA ~12% and bumps the balance row's
    *  legibility. Default "md" keeps every other mount byte-identical. */
@@ -2568,12 +2572,18 @@ export function TradePanel({
   // cycles USD ⇄ SOL; switching clears the amount so a $14,000 figure
   // can't silently become ◎14,000.
   const [unit, setUnit] = useState<"USD" | "SOL">("USD");
+  // Direct typing on the big figure (founder 2026-08-20): a string DRAFT
+  // while the field is being edited (so "1." survives mid-keystroke),
+  // committed to `amount` on every change and cleared on blur / external
+  // fills — display then follows `amount` again.
+  const [amountText, setAmountText] = useState<string | null>(null);
   useEffect(() => {
     if (!populate) return;
-    const base = unit === "USD" ? amount : 0;
-    setUnit("USD");
-    setAmount(base + populate.addUsd);
+    const base = unit === populate.unit ? amount : 0;
+    setUnit(populate.unit);
+    setAmount(base + populate.add);
     setPctPreset(null);
+    setAmountText(null);
     // Deliberately keyed on the populate object alone (one shot per press);
     // unit/amount are read from the closing render, which is current.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2796,24 +2806,59 @@ export function TradePanel({
           <span className="pt-2 text-[28px] font-semibold text-[#646c64]">
             {unit === "SOL" ? "◎" : "$"}
           </span>
-          <span
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label={unit === "SOL" ? "Amount in SOL" : "Amount in USD"}
+            value={amountText ?? (amount === 0 ? "" : amount.toLocaleString())}
+            placeholder="0"
+            onFocus={() => setAmountText(amount === 0 ? "" : String(amount))}
+            onChange={(e) => {
+              const raw = e.target.value.replace(/[^0-9.]/g, "");
+              const firstDot = raw.indexOf(".");
+              const clean =
+                firstDot === -1
+                  ? raw
+                  : raw.slice(0, firstDot + 1) +
+                    raw.slice(firstDot + 1).replace(/\./g, "");
+              const cap = unit === "SOL" ? 100 : 15000;
+              const n = Math.min(cap, parseFloat(clean) || 0);
+              setAmountText(clean);
+              setAmount(n);
+              setPctPreset(null);
+            }}
+            onBlur={() => setAmountText(null)}
+            size={1}
+            style={{
+              width: `${Math.max(
+                1,
+                (amountText ?? (amount === 0 ? "0" : amount.toLocaleString()))
+                  .length
+              )}ch`,
+            }}
             className={cx(
-              "text-[64px] font-semibold leading-none tabular-nums",
-              amount === 0 ? "text-[#646c64]" : "text-white"
+              "bg-transparent text-[64px] font-semibold leading-none tabular-nums caret-[#4ade80] focus:outline-none",
+              amount === 0 && amountText == null
+                ? "text-[#646c64] placeholder-[#646c64]"
+                : "text-white"
             )}
-          >
-            {amount.toLocaleString()}
-          </span>
+          />
         </div>
         <button
           type="button"
           onClick={() => {
-            setUnit((u) => (u === "USD" ? "SOL" : "USD"));
+            const next = unit === "USD" ? "SOL" : "USD";
+            setUnit(next);
             setAmount(0);
+            setAmountText(null);
+            onUnitChange?.(next);
           }}
-          className="absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-1 text-[12.5px] font-semibold text-[#8b938b] transition hover:text-white"
+          className={cx(
+            "absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-1 font-semibold text-[#8b938b] transition hover:text-white",
+            controlsSize === "lg" ? "text-[16px]" : "text-[12.5px]"
+          )}
         >
-          {unit} <ArrowUpDown size={12} />
+          {unit} <ArrowUpDown size={controlsSize === "lg" ? 15 : 12} />
         </button>
       </div>
 
@@ -2868,7 +2913,10 @@ export function TradePanel({
                 setAmount(Math.min(15000, Math.floor(spendable * solUsd)));
               }
             }}
-            className="font-bold text-[#c9d1c9] transition hover:text-white"
+            className={cx(
+              "font-bold text-[#c9d1c9] transition hover:text-white",
+              controlsSize === "lg" && "text-[16px]"
+            )}
           >
             MAX
           </button>
@@ -2881,7 +2929,7 @@ export function TradePanel({
             }
             className="text-[#8b938b] hover:text-white"
           >
-            <Settings size={14} />
+            <Settings size={controlsSize === "lg" ? 19 : 14} />
           </button>
         </span>
       </div>

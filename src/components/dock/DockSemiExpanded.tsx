@@ -326,7 +326,11 @@ import { bondingPctOf } from "@/lib/clip-studio";
 // liveChatStore is a different (mock live-chat) engine — deliberately NOT
 // used; only the room drawer's slide MECHANIC is borrowed.
 import { ChatRoom } from "@/components/chat/ChatRoom";
-import { PriorityFeeModal } from "@/components/launchpad/PriorityFeeModal";
+import {
+  usePriorityFee,
+  setPriorityFee,
+  type PriorityFeeConfig,
+} from "@/lib/priorityFee";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
@@ -2610,59 +2614,147 @@ const semiArmKeyFor = (
     ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}|${mode}`
     : null;
 
-/* Slippage section for the settings sub-drawer (founder round 22b): the
- * ticket's REAL slippage — the active ⚡ Trade Settings preset — edited in
- * place, in the priority form's exact visual grammar. One source of truth:
- * updatePreset writes the same store DockSlipReadout and the submit path
- * read, so the readout moves the moment a chip is tapped. */
-function DockSlippageSection() {
+/* Compact trade-settings view, authored FOR the drawer (founder round 23:
+ * the scaled-down modal form was unreadable — total redo, rendered at 100%
+ * scale). Same two sources of truth, applied LIVE — no draft, no Save:
+ * slippage writes the active ⚡ trade preset (exactly what the ticket's
+ * submit path + the "% slip" readout consume) and priority writes the
+ * app-wide priority-fee config (the ComputeBudget ix on every Sigma tx).
+ * Done simply returns to the ticket. */
+function DockTradeSettings({ onDone }: { onDone: () => void }) {
   const presets = useTradePresets();
   const active = presets.presets[presets.active];
+  const fee = usePriorityFee();
+  const { price: solUsd } = useSolUsd();
+  const isMaxCap = fee.mode === "maxCap";
+  const amount = isMaxCap ? fee.maxCapSol : fee.exactFeeSol;
+  const usd = (Number.isFinite(amount) ? amount : 0) * (solUsd ?? 0);
+  const patch = (p: Partial<PriorityFeeConfig>) =>
+    setPriorityFee({ ...fee, ...p });
+
+  const LABEL =
+    "text-[11px] font-extrabold uppercase tracking-wider text-[#86efac]";
+  const WELL = "grid gap-1 rounded-xl border border-ink-700 bg-ink-900 p-1";
+  const pill = (on: boolean) =>
+    cn(
+      "h-9 rounded-lg text-[13.5px] font-extrabold transition-colors",
+      on
+        ? "bg-[#22c55e]/20 text-[#86efac] shadow-[inset_0_0_0_1px_rgba(74,222,128,0.45)]"
+        : "text-ink-400 hover:text-white"
+    );
+
   return (
-    <div className="px-4 pt-3">
-      <div className="mb-1.5 flex items-center justify-between">
-        <span className="text-[12px] font-bold text-[#86efac]">Slippage</span>
-        <span className="text-[12px] font-semibold text-ink-500">
-          preset {presets.active} · {active.slippagePct}%
-        </span>
+    <div className="flex flex-col gap-2 px-3.5 pb-2.5 pt-2">
+      {/* Slippage — the ticket's active preset, edited live. */}
+      <div>
+        <div className="mb-1 flex items-baseline justify-between">
+          <span className={LABEL}>Slippage</span>
+          <span className="text-[11.5px] font-bold tabular-nums text-ink-400">
+            preset {presets.active} ·{" "}
+            <span className="text-white">{active.slippagePct}%</span>
+          </span>
+        </div>
+        <div className={cn(WELL, "grid-cols-5")}>
+          {[5, 10, 15, 20, 25].map((pct) => (
+            <button
+              key={pct}
+              type="button"
+              aria-pressed={active.slippagePct === pct}
+              data-testid={`dock-semi-slip-${pct}`}
+              onClick={() => updatePreset(presets.active, { slippagePct: pct })}
+              className={pill(active.slippagePct === pct)}
+            >
+              {pct}%
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="mb-2 grid grid-cols-3 gap-0 rounded-xl border border-ink-700 bg-ink-900 p-1">
-        {PRESET_IDS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setActivePreset(id)}
-            aria-pressed={presets.active === id}
-            className={cn(
-              "h-9 rounded-lg text-[13px] font-bold transition-colors",
-              presets.active === id
-                ? "bg-[#22c55e]/20 text-[#86efac] shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)]"
-                : "text-ink-400 hover:text-white"
-            )}
-          >
-            {id} · {presets.presets[id].slippagePct}%
-          </button>
-        ))}
+
+      {/* Priority level. */}
+      <div>
+        <div className="mb-1 flex items-baseline justify-between">
+          <span className={LABEL}>Priority</span>
+          <span className="text-[11.5px] font-bold text-ink-400">
+            applies to every Sigma tx
+          </span>
+        </div>
+        <div className={cn(WELL, "grid-cols-3")}>
+          {(
+            [
+              ["fast", "Fast"],
+              ["turbo", "Turbo"],
+              ["ultra", "Ultra"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={fee.level === id}
+              onClick={() => patch({ level: id })}
+              className={pill(fee.level === id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="grid grid-cols-5 gap-2">
-        {[5, 10, 15, 20, 25].map((pct) => (
-          <button
-            key={pct}
-            type="button"
-            onClick={() => updatePreset(presets.active, { slippagePct: pct })}
-            aria-pressed={active.slippagePct === pct}
-            data-testid={`dock-semi-slip-${pct}`}
-            className={cn(
-              "h-9 rounded-lg text-[12.5px] font-extrabold tabular-nums transition-colors",
-              active.slippagePct === pct
-                ? "bg-[#22c55e]/20 text-[#86efac] shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)]"
-                : "bg-ink-900 text-ink-400 shadow-[inset_0_0_0_1px_#232723] hover:text-white"
-            )}
-          >
-            {pct}%
-          </button>
-        ))}
+
+      {/* Mode + amount on one eye line. */}
+      <div>
+        <div className="mb-1 flex items-baseline justify-between">
+          <span className={LABEL}>{isMaxCap ? "Max cap" : "Exact fee"}</span>
+          <span className="text-[11.5px] font-bold tabular-nums text-ink-400">
+            ~${usd.toFixed(2)}
+          </span>
+        </div>
+        <div className="flex items-stretch gap-1.5">
+          <div className={cn(WELL, "min-w-0 flex-1 grid-cols-2")}>
+            {(
+              [
+                ["maxCap", "Max Cap"],
+                ["exactFee", "Exact"],
+              ] as const
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={fee.mode === m}
+                onClick={() => patch({ mode: m })}
+                className={pill(fee.mode === m)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex w-[132px] shrink-0 items-center gap-1.5 rounded-xl border border-ink-700 bg-ink-900 px-3 focus-within:border-[#4ade80]/55">
+            <input
+              type="number"
+              inputMode="decimal"
+              min={0}
+              step={0.001}
+              value={Number.isFinite(amount) ? amount : ""}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value) || 0;
+                patch(isMaxCap ? { maxCapSol: v } : { exactFeeSol: v });
+              }}
+              className="min-w-0 flex-1 bg-transparent text-[14px] font-bold text-white focus:outline-none"
+              placeholder="0.00"
+            />
+            <span className="shrink-0 text-[11px] font-bold uppercase text-ink-500">
+              SOL
+            </span>
+          </div>
+        </div>
       </div>
+
+      <button
+        type="button"
+        onClick={onDone}
+        data-testid="dock-semi-trade-settings-done"
+        className="h-10 w-full shrink-0 rounded-xl bg-green-500 text-[14px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.99]"
+      >
+        Done
+      </button>
     </div>
   );
 }
@@ -3578,14 +3670,21 @@ function DockTokenSemiRedesign({
   // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
   // stacking via TradePanel's populate seam (500, 500 again → \$1000…).
   const tradeFillKey = useRef(0);
+  // The ticket's display unit, reported by TradePanel's toggle — flips the
+  // quick-populate row between USD (50/100/250/500) and SOL (0.5/1/2/5).
+  const [tradeUnit, setTradeUnit] = useState<"USD" | "SOL">("USD");
   const [tradeFill, setTradeFill] = useState<{
-    addUsd: number;
+    add: number;
+    unit: "USD" | "SOL";
     key: number;
   } | null>(null);
-  const fillTrade = useCallback((addUsd: number) => {
-    tradeFillKey.current += 1;
-    setTradeFill({ addUsd, key: tradeFillKey.current });
-  }, []);
+  const fillTrade = useCallback(
+    (add: number, unit: "USD" | "SOL") => {
+      tradeFillKey.current += 1;
+      setTradeFill({ add, unit, key: tradeFillKey.current });
+    },
+    []
+  );
   const chatRoomKey = `c-${l.mint}`;
   // Cast parity with /c/[mint] (CommunityPage's exact recipe): creator
   // voice first — persona avatar, NOT the token art Tv2 carries — then
@@ -4110,17 +4209,14 @@ function DockTokenSemiRedesign({
                   Trade settings
                 </div>
               </div>
-              {/* ONE cohesive view, never scrolled (founder round 22b):
-                  slippage — the ticket's active-preset figure — then the
-                  priority form, uniformly scaled to the drawer. */}
+              {/* ONE cohesive view at FULL scale (founder round 23 — the
+                  scaled composite was unreadable): a compact layout
+                  authored for this box. No scrolling, no scaling. */}
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {tradeSettingsOpen && (
                   <DockFitScale>
-                    <DockSlippageSection />
-                    <PriorityFeeModal
-                      variant="inline"
-                      open
-                      onClose={() => setTradeSettingsOpen(false)}
+                    <DockTradeSettings
+                      onDone={() => setTradeSettingsOpen(false)}
                     />
                   </DockFitScale>
                 )}
@@ -4310,12 +4406,14 @@ function DockTokenSemiRedesign({
                     <TradePanel
                       controlsSize="lg"
                       populate={tradeFill}
+                      onUnitChange={setTradeUnit}
                       aboveBalance={
-                        <div className="flex items-center justify-between">
-                          {/* Which token this ticket trades (founder round
-                              22) — greyed, small, right above the balance. */}
+                        <div className="flex items-end justify-between">
+                          {/* Which token this ticket trades — founder round
+                              23: 2-3× bigger and thicker, "no mistakes on
+                              what it is they think they are buying". */}
                           <span
-                            className="text-[11px] font-bold uppercase tracking-wide text-ink-500"
+                            className="text-[26px] font-black uppercase leading-none tracking-tight text-ink-200"
                             data-testid="dock-semi-trade-ticker"
                           >
                             ${l.ticker}
@@ -4330,13 +4428,18 @@ function DockTokenSemiRedesign({
                         the black gradient read too dark): the green wash
                         that predicts the armed bolt. No border, no $. */}
                     <div className="flex shrink-0 items-center gap-1.5 pt-2">
-                      {[50, 100, 250, 500].map((v) => (
+                      {(tradeUnit === "SOL"
+                        ? [0.5, 1, 2, 5]
+                        : [50, 100, 250, 500]
+                      ).map((v) => (
                         <button
-                          key={v}
+                          key={`${tradeUnit}-${v}`}
                           type="button"
-                          onClick={() => fillTrade(v)}
+                          onClick={() => fillTrade(v, tradeUnit)}
                           data-testid={`dock-semi-trade-fill-${v}`}
-                          title={`Add $${v}`}
+                          title={
+                            tradeUnit === "SOL" ? `Add ◎${v}` : `Add $${v}`
+                          }
                           className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
                         >
                           {v}
