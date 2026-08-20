@@ -151,6 +151,58 @@ async function checkDb() {
     }
   }
 
+  // ── Wallet provisioning coverage ──
+  // `prisma db execute` runs SQL but never PRINTS a SELECT, so the obvious
+  // "did the backfill work" one-liner silently returns nothing useful. This is
+  // the place that can actually report numbers, so it lives here.
+  try {
+    const [w] = await prisma.$queryRaw<
+      Array<{ users: bigint; rows: bigint; missed: bigint }>
+    >`
+      SELECT
+        (SELECT count(*) FROM "User")   AS users,
+        (SELECT count(*) FROM "Wallet") AS rows,
+        (SELECT count(*) FROM (
+           SELECT u."id" FROM "User" u
+            WHERE COALESCE(NULLIF(u."embeddedWalletAddress",''),
+                           NULLIF(u."walletAddress",'')) IS NOT NULL
+           EXCEPT
+           SELECT x."userId" FROM "Wallet" x) y) AS missed;`;
+
+    if (w.missed > 0n) {
+      add(
+        "BLOCKER",
+        "Wallet backfill",
+        `${w.missed} user(s) have a legacy address with NO Wallet row — they will ` +
+          `drop out of every wallet-keyed lookup (diamonds, payouts, referrals)`
+      );
+    } else if (w.rows === 0n) {
+      // Zero missed is only meaningful if there was something TO miss.
+      add(
+        "UNKNOWN",
+        "Wallet backfill",
+        `${w.users} user(s), 0 wallet rows — nothing to backfill, so this proves ` +
+          `nothing yet. Provisioning is untested until a login creates rows.`
+      );
+    } else {
+      add("OK", "Wallet backfill", `${w.rows} row(s) across ${w.users} user(s), 0 missed`);
+    }
+
+    // Per-chain coverage — the direct answer to "did BOTH chains provision?"
+    const perChain = await prisma.$queryRaw<Array<{ caip2: string; n: bigint }>>`
+      SELECT "caip2", count(*) AS n FROM "Wallet" GROUP BY "caip2" ORDER BY "caip2";`;
+    if (perChain.length > 0) {
+      add(
+        perChain.length >= 4 ? "OK" : "DEGRADED",
+        "Wallet chains covered",
+        perChain.map((r) => `${r.caip2}=${r.n}`).join("  ") +
+          (perChain.length < 4 ? "  <- expected 4 chains per user" : "")
+      );
+    }
+  } catch {
+    add("UNKNOWN", "Wallet backfill", "Wallet table not present yet");
+  }
+
   // Invariants, if the ledger exists and has data.
   try {
     const [tb] = await prisma.$queryRaw<Array<{ net_micro_usd: bigint }>>`
