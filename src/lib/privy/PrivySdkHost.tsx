@@ -124,6 +124,29 @@ const SOLANA_MAINNET_WS =
   process.env.NEXT_PUBLIC_SOLANA_MAINNET_WS_URL ??
   "wss://api.mainnet-beta.solana.com";
 
+/**
+ * The provisioning contract, enforced instead of merely described.
+ *
+ * ── WHY THIS TYPE EXISTS ──
+ * `embeddedWallets.ethereum` and `.solana` are SIBLING keys and each DEFAULTS
+ * TO 'off'. The compiler catches a MIS-NESTED key (TS2353) but cannot catch an
+ * OMITTED one, because every key in PrivyClientConfig is optional — so quietly
+ * deleting `solana:` would type-check and silently stop provisioning Solana
+ * wallets for every new user, with nothing failing anywhere.
+ *
+ * The comment below has claimed for some time that "SigmaPrivyConfig makes
+ * both chains required, and PrivyProvisioningAssert checks at runtime".
+ * Neither existed. This is that type; assertProvisioningConfig() below it is
+ * that check.
+ */
+type CreateOnLogin = "all-users" | "users-without-wallets" | "off";
+type SigmaPrivyConfig = {
+  embeddedWallets: {
+    ethereum: { createOnLogin: CreateOnLogin };
+    solana: { createOnLogin: CreateOnLogin };
+  };
+};
+
 const PRIVY_CONFIG = {
   // Auth surface — email-only matches our existing Supabase flow.
   loginMethods: ["email"],
@@ -207,7 +230,55 @@ const PRIVY_CONFIG = {
       },
     },
   },
-};
+  // `satisfies`, not `:` — the constraint is enforced while the literal types
+  // are preserved for everything else in this object.
+} satisfies SigmaPrivyConfig & Record<string, unknown>;
+
+/**
+ * Shout if provisioning is switched off for a chain.
+ *
+ * ── WHY A RUNTIME CHECK ON TOP OF THE TYPE ──
+ * The type guarantees the keys are PRESENT. It cannot guarantee they are set
+ * to something useful: `createOnLogin: "off"` type-checks perfectly and means
+ * new users silently get no wallet on that chain — which surfaces much later
+ * as "this account cannot receive anything" rather than as an error.
+ *
+ * ── AND WHY IT DOES NOT THROW ──
+ * The Privy DASHBOARD reports create_on_login "off" for both chains
+ * (GET auth.privy.io/api/v1/apps/<id>) while this client config says
+ * "all-users", and the client config is what actually wins — verified against
+ * real data: a user who signed up on 2026-08-20 received three EVM wallet rows
+ * sharing one Privy wallet id, which CANNOT come from the legacy backfill
+ * because that column holds a Solana address. So a mismatch here is not
+ * necessarily broken, and throwing would take the app down over a difference
+ * that is working as intended. It warns, loudly, once.
+ */
+/**
+ * Compared inside a function ON PURPOSE.
+ *
+ * `satisfies` preserves the literal "all-users", and TypeScript narrows on
+ * assignment even through a wider annotation — so comparing it to "off" at the
+ * call site is a compile error (TS2367). A parameter is not narrowed by the
+ * caller's literal, which is what lets this runtime check exist at all. The
+ * error was the type doing its job; this keeps the guard for a FUTURE edit
+ * that sets "off", which would type-check fine and break silently.
+ */
+function isOff(mode: CreateOnLogin): boolean {
+  return mode === "off";
+}
+
+function assertProvisioningConfig(): void {
+  const ew = PRIVY_CONFIG.embeddedWallets;
+  const off = (["ethereum", "solana"] as const).filter((c) => isOff(ew[c].createOnLogin));
+  if (off.length === 0) return;
+  console.error(
+    `[sigma-wallet] PROVISIONING IS OFF for: ${off.join(", ")}. New users will ` +
+      `receive no embedded wallet on ${off.length > 1 ? "those chains" : "that chain"}, ` +
+      `and nothing else will report it — the failure shows up later as an ` +
+      `account that cannot receive funds. Set createOnLogin in PrivySdkHost.`
+  );
+}
+assertProvisioningConfig();
 
 /**
  * Invisible component inside the real PrivyProvider. Reads the SDK
