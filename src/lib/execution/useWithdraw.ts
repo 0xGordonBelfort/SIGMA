@@ -22,6 +22,7 @@ import {
   hexToBytes,
   requiredSignerOf,
 } from "@/lib/execution/useSignAndSubmit";
+import type { SigmaChain } from "@/lib/wallets/chains";
 
 export type WithdrawState =
   | { phase: "idle" }
@@ -37,7 +38,10 @@ export type WithdrawResult =
 
 type BuildResponse = {
   withdrawalId: string;
-  kind: "solana-tx";
+  chain: SigmaChain;
+  /** "solana-tx" is hex bytes to SIGN; "evm-tx" is a call to SEND. */
+  kind: "solana-tx" | "evm-tx";
+  /** Solana: hex transaction. EVM: JSON {to,data,value,chainId}. */
   payload: string;
   expiresAt: string;
   detail?: Record<string, unknown>;
@@ -46,13 +50,16 @@ type BuildResponse = {
 
 export function useWithdraw() {
   const [state, setState] = useState<WithdrawState>({ phase: "idle" });
-  const { signSolanaTransaction } = usePrivySnapshot();
+  const { signSolanaTransaction, sendEvmEoaTransaction, linkedWallets } =
+    usePrivySnapshot();
 
   const withdraw = useCallback(
     async (args: {
+      /** Which chain the value leaves on. Defaults to Solana server-side. */
+      chain?: SigmaChain;
       /** Micro-USD, as an integer string. Never a float. */
       amountMicroUsd: string;
-      /** Solana OWNER address. The server derives the token account. */
+      /** Destination OWNER address on that chain. */
       destination: string;
     }): Promise<WithdrawResult> => {
       try {
@@ -62,7 +69,7 @@ export function useWithdraw() {
         // withdrawals, so the key is derived from the parameters and a coarse
         // time bucket rather than a random value — same shape as Quick Buy.
         const bucket = Math.floor(Date.now() / 10_000);
-        const idempotencyKey = `wd:${args.destination}:${args.amountMicroUsd}:${bucket}`;
+        const idempotencyKey = `wd:${args.chain ?? "solana"}:${args.destination}:${args.amountMicroUsd}:${bucket}`;
 
         const res = await fetch("/api/withdrawals", {
           method: "POST",
@@ -88,13 +95,48 @@ export function useWithdraw() {
         }
 
         setState({ phase: "signing" });
-        const raw = hexToBytes(body.payload);
-        // The transaction names its own signer; the bridge refuses an address
-        // Privy has not linked for this user.
-        const signed = await signSolanaTransaction({
-          transaction: raw,
-          address: requiredSignerOf(raw),
-        });
+
+        let submitBody: Record<string, string>;
+        if (body.kind === "solana-tx") {
+          // The transaction names its own signer; the bridge refuses an address
+          // Privy has not linked for this user.
+          const raw = hexToBytes(body.payload);
+          const signed = await signSolanaTransaction({
+            transaction: raw,
+            address: requiredSignerOf(raw),
+          });
+          submitBody = { signedTx: bytesToHex(signed) };
+        } else {
+          // ── EVM: Privy BROADCASTS. We get a hash, never signed bytes. ──
+          // So the hash must reach /submit or the row is stranded in SIGNING
+          // while the transfer is already live. The sweeper scans for exactly
+          // this case and recovers it rather than releasing the lock, but the
+          // POST below is still the fast path and should not be skipped.
+          const call = JSON.parse(body.payload) as {
+            to: `0x${string}`;
+            data: `0x${string}`;
+            value: string;
+            chainId: number;
+          };
+          const from = linkedWallets.find(
+            (w) => w.chainType === "ethereum"
+          )?.address;
+          if (!from) {
+            setState({ phase: "error", message: "NO_EVM_WALLET" });
+            return { ok: false, error: "NO_EVM_WALLET" };
+          }
+          const hash = await sendEvmEoaTransaction({
+            evmChainId: call.chainId,
+            address: from,
+            to: call.to,
+            data: call.data,
+            value: BigInt(call.value),
+            // Gas only — ~$0.001 on Base. If sponsorship is unconfigured Privy
+            // falls back to the user paying, which is not worth failing over.
+            sponsor: true,
+          });
+          submitBody = { evmTxHash: hash };
+        }
 
         setState({ phase: "submitting" });
         const sub = await fetch(
@@ -103,7 +145,7 @@ export function useWithdraw() {
             method: "POST",
             headers: { "content-type": "application/json" },
             credentials: "same-origin",
-            body: JSON.stringify({ signedTx: bytesToHex(signed) }),
+            body: JSON.stringify(submitBody),
           }
         );
         const subBody = (await sub.json().catch(() => null)) as
@@ -128,7 +170,7 @@ export function useWithdraw() {
         return { ok: false, error: message };
       }
     },
-    [signSolanaTransaction]
+    [signSolanaTransaction, sendEvmEoaTransaction, linkedWallets]
   );
 
   return { state, withdraw };

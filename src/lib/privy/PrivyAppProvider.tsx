@@ -150,6 +150,28 @@ export type EvmSmartWalletSendArgs = {
   value: bigint;
 };
 
+/**
+ * Arguments for sending from the EMBEDDED EOA — not the smart account.
+ *
+ * These are different wallets with different addresses. Deposits land on the
+ * EOA (it is what resolveWallet returns for an EVM chain), so the EOA is what
+ * holds the tokens and the only account that can move them. A smart-wallet
+ * send would be correctly sponsored and would transfer nothing, because the
+ * balance is not there.
+ */
+export type EvmEoaSendArgs = {
+  evmChainId: number;
+  /** WHICH embedded wallet. Required for the same reason SolanaSignArgs.address
+   *  is: an account can have several, and the server built for exactly one. */
+  address: string;
+  to: `0x${string}`;
+  data: `0x${string}`;
+  value: bigint;
+  /** Ask Privy to sponsor gas. Falls back to the user paying if unconfigured;
+   *  on Base that is ~$0.001, so a failure here is not worth blocking on. */
+  sponsor?: boolean;
+};
+
 export type PrivySnapshot = {
   ready: boolean;
   authenticated: boolean;
@@ -181,6 +203,11 @@ export type PrivySnapshot = {
   sendEvmSmartWalletTransaction: (
     args: EvmSmartWalletSendArgs
   ) => Promise<`0x${string}`>;
+  /** Send from the embedded EOA. Broadcasts and returns the hash — Privy does
+   *  not hand back signed bytes here, so the pre-broadcast message binding is
+   *  impossible on this path and verification moves AFTER the fact, in the
+   *  watcher, exactly as it does for sponsored Solana. */
+  sendEvmEoaTransaction: (args: EvmEoaSendArgs) => Promise<`0x${string}`>;
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -206,6 +233,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   signSolanaTransaction: SDK_NOT_MOUNTED,
   signAndSendSolanaTransaction: SDK_NOT_MOUNTED,
   sendEvmSmartWalletTransaction: SDK_NOT_MOUNTED,
+  sendEvmEoaTransaction: SDK_NOT_MOUNTED,
   smartWalletReady: false,
 };
 
