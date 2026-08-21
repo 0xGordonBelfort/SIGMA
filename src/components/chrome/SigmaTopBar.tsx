@@ -27,6 +27,10 @@ import {
 import { formatCount } from "@/lib/streams/format";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
 // ── Click-only surfaces are LAZY ────────────────────────────────────────
 // This bar is the PLATFORM header: AppShell mounts one copy on every authed
 // route, so anything statically imported here is parsed and evaluated on
@@ -299,9 +303,15 @@ function WalletDropdown() {
   // identity card at the top of this panel costs no extra round trip.
   const me = useWalletMe(open);
   const greenDiamonds = me?.greenDiamonds ?? null;
+  // See PortfolioPanel: the USD leg is a LEDGER balance, not a devnet token
+  // read. This is the balance bubble shown on every page.
+  const topBarLedger = useLedgerBalance();
+  const topBarLedgerUsd = topBarLedger.balance
+    ? microUsdToDisplay(topBarLedger.balance.available)
+    : 0;
   const usdTotal =
     wallet.solBalance != null && solUsd != null
-      ? wallet.solBalance * solUsd + (wallet.usdcBalance ?? 0)
+      ? wallet.solBalance * solUsd + topBarLedgerUsd
       : null;
   const usdLabel =
     usdTotal == null
