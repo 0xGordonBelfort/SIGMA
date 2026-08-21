@@ -182,6 +182,10 @@ export function LiveActionBar({
   boltRef,
   decksIcon,
   decksLabel,
+  plusIcon,
+  plusLabel,
+  onPlusClick,
+  plusActive,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -252,6 +256,14 @@ export function LiveActionBar({
    *  bar is byte-identical without them. */
   decksIcon?: React.ReactNode;
   decksLabel?: string;
+  /** Override the PLUS slot with a plain toggle button (no popover) — the
+   *  dock's semi-expanded modal points it at its creator-audit drawer with
+   *  a σ face. Rendered ONLY when onPlusClick is supplied; omit everywhere
+   *  else and the emoji/clip PlusMenuButton is byte-identical. */
+  plusIcon?: React.ReactNode;
+  plusLabel?: string;
+  onPlusClick?: () => void;
+  plusActive?: boolean;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
   // The bolt only takes the centre slot when BOTH the linked-token state and
@@ -444,6 +456,15 @@ export function LiveActionBar({
             controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
           )}
         >
+          {onPlusClick ? (
+            <RoundIconButton
+              label={plusLabel ?? "More"}
+              onClick={onPlusClick}
+              active={plusActive}
+              icon={plusIcon ?? <Plus size={16} />}
+              size="sm"
+            />
+          ) : (
           <PlusMenuButton
             onPickEmoji={onEmojiReact}
             onCreateClip={onOpenCreateClip}
@@ -461,6 +482,7 @@ export function LiveActionBar({
             // bar and this item stays hidden rather than duplicating it.
             onSuperChat={boltActive ? onOpenSuperChat : undefined}
           />
+          )}
         </span>
 
         {/* Decks — rightmost. The right-drawer command deck (compact DEX +

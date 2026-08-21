@@ -194,6 +194,8 @@ import {
   DollarSign,
   Droplet,
   Flame,
+  // Round 24 — the creator-audit drawer's diamond listing rows.
+  Gem,
   Globe,
   // Round 42: the creator-token row carries HeaderActionRow's full tile
   // set, which includes Creator Rewards — the one icon the pre-sale row
@@ -333,6 +335,24 @@ import {
 } from "@/lib/priorityFee";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
+// Round 24 — the σ drawer: the token creator's holdings/audit. Real reads
+// are the portfolio's PUBLIC by-owner routes + the same client balance and
+// on-chain listing primitives the portfolio/marketplace use; the holdings
+// row is the portfolio's own exported TokenRow.
+import { TokenRow } from "@/components/portfolio/PortfolioPanels";
+import type { TokenHoldingVM } from "@/lib/portfolio/types";
+import { formatUsd2, formatCompactUsd } from "@/lib/portfolio/format";
+import { fetchSigmaWalletBalances } from "@/lib/privy/balances";
+import { useTv2Holders } from "@/components/launchpad/tradeViewV2/useTv2Tables";
+import { DIAMONDS_ONCHAIN } from "@/lib/diamonds/onchain/config";
+import { Connection } from "@solana/web3.js";
+import { fetchListingsBySeller } from "@/lib/diamonds/onchain/listings";
+import {
+  getAssetBatch,
+  dasAssetToDiamond,
+} from "@/lib/diamonds/onchain/dasClient";
+import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
+import { formatSol } from "@/lib/diamonds/format";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -2759,6 +2779,537 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
   );
 }
 
+/* ─── Creator holdings / audit drawer body (founder round 24) ────────────
+ * "Transparency — a spot for the dev to shill holdings and net worth."
+ * For the token's CREATOR: a large total-holdings USD figure, then what
+ * they hold, what they launched, open prediction markets they authored,
+ * and diamond NFTs they have listed.
+ *
+ * REAL reads (any wallet, no auth): /api/portfolio/holdings|lp?owner= (the
+ * portfolio's own routes), fetchSigmaWalletBalances (SOL/USDC) × SOL/USD,
+ * /api/launchpad/live filtered by creatorAddress (⚠️ a windowed list — no
+ * launches-by-creator route exists yet), /api/prediction-markets/open
+ * filtered by createdBy.username (top-50 window), on-chain diamond Listing
+ * PDAs by seller (MyListings' exact recipe, DIAMONDS_ONCHAIN-gated). Total
+ * = liquid + tokens + LP — collectibles carry no USD, so they never inflate
+ * the figure. Each section degrades to an honest empty state on failure.
+ *
+ * DEMO cohort (fixture mint under DEMO_MODE): the creator's wallet is not a
+ * real address, so the real reads are skipped and the sections are SEEDED
+ * deterministically per creator (the app-wide fixture convention) under a
+ * visible "Demo data" chip — launches = the fixtures that share the handle
+ * or creatorWallet, holdings/markets/listings seeded off the handle. */
+type DockAuditLaunched = {
+  mint: string;
+  ticker: string;
+  name: string;
+  imageUrl: string | null;
+  marketCapUsd: number;
+  phase: "presale" | "live" | "graduated";
+};
+type DockAuditMarket = { id: string; question: string; closesAt: string };
+type DockAuditListing = {
+  id: string;
+  tier: DiamondTier;
+  serial: number;
+  priceSol: number;
+};
+type DockAuditData = {
+  holdings: TokenHoldingVM[];
+  liquidUsd: number;
+  lpUsd: number;
+  launched: DockAuditLaunched[];
+  markets: DockAuditMarket[];
+  listings: DockAuditListing[];
+};
+
+function auditRng(seed: string) {
+  let h = 2166136261 >>> 0;
+  for (const ch of seed) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return () => {
+    h = (h + 0x6d2b79f5) >>> 0;
+    let t = h;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const auditCompact = (n: number) =>
+  new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 2,
+  }).format(n);
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function DockDevAudit({
+  token,
+  probe,
+}: {
+  token: Tv2TokenData;
+  probe: { badges: UserBadge[]; fixture: boolean } | null;
+}) {
+  const l = token.launch;
+  const c = token.creator;
+  const handle = c.handle;
+  const { price: solUsd } = useSolUsd();
+  const fixture =
+    DEMO_MODE && FAKE_SIGMA_LAUNCHES.some((f) => f.mint === l.mint);
+  const walletOk = !!c.wallet && B58.test(c.wallet);
+  const [data, setData] = useState<DockAuditData | null>(null);
+  const [failed, setFailed] = useState(false);
+  // Dev's share of THIS token — the holders route's isDev row (demo rows
+  // carry their own dev split). The audit's headline honesty stat.
+  const holders = useTv2Holders(l.mint);
+  const devPct =
+    holders.rows.find((r) => r.isDev)?.supplyPct ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    setData(null);
+    (async () => {
+      if (fixture) {
+        const rng = auditRng(`audit:${handle ?? c.wallet ?? l.mint}`);
+        const others = FAKE_SIGMA_LAUNCHES.filter(
+          (f) => f.phase !== "presale" && f.mint !== l.mint
+        );
+        const pick = [...others]
+          .sort(() => rng() - 0.5)
+          .slice(0, 4);
+        const holdings: TokenHoldingVM[] = pick.map((f) => {
+          const valueUsd = Math.round(1_500 + rng() * 46_500);
+          const units = f.priceUsd > 0 ? valueUsd / f.priceUsd : 0;
+          return {
+            mint: f.mint,
+            ticker: f.ticker,
+            name: f.name,
+            logoUrl: f.logoUrl ?? f.imageUrl ?? null,
+            colorRgb: "74,222,128",
+            balanceLabel: auditCompact(units),
+            phase: f.phase,
+            priceUsd: f.priceUsd,
+            valueUsd,
+            change24hPct: f.change24h,
+          };
+        });
+        const launched: DockAuditLaunched[] = FAKE_SIGMA_LAUNCHES.filter(
+          (f) =>
+            (handle != null && f.creator === handle) ||
+            (!!f.creatorWallet && f.creatorWallet === c.wallet)
+        ).map((f) => ({
+          mint: f.mint,
+          ticker: f.ticker,
+          name: f.name,
+          imageUrl: f.logoUrl ?? f.imageUrl ?? null,
+          marketCapUsd: f.marketCapUsd,
+          phase: f.phase,
+        }));
+        const liquidUsd =
+          Math.round(12 + rng() * 168) * (solUsd ?? 0) +
+          Math.round(500 + rng() * 19_500);
+        const closes = new Date(
+          Date.now() + Math.round(7 + rng() * 21) * 86_400_000
+        ).toISOString();
+        const markets: DockAuditMarket[] = [
+          {
+            id: `demo-${l.mint}`,
+            question: `Will $${l.ticker} hit ${formatCompactUsd(l.marketCapUsd * 2)} market cap this month?`,
+            closesAt: closes,
+          },
+        ];
+        const tiers: DiamondTier[] = ["gold", "blue", "green"];
+        const listings: DockAuditListing[] = [0, 1].map((i) => ({
+          id: `demo-listing-${i}`,
+          tier: tiers[Math.floor(rng() * 3)],
+          serial: 1 + Math.floor(rng() * 999),
+          priceSol: Number((0.4 + rng() * 6).toFixed(2)),
+        }));
+        if (!cancelled)
+          setData({ holdings, liquidUsd, lpUsd: 0, launched, markets, listings });
+        return;
+      }
+      // REAL — every leg guarded; a failed leg is an empty section, never
+      // an invented figure.
+      const safe = async <T,>(fn: () => Promise<T>, fallback: T) => {
+        try {
+          return await fn();
+        } catch {
+          return fallback;
+        }
+      };
+      const [holdings, lpUsd, liquidUsd, launched, markets, listings] =
+        await Promise.all([
+          safe(async () => {
+            if (!walletOk) return [] as TokenHoldingVM[];
+            const r = await fetch(
+              `/api/portfolio/holdings?owner=${encodeURIComponent(c.wallet)}`
+            );
+            if (!r.ok) return [];
+            const j = (await r.json()) as { tokens?: TokenHoldingVM[] };
+            return j.tokens ?? [];
+          }, [] as TokenHoldingVM[]),
+          safe(async () => {
+            if (!walletOk) return 0;
+            const r = await fetch(
+              `/api/portfolio/lp?owner=${encodeURIComponent(c.wallet)}`
+            );
+            if (!r.ok) return 0;
+            const j = (await r.json()) as {
+              lpPositions?: { valueUsd?: number }[];
+            };
+            return (j.lpPositions ?? []).reduce(
+              (s, p) => s + (p.valueUsd ?? 0),
+              0
+            );
+          }, 0),
+          safe(async () => {
+            if (!walletOk) return 0;
+            const b = await fetchSigmaWalletBalances(c.wallet);
+            return (
+              (b.solBalance ?? 0) * (solUsd ?? 0) + (b.usdcBalance ?? 0)
+            );
+          }, 0),
+          safe(async () => {
+            const r = await fetch(`/api/launchpad/live`);
+            if (!r.ok) return [] as DockAuditLaunched[];
+            const j = (await r.json()) as { launches?: LaunchCardData[] };
+            return (j.launches ?? [])
+              .filter((row) => walletOk && row.creator === c.wallet)
+              .map((row) => ({
+                mint: row.mint,
+                ticker: row.ticker,
+                name: row.name,
+                imageUrl: row.imageUrl,
+                marketCapUsd: row.marketCapUsd,
+                phase: row.phase,
+              }));
+          }, [] as DockAuditLaunched[]),
+          safe(async () => {
+            if (!handle) return [] as DockAuditMarket[];
+            const r = await fetch(`/api/prediction-markets/open`);
+            if (!r.ok) return [];
+            const j = (await r.json()) as {
+              markets?: {
+                id: string;
+                question: string;
+                closesAt: string;
+                createdBy?: { username: string } | null;
+              }[];
+            };
+            return (j.markets ?? [])
+              .filter((m) => m.createdBy?.username === handle)
+              .map((m) => ({
+                id: m.id,
+                question: m.question,
+                closesAt: m.closesAt,
+              }));
+          }, [] as DockAuditMarket[]),
+          safe(async () => {
+            if (!DIAMONDS_ONCHAIN || !walletOk) return [] as DockAuditListing[];
+            const conn = new Connection(
+              process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
+                "https://api.devnet.solana.com",
+              "confirmed"
+            );
+            const ls = await fetchListingsBySeller(conn, new PublicKey(c.wallet));
+            if (ls.length === 0) return [];
+            const assets = await getAssetBatch(
+              ls.map((x) => x.assetId.toBase58())
+            );
+            const byId = new Map(
+              assets.filter((a) => a !== null).map((a) => [a!.id, a!])
+            );
+            const out: DockAuditListing[] = [];
+            for (const x of ls) {
+              const asset = byId.get(x.assetId.toBase58());
+              const nft = asset ? dasAssetToDiamond(asset) : null;
+              if (nft)
+                out.push({
+                  id: x.assetId.toBase58(),
+                  tier: nft.tier,
+                  serial: nft.serial,
+                  priceSol: Number(x.priceLamports) / 1e9,
+                });
+            }
+            return out;
+          }, [] as DockAuditListing[]),
+        ]);
+      if (!cancelled)
+        setData({ holdings, liquidUsd, lpUsd, launched, markets, listings });
+    })().catch(() => {
+      if (!cancelled) setFailed(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [fixture, handle, c.wallet, l.mint, l.ticker, l.marketCapUsd, walletOk, solUsd]);
+
+  const tokensUsd = data?.holdings.reduce((s, h) => s + h.valueUsd, 0) ?? 0;
+  const total = data ? data.liquidUsd + tokensUsd + data.lpUsd : null;
+  const persona = handle ? getPersonaByHandle(handle) : null;
+  const avatar = persona?.avatarUrl ?? c.avatarUrl;
+  const ROW =
+    "flex items-center gap-2.5 rounded-xl bg-ink-800/70 px-3 py-2";
+  const daysUntil = (iso: string) => {
+    const d = Math.max(
+      0,
+      Math.round((new Date(iso).getTime() - Date.now()) / 86_400_000)
+    );
+    return d === 0 ? "closes today" : `closes in ${d}d`;
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Hero — the creator + the figure. */}
+      <div className="shrink-0 px-3.5 pb-3 pt-3">
+        <div className="flex items-center gap-2.5">
+          {avatar ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={avatar}
+              alt=""
+              aria-hidden
+              className="h-9 w-9 shrink-0 rounded-xl bg-ink-800 object-cover"
+            />
+          ) : (
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-ink-800 text-[15px] font-black text-ink-300">
+              {(handle?.[0] ?? "?").toUpperCase()}
+            </span>
+          )}
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-[13.5px] font-extrabold text-white">
+                {c.displayName ?? (handle ? `@${handle}` : "Creator")}
+              </span>
+              {probe != null && probe.badges.length > 0 && (
+                <BadgeRow badges={probe.badges} size={14} />
+              )}
+            </div>
+            <div className="truncate text-[11px] font-bold text-ink-400">
+              {handle ? (
+                <span className="text-amber-300">@{handle}</span>
+              ) : (
+                tv2ShortAddr(c.wallet ?? l.creator)
+              )}
+              {" · "}creator of ${l.ticker}
+            </div>
+          </div>
+          {fixture && (
+            <span className="shrink-0 rounded-md border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-300/90">
+              Demo data
+            </span>
+          )}
+        </div>
+        <div className="mt-3 text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
+          Total holdings
+        </div>
+        <div
+          className="mt-1 text-[30px] font-extrabold leading-none tabular-nums text-white"
+          data-testid="dock-semi-audit-total"
+        >
+          {total == null ? (failed ? "—" : "…") : formatUsd2(total)}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold tabular-nums text-ink-400">
+          {data && (
+            <>
+              <span>liquid {formatCompactUsd(data.liquidUsd)}</span>
+              <span className="text-ink-700">·</span>
+              <span>tokens {formatCompactUsd(tokensUsd)}</span>
+              {data.lpUsd > 0 && (
+                <>
+                  <span className="text-ink-700">·</span>
+                  <span>LP {formatCompactUsd(data.lpUsd)}</span>
+                </>
+              )}
+            </>
+          )}
+          {devPct != null && (
+            <span className="ml-auto rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-green-300">
+              holds {devPct.toFixed(2)}% of ${l.ticker}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Sections — scroll as a list. */}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 pb-3">
+        <section>
+          <DockSectionLabel
+            right={
+              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+                {data ? data.holdings.length : "…"}
+              </span>
+            }
+          >
+            Holdings
+          </DockSectionLabel>
+          {data && data.holdings.length > 0 ? (
+            <div className="mt-1.5 divide-y divide-white/[0.05] overflow-hidden rounded-2xl border border-white/[0.08] bg-ink-800">
+              {data.holdings.map((h) => (
+                <TokenRow key={h.mint} holding={h} />
+              ))}
+            </div>
+          ) : (
+            <div className="mt-1.5 rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+              {data
+                ? walletOk || fixture
+                  ? "No Sigma token holdings on this wallet."
+                  : "No wallet on record for this creator."
+                : "Reading wallet…"}
+            </div>
+          )}
+        </section>
+
+        <section>
+          <DockSectionLabel
+            right={
+              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+                {data ? data.launched.length : "…"}
+              </span>
+            }
+          >
+            Launched
+          </DockSectionLabel>
+          <div className="mt-1.5 space-y-1">
+            {data && data.launched.length > 0 ? (
+              data.launched.map((t) => (
+                <div key={t.mint} className={ROW} data-testid="dock-semi-audit-launch">
+                  {t.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={t.imageUrl}
+                      alt=""
+                      aria-hidden
+                      className="h-7 w-7 shrink-0 rounded-lg bg-ink-900 object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-ink-900 text-[11px] font-black text-ink-300">
+                      {t.ticker.slice(0, 1)}
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1 leading-tight">
+                    <div className="truncate text-[12.5px] font-extrabold text-white">
+                      {t.name}
+                    </div>
+                    <div className="truncate text-[10.5px] font-bold text-ink-400">
+                      ${t.ticker}
+                      <span className="text-ink-700"> · </span>
+                      <span
+                        className={
+                          t.phase === "graduated"
+                            ? "text-amber-300"
+                            : t.phase === "presale"
+                              ? "text-blue-300"
+                              : "text-green-300"
+                        }
+                      >
+                        {t.phase}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right text-[12px] font-extrabold tabular-nums text-white">
+                    {fmtUsdCompact(t.marketCapUsd)}
+                    <div className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
+                      mcap
+                    </div>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+                {data
+                  ? "No launches by this creator in the live window."
+                  : "Looking up launches…"}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section>
+          <DockSectionLabel
+            right={
+              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+                {data ? data.markets.length : "…"}
+              </span>
+            }
+          >
+            Open predictions
+          </DockSectionLabel>
+          <div className="mt-1.5 space-y-1">
+            {data && data.markets.length > 0 ? (
+              data.markets.map((m) => (
+                <div key={m.id} className={ROW}>
+                  <span className="shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider bg-blue-500/20 text-blue-300">
+                    open
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-white">
+                    {m.question}
+                  </span>
+                  <span className="shrink-0 text-[10.5px] font-bold tabular-nums text-ink-400">
+                    {daysUntil(m.closesAt)}
+                  </span>
+                </div>
+              ))
+            ) : (
+              <div className="rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+                {data ? "No open markets by this creator." : "Checking markets…"}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section>
+          <DockSectionLabel
+            right={
+              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+                {data ? data.listings.length : "…"}
+              </span>
+            }
+          >
+            Diamonds listed
+          </DockSectionLabel>
+          <div className="mt-1.5 space-y-1">
+            {data && data.listings.length > 0 ? (
+              data.listings.map((d) => {
+                const tm = TIERS[d.tier];
+                return (
+                  <div key={d.id} className={ROW}>
+                    <span style={{ color: `rgb(${tm.rgb})` }}>
+                      <Gem size={18} fill="currentColor" />
+                    </span>
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <div className="text-[12.5px] font-bold text-white">
+                        {tm.label}{" "}
+                        <span className="font-semibold tabular-nums text-ink-400">
+                          {serialTag(d.serial)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-[12px] font-extrabold tabular-nums text-white">
+                      {formatSol(d.priceSol)} SOL
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+                {data
+                  ? DIAMONDS_ONCHAIN || fixture
+                    ? "No diamonds listed by this creator."
+                    : "Diamond listings come online with on-chain mode."
+                  : "Scanning listings…"}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
 /* Scale-to-fit for the trade drawer (founder round 20b: "everything must
  * fit in that drawer, nothing can be cut off, shrink things dynamically").
  * The house pattern — an authored composition uniformly SCALED, never
@@ -3665,6 +4216,7 @@ function DockTokenSemiRedesign({
   const toggleChat = useCallback(() => {
     setSwapOpen(false);
     setTradeSettingsOpen(false);
+    setAuditOpen(false);
     setChatOpen((v) => !v);
     setChatEverOpen(true);
   }, []);
@@ -3674,9 +4226,21 @@ function DockTokenSemiRedesign({
   const [tradeSettingsOpen, setTradeSettingsOpen] = useState(false);
   const toggleSwap = useCallback(() => {
     setChatOpen(false);
+    setAuditOpen(false);
     setSwapOpen((v) => !v);
     setTradeSettingsOpen(false);
     setSwapEverOpen(true);
+  }, []);
+  /* ── Creator audit drawer (founder round 24) — the σ footer slot. Same
+     shell + motion as the other drawers; mutually exclusive with them. */
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditEverOpen, setAuditEverOpen] = useState(false);
+  const toggleAudit = useCallback(() => {
+    setChatOpen(false);
+    setSwapOpen(false);
+    setTradeSettingsOpen(false);
+    setAuditOpen((v) => !v);
+    setAuditEverOpen(true);
   }, []);
   // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
   // stacking via TradePanel's populate seam (500, 500 again → \$1000…).
@@ -4237,6 +4801,31 @@ function DockTokenSemiRedesign({
               </div>
             </div>
           </div>
+          {/* ── Creator audit drawer (founder round 24) — the σ slot's
+                 bottom drawer: same shell, same slide. */}
+          <div
+            className="absolute inset-0 z-30 overflow-hidden"
+            aria-hidden={!auditOpen}
+            inert={!auditOpen}
+            style={{ pointerEvents: auditOpen ? "auto" : "none" }}
+          >
+            <div
+              className="absolute inset-0 flex flex-col bg-ink-900"
+              style={{
+                transform: auditOpen ? "translateY(0)" : "translateY(100%)",
+                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+              }}
+              data-testid="dock-semi-audit-drawer"
+            >
+              {auditEverOpen && (
+                <DockDevAudit
+                  key={l.mint}
+                  token={token}
+                  probe={creatorBadges}
+                />
+              )}
+            </div>
+          </div>
           {/* ── Chat drawer (founder round 18) — slides UP FROM THE BOTTOM
                  over the chart: the room ChatDrawer's slide, verbatim
                  (320ms cubic-bezier, inert + pointer-events gating). Body = the REAL community chat (ChatRoom,
@@ -4489,6 +5078,25 @@ function DockTokenSemiRedesign({
             onOpenDecks={toggleSwap}
             decksIcon={<DollarSign size={16} />}
             decksLabel="Open swap"
+            // Round 24: the PLUS slot is the creator-audit drawer — a
+            // lowercase sigma face (the house Σ glyph treatment, no glow:
+            // side buttons never compete with the centre).
+            plusIcon={
+              <span
+                className="font-black leading-none select-none text-white"
+                style={{
+                  fontSize: 17,
+                  lineHeight: 1,
+                  fontFamily:
+                    "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+                }}
+              >
+                σ
+              </span>
+            }
+            plusLabel="Creator holdings"
+            onPlusClick={toggleAudit}
+            plusActive={auditOpen}
             onEmojiReact={SEMI_NOOP}
             spamMode="off"
             onCycleSpamMode={SEMI_NOOP}
@@ -4514,7 +5122,7 @@ function DockTokenSemiRedesign({
             — the room's transparent catcher: z-[25] sits below the drawers
             and the action bar (both z-30), above everything else, so any
             tap outside the drawer or the footer dismisses. */}
-        {(swapOpen || chatOpen) && (
+        {(swapOpen || chatOpen || auditOpen) && (
           <button
             type="button"
             aria-label="Close drawer"
@@ -4522,6 +5130,7 @@ function DockTokenSemiRedesign({
             onClick={() => {
               setSwapOpen(false);
               setChatOpen(false);
+              setAuditOpen(false);
               setTradeSettingsOpen(false);
             }}
           />
