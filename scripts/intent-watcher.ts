@@ -65,7 +65,6 @@ const BATCH = 200;
  */
 const RECONCILE_EVERY_MS = intFromEnv("RECONCILE_EVERY_MS", 5 * 60_000);
 let lastReconcileAt = 0;
-const LOCK_NS = 0x5163; // "SQ" — distinct from the deposit watcher's namespace
 
 function intFromEnv(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -82,19 +81,89 @@ function intFromEnv(name: string, fallback: number): number {
 
 /* ─────────────────────────── single writer ─────────────────────────────── */
 
+const LEASE_NAME = "sigma-intent-watcher";
+const LEASE_TTL_MS = 90_000;
+const LEASE_HOLDER = `${process.pid}-${Date.now().toString(36)}`;
+
 /**
- * Two instances would both drive the same intent and could double-settle.
- * The ledger's idempotency keys make that survivable, but "survivable" is not
- * a reason to run two writers — a lease is cheaper than reasoning about races.
+ * Two instances would both drive the same intent and could double-settle. The
+ * ledger's idempotency keys make that survivable, but "survivable" is not a
+ * reason to run two writers.
  *
- * NOTE: a session-level advisory lock needs a NON-POOLED connection. Under
- * PgBouncer transaction pooling the lock lands on a backend you never see
- * again, which is worse than no lock because it looks like it worked.
+ * ══════════════════════════════════════════════════════════════════════════
+ *  LEASE ROW, NOT A SESSION ADVISORY LOCK.
+ * ══════════════════════════════════════════════════════════════════════════
+ * This used pg_try_advisory_lock, with a comment directly above it warning
+ * that a session lock needs a NON-POOLED connection. It then took that lock on
+ * `prisma`, whose DATABASE_URL carries ?pgbouncer=true. So the lock landed on a
+ * pooled backend and OUTLIVED THE PROCESS: killing the watcher left the lock
+ * held by an idle PgBouncer backend, and every restart exited with "another
+ * instance holds the lock" against a process that no longer existed. Observed
+ * directly — pg_locks showed one advisory lock, state idle, on a pid with no
+ * watcher behind it.
+ *
+ * The deposit watcher hit exactly this and moved to a lease row in 36f73a1;
+ * this one never got the fix. A lease row is durable state rather than session
+ * state: it survives reconnects, and a crashed holder is reclaimed by EXPIRY
+ * rather than by someone noticing and hunting down a backend to terminate.
  */
 async function acquireLock(): Promise<boolean> {
-  const rows = await prisma.$queryRaw<Array<{ locked: boolean }>>`
-    SELECT pg_try_advisory_lock(${LOCK_NS}::int, hashtext('sigma-intent-watcher')::int) AS locked;`;
-  return rows[0]?.locked === true;
+  const now = new Date();
+  const expires = new Date(now.getTime() + LEASE_TTL_MS);
+
+  // Take it if unheld or expired. One statement, so two racing starts cannot
+  // both win — the WHERE is evaluated against the committed row.
+  const taken = await prisma.watcherLease.updateMany({
+    where: { name: LEASE_NAME, expiresAt: { lt: now } },
+    data: { holder: LEASE_HOLDER, expiresAt: expires },
+  });
+  if (taken.count > 0) return true;
+
+  try {
+    await prisma.watcherLease.create({
+      data: { name: LEASE_NAME, holder: LEASE_HOLDER, expiresAt: expires },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Renew the lease, or stop.
+ *
+ * A DROPPED CONNECTION IS NOT A LOST LEASE. Supabase closes idle connections
+ * and Prisma reconnects on the next query, so a transient error here must not
+ * be terminal — only a renewal that affects ZERO ROWS means someone else owns
+ * it. Same reasoning as the deposit watcher's assertStillLeader.
+ */
+async function renewLease(): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const renewed = await prisma.watcherLease.updateMany({
+        where: { name: LEASE_NAME, holder: LEASE_HOLDER },
+        data: { expiresAt: new Date(Date.now() + LEASE_TTL_MS) },
+      });
+      return renewed.count > 0;
+    } catch (e) {
+      if (attempt === 2) {
+        console.warn("[intents] lease renewal failed transiently; continuing", e);
+        return true; // not evidence someone else took it
+      }
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+    }
+  }
+  return true;
+}
+
+/** Best-effort release so a clean restart does not wait out the TTL. */
+async function releaseLease(): Promise<void> {
+  await prisma.watcherLease
+    .updateMany({
+      where: { name: LEASE_NAME, holder: LEASE_HOLDER },
+      data: { expiresAt: new Date(0) },
+    })
+    .catch(() => {});
 }
 
 /* ────────────────────────────── the loop ───────────────────────────────── */
@@ -831,10 +900,25 @@ async function assertSolanaCluster(connection: Connection): Promise<void> {
 
 async function main() {
   if (!(await acquireLock())) {
-    console.log("[intents] another instance holds the lock; exiting");
+    const held = await prisma.watcherLease.findUnique({
+      where: { name: LEASE_NAME },
+      select: { expiresAt: true },
+    });
+    console.log(
+      `[intents] another instance holds the lease until ` +
+        `${held?.expiresAt.toISOString() ?? "?"}; exiting. (Exit 0 — losing ` +
+        `the election is expected, not a crash-loop.)`
+    );
     process.exit(0);
   }
-  console.log("[intents] watcher started");
+  console.log(
+    `[intents] watcher started (lease ${LEASE_HOLDER.slice(0, 8)}, ttl ${LEASE_TTL_MS / 1000}s)`
+  );
+  for (const sig of ["SIGINT", "SIGTERM"] as const) {
+    process.on(sig, () => {
+      void releaseLease().then(() => process.exit(0));
+    });
+  }
 
   const connection = new Connection(
     process.env.SOLANA_RPC_URL ??
@@ -845,6 +929,14 @@ async function main() {
   await assertSolanaCluster(connection);
 
   for (;;) {
+    if (!(await renewLease())) {
+      console.error(
+        "[intents] lost the lease — another instance has taken over. Exiting " +
+          "so two writers never settle the same intent."
+      );
+      await prisma.$disconnect().catch(() => {});
+      process.exit(0);
+    }
     try {
       await tick(connection);
     } catch (e) {
