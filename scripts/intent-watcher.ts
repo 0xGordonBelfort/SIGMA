@@ -32,6 +32,11 @@ import {
   type IntentRow,
 } from "../src/lib/execution/settlement";
 import { caip2For, chainForCaip2, type SigmaChain } from "../src/lib/wallets/chains";
+import {
+  releaseWithdrawal,
+  settleWithdrawal,
+  type WithdrawalRow,
+} from "../src/lib/execution/withdrawalSettlement";
 import type { ProviderId } from "../src/lib/execution/types";
 
 const prisma = new PrismaClient();
@@ -84,6 +89,7 @@ const OPEN_STATES: IntentState[] = [
 
 async function tick(connection: Connection) {
   await sweepAbandoned(connection);
+  await advanceWithdrawals(connection);
 
   const open = await prisma.crossChainIntent.findMany({
     where: { state: { in: OPEN_STATES } },
@@ -100,6 +106,136 @@ async function tick(connection: Connection) {
       await advance(intent, connection);
     } catch (e) {
       console.error(`[intents] ${intent.id} failed to advance:`, e);
+    }
+  }
+}
+
+/* ───────────────────────────── withdrawals ─────────────────────────────── */
+
+/**
+ * Drive withdrawals to a terminal state.
+ *
+ *   SIGNING   → EXPIRED   (never signed; give the balance back)
+ *   SUBMITTED → CONFIRMED (landed; the dollars really left custody)
+ *             → FAILED    (reverted on chain, or the blockhash died undelivered)
+ *
+ * ── WHY SETTLEMENT LIVES HERE AND NOT IN /submit ──
+ * A broadcast is not a confirmation. Settling on the strength of a submitted
+ * transaction would book the dollars as gone against something that may never
+ * land, and the ledger would then under-report custody forever. The chain
+ * decides; this loop only reports what it decided.
+ */
+async function advanceWithdrawals(connection: Connection) {
+  // ── (1) Sweep the unsigned ──
+  const stale = await prisma.withdrawal.findMany({
+    where: { state: "SIGNING", quoteExpiresAt: { lt: new Date() } },
+    take: BATCH,
+  });
+
+  let head: bigint | null = null;
+  if (stale.length > 0) {
+    try {
+      head = BigInt(await connection.getBlockHeight("confirmed"));
+    } catch (e) {
+      console.warn("[withdrawals] cannot read block height; deferring sweep", e);
+    }
+  }
+
+  for (const w of stale) {
+    if (head === null) break;
+    try {
+      // THE CLOCK DOES NOT DECIDE WHEN A TRANSACTION IS DEAD. THE CHAIN DOES.
+      // quoteExpiresAt is 90s; a Solana blockhash outlives it. Releasing on the
+      // wall clock alone would let a user sign, let the quote lapse, get their
+      // balance back, and THEN submit the still-valid bytes to any public RPC —
+      // the transfer executes and the ledger has already refunded them.
+      if (w.lastValidBlockHeight !== null && head <= w.lastValidBlockHeight) {
+        continue; // still landable — do NOT give the money back yet
+      }
+      const res = await releaseWithdrawal(
+        w as WithdrawalRow,
+        ["SIGNING"],
+        "EXPIRED",
+        "ABANDONED_BEFORE_SIGNING"
+      );
+      if (res.ok) {
+        console.log(`[withdrawals] ${w.id} expired unsigned; lock released`);
+      }
+    } catch (e) {
+      console.error(`[withdrawals] ${w.id} could not release lock:`, e);
+    }
+  }
+
+  // ── (2) Confirm the submitted ──
+  const submitted = await prisma.withdrawal.findMany({
+    where: { state: "SUBMITTED" },
+    orderBy: { createdAt: "asc" },
+    take: BATCH,
+  });
+
+  for (const w of submitted) {
+    // PER-ROW ISOLATION, same reason as intents: settlement throws on a real
+    // accounting fault, and an unguarded throw would re-select this row first
+    // on every tick and head-block every other user's withdrawal behind it.
+    try {
+      if (!w.txId) {
+        // SUBMITTED with no signature is not reachable through /submit, which
+        // writes both in one statement. Leave it for an operator rather than
+        // guessing which way to resolve money.
+        console.error(`[withdrawals] ${w.id} is SUBMITTED with no txId — needs an operator`);
+        continue;
+      }
+
+      const status = await connection.getSignatureStatuses([w.txId], {
+        searchTransactionHistory: true,
+      });
+      const st = status.value[0];
+
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
+        if (st.err) {
+          // It landed and reverted. Nothing left custody, so give it back.
+          const res = await releaseWithdrawal(
+            w as WithdrawalRow,
+            ["SUBMITTED"],
+            "FAILED",
+            "TX_REVERTED"
+          );
+          if (res.ok) {
+            console.log(`[withdrawals] ${w.id} reverted on chain (${w.txId}); lock released`);
+          }
+          continue;
+        }
+        const res = await settleWithdrawal(w as WithdrawalRow, ["SUBMITTED"], w.txId);
+        if (res.ok) {
+          console.log(
+            `[withdrawals] ${w.id} confirmed (${w.txId}); ` +
+              `$${(Number(w.amountMicroUsd) / 1e6).toFixed(6)} settled to EXTERNAL_WORLD`
+          );
+        }
+        continue;
+      }
+
+      // Not found (or still processing). Only give up once the chain is
+      // provably past the point where these bytes could still land — the same
+      // rule the sweeper uses, for the same reason.
+      if (w.lastValidBlockHeight !== null) {
+        const h = BigInt(await connection.getBlockHeight("confirmed"));
+        if (h > w.lastValidBlockHeight) {
+          const res = await releaseWithdrawal(
+            w as WithdrawalRow,
+            ["SUBMITTED"],
+            "FAILED",
+            "TX_DROPPED"
+          );
+          if (res.ok) {
+            console.log(
+              `[withdrawals] ${w.id} never landed and its blockhash expired; lock released`
+            );
+          }
+        }
+      }
+    } catch (e) {
+      console.error(`[withdrawals] ${w.id} failed to advance:`, e);
     }
   }
 }

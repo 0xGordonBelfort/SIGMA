@@ -78,7 +78,7 @@ export type SubmitState =
   | { phase: "submitted"; txId: string }
   | { phase: "error"; message: string };
 
-function hexToBytes(hex: string): Uint8Array {
+export function hexToBytes(hex: string): Uint8Array {
   const h = hex.startsWith("0x") ? hex.slice(2) : hex;
   const out = new Uint8Array(h.length / 2);
   for (let i = 0; i < out.length; i++) {
@@ -87,7 +87,7 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-function bytesToHex(b: Uint8Array): string {
+export function bytesToHex(b: Uint8Array): string {
   return `0x${Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")}`;
 }
 
@@ -106,7 +106,7 @@ function bytesToHex(b: Uint8Array): string {
  * /api/intents/:id/submit re-derives before it will broadcast — with no extra
  * API surface to drift.
  */
-function requiredSignerOf(raw: Uint8Array): string {
+export function requiredSignerOf(raw: Uint8Array): string {
   const tx = VersionedTransaction.deserialize(raw);
   const key = tx.message.staticAccountKeys[0];
   if (!key) throw new Error("BUILT_TX_HAS_NO_SIGNER");
