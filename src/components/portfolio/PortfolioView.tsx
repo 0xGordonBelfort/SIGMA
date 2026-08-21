@@ -27,6 +27,10 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
 import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
@@ -77,9 +81,23 @@ export function PortfolioView({
   // Under DEMO_MODE it would zero out the Liquid KPI and a fifth of the hero on
   // a page whose every other figure is a sample, so the sample balances stand in
   // instead — and `demo` stays true, so the "Preview data" chip stays up.
+  // ── THE USDC LEG COMES FROM THE LEDGER, NOT THE CHAIN ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET (NEXT_PUBLIC_SOLANA_NETWORK=devnet,
+  // NEXT_PUBLIC_USDC_MINT = the devnet mint) while the USD ledger is MAINNET.
+  // So this page reported $0 to a user holding real money — it was reading a
+  // devnet wallet that has never held anything.
+  //
+  // It is also the wrong question: a unified USD balance is not one chain's
+  // token balance. Reading the ledger makes this figure chain-agnostic, so a
+  // Base deposit lands here the moment it promotes. SOL stays a wallet read —
+  // SOL is not a ledger asset.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : 0;
+
   const walletReady = wallet.ready && wallet.solBalance != null;
   const walletFunded =
-    walletReady && (wallet.solBalance! > 0 || (wallet.usdcBalance ?? 0) > 0);
+    walletReady && (wallet.solBalance! > 0 || ledgerUsd > 0);
   const live = DEMO_MODE ? walletFunded : walletReady;
   const liquidSol = live ? wallet.solBalance! : data.liquid.solAmount;
   // A REAL balance is always priced at the live oracle. The SAMPLE balance is
@@ -90,7 +108,7 @@ export function PortfolioView({
   // sample keeps using the live price exactly as before.
   const sampleSolUsd = DEMO_MODE ? data.solUsd : solUsd;
   const liquidUsd = live
-    ? wallet.solBalance! * solUsd + (wallet.usdcBalance ?? 0)
+    ? wallet.solBalance! * solUsd + ledgerUsd
     : data.liquid.solAmount * sampleSolUsd + data.liquid.usdcUsd;
 
   // Real read layers for the connected wallet (null = not loaded yet → demo
