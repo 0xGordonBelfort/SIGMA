@@ -1,0 +1,188 @@
+"use client";
+
+// xchain-test — an isolated harness for the FIRST real execution of the
+// cross-chain buy path.
+//
+// ── WHY THIS PAGE EXISTS ──
+// The cross-chain seam was built end-to-end but connected to nothing:
+//
+//   useQuickBuyTrade -> /api/intents/quote -> user signs -> /api/intents/:id/submit
+//                    -> intent-watcher -> settlement
+//
+// `QuickBuyTarget` is never constructed anywhere in src/, and no client code
+// outside lib/execution sends `targetChain`. The live Quick Buy bolt cannot
+// reach this path: it parses its target with `new PublicKey(launch.mint)` and
+// falls through to an animation branch when that throws, so an EVM address is
+// structurally unreachable there.
+//
+// This is the smallest surface that exercises the REAL path — same hook, same
+// routes, same Privy signing, same watcher — without touching the working
+// Solana Quick Buy. Wiring the bolt afterwards is then a UI change against a
+// proven backend rather than debugging both at once.
+//
+// ⚠︎ THIS SPENDS REAL MONEY ON SOLANA MAINNET. Nothing here is a simulation.
+
+import { useState } from "react";
+// NOT `@privy-io/react-auth/solana` — those hooks need PrivyProvider, which no
+// app page is inside. Read the mirrored snapshot instead.
+import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { useQuickBuyTrade } from "@/lib/execution/useQuickBuyTrade";
+
+/** The wallet the SERVER builds the transaction for: resolveWallet() sorts
+ *  isPrimary first, so this is the funded primary, not the second empty one. */
+const EXPECTED_SENDER = "BzqmuSECsS7VCAdMZ9aMTFtQTVGinUVGLDo5G9rp3n8c";
+
+/** WETH on Base. Verified on-chain, not copied from a list:
+ *  eth_call decimals() -> 0x…12 == 18, symbol() -> "WETH". */
+const TARGET = {
+  chain: "base" as const,
+  address: "0x4200000000000000000000000000000000000006",
+  decimals: 18,
+};
+
+export default function XChainTestPage() {
+  const trade = useQuickBuyTrade(TARGET);
+  // READ-ONLY. useSignAndSubmit signs with solanaWallets[0], and this account
+  // has TWO linked Privy Solana wallets — the funded primary and an empty one.
+  // If [0] is the empty one, the signature is over a message whose required
+  // signer is the primary, so mainnet rejects it at preflight and the attempt
+  // is wasted. Show the order so a mismatch is visible BEFORE any money moves.
+  const { linkedWallets, ready } = usePrivySnapshot();
+  const solanaWallets = linkedWallets.filter((w) => w.chainType === "solana");
+  const signer = solanaWallets.find((w) => w.address === EXPECTED_SENDER)
+    ? EXPECTED_SENDER
+    : (solanaWallets[0]?.address ?? null);
+  // The signer is now read from the built transaction itself, so the old
+  // "wallet[0] might be the wrong one" hazard is gone. This panel stays as a
+  // visible confirmation that the funded wallet is actually linked.
+  const signerOk = ready && signer === EXPECTED_SENDER;
+  const [amountSol, setAmountSol] = useState("0.056");
+  const [slippagePct, setSlippagePct] = useState("0.5");
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+
+  async function run() {
+    setBusy(true);
+    setResult(null);
+    try {
+      const r = await trade.buy(Number(amountSol), Number(slippagePct));
+      setResult(JSON.stringify(r, null, 2));
+    } catch (e) {
+      setResult(`THREW: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+      setArmed(false);
+    }
+  }
+
+  const row = (k: string, v: string) => (
+    <div key={k} className="flex justify-between gap-4 py-1">
+      <span className="text-ink-400">{k}</span>
+      <span className="font-mono text-ink-100">{v}</span>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-ink-900 p-8 text-ink-100">
+      <div className="mx-auto max-w-xl space-y-4">
+        <div>
+          <h1 className="text-lg font-semibold">Cross-chain buy — test harness</h1>
+          <p className="mt-1 text-sm text-ink-400">
+            Solana USDC → WETH on Base, via deBridge. Spends real money.
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4 text-sm">
+          <div className="mb-2 text-xs uppercase tracking-wide text-ink-400">
+            Target
+          </div>
+          {row("chain", TARGET.chain)}
+          {row("token", TARGET.address)}
+          {row("decimals", String(TARGET.decimals))}
+          {row("isCrossChain", String(trade.isCrossChain))}
+        </div>
+
+        <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4 text-sm">
+          <div className="mb-2 text-xs uppercase tracking-wide text-ink-400">
+            Signing wallet
+          </div>
+          {row("server builds for", EXPECTED_SENDER)}
+          {row("linked & will sign", signer ?? "…loading")}
+          {row("solana wallets linked", String(solanaWallets.length))}
+          <div
+            className={`mt-2 rounded px-2 py-1 text-xs ${
+              signer === null
+                ? "bg-ink-900 text-ink-400"
+                : signerOk
+                  ? "bg-green-500/10 text-green-300"
+                  : "bg-red-500/10 text-red-300"
+            }`}
+          >
+            {signer === null
+              ? "Waiting for Privy to report wallets…"
+              : signerOk
+                ? "Match — the signer is the wallet the transaction requires."
+                : "MISMATCH — Privy would sign with the wrong wallet. Mainnet " +
+                  "would reject this at preflight. Do not proceed."}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4">
+          <div className="mb-3 text-xs uppercase tracking-wide text-ink-400">
+            Order
+          </div>
+          <label className="mb-3 block text-sm">
+            <span className="mb-1 block text-ink-400">
+              amountSol — converted to USD server-side by the oracle
+            </span>
+            <input
+              value={amountSol}
+              onChange={(e) => setAmountSol(e.target.value)}
+              className="w-full rounded border border-ink-700/70 bg-ink-900 px-3 py-2 font-mono text-ink-100 outline-none focus:border-green-400/60"
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="mb-1 block text-ink-400">slippagePct</span>
+            <input
+              value={slippagePct}
+              onChange={(e) => setSlippagePct(e.target.value)}
+              className="w-full rounded border border-ink-700/70 bg-ink-900 px-3 py-2 font-mono text-ink-100 outline-none focus:border-green-400/60"
+            />
+          </label>
+        </div>
+
+        <label className="flex items-center gap-2 text-sm text-ink-300">
+          <input
+            type="checkbox"
+            checked={armed}
+            onChange={(e) => setArmed(e.target.checked)}
+          />
+          I understand this spends real funds on mainnet.
+        </label>
+
+        <button
+          onClick={run}
+          disabled={!armed || busy || !signerOk}
+          className="w-full rounded-lg bg-green-500 px-4 py-3 font-semibold text-ink-900 transition disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
+        >
+          {busy ? "Working…" : `Buy WETH on Base with ◎${amountSol}`}
+        </button>
+
+        <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4 text-sm">
+          <div className="mb-2 text-xs uppercase tracking-wide text-ink-400">
+            Live state
+          </div>
+          {row("phase", trade.phase)}
+          {row("ready", String(trade.ready))}
+          {row("error", trade.error ?? "—")}
+          {result ? (
+            <pre className="mt-3 overflow-x-auto rounded bg-ink-900 p-3 font-mono text-xs text-ink-100">
+              {result}
+            </pre>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
