@@ -28,6 +28,7 @@ import {
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { createPublicClient, http } from "viem";
 import { lockForWithdrawal } from "@/lib/execution/withdrawalSettlement";
+import { solvencyBlock } from "@/lib/ledger/reconcile";
 
 // POST /api/withdrawals — build a withdrawal and reserve the balance.
 //
@@ -149,6 +150,30 @@ export async function POST(req: Request) {
       expiresAt: existing.quoteExpiresAt.toISOString(),
       replayed: true,
     });
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  SOLVENCY GATE. §5.7: a broken trial balance HALTS WITHDRAWALS.
+  // ══════════════════════════════════════════════════════════════════════
+  // Reporting an alarm is not the same as acting on one. If the double-entry
+  // invariant is broken, the ledger has lost track of money and its balances
+  // cannot be trusted to authorise anything leaving — so this refuses before
+  // the balance is even read. Two indexed queries; the RPC-backed custody
+  // check is deliberately NOT here (see solvencyBlock).
+  const blocked = await solvencyBlock();
+  if (blocked) {
+    console.error(`[withdrawals] REFUSED — ${blocked.check}: ${blocked.detail}`);
+    return NextResponse.json(
+      {
+        error: "LEDGER_UNHEALTHY",
+        detail:
+          "Withdrawals are paused: the ledger failed an internal consistency " +
+          "check. This is deliberate — funds are not at risk, but nothing " +
+          "leaves until it is explained.",
+        check: blocked.check,
+      },
+      { status: 503 }
+    );
   }
 
   const amountMicroUsd = BigInt(body.amountMicroUsd);
