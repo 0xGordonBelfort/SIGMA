@@ -17,7 +17,7 @@ import { prisma } from "@/lib/prisma";
 import { assetFor, microUsdToRaw } from "@/lib/ledger/assets";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
-import { caip2For } from "@/lib/wallets/chains";
+import { canonicalAddress, caip2For } from "@/lib/wallets/chains";
 import { lockForWithdrawal } from "@/lib/execution/withdrawalSettlement";
 
 // POST /api/withdrawals — build a withdrawal and reserve the balance.
@@ -149,6 +149,49 @@ export async function POST(req: Request) {
   if (!PublicKey.isOnCurve(destOwner.toBytes())) {
     return NextResponse.json(
       { error: "DESTINATION_NOT_A_WALLET", detail: "address is off-curve (a program account)" },
+      { status: 400 }
+    );
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  A WITHDRAWAL TO YOUR OWN DEPOSIT ADDRESS IS NOT A WITHDRAWAL.
+  // ══════════════════════════════════════════════════════════════════════
+  // Every wallet we have linked for this user on this chain is an address the
+  // deposit watcher polls, and sending there produces one of two bad outcomes
+  // — verified live, not theorised:
+  //
+  //   SAME wallet: the token account's pre and post balances are identical, so
+  //     the watcher's net-inflow rule (`delta <= 0n` → skip) correctly credits
+  //     nothing. The ledger has still recorded the dollar as gone. Result: the
+  //     balance drops permanently while the USDC sits in a wallet the system
+  //     counts as custody, stranded outside the ledger with no path back —
+  //     re-depositing cannot recover it, because net inflow is still zero. It
+  //     also trips the §5.7 "ledger vs custody drift" alarm as a false
+  //     positive.
+  //
+  //   ANOTHER linked wallet: the watcher DOES see a positive delta and
+  //     re-credits, so the ledger nets to zero — but the user has paid a
+  //     network fee and rent to move money between two of their own accounts,
+  //     and the ledger carries a withdrawal and a deposit that describe
+  //     nothing that economically happened.
+  //
+  // Neither is what anyone means by "withdraw". Refuse, and say why.
+  const ownWallet = await prisma.wallet.findFirst({
+    where: {
+      userId: user.id,
+      caip2: caip2For(chain),
+      address: canonicalAddress(chain, destOwner.toBase58()),
+    },
+    select: { id: true, isPrimary: true },
+  });
+  if (ownWallet) {
+    return NextResponse.json(
+      {
+        error: "DESTINATION_IS_YOUR_OWN_WALLET",
+        detail:
+          "That address is already your Sigma wallet on this chain, so the " +
+          "funds are not leaving. Withdraw to an address outside Sigma.",
+      },
       { status: 400 }
     );
   }

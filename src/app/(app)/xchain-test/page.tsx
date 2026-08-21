@@ -66,7 +66,10 @@ export default function XChainTestPage() {
   // ── Withdrawal ──
   const { state: wdState, withdraw } = useWithdraw();
   const [wdUsd, setWdUsd] = useState("1.00");
-  const [wdDest, setWdDest] = useState(EXPECTED_SENDER);
+  // Deliberately blank. The route now REFUSES any wallet Sigma has linked for
+  // this user on this chain, so pre-filling the sender would only produce a
+  // guaranteed DESTINATION_IS_YOUR_OWN_WALLET.
+  const [wdDest, setWdDest] = useState("");
   const [wdArmed, setWdArmed] = useState(false);
   const [wdBusy, setWdBusy] = useState(false);
   const [wdResult, setWdResult] = useState<string | null>(null);
@@ -240,10 +243,16 @@ export default function XChainTestPage() {
               className="w-full rounded border border-ink-700/70 bg-ink-900 px-3 py-2 font-mono text-xs text-ink-100 outline-none focus:border-green-400/60"
             />
           </label>
-          {wdDest === EXPECTED_SENDER ? (
+          {solanaWallets.some((w) => w.address === wdDest.trim()) ? (
+            <p className="mt-2 rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">
+              That is one of your own Sigma wallets. The route will refuse it —
+              the funds would not be leaving, and on your own deposit address
+              the balance would drop with no way to recover it.
+            </p>
+          ) : wdDest.trim().length > 0 ? (
             <p className="mt-2 rounded bg-ink-900 px-2 py-1 text-xs text-ink-400">
-              This is your own wallet — the USDC returns to where it started, so
-              only the network fee is spent. A safe first test of the path.
+              Real USDC leaves for good. Check this address character by
+              character — a Solana transfer cannot be reversed.
             </p>
           ) : null}
         </div>
@@ -259,7 +268,7 @@ export default function XChainTestPage() {
 
         <button
           onClick={runWithdraw}
-          disabled={!wdArmed || wdBusy || !signerOk}
+          disabled={!wdArmed || wdBusy || !signerOk || wdDest.trim().length === 0}
           className="w-full rounded-lg bg-green-500 px-4 py-3 font-semibold text-ink-900 transition disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
         >
           {wdBusy ? "Working…" : `Withdraw $${wdUsd} USDC`}
