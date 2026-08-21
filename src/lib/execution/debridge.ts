@@ -48,6 +48,22 @@ import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 
 const DLN_API = "https://dln.debridge.finance/v1.0";
 
+/**
+ * The RPC used to stamp a real blockhash onto a DLN-built Solana transaction.
+ *
+ * MUST be mainnet. `.env` pins SOLANA_RPC_URL at devnet for the app's own DEX
+ * while every route this file builds is mainnet, so a devnet blockhash here
+ * would be rejected at broadcast exactly like the placeholder it replaces —
+ * only harder to spot, because it would look like a real hash.
+ */
+function solanaRpcUrl(): string {
+  return (
+    process.env.SOLANA_RPC_URL ??
+    process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
+    "https://api.mainnet-beta.solana.com"
+  );
+}
+
 /** Refuse a route that destroys more than this share of the input's value. */
 const MAX_COST_BPS = Number(process.env.DEBRIDGE_MAX_COST_BPS ?? 5_000); // 50%
 
@@ -288,17 +304,60 @@ export class DeBridgeProvider implements RouteProvider {
       );
     }
 
+    const isSolana = CHAINS[intent.sell.chain].chainType === "SOLANA";
+
+    // ── DLN SHIPS A PLACEHOLDER BLOCKHASH. WE MUST SUPPLY A REAL ONE. ──
+    //
+    // create-tx returns the Solana transaction with recentBlockhash set to
+    // 32 zero bytes ("11111111111111111111111111111111") and NO
+    // lastValidBlockHeight — the two fields above are typed optional because
+    // the API may omit them, and for this endpoint it always does. Verified by
+    // deserializing a real create-tx response.
+    //
+    // Left alone, everything downstream looks correct right up to the end: the
+    // route builds, the ledger locks, Privy shows the user a real transaction,
+    // they approve, the signature verifies — and then sendRawTransaction fails
+    // with "Blockhash not found", because that blockhash never existed. The
+    // first live attempt failed exactly here, as BROADCAST_REJECTED.
+    //
+    // THIS HAS TO HAPPEN HERE, NOT ON THE CLIENT. /api/intents/quote hashes
+    // these exact bytes into builtMessageHash, and /submit refuses anything
+    // whose message hash differs. A blockhash written after the build would
+    // change the message and be rejected by our own binding check — and a
+    // blockhash written after SIGNING would void the signature.
+    //
+    // A fresh blockhash also gives the user the full ~60-90s landing window
+    // rather than whatever remained of a stale one, and it is what makes
+    // lastValidBlockHeight real — the value the sweeper uses to decide when
+    // releasing a lock is provably safe.
+    let txData = body.tx.data;
+    let lastValidBlockHeight: bigint | null =
+      typeof body.lastValidBlockHeight === "number"
+        ? BigInt(body.lastValidBlockHeight)
+        : null;
+
+    if (isSolana) {
+      const { Connection, VersionedTransaction } = await import(
+        "@solana/web3.js"
+      );
+      const connection = new Connection(solanaRpcUrl(), "confirmed");
+      const tx = VersionedTransaction.deserialize(
+        new Uint8Array(Buffer.from(txData.slice(2), "hex"))
+      );
+      const latest = await connection.getLatestBlockhash("confirmed");
+      tx.message.recentBlockhash = latest.blockhash;
+      txData = `0x${Buffer.from(tx.serialize()).toString("hex")}`;
+      lastValidBlockHeight = BigInt(latest.lastValidBlockHeight);
+    }
+
     return {
       provider: this.id,
-      kind: CHAINS[intent.sell.chain].chainType === "SOLANA" ? "solana-tx" : "evm-tx",
-      payload: body.tx.data,
+      kind: isSolana ? "solana-tx" : "evm-tx",
+      payload: txData,
       providerOrderId: body.orderId ?? null,
       minReceiveRaw: BigInt(payload.minReceiveRaw),
       actualInRaw,
-      lastValidBlockHeight:
-        typeof body.lastValidBlockHeight === "number"
-          ? BigInt(body.lastValidBlockHeight)
-          : null,
+      lastValidBlockHeight,
     };
   }
 

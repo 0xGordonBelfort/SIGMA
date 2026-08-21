@@ -36,7 +36,24 @@ import { caip2For, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 // NOT sign, and it does not broadcast.
 
 const MAX_SLIPPAGE_BPS = 1_000; // 10%, matching Quick Buy's own clamp
-const QUOTE_TTL_MS = 30_000;
+// ── 30s WAS SHORTER THAN THE HUMAN STEP IT HAS TO OUTLAST ──
+// Privy's signing modal does not resolve when the user approves: it shows a
+// "Transaction signed!" success screen and the promise settles only once they
+// dismiss it. So the window has to cover read + approve + close, and the first
+// live attempt spent 63 seconds there — the sweeper reclaimed the lock before
+// the client ever reached /submit, and the intent died ABANDONED_BEFORE_SIGNING
+// with a perfectly valid signature in hand.
+//
+// 90s is not an arbitrary bump. It is bounded ABOVE by the Solana blockhash
+// stamped in DeBridgeProvider.build (~150 slots, 60-90s), which is the real
+// ceiling and is enforced independently: /submit's broadcast fails and the
+// sweeper's release gate reads lastValidBlockHeight, not this clock.
+//
+// It costs no safety. This TTL governs PRICE staleness only — the amount
+// debited is fixed at build time (actualInRaw, already locked) and the fill is
+// floored on-chain by buyMinRaw. A staler quote can therefore fail, but it
+// cannot fill worse than the floor the user was shown.
+const QUOTE_TTL_MS = 90_000;
 
 const BodySchema = z.object({
   targetChain: z.enum(SIGMA_CHAINS as unknown as [SigmaChain, ...SigmaChain[]]),
