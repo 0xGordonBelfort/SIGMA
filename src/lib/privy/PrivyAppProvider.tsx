@@ -125,6 +125,31 @@ export type PrivyLinkedWallet = {
  * consumers see this module's stub: ready false, no wallets, no-op
  * actions.
  */
+/** Arguments for the Solana signing bridge below. */
+export type SolanaSignArgs = {
+  /** Serialized unsigned transaction bytes. */
+  transaction: Uint8Array;
+  /**
+   * WHICH linked Solana wallet must sign. Deliberately REQUIRED.
+   *
+   * The caller previously reached for `useWallets()[0]`, but an account can
+   * have several linked Solana wallets and the server builds each transaction
+   * for ONE specific sender (resolveWallet sorts isPrimary first). Signing
+   * with any other one yields a transaction whose required signer never
+   * signed, which mainnet rejects at preflight — after the ledger has already
+   * locked the funds. Naming the signer removes the guess.
+   */
+  address: string;
+};
+
+/** Arguments for the EVM smart-wallet bridge below. */
+export type EvmSmartWalletSendArgs = {
+  evmChainId: number;
+  to: `0x${string}`;
+  data: `0x${string}`;
+  value: bigint;
+};
+
 export type PrivySnapshot = {
   ready: boolean;
   authenticated: boolean;
@@ -135,7 +160,39 @@ export type PrivySnapshot = {
   fundWallet: (address?: string) => Promise<void>;
   importWallet: () => Promise<void>;
   connectWallet: () => Promise<void>;
+
+  // ── THE SIGNING BRIDGE ─────────────────────────────────────────────────
+  // `PrivySdkHost` mounts the real PrivyProvider as a SIBLING of `{children}`
+  // (see the render at the bottom of this file), so NO page in the app is
+  // ever inside it. Privy's own React hooks read that context and therefore
+  // throw `Cannot read properties of null (reading 'connectors')` anywhere in
+  // the app tree — which is exactly how the cross-chain buy path failed on
+  // its first execution.
+  //
+  // So capability, not just state, has to cross the boundary. These are the
+  // same stable-callable pattern as fundWallet/importWallet/connectWallet
+  // above; they are closed over the SDK hooks INSIDE the provider.
+  //
+  // The stubs REJECT rather than resolve. A signing call that silently
+  // succeeded while signing nothing is the one failure mode this must never
+  // have.
+  signSolanaTransaction: (args: SolanaSignArgs) => Promise<Uint8Array>;
+  signAndSendSolanaTransaction: (args: SolanaSignArgs) => Promise<Uint8Array>;
+  sendEvmSmartWalletTransaction: (
+    args: EvmSmartWalletSendArgs
+  ) => Promise<`0x${string}`>;
+  /** False when no smart wallet is provisioned; the EVM path checks this. */
+  smartWalletReady: boolean;
 };
+
+/** Every bridged callable fails loudly before the SDK chunk is live. */
+const SDK_NOT_MOUNTED = () =>
+  Promise.reject(
+    new Error(
+      "PRIVY_SDK_NOT_MOUNTED — the SDK chunk has not finished loading, so " +
+        "nothing can be signed yet"
+    )
+  );
 
 const SNAPSHOT_STUB: PrivySnapshot = {
   ready: false,
@@ -146,6 +203,10 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   fundWallet: async () => {},
   importWallet: async () => {},
   connectWallet: async () => {},
+  signSolanaTransaction: SDK_NOT_MOUNTED,
+  signAndSendSolanaTransaction: SDK_NOT_MOUNTED,
+  sendEvmSmartWalletTransaction: SDK_NOT_MOUNTED,
+  smartWalletReady: false,
 };
 
 const PrivySnapshotContext = createContext<PrivySnapshot>(SNAPSHOT_STUB);

@@ -31,18 +31,40 @@ import * as PrivySdkModule from "@privy-io/react-auth";
 // Smart wallets power the EVM signing path (Base / BNB / Robinhood): the
 // embedded EOA owns a smart account whose paymaster sponsors gas, so those
 // chains stay gasless without the backend holding any key.
-import { SmartWalletsProvider } from "@privy-io/react-auth/smart-wallets";
+import {
+  SmartWalletsProvider,
+  useSmartWallets,
+} from "@privy-io/react-auth/smart-wallets";
 // Solana wallets live ONLY behind this subpath — the root useWallets() is
 // EVM-only. Requires @solana-program/memo, which the subpath imports statically.
-import { useWallets as useSolanaWalletsHook } from "@privy-io/react-auth/solana";
+//
+// The two signing hooks are imported here, and ONLY here, on purpose: they
+// read the Privy context, and this file is the only place in the codebase
+// that renders inside PrivyProvider. Calling them from an app page throws.
+import {
+  useWallets as useSolanaWalletsHook,
+  useSignTransaction as useSolanaSignTransactionHook,
+  useSignAndSendTransaction as useSolanaSignAndSendTransactionHook,
+} from "@privy-io/react-auth/solana";
+// @solana/kit builds the Rpc objects PrivyClientConfig.solana.rpcs requires.
+//
+// NOT declared in our package.json on purpose: it is @privy-io/react-auth's
+// own dependency (">=3.0.3"), npm hoists it, and the objects created here are
+// handed straight back to Privy — declaring our own range risks resolving a
+// SECOND copy whose types Privy would not recognise. The cost is that this
+// import is undeclared, so `npm i @solana/kit` is the right follow-up if Privy
+// ever drops it.
+import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
 import { paymasterContext } from "@/lib/gas/policy";
 // npm i viem — not previously a dependency of this repo.
 import { base, bsc } from "viem/chains";
 import { createClient } from "@/lib/supabase/client";
 import type {
+  EvmSmartWalletSendArgs,
   PrivyLinkedWallet,
   PrivySnapshot,
   PrivyWalletEntry,
+  SolanaSignArgs,
 } from "./PrivyAppProvider";
 
 // Same loose structural typing the old module-scope `require()` casts
@@ -75,6 +97,19 @@ const sdk = PrivySdkModule as unknown as PrivySdk;
 
 const RealPrivyProvider =
   typeof sdk.PrivyProvider === "function" ? sdk.PrivyProvider : null;
+
+// ── MAINNET, AND NOT NEXT_PUBLIC_SOLANA_RPC_URL ──
+// That variable points at DEVNET for the app's own DEX, while the USD ledger,
+// the USDC mint in src/lib/ledger/assets.ts and every deBridge route are
+// MAINNET. Handing Privy the devnet endpoint would sign mainnet transactions
+// against a devnet RPC config — the same silent cross-network mistake that
+// already bit the deposit watcher and the submit route.
+const SOLANA_MAINNET_RPC =
+  process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
+  "https://api.mainnet-beta.solana.com";
+const SOLANA_MAINNET_WS =
+  process.env.NEXT_PUBLIC_SOLANA_MAINNET_WS_URL ??
+  "wss://api.mainnet-beta.solana.com";
 
 const PRIVY_CONFIG = {
   // Auth surface — email-only matches our existing Supabase flow.
@@ -131,6 +166,34 @@ const PRIVY_CONFIG = {
   // `fundWallet({ chain: bsc })` must never be called. See docs/multichain-architecture.md §0.2.
   supportedChains: [base, bsc],
   defaultChain: base,
+
+  // ── SOLANA RPC — REQUIRED BEFORE ANYTHING CAN BE SIGNED ──
+  //
+  // This is the TOP-LEVEL `solana` key the comment above warns is `{ rpcs?: … }`
+  // and not the provisioning config — the two are easy to confuse and the
+  // compiler only catches the wrong one.
+  //
+  // useSignTransaction / useSignAndSendTransaction resolve an RPC for the chain
+  // they are asked to act on, and throw
+  //
+  //     No RPC configuration found for chain solana:mainnet
+  //
+  // during RENDER when it is missing — taking PrivySdkHost, PrivyAppProvider
+  // and the whole RootLayout down with them. useWallets() does NOT need it,
+  // which is exactly why every screen in the app worked and this surfaced only
+  // the first time the cross-chain path actually tried to sign.
+  //
+  // `rpcSubscriptions` is REQUIRED by the type, not optional, even though the
+  // user-pays signing path never opens a socket.
+  solana: {
+    rpcs: {
+      "solana:mainnet": {
+        rpc: createSolanaRpc(SOLANA_MAINNET_RPC),
+        rpcSubscriptions: createSolanaRpcSubscriptions(SOLANA_MAINNET_WS),
+        blockExplorerUrl: "https://explorer.solana.com",
+      },
+    },
+  },
 };
 
 /**
@@ -238,6 +301,110 @@ function SnapshotPublisher({
     await actionsRef.current.connectWallet();
   }, []);
 
+  // ── THE SIGNING BRIDGE ──────────────────────────────────────────────────
+  // These hooks only work here, inside PrivyProvider. The app tree is a
+  // SIBLING of this subtree, so it cannot call them — it calls the stable
+  // wrappers below through the snapshot instead. See PrivySnapshot.
+  const { signTransaction: solSign } = useSolanaSignTransactionHook();
+  const { signAndSendTransaction: solSignAndSend } =
+    useSolanaSignAndSendTransactionHook();
+  const { client: smartWalletClient, getClientForChain } = useSmartWallets();
+
+  const signRef = useRef({
+    solSign,
+    solSignAndSend,
+    smartWalletClient,
+    getClientForChain,
+    solanaWallets,
+  });
+  signRef.current = {
+    solSign,
+    solSignAndSend,
+    smartWalletClient,
+    getClientForChain,
+    solanaWallets,
+  };
+
+  /** Resolve the caller's named wallet, or refuse. Never fall back to [0]:
+   *  signing with the wrong wallet of several is precisely the bug this
+   *  argument exists to prevent. */
+  const walletFor = (address: string) => {
+    const list = signRef.current.solanaWallets ?? [];
+    const w = list.find((x) => x.address === address);
+    if (!w) {
+      throw new Error(
+        `SOLANA_WALLET_NOT_FOUND:${address} — Privy has ${list.length} ` +
+          `linked Solana wallet(s): ${list.map((x) => x.address).join(", ") || "none"}`
+      );
+    }
+    return w;
+  };
+
+  const stableSignSolanaTransaction = useCallback(
+    async ({ transaction, address }: SolanaSignArgs): Promise<Uint8Array> => {
+      const { signedTransaction } = await signRef.current.solSign({
+        transaction,
+        wallet: walletFor(address),
+      });
+      return signedTransaction as Uint8Array;
+    },
+    []
+  );
+
+  const stableSignAndSendSolanaTransaction = useCallback(
+    async ({ transaction, address }: SolanaSignArgs): Promise<Uint8Array> => {
+      const { signature } = await signRef.current.solSignAndSend({
+        transaction,
+        wallet: walletFor(address),
+        options: {
+          // `sponsor` belongs INSIDE options on the React hook; at the top
+          // level it silently does nothing. See useSignAndSubmit.
+          sponsor: true,
+          commitment: "confirmed",
+          skipPreflight: false,
+        },
+      });
+      return signature as Uint8Array;
+    },
+    []
+  );
+
+  const stableSendEvmSmartWalletTransaction = useCallback(
+    async ({
+      evmChainId,
+      to,
+      data,
+      value,
+    }: EvmSmartWalletSendArgs): Promise<`0x${string}`> => {
+      if (!signRef.current.smartWalletClient) {
+        throw new Error(
+          "SMART_WALLET_UNAVAILABLE — no smart wallet is provisioned for " +
+            "this user yet"
+        );
+      }
+      // The client is CHAIN-SCOPED. `client` is bound to whatever chain it
+      // defaulted to, so sending a BNB or Robinhood operation through it
+      // would submit on the wrong chain. getClientForChain also selects the
+      // right per-chain paymaster.
+      const chainClient = await signRef.current.getClientForChain({
+        id: evmChainId,
+      });
+      if (!chainClient) {
+        throw new Error(
+          `NO_SMART_WALLET_FOR_CHAIN:${evmChainId} — the Privy dashboard has ` +
+            `no bundler/paymaster configured for this chain, so gas cannot ` +
+            `be sponsored on it`
+        );
+      }
+      return (await chainClient.sendTransaction({
+        to,
+        data,
+        value,
+      })) as `0x${string}`;
+    },
+    []
+  );
+
   // Publish on data change only (value comparison, not identity) so a
   // hook returning a fresh-but-equal array can't trigger a publish →
   // re-render → publish loop.
@@ -255,6 +422,9 @@ function SnapshotPublisher({
         w.type ?? null,
         typeof w.signTransaction === "function",
       ]),
+      // Republish when the smart wallet appears, or the EVM path would keep
+      // reading a stale `smartWalletReady: false` for the rest of the session.
+      !!smartWalletClient,
     ]);
     if (key === lastKeyRef.current) return;
     lastKeyRef.current = key;
@@ -269,6 +439,10 @@ function SnapshotPublisher({
       fundWallet: stableFundWallet,
       importWallet: stableImportWallet,
       connectWallet: stableConnectWallet,
+      signSolanaTransaction: stableSignSolanaTransaction,
+      signAndSendSolanaTransaction: stableSignAndSendSolanaTransaction,
+      sendEvmSmartWalletTransaction: stableSendEvmSmartWalletTransaction,
+      smartWalletReady: !!smartWalletClient,
     });
   });
 
