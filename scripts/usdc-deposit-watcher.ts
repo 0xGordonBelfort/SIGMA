@@ -60,6 +60,22 @@ import { CHAINS, caip2For, type SigmaChain } from "../src/lib/wallets/chains";
 
 const prisma = new PrismaClient();
 
+/** Single-writer lease. See acquireChainLocks() for why this is not an
+ *  advisory lock. TTL must exceed the poll interval comfortably, or a slow
+ *  tick lets a second instance steal the lease mid-write. */
+const LEASE_NAME = "usdc-deposit-watcher";
+const LEASE_TTL_MS = 90_000;
+const LEASE_HOLDER = `${process.pid}-${Date.now().toString(36)}`;
+
+/** Thrown ONLY when another instance genuinely holds the lease. Distinct from
+ *  a transport error so the retry loop cannot mistake one for the other. */
+class LeaseLostError extends Error {
+  constructor(msg: string) {
+    super(msg);
+    this.name = "LeaseLostError";
+  }
+}
+
 /* ─────────────────────────── configuration ─────────────────────────────── */
 
 /**
@@ -269,16 +285,13 @@ const MAX_PROMOTE_ATTEMPTS = 5;
  * deposit watcher — so the lock is identifiable in pg_locks and cannot collide
  * with another subsystem that picks a small integer.
  */
-const ADVISORY_LOCK_NAMESPACE = 0x53445750;
 
 /**
  * The lock is SESSION-scoped, so it must be taken on a connection that is not
  * shared, not recycled, and not multiplexed. A separate client pinned to
  * connection_limit=1 gives us that; the app's pooled DATABASE_URL does not.
  */
-let lockPrisma: PrismaClient | null = null;
 /** Backend pid at the moment the locks were taken. See assertStillLeader(). */
-let lockBackendPid: number | null = null;
 
 /**
  * Pick the connection the advisory lock lives on.
@@ -340,30 +353,51 @@ function resolveLockUrl(): string {
  * second instance, not a failure a supervisor should crash-loop on.
  */
 async function acquireChainLocks(chains: SigmaChain[]): Promise<void> {
-  lockPrisma = new PrismaClient({ datasourceUrl: resolveLockUrl() });
+  // ── LEASE ROW, NOT A SESSION ADVISORY LOCK ──
+  // Advisory locks die with their SESSION. Prisma pools connections and
+  // reconnects on an idle timeout or a blip — Supabase's direct endpoint
+  // recycles idle connections routinely — so the lock silently disappeared
+  // while this process kept running. The liveness check then (correctly)
+  // treated that as fatal, and the watcher died within a tick or two, every
+  // time. A lease row is durable state: it survives reconnects, and a crashed
+  // holder is reclaimed by EXPIRY rather than by someone noticing.
+  const now = new Date();
+  const expires = new Date(now.getTime() + LEASE_TTL_MS);
 
-  const pidRows = await lockPrisma.$queryRaw<Array<{ pid: number }>>`
-    SELECT pg_backend_pid()::int AS pid;`;
-  lockBackendPid = pidRows[0]?.pid ?? null;
+  // Take it if it is unheld or expired. One statement, so two racing starts
+  // cannot both win: the WHERE is evaluated against the committed row.
+  const taken = await prisma.watcherLease.updateMany({
+    where: { name: LEASE_NAME, expiresAt: { lt: now } },
+    data: { holder: LEASE_HOLDER, expiresAt: expires },
+  });
 
-  for (const chain of chains) {
-    const caip2 = caip2For(chain);
-    const rows = await lockPrisma.$queryRaw<Array<{ got: boolean }>>`
-      SELECT pg_try_advisory_lock(
-               ${ADVISORY_LOCK_NAMESPACE}::int,
-               hashtext(${caip2})::int
-             ) AS got;`;
-    if (!rows[0]?.got) {
+  if (taken.count === 0) {
+    // No row yet? Create it. A concurrent creator loses on the primary key.
+    try {
+      await prisma.watcherLease.create({
+        data: { name: LEASE_NAME, holder: LEASE_HOLDER, expiresAt: expires },
+      });
+    } catch {
+      const held = await prisma.watcherLease.findUnique({
+        where: { name: LEASE_NAME },
+        select: { holder: true, expiresAt: true },
+      });
       console.warn(
-        `[watcher] another instance already holds the ${chain} lock ` +
-          `(${caip2}); exiting so the two cannot fight over the cursor.`
+        `[watcher] another instance holds the lease until ` +
+          `${held?.expiresAt.toISOString() ?? "?"}; exiting so the two cannot ` +
+          `fight over the cursor. (Exit 0 — losing the election is expected, ` +
+          `not a failure a supervisor should crash-loop on.)`
       );
-      await releaseChainLocks();
       process.exit(0);
     }
-    console.log(`[${chain}] advisory lock acquired ✓`);
   }
+
+  console.log(
+    `[watcher] lease acquired (${LEASE_HOLDER.slice(0, 8)}, ttl ${LEASE_TTL_MS / 1000}s) ` +
+      `for: ${chains.join(", ")}`
+  );
 }
+
 
 /**
  * Confirm we are still the same postgres session that took the locks.
@@ -376,17 +410,43 @@ async function acquireChainLocks(chains: SigmaChain[]): Promise<void> {
  * increment our own counter), so compare the backend pid instead.
  */
 async function assertStillLeader(): Promise<void> {
-  if (!lockPrisma || lockBackendPid === null) return;
-  const rows = await lockPrisma.$queryRaw<Array<{ pid: number }>>`
-    SELECT pg_backend_pid()::int AS pid;`;
-  const pid = rows[0]?.pid ?? null;
-  if (pid !== lockBackendPid) {
-    throw new Error(
-      `watcher lost its postgres session (backend pid ${lockBackendPid} -> ` +
-        `${pid}); the advisory locks are gone. Restarting is the only safe move.`
-    );
+  if (!LEASE_HOLDER) return;
+
+  // ── A DROPPED CONNECTION IS NOT A LOST LEASE ──
+  // Supabase closes idle connections (P1017), and Prisma reconnects on the
+  // NEXT query rather than transparently mid-query. An earlier version let any
+  // error from this renewal be fatal, so a routine socket close killed the
+  // watcher — the same "transient infra condition treated as terminal" failure
+  // that the pg advisory lock had. Only a renewal that AFFECTS ZERO ROWS means
+  // someone else owns the lease; everything else is worth retrying.
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const renewed = await prisma.watcherLease.updateMany({
+        where: { name: LEASE_NAME, holder: LEASE_HOLDER },
+        data: { expiresAt: new Date(Date.now() + LEASE_TTL_MS) },
+      });
+      if (renewed.count === 0) {
+        throw new LeaseLostError(
+          `watcher lost its lease on "${LEASE_NAME}" — another instance has ` +
+            `taken over. Exiting so two writers never advance the same cursor.`
+        );
+      }
+      return; // renewed
+    } catch (e) {
+      if (e instanceof LeaseLostError) throw e; // genuine takeover
+      lastErr = e;
+      // Reconnect and retry. The TTL is 90s against a 12s poll, so a few
+      // seconds of retrying here cannot let the lease lapse.
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+    }
   }
+  throw new Error(
+    `watcher could not renew its lease after 3 attempts: ${String(lastErr).slice(0, 160)}`
+  );
 }
+
+
 
 /**
  * Leadership check for the statement we are ABOUT to run, not for the tick.
@@ -412,14 +472,20 @@ async function assertStillLeaderOrDie(): Promise<void> {
 }
 
 async function releaseChainLocks(): Promise<void> {
-  // Disconnecting ends the session, and postgres releases every advisory lock
-  // it held. Explicit pg_advisory_unlock calls would be redundant and would
-  // silently no-op if the session had already been replaced.
-  if (lockPrisma) {
-    await lockPrisma.$disconnect().catch(() => {});
-    lockPrisma = null;
-  }
+  // Release the lease so a restart does not wait out the TTL. Scoped to the
+  // holder: never release a lease another instance has since taken.
+  if (!LEASE_HOLDER) return;
+  await prisma.watcherLease
+    .updateMany({
+      where: { name: LEASE_NAME, holder: LEASE_HOLDER },
+      data: { expiresAt: new Date(0) },
+    })
+    .catch(() => {
+      // Best effort. If this fails the lease simply expires on its own, which
+      // is the whole point of using a TTL rather than a session lock.
+    });
 }
+
 
 /* ─────────────────────────── boot assertions ───────────────────────────── */
 
