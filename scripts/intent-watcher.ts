@@ -39,6 +39,8 @@ import {
   settleWithdrawal,
   type WithdrawalRow,
 } from "../src/lib/execution/withdrawalSettlement";
+import { runReconciliation } from "../src/lib/ledger/reconcile";
+import { readOnChainCustody } from "../src/lib/ledger/custodyReader";
 import type { ProviderId } from "../src/lib/execution/types";
 
 const prisma = new PrismaClient();
@@ -47,6 +49,22 @@ const POLL_MS = intFromEnv("INTENT_POLL_MS", 8_000);
 /** How long an intent may sit unfilled before it is escalated, not reversed. */
 const STUCK_AFTER_MS = intFromEnv("INTENT_STUCK_AFTER_MS", 30 * 60_000);
 const BATCH = 200;
+/**
+ * How often to reconcile. NOT every tick.
+ *
+ * The tick is 8s and the custody check costs one RPC round-trip per chain, so
+ * running it inline would multiply this watcher's RPC load by an order of
+ * magnitude to re-answer a question whose answer changes slowly. Five minutes
+ * is frequent enough that a solvency break is caught long before anyone could
+ * act on it manually, and cheap enough to leave on permanently.
+ *
+ * This exists so the alarm works with NO external infrastructure. The
+ * /api/ledger/reconcile route is still the right thing for an uptime monitor
+ * to poll; this is the floor beneath it, so a deployment with no cron
+ * configured is not silently unmonitored.
+ */
+const RECONCILE_EVERY_MS = intFromEnv("RECONCILE_EVERY_MS", 5 * 60_000);
+let lastReconcileAt = 0;
 const LOCK_NS = 0x5163; // "SQ" — distinct from the deposit watcher's namespace
 
 function intFromEnv(name: string, fallback: number): number {
@@ -92,6 +110,7 @@ const OPEN_STATES: IntentState[] = [
 async function tick(connection: Connection) {
   await sweepAbandoned(connection);
   await advanceWithdrawals(connection);
+  await maybeReconcile();
 
   const open = await prisma.crossChainIntent.findMany({
     where: { state: { in: OPEN_STATES } },
@@ -109,6 +128,46 @@ async function tick(connection: Connection) {
     } catch (e) {
       console.error(`[intents] ${intent.id} failed to advance:`, e);
     }
+  }
+}
+
+/* ───────────────────────────── reconciliation ──────────────────────────── */
+
+/**
+ * Run the ledger health check on a slow timer and say what it found.
+ *
+ * Deliberately does NOT throw or exit on a CRITICAL finding. The halt is
+ * enforced where value actually leaves — /api/withdrawals calls solvencyBlock()
+ * before it takes a lock — and killing the watcher would be actively harmful:
+ * it is what releases abandoned locks and settles confirmed transfers, so
+ * stopping it during an accounting incident would strand user funds on top of
+ * whatever went wrong.
+ */
+async function maybeReconcile() {
+  if (Date.now() - lastReconcileAt < RECONCILE_EVERY_MS) return;
+  lastReconcileAt = Date.now();
+  try {
+    const report = await runReconciliation(readOnChainCustody, prisma);
+    if (report.worst === "OK") {
+      console.log("[reconcile] ok — all invariants hold");
+      return;
+    }
+    for (const f of report.findings) {
+      if (f.severity === "OK") continue;
+      const tag = f.severity === "CRITICAL" ? "[reconcile] CRITICAL" : "[reconcile] warn";
+      console[f.severity === "CRITICAL" ? "error" : "warn"](`${tag} ${f.check}: ${f.detail}`);
+    }
+    if (report.halt) {
+      console.error(
+        "[reconcile] WITHDRAWALS ARE HALTED. /api/withdrawals refuses while " +
+          "this holds. Do not clear it by editing balances — find the transfer " +
+          "that is missing a leg."
+      );
+    }
+  } catch (e) {
+    // A reconciler that cannot run must not take the watcher down with it, and
+    // must not be mistaken for a clean bill of health.
+    console.error("[reconcile] FAILED TO RUN — treat as UNKNOWN, not healthy:", e);
   }
 }
 
