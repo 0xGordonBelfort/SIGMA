@@ -27,6 +27,7 @@ import { useState } from "react";
 // app page is inside. Read the mirrored snapshot instead.
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { useQuickBuyTrade } from "@/lib/execution/useQuickBuyTrade";
+import { useWithdraw } from "@/lib/execution/useWithdraw";
 
 /** The wallet the SERVER builds the transaction for: resolveWallet() sorts
  *  isPrimary first, so this is the funded primary, not the second empty one. */
@@ -61,6 +62,32 @@ export default function XChainTestPage() {
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+
+  // ── Withdrawal ──
+  const { state: wdState, withdraw } = useWithdraw();
+  const [wdUsd, setWdUsd] = useState("1.00");
+  const [wdDest, setWdDest] = useState(EXPECTED_SENDER);
+  const [wdArmed, setWdArmed] = useState(false);
+  const [wdBusy, setWdBusy] = useState(false);
+  const [wdResult, setWdResult] = useState<string | null>(null);
+
+  async function runWithdraw() {
+    setWdBusy(true);
+    setWdResult(null);
+    try {
+      // Dollars → micro-USD as an INTEGER STRING. Never send a float: the
+      // ledger's unit is integer micro-USD and a float round-trip is exactly
+      // how an off-by-one-lamport discrepancy enters.
+      const micro = BigInt(Math.round(Number(wdUsd) * 1e6)).toString();
+      const r = await withdraw({ amountMicroUsd: micro, destination: wdDest });
+      setWdResult(JSON.stringify(r, null, 2));
+    } catch (e) {
+      setWdResult(`THREW: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setWdBusy(false);
+      setWdArmed(false);
+    }
+  }
 
   async function run() {
     setBusy(true);
@@ -179,6 +206,81 @@ export default function XChainTestPage() {
           {result ? (
             <pre className="mt-3 overflow-x-auto rounded bg-ink-900 p-3 font-mono text-xs text-ink-100">
               {result}
+            </pre>
+          ) : null}
+        </div>
+
+        {/* ── WITHDRAWAL ─────────────────────────────────────────────────── */}
+        <div className="mt-8 border-t border-ink-700/70 pt-6">
+          <h2 className="text-base font-semibold">Withdraw — the exit</h2>
+          <p className="mt-1 text-sm text-ink-400">
+            Debits your USD balance and sends real USDC on Solana to the address
+            below. The balance is only settled once the transfer confirms on
+            chain, not when it is submitted.
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4">
+          <label className="mb-3 block text-sm">
+            <span className="mb-1 block text-ink-400">amount (USD)</span>
+            <input
+              value={wdUsd}
+              onChange={(e) => setWdUsd(e.target.value)}
+              className="w-full rounded border border-ink-700/70 bg-ink-900 px-3 py-2 font-mono text-ink-100 outline-none focus:border-green-400/60"
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="mb-1 block text-ink-400">
+              destination — Solana owner address (the token account is derived
+              server-side)
+            </span>
+            <input
+              value={wdDest}
+              onChange={(e) => setWdDest(e.target.value)}
+              className="w-full rounded border border-ink-700/70 bg-ink-900 px-3 py-2 font-mono text-xs text-ink-100 outline-none focus:border-green-400/60"
+            />
+          </label>
+          {wdDest === EXPECTED_SENDER ? (
+            <p className="mt-2 rounded bg-ink-900 px-2 py-1 text-xs text-ink-400">
+              This is your own wallet — the USDC returns to where it started, so
+              only the network fee is spent. A safe first test of the path.
+            </p>
+          ) : null}
+        </div>
+
+        <label className="flex items-center gap-2 text-sm text-ink-300">
+          <input
+            type="checkbox"
+            checked={wdArmed}
+            onChange={(e) => setWdArmed(e.target.checked)}
+          />
+          I understand this moves real USDC on mainnet.
+        </label>
+
+        <button
+          onClick={runWithdraw}
+          disabled={!wdArmed || wdBusy || !signerOk}
+          className="w-full rounded-lg bg-green-500 px-4 py-3 font-semibold text-ink-900 transition disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
+        >
+          {wdBusy ? "Working…" : `Withdraw $${wdUsd} USDC`}
+        </button>
+
+        <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4 text-sm">
+          <div className="mb-2 text-xs uppercase tracking-wide text-ink-400">
+            Withdrawal state
+          </div>
+          {row("phase", wdState.phase)}
+          {row(
+            "detail",
+            wdState.phase === "error"
+              ? (wdState.detail ?? wdState.message)
+              : wdState.phase === "submitted"
+                ? wdState.txId
+                : "—"
+          )}
+          {wdResult ? (
+            <pre className="mt-3 overflow-x-auto rounded bg-ink-900 p-3 font-mono text-xs text-ink-100">
+              {wdResult}
             </pre>
           ) : null}
         </div>
