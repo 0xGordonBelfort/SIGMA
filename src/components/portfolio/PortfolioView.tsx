@@ -414,8 +414,22 @@ export function PortfolioView({
       <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
           label="Liquid · SOL+USDC"
-          value={formatUsd(liquidUsd)}
-          sub={`${formatSol(liquidSol)} SOL`}
+          // NEVER render a confident $0 over a read that failed or has not
+          // landed. A zero and an unknown look identical to a user, and the
+          // conclusion they draw from a zero is "my money is gone" — which is
+          // exactly what happened when this tile read a devnet token balance.
+          value={
+            ledger.error
+              ? "—"
+              : ledger.loading
+                ? "…"
+                : formatUsd(liquidUsd)
+          }
+          sub={
+            ledger.error
+              ? "balance unavailable — retrying"
+              : `${formatSol(liquidSol)} SOL`
+          }
           subClass="text-green-400"
         />
         <KpiTile
