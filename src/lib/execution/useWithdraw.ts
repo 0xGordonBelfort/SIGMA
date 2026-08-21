@@ -17,6 +17,7 @@
 
 import { useCallback, useState } from "react";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { evmSponsorshipEnabled } from "@/lib/gas/policy";
 import {
   bytesToHex,
   hexToBytes,
@@ -131,9 +132,11 @@ export function useWithdraw() {
             to: call.to,
             data: call.data,
             value: BigInt(call.value),
-            // Gas only — ~$0.001 on Base. If sponsorship is unconfigured Privy
-            // falls back to the user paying, which is not worth failing over.
-            sponsor: true,
+            // ONLY ask when it is configured. Privy REJECTS sponsor:true when
+            // smart wallets are disabled rather than falling back to the user
+            // paying — the assumption that it degraded gracefully cost a live
+            // withdrawal attempt. Base gas is ~$0.001, so user-pays is fine.
+            sponsor: evmSponsorshipEnabled(),
           });
           submitBody = { evmTxHash: hash };
         }

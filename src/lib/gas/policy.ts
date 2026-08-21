@@ -66,6 +66,32 @@ export function solanaSponsorshipEnabled(): boolean {
 }
 
 /**
+ * Is EVM gas sponsorship switched on for this deployment?
+ *
+ * ── WHY THIS IS A FLAG AND NOT AN ATTEMPT ──
+ * Privy does NOT degrade gracefully here. Passing `sponsor: true` when smart
+ * wallets are disabled on the app makes `sendTransaction` REJECT — it does not
+ * fall back to the user paying. That cost a live withdrawal attempt: the swap
+ * beside it succeeded precisely because it never asked for sponsorship.
+ *
+ * The Solana flag above can afford to be optimistic because that path catches
+ * the failure and retries unsponsored. On EVM the failure surfaces to the user
+ * as a dead end, so we only ask when it is actually configured.
+ *
+ * Verified against the account: GET auth.privy.io/api/v1/apps/<id> reports
+ * `smart_wallet_config: {"enabled": false}`. Enabling it is dashboard work —
+ * smart wallets ON, plus a bundler and paymaster URL per chain — after which
+ * set NEXT_PUBLIC_EVM_SPONSOR=1.
+ *
+ * NOTE this sponsors the SMART ACCOUNT, which has a different address from the
+ * embedded EOA that holds deposits. Turning it on does not make EOA transfers
+ * free; that needs the funds to live on the smart account.
+ */
+export function evmSponsorshipEnabled(): boolean {
+  return process.env.NEXT_PUBLIC_EVM_SPONSOR === "1";
+}
+
+/**
  * Paymaster context passed to every EVM UserOperation.
  *
  * Shape is provider-specific: Pimlico expects `{ sponsorshipPolicyId }`,
