@@ -41,11 +41,7 @@ import {
   Transaction,
   TransactionExpiredBlockheightExceededError,
 } from "@solana/web3.js";
-import {
-  createAssociatedTokenAccountIdempotentInstruction,
-  createTransferInstruction,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
+import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   ArrowUpRight,
   Check,
@@ -57,6 +53,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { readWindowSigner } from "@/lib/solana/useSigma";
+import { useWithdraw } from "@/lib/execution/useWithdraw";
 import {
   EXPLORER_CLUSTER_PARAM,
   SOLANA_RPC_URL,
@@ -228,8 +225,98 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
 
   /** Build + sign + send + confirm the withdrawal. Runs only from the
    *  review step; every exit path clears the in-flight state. */
+  // ══════════════════════════════════════════════════════════════════════
+  //  USDC LEAVES THROUGH THE LEDGER. SOL DOES NOT GO THROUGH IT AT ALL.
+  // ══════════════════════════════════════════════════════════════════════
+  // This modal predates the USD ledger and sent BOTH tokens straight from the
+  // wallet with sendRawTransaction. For SOL that is still correct: SOL is not
+  // a ledger asset — the deposit watcher tracks the USDC mint only — so moving
+  // it cannot make the books disagree.
+  //
+  // For USDC it was a silent drift generator. The deposit watcher observes only
+  // INBOUND transfers, so an outbound one left the ledger claiming dollars that
+  // custody no longer held. That is a SHORTFALL, which is exactly the condition
+  // the reconciler now treats as CRITICAL and which halts withdrawals — and
+  // this modal is mounted in the top bar on EVERY page, so it was one click
+  // away from breaking the books app-wide.
+  //
+  // The USDC path now delegates to useWithdraw: build (locks the balance) →
+  // sign → submit → the watcher confirms on chain and settles
+  // USER_LOCKED → EXTERNAL_WORLD. Same ceremony, same error states; the
+  // difference is that the ledger now knows.
+  const { withdraw } = useWithdraw();
+
+  const sendViaLedger = useCallback(async () => {
+    setError(null);
+
+    // ── PRE-FLIGHT: the recipient's account rent, checked BEFORE we lock ──
+    // The server builds an idempotent ATA-create into the transfer, and the
+    // SENDER pays that rent (~0.00204 SOL). Without this probe a first-time
+    // recipient turns into an opaque broadcast rejection AFTER the balance has
+    // been locked. The old client-side branch warned about this; routing
+    // through the ledger must not lose it.
+    try {
+      const recipientPk = new PublicKey(recipient.trim());
+      const recipientAta = getAssociatedTokenAddressSync(USDC_MINT, recipientPk);
+      const info = await connection.getAccountInfo(recipientAta, "confirmed");
+      if (info === null && (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL) {
+        setError(
+          "The recipient doesn't hold USDC yet, so this withdrawal must also create their USDC account (~0.002 SOL rent, paid by you). You need at least 0.0021 SOL in this wallet to cover it."
+        );
+        setStep("review");
+        return;
+      }
+    } catch {
+      // An RPC hiccup is not evidence the account is missing. Fall through and
+      // let the server build it idempotently, exactly as before.
+    }
+
+    setStep("sending");
+    // Dollars → integer micro-USD. Never a float across this boundary: the
+    // ledger's unit is integer µUSD and a float round-trip is how an
+    // off-by-one discrepancy enters.
+    const micro = BigInt(Math.round(parsedAmount * 1_000_000)).toString();
+    const res = await withdraw({
+      chain: "solana",
+      amountMicroUsd: micro,
+      destination: recipient.trim(),
+    });
+    if (res.ok) {
+      setSignature(res.txId);
+      setStep("success");
+      void wallet.refresh();
+      return;
+    }
+    // The server refuses BEFORE anything is locked or broadcast for every
+    // error below, so returning to a retryable review step is safe.
+    const friendly: Record<string, string> = {
+      DESTINATION_IS_YOUR_OWN_WALLET:
+        "That address is already your Sigma wallet, so the funds would not be leaving. Withdraw to an address outside Sigma.",
+      INSUFFICIENT_CUSTODY_ON_CHAIN:
+        "Your balance is spendable, but the USDC backing it is not on Solana yet. Try again shortly, or withdraw a smaller amount.",
+      AMOUNT_TOO_SMALL: "The minimum withdrawal is $1.00.",
+      INSUFFICIENT_BALANCE: "That is more than your available balance.",
+      LEDGER_UNHEALTHY:
+        "Withdrawals are paused while an internal consistency check is investigated. Your funds are safe.",
+      NO_WALLET_ON_CHAIN: "No Sigma wallet on that chain yet.",
+      INVALID_DESTINATION: "That does not look like a valid Solana address.",
+    };
+    setError(friendly[res.error] ?? res.detail ?? res.error);
+    // BROADCAST_REJECTED released the lock server-side, so review is retryable.
+    // Anything we cannot classify is treated as retryable ONLY because every
+    // path above either never broadcast or released; a genuinely ambiguous
+    // post-broadcast state is recovered by the watcher's sweep, which scans for
+    // the transfer before releasing anything.
+    setStep("review");
+  }, [parsedAmount, recipient, withdraw, wallet, connection]);
+
   const send = useCallback(async () => {
     if (step === "sending") return; // double-click guard
+    // USDC is ledger-tracked; SOL is not. See the block above.
+    if (token === "USDC") {
+      await sendViaLedger();
+      return;
+    }
     const sender = wallet.address;
     if (!sender) {
       setError("Sigma wallet not connected.");
@@ -251,69 +338,28 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       const senderPk = new PublicKey(sender);
       const recipientPk = new PublicKey(recipient.trim());
 
-      // Assemble instructions per token.
-      const tx = new Transaction();
-      if (token === "SOL") {
-        tx.add(
-          SystemProgram.transfer({
-            fromPubkey: senderPk,
-            toPubkey: recipientPk,
-            lamports: Math.round(parsedAmount * LAMPORTS_PER_SOL),
-          })
-        );
-      } else {
-        // USDC — the SAME mint balances.ts reads (devnet-aware).
-        const senderAta = getAssociatedTokenAddressSync(USDC_MINT, senderPk);
-        const recipientAta = getAssociatedTokenAddressSync(
-          USDC_MINT,
-          recipientPk
-        );
-        // Create the recipient's ATA when missing (payer = sender).
-        // On an RPC hiccup we include the idempotent create anyway —
-        // it's a no-op on-chain when the account already exists.
-        let recipientAtaExists = false;
-        let ataProbeSucceeded = true;
-        try {
-          recipientAtaExists =
-            (await connection.getAccountInfo(recipientAta, "confirmed")) !==
-            null;
-        } catch {
-          recipientAtaExists = false;
-          ataProbeSucceeded = false;
-        }
-        if (!recipientAtaExists) {
-          // Creating the ATA costs ~0.00204 SOL rent on top of the tx
-          // fee, paid by the sender. Fail HERE with a readable message
-          // instead of letting preflight reject with a raw "Attempt to
-          // debit an account…" RPC error. Only enforced when the probe
-          // actually confirmed the ATA is missing — on an RPC hiccup we
-          // fall through to the idempotent create as before.
-          if (
-            ataProbeSucceeded &&
-            (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL
-          ) {
-            throw new Error(
-              "The recipient doesn't hold USDC yet, so this withdrawal must also create their USDC account (~0.002 SOL rent, paid by you). You need at least 0.0021 SOL in this wallet to cover it."
-            );
-          }
-          tx.add(
-            createAssociatedTokenAccountIdempotentInstruction(
-              senderPk,
-              recipientAta,
-              recipientPk,
-              USDC_MINT
-            )
-          );
-        }
-        tx.add(
-          createTransferInstruction(
-            senderAta,
-            recipientAta,
-            senderPk,
-            BigInt(Math.round(parsedAmount * 10 ** USDC_DECIMALS))
-          )
+      // ── SOL ONLY BEYOND THIS POINT ──
+      // The USDC branch that used to live here built an SPL transfer and
+      // broadcast it directly, which moved custody without telling the ledger.
+      // It is GONE rather than left unreachable: dead code in a money path is
+      // an invitation to delete the guard above and silently reactivate a
+      // drift generator. USDC now returns at the top of send() via
+      // sendViaLedger(), and this throw makes a future mis-edit loud instead
+      // of quietly wrong.
+      if (token !== "SOL") {
+        throw new Error(
+          "Only SOL withdrawals are sent from the client; USDC must go " +
+            "through the ledger path (sendViaLedger)."
         );
       }
+      const tx = new Transaction();
+      tx.add(
+        SystemProgram.transfer({
+          fromPubkey: senderPk,
+          toPubkey: recipientPk,
+          lamports: Math.round(parsedAmount * LAMPORTS_PER_SOL),
+        })
+      );
 
       // Fresh blockhash inside the send (never cached across retries)
       // + explicit feePayer — same recipe as useSigma.
@@ -425,7 +471,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       setError(message);
       setStep("unknown");
     }
-  }, [step, wallet, recipient, token, parsedAmount, connection]);
+  }, [step, wallet, recipient, token, parsedAmount, connection, sendViaLedger]);
 
   // Client-only modal — nothing to portal during SSR.
   if (typeof document === "undefined") return null;
