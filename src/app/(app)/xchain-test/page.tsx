@@ -29,27 +29,74 @@ import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { useQuickBuyTrade } from "@/lib/execution/useQuickBuyTrade";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
 import { CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { encodeFunctionData } from "viem";
+
+// ── ONE-OFF RECOVERY: WETH -> USDC on Base ─────────────────────────────────
+// Not product code. The real "sell a token back to balance" path is §3.8's EVM
+// sell arm, which needs deBridge and costs a flat $2.37+ in native token. This
+// is a same-chain Uniswap swap costing ~$0.003, used to turn the WETH stranded
+// by an earlier test into ledger balance we can actually withdraw.
+//
+// It touches NO ledger code. The USDC simply lands in the user's Base wallet
+// and the deposit watcher credits it on its next tick, exactly like any other
+// deposit — which is also a live test of the EVM deposit path.
+const BASE_WETH = "0x4200000000000000000000000000000000000006" as const;
+const BASE_USDC = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" as const;
+/** Uniswap SwapRouter02 on Base. */
+const BASE_ROUTER = "0x2626664c2603336E57B271c5C0b26F421741e481" as const;
+/** 0.01% tier — quoted 5.063892 USDC vs 5.063638 at the 0.05% tier. */
+const POOL_FEE = 100;
+
+const ERC20_ABI = [
+  { type: "function", name: "approve", stateMutability: "nonpayable",
+    inputs: [{ name: "spender", type: "address" }, { name: "amount", type: "uint256" }],
+    outputs: [{ type: "bool" }] },
+] as const;
+
+const ROUTER_ABI = [
+  { type: "function", name: "exactInputSingle", stateMutability: "payable",
+    inputs: [{ type: "tuple", name: "params", components: [
+      { name: "tokenIn", type: "address" }, { name: "tokenOut", type: "address" },
+      { name: "fee", type: "uint24" }, { name: "recipient", type: "address" },
+      { name: "amountIn", type: "uint256" }, { name: "amountOutMinimum", type: "uint256" },
+      { name: "sqrtPriceLimitX96", type: "uint160" }] }],
+    outputs: [{ name: "amountOut", type: "uint256" }] },
+] as const;
 
 /** The wallet the SERVER builds the transaction for: resolveWallet() sorts
  *  isPrimary first, so this is the funded primary, not the second empty one. */
 const EXPECTED_SENDER = "BzqmuSECsS7VCAdMZ9aMTFtQTVGinUVGLDo5G9rp3n8c";
 
-/** WETH on Base. Verified on-chain, not copied from a list:
- *  eth_call decimals() -> 0x…12 == 18, symbol() -> "WETH". */
-const TARGET = {
-  chain: "base" as const,
-  address: "0x4200000000000000000000000000000000000006",
-  decimals: 18,
-};
+/** Buy targets on Base. Both verified against the chain, not a token list.
+ *
+ *  NATIVE_ETH is the zero address — deBridge's convention for "deliver the
+ *  chain's native token". Confirmed against a live create-tx: it prices and
+ *  builds, and the Base wallet needs native ETH for gas before ANY EVM action
+ *  (swap, withdrawal) is possible at all. */
+const TARGETS = {
+  "native ETH (gas)": {
+    chain: "base" as const,
+    address: "0x0000000000000000000000000000000000000000",
+    decimals: 18,
+  },
+  WETH: {
+    chain: "base" as const,
+    address: "0x4200000000000000000000000000000000000006",
+    decimals: 18,
+  },
+} as const;
+type TargetName = keyof typeof TARGETS;
 
 export default function XChainTestPage() {
+  const [targetName, setTargetName] = useState<TargetName>("native ETH (gas)");
+  const TARGET = TARGETS[targetName];
   const trade = useQuickBuyTrade(TARGET);
   // READ-ONLY. useSignAndSubmit signs with solanaWallets[0], and this account
   // has TWO linked Privy Solana wallets — the funded primary and an empty one.
   // If [0] is the empty one, the signature is over a message whose required
   // signer is the primary, so mainnet rejects it at preflight and the attempt
   // is wasted. Show the order so a mismatch is visible BEFORE any money moves.
-  const { linkedWallets, ready } = usePrivySnapshot();
+  const { linkedWallets, ready, sendEvmEoaTransaction } = usePrivySnapshot();
   const solanaWallets = linkedWallets.filter((w) => w.chainType === "solana");
   const signer = solanaWallets.find((w) => w.address === EXPECTED_SENDER)
     ? EXPECTED_SENDER
@@ -58,11 +105,47 @@ export default function XChainTestPage() {
   // "wallet[0] might be the wrong one" hazard is gone. This panel stays as a
   // visible confirmation that the funded wallet is actually linked.
   const signerOk = ready && signer === EXPECTED_SENDER;
-  const [amountSol, setAmountSol] = useState("0.056");
+  // ~$1.50 at ~$92/SOL — enough ETH for ~360x the gas the Base steps need.
+  const [amountSol, setAmountSol] = useState("0.0163");
   const [slippagePct, setSlippagePct] = useState("0.5");
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+
+  // ── WETH -> USDC swap (one-off recovery) ──
+  const evmAddr = linkedWallets.find((w) => w.chainType === "ethereum")?.address ?? null;
+  const [swapAmt, setSwapAmt] = useState("2114467068689631");
+  const [swapMin, setSwapMin] = useState("5000000");
+  const [swapBusy, setSwapBusy] = useState(false);
+  const [swapOut, setSwapOut] = useState<string | null>(null);
+
+  async function runSwapStep(step: "approve" | "swap") {
+    if (!evmAddr) { setSwapOut("NO_EVM_WALLET"); return; }
+    setSwapBusy(true);
+    try {
+      const amountIn = BigInt(swapAmt);
+      const data =
+        step === "approve"
+          ? encodeFunctionData({ abi: ERC20_ABI, functionName: "approve",
+              args: [BASE_ROUTER, amountIn] })
+          : encodeFunctionData({ abi: ROUTER_ABI, functionName: "exactInputSingle",
+              args: [{ tokenIn: BASE_WETH, tokenOut: BASE_USDC, fee: POOL_FEE,
+                       recipient: evmAddr as `0x${string}`, amountIn,
+                       amountOutMinimum: BigInt(swapMin), sqrtPriceLimitX96: 0n }] });
+      const hash = await sendEvmEoaTransaction({
+        evmChainId: 8453,
+        address: evmAddr,
+        to: step === "approve" ? BASE_WETH : BASE_ROUTER,
+        data,
+        value: 0n,
+      });
+      setSwapOut(`${step} sent: ${hash}`);
+    } catch (e) {
+      setSwapOut(`${step} FAILED: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setSwapBusy(false);
+    }
+  }
 
   // ── Withdrawal ──
   const { state: wdState, withdraw } = useWithdraw();
@@ -128,6 +211,21 @@ export default function XChainTestPage() {
         <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4 text-sm">
           <div className="mb-2 text-xs uppercase tracking-wide text-ink-400">
             Target
+          </div>
+          <div className="mb-3 flex flex-wrap gap-2">
+            {(Object.keys(TARGETS) as TargetName[]).map((n) => (
+              <button
+                key={n}
+                onClick={() => setTargetName(n)}
+                className={`rounded border px-3 py-1 font-mono text-xs transition ${
+                  targetName === n
+                    ? "border-green-400/60 bg-green-500/10 text-green-300"
+                    : "border-ink-700/70 bg-ink-900 text-ink-400"
+                }`}
+              >
+                {n}
+              </button>
+            ))}
           </div>
           {row("chain", TARGET.chain)}
           {row("token", TARGET.address)}
@@ -211,6 +309,44 @@ export default function XChainTestPage() {
           {result ? (
             <pre className="mt-3 overflow-x-auto rounded bg-ink-900 p-3 font-mono text-xs text-ink-100">
               {result}
+            </pre>
+          ) : null}
+        </div>
+
+        {/* ── WETH -> USDC SWAP (one-off) ──────────────────────────────── */}
+        <div className="mt-8 border-t border-ink-700/70 pt-6">
+          <h2 className="text-base font-semibold">Swap WETH → USDC on Base</h2>
+          <p className="mt-1 text-sm text-ink-400">
+            Same-chain Uniswap swap, ~$0.003 of gas. Turns the WETH stranded by
+            the buy test into USDC, which the deposit watcher then credits as
+            ledger balance. Two signatures: approve, then swap.
+          </p>
+        </div>
+
+        <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4 text-sm">
+          {row("from", `${Number(swapAmt) / 1e18} WETH`)}
+          {row("quoted out", "5.063892 USDC (0.01% pool)")}
+          {row("min out", `${Number(swapMin) / 1e6} USDC`)}
+          {row("evm wallet", evmAddr ?? "…loading")}
+          <div className="mt-3 flex gap-2">
+            <button
+              onClick={() => runSwapStep("approve")}
+              disabled={swapBusy || !evmAddr}
+              className="flex-1 rounded-lg bg-ink-700 px-4 py-2 font-semibold text-ink-100 transition disabled:cursor-not-allowed disabled:text-ink-400"
+            >
+              1. Approve
+            </button>
+            <button
+              onClick={() => runSwapStep("swap")}
+              disabled={swapBusy || !evmAddr}
+              className="flex-1 rounded-lg bg-green-500 px-4 py-2 font-semibold text-ink-900 transition disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-400"
+            >
+              2. Swap
+            </button>
+          </div>
+          {swapOut ? (
+            <pre className="mt-3 overflow-x-auto rounded bg-ink-900 p-3 font-mono text-xs text-ink-100">
+              {swapOut}
             </pre>
           ) : null}
         </div>
