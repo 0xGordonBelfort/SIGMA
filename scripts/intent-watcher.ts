@@ -725,6 +725,49 @@ async function handlePartial(
   );
 }
 
+
+/**
+ * Refuse to run against the wrong Solana cluster.
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ *  THIS IS THE MOST EXPENSIVE MISTAKE IN THIS STACK, AND IT IS SILENT.
+ * ══════════════════════════════════════════════════════════════════════════
+ * `.env` pins SOLANA_RPC_URL at DEVNET for the app's own DEX, while
+ * src/lib/ledger/assets.ts uses the MAINNET USDC mint. Point this watcher at
+ * devnet and nothing errors: it scans a chain where that mint does not exist,
+ * finds no transfers, advances its cursor, and reports perfect health while
+ * every real deposit goes uncredited. It cost hours before anyone thought to
+ * check which network was being polled.
+ *
+ * CAIP-2 already carries the answer — a Solana chain id IS the first 32
+ * characters of its genesis hash — so the configured chain and the connected
+ * cluster can simply be compared. No new constant, nothing to keep in sync.
+ */
+async function assertSolanaCluster(connection: Connection): Promise<void> {
+  const expected = caip2For("solana").split(":")[1];
+  let genesis: string;
+  try {
+    genesis = await connection.getGenesisHash();
+  } catch (e) {
+    throw new Error(
+      `FATAL: cannot read the Solana genesis hash, so the cluster cannot be ` +
+        `verified. Refusing to start rather than risk scanning the wrong ` +
+        `network. ${e}`
+    );
+  }
+  const actual = genesis.slice(0, 32);
+  if (actual !== expected) {
+    throw new Error(
+      `FATAL: SOLANA_RPC_URL points at the WRONG CLUSTER. Expected genesis ` +
+        `${expected} (from caip2For("solana")) but the endpoint reports ` +
+        `${actual}. The USDC mint in assets.ts is mainnet-only, so scanning ` +
+        `here would silently credit nothing while looking healthy. Set ` +
+        `SOLANA_RPC_URL to a MAINNET endpoint.`
+    );
+  }
+  console.log(`[solana] cluster verified: genesis ${actual} ✓`);
+}
+
 /* ──────────────────────────────── main ─────────────────────────────────── */
 
 async function main() {
@@ -740,6 +783,7 @@ async function main() {
       "https://api.mainnet-beta.solana.com",
     "confirmed"
   );
+  await assertSolanaCluster(connection);
 
   for (;;) {
     try {

@@ -1831,6 +1831,49 @@ async function promoteFinalizedSolana(connection: Connection) {
   }
 }
 
+
+/**
+ * Refuse to run against the wrong Solana cluster.
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ *  THIS IS THE MOST EXPENSIVE MISTAKE IN THIS STACK, AND IT IS SILENT.
+ * ══════════════════════════════════════════════════════════════════════════
+ * `.env` pins SOLANA_RPC_URL at DEVNET for the app's own DEX, while
+ * src/lib/ledger/assets.ts uses the MAINNET USDC mint. Point this watcher at
+ * devnet and nothing errors: it scans a chain where that mint does not exist,
+ * finds no transfers, advances its cursor, and reports perfect health while
+ * every real deposit goes uncredited. It cost hours before anyone thought to
+ * check which network was being polled.
+ *
+ * CAIP-2 already carries the answer — a Solana chain id IS the first 32
+ * characters of its genesis hash — so the configured chain and the connected
+ * cluster can simply be compared. No new constant, nothing to keep in sync.
+ */
+async function assertSolanaCluster(connection: Connection): Promise<void> {
+  const expected = caip2For("solana").split(":")[1];
+  let genesis: string;
+  try {
+    genesis = await connection.getGenesisHash();
+  } catch (e) {
+    throw new Error(
+      `FATAL: cannot read the Solana genesis hash, so the cluster cannot be ` +
+        `verified. Refusing to start rather than risk scanning the wrong ` +
+        `network. ${e}`
+    );
+  }
+  const actual = genesis.slice(0, 32);
+  if (actual !== expected) {
+    throw new Error(
+      `FATAL: SOLANA_RPC_URL points at the WRONG CLUSTER. Expected genesis ` +
+        `${expected} (from caip2For("solana")) but the endpoint reports ` +
+        `${actual}. The USDC mint in assets.ts is mainnet-only, so scanning ` +
+        `here would silently credit nothing while looking healthy. Set ` +
+        `SOLANA_RPC_URL to a MAINNET endpoint.`
+    );
+  }
+  console.log(`[solana] cluster verified: genesis ${actual} ✓`);
+}
+
 /* ──────────────────────────────── main ─────────────────────────────────── */
 
 async function shutdown(code: number): Promise<never> {
@@ -1847,7 +1890,23 @@ async function main() {
 
   console.log(`[watcher] chains: ${enabled.join(", ")}`);
 
-  // Before any RPC work, and before any cursor write: one writer per chain.
+  // ── CLUSTER CHECK FIRST, BEFORE THE LEASE ──
+  // A watcher pointed at the wrong network must fail immediately, without
+  // contending for the lease. Doing this after the election meant a
+  // misconfigured process could win the lease, hold it for its TTL, and block
+  // a correctly-configured one from taking over.
+  const solanaEnabled = enabled.includes("solana");
+  const connection = solanaEnabled
+    ? new Connection(
+        process.env.SOLANA_RPC_URL ??
+          process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
+          "https://api.mainnet-beta.solana.com",
+        "confirmed"
+      )
+    : null;
+  if (connection) await assertSolanaCluster(connection);
+
+  // One writer per chain.
   await acquireChainLocks(enabled);
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
@@ -1866,16 +1925,6 @@ async function main() {
     await hydrateCommittedHashes(chain);
     evmClients.set(chain, client);
   }
-
-  const solanaEnabled = enabled.includes("solana");
-  const connection = solanaEnabled
-    ? new Connection(
-        process.env.SOLANA_RPC_URL ??
-          process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-          "https://api.mainnet-beta.solana.com",
-        "confirmed"
-      )
-    : null;
 
   // Serial within a tick, on purpose: a chain that throws must not take the
   // others down, and unbounded concurrency against the pooled DATABASE_URL
