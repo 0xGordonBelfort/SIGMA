@@ -55,6 +55,10 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { readWindowSigner } from "@/lib/solana/useSigma";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
 import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
+import {
   EXPLORER_CLUSTER_PARAM,
   SOLANA_RPC_URL,
   USDC_MINT,
@@ -124,7 +128,25 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [signature, setSignature] = useState<string | null>(null);
 
-  const usdcAvailable = (wallet.usdcBalance ?? 0) > 0;
+  // ══════════════════════════════════════════════════════════════════════
+  //  USDC IS A LEDGER BALANCE. SOL IS A WALLET BALANCE.
+  // ══════════════════════════════════════════════════════════════════════
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET — NEXT_PUBLIC_SOLANA_NETWORK=devnet
+  // and NEXT_PUBLIC_USDC_MINT is the devnet mint. The ledger is MAINNET. So
+  // that read reported 0 for a user holding real money, greying USDC out and
+  // making the withdrawal impossible to complete.
+  //
+  // It is also the wrong QUESTION. A unified USD balance is not one chain's
+  // token balance: it is backed by stablecoins across four chains, so the only
+  // correct source is the ledger. Reading it here makes this modal
+  // chain-agnostic for free — a Base deposit becomes withdrawable the moment it
+  // promotes, with no client change.
+  //
+  // SOL keeps the wallet read, correctly: SOL is not a ledger asset.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : 0;
+  const usdcAvailable = ledgerUsd > 0;
 
   // Spendable ceiling per token. SOL reserves the fee buffer (floored
   // at 0 for dust balances); USDC can go to zero — the SOL balance
@@ -132,8 +154,8 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const maxAmount = useMemo(() => {
     if (token === "SOL")
       return Math.max(0, (wallet.solBalance ?? 0) - SOL_FEE_BUFFER);
-    return wallet.usdcBalance ?? 0;
-  }, [token, wallet.solBalance, wallet.usdcBalance]);
+    return ledgerUsd;
+  }, [token, wallet.solBalance, ledgerUsd]);
 
   // Live recipient validation — base58 decode via new PublicKey, a
   // self-send guard (sending to yourself only burns the fee), and an
@@ -285,6 +307,9 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       setSignature(res.txId);
       setStep("success");
       void wallet.refresh();
+      // The lock already moved USER_AVAILABLE, so the ledger figure is stale
+      // the instant this returns.
+      void ledger.refresh();
       return;
     }
     // The server refuses BEFORE anything is locked or broadcast for every
@@ -308,7 +333,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
     // post-broadcast state is recovered by the watcher's sweep, which scans for
     // the transfer before releasing anything.
     setStep("review");
-  }, [parsedAmount, recipient, withdraw, wallet, connection]);
+  }, [parsedAmount, recipient, withdraw, wallet, connection, ledger]);
 
   const send = useCallback(async () => {
     if (step === "sending") return; // double-click guard
