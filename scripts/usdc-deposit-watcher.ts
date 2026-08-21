@@ -57,6 +57,7 @@ import {
 } from "../src/lib/ledger/deposits";
 import { assetFor, isFastWithdraw } from "../src/lib/ledger/assets";
 import { CHAINS, caip2For, type SigmaChain } from "../src/lib/wallets/chains";
+import { evmRpcUrl } from "../src/lib/wallets/evmRpc";
 
 const prisma = new PrismaClient();
 
@@ -141,39 +142,12 @@ const REORG_REWIND: Record<SigmaChain, bigint> = {
  */
 const REORG_CONFIRM_POLLS = 2;
 
-const EVM_RPC: Partial<Record<SigmaChain, string | undefined>> = {
-  base: process.env.BASE_RPC_URL,
-  bsc: process.env.BSC_RPC_URL,
-  robinhood: process.env.ROBINHOOD_RPC_URL,
-};
-
-// Public fallbacks. Every value VERIFIED by querying the endpoint directly
-// (Robinhood: eth_chainId -> 0x1237 == 4663), never copied from a third-party
-// chain-list site — a wrong RPC is an attack surface, not just a broken link.
-// These are rate-limited; set the *_RPC_URL env vars in production.
-//
-// ── VERIFY eth_getLogs, NOT JUST eth_chainId ──
-// bsc-dataseed1.defibit.io was the bsc default and answers eth_chainId and
-// eth_blockNumber perfectly well, so it looked verified. It REFUSES
-// eth_getLogs outright ("limit exceeded") — not for a wide window, but for a
-// SINGLE BLOCK. The window-halving retry below therefore walked 1001 -> 500 ->
-// ... -> 1 and still failed, on every tick, forever.
-//
-// The consequence was silent and total: the eip155:56 cursor row was never
-// written even once, so BNB Chain deposits were never scanned and any USDC a
-// user sent there would sit uncredited indefinitely, with nothing but a log
-// line to say so. Found by running this watcher against all four chains for
-// the first time; base, robinhood and solana were advancing normally beside it.
-//
-// publicnode serves the exact filtered query this watcher makes (verified:
-// 1000-block window on the USDC contract returns logs, not an error). BSC
-// dataseed nodes as a family disable getLogs — do not swap another one in
-// without running an eth_getLogs probe first.
-const DEFAULT_RPC: Record<string, string> = {
-  base: "https://mainnet.base.org",
-  bsc: "https://bsc-rpc.publicnode.com",
-  robinhood: "https://rpc.mainnet.chain.robinhood.com",
-};
+// The RPC table now lives in src/lib/wallets/evmRpc.ts so there is exactly ONE
+// copy. It used to be here, and its bsc entry (a dataseed node that refuses
+// eth_getLogs while answering every other method) meant BNB deposits were
+// never scanned at all. A second copy elsewhere is a second chance to
+// reintroduce that. Verify eth_getLogs, not just eth_chainId, before changing
+// any entry there.
 
 const TRANSFER_EVENT = parseAbiItem(
   "event Transfer(address indexed from, address indexed to, uint256 value)"
@@ -837,9 +811,7 @@ function chunk<T>(items: T[], size: number): T[][] {
 // an eth_getBlockByNumber param and needs no chain metadata — so one concrete
 // client type serves all three EVM chains.
 function evmClient(chain: SigmaChain) {
-  const url = EVM_RPC[chain] ?? DEFAULT_RPC[chain];
-  if (!url) throw new Error(`no RPC configured for ${chain}`);
-  return createPublicClient({ transport: http(url) });
+  return createPublicClient({ transport: http(evmRpcUrl(chain)) });
 }
 
 type EvmClient = ReturnType<typeof evmClient>;

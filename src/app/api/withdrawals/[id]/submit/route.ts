@@ -27,9 +27,21 @@ import { releaseWithdrawal } from "@/lib/execution/withdrawalSettlement";
 // only then moves USER_LOCKED → EXTERNAL_WORLD. Settling here would book the
 // dollars as gone on the strength of a transaction that might never confirm.
 
-const BodySchema = z.object({
-  signedTx: z.string().min(2).max(400_000),
-});
+const BodySchema = z.union([
+  /** Solana: the user signed locally and we broadcast. */
+  z.object({ signedTx: z.string().min(2).max(400_000) }),
+  /**
+   * EVM: Privy already broadcast and handed back only a hash.
+   *
+   * ⚠︎ THE PRE-BROADCAST BINDING DOES NOT EXIST ON THIS PATH. We never see the
+   * signed bytes, so a client could report a hash belonging to any transaction
+   * at all. Verification therefore moves AFTER the fact: the withdrawal watcher
+   * re-fetches this hash and refuses to settle unless the landed transaction's
+   * to/input/value are exactly what we built. Recording the hash here does NOT
+   * move money — only the watcher's confirmation does.
+   */
+  z.object({ evmTxHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/) }),
+]);
 
 function hexToBytes(hex: string): Uint8Array {
   const h = hex.startsWith("0x") ? hex.slice(2) : hex;
@@ -86,6 +98,34 @@ export async function POST(
     // committed with no code path able to return them.
     await releaseWithdrawal(w, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
     return NextResponse.json({ error: "QUOTE_EXPIRED" }, { status: 409 });
+  }
+
+  // ── Branch on the WITHDRAWAL'S CHAIN, never on the request body's shape ──
+  // Choosing the EVM path with `if ("evmTxHash" in parsed)` would let a caller
+  // POST {evmTxHash:"0x00…"} against a Solana withdrawal and skip the message
+  // binding, the signature check and the signer-ownership check entirely.
+  const isSolana = w.caip2.startsWith("solana:");
+  if (("evmTxHash" in parsed) === isSolana) {
+    return NextResponse.json(
+      { error: "SUBMIT_KIND_MISMATCH", caip2: w.caip2 },
+      { status: 400 }
+    );
+  }
+
+  if ("evmTxHash" in parsed) {
+    // Nothing to broadcast — Privy already did. Record the hash and let the
+    // watcher decide whether it is real, matching, and successful.
+    const claimed = await prisma.withdrawal.updateMany({
+      where: { id, state: "SIGNING" },
+      data: { state: "SUBMITTED", txId: parsed.evmTxHash },
+    });
+    if (claimed.count === 0) {
+      return NextResponse.json(
+        { error: "RESOLVED_CONCURRENTLY", txId: parsed.evmTxHash },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json({ txId: parsed.evmTxHash, state: "SUBMITTED" });
   }
 
   let tx: VersionedTransaction;

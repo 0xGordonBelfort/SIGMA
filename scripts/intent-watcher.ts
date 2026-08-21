@@ -22,6 +22,8 @@ import { createHash } from "node:crypto";
 import bs58 from "bs58";
 import { PrismaClient, type IntentState } from "@prisma/client";
 import { Connection } from "@solana/web3.js";
+import { createPublicClient, http } from "viem";
+import { evmRpcUrl } from "../src/lib/wallets/evmRpc";
 import { providerFor } from "../src/lib/execution/router";
 import {
   abandonIntent,
@@ -142,8 +144,77 @@ async function advanceWithdrawals(connection: Connection) {
   }
 
   for (const w of stale) {
-    if (head === null) break;
     try {
+      // ══════════════════════════════════════════════════════════════════
+      //  EVM: NEVER RELEASE WITHOUT LOOKING FOR THE TRANSFER FIRST.
+      // ══════════════════════════════════════════════════════════════════
+      // On EVM, Privy BROADCASTS and only then hands the client a hash to POST
+      // back. If that POST fails — a dropped connection, a closed tab — the row
+      // stays SIGNING while the transfer is already live on chain. Releasing on
+      // the clock would give the balance back for money that genuinely left:
+      // a double-spend, and the one failure mode this sweeper exists to avoid.
+      //
+      // So look for it. The built calldata names the recipient and the exact
+      // amount, which is specific enough to identify our own transfer among the
+      // sender's recent activity. Finding one RECOVERS the lost submit instead
+      // of releasing; finding none means nothing was broadcast and the lock is
+      // safe to return.
+      if (!w.caip2.startsWith("solana:")) {
+        const chain = chainForCaip2(w.caip2);
+        if (!chain) {
+          console.error(`[withdrawals] ${w.id}: unsupported chain ${w.caip2}`);
+          continue;
+        }
+        const client = createPublicClient({ transport: http(evmRpcUrl(chain)) });
+        let landed: `0x${string}` | null = null;
+        try {
+          const latest = await client.getBlockNumber();
+          // The signing window is 90s. These chains produce a block every
+          // 0.25-3s, so 2000 blocks covers it on all of them with margin.
+          const fromBlock = latest > 2000n ? latest - 2000n : 0n;
+          const logs = await client.getLogs({
+            address: w.asset as `0x${string}`,
+            event: {
+              type: "event",
+              name: "Transfer",
+              inputs: [
+                { name: "from", type: "address", indexed: true },
+                { name: "to", type: "address", indexed: true },
+                { name: "value", type: "uint256", indexed: false },
+              ],
+            },
+            args: { to: w.destination as `0x${string}` },
+            fromBlock,
+            toBlock: latest,
+          });
+          const hit = logs.find((l) => l.args?.value === w.amountRaw);
+          if (hit) landed = hit.transactionHash;
+        } catch (e) {
+          // An RPC that cannot answer is NOT evidence of absence. Defer.
+          console.warn(`[withdrawals] ${w.id}: cannot scan for a landed transfer; deferring`, e);
+          continue;
+        }
+        if (landed) {
+          const claimed = await prisma.withdrawal.updateMany({
+            where: { id: w.id, state: "SIGNING" },
+            data: { state: "SUBMITTED", txId: landed },
+          });
+          if (claimed.count > 0) {
+            console.log(
+              `[withdrawals] ${w.id} was broadcast as ${landed} but never ` +
+                `submitted — recovered to SUBMITTED instead of releasing.`
+            );
+          }
+          continue;
+        }
+        const res = await releaseWithdrawal(
+          w as WithdrawalRow, ["SIGNING"], "EXPIRED", "ABANDONED_BEFORE_SIGNING"
+        );
+        if (res.ok) console.log(`[withdrawals] ${w.id} expired unsigned (nothing on chain); lock released`);
+        continue;
+      }
+
+      if (head === null) break;
       // THE CLOCK DOES NOT DECIDE WHEN A TRANSACTION IS DEAD. THE CHAIN DOES.
       // quoteExpiresAt is 90s; a Solana blockhash outlives it. Releasing on the
       // wall clock alone would let a user sign, let the quote lapse, get their
@@ -183,6 +254,81 @@ async function advanceWithdrawals(connection: Connection) {
         // writes both in one statement. Leave it for an operator rather than
         // guessing which way to resolve money.
         console.error(`[withdrawals] ${w.id} is SUBMITTED with no txId — needs an operator`);
+        continue;
+      }
+
+      // ── EVM: verify the LANDED transaction, then settle ──
+      // Privy broadcast this one and handed back only a hash, so there was no
+      // pre-broadcast binding. A client could have reported ANY hash. The
+      // binding therefore happens here, against what actually landed: unless
+      // to/input/value match the call the server authored, this settles nothing.
+      if (!w.caip2.startsWith("solana:")) {
+        const chain = chainForCaip2(w.caip2);
+        if (!chain) {
+          console.error(`[withdrawals] ${w.id}: unsupported chain ${w.caip2}`);
+          continue;
+        }
+        const client = createPublicClient({ transport: http(evmRpcUrl(chain)) });
+        let receipt;
+        try {
+          receipt = await client.getTransactionReceipt({
+            hash: w.txId as `0x${string}`,
+          });
+        } catch {
+          receipt = null; // not mined yet, or the RPC has not indexed it
+        }
+        if (!receipt) {
+          // EVM transactions have no blockhash deadline, so absence alone is
+          // not terminal. Give up only well past the signing window, and say
+          // so — a dropped transaction and a lagging RPC look identical here.
+          const ageMs = Date.now() - w.createdAt.getTime();
+          if (ageMs > STUCK_AFTER_MS) {
+            console.error(
+              `[withdrawals] ${w.id} has no receipt for ${w.txId} after ` +
+                `${Math.round(ageMs / 60000)}m — needs an operator. NOT releasing ` +
+                `the lock: the transaction may still be in a mempool, and giving ` +
+                `the balance back while it can still land would double-spend it.`
+            );
+          }
+          continue;
+        }
+        if (receipt.status !== "success") {
+          const res = await releaseWithdrawal(
+            w as WithdrawalRow, ["SUBMITTED"], "FAILED", "TX_REVERTED"
+          );
+          if (res.ok) console.log(`[withdrawals] ${w.id} reverted on ${chain}; lock released`);
+          continue;
+        }
+        const tx = await client.getTransaction({ hash: w.txId as `0x${string}` });
+        const expected = JSON.parse(w.payload ?? "{}") as {
+          to?: string; data?: string; value?: string;
+        };
+        const matches =
+          !!expected.to &&
+          tx.to?.toLowerCase() === expected.to.toLowerCase() &&
+          tx.input.toLowerCase() === (expected.data ?? "").toLowerCase() &&
+          tx.value === BigInt(expected.value ?? "0");
+        if (!matches) {
+          // The user (or something acting as them) submitted a hash for a
+          // DIFFERENT transaction. Settling would book dollars against a
+          // transfer we never authored.
+          console.error(
+            `[withdrawals] ${w.id}: landed tx ${w.txId} does not match the built ` +
+              `call — refusing to settle. Needs an operator.`
+          );
+          await prisma.withdrawal.updateMany({
+            where: { id: w.id, state: "SUBMITTED" },
+            data: { failureCode: "TX_DOES_NOT_MATCH_BUILD" },
+          });
+          continue;
+        }
+        const res = await settleWithdrawal(w as WithdrawalRow, ["SUBMITTED"], w.txId);
+        if (res.ok) {
+          console.log(
+            `[withdrawals] ${w.id} confirmed on ${chain} (${w.txId}); ` +
+              `$${(Number(w.amountMicroUsd) / 1e6).toFixed(6)} settled to EXTERNAL_WORLD`
+          );
+        }
         continue;
       }
 

@@ -60,6 +60,7 @@ import { paymasterContext } from "@/lib/gas/policy";
 import { base, bsc } from "viem/chains";
 import { createClient } from "@/lib/supabase/client";
 import type {
+  EvmEoaSendArgs,
   EvmSmartWalletSendArgs,
   PrivyLinkedWallet,
   PrivySnapshot,
@@ -91,6 +92,18 @@ type PrivySdk = {
   useFundWallet?: () => { fundWallet: (addr?: string) => Promise<void> };
   useConnectWallet?: () => { connectWallet: () => Promise<void> };
   useImportWallet?: () => { importWallet: () => Promise<void> };
+  /** EVM send from the embedded EOA. Loose on purpose — see the note above. */
+  useSendTransaction?: () => {
+    sendTransaction: (
+      req: {
+        to?: string;
+        data?: string;
+        value?: string | number | bigint;
+        chainId?: number;
+      },
+      opts?: { sponsor?: boolean; address?: string }
+    ) => Promise<{ hash: `0x${string}` }>;
+  };
 };
 
 const sdk = PrivySdkModule as unknown as PrivySdk;
@@ -309,6 +322,16 @@ function SnapshotPublisher({
   const { signAndSendTransaction: solSignAndSend } =
     useSolanaSignAndSendTransactionHook();
   const { client: smartWalletClient, getClientForChain } = useSmartWallets();
+  // EVM sends from the EMBEDDED EOA. Stubbed if this SDK version lacks it,
+  // matching how the other optional hooks above are handled.
+  const useSendTx =
+    sdk.useSendTransaction ??
+    (() => ({
+      sendTransaction: async () => {
+        throw new Error("EVM_SEND_UNAVAILABLE — SDK has no useSendTransaction");
+      },
+    }));
+  const { sendTransaction: sendEvmTx } = useSendTx();
 
   const signRef = useRef({
     solSign,
@@ -316,6 +339,7 @@ function SnapshotPublisher({
     smartWalletClient,
     getClientForChain,
     solanaWallets,
+    sendEvmTx,
   });
   signRef.current = {
     solSign,
@@ -323,6 +347,7 @@ function SnapshotPublisher({
     smartWalletClient,
     getClientForChain,
     solanaWallets,
+    sendEvmTx,
   };
 
   /** Resolve the caller's named wallet, or refuse. Never fall back to [0]:
@@ -365,6 +390,35 @@ function SnapshotPublisher({
         },
       });
       return signature as Uint8Array;
+    },
+    []
+  );
+
+  const stableSendEvmEoaTransaction = useCallback(
+    async ({
+      evmChainId,
+      address,
+      to,
+      data,
+      value,
+      sponsor,
+    }: EvmEoaSendArgs): Promise<`0x${string}`> => {
+      // Privy BROADCASTS here and returns only a hash — it never hands back
+      // signed bytes. So the pre-broadcast message binding used on the
+      // user-pays Solana path is impossible, and verification has to happen
+      // after the fact against the landed transaction. The withdrawal watcher
+      // re-fetches this hash and refuses to settle anything whose to/data/value
+      // are not what the server built.
+      const { hash } = await signRef.current.sendEvmTx(
+        {
+          to,
+          data,
+          value: `0x${value.toString(16)}`,
+          chainId: evmChainId,
+        },
+        { address, sponsor }
+      );
+      return hash;
     },
     []
   );
@@ -442,6 +496,7 @@ function SnapshotPublisher({
       signSolanaTransaction: stableSignSolanaTransaction,
       signAndSendSolanaTransaction: stableSignAndSendSolanaTransaction,
       sendEvmSmartWalletTransaction: stableSendEvmSmartWalletTransaction,
+      sendEvmEoaTransaction: stableSendEvmEoaTransaction,
       smartWalletReady: !!smartWalletClient,
     });
   });

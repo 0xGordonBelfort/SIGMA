@@ -17,7 +17,16 @@ import { prisma } from "@/lib/prisma";
 import { assetFor, microUsdToRaw } from "@/lib/ledger/assets";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
-import { canonicalAddress, caip2For } from "@/lib/wallets/chains";
+import {
+  CHAINS,
+  canonicalAddress,
+  caip2For,
+  isValidAddressFor,
+  SIGMA_CHAINS,
+  type SigmaChain,
+} from "@/lib/wallets/chains";
+import { evmRpcUrl } from "@/lib/wallets/evmRpc";
+import { createPublicClient, http } from "viem";
 import { lockForWithdrawal } from "@/lib/execution/withdrawalSettlement";
 
 // POST /api/withdrawals — build a withdrawal and reserve the balance.
@@ -41,12 +50,48 @@ const QUOTE_TTL_MS = 90_000; // matches the intent path — see quote/route.ts
 const MIN_WITHDRAWAL_MICRO_USD = 1_000_000n; // $1.00
 
 const BodySchema = z.object({
+  /**
+   * WHICH CHAIN THE VALUE LEAVES ON. Defaults to Solana for backwards
+   * compatibility with the first callers.
+   *
+   * ── WHY THIS IS A PARAMETER AND NOT A BRIDGE ──
+   * The USD balance is unified, but the stablecoin backing it sits on whichever
+   * chain it was deposited to. Bridging it to one canonical chain before an
+   * exit costs, measured live against deBridge DLN, a FLAT $2.37 on Base and
+   * $3.35 on BNB — charged in the source chain's NATIVE token as msg.value,
+   * which no paymaster can sponsor (paymasters cover gas, not value). That is
+   * 47% of a $5 withdrawal.
+   *
+   * Withdrawing on the chain the value already sits on costs ~$0.00093 in Base
+   * gas — about 2,500x less — and that IS sponsorable. So the exit is
+   * per-chain by design.
+   */
+  chain: z.enum(SIGMA_CHAINS as unknown as [SigmaChain, ...SigmaChain[]]).default("solana"),
   /** Micro-USD to withdraw. Integer string — never a float. */
   amountMicroUsd: z.string().regex(/^[0-9]+$/),
-  /** Solana OWNER address to send to. The ATA is derived here, never supplied. */
-  destination: z.string().min(32).max(44),
+  /** Destination OWNER address. Solana base58, or an EVM 0x address. */
+  destination: z.string().min(20).max(64),
   idempotencyKey: z.string().min(8).max(128),
 });
+
+const ERC20_BALANCE_ABI = [
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+] as const;
+
+/** ERC20 `transfer(address,uint256)`. */
+const ERC20_TRANSFER_SELECTOR = "0xa9059cbb";
+
+function encodeErc20Transfer(to: string, amountRaw: bigint): `0x${string}` {
+  const addr = to.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  const amt = amountRaw.toString(16).padStart(64, "0");
+  return `${ERC20_TRANSFER_SELECTOR}${addr}${amt}` as `0x${string}`;
+}
 
 function solanaRpcUrl(): string {
   return (
@@ -129,28 +174,43 @@ export async function POST(req: Request) {
     );
   }
 
-  const chain = "solana" as const;
+  const chain = body.chain;
   const asset = assetFor(chain);
   const amountRaw = microUsdToRaw(amountMicroUsd, asset.decimals);
 
   const sender = await resolveWallet(user.id, chain);
   if (!sender) {
-    return NextResponse.json({ error: "NO_SOLANA_WALLET" }, { status: 409 });
+    return NextResponse.json(
+      { error: "NO_WALLET_ON_CHAIN", chain },
+      { status: 409 }
+    );
   }
 
-  let destOwner: PublicKey;
-  try {
-    destOwner = new PublicKey(body.destination);
-  } catch {
-    return NextResponse.json({ error: "INVALID_DESTINATION" }, { status: 400 });
-  }
-  // A withdrawal to an off-curve address (a PDA) would build fine and then be
-  // unspendable by anyone. Refuse rather than burn the user's money.
-  if (!PublicKey.isOnCurve(destOwner.toBytes())) {
+  // Format check first, so an EVM address typed into a Solana withdrawal (or
+  // the reverse) fails with a clear message instead of deep inside a decoder.
+  if (!isValidAddressFor(chain, body.destination)) {
     return NextResponse.json(
-      { error: "DESTINATION_NOT_A_WALLET", detail: "address is off-curve (a program account)" },
+      { error: "INVALID_DESTINATION", chain },
       { status: 400 }
     );
+  }
+
+  // Solana only: an off-curve address is a program account (a PDA). A transfer
+  // there would build fine and then be unspendable by anyone. EVM has no
+  // equivalent check — any 20-byte address is potentially a valid recipient,
+  // including a contract.
+  let destOwner: PublicKey | null = null;
+  if (chain === "solana") {
+    destOwner = new PublicKey(body.destination);
+    if (!PublicKey.isOnCurve(destOwner.toBytes())) {
+      return NextResponse.json(
+        {
+          error: "DESTINATION_NOT_A_WALLET",
+          detail: "address is off-curve (a program account)",
+        },
+        { status: 400 }
+      );
+    }
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -180,7 +240,7 @@ export async function POST(req: Request) {
     where: {
       userId: user.id,
       caip2: caip2For(chain),
-      address: canonicalAddress(chain, destOwner.toBase58()),
+      address: canonicalAddress(chain, body.destination),
     },
     select: { id: true, isPrimary: true },
   });
@@ -196,21 +256,13 @@ export async function POST(req: Request) {
     );
   }
 
-  const mint = new PublicKey(asset.address);
-  const senderOwner = new PublicKey(sender.address);
-  const senderAta = getAssociatedTokenAddressSync(mint, senderOwner, true);
-  const destAta = getAssociatedTokenAddressSync(mint, destOwner, true);
-
-  const connection = new Connection(solanaRpcUrl(), "confirmed");
-
   // ══════════════════════════════════════════════════════════════════════
   //  CHECK CUSTODY ON THE CHAIN WE ARE ACTUALLY SPENDING FROM.
   // ══════════════════════════════════════════════════════════════════════
   // USER_AVAILABLE is ONE unscoped account — a deliberately unified balance
-  // across every chain. The exit is not unified: it spends Solana USDC
-  // specifically. So a user whose custody sits on Base (deposits there now
-  // credit, since the BNB/Base deposit watcher was fixed) can hold a ledger
-  // balance this wallet cannot fund.
+  // across every chain. The exit is NOT unified: it spends the stablecoin on
+  // ONE chain. So a user whose custody sits on Base can hold a ledger balance
+  // their Solana wallet cannot fund, and vice versa.
   //
   // Without this check that mismatch surfaces as a broadcast failure AFTER the
   // ledger has locked — recoverable, but opaque. Checking here turns it into a
@@ -218,67 +270,125 @@ export async function POST(req: Request) {
   // ledger check above: the ledger governs entitlement, this governs
   // feasibility, and a withdrawal needs both.
   let onChainRaw = 0n;
-  try {
-    const bal = await connection.getTokenAccountBalance(senderAta, "confirmed");
-    onChainRaw = BigInt(bal.value.amount);
-  } catch {
-    // No token account at all means no USDC has ever landed here.
-    onChainRaw = 0n;
+  let payload: string;
+  let builtMessageHash: string;
+  let lastValidBlockHeight: bigint | null = null;
+  let destinationAta: string | null = null;
+
+  if (chain === "solana") {
+    const mint = new PublicKey(asset.address);
+    const senderOwner = new PublicKey(sender.address);
+    const senderAta = getAssociatedTokenAddressSync(mint, senderOwner, true);
+    const destAta = getAssociatedTokenAddressSync(mint, destOwner!, true);
+    destinationAta = destAta.toBase58();
+
+    const connection = new Connection(solanaRpcUrl(), "confirmed");
+    try {
+      const bal = await connection.getTokenAccountBalance(senderAta, "confirmed");
+      onChainRaw = BigInt(bal.value.amount);
+    } catch {
+      onChainRaw = 0n; // no token account means nothing has ever landed here
+    }
+    if (onChainRaw < amountRaw) {
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
+          detail:
+            `Your balance is spendable, but the ${asset.symbol} backing it is ` +
+            `not on ${CHAINS[chain].label}. Rebalancing is not yet automatic.`,
+          chain,
+          onChainRaw: onChainRaw.toString(),
+          requiredRaw: amountRaw.toString(),
+        },
+        { status: 409 }
+      );
+    }
+
+    // Idempotent ATA creation: a destination that has never held this token has
+    // no token account, and a bare transferChecked to a missing one fails. The
+    // idempotent variant is a no-op when it exists, so ONE build serves both
+    // cases without a second round-trip to find out which. The SENDER pays that
+    // account's rent (~0.00204 SOL) when it is created.
+    const latest = await connection.getLatestBlockhash("confirmed");
+    const message = new TransactionMessage({
+      payerKey: senderOwner,
+      recentBlockhash: latest.blockhash,
+      instructions: [
+        createAssociatedTokenAccountIdempotentInstruction(
+          senderOwner,
+          destAta,
+          destOwner!,
+          mint
+        ),
+        createTransferCheckedInstruction(
+          senderAta,
+          mint,
+          destAta,
+          senderOwner,
+          amountRaw,
+          asset.decimals
+        ),
+      ],
+    }).compileToV0Message();
+    const tx = new VersionedTransaction(message);
+    payload = `0x${Buffer.from(tx.serialize()).toString("hex")}`;
+    builtMessageHash = createHash("sha256")
+      .update(Buffer.from(tx.message.serialize()))
+      .digest("hex");
+    lastValidBlockHeight = BigInt(latest.lastValidBlockHeight);
+  } else {
+    // ── EVM: a plain ERC20 transfer. No bridge, no native fee. ──
+    //
+    // ~$0.00093 of Base gas versus a FLAT $2.37 to route the same dollars
+    // through deBridge — and unlike deBridge's fee, which is msg.value, this
+    // is gas and a paymaster can actually sponsor it. `value` is 0: nothing
+    // native leaves the wallet.
+    const evmChainId = CHAINS[chain].evmChainId;
+    if (evmChainId === null) {
+      return NextResponse.json({ error: "NOT_AN_EVM_CHAIN", chain }, { status: 400 });
+    }
+    const client = createPublicClient({ transport: http(evmRpcUrl(chain)) });
+    try {
+      onChainRaw = (await client.readContract({
+        address: asset.address as `0x${string}`,
+        abi: ERC20_BALANCE_ABI,
+        functionName: "balanceOf",
+        args: [sender.address as `0x${string}`],
+      })) as bigint;
+    } catch {
+      onChainRaw = 0n;
+    }
+    if (onChainRaw < amountRaw) {
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
+          detail:
+            `Your balance is spendable, but the ${asset.symbol} backing it is ` +
+            `not on ${CHAINS[chain].label}. Rebalancing is not yet automatic.`,
+          chain,
+          onChainRaw: onChainRaw.toString(),
+          requiredRaw: amountRaw.toString(),
+        },
+        { status: 409 }
+      );
+    }
+
+    const data = encodeErc20Transfer(body.destination, amountRaw);
+    // Privy BROADCASTS EVM sends and returns only a hash — we never see signed
+    // bytes, so the pre-broadcast binding used on Solana is impossible here.
+    // Store the exact call we authored; the watcher compares the LANDED
+    // transaction's to/input/value against it before settling anything.
+    payload = JSON.stringify({
+      to: asset.address,
+      data,
+      value: "0",
+      chainId: evmChainId,
+    });
+    builtMessageHash = createHash("sha256").update(payload).digest("hex");
+    // EVM has no blockhash deadline. quoteExpiresAt is the only clock, and the
+    // watcher's drop rule keys on receipt absence rather than a height.
+    lastValidBlockHeight = null;
   }
-  if (onChainRaw < amountRaw) {
-    return NextResponse.json(
-      {
-        error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
-        detail:
-          "Your balance is spendable, but the USDC backing it is not on Solana. " +
-          "Withdrawals settle from the Solana wallet; rebalancing is not yet automatic.",
-        chain,
-        onChainRaw: onChainRaw.toString(),
-        requiredRaw: amountRaw.toString(),
-      },
-      { status: 409 }
-    );
-  }
-
-  // ── Build the transfer ──
-  // Idempotent ATA creation: if the destination has never held USDC it has no
-  // token account, and a bare transferChecked to a missing account fails. The
-  // idempotent variant is a no-op when it already exists, so one build works
-  // for both cases without a second RPC round-trip to find out which.
-  //
-  // The SENDER pays that account's rent (~0.00204 SOL) when it is created.
-  // That is disclosed to the client rather than silently deducted.
-  const latest = await connection.getLatestBlockhash("confirmed");
-  const instructions = [
-    createAssociatedTokenAccountIdempotentInstruction(
-      senderOwner, // payer
-      destAta,
-      destOwner,
-      mint
-    ),
-    createTransferCheckedInstruction(
-      senderAta,
-      mint,
-      destAta,
-      senderOwner,
-      amountRaw,
-      asset.decimals
-    ),
-  ];
-
-  const message = new TransactionMessage({
-    payerKey: senderOwner,
-    recentBlockhash: latest.blockhash,
-    instructions,
-  }).compileToV0Message();
-  const tx = new VersionedTransaction(message);
-  const payload = `0x${Buffer.from(tx.serialize()).toString("hex")}`;
-
-  // Bind the bytes. /submit re-derives this and refuses a mismatch, which is
-  // what makes accepting a submission safe when the backend does not sign.
-  const builtMessageHash = createHash("sha256")
-    .update(Buffer.from(tx.message.serialize()))
-    .digest("hex");
 
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS);
   const row = await prisma.withdrawal.create({
@@ -290,11 +400,11 @@ export async function POST(req: Request) {
       decimals: asset.decimals,
       amountRaw,
       amountMicroUsd,
-      destination: destOwner.toBase58(),
-      destinationAta: destAta.toBase58(),
+      destination: canonicalAddress(chain, body.destination),
+      destinationAta,
       payload,
       builtMessageHash,
-      lastValidBlockHeight: BigInt(latest.lastValidBlockHeight),
+      lastValidBlockHeight,
       quoteExpiresAt: expiresAt,
       idempotencyKey: scopedKey,
     },
@@ -324,18 +434,23 @@ export async function POST(req: Request) {
   return NextResponse.json({
     withdrawalId: row.id,
     chain,
-    kind: "solana-tx" as const,
+    // The client branches on this: "solana-tx" is hex bytes to SIGN, "evm-tx"
+    // is a call to SEND. They are not interchangeable — see useWithdraw.
+    kind: chain === "solana" ? ("solana-tx" as const) : ("evm-tx" as const),
     payload,
     expiresAt: expiresAt.toISOString(),
     detail: {
       amountMicroUsd: amountMicroUsd.toString(),
       amountRaw: amountRaw.toString(),
       asset: asset.symbol,
-      destination: destOwner.toBase58(),
-      destinationAta: destAta.toBase58(),
-      /** True when the destination has no USDC account yet and the sender pays
-       *  its rent. Surfaced so the UI can say so before the user signs. */
-      createsDestinationAccount: true,
+      assetDecimals: asset.decimals,
+      chainLabel: CHAINS[chain].label,
+      destination: canonicalAddress(chain, body.destination),
+      destinationAta,
+      /** Solana only: the sender pays ~0.00204 SOL of rent if the destination
+       *  has no token account yet. Surfaced so the UI can say so before they
+       *  sign. EVM has no equivalent cost. */
+      mayCreateDestinationAccount: chain === "solana",
     },
   });
 }

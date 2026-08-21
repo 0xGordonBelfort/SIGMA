@@ -28,6 +28,7 @@ import { useState } from "react";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { useQuickBuyTrade } from "@/lib/execution/useQuickBuyTrade";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
+import { CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 
 /** The wallet the SERVER builds the transaction for: resolveWallet() sorts
  *  isPrimary first, so this is the funded primary, not the second empty one. */
@@ -65,6 +66,7 @@ export default function XChainTestPage() {
 
   // ── Withdrawal ──
   const { state: wdState, withdraw } = useWithdraw();
+  const [wdChain, setWdChain] = useState<SigmaChain>("solana");
   const [wdUsd, setWdUsd] = useState("1.00");
   // Deliberately blank. The route now REFUSES any wallet Sigma has linked for
   // this user on this chain, so pre-filling the sender would only produce a
@@ -82,7 +84,7 @@ export default function XChainTestPage() {
       // ledger's unit is integer micro-USD and a float round-trip is exactly
       // how an off-by-one-lamport discrepancy enters.
       const micro = BigInt(Math.round(Number(wdUsd) * 1e6)).toString();
-      const r = await withdraw({ amountMicroUsd: micro, destination: wdDest });
+      const r = await withdraw({ chain: wdChain, amountMicroUsd: micro, destination: wdDest });
       setWdResult(JSON.stringify(r, null, 2));
     } catch (e) {
       setWdResult(`THREW: ${e instanceof Error ? e.message : String(e)}`);
@@ -224,6 +226,32 @@ export default function XChainTestPage() {
         </div>
 
         <div className="rounded-lg border border-ink-700/70 bg-ink-800 p-4">
+          <div className="mb-3 text-sm">
+            <span className="mb-1 block text-ink-400">
+              chain — the exit spends the stablecoin on THIS chain, no bridge
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {SIGMA_CHAINS.map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setWdChain(c)}
+                  className={`rounded border px-3 py-1 font-mono text-xs transition ${
+                    wdChain === c
+                      ? "border-green-400/60 bg-green-500/10 text-green-300"
+                      : "border-ink-700/70 bg-ink-900 text-ink-400"
+                  }`}
+                >
+                  {CHAINS[c].label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-xs text-ink-400">
+              Withdrawing on {CHAINS[wdChain].label} costs{" "}
+              {wdChain === "solana" ? "~0.000005 SOL" : "~$0.001 in gas"}. Routing
+              the same dollars through deBridge instead would cost a flat $2.37+
+              in native token, which no paymaster can sponsor.
+            </p>
+          </div>
           <label className="mb-3 block text-sm">
             <span className="mb-1 block text-ink-400">amount (USD)</span>
             <input
@@ -234,8 +262,9 @@ export default function XChainTestPage() {
           </label>
           <label className="block text-sm">
             <span className="mb-1 block text-ink-400">
-              destination — Solana owner address (the token account is derived
-              server-side)
+              destination — {wdChain === "solana"
+                ? "Solana owner address (the token account is derived server-side)"
+                : `${CHAINS[wdChain].label} address (0x…)`}
             </span>
             <input
               value={wdDest}
@@ -243,7 +272,7 @@ export default function XChainTestPage() {
               className="w-full rounded border border-ink-700/70 bg-ink-900 px-3 py-2 font-mono text-xs text-ink-100 outline-none focus:border-green-400/60"
             />
           </label>
-          {solanaWallets.some((w) => w.address === wdDest.trim()) ? (
+          {linkedWallets.some((w) => w.address.toLowerCase() === wdDest.trim().toLowerCase()) ? (
             <p className="mt-2 rounded bg-red-500/10 px-2 py-1 text-xs text-red-300">
               That is one of your own Sigma wallets. The route will refuse it —
               the funds would not be leaving, and on your own deposit address
