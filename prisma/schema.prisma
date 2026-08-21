@@ -3727,3 +3727,25 @@ model CrossChainIntent {
   @@index([state])
   @@index([providerOrderId])
 }
+
+/// Single-writer lease for the sidecar watchers.
+///
+/// REPLACES a session-level pg advisory lock. Advisory locks die with their
+/// SESSION, and Prisma pools connections — even at connection_limit=1 it
+/// reconnects on an idle timeout or a network blip, and Supabase's direct
+/// endpoint recycles idle connections routinely. The lock then silently
+/// vanishes while the process keeps running, so the watcher had to treat a
+/// changed backend pid as fatal and exit. That made it unrunnable as a
+/// long-lived sidecar: it died within a tick or two, every time.
+///
+/// A lease row is state, not session state. It survives reconnects, and a
+/// crashed holder is reclaimed by expiry rather than by a human noticing.
+model WatcherLease {
+  /// Logical name of the worker, e.g. "usdc-deposit-watcher".
+  name String @id
+  /// Random per-process id. Only the current holder may renew or release.
+  holder String
+  /// Renewed each tick. Another process may take over once this passes.
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+}
