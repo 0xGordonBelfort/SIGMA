@@ -37,18 +37,25 @@
 // here) or Privy session signers, where the delegated key can only ever act on
 // the user's OWN wallet under a Privy policy — never on a platform hot wallet.
 
+// ── WHY THIS FILE IMPORTS NO PRIVY HOOKS ──
+// It used to call useSignTransaction / useSignAndSendTransaction / useWallets
+// / useSmartWallets directly. Every one of those reads the PrivyProvider
+// context — and PrivyAppProvider mounts PrivySdkHost (which owns the real
+// provider) as a SIBLING of the app tree, deliberately, so pages never block
+// on the SDK chunk. No page is therefore inside the provider, and the first
+// real execution of this path died on render with
+// `Cannot read properties of null (reading 'connectors')` before a single
+// byte was signed.
+//
+// Signing now crosses the boundary as a CAPABILITY published on the snapshot.
+// See PrivySnapshot's signing-bridge block. Nothing here may import a Privy
+// hook again; PrivySdkHost is the only module allowed to.
 import { useCallback, useState } from "react";
-// Requires `@solana-program/memo` to be installed: this subpath statically
-// imports it, and without it the module resolves in tsc and throws at runtime.
-import {
-  useSignAndSendTransaction,
-  useSignTransaction,
-  useWallets as useSolanaWallets,
-} from "@privy-io/react-auth/solana";
+import { VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { CHAINS } from "@/lib/wallets/chains";
 import { solanaSponsorshipEnabled } from "@/lib/gas/policy";
-import { useSmartWallets } from "@privy-io/react-auth/smart-wallets";
+import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import type { SigmaChain } from "@/lib/wallets/chains";
 
 /** What the server hands the client after building a route. */
@@ -84,12 +91,36 @@ function bytesToHex(b: Uint8Array): string {
   return `0x${Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")}`;
 }
 
+/**
+ * Who must sign these bytes, according to the bytes themselves.
+ *
+ * The previous code signed with `useWallets()[0]`. An account can hold more
+ * than one linked Solana wallet, and the server builds each transaction for
+ * ONE sender (resolveWallet sorts isPrimary first), so [0] was a guess that
+ * fails silently-but-expensively: the ledger locks, the wrong key signs, and
+ * mainnet rejects the broadcast at preflight.
+ *
+ * deBridge builds these with numRequiredSignatures = 1, where the sole signer
+ * IS the fee payer at staticAccountKeys[0]. Reading it from the transaction
+ * makes the client's choice provably the server's choice — the same field
+ * /api/intents/:id/submit re-derives before it will broadcast — with no extra
+ * API surface to drift.
+ */
+function requiredSignerOf(raw: Uint8Array): string {
+  const tx = VersionedTransaction.deserialize(raw);
+  const key = tx.message.staticAccountKeys[0];
+  if (!key) throw new Error("BUILT_TX_HAS_NO_SIGNER");
+  return key.toBase58();
+}
+
 export function useSignAndSubmit() {
   const [state, setState] = useState<SubmitState>({ phase: "idle" });
-  const { signTransaction } = useSignTransaction();
-  const { signAndSendTransaction } = useSignAndSendTransaction();
-  const { wallets: solanaWallets } = useSolanaWallets();
-  const { client: smartWalletClient, getClientForChain } = useSmartWallets();
+  const {
+    signSolanaTransaction,
+    signAndSendSolanaTransaction,
+    sendEvmSmartWalletTransaction,
+    smartWalletReady,
+  } = usePrivySnapshot();
 
   const run = useCallback(
     async (build: BuildResponse): Promise<string | null> => {
@@ -112,15 +143,10 @@ export function useSignAndSubmit() {
           //
           // Privy takes RAW BYTES here, not a VersionedTransaction, and returns
           // `{ signedTransaction }` — also raw bytes.
-          const wallet = solanaWallets[0];
-          if (!wallet) {
-            setState({
-              phase: "error",
-              message: "NO_SOLANA_WALLET — Privy has not provisioned one yet",
-            });
-            return null;
-          }
           const raw = hexToBytes(build.payload);
+          // The transaction names its own signer; the bridge refuses if that
+          // wallet is not one Privy has linked for this user.
+          const signerAddress = requiredSignerOf(raw);
 
           // ── PATH A: SPONSORED. Privy pays the fee AND sends. ──
           // This is the feeless path and the one we want: the user needs no
@@ -130,17 +156,11 @@ export function useSignAndSubmit() {
           // refuses to settle anything whose message is not the one we built.
           if (solanaSponsorshipEnabled()) {
             try {
-              const { signature } = await signAndSendTransaction({
+              // The `sponsor`/commitment options live in the bridge, inside
+              // the provider — see stableSignAndSendSolanaTransaction.
+              const signature = await signAndSendSolanaTransaction({
                 transaction: raw,
-                wallet,
-                options: {
-                  // `sponsor` sits inside `options` on the React hook. It is a
-                  // TOP-LEVEL field on the lower-level js-sdk-core call, and
-                  // putting it there silently does nothing.
-                  sponsor: true,
-                  commitment: "confirmed",
-                  skipPreflight: false,
-                },
+                address: signerAddress,
               });
               const txId = bs58.encode(signature);
               setState({ phase: "submitting" });
@@ -165,9 +185,9 @@ export function useSignAndSubmit() {
           // message hash from these exact bytes BEFORE broadcasting and
           // refuses anything that is not the transaction it built. It still
           // never signs.
-          const { signedTransaction } = await signTransaction({
+          const signedTransaction = await signSolanaTransaction({
             transaction: raw,
-            wallet,
+            address: signerAddress,
           });
           const signedHex = bytesToHex(signedTransaction);
 
@@ -184,12 +204,12 @@ export function useSignAndSubmit() {
         // the bundler submits it. The paymaster pays gas, so the user needs no
         // ETH/BNB. Our backend is not in the signing path at all here — it is
         // told the resulting hash so it can track the intent.
-        if (!smartWalletClient) {
+        if (!smartWalletReady) {
           setState({
             phase: "error",
             message:
-              "SMART_WALLET_UNAVAILABLE — SmartWalletsProvider is not mounted, " +
-              "or this user has no smart wallet provisioned yet",
+              "SMART_WALLET_UNAVAILABLE — the SDK chunk has not published a " +
+              "smart-wallet client yet, or this user has none provisioned",
           });
           return null;
         }
@@ -211,19 +231,10 @@ export function useSignAndSubmit() {
           setState({ phase: "error", message: `NOT_AN_EVM_CHAIN:${build.chain}` });
           return null;
         }
-        const chainClient = await getClientForChain({ id: evmChainId });
-        if (!chainClient) {
-          setState({
-            phase: "error",
-            message:
-              `NO_SMART_WALLET_FOR_CHAIN:${evmChainId} — the Privy dashboard ` +
-              `has no bundler/paymaster configured for this chain, so gas ` +
-              `cannot be sponsored on it`,
-          });
-          return null;
-        }
-
-        const hash = await chainClient.sendTransaction({
+        // Chain selection and the missing-paymaster refusal both live in the
+        // bridge now, because getClientForChain is a Privy hook value.
+        const hash = await sendEvmSmartWalletTransaction({
+          evmChainId,
           to: build.to,
           data: build.payload as `0x${string}`,
           value: BigInt(build.value ?? "0"),
@@ -239,7 +250,12 @@ export function useSignAndSubmit() {
         return null;
       }
     },
-    [signTransaction, signAndSendTransaction, solanaWallets, smartWalletClient, getClientForChain]
+    [
+      signSolanaTransaction,
+      signAndSendSolanaTransaction,
+      sendEvmSmartWalletTransaction,
+      smartWalletReady,
+    ]
   );
 
   return { state, signAndSubmit: run };
