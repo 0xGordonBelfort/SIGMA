@@ -222,6 +222,13 @@ export async function POST(
       maxRetries: 3,
     });
   } catch (e) {
+    // LOG IT. The detail goes back in the response body, but a 502 in the
+    // browser console shows only the status — so the one string that says WHY
+    // the chain refused ("Blockhash not found", an InstructionError, a
+    // preflight failure) was visible nowhere on the server. Diagnosing the
+    // first real broadcast failure meant re-simulating the stored payload by
+    // hand; this makes the next one readable straight from the log.
+    console.error(`[intents] ${id} broadcast rejected:`, e);
     // MUST release the lock. This is the NORMAL failure for a new user: their
     // Privy wallet holds no SOL, deBridge makes them the fee payer, preflight
     // rejects, and without this their balance stayed committed forever — and
