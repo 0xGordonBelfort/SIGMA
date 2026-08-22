@@ -167,25 +167,37 @@ export async function POST(req: Request) {
     body.amountMicroUsd != null
       ? BigInt(body.amountMicroUsd)
       : BigInt(Math.floor(body.amountSol! * solUsd * 1_000_000));
-  // ── A FLAT FEE MAKES SMALL ORDERS A BAD DEAL, MEASURED ──
-  // Every cross-chain order carries a fixed cost that does not shrink with the
-  // trade. Measured against the live DLN quote API, Base USDC -> Solana USDC:
+  // ── WHY THIS IS $2 AND NOT $5 ──
+  // The original $5 existed because deBridge DLN charges a FIXED protocol fee
+  // per order — measured ~$1.08 on this route — which swallows a small trade:
   //
-  //     $3  order -> $0.909 cost  (23.3%)
-  //     $10 order -> $0.915 cost  ( 8.4%)
-  //     $25 order -> $0.927 cost  ( 3.6%)
-  //     $100 order-> $0.987 cost  ( 1.0%)
-  //     $500 order-> $1.307 cost  ( 0.3%)
+  //     via deBridge:   $5 order -> $1.078 cost (17.8%)
+  //     via Relay:      $5 order -> $0.022 cost ( 0.44%)
+  //                     $2 order -> $0.021 cost ( 1.07%)
   //
-  // So the cost is ~$0.91 flat plus ~0.08%. The only check here used to be
-  // `notional <= 0`, which meant a $1 order — losing most of itself to the fee —
-  // was accepted without comment. This refuses the sizes where the fee dominates
-  // rather than letting someone discover it afterwards.
+  // With Relay as the default rail the flat cost fell ~40x, so the reason for a
+  // $5 floor went away with it. At $2 the platform fee is $0.05 (the tier's
+  // floor) against a $0.021 rail cost — still ~57% margin, so a $2 trade is
+  // genuinely worth doing rather than subsidised.
   //
-  // The floor is a PRODUCT choice, not a law of the rail; override with
+  // What protects a small order if Relay were down, MEASURED rather than
+  // assumed: deBridge returns NO QUOTE AT ALL below about $4 (verified at $2
+  // and $3), so the old economics are unreachable at these sizes regardless of
+  // this floor.
+  //
+  // Do NOT rely on MAX_COST_BPS for that. It is real, and it is enforced in
+  // debridge.quote() — but it measures cost against what the user actually
+  // SPENDS, not against the order size, and prependOperatingExpenses inflates
+  // the input. A $4 order costing $1.07 is 26.9% of the order but only ~21% of
+  // the $5.07 input, so it passes the 25% ceiling. Between roughly $4 and $5 a
+  // deBridge fallback would therefore still be offered at a quarter of the
+  // trade. Relay wins on price by ~40x, so this is a degraded-mode edge rather
+  // than the normal path — but it is not a case the ceiling closes.
+  //
+  // A PRODUCT choice, not a law of the rail; override with
   // INTENT_MIN_NOTIONAL_MICRO_USD.
   const MIN_NOTIONAL_MICRO_USD = BigInt(
-    process.env.INTENT_MIN_NOTIONAL_MICRO_USD ?? 5_000_000
+    process.env.INTENT_MIN_NOTIONAL_MICRO_USD ?? 2_000_000
   );
   if (notionalMicroUsd <= 0n) {
     return NextResponse.json({ error: "AMOUNT_TOO_SMALL" }, { status: 400 });
@@ -195,8 +207,8 @@ export async function POST(req: Request) {
       {
         error: "BELOW_MINIMUM",
         detail:
-          `A cross-chain order costs about $0.91 in fixed bridge fees no matter its size, ` +
-          `so anything under $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} loses too much of itself to be worth doing. ` +
+          `Cross-chain orders have a minimum of $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} — ` +
+          `below that the fixed network cost is too large a share of the trade. ` +
           `Nothing has been charged.`,
         minimumMicroUsd: MIN_NOTIONAL_MICRO_USD.toString(),
         requestedMicroUsd: notionalMicroUsd.toString(),
