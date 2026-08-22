@@ -78,10 +78,10 @@ export interface FeeSplitBps {
 }
 
 /** Where a token sits, which determines its fee schedule. */
-export type FeeStage = "bonding" | "dex";
+export type FeeStage = "bonding" | "dex" | "cross_chain";
 
 /** Stable identifier for each fee tier. */
-export type FeeTierId = "bonding" | "dex_standard" | "dex_large";
+export type FeeTierId = "bonding" | "dex_standard" | "dex_large" | "cross_chain";
 
 /** A complete fee tier: its total and the per-recipient split (both in bps).
  *  `split` always sums to `totalBps`. */
@@ -100,6 +100,14 @@ export interface FeeTier {
   /** Exclusive upper market-cap bound (USD) for DEX tiers; undefined means
    *  unbounded. */
   maxMarketCapUsd?: number;
+  /** Floor on the fee in micro-USD. Only the cross-chain tier sets one — see
+   *  its comment for why a percentage alone loses money there. Undefined on
+   *  every Solana tier, which are pure percentages. */
+  minFeeMicroUsd?: bigint;
+  /** Percentage discount a referral code gives the TRADER (not a payout to the
+   *  referrer). Cross-chain only; the Solana tiers instead pay a referrer out
+   *  of `split.referral`. */
+  referralDiscountPct?: number;
 }
 
 /** THE source-of-truth tier table. Everything else is derived from this. */
@@ -127,6 +135,35 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     totalBps: 30, // 0.30%
     split: { creator: 5, referral: 0, house: 5, lp: 20 },
     minMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,
+  },
+
+  // ── CROSS-CHAIN: A SEPARATE BUSINESS WITH SEPARATE COSTS ──
+  // Buying a token on another chain is not a Sigma launch. There is no creator
+  // to pay and no pool of ours to reward, so the split is house-only — which is
+  // also why this can be priced far below the Solana tiers without touching
+  // them. `stage: "cross_chain"` keeps it outside resolveFeeTier's reach, so it
+  // can never price a Solana trade (asserted by npm run verify:fees).
+  //
+  // WHY A FLOOR. The rail cost is nearly flat: measured on Relay, Solana USDC
+  // to Base USDC costs ~$0.021 at $5 and ~$0.043 at $100. A pure 0.50% only
+  // covers that above $4.42, so without a floor every small order loses money.
+  // FOMO reaches the same conclusion from the same economics — their sub-$5
+  // Solana tier is a flat $0.10. Ours is $0.05, so a $2 trade costs 2.5% against
+  // their 5.0%, and still clears ~57% margin after the rail.
+  //
+  // Comparison at the sizes that matter (ours vs FOMO's Solana schedule):
+  //     $2    $0.05  2.50%   vs  $0.10  5.00%
+  //     $25   $0.125 0.50%   vs  $0.50  2.00%
+  //     $100  $0.50  0.50%   vs  $0.95  0.95%
+  //     $500  $2.50  0.50%   vs  $2.50  0.50%
+  cross_chain: {
+    id: "cross_chain",
+    stage: "cross_chain",
+    label: "Cross-chain",
+    totalBps: 50, // 0.50%
+    split: { creator: 0, referral: 0, house: 50, lp: 0 },
+    minFeeMicroUsd: 50_000n, // $0.05
+    referralDiscountPct: 10, // referred traders pay 0.45%
   },
 } as const;
 
@@ -409,4 +446,38 @@ export function computeTradeFeeAmounts(
   };
   const total = applyBps(notional, breakdown.totalBps);
   return { total, net: total - recipients.cashback, recipients };
+}
+
+
+/* ── CROSS-CHAIN ─────────────────────────────────────────────────────────── */
+
+/** What a cross-chain order costs the trader, in micro-USD.
+ *
+ *  The referral is a DISCOUNT TO THE TRADER, not a payout to a referrer — the
+ *  opposite of how the Solana tiers treat `split.referral`. That is deliberate:
+ *  it matches how competitors present a referral code, and it keeps the whole
+ *  fee accruing to one account, so cross-chain revenue is a single line rather
+ *  than a split to reconcile.
+ *
+ *  The floor is applied AFTER the discount, so a referral can never take a
+ *  small order below the rail cost. */
+export function computeCrossChainFeeMicroUsd(
+  notionalMicroUsd: bigint,
+  opts?: { referred?: boolean }
+): bigint {
+  const tier = FEE_TIERS.cross_chain;
+  const discount = opts?.referred ? (tier.referralDiscountPct ?? 0) : 0;
+  const effectiveBps = (tier.totalBps * (100 - discount)) / 100;
+  const pct =
+    (notionalMicroUsd * BigInt(Math.round(effectiveBps * 100))) /
+    BigInt(BPS_DENOMINATOR * 100);
+  const floor = tier.minFeeMicroUsd ?? 0n;
+  return pct > floor ? pct : floor;
+}
+
+/** The rate actually charged, for display: "0.50%" or "0.45%". */
+export function crossChainFeeLabel(referred?: boolean): string {
+  const t = FEE_TIERS.cross_chain;
+  const bps = referred ? (t.totalBps * (100 - (t.referralDiscountPct ?? 0))) / 100 : t.totalBps;
+  return `${(bps / 100).toFixed(2)}%`;
 }

@@ -6,6 +6,10 @@ import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { routeIntent, providerFor, dispatchFor } from "@/lib/execution/router";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
+import {
+  computeCrossChainFeeMicroUsd,
+  crossChainFeeLabel,
+} from "@/lib/launchpad/fees";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import { lockForIntent } from "@/lib/execution/settlement";
@@ -201,14 +205,36 @@ export async function POST(req: Request) {
     );
   }
 
+  // ── SIGMA'S CROSS-CHAIN FEE ──
+  // A separate tier from the Solana DEX/launchpad economics, which are set
+  // on-chain and untouched by any of this (see npm run verify:fees). 0.50%,
+  // 0.45% with a referral code, floored at $0.05 because the rail cost is
+  // nearly flat and a pure percentage loses money on small orders.
+  //
+  // `referredByCode` is set at signup and never expires, so a referred user is
+  // discounted on every cross-chain order rather than just their first.
+  const referred = Boolean(
+    (
+      await prisma.user.findUnique({
+        where: { id: user.id },
+        select: { referredByCode: true },
+      })
+    )?.referredByCode
+  );
+  const feeMicroUsd = computeCrossChainFeeMicroUsd(notionalMicroUsd, { referred });
+
   // ── Can they afford it? ──
+  // The fee is part of what this order costs them, so it is part of what they
+  // must have. Checking only the notional would pass a user who cannot cover
+  // the fee, and the shortfall would surface at lock time instead.
   const available = await availableBalance(user.id);
-  if (available < notionalMicroUsd) {
+  if (available < notionalMicroUsd + feeMicroUsd) {
     return NextResponse.json(
       {
         error: "INSUFFICIENT_BALANCE",
         availableMicroUsd: available.toString(),
-        requiredMicroUsd: notionalMicroUsd.toString(),
+        requiredMicroUsd: (notionalMicroUsd + feeMicroUsd).toString(),
+        feeMicroUsd: feeMicroUsd.toString(),
       },
       { status: 402 }
     );
@@ -402,6 +428,7 @@ export async function POST(req: Request) {
       sellDecimals: intent.sell.decimals,
       sellRaw: built.actualInRaw,
       notionalMicroUsd,
+      feeMicroUsd,
       buyCaip2: caip2For(body.targetChain),
       buyToken: intent.buy.token,
       // TRUE decimals from the rail, not the client's claim. min-out is
@@ -498,6 +525,7 @@ export async function POST(req: Request) {
     userId: user.id,
     sellRaw: built.actualInRaw,
     sellDecimals: intent.sell.decimals,
+    feeMicroUsd,
   });
   if (!lock.ok) {
     // Roll the intent forward to a terminal state rather than leaving a
@@ -523,6 +551,10 @@ export async function POST(req: Request) {
     expiresAt: expiresAt.toISOString(),
     quote: {
       notionalMicroUsd: notionalMicroUsd.toString(),
+      // Sigma's own fee, separate from the rail's. The UI shows ONE number to
+      // the user; this is the part of it that is ours.
+      sigmaFeeMicroUsd: feeMicroUsd.toString(),
+      sigmaFeeLabel: crossChainFeeLabel(referred),
       feesMicroUsd: decision.best.feesMicroUsd.toString(),
       minReceiveRaw: built.minReceiveRaw.toString(),
       // What the user actually receives, and what it is worth — so the UI can

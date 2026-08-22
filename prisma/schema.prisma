@@ -3712,6 +3712,11 @@ model CrossChainIntent {
   lockTransferId   String?
   settleTransferId String?
 
+  /// Sigma's cross-chain platform fee for THIS order, micro-USD. Locked with
+  /// the notional and split out to PLATFORM_FEE only on settle, so an abandoned
+  /// or refunded order returns it to the user untouched.
+  feeMicroUsd   BigInt  @default(0)
+
   /// When PARTIAL: what the user is actually holding and where.
   strandedCaip2 String?
   strandedToken String?

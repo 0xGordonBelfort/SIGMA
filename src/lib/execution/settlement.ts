@@ -40,13 +40,19 @@
 import { PrismaClient, type IntentState, type Prisma } from "@prisma/client";
 import { prisma as sharedPrisma } from "@/lib/prisma";
 import { postTransfer } from "@/lib/ledger/postTransfer";
-import { externalWorldAccount, userAccount } from "@/lib/ledger/accounts";
+import {
+  externalWorldAccount,
+  platformFeeAccount,
+  userAccount,
+} from "@/lib/ledger/accounts";
 import { rawToMicroUsd } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
 export type IntentRow = {
+  /** Sigma's cross-chain fee for this order, micro-USD. 0 on legacy rows. */
+  feeMicroUsd?: bigint | null;
   id: string;
   userId: string;
   state: IntentState;
@@ -63,6 +69,21 @@ export function spentMicroUsd(intent: {
   sellDecimals: number;
 }): bigint {
   return rawToMicroUsd(intent.sellRaw, intent.sellDecimals);
+}
+
+/** Sigma's fee on this order. Absent/null on rows written before the
+ *  cross-chain tier existed, which must read as zero rather than throw. */
+export function feeOf(intent: { feeMicroUsd?: bigint | null }): bigint {
+  return intent.feeMicroUsd ?? 0n;
+}
+
+/** What the user must have reserved: the trade plus our fee. */
+export function reservedMicroUsd(intent: {
+  sellRaw: bigint;
+  sellDecimals: number;
+  feeMicroUsd?: bigint | null;
+}): bigint {
+  return spentMicroUsd(intent) + feeOf(intent);
 }
 
 function sellChainOf(intent: { sellCaip2: string }): SigmaChain {
@@ -87,10 +108,17 @@ export type LockOutcome =
  * rejects the second of two overlapping trades against the same dollars.
  */
 export async function lockForIntent(
-  intent: Pick<IntentRow, "id" | "userId" | "sellRaw" | "sellDecimals">,
+  // feeMicroUsd is REQUIRED here, not picked from the optional IntentRow field.
+  // It was optional for one revision and the caller simply did not pass it — the
+  // lock reserved the notional alone, and settle would then have demanded
+  // notional + fee from USER_LOCKED and thrown an accounting fault on every
+  // cross-chain trade. A required parameter makes that a compile error.
+  intent: Pick<IntentRow, "id" | "userId" | "sellRaw" | "sellDecimals"> & {
+    feeMicroUsd: bigint;
+  },
   db: Db = sharedPrisma
 ): Promise<LockOutcome> {
-  const amount = spentMicroUsd(intent);
+  const amount = reservedMicroUsd(intent);
   const [available, locked] = await Promise.all([
     userAccount(intent.userId, "USER_AVAILABLE"),
     userAccount(intent.userId, "USER_LOCKED"),
@@ -101,6 +129,10 @@ export async function lockForIntent(
     naturalKey: `intent:${intent.id}`,
     idempotencyKey: lockKey(intent.id),
     metadata: { intentId: intent.id },
+    // Reserve the FEE alongside the notional. Locking only the notional would
+    // let a user commit every dollar they have and leave the fee unpayable at
+    // settle — the fee is part of what the order costs them, so it is part of
+    // what gets held.
     legs: [
       { accountId: available, direction: "CREDIT", amountMicroUsd: amount },
       { accountId: locked, direction: "DEBIT", amountMicroUsd: amount },
@@ -212,22 +244,45 @@ export async function resolveIntent(
     return { ok: true, transferId: null };
   }
 
-  const amount = spentMicroUsd(intent);
+  // Everything reserved comes out of USER_LOCKED, fee included.
+  const reserved = reservedMicroUsd(intent);
+  const fee = feeOf(intent);
   const locked = await userAccount(intent.userId, "USER_LOCKED");
-  const counter = leftCustody(args.kind)
+  const left = leftCustody(args.kind);
+  const counter = left
     ? await externalWorldAccount(sellChainOf(intent))
     : await userAccount(intent.userId, "USER_AVAILABLE");
+
+  // ── THE FEE IS EARNED ONLY WHEN THE TRADE HAPPENS ──
+  // On settle the notional leaves custody and the fee becomes revenue: three
+  // legs, still balanced. On ABANDON / REFUND / STRAND the whole reservation —
+  // fee included — goes back to USER_AVAILABLE in two legs, because we did not
+  // perform the service. Charging for an order that never executed would be
+  // indefensible, and splitting the fee out on those paths would do exactly
+  // that.
+  const chargeFee = left && fee > 0n;
+  const legs = chargeFee
+    ? [
+        { accountId: locked, direction: "CREDIT" as const, amountMicroUsd: reserved },
+        { accountId: counter, direction: "DEBIT" as const, amountMicroUsd: reserved - fee },
+        {
+          accountId: await platformFeeAccount(intent.id),
+          direction: "DEBIT" as const,
+          amountMicroUsd: fee,
+        },
+      ]
+    : [
+        { accountId: locked, direction: "CREDIT" as const, amountMicroUsd: reserved },
+        { accountId: counter, direction: "DEBIT" as const, amountMicroUsd: reserved },
+      ];
 
   const res = await postTransfer({
     kind: args.kind,
     naturalKey: `intent:${intent.id}`,
     // ONE key for all four outcomes. See the header.
     idempotencyKey: unlockKey(intent.id),
-    metadata: { intentId: intent.id, outcome: args.kind },
-    legs: [
-      { accountId: locked, direction: "CREDIT", amountMicroUsd: amount },
-      { accountId: counter, direction: "DEBIT", amountMicroUsd: amount },
-    ],
+    metadata: { intentId: intent.id, outcome: args.kind, feeMicroUsd: fee.toString() },
+    legs,
   });
 
   if (res.status === "insufficient_funds") {
