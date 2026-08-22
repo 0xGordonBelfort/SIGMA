@@ -34,7 +34,12 @@ const ENV_RPC: Partial<Record<SigmaChain, string | undefined>> = {
  * an attack surface, not just a broken link.
  */
 const DEFAULT_RPC: Partial<Record<SigmaChain, string>> = {
-  base: "https://mainnet.base.org",
+  // NOT mainnet.base.org. It answers single reads fine, which is why it looked
+  // healthy, but under a burst it rate-limits hard — measured 5/12 concurrent
+  // reads succeeding, versus 12/12 here. That intermittency is worse than an
+  // outage: a swap quote reported "no liquidity" for a pair with two healthy
+  // pools, because the failed reads were indistinguishable from absent ones.
+  base: "https://base-rpc.publicnode.com",
   // NOT a dataseed node. See the header.
   bsc: "https://bsc-rpc.publicnode.com",
   robinhood: "https://rpc.mainnet.chain.robinhood.com",
