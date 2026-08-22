@@ -3,6 +3,7 @@ import { createPublicClient, http } from "viem";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
+import { priceTokenInUsd, type PriceEstimate } from "@/lib/execution/priceEvmToken";
 import { assetFor } from "@/lib/ledger/assets";
 import {
   CHAINS,
@@ -26,6 +27,17 @@ import {
 // pipeline. The live BALANCE still comes from the chain, because the intent
 // says what was bought, not what is still held after a sell or a transfer.
 //
+// ── VALUATION: AN ESTIMATE, REPORTED AS ONE ──
+// Each position carries `valueMicroUsd`, or NULL when it could not be valued —
+// never a zero. The response also carries a `totals` rollup with an explicit
+// `unvaluedCount`, because a caller that sums these into a headline MUST be able
+// to say "this figure excludes N positions". A total that quietly omits a
+// holding is worse than one that admits it is incomplete: it looks authoritative
+// and is wrong, and this branch has already shipped that bug once.
+//
+// The value is REALIZABLE (quoted at the actual position size, price impact
+// included), not a mid-market mark — see src/lib/execution/priceEvmToken.ts.
+//
 // ── WHY buyFilledRaw IS NOT USED ──
 // It is null on every FILLED row (a known gap: the watcher concludes FILLED
 // from provider status without recording the delivered amount). Reading
@@ -42,6 +54,17 @@ const ERC20 = [
   { type: "function", name: "symbol", stateMutability: "view",
     inputs: [], outputs: [{ type: "string" }] },
 ] as const;
+
+/** Turn a price result into the two wire fields, so every call site shapes an
+ *  unknown value identically. A failure NEVER becomes 0 here. */
+function valueFields(p: PriceEstimate) {
+  return p.ok
+    ? { valueMicroUsd: p.estimateMicroUsd.toString(), valueUnavailable: undefined }
+    : {
+        valueMicroUsd: null,
+        valueUnavailable: { reason: p.reason, detail: p.detail },
+      };
+}
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -76,10 +99,40 @@ export async function GET() {
 
   const positions = [];
   for (const { chain, token, firstBought } of seen.values()) {
-    const owner = wallets.find(
-      (w) => w.caip2 === CHAINS[chain].caip2 && w.isPrimary
-    )?.address;
-    if (!owner) continue;
+    // ── A DROPPED CHAIN IS A LIE THE ROLLUP CANNOT SEE ──
+    // This used to `continue` when no wallet on the chain was marked primary,
+    // pushing no row at all — so the holding appeared in neither valuedCount
+    // nor unvaluedCount, and the headline rendered "nothing is missing" while
+    // omitting an entire chain. Wallet rows are CREATED with isPrimary false
+    // and only promoted by a conditional UPDATE that no-ops when a primary
+    // already exists (api/wallets/link/route.ts:160-179), and a row with
+    // isPrimary=false exists in production data today — so this is reachable,
+    // not theoretical.
+    //
+    // Prefer the primary, fall back to any wallet we hold on that chain, and if
+    // there is genuinely none, DISCLOSE it rather than vanish it.
+    const onChain = wallets.filter((w) => w.caip2 === CHAINS[chain].caip2);
+    const owner = (onChain.find((w) => w.isPrimary) ?? onChain[0])?.address;
+    if (!owner) {
+      positions.push({
+        chain,
+        chainLabel: CHAINS[chain].label,
+        token,
+        symbol: null,
+        decimals: null,
+        balanceRaw: null,
+        valueMicroUsd: null,
+        valueUnavailable: {
+          reason: "NO_WALLET" as const,
+          detail: `You bought this on ${CHAINS[chain].label}, but no wallet on that chain is linked to your account, so its balance cannot be read.`,
+        },
+        firstBought: firstBought.toISOString(),
+        kind: "token" as const,
+        sellable: false,
+        reason: `No ${CHAINS[chain].label} wallet is linked, so this cannot be read or sold.`,
+      });
+      continue;
+    }
 
     const stable = assetFor(chain);
     // The chain's own stablecoin is the BALANCE, not a position — buying USDC
@@ -98,7 +151,9 @@ export async function GET() {
       try {
         const bal = await client.getBalance({ address: owner as `0x${string}` });
         if (bal <= 0n) continue;
+        const priced = await priceTokenInUsd({ chain, token, amountRaw: bal });
         positions.push({
+          ...valueFields(priced),
           chain,
           chainLabel: CHAINS[chain].label,
           token,
@@ -118,6 +173,11 @@ export async function GET() {
           symbol: CHAINS[chain].nativeSymbol,
           decimals: null,
           balanceRaw: null,
+          valueMicroUsd: null,
+          valueUnavailable: {
+            reason: "BALANCE_UNREADABLE" as const,
+            detail: `Could not read ${CHAINS[chain].label} to value this.`,
+          },
           firstBought: firstBought.toISOString(),
           kind: "gas" as const,
           sellable: false,
@@ -144,7 +204,13 @@ export async function GET() {
         address: token as `0x${string}`, abi: ERC20, functionName: "symbol",
       })) as string;
 
+      // Safe inside this try only because priceTokenInUsd is total — it
+      // returns `ok: false` and never rejects. If that ever changes, a pricing
+      // failure would land in the catch below and rewrite a balance we read
+      // perfectly well as "UNREADABLE".
+      const priced = await priceTokenInUsd({ chain, token, amountRaw: balance });
       positions.push({
+        ...valueFields(priced),
         chain,
         chainLabel: CHAINS[chain].label,
         token,
@@ -170,6 +236,11 @@ export async function GET() {
         symbol: null,
         decimals: null,
         balanceRaw: null,
+        valueMicroUsd: null,
+        valueUnavailable: {
+          reason: "BALANCE_UNREADABLE" as const,
+          detail: `Could not read ${CHAINS[chain].label} to value this.`,
+        },
         firstBought: firstBought.toISOString(),
         kind: "token" as const,
         sellable: false,
@@ -178,5 +249,37 @@ export async function GET() {
     }
   }
 
-  return NextResponse.json({ positions });
+  // ── THE ROLLUP A HEADLINE NEEDS ──
+  // valuedMicroUsd is the sum of what we COULD value. unvaluedCount is the
+  // number of real holdings not in that sum. A caller must show both, or show
+  // neither — the sum alone reads as a complete net worth when it is not.
+  let valued = 0n;
+  let sellable = 0n;
+  let valuedCount = 0;
+  let unvaluedCount = 0;
+  for (const p of positions) {
+    if (p.valueMicroUsd != null) {
+      valued += BigInt(p.valueMicroUsd);
+      // ── NOT ALL VALUE CAN BE TURNED BACK INTO MONEY ──
+      // The gas token is priced and counted (it IS the user's money and belongs
+      // in net worth), but it is deliberately unsellable — selling it strands
+      // them with no way to pay for any exit. Splitting the sum lets a surface
+      // say "worth $X, of which $Y you can actually get out" instead of
+      // implying the whole figure is liquid.
+      if (p.sellable) sellable += BigInt(p.valueMicroUsd);
+      valuedCount++;
+    } else {
+      unvaluedCount++;
+    }
+  }
+
+  return NextResponse.json({
+    positions,
+    totals: {
+      valuedMicroUsd: valued.toString(),
+      sellableMicroUsd: sellable.toString(),
+      valuedCount,
+      unvaluedCount,
+    },
+  });
 }
