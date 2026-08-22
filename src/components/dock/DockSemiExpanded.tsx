@@ -5817,8 +5817,12 @@ function DockTokenSemiRedesign({
               <span
                 className="font-black leading-none select-none text-white"
                 style={{
-                  fontSize: 34,
+                  fontSize: 27,
                   lineHeight: 1,
+                  // σ is an x-height glyph: its ink sits ~0.11em below the
+                  // em-box centre, so lift it to centre the INK, not the box
+                  // (measured 2.94px low at 27px before this nudge).
+                  transform: "translate(0.25px, -0.11em)",
                   fontFamily:
                     "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
                 }}
