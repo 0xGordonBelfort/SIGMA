@@ -64,6 +64,12 @@ const DLN_STATS_API = "https://stats-api.dln.trade/api";
  */
 export function solanaRpcUrl(): string {
   return (
+    // A DEDICATED MAINNET VARIABLE, FIRST.
+    // SOLANA_RPC_URL is pinned to DEVNET in .env for the app's own DEX, so the
+    // mainnet-only paths cannot simply share it — and telling an operator to
+    // flip it to mainnet would silently break the DEX instead. Set
+    // SOLANA_MAINNET_RPC_URL and both clusters coexist.
+    process.env.SOLANA_MAINNET_RPC_URL ??
     process.env.SOLANA_RPC_URL ??
     process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
     "https://api.mainnet-beta.solana.com"
