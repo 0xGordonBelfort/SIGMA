@@ -167,7 +167,7 @@ export function PrimaryWalletCard({
       {!readOnly && (
         <div className="grid grid-cols-2 gap-2">
           <BalanceTile
-            label="USDC"
+            label="USD Balance"
             value={ledgerUsd}
             precision={2}
             accent="emerald"

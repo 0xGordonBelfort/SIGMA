@@ -241,7 +241,7 @@ export function PortfolioView({
   // Allocation segments (percent of net worth), legend order.
   const segments = [
     { key: "tokens" as const, label: "Tokens", usd: tokensUsd },
-    { key: "liquid" as const, label: "SOL/USDC", usd: liquidUsd },
+    { key: "liquid" as const, label: "USD + SOL", usd: liquidUsd },
     { key: "lp" as const, label: "LP", usd: lpUsd },
     { key: "diamonds" as const, label: "Diamonds", usd: diamondsUsd },
   ].map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
@@ -413,7 +413,7 @@ export function PortfolioView({
       {/* ── KPI tiles ── */}
       <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
-          label="Liquid · SOL+USDC"
+          label="Liquid · USD + SOL"
           // NEVER render a confident $0 over a read that failed or has not
           // landed. A zero and an unknown look identical to a user, and the
           // conclusion they draw from a zero is "my money is gone" — which is

@@ -175,7 +175,7 @@ export function WelcomeScreen({
               is the default state for a brand-new wallet. */}
           <div className="flex items-center gap-2">
             <BalancePill
-              label="USDC"
+              label="USD Balance"
               value={ledgerUsd}
               precision={2}
             />
