@@ -27,7 +27,6 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { CrossChainPositions } from "./CrossChainPositions";
 import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST_BY_TIER, VAULT_COST_MAX } from "@/lib/diamonds/vault";
@@ -615,7 +614,6 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
           ))}
         </div>
       )}
-      <CrossChainPositions />
     </section>
   );
 }

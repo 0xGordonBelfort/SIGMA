@@ -30,6 +30,7 @@ import { useQuickBuyTrade } from "@/lib/execution/useQuickBuyTrade";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
 import { CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { encodeFunctionData } from "viem";
+import { notFound } from "next/navigation";
 
 // ── ONE-OFF RECOVERY: WETH -> USDC on Base ─────────────────────────────────
 // Not product code. The real "sell a token back to balance" path is §3.8's EVM
@@ -88,6 +89,15 @@ const TARGETS = {
 type TargetName = keyof typeof TARGETS;
 
 export default function XChainTestPage() {
+  // ── DEV ONLY. THIS PAGE SPENDS REAL MONEY. ──
+  // It drives useQuickBuyTrade and useWithdraw against MAINNET: a cross-chain
+  // buy and a withdrawal, both with real funds. It shipped ungated, so any
+  // signed-in user — a beta tester, an investor clicking around — could reach
+  // /xchain-test in production and move money through a debug harness.
+  //
+  // Same guard the repo's other dev-only routes use (trade-view-v2/page.tsx:29).
+  if (process.env.NODE_ENV !== "development") notFound();
+
   const [targetName, setTargetName] = useState<TargetName>("native ETH (gas)");
   const TARGET = TARGETS[targetName];
   const trade = useQuickBuyTrade(TARGET);
