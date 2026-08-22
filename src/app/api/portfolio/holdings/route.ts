@@ -12,6 +12,7 @@ import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { getConnection } from "@/lib/solanaConfig";
 import { prisma } from "@/lib/prisma";
 import type { TokenHoldingVM } from "@/lib/portfolio/types";
+import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 
 export const runtime = "nodejs";
 
@@ -38,24 +39,28 @@ function tintFor(mint: string): string {
 }
 
 export async function GET(req: Request) {
-  const owner = new URL(req.url).searchParams.get("owner");
-  if (!owner) {
-    return NextResponse.json({ error: "MISSING_OWNER" }, { status: 400 });
+  // The subject is the signed-in ACCOUNT, not a client-supplied address — see
+  // src/lib/portfolio/owners.ts for why the total was previously incoherent.
+  const res_ = await resolvePortfolioOwners(req);
+  if (!res_.ok) {
+    return NextResponse.json({ error: res_.error }, { status: res_.status });
   }
-  let ownerPk: PublicKey;
-  try {
-    ownerPk = new PublicKey(owner);
-  } catch {
-    return NextResponse.json({ error: "INVALID_OWNER" }, { status: 400 });
+  const owners = res_.owners;
+  if (owners.length === 0) {
+    return NextResponse.json({ tokens: [] });
   }
 
   // 1. Enumerate the wallet's SPL token accounts and sum balances per mint.
   let held: Map<string, number>;
   try {
-    const res = await getConnection().getParsedTokenAccountsByOwner(ownerPk, {
+    held = new Map();
+    // Accumulating every wallet into ONE map is what makes a user with two
+    // wallets see one holding rather than two halves — or, worse, only the
+    // half that happened to be connected.
+    for (const owner of owners) {
+    const res = await getConnection().getParsedTokenAccountsByOwner(new PublicKey(owner), {
       programId: TOKEN_PROGRAM_ID,
     });
-    held = new Map();
     for (const acc of res.value) {
       const info = acc.account.data.parsed?.info;
       const mint = info?.mint;
@@ -63,6 +68,7 @@ export async function GET(req: Request) {
       if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
         held.set(mint, (held.get(mint) ?? 0) + amt);
       }
+    }
     }
   } catch (e) {
     console.error("[portfolio/holdings] RPC failed:", e);

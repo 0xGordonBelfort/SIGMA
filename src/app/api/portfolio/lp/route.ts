@@ -13,6 +13,7 @@ import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { DEX_PROGRAM_ID, deriveDexPool } from "@/lib/solana/dexPrograms";
 import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 import type { LpPositionVM } from "@/lib/portfolio/types";
+import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 
 export const runtime = "nodejs";
 
@@ -26,15 +27,14 @@ function tintFor(s: string): string {
 }
 
 export async function GET(req: Request) {
-  const owner = new URL(req.url).searchParams.get("owner");
-  if (!owner) {
-    return NextResponse.json({ error: "MISSING_OWNER" }, { status: 400 });
+  // Subject = the signed-in ACCOUNT. See src/lib/portfolio/owners.ts.
+  const res_ = await resolvePortfolioOwners(req);
+  if (!res_.ok) {
+    return NextResponse.json({ error: res_.error }, { status: res_.status });
   }
-  let ownerPk: PublicKey;
-  try {
-    ownerPk = new PublicKey(owner);
-  } catch {
-    return NextResponse.json({ error: "INVALID_OWNER" }, { status: 400 });
+  const owners = res_.owners;
+  if (owners.length === 0) {
+    return NextResponse.json({ lpPositions: [] });
   }
 
   const launches = await prisma.tokenLaunch.findMany({
@@ -57,11 +57,15 @@ export async function GET(req: Request) {
       );
 
       // Wallet's LP-token balance.
-      const bal = await conn.getParsedTokenAccountsByOwner(ownerPk, { mint: lpMint });
+      // One position per pool, summed across the account's wallets — two
+      // wallets in the same pool is one LP position, not two.
       let walletLp = 0n;
-      for (const acc of bal.value) {
-        const raw = acc.account.data.parsed?.info?.tokenAmount?.amount;
-        if (typeof raw === "string") walletLp += BigInt(raw);
+      for (const owner of owners) {
+        const bal = await conn.getParsedTokenAccountsByOwner(new PublicKey(owner), { mint: lpMint });
+        for (const acc of bal.value) {
+          const raw = acc.account.data.parsed?.info?.tokenAmount?.amount;
+          if (typeof raw === "string") walletLp += BigInt(raw);
+        }
       }
       if (walletLp === 0n) continue;
 
