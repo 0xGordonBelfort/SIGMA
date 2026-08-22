@@ -39,7 +39,8 @@
     "check:gas": "tsx scripts/check-gas-config.ts",
     "preflight:multichain": "tsx scripts/preflight-multichain.ts",
     "verify:withdrawals": "tsx scripts/verify-withdrawal-chains.ts",
-    "verify:network": "tsx scripts/verify-network-readiness.ts"
+    "verify:network": "tsx scripts/verify-network-readiness.ts",
+    "verify:fees": "tsx scripts/verify-fee-invariants.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
