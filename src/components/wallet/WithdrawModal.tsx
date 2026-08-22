@@ -226,8 +226,14 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   // preflight with a raw RPC error, so gate the CTA with a readable
   // reason instead. The larger create-the-recipient's-ATA rent case is
   // checked in send() where we actually probe whether the ATA exists.
-  const usdcFeeShort =
-    token === "USDC" && (wallet.solBalance ?? 0) < USDC_FEE_FLOOR_SOL;
+  // ── NOT gated on wallet.solBalance any more ──
+  // That read comes from solanaConfig.ts, which is network-aware and DEFAULTS
+  // TO DEVNET, so it is 0 for a user holding real mainnet SOL — it blocked
+  // every USDC withdrawal with "you need SOL in this wallet". The fee and the
+  // recipient's account rent are now checked SERVER-side in
+  // /api/withdrawals, which can see the right network, and surface as
+  // INSUFFICIENT_SOL_FOR_FEE before anything is locked.
+  const usdcFeeShort = false;
 
   const canReview =
     wallet.ready &&
@@ -271,28 +277,10 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const sendViaLedger = useCallback(async () => {
     setError(null);
 
-    // ── PRE-FLIGHT: the recipient's account rent, checked BEFORE we lock ──
-    // The server builds an idempotent ATA-create into the transfer, and the
-    // SENDER pays that rent (~0.00204 SOL). Without this probe a first-time
-    // recipient turns into an opaque broadcast rejection AFTER the balance has
-    // been locked. The old client-side branch warned about this; routing
-    // through the ledger must not lose it.
-    try {
-      const recipientPk = new PublicKey(recipient.trim());
-      const recipientAta = getAssociatedTokenAddressSync(USDC_MINT, recipientPk);
-      const info = await connection.getAccountInfo(recipientAta, "confirmed");
-      if (info === null && (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL) {
-        setError(
-          "The recipient doesn't hold USDC yet, so this withdrawal must also create their USDC account (~0.002 SOL rent, paid by you). You need at least 0.0021 SOL in this wallet to cover it."
-        );
-        setStep("review");
-        return;
-      }
-    } catch {
-      // An RPC hiccup is not evidence the account is missing. Fall through and
-      // let the server build it idempotently, exactly as before.
-    }
-
+    // The recipient's account rent and the network fee are checked SERVER-side
+    // now (see /api/withdrawals). The client cannot do it: wallet.solBalance is
+    // a devnet read. The server refuses with INSUFFICIENT_SOL_FOR_FEE BEFORE
+    // taking a lock, and that message is mapped below.
     setStep("sending");
     // Dollars → integer micro-USD. Never a float across this boundary: the
     // ledger's unit is integer µUSD and a float round-trip is how an
@@ -324,6 +312,8 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       LEDGER_UNHEALTHY:
         "Withdrawals are paused while an internal consistency check is investigated. Your funds are safe.",
       NO_WALLET_ON_CHAIN: "No Sigma wallet on that chain yet.",
+      INSUFFICIENT_SOL_FOR_FEE:
+        "You need a small amount of SOL in this wallet to pay the network fee.",
       INVALID_DESTINATION: "That does not look like a valid Solana address.",
     };
     setError(friendly[res.error] ?? res.detail ?? res.error);
