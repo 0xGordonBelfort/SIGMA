@@ -34,13 +34,35 @@ const ENV_RPC: Partial<Record<SigmaChain, string | undefined>> = {
  * an attack surface, not just a broken link.
  */
 const DEFAULT_RPC: Partial<Record<SigmaChain, string>> = {
-  // NOT mainnet.base.org. It answers single reads fine, which is why it looked
-  // healthy, but under a burst it rate-limits hard — measured 5/12 concurrent
-  // reads succeeding, versus 12/12 here. That intermittency is worse than an
-  // outage: a swap quote reported "no liquidity" for a pair with two healthy
-  // pools, because the failed reads were indistinguishable from absent ones.
-  base: "https://base-rpc.publicnode.com",
-  // NOT a dataseed node. See the header.
+  // ── THIS ENDPOINT HAS NOW FAILED TWICE, DIFFERENTLY. READ BOTH. ──
+  // mainnet.base.org answers single reads fine but rate-limits bursts —
+  // measured 5/12 concurrent reads succeeding — and a swap quote consequently
+  // reported "no liquidity" for a pair with two healthy pools.
+  //
+  // So this was moved to base-rpc.publicnode.com, which does 12/12. That fixed
+  // the burst and broke the deposit watcher: publicnode refuses eth_getLogs
+  // over anything but a recent window with "Archive requests require a personal
+  // token". Base deposits stopped being credited for 14.6 hours (cursor stuck
+  // 26,195 blocks back) before anyone noticed.
+  //
+  // The trap is the shape of that failure, not the failure itself: publicnode
+  // serves the query fine WHILE the watcher is current, and refuses exactly the
+  // deep range needed to catch up. Once you fall behind you cannot recover.
+  //
+  // drpc.org is the only candidate that passes BOTH workloads. Verified against
+  // the founder's real Base deposit rather than an empty range:
+  //   burst              12/12 concurrent reads
+  //   filtered getLogs   FOUND the deposit — 5.104766 USDC — over a range
+  //                      publicnode refused outright
+  //
+  // TO REPLACE THIS: probe a FILTERED eth_getLogs over an OLD range, and check
+  // it returns a log you already know exists. An unfiltered probe just measures
+  // result-set limits and tells you nothing (it misled me twice today).
+  base: "https://base.drpc.org",
+  // NOT a dataseed node. See the header. Still publicnode: BSC is CURRENT and
+  // serving filtered getLogs today. But it is one outage away from Base's trap
+  // above — if this cursor ever falls behind, expect the same archive refusal
+  // and move it to bsc.drpc.org.
   bsc: "https://bsc-rpc.publicnode.com",
   robinhood: "https://rpc.mainnet.chain.robinhood.com",
 };
