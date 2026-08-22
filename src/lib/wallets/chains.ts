@@ -31,6 +31,8 @@ type ChainMeta = {
   /** EVM chain id; null on Solana. */
   readonly evmChainId: number | null;
   readonly label: string;
+  /** The gas token's ticker. See EVM_NATIVE_TOKENS below for why this matters. */
+  readonly nativeSymbol: string;
 };
 
 // ⚠︎ UNVERIFIED: the Solana mainnet genesis hash below is transcribed, not
@@ -47,6 +49,7 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     privyChainType: "solana",
     evmChainId: null,
     label: "Solana",
+    nativeSymbol: "SOL",
   },
   base: {
     caip2: "eip155:8453",
@@ -54,6 +57,7 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     privyChainType: "ethereum",
     evmChainId: 8453,
     label: "Base",
+    nativeSymbol: "ETH",
   },
   bsc: {
     caip2: "eip155:56",
@@ -61,6 +65,7 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     privyChainType: "ethereum",
     evmChainId: 56,
     label: "BNB Chain",
+    nativeSymbol: "BNB",
   },
   // Robinhood Chain — Arbitrum Orbit L2, mainnet since 2026-07-01.
   // VERIFIED against the chain itself, not a docs page:
@@ -76,8 +81,29 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     privyChainType: "ethereum",
     evmChainId: 4663,
     label: "Robinhood Chain",
+    nativeSymbol: "ETH",
   },
 } as const;
+
+// ── THE NATIVE TOKEN IS NOT AN ERC20, AND IT IS NOT A ZERO BALANCE ──
+// Intent rails denote "the chain's own coin" with a sentinel address, and a
+// real FILLED row in this database carries 0x0000…0000 on Base — the ETH
+// bought to pay gas. Calling balanceOf() on that sentinel does not revert
+// cleanly; it returns empty calldata ("0x"), which viem raises as a decode
+// failure. Any caller that treats a failed read as "no balance" therefore
+// erases a genuine holding, and any caller that reports it as an error tells
+// the user their money is unreadable when it is sitting right there.
+//
+// Both sentinels are accepted because the two conventions coexist in the wild
+// and the cost of missing one is silently mis-reporting somebody's funds.
+export const EVM_NATIVE_TOKENS: readonly string[] = [
+  "0x0000000000000000000000000000000000000000",
+  "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+];
+
+export function isNativeEvmToken(address: string): boolean {
+  return EVM_NATIVE_TOKENS.includes(address.toLowerCase());
+}
 
 /** Every EVM chain we provision an address on. */
 export const EVM_CHAINS: readonly SigmaChain[] = ["base", "bsc", "robinhood"];
