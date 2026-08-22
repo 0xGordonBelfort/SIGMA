@@ -74,10 +74,25 @@ export async function GET() {
     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
   }
 
+  // ── FILLED IS NOT THE ONLY STATE THAT LEAVES A USER HOLDING SOMETHING ──
+  // A PARTIAL means the bridge delivered but the destination swap did not: the
+  // ledger is square (the stablecoin genuinely left custody) and the user is
+  // holding the INTERMEDIATE asset on the far side instead of what they bought.
+  // Their dollars are gone and, until now, nothing in the app showed where the
+  // value went. NEEDS_REVIEW is worse still — the rail failed and WHERE the
+  // money ended up is unknown.
+  //
+  // Both are money the user paid for. Reading only FILLED meant the app could
+  // show a confident, complete-looking list of holdings while silently omitting
+  // the one case where a person most needs to see something.
   const [intents, wallets] = await Promise.all([
     prisma.crossChainIntent.findMany({
-      where: { userId: user.id, state: "FILLED" },
-      select: { buyCaip2: true, buyToken: true, createdAt: true },
+      where: { userId: user.id, state: { in: ["FILLED", "PARTIAL", "NEEDS_REVIEW"] } },
+      select: {
+        state: true, buyCaip2: true, buyToken: true, createdAt: true,
+        strandedCaip2: true, strandedToken: true, strandedRaw: true,
+        notionalMicroUsd: true, id: true,
+      },
       orderBy: { createdAt: "desc" },
     }),
     prisma.wallet.findMany({
@@ -86,21 +101,66 @@ export async function GET() {
     }),
   ]);
 
-  // One entry per (chain, token) — a user who bought the same token three
-  // times holds ONE position, not three.
-  const seen = new Map<string, { chain: SigmaChain; token: string; firstBought: Date }>();
+  const positions = [];
+
+  // ── NEEDS_REVIEW: PAID FOR, WHEREABOUTS UNKNOWN ──
+  // There is no chain and no token to read, because that is exactly what is not
+  // known. Emitting nothing would be the one dishonest option: the user paid.
+  // It is surfaced with no balance and no value, which puts it in unvaluedCount
+  // and forces the headline to disclose it.
   for (const i of intents) {
-    const chain = chainForCaip2(i.buyCaip2);
-    if (!chain || chain === "solana") continue; // Solana positions are the existing DEX's job
-    const key = `${chain}:${i.buyToken.toLowerCase()}`;
-    const prev = seen.get(key);
-    if (!prev || i.createdAt < prev.firstBought) {
-      seen.set(key, { chain, token: i.buyToken.toLowerCase(), firstBought: i.createdAt });
-    }
+    if (i.state !== "NEEDS_REVIEW") continue;
+    const chain = chainForCaip2(i.strandedCaip2 ?? i.buyCaip2) ?? "base";
+    positions.push({
+      chain,
+      chainLabel: CHAINS[chain].label,
+      token: i.strandedToken ?? i.buyToken,
+      symbol: null,
+      decimals: null,
+      balanceRaw: null,
+      valueMicroUsd: null,
+      valueUnavailable: {
+        reason: "UNDER_REVIEW" as const,
+        detail: `A $${(Number(i.notionalMicroUsd) / 1e6).toFixed(2)} order failed in a way that left it unclear where the funds ended up. It is being investigated — nothing further is charged, and this is not a valuation of zero.`,
+      },
+      firstBought: i.createdAt.toISOString(),
+      kind: "review" as const,
+      sellable: false,
+      reason: "This order is under review — support can see it too.",
+    });
   }
 
-  const positions = [];
-  for (const { chain, token, firstBought } of seen.values()) {
+  // One entry per (chain, token) — a user who bought the same token three
+  // times holds ONE position, not three.
+  const seen = new Map<
+    string,
+    { chain: SigmaChain; token: string; firstBought: Date; stranded: boolean }
+  >();
+  for (const i of intents) {
+    if (i.state === "NEEDS_REVIEW") continue; // already emitted above
+    const stranded = i.state === "PARTIAL";
+    // A PARTIAL's holding is the asset it got STUCK as, which is generally not
+    // the token that was ordered. Keying on buyToken would look up a balance
+    // the user does not have and report the position as gone.
+    const caip2 = stranded ? (i.strandedCaip2 ?? i.buyCaip2) : i.buyCaip2;
+    const rawToken = stranded ? (i.strandedToken ?? i.buyToken) : i.buyToken;
+    const chain = chainForCaip2(caip2);
+    if (!chain || chain === "solana") continue; // Solana positions are the existing DEX's job
+    const key = `${chain}:${rawToken.toLowerCase()}`;
+    const prev = seen.get(key);
+    if (!prev || i.createdAt < prev.firstBought) {
+      seen.set(key, {
+        chain,
+        token: rawToken.toLowerCase(),
+        firstBought: i.createdAt,
+        // Sticky: if ANY intent left this holding stranded, say so.
+        stranded: stranded || (prev?.stranded ?? false),
+      });
+    } else if (stranded && prev) {
+      prev.stranded = true;
+    }
+  }
+  for (const { chain, token, firstBought, stranded } of seen.values()) {
     // ── A DROPPED CHAIN IS A LIE THE ROLLUP CANNOT SEE ──
     // This used to `continue` when no wallet on the chain was marked primary,
     // pushing no row at all — so the holding appeared in neither valuedCount
@@ -220,11 +280,12 @@ export async function GET() {
         decimals,
         balanceRaw: balance.toString(),
         firstBought: firstBought.toISOString(),
-        kind: "token" as const,
+        kind: stranded ? ("stranded" as const) : ("token" as const),
         /** Robinhood has no Uniswap deployment — the UI must not offer Sell. */
         sellable: chain !== "robinhood",
-        reason:
-          chain === "robinhood"
+        reason: stranded
+          ? `Your order bridged but the final swap didn't run, so you're holding this on ${CHAINS[chain].label} instead of what you ordered. Selling it back to your balance is the fastest way out.`
+          : chain === "robinhood"
             ? "No exchange has deployed on Robinhood Chain yet, so there is nothing here to sell into."
             : undefined,
       });
