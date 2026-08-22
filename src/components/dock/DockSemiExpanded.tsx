@@ -3975,7 +3975,7 @@ function DockDevAuditBody({
                   {/* Thesis magnifier sits LEFT of the bubble's YES/NO chip on
                       its middle row (founder round 29). */}
                   {m.description?.trim() && (
-                    <span className="absolute right-[90px] top-[57px] z-10">
+                    <span className="absolute right-[98px] top-[57px] z-10">
                       <DockThesisPeek text={m.description.trim()} align="left" />
                     </span>
                   )}
