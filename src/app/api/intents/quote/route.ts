@@ -38,6 +38,10 @@ import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 // The response is exactly what useSignAndSubmit() consumes. This route does
 // NOT sign, and it does not broadcast.
 
+/** Control-flow marker so the rent check can opt out without the catch below
+ *  mistaking that for an RPC failure. */
+class SkipRentCheck extends Error {}
+
 const MAX_SLIPPAGE_BPS = 1_000; // 10%, matching Quick Buy's own clamp
 // ── 30s WAS SHORTER THAN THE HUMAN STEP IT HAS TO OUTLAST ──
 // Privy's signing modal does not resolve when the user approves: it shows a
@@ -249,11 +253,23 @@ export async function POST(req: Request) {
   // the user's dollars to USER_LOCKED — they would watch their balance drop and
   // the trade fail, for a reason no message explained. The withdrawal path
   // learned this first (withdrawals/route.ts:365); this is the same guard.
+  //
+  // Scoped to a Solana sell side. It reads a SOLANA address and a SOLANA rent
+  // cost, so on an EVM source it would be both meaningless and fatal:
+  // new PublicKey() on a 0x address throws, the catch below turns that into a
+  // 503, and every quote would fail. `sellChain` is hardcoded to solana today,
+  // but this guard must not be what breaks the day that changes.
   const requiredLamports = 21_000_000n; // 0.021 SOL — measured max + headroom
   try {
+    if (sellChain !== "solana") throw new SkipRentCheck();
     const connection = new Connection(solanaRpcUrl(), "confirmed");
     const senderLamports = BigInt(
-      await connection.getBalance(new PublicKey(sender), "confirmed")
+      // sender is a ResolvedWallet, NOT a string. Passing the object here threw
+      // "Assertion failed" at runtime — PublicKey's PublicKeyInitData union is
+      // wide enough that the compiler accepted it — and the catch below dressed
+      // that up as a 503, so every cross-chain quote failed from the moment this
+      // guard shipped. A pre-flight check must never be the thing that blocks.
+      await connection.getBalance(new PublicKey(sender.address), "confirmed")
     );
     if (senderLamports < requiredLamports) {
       return NextResponse.json(
@@ -271,6 +287,9 @@ export async function POST(req: Request) {
       );
     }
   } catch (e) {
+    if (e instanceof SkipRentCheck) {
+      // Not a Solana source — nothing to check, and nothing to report.
+    } else {
     // Could not ASK. That is not "they have no SOL" — refuse to guess in either
     // direction, and say which it is. Proceeding would risk the very
     // lock-then-fail this guard exists to prevent.
@@ -283,6 +302,7 @@ export async function POST(req: Request) {
       },
       { status: 503 }
     );
+    }
   }
 
   const slippageBps = Math.min(
