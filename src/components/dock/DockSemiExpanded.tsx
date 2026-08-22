@@ -2919,9 +2919,12 @@ const DECK_BUBBLE =
 function DockDevAudit({
   token,
   probe,
+  following,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
+  /** The modal's lifted follow truth — the reminder bell is follow-gated. */
+  following: boolean;
 }) {
   // The DEX drawer's exact provider recipe: demo ledger, local settles.
   return (
@@ -2929,7 +2932,7 @@ function DockDevAudit({
       initialSolBalance={demoDiamondMarket().solBalance}
       onchainLive={false}
     >
-      <DockDevAuditBody token={token} probe={probe} />
+      <DockDevAuditBody token={token} probe={probe} following={following} />
     </DiamondAccountProvider>
   );
 }
@@ -2937,9 +2940,11 @@ function DockDevAudit({
 function DockDevAuditBody({
   token,
   probe,
+  following,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
+  following: boolean;
 }) {
   const l = token.launch;
   const c = token.creator;
@@ -2954,6 +2959,60 @@ function DockDevAuditBody({
   const holders = useTv2Holders(l.mint);
   const devPct = holders.rows.find((r) => r.isDev)?.supplyPct ?? null;
   const account = useDiamondAccount();
+  // Watchlist stars (founder round 28) — the dock tile's own favorites
+  // store, plus the app's ONE diamond bus for the star float + burst
+  // (glyph "star" is the bus's native star float).
+  const favorites = useLocalFavorites();
+  const rewards = useDiamondRewards();
+  const starRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const toggleWatch = (mint: string) => {
+    const nowOn = favorites.toggle(mint);
+    if (nowOn) {
+      const rect = starRefs.current.get(mint)?.getBoundingClientRect() ?? null;
+      if (rect)
+        rewards?.rewardFromHeart({
+          heartRect: rect,
+          diamondRect: null,
+          creatorRect: null,
+          amount: 1,
+          glyph: "star",
+        });
+    }
+    flashItemToast(nowOn ? "Added to your watchlist" : "Removed from your watchlist");
+  };
+  // Reminder bell (founder round 28) — the profile header's follow-gated
+  // PATCH (notifyOn) on the follow row; demo cohort toggles locally.
+  const [remind, setRemind] = useState(false);
+  const [remindBusy, setRemindBusy] = useState(false);
+  const toggleRemind = async () => {
+    if (!handle || remindBusy) return;
+    if (!following) {
+      flashItemToast("Follow this account first to set up reminders.");
+      return;
+    }
+    const next = !remind;
+    setRemind(next);
+    if (probe?.fixture) return;
+    setRemindBusy(true);
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(handle)}/follow`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ notifyOn: next ? "POSTS" : "NONE" }),
+      });
+      if (!res.ok) {
+        setRemind(!next);
+        flashItemToast(
+          res.status === 401 ? "Sign in to set reminders." : "Couldn't save that reminder."
+        );
+      }
+    } catch {
+      setRemind(!next);
+      flashItemToast("Couldn't reach Sigma. Try again.");
+    } finally {
+      setRemindBusy(false);
+    }
+  };
   // Row menus — the live list wiring (RecentTradesBody's), hooks at this
   // level, {composer}{dmModal} rendered once at the root.
   const { openQuote, repost, openReact, composer } = useTokenQuote();
@@ -3606,7 +3665,8 @@ function DockDevAuditBody({
               {" · "}creator of ${l.ticker}
             </div>
           </div>
-          {/* The audit's headline honesty stat rides the top-right. */}
+          {/* The audit's headline honesty stat rides the top-right, with the
+              reminder bell (rounded-square border) beside it. */}
           {devPct != null && (
             <span
               className="shrink-0 rounded-md border border-ink-700 bg-ink-900/70 px-2 py-1 text-[11px] font-extrabold tabular-nums text-green-300"
@@ -3614,6 +3674,24 @@ function DockDevAuditBody({
             >
               holds {devPct.toFixed(2)}% of ${l.ticker}
             </span>
+          )}
+          {handle && (
+            <button
+              type="button"
+              onClick={() => void toggleRemind()}
+              aria-pressed={remind}
+              aria-label={remind ? "Reminders on — tap to turn off" : "Remind me about this creator"}
+              title={remind ? "Reminders on" : "Remind me"}
+              data-testid="dock-semi-audit-bell"
+              className={cn(
+                "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                remind
+                  ? "border-green-300 bg-green-400/20 text-green-300"
+                  : "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <Bell size={14} fill={remind ? "currentColor" : "none"} />
+            </button>
           )}
         </div>
         <div className="mt-2.5 flex items-end justify-between gap-3">
@@ -3677,7 +3755,7 @@ function DockDevAuditBody({
           </DockSectionLabel>
           {data && data.holdings.length > 0 ? (
             <div className={cn("mt-1.5", CARD)}>
-              {data.holdings.map((h, i) => {
+              {data.holdings.map((h) => {
                 const held = h.launch;
                 const isThis = h.vm.mint === l.mint;
                 const up = h.vm.change24hPct >= 0;
@@ -3687,7 +3765,33 @@ function DockDevAuditBody({
                     className={cn(LB_ROW, isThis && "bg-green-500/[0.05]")}
                     data-testid="dock-semi-audit-holding"
                   >
-                    <span className={LB_RANK}>{i + 1}.</span>
+                    <button
+                      type="button"
+                      ref={(el) => {
+                        if (el) starRefs.current.set(h.vm.mint, el);
+                        else starRefs.current.delete(h.vm.mint);
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleWatch(h.vm.mint);
+                      }}
+                      aria-pressed={favorites.has(h.vm.mint)}
+                      aria-label={
+                        favorites.has(h.vm.mint)
+                          ? `Remove $${h.vm.ticker} from your watchlist`
+                          : `Add $${h.vm.ticker} to your watchlist`
+                      }
+                      title={favorites.has(h.vm.mint) ? "On your watchlist" : "Watchlist"}
+                      data-testid="dock-semi-audit-star"
+                      className={cn(
+                        "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors",
+                        favorites.has(h.vm.mint)
+                          ? "text-yellow-300"
+                          : "text-ink-500 hover:text-yellow-200"
+                      )}
+                    >
+                      <Star size={15} fill={favorites.has(h.vm.mint) ? "currentColor" : "none"} />
+                    </button>
                     <div
                       role="button"
                       tabIndex={0}
@@ -3705,27 +3809,20 @@ function DockDevAuditBody({
                         <SquareArt src={h.vm.logoUrl} fallback={h.vm.ticker.slice(0, 1)} />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="min-w-0 truncate text-[13.5px] font-bold text-white">
-                            {h.vm.name}
-                          </span>
-                          {isThis && (
-                            <span className="shrink-0 text-[9.5px] font-extrabold uppercase tracking-wider text-green-300">
-                              this token
-                            </span>
-                          )}
+                        <span className="block min-w-0 truncate text-[15px] font-extrabold text-white">
+                          {h.vm.name}
                         </span>
-                        <span className="mt-0.5 block text-[11.5px] font-semibold tabular-nums text-ink-400">
+                        <span className="mt-0.5 block text-[12.5px] font-bold tabular-nums text-ink-300">
                           {h.vm.balanceLabel} ${h.vm.ticker}
                         </span>
                       </span>
                       <span className="shrink-0 text-right">
-                        <span className="block font-mono text-[13px] font-extrabold tabular-nums text-white">
+                        <span className="block font-mono text-[14px] font-extrabold tabular-nums text-white">
                           {formatUsd2(h.vm.valueUsd)}
                         </span>
                         <span
                           className={cn(
-                            "mt-0.5 block font-mono text-[11.5px] font-extrabold tabular-nums",
+                            "mt-0.5 block font-mono text-[12.5px] font-extrabold tabular-nums",
                             up ? "text-green-300" : "text-rose-300"
                           )}
                           style={{ textShadow: up ? GREEN_GLOW : ROSE_GLOW }}
@@ -3870,7 +3967,7 @@ function DockDevAuditBody({
                       its heart — clear of the category label top-right. */}
                   {m.description?.trim() && (
                     <span className="absolute bottom-2.5 right-14 z-10">
-                      <DockThesisPeek text={m.description.trim()} />
+                      <DockThesisPeek text={m.description.trim()} align="left" />
                     </span>
                   )}
                 </div>
@@ -5447,6 +5544,7 @@ function DockTokenSemiRedesign({
                   key={l.mint}
                   token={token}
                   probe={creatorBadges}
+                  following={following}
                 />
               )}
             </div>

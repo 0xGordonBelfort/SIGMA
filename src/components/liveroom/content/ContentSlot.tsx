@@ -4081,12 +4081,18 @@ const THESIS_PREVIEW_CHARS = 50;
 export function ThesisPeek({
   text,
   onCall,
+  align = "right",
 }: {
   text: string;
   /** Opens the Create Call composer about THIS card's token (founder
    *  2026-08-17). Absent when the row has no mint — the button then simply
    *  does not render, rather than opening a composer about nothing. */
   onCall?: () => void;
+  /** Which way the bubble opens from the icon. "right" (default) = the
+   *  bubble's LEFT edge sits on the icon (the callout list's shipped
+   *  behaviour); "left" = its RIGHT edge sits on the icon, for hosts that
+   *  place the magnifier at a row's right end (the dock's audit drawer). */
+  align?: "right" | "left";
 }) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -4111,7 +4117,10 @@ export function ThesisPeek({
     const GAP = 8;
     // Clamp into the viewport on both axes, and flip above the icon when there
     // is no room below — the panel scrolls, so a card can sit anywhere.
-    const left = Math.min(Math.max(M, r.left), window.innerWidth - W - M);
+    const left = Math.min(
+      Math.max(M, align === "left" ? r.right - W : r.left),
+      window.innerWidth - W - M
+    );
     const below = r.bottom + GAP;
     // Height is unknown before paint; 132 is the cap set by max-h below.
     const top =
