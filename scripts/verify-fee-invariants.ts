@@ -1,4 +1,9 @@
-// The Solana fee economics are set ON CHAIN. This proves TypeScript still agrees.
+// Fee invariants: the Solana economics, and the cross-chain schedule.
+//
+// The Solana side is set ON CHAIN — this proves TypeScript still agrees with the
+// deployed programs. The cross-chain side has no program behind it, so it is
+// pinned here directly, along with the two properties that are easy to break by
+// accident: continuity at the breakpoints, and never pricing below rail cost.
 //
 // ══════════════════════════════════════════════════════════════════════════
 //  WHY THIS EXISTS
@@ -23,7 +28,12 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { FEE_TIERS, type FeeTier } from "../src/lib/launchpad/fees";
+import {
+  computeCrossChainFeeMicroUsd,
+  CROSS_CHAIN_BANDS,
+  FEE_TIERS,
+  type FeeTier,
+} from "../src/lib/launchpad/fees";
 
 const ROOT = join(__dirname, "..");
 const LAUNCHPAD_RS = join(ROOT, "programs/sigma-launchpad-bigred/src/constants.rs");
@@ -47,7 +57,7 @@ function splitSum(t: FeeTier): number {
 }
 
 function main() {
-  console.log("\nSolana fee invariants\n");
+  console.log("\nFee invariants\n");
 
   // ── 1. Every tier's split must sum to its total ──
   // Not a style rule: computeTradeFeesForTier pays out per-recipient, so a split
@@ -133,6 +143,64 @@ function main() {
     }
   }
 
+  // ── 5. The cross-chain schedule is pinned too ──
+  // The Solana tiers are protected because a program enforces them. Nothing
+  // enforces this one, so without a pin it can drift silently — and it is the
+  // schedule that was actually negotiated.
+  console.log("");
+  const EXPECTED_BANDS = [
+    { upTo: 5_000_000n, flat: 100_000n, bps: undefined },
+    { upTo: 47_500_000n, flat: undefined, bps: 200 },
+    { upTo: 190_000_000n, flat: 950_000n, bps: undefined },
+    { upTo: null, flat: undefined, bps: 50 },
+  ];
+  check(
+    CROSS_CHAIN_BANDS.length === EXPECTED_BANDS.length,
+    `cross-chain: ${CROSS_CHAIN_BANDS.length} bands == ${EXPECTED_BANDS.length}`
+  );
+  EXPECTED_BANDS.forEach((e, i) => {
+    const b = CROSS_CHAIN_BANDS[i];
+    if (!b) return;
+    check(
+      b.upToMicroUsd === e.upTo &&
+        b.flatMicroUsd === e.flat &&
+        b.bps === e.bps,
+      `cross-chain band ${i}: upTo=${b.upToMicroUsd} flat=${b.flatMicroUsd} bps=${b.bps}`
+    );
+  });
+
+  // ── 6. NO CLIFFS ──
+  // The subtle property, and the one a future edit is most likely to break. A
+  // schedule whose rate drops at a boundary without a flat bridge creates a
+  // step where trading slightly MORE costs LESS — during design, 1% to $100
+  // then 0.5% above meant $100 cost $1.00 and $101 cost $0.505. This evaluates
+  // the real function either side of every breakpoint and refuses a step.
+  console.log("");
+  const BOUNDARIES = [5_000_000n, 47_500_000n, 190_000_000n];
+  for (const at of BOUNDARIES) {
+    const below = computeCrossChainFeeMicroUsd(at - 10_000n); // a cent under
+    const above = computeCrossChainFeeMicroUsd(at);
+    // A cent of notional may legitimately move the fee by a rounding step; a
+    // CLIFF is orders of magnitude larger. Anything over a cent is a cliff.
+    const gap = below > above ? below - above : above - below;
+    check(
+      gap <= 10_000n,
+      `no cliff at $${(Number(at) / 1e6).toFixed(2)}: $${(Number(below) / 1e6).toFixed(4)} -> $${(Number(above) / 1e6).toFixed(4)}`
+    );
+  }
+
+  // ── 7. NO BAND PRICES BELOW COST ──
+  // Measured Relay cost on this route is ~$0.021 at the small end. The cheapest
+  // the schedule can ever charge is the first flat band, discounted by the
+  // referral. If an edit ever takes that under the rail cost, every small trade
+  // loses money — silently, because nothing else would notice.
+  const MEASURED_RAIL_COST_MICRO_USD = 21_400n; // Relay, $2 order, measured
+  const cheapest = computeCrossChainFeeMicroUsd(1_000_000n, { referred: true });
+  check(
+    cheapest > MEASURED_RAIL_COST_MICRO_USD,
+    `cheapest possible fee $${(Number(cheapest) / 1e6).toFixed(4)} > rail cost $${(Number(MEASURED_RAIL_COST_MICRO_USD) / 1e6).toFixed(4)}`
+  );
+
   console.log("");
   if (failures) {
     console.log(
@@ -142,7 +210,7 @@ function main() {
     );
     process.exit(1);
   }
-  console.log("All Solana fee invariants hold.\n");
+  console.log("All fee invariants hold.\n");
 }
 
 main();
