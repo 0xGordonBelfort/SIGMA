@@ -15,6 +15,7 @@ import {
 } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { SOLANA_NETWORK, USDC_MINT } from "@/lib/solanaConfig";
+import { pickProgramId } from "@/lib/solana/programIds";
 
 /* ── Program id + well-known accounts ───────────────────────────────────── */
 
@@ -22,7 +23,7 @@ import { SOLANA_NETWORK, USDC_MINT } from "@/lib/solanaConfig";
 const DEVNET_PROGRAM_ID = "HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1";
 
 const ENV_PROGRAM_ID =
-  process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID?.trim();
+  pickProgramId("NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID", process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID, process.env.NEXT_PUBLIC_PREDICTION_ESCROW_PROGRAM_ID_MAINNET) ?? undefined; // pickProgramId already trims
 
 export const PREDICTION_ESCROW_PROGRAM_ID = new PublicKey(
   ENV_PROGRAM_ID || DEVNET_PROGRAM_ID

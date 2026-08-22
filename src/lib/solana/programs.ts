@@ -23,6 +23,7 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { pickProgramId } from "@/lib/solana/programIds";
 
 /* ── Program IDs ─────────────────────────────────────────────── */
 //
@@ -92,11 +93,11 @@ function tryParsePubkey(envName: string, raw: string | undefined): PublicKey | n
 
 const PARSED_SIGMA = tryParsePubkey(
   "NEXT_PUBLIC_SIGMA_PROGRAM_ID",
-  process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID
+  pickProgramId("NEXT_PUBLIC_SIGMA_PROGRAM_ID", process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID, process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID_MAINNET) ?? undefined
 );
 const PARSED_PREDICTIONS = tryParsePubkey(
   "NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID",
-  process.env.NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID
+  pickProgramId("NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID", process.env.NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID, process.env.NEXT_PUBLIC_SIGMA_PREDICTIONS_PROGRAM_ID_MAINNET) ?? undefined
 );
 const PARSED_TREASURY = tryParsePubkey(
   "NEXT_PUBLIC_PLATFORM_TREASURY",
