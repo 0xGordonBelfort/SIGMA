@@ -24,6 +24,7 @@
 import { useState } from "react";
 import { ArrowDownLeft, ExternalLink, Fuel, Loader2, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { CrossChainBuy } from "./CrossChainBuy";
 import {
   usePositions,
   useSellPosition,
@@ -171,23 +172,25 @@ export function CrossChainPositions() {
   const { positions, loading, error, refresh } = usePositions();
   const [justSold, setJustSold] = useState(0);
 
-  // ── THIS SECTION STAYS SILENT UNLESS IT HAS SOMETHING TO SAY ──
-  // Almost nobody has bought cross-chain. Rendering a header, a spinner or an
-  // empty card for them adds furniture to a page that already has an empty
-  // state for Sigma tokens.
+  // ── SILENT WHILE LOADING; NEVER SILENT FOR A SIGNED-IN USER ──
+  // This section used to hide itself entirely when the user held nothing, which
+  // was right while it could only LIST holdings. It is wrong now that it also
+  // contains the only cross-chain BUY in the app: hiding it from everyone who
+  // has never bought means nobody can ever make their first purchase.
   //
-  // The `positions == null` case covers 401 as well as failure — the hook
-  // deliberately reports a signed-out read as "no error", so a logged-out
-  // preview render shows nothing rather than an empty "Other chains" card.
-  if (loading) return null;
-  if (!error && (!positions || positions.length === 0)) return null;
+  // Signed-out is still silent. `positions == null` with no error is the 401
+  // case — the hook deliberately reports a signed-out read as "no error" — so a
+  // logged-out preview renders nothing at all, as before.
+  const signedOut = !error && positions == null;
+  if (loading || signedOut) return null;
+  const empty = !error && positions !== null && positions.length === 0;
 
   return (
     <section className="mt-6">
       <div className="mb-2 flex items-center justify-between">
         <h3 className="text-sm font-bold text-white">Other chains</h3>
         <span className="text-xs text-ink-500">
-          {error ? "" : `${positions?.length ?? 0} position(s)`}
+          {error ? "" : empty ? "" : `${positions?.length ?? 0} position(s)`}
         </span>
       </div>
 
@@ -197,6 +200,15 @@ export function CrossChainPositions() {
           <button onClick={() => void refresh()} className="underline">
             retry
           </button>
+        </div>
+      ) : empty ? (
+        <div className={cn(CARD, "px-4 py-5 text-center")}>
+          <div className="text-[13px] font-semibold text-white">
+            Nothing on other chains yet
+          </div>
+          <div className="mt-1 text-[11px] text-ink-500">
+            Your balance can buy tokens on Base, BNB Chain and Robinhood Chain.
+          </div>
         </div>
       ) : (
         <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
@@ -214,6 +226,7 @@ export function CrossChainPositions() {
           ))}
         </div>
       )}
+      <CrossChainBuy />
     </section>
   );
 }
