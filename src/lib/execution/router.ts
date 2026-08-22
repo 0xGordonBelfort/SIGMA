@@ -37,9 +37,15 @@ import type {
   TradeIntent,
 } from "@/lib/execution/types";
 import type { SigmaChain } from "@/lib/wallets/chains";
+import { RelayProvider } from "@/lib/execution/relay";
 
 /** Rails, in preference order for tie-breaks only — scoring decides. */
-const PROVIDERS: RouteProvider[] = [new DeBridgeProvider()];
+// Both rails stay registered. routeIntent() scores every eligible provider by
+// netMicroUsd and picks the best, with a per-provider circuit breaker — so an
+// outage or a repricing on either one degrades to the other instead of taking
+// cross-chain buys down. On measured prices Relay wins nearly always: 40x
+// cheaper at $5, 26x at $100 (see relay.ts).
+const PROVIDERS: RouteProvider[] = [new RelayProvider(), new DeBridgeProvider()];
 
 export type Dispatch =
   | { kind: "solana-native"; reason: string }

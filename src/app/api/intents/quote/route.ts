@@ -235,75 +235,6 @@ export async function POST(req: Request) {
     );
   }
 
-  // ── CAN THEY PAY THE SOLANA RENT? ──
-  // Affording the trade in USD is not the same as being able to place it. A DLN
-  // order creates accounts on Solana and the SENDER funds their rent, in SOL,
-  // which the unified USD balance does not cover and gas sponsorship does not
-  // pay (policy.ts keeps it off — users pay their own).
-  //
-  // MEASURED, not guessed, from this user's two real mainnet orders:
-  //   $5.06 order -> 0.020172 SOL   (0.017116 order state + 0.002039 ATA
-  //                                  + 0.001002 + 0.000015 fee)
-  //   $1.49 order -> 0.019170 SOL
-  // Most of it comes BACK: the order account and the ATA are closed on fill,
-  // returning ~0.0182 SOL, so the true net cost is ~0.002 SOL. But the full
-  // amount must be HELD up front or the transaction cannot be built.
-  //
-  // Without this check the failure lands AFTER lockForIntent has already moved
-  // the user's dollars to USER_LOCKED — they would watch their balance drop and
-  // the trade fail, for a reason no message explained. The withdrawal path
-  // learned this first (withdrawals/route.ts:365); this is the same guard.
-  //
-  // Scoped to a Solana sell side. It reads a SOLANA address and a SOLANA rent
-  // cost, so on an EVM source it would be both meaningless and fatal:
-  // new PublicKey() on a 0x address throws, the catch below turns that into a
-  // 503, and every quote would fail. `sellChain` is hardcoded to solana today,
-  // but this guard must not be what breaks the day that changes.
-  const requiredLamports = 21_000_000n; // 0.021 SOL — measured max + headroom
-  try {
-    if (sellChain !== "solana") throw new SkipRentCheck();
-    const connection = new Connection(solanaRpcUrl(), "confirmed");
-    const senderLamports = BigInt(
-      // sender is a ResolvedWallet, NOT a string. Passing the object here threw
-      // "Assertion failed" at runtime — PublicKey's PublicKeyInitData union is
-      // wide enough that the compiler accepted it — and the catch below dressed
-      // that up as a 503, so every cross-chain quote failed from the moment this
-      // guard shipped. A pre-flight check must never be the thing that blocks.
-      await connection.getBalance(new PublicKey(sender.address), "confirmed")
-    );
-    if (senderLamports < requiredLamports) {
-      return NextResponse.json(
-        {
-          error: "INSUFFICIENT_SOL_FOR_RENT",
-          detail:
-            `A cross-chain order needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL on Solana to open it — ` +
-            `most of which is returned to you when the order fills. ` +
-            `This wallet holds ${(Number(senderLamports) / 1e9).toFixed(6)} SOL. ` +
-            `Nothing has been charged and your balance has not been touched.`,
-          requiredLamports: requiredLamports.toString(),
-          haveLamports: senderLamports.toString(),
-        },
-        { status: 402 }
-      );
-    }
-  } catch (e) {
-    if (e instanceof SkipRentCheck) {
-      // Not a Solana source — nothing to check, and nothing to report.
-    } else {
-    // Could not ASK. That is not "they have no SOL" — refuse to guess in either
-    // direction, and say which it is. Proceeding would risk the very
-    // lock-then-fail this guard exists to prevent.
-    console.error("[intents/quote] SOL rent preflight failed:", e);
-    return NextResponse.json(
-      {
-        error: "RENT_PREFLIGHT_UNAVAILABLE",
-        detail:
-          "Couldn't reach Solana to check whether this wallet can cover the order's rent. Nothing was charged — please try again shortly.",
-      },
-      { status: 503 }
-    );
-    }
-  }
 
   const slippageBps = Math.min(
     MAX_SLIPPAGE_BPS,
@@ -351,6 +282,87 @@ export async function POST(req: Request) {
       { error: "NO_ROUTE", chain: body.targetChain },
       { status: 422 }
     );
+  }
+
+  // ── CAN THEY PAY THE SOLANA RENT? ──
+  // Affording the trade in USD is not the same as being able to place it. A DLN
+  // order creates accounts on Solana and the SENDER funds their rent, in SOL,
+  // which the unified USD balance does not cover and gas sponsorship does not
+  // pay (policy.ts keeps it off — users pay their own).
+  //
+  // MEASURED, not guessed, from this user's two real mainnet orders:
+  //   $5.06 order -> 0.020172 SOL   (0.017116 order state + 0.002039 ATA
+  //                                  + 0.001002 + 0.000015 fee)
+  //   $1.49 order -> 0.019170 SOL
+  // Most of it comes BACK: the order account and the ATA are closed on fill,
+  // returning ~0.0182 SOL, so the true net cost is ~0.002 SOL. But the full
+  // amount must be HELD up front or the transaction cannot be built.
+  //
+  // Without this check the failure lands AFTER lockForIntent has already moved
+  // the user's dollars to USER_LOCKED — they would watch their balance drop and
+  // the trade fail, for a reason no message explained. The withdrawal path
+  // learned this first (withdrawals/route.ts:365); this is the same guard.
+  //
+  // Scoped to a Solana sell side. It reads a SOLANA address and a SOLANA rent
+  // cost, so on an EVM source it would be both meaningless and fatal:
+  // new PublicKey() on a 0x address throws, the catch below turns that into a
+  // 503, and every quote would fail. `sellChain` is hardcoded to solana today,
+  // but this guard must not be what breaks the day that changes.
+  // ── THE REQUIREMENT DEPENDS ON WHICH RAIL WINS ──
+  // deBridge opens an order account and an ATA on the source side; Relay
+  // escrows through a single instruction. Applying deBridge's figure to a Relay
+  // order would refuse users who can comfortably transact — a guard becoming
+  // the blocker, which this file has already done once.
+  //
+  // deBridge: MEASURED from two real mainnet orders (see above).
+  // Relay:    ESTIMATED — transaction fee plus one rent-exempt account
+  //           (0.00204 SOL) plus headroom. No Relay order has executed yet;
+  //           re-measure from the first real one and tighten this.
+  const requiredLamports =
+    decision.best.provider === "DEBRIDGE_DLN" ? 21_000_000n : 5_000_000n;
+  try {
+    if (sellChain !== "solana") throw new SkipRentCheck();
+    const connection = new Connection(solanaRpcUrl(), "confirmed");
+    const senderLamports = BigInt(
+      // sender is a ResolvedWallet, NOT a string. Passing the object here threw
+      // "Assertion failed" at runtime — PublicKey's PublicKeyInitData union is
+      // wide enough that the compiler accepted it — and the catch below dressed
+      // that up as a 503, so every cross-chain quote failed from the moment this
+      // guard shipped. A pre-flight check must never be the thing that blocks.
+      await connection.getBalance(new PublicKey(sender.address), "confirmed")
+    );
+    if (senderLamports < requiredLamports) {
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_SOL_FOR_RENT",
+          detail:
+            `A cross-chain order needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL on Solana to open it — ` +
+            `most of which is returned to you when the order fills. ` +
+            `This wallet holds ${(Number(senderLamports) / 1e9).toFixed(6)} SOL. ` +
+            `Nothing has been charged and your balance has not been touched.`,
+          requiredLamports: requiredLamports.toString(),
+          haveLamports: senderLamports.toString(),
+        },
+        { status: 402 }
+      );
+    }
+  } catch (e) {
+    if (e instanceof SkipRentCheck) {
+      // Not a Solana source — nothing to check, and nothing to report.
+    } else {
+    // Could not ASK. That is not "they have no SOL" — refuse to guess in either
+    // direction, and say which it is. Proceeding would risk the very
+    // lock-then-fail this guard exists to prevent.
+    console.error("[intents/quote] SOL rent preflight failed:", e);
+    return NextResponse.json(
+      {
+        error: "RENT_PREFLIGHT_UNAVAILABLE",
+        detail:
+          "Couldn't reach Solana to check whether this wallet can cover the order's rent. Nothing was charged — please try again shortly.",
+      },
+      { status: 503 }
+    );
+    }
   }
 
   const built = await providerFor(decision.best.provider).build(

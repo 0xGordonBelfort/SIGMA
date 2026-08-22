@@ -37,7 +37,7 @@ export type TradeIntent = {
   sender: string;
 };
 
-export type ProviderId = "DEBRIDGE_DLN" | "LIFI" | "SIGMA_SOLANA";
+export type ProviderId = "DEBRIDGE_DLN" | "RELAY" | "LIFI" | "SIGMA_SOLANA";
 
 /** A priced route. Amounts are comparable ACROSS providers — see `netMicroUsd`. */
 export type RouteQuote = {

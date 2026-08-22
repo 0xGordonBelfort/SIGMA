@@ -3634,6 +3634,9 @@ enum IntentState {
 
 enum IntentProvider {
   DEBRIDGE_DLN
+  /// Relay Protocol (Uneven Labs). Escrow + solver; no fixed per-order protocol
+  /// fee, which is why it is ~40x cheaper than DLN on a $5 order.
+  RELAY
   LIFI
   /// Same-chain Solana, executed by the EXISTING Sigma DEX. Never bridged.
   SIGMA_SOLANA

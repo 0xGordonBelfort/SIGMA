@@ -1,0 +1,304 @@
+// Relay Protocol (Uneven Labs) as a cross-chain route provider.
+//
+// ══════════════════════════════════════════════════════════════════════════
+//  WHY A SECOND RAIL, MEASURED RATHER THAN ASSUMED
+// ══════════════════════════════════════════════════════════════════════════
+// deBridge DLN charges a FIXED native-token protocol fee per order. That fee
+// does not shrink with the trade, so it dominates small ones. Measured live on
+// the route this app actually executes — Solana USDC to Base USDC:
+//
+//     size     deBridge DLN            Relay            ratio
+//     $2       (below our minimum)     $0.0214  1.07%
+//     $5       $1.0781  17.75%         $0.0221  0.44%     40x
+//     $25      $1.0938   4.20%         $0.0266  0.11%     39x
+//     $100     $1.1538   1.14%         $0.0435  0.04%     26x
+//     $500     $1.4738   0.29%         $0.1335  0.03%     11x
+//
+// Relay is an escrow-and-solver intent system: the user's funds sit in on-chain
+// escrow on the origin chain and a solver fronts destination liquidity, so
+// there is no lock-and-mint message and no fixed per-message protocol charge.
+// Quoted settlement was 3 seconds.
+//
+// This does NOT delete the deBridge provider. The router scores every eligible
+// provider by netMicroUsd and picks the best, with a per-provider circuit
+// breaker; keeping both means an outage or a repricing on either rail degrades
+// to the other instead of taking cross-chain buys down. Relay should simply
+// win on price nearly always.
+//
+// ── WHAT IS DELIBERATELY NOT DONE HERE ──
+// Relay exposes an `app` fee slot in its quote (fees.app, currently 0), which
+// could collect Sigma's cut inside the same transfer. That is left alone on
+// purpose: the platform fee belongs in ONE place, decided by the fee tier and
+// posted to the ledger, not split across a rail-specific mechanism where it
+// would arrive on the destination chain outside the ledger's accounting.
+
+import {
+  AddressLookupTableAccount,
+  Connection,
+  PublicKey,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
+} from "@solana/web3.js";
+import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { solanaRpcUrl } from "@/lib/execution/debridge";
+import {
+  UnsafeRouteError,
+  type BuiltRoute,
+  type IntentStatus,
+  type RouteProvider,
+  type RouteQuote,
+  type TradeIntent,
+} from "@/lib/execution/types";
+
+const RELAY_API = "https://api.relay.link";
+
+/**
+ * Relay's own chain ids. Solana's is 792703809 — NOT the EVM-style id, and NOT
+ * deBridge's 7565164 for the same chain. Every id below was read from
+ * GET /chains rather than transcribed.
+ */
+const RELAY_CHAIN_ID: Record<SigmaChain, number> = {
+  solana: 792703809,
+  base: 8453,
+  bsc: 56,
+  robinhood: 4663,
+};
+
+type RelayCurrency = {
+  amount?: string;
+  amountUsd?: string | number;
+  currency?: { decimals?: number; symbol?: string };
+};
+type RelayQuoteResponse = {
+  requestId?: string;
+  steps?: Array<{
+    id?: string;
+    kind?: string;
+    items?: Array<{ data?: RelayStepData }>;
+  }>;
+  fees?: Record<string, { amountUsd?: string | number }>;
+  details?: {
+    currencyIn?: RelayCurrency;
+    currencyOut?: RelayCurrency;
+    totalImpact?: { usd?: string | number };
+    timeEstimate?: number;
+  };
+  message?: string;
+};
+type RelayStepData = {
+  /** SVM: raw instructions, NOT a serialized transaction. */
+  instructions?: Array<{
+    programId: string;
+    keys: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>;
+    /** HEX, without a 0x prefix. */
+    data: string;
+  }>;
+  addressLookupTableAddresses?: string[];
+  /** EVM: a normal transaction request. */
+  to?: string;
+  value?: string;
+  data?: string;
+  chainId?: number;
+};
+
+const usdToMicro = (v: string | number | undefined): bigint =>
+  BigInt(Math.round(Number(v ?? 0) * 1_000_000));
+
+export class RelayProvider implements RouteProvider {
+  readonly id = "RELAY" as const;
+
+  supports(from: SigmaChain, to: SigmaChain): boolean {
+    return from !== to && from in RELAY_CHAIN_ID && to in RELAY_CHAIN_ID;
+  }
+
+  private async fetchQuote(intent: TradeIntent): Promise<RelayQuoteResponse | null> {
+    const res = await fetch(`${RELAY_API}/quote`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({
+        user: intent.sender,
+        recipient: intent.recipient,
+        originChainId: RELAY_CHAIN_ID[intent.sell.chain],
+        destinationChainId: RELAY_CHAIN_ID[intent.buy.chain],
+        originCurrency: intent.sell.token,
+        destinationCurrency: intent.buy.token,
+        amount: intent.sell.amountRaw.toString(),
+        // EXACT_INPUT: we are spending a known number of dollars. The output is
+        // whatever the route delivers, which is what minReceiveRaw then floors.
+        tradeType: "EXACT_INPUT",
+      }),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as RelayQuoteResponse;
+    if (!body.details?.currencyOut?.amount) return null;
+    return body;
+  }
+
+  async quote(intent: TradeIntent): Promise<RouteQuote | null> {
+    const body = await this.fetchQuote(intent);
+    if (!body) return null;
+
+    const inC = body.details!.currencyIn ?? {};
+    const outC = body.details!.currencyOut ?? {};
+    const outRaw = BigInt(outC.amount ?? "0");
+    const inRaw = BigInt(inC.amount ?? intent.sell.amountRaw.toString());
+    if (outRaw <= 0n) return null;
+
+    // The rail's OWN decimals for the destination token. Never a client-supplied
+    // value: minReceiveRaw is derived from it, so a wrong figure is a
+    // power-of-ten error in the on-chain floor — an unprotected swap that looks
+    // protected.
+    const buyDecimals = outC.currency?.decimals;
+    if (typeof buyDecimals !== "number") return null;
+
+    const outUsdMicro = usdToMicro(outC.amountUsd);
+    const inUsdMicro = usdToMicro(inC.amountUsd);
+
+    // Relay deducts its fee from the OUTPUT rather than inflating the input, so
+    // inRaw equals what was asked for. netMicroUsd is still (value out) minus
+    // (value spent) so it stays comparable with deBridge, which does the
+    // opposite — see RouteQuote.netMicroUsd.
+    const costBps =
+      inUsdMicro > 0n
+        ? Number(((inUsdMicro - outUsdMicro) * 10_000n) / inUsdMicro)
+        : 0;
+
+    const slippageDen = 10_000n;
+    const minReceiveRaw =
+      (outRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;
+
+    return {
+      provider: this.id,
+      estimatedOutRaw: outRaw,
+      netMicroUsd: outUsdMicro - inUsdMicro, // negative = the route costs value
+      feesMicroUsd: inUsdMicro > outUsdMicro ? inUsdMicro - outUsdMicro : 0n,
+      requiredInRaw: inRaw,
+      buyDecimals,
+      outUsdMicro,
+      inUsdMicro,
+      costBps,
+      estLatencyMs: (body.details?.timeEstimate ?? 30) * 1000,
+      // Relay quotes are short-lived; the intent layer's own TTL is what the
+      // user actually sees, and it re-quotes on build.
+      expiresAt: new Date(Date.now() + 60_000),
+      payload: { requestId: body.requestId, minReceiveRaw: minReceiveRaw.toString() },
+    };
+  }
+
+  async build(intent: TradeIntent, _quote: RouteQuote): Promise<BuiltRoute> {
+    // Re-quote rather than reuse the scoring quote's steps. A solver's offer is
+    // live, and the bytes the user signs must come from the same response that
+    // produced the amounts we lock against — the deBridge path learned this as
+    // actualInRaw vs requiredInRaw drift.
+    const body = await this.fetchQuote(intent);
+    if (!body) throw new UnsafeRouteError("Relay would not re-quote this route");
+
+    const step = (body.steps ?? []).find((s) => s.kind === "transaction");
+    const data = step?.items?.[0]?.data;
+    if (!data) throw new UnsafeRouteError("Relay returned no transaction step");
+
+    const outRaw = BigInt(body.details?.currencyOut?.amount ?? "0");
+    const inRaw = BigInt(
+      body.details?.currencyIn?.amount ?? intent.sell.amountRaw.toString()
+    );
+    const slippageDen = 10_000n;
+    const minReceiveRaw =
+      (outRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;
+
+    const isSolanaSource = CHAINS[intent.sell.chain].chainType === "SOLANA";
+
+    if (!isSolanaSource) {
+      if (!data.to) throw new UnsafeRouteError("Relay EVM step has no `to`");
+      return {
+        provider: this.id,
+        kind: "evm-tx",
+        payload: data.data ?? "0x",
+        providerOrderId: body.requestId ?? null,
+        minReceiveRaw,
+        actualInRaw: inRaw,
+        lastValidBlockHeight: null,
+      };
+    }
+
+    // ── SVM: Relay hands back INSTRUCTIONS, not a transaction ──
+    // So the message is compiled here, against a blockhash fetched now. The
+    // deBridge path had the mirror-image problem (a placeholder blockhash that
+    // had to be replaced); here there is simply none to begin with, which is
+    // the more honest shape.
+    const connection = new Connection(solanaRpcUrl(), "confirmed");
+    const instructions = (data.instructions ?? []).map(
+      (ix) =>
+        new TransactionInstruction({
+          programId: new PublicKey(ix.programId),
+          keys: ix.keys.map((k) => ({
+            pubkey: new PublicKey(k.pubkey),
+            isSigner: k.isSigner,
+            isWritable: k.isWritable,
+          })),
+          // Relay encodes instruction data as HEX with no 0x prefix.
+          data: Buffer.from(ix.data, "hex"),
+        })
+    );
+    if (instructions.length === 0) {
+      throw new UnsafeRouteError("Relay returned an empty instruction set");
+    }
+
+    const lookupTables: AddressLookupTableAccount[] = [];
+    for (const addr of data.addressLookupTableAddresses ?? []) {
+      const acc = await connection.getAddressLookupTable(new PublicKey(addr));
+      // A missing table means the compiled message would reference accounts it
+      // cannot resolve. Refuse rather than emit bytes that fail at broadcast.
+      if (!acc.value) {
+        throw new UnsafeRouteError(`Relay lookup table ${addr} not found on chain`);
+      }
+      lookupTables.push(acc.value);
+    }
+
+    const { blockhash, lastValidBlockHeight } =
+      await connection.getLatestBlockhash("confirmed");
+    const message = new TransactionMessage({
+      payerKey: new PublicKey(intent.sender),
+      recentBlockhash: blockhash,
+      instructions,
+    }).compileToV0Message(lookupTables);
+    const tx = new VersionedTransaction(message);
+
+    return {
+      provider: this.id,
+      kind: "solana-tx",
+      payload: Buffer.from(tx.serialize()).toString("base64"),
+      providerOrderId: body.requestId ?? null,
+      minReceiveRaw,
+      actualInRaw: inRaw,
+      lastValidBlockHeight: BigInt(lastValidBlockHeight),
+    };
+  }
+
+  async status(providerOrderId: string): Promise<IntentStatus> {
+    try {
+      const res = await fetch(
+        `${RELAY_API}/intents/status?requestId=${encodeURIComponent(providerOrderId)}`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) return { state: "BRIDGE_PENDING" };
+      const body = (await res.json()) as { status?: string; details?: unknown };
+      const s = (body.status ?? "").toLowerCase();
+
+      if (s === "success") return { state: "FILLED", raw: body };
+      if (s === "refund") return { state: "REFUNDED", raw: body };
+      if (s === "failure") return { state: "FAILED", raw: body };
+      // "pending", "delayed", "waiting", and "unknown" all mean "not terminal".
+      // Treating an unrecognised status as terminal would settle a trade that
+      // has not happened, so anything unfamiliar stays pending and is logged.
+      if (s && !["pending", "delayed", "waiting", "unknown"].includes(s)) {
+        console.warn(`[relay] unrecognised status ${JSON.stringify(body.status)} on ${providerOrderId}`);
+      }
+      return { state: "BRIDGE_PENDING", raw: body };
+    } catch {
+      // Could not ask. Not an answer, and specifically not a failure.
+      return { state: "BRIDGE_PENDING" };
+    }
+  }
+}
