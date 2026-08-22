@@ -64,11 +64,24 @@ const BodySchema = z.object({
   /** HINT ONLY. The authoritative value comes back from the rail — see below. */
   targetDecimals: z.number().int().min(0).max(36).optional(),
   /** Quick Buy's own unit. Converted here, never on the client. */
-  amountSol: z.number().positive().max(100),
+  /** Quick Buy's unit. Supply this OR amountMicroUsd — exactly one. */
+  amountSol: z.number().positive().max(100).optional(),
+  /** ── SPENDING DOLLARS, NAMED IN DOLLARS ──
+   *  The balance funding this trade is a USD ledger, so a surface that spends
+   *  from it should be able to say how many DOLLARS to spend rather than
+   *  back-converting through SOL. That back-conversion was the actual hazard:
+   *  a client dividing by its own SOL price, which the server then multiplies
+   *  by a different one, silently sizes the trade wrong in a way nobody sees.
+   *  Naming dollars directly removes the round-trip — and the server is still
+   *  the only thing that decides what the trade is worth. */
+  amountMicroUsd: z.string().regex(/^[0-9]+$/).optional(),
   slippagePct: z.number().min(0).max(50),
   /** Client-supplied dedup key so a double-tap of the bolt is one order. */
   idempotencyKey: z.string().min(8).max(128),
-});
+})
+  .refine((b) => (b.amountSol == null) !== (b.amountMicroUsd == null), {
+    message: "Supply exactly one of amountSol or amountMicroUsd",
+  });
 
 export async function POST(req: Request) {
   const user = await getCurrentUser();
@@ -140,9 +153,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "ORACLE_UNAVAILABLE" }, { status: 503 });
   }
   // Round DOWN: never size a trade larger than the oracle supports.
-  const notionalMicroUsd = BigInt(
-    Math.floor(body.amountSol * solUsd * 1_000_000)
-  );
+  // A dollar amount needs no oracle at all — it IS the notional.
+  const notionalMicroUsd =
+    body.amountMicroUsd != null
+      ? BigInt(body.amountMicroUsd)
+      : BigInt(Math.floor(body.amountSol! * solUsd * 1_000_000));
   if (notionalMicroUsd <= 0n) {
     return NextResponse.json({ error: "AMOUNT_TOO_SMALL" }, { status: 400 });
   }
@@ -323,7 +338,7 @@ export async function POST(req: Request) {
         netMicroUsd: decision.best.netMicroUsd.toString(),
         feesMicroUsd: decision.best.feesMicroUsd.toString(),
         solUsd,
-        amountSol: body.amountSol,
+        amountSol: body.amountSol ?? null,
         considered: decision.considered.map((c) => ({
           provider: c.provider,
           netMicroUsd: c.netMicroUsd?.toString() ?? null,
