@@ -37,7 +37,7 @@ import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 /** Uniswap V3 deployments. Every address VERIFIED by reading its bytecode on
  *  the chain itself — an address with no code silently makes every quote fail
  *  with an opaque revert. */
-const UNISWAP: Partial<
+export const UNISWAP: Partial<
   Record<SigmaChain, { factory: `0x${string}`; router: `0x${string}`; quoter: `0x${string}` }>
 > = {
   base: {
@@ -53,10 +53,28 @@ const UNISWAP: Partial<
   // robinhood: deliberately absent — no Uniswap deployment exists there.
 };
 
+/** The wrapped form of each chain's gas token.
+ *
+ *  Needed because a position CAN be the native coin — the intent rail records
+ *  it as the 0x0…0 sentinel — and Uniswap has no pool for a sentinel. Quoting
+ *  the wrapped equivalent is exact, not an approximation: wrapping is 1:1 by
+ *  construction.
+ *
+ *  VERIFIED on-chain, not transcribed — getCode() returns bytecode, symbol()
+ *  matches, decimals() == 18, and a USDC pool exists at all four fee tiers on
+ *  both chains. An address with no code fails every quote with an opaque
+ *  revert, which is indistinguishable from "this token is worthless".
+ */
+export const WRAPPED_NATIVE: Partial<Record<SigmaChain, `0x${string}`>> = {
+  base: "0x4200000000000000000000000000000000000006", // WETH
+  bsc: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",  // WBNB
+  // robinhood: absent — no Uniswap deployment to quote against anyway.
+};
+
 /** Fee tiers, cheapest first. The best tier is chosen by QUOTED OUTPUT, never
  *  assumed: a WETH/USDC quote differed between the 0.01% and 0.05% pools by
  *  254 micro-USD on $5, and the cheaper tier is not always the deeper one. */
-const FEE_TIERS = [100, 500, 3000, 10000] as const;
+export const FEE_TIERS = [100, 500, 3000, 10000] as const;
 
 const ERC20_ABI = [
   { type: "function", name: "balanceOf", stateMutability: "view",
@@ -73,13 +91,13 @@ const ERC20_ABI = [
     outputs: [{ type: "bool" }] },
 ] as const;
 
-const FACTORY_ABI = [
+export const FACTORY_ABI = [
   { type: "function", name: "getPool", stateMutability: "view",
     inputs: [{ type: "address" }, { type: "address" }, { type: "uint24" }],
     outputs: [{ type: "address" }] },
 ] as const;
 
-const QUOTER_ABI = [
+export const QUOTER_ABI = [
   { type: "function", name: "quoteExactInputSingle", stateMutability: "nonpayable",
     inputs: [{ type: "tuple", components: [
       { name: "tokenIn", type: "address" }, { name: "tokenOut", type: "address" },

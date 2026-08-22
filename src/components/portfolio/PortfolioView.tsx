@@ -31,6 +31,7 @@ import {
   useLedgerBalance,
   microUsdToDisplay,
 } from "@/lib/ledger/useLedgerBalance";
+import { usePositions } from "@/lib/execution/usePositions";
 import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
@@ -52,12 +53,15 @@ import {
   ActivityPanel,
 } from "./PortfolioPanels";
 
-/** The four allocation buckets, in legend order, with their accent colours. */
+/** The allocation buckets, in legend order, with their accent colours.
+ *  "positions" is holdings on Base / BNB / Robinhood — teal keeps it clearly
+ *  distinct from the green Sigma-token slice it sits next to. */
 const ALLOC_COLORS = {
   tokens: "74,222,128",
   liquid: "96,165,250",
   lp: "167,139,250",
   diamonds: "251,191,36",
+  positions: "45,212,191",
 } as const;
 
 export function PortfolioView({
@@ -94,6 +98,17 @@ export function PortfolioView({
   // SOL is not a ledger asset.
   const ledger = useLedgerBalance();
   const ledgerUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : 0;
+
+  // ── CROSS-CHAIN POSITIONS: A SIBLING TERM, NEVER PART OF `ledgerUsd` ──
+  // `ledgerUsd` is the SPENDABLE figure. WithdrawModal derives its Max from the
+  // very same expression, so folding an estimate into it would let someone try
+  // to withdraw the market value of a token they still hold. This stays a
+  // separate summand that reaches `total` and nothing else.
+  const positions = usePositions();
+  const positionsUsd = positions.totals
+    ? Number(positions.totals.valuedMicroUsd) / 1e6
+    : 0;
+  const unvaluedPositions = positions.totals?.unvaluedCount ?? 0;
 
   const walletReady = wallet.ready && wallet.solBalance != null;
   const walletFunded =
@@ -236,7 +251,34 @@ export function PortfolioView({
     [viewData.lpPositions]
   );
   const diamondsUsd = viewData.collectiblesValueUsd;
-  const total = liquidUsd + tokensUsd + lpUsd + diamondsUsd;
+  // Positions are REAL mainnet holdings. They join the total only on the live
+  // path — adding real money to the sample figures would produce a number that
+  // is neither, and the sample path is also what a failed devnet SOL read falls
+  // back to.
+  const positionsTerm = live ? positionsUsd : 0;
+  const total = liquidUsd + tokensUsd + lpUsd + diamondsUsd + positionsTerm;
+
+  // ── WHAT THIS NUMBER IS NOT ──
+  // The headline claims to be net worth, so anything it silently omits has to be
+  // said out loud. Two things can be missing:
+  //   1. positions we could not value (no pool, no exchange, RPC down), and
+  //   2. the ledger balance itself while it is still loading or has failed —
+  //      `ledgerUsd` coerces null to 0, so the hero would otherwise print a
+  //      confident figure with the entire USD balance missing from it. The KPI
+  //      tile below already renders "—" for exactly that case; the hero did not.
+  const incomplete: string[] = [];
+  if (live && (ledger.loading || ledger.error)) {
+    incomplete.push(
+      ledger.error
+        ? "your USD balance, which couldn't be loaded"
+        : "your USD balance, which is still loading"
+    );
+  }
+  if (live && unvaluedPositions > 0) {
+    incomplete.push(
+      `${unvaluedPositions} position${unvaluedPositions === 1 ? "" : "s"} we couldn't value`
+    );
+  }
 
   // Allocation segments (percent of net worth), legend order.
   const segments = [
@@ -244,7 +286,12 @@ export function PortfolioView({
     { key: "liquid" as const, label: "USD + SOL", usd: liquidUsd },
     { key: "lp" as const, label: "LP", usd: lpUsd },
     { key: "diamonds" as const, label: "Diamonds", usd: diamondsUsd },
-  ].map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
+    { key: "positions" as const, label: "Other chains", usd: positionsTerm },
+  ]
+    // A slice worth nothing is noise in a four-colour ring; drop it rather than
+    // render a 0% legend entry for users who hold nothing off Solana.
+    .filter((s) => s.usd > 0 || s.key !== "positions")
+    .map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
 
   const address = wallet.address;
   const shortAddr = address
@@ -357,6 +404,11 @@ export function PortfolioView({
                 </span>
               )}
             </div>
+            {incomplete.length > 0 && (
+              <div className="mt-1.5 text-[11px] leading-tight text-amber-300/80">
+                Excludes {incomplete.join(" and ")}.
+              </div>
+            )}
           </div>
 
           {/* Allocation + quick actions */}
