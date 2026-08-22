@@ -241,8 +241,22 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const solanaLinked = snapshot.linkedWallets.some(
     (w) => w.chainType === "solana"
   );
+  // ── DO NOT PRE-BLOCK ON A SNAPSHOT THAT MAY STILL BE FILLING ──
+  // Privy publishes EVM and Solana wallets independently, and the Solana list
+  // can arrive later (or, when something is wrong, not at all). Gating the
+  // button on `solanaLinked` turned that into a dead end reading "Wallet signer
+  // not ready", with nothing to act on.
+  //
+  // The bridge already refuses precisely — walletFor() throws
+  // SOLANA_WALLET_NOT_FOUND naming the address it wanted and listing every
+  // wallet Privy DID report. That is a far better error than a disabled
+  // button, and it cannot move money: it throws before anything is signed, and
+  // the server has not locked at that point either.
+  //
+  // So require only that the SDK is up, and let the attempt produce the real
+  // reason. `solanaLinked` still drives the warning copy below.
   const signerReady =
-    token === "USDC" ? snapshot.ready && solanaLinked : readWindowSigner() !== null;
+    token === "USDC" ? snapshot.ready : readWindowSigner() !== null;
 
   // USDC still needs SOL for the network fee (an SPL transfer's fee is
   // paid in lamports) — with zero SOL the send is guaranteed to die at
@@ -341,6 +355,8 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       NO_WALLET_ON_CHAIN: "No Sigma wallet on that chain yet.",
       INSUFFICIENT_SOL_FOR_FEE:
         "You need a small amount of SOL in this wallet to pay the network fee.",
+      NO_SOLANA_WALLET:
+        "Privy has not finished loading your Solana wallet. Wait a moment and try again, or sign out and back in.",
       INVALID_DESTINATION: "That does not look like a valid Solana address.",
     };
     setError(friendly[res.error] ?? res.detail ?? res.error);
