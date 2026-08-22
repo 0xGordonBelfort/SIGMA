@@ -5,13 +5,14 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { routeIntent, providerFor, dispatchFor } from "@/lib/execution/router";
-import { assetFor, microUsdToRaw } from "@/lib/ledger/assets";
+import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import { lockForIntent } from "@/lib/execution/settlement";
-import { caip2For, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { caip2For, CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
+import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -158,8 +159,42 @@ export async function POST(req: Request) {
     body.amountMicroUsd != null
       ? BigInt(body.amountMicroUsd)
       : BigInt(Math.floor(body.amountSol! * solUsd * 1_000_000));
+  // ── A FLAT FEE MAKES SMALL ORDERS A BAD DEAL, MEASURED ──
+  // Every cross-chain order carries a fixed cost that does not shrink with the
+  // trade. Measured against the live DLN quote API, Base USDC -> Solana USDC:
+  //
+  //     $3  order -> $0.909 cost  (23.3%)
+  //     $10 order -> $0.915 cost  ( 8.4%)
+  //     $25 order -> $0.927 cost  ( 3.6%)
+  //     $100 order-> $0.987 cost  ( 1.0%)
+  //     $500 order-> $1.307 cost  ( 0.3%)
+  //
+  // So the cost is ~$0.91 flat plus ~0.08%. The only check here used to be
+  // `notional <= 0`, which meant a $1 order — losing most of itself to the fee —
+  // was accepted without comment. This refuses the sizes where the fee dominates
+  // rather than letting someone discover it afterwards.
+  //
+  // The floor is a PRODUCT choice, not a law of the rail; override with
+  // INTENT_MIN_NOTIONAL_MICRO_USD.
+  const MIN_NOTIONAL_MICRO_USD = BigInt(
+    process.env.INTENT_MIN_NOTIONAL_MICRO_USD ?? 5_000_000
+  );
   if (notionalMicroUsd <= 0n) {
     return NextResponse.json({ error: "AMOUNT_TOO_SMALL" }, { status: 400 });
+  }
+  if (notionalMicroUsd < MIN_NOTIONAL_MICRO_USD) {
+    return NextResponse.json(
+      {
+        error: "BELOW_MINIMUM",
+        detail:
+          `A cross-chain order costs about $0.91 in fixed bridge fees no matter its size, ` +
+          `so anything under $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} loses too much of itself to be worth doing. ` +
+          `Nothing has been charged.`,
+        minimumMicroUsd: MIN_NOTIONAL_MICRO_USD.toString(),
+        requestedMicroUsd: notionalMicroUsd.toString(),
+      },
+      { status: 400 }
+    );
   }
 
   // ── Can they afford it? ──
@@ -363,6 +398,58 @@ export async function POST(req: Request) {
   // notional: deBridge's prependOperatingExpenses makes those differ, and
   // locking the smaller figure would let a signed trade spend more than was
   // reserved.
+  // ── HAVING THE DOLLARS IS NOT THE SAME AS HAVING THEM *HERE* ──
+  // USER_AVAILABLE is a single unscoped account: the ledger records how many
+  // dollars a user has and never which chain backs them (chain identity lives
+  // in USER_PENDING and is discarded at promotion). So the affordability check
+  // above can pass while the stablecoin sits somewhere the sell side cannot
+  // reach.
+  //
+  // Without this, a user with $10.73 in the ledger — $7.63 on Solana, $3.10 on
+  // Base — could place a $9 order. The ledger check passes, the lock succeeds,
+  // and the transaction fails at BROADCAST with a token-balance error that says
+  // nothing about chains, after their balance has already dropped. That is a
+  // real, reachable state on this branch right now.
+  //
+  // Checked against actualInRaw, not the notional: prependOperatingExpenses
+  // makes what leaves the wallet larger than what was asked for, and the
+  // smaller figure is exactly the one that would pass and then fail.
+  try {
+    const custodyMicroUsd = await readOnChainCustody(sellChain, [sender.address]);
+    const needMicroUsd = rawToMicroUsd(built.actualInRaw, sellAsset.decimals);
+    if (custodyMicroUsd < needMicroUsd) {
+      await prisma.crossChainIntent.updateMany({
+        where: { id: row.id, state: "SIGNING" },
+        data: { state: "FAILED", failureCode: "INSUFFICIENT_CUSTODY_ON_CHAIN", terminalAt: new Date() },
+      });
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
+          chain: sellChain,
+          detail:
+            `This order spends ${sellAsset.symbol} on ${CHAINS[sellChain].label}, and that wallet holds ` +
+            `$${(Number(custodyMicroUsd) / 1e6).toFixed(2)} of the ` +
+            `$${(Number(needMicroUsd) / 1e6).toFixed(2)} it needs. Your balance is fine — the money is ` +
+            `just on another chain. Nothing has been charged.`,
+          haveMicroUsd: custodyMicroUsd.toString(),
+          needMicroUsd: needMicroUsd.toString(),
+        },
+        { status: 409 }
+      );
+    }
+  } catch (e) {
+    // Could not ASK where the money is. Refuse rather than lock optimistically:
+    // the whole point of this check is to avoid a lock that cannot be spent.
+    console.error("[intents/quote] custody preflight failed:", e);
+    return NextResponse.json(
+      {
+        error: "CUSTODY_PREFLIGHT_UNAVAILABLE",
+        detail: `Couldn't check your ${CHAINS[sellChain].label} balance just now. Nothing was charged — please try again shortly.`,
+      },
+      { status: 503 }
+    );
+  }
+
   const lock = await lockForIntent({
     id: row.id,
     userId: user.id,
