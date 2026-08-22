@@ -4078,7 +4078,7 @@ const THESIS_PREVIEW_CHARS = 50;
  *  now (tap it and the token's chart opens), so a tap on the magnifier — or
  *  anywhere in the portaled bubble, which propagates back along the REACT tree
  *  — would otherwise open a chart the reader never asked for. */
-function ThesisPeek({
+export function ThesisPeek({
   text,
   onCall,
 }: {

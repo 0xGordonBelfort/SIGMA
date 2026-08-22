@@ -263,7 +263,7 @@ import type { Tv2CalloutRow } from "@/components/launchpad/tradeViewV2/useTv2Tab
 import { HeaderGridIcon } from "@/components/launchpad/tradeViewV2/HeaderActionRow";
 // The same two primitives HeaderActionRow's Alerts/Watchlist tiles ride: the
 // house bottom-center toast and the REAL localStorage favorites store.
-import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { flashItemToast, standardItemActions } from "@/components/launchpad/standardItemActions";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { XLogo } from "@/components/launchpad/TerminalTokenRow";
 import { PresaleProgressRing } from "@/components/launchpad/PresaleProgressRing";
@@ -314,7 +314,7 @@ import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 // this static import closes no module cycle.
 import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
-import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
 // Round 17 — the live room's bonding-curve / ATH mechanic. The BAR ONLY
 // (founder: no label above, no SOL footer below): the BondingCurveBar
@@ -335,6 +335,18 @@ import {
 } from "@/lib/priorityFee";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
+// Round 25 — the creator-audit drawer's live pieces.
+import { TokenAreaSparkline } from "@/components/launchpad/TokenAreaSparkline";
+import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
+import { usePinnedItems } from "@/components/launchpad/pinnedItems";
+import { useShareDM } from "@/components/launchpad/useShareDM";
+import { demoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import {
+  DiamondAccountProvider,
+  useDiamondAccount,
+} from "@/components/diamonds/DiamondAccountProvider";
+import { demoDiamondMarket } from "@/lib/diamonds/demo";
+import type { DiamondBundleVM } from "@/lib/diamonds/types";
 // Round 24 — the σ drawer: the token creator's holdings/audit. Real reads
 // are the portfolio's PUBLIC by-owner routes + the same client balance and
 // on-chain listing primitives the portfolio/marketplace use; the holdings
@@ -405,6 +417,32 @@ const DockChartSurface = dynamic(
   () =>
     import("@/components/liveroom/content/ContentSlot").then((m) => ({
       default: m.ChartSurface,
+    })),
+  { ssr: false, loading: () => null }
+);
+
+// Round 25 — more live-room/DEX-drawer pieces for the creator-audit drawer,
+// dynamic for the same cycle reason (DecksDrawer → ContentSlot → this file):
+// the drawer's square VIDEO diamond card + its tier-floor chart view, and the
+// callout list's green magnifier thesis bubble.
+const DockNftCard = dynamic(
+  () =>
+    import("@/components/liveroom/decks/DecksDrawer").then((m) => ({
+      default: m.NftCard,
+    })),
+  { ssr: false, loading: () => null }
+);
+const DockDiamondChartView = dynamic(
+  () =>
+    import("@/components/liveroom/decks/DecksDrawer").then((m) => ({
+      default: m.DiamondChartView,
+    })),
+  { ssr: false, loading: () => null }
+);
+const DockThesisPeek = dynamic(
+  () =>
+    import("@/components/liveroom/content/ContentSlot").then((m) => ({
+      default: m.ThesisPeek,
     })),
   { ssr: false, loading: () => null }
 );
@@ -2779,26 +2817,42 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
   );
 }
 
-/* ─── Creator holdings / audit drawer body (founder round 24) ────────────
+/* ─── Creator holdings / audit drawer body (founder rounds 24 + 25) ───────
  * "Transparency — a spot for the dev to shill holdings and net worth."
- * For the token's CREATOR: a large total-holdings USD figure, then what
- * they hold, what they launched, open prediction markets they authored,
- * and diamond NFTs they have listed.
+ * For the token's CREATOR: a large total-holdings USD figure + a small green
+ * performance line, then what they hold (this token first, then largest
+ * down, each with the standard ⋮ menu), what they launched, open prediction
+ * markets they authored (callout-style bubbles with the green magnifier
+ * thesis peek), and diamond NFTs they have listed (the DEX drawer's square
+ * video cards, two wide, metrics on hover). Tapping a holding opens the
+ * DEX-drawer green line chart with the dev's own buys/sells pinned on it;
+ * tapping a market opens the dock's real market chart + YES/NO + bet ticket;
+ * tapping a diamond opens the drawer's tier-floor chart + Buy — every detail
+ * inside the same drawer with ← Back.
  *
- * REAL reads (any wallet, no auth): /api/portfolio/holdings|lp?owner= (the
- * portfolio's own routes), fetchSigmaWalletBalances (SOL/USDC) × SOL/USD,
- * /api/launchpad/live filtered by creatorAddress (⚠️ a windowed list — no
- * launches-by-creator route exists yet), /api/prediction-markets/open
- * filtered by createdBy.username (top-50 window), on-chain diamond Listing
- * PDAs by seller (MyListings' exact recipe, DIAMONDS_ONCHAIN-gated). Total
- * = liquid + tokens + LP — collectibles carry no USD, so they never inflate
- * the figure. Each section degrades to an honest empty state on failure.
+ * REAL reads (any wallet, no auth): /api/portfolio/holdings|lp?owner=,
+ * fetchSigmaWalletBalances × SOL/USD, /api/launchpad/[mint]/chart for each
+ * holding's 24h series (the hero line = holdings-weighted sum — no portfolio
+ * value history exists), /api/launchpad/live filtered by creatorAddress (⚠️
+ * windowed), /api/prediction-markets/open filtered by createdBy.username
+ * (full rows; description = the thesis), /api/launchpad/[mint]/trades
+ * filtered to the creator's wallet for the fills overlay, on-chain diamond
+ * Listing PDAs by seller (MyListings' recipe, DIAMONDS_ONCHAIN-gated). A
+ * failed leg is an empty section, never an invented figure.
  *
- * DEMO cohort (fixture mint under DEMO_MODE): the creator's wallet is not a
- * real address, so the real reads are skipped and the sections are SEEDED
- * deterministically per creator (the app-wide fixture convention) under a
- * visible "Demo data" chip — launches = the fixtures that share the handle
- * or creatorWallet, holdings/markets/listings seeded off the handle. */
+ * DEMO cohort (fixture mint under DEMO_MODE): the creator's wallet isn't a
+ * real address, so the real reads are skipped and every section is SEEDED
+ * deterministically per creator under a visible "Demo data" chip — the
+ * app-wide fixture convention. Demo buys settle in DiamondAccountProvider's
+ * local ledger exactly as the DEX drawer's do (onchainLive=false). */
+type DockAuditHolding = {
+  vm: TokenHoldingVM;
+  /** The held token's launch row when resolvable — repost/quote/react need
+   *  the real object, never a synthesized one. */
+  launch: FakeSigmaLaunch | null;
+  /** 24h price series (oldest → newest) for the hero line; null = unknown. */
+  series: number[] | null;
+};
 type DockAuditLaunched = {
   mint: string;
   ticker: string;
@@ -2807,21 +2861,28 @@ type DockAuditLaunched = {
   marketCapUsd: number;
   phase: "presale" | "live" | "graduated";
 };
-type DockAuditMarket = { id: string; question: string; closesAt: string };
-type DockAuditListing = {
-  id: string;
-  tier: DiamondTier;
-  serial: number;
-  priceSol: number;
+type DockAuditFill = {
+  mint: string;
+  ticker: string;
+  side: "buy" | "sell";
+  at: number;
+  solIn: number;
+  signature?: string;
+  simulated?: boolean;
 };
 type DockAuditData = {
-  holdings: TokenHoldingVM[];
+  holdings: DockAuditHolding[];
   liquidUsd: number;
   lpUsd: number;
   launched: DockAuditLaunched[];
-  markets: DockAuditMarket[];
-  listings: DockAuditListing[];
+  markets: LivePredictionCardData[];
+  listings: DiamondBundleVM[];
 };
+type DockAuditDetail =
+  | { kind: "token"; h: DockAuditHolding }
+  | { kind: "market"; m: LivePredictionCardData }
+  | { kind: "diamond"; b: DiamondBundleVM }
+  | null;
 
 function auditRng(seed: string) {
   let h = 2166136261 >>> 0;
@@ -2843,8 +2904,29 @@ const auditCompact = (n: number) =>
     maximumFractionDigits: 2,
   }).format(n);
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+/** The DEX drawer's bubble grammar (DECK_BUBBLE == the callout card). */
+const DECK_BUBBLE =
+  "w-full rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2 text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70";
 
 function DockDevAudit({
+  token,
+  probe,
+}: {
+  token: Tv2TokenData;
+  probe: { badges: UserBadge[]; fixture: boolean } | null;
+}) {
+  // The DEX drawer's exact provider recipe: demo ledger, local settles.
+  return (
+    <DiamondAccountProvider
+      initialSolBalance={demoDiamondMarket().solBalance}
+      onchainLive={false}
+    >
+      <DockDevAuditBody token={token} probe={probe} />
+    </DiamondAccountProvider>
+  );
+}
+
+function DockDevAuditBody({
   token,
   probe,
 }: {
@@ -2860,41 +2942,59 @@ function DockDevAudit({
   const walletOk = !!c.wallet && B58.test(c.wallet);
   const [data, setData] = useState<DockAuditData | null>(null);
   const [failed, setFailed] = useState(false);
-  // Dev's share of THIS token — the holders route's isDev row (demo rows
-  // carry their own dev split). The audit's headline honesty stat.
+  const [detail, setDetail] = useState<DockAuditDetail>(null);
   const holders = useTv2Holders(l.mint);
-  const devPct =
-    holders.rows.find((r) => r.isDev)?.supplyPct ?? null;
+  const devPct = holders.rows.find((r) => r.isDev)?.supplyPct ?? null;
+  const account = useDiamondAccount();
+  // Row menus — the live list wiring (RecentTradesBody's), hooks at this
+  // level, {composer}{dmModal} rendered once at the root.
+  const { openQuote, repost, openReact, composer } = useTokenQuote();
+  const pinned = usePinnedItems();
+  const { shareViaDM, dmModal } = useShareDM();
+  const persona = handle ? getPersonaByHandle(handle) : null;
+  const avatar = persona?.avatarUrl ?? c.avatarUrl;
+  const creatorName = c.displayName ?? (handle ? `@${handle}` : "Creator");
 
   useEffect(() => {
     let cancelled = false;
     setFailed(false);
     setData(null);
+    setDetail(null);
     (async () => {
       if (fixture) {
         const rng = auditRng(`audit:${handle ?? c.wallet ?? l.mint}`);
+        const own = FAKE_SIGMA_LAUNCHES.find((f) => f.mint === l.mint) ?? null;
         const others = FAKE_SIGMA_LAUNCHES.filter(
           (f) => f.phase !== "presale" && f.mint !== l.mint
         );
-        const pick = [...others]
-          .sort(() => rng() - 0.5)
-          .slice(0, 4);
-        const holdings: TokenHoldingVM[] = pick.map((f) => {
-          const valueUsd = Math.round(1_500 + rng() * 46_500);
+        const pick = [...others].sort(() => rng() - 0.5).slice(0, 4);
+        const toHolding = (f: FakeSigmaLaunch, valueUsd: number) => {
           const units = f.priceUsd > 0 ? valueUsd / f.priceUsd : 0;
           return {
-            mint: f.mint,
-            ticker: f.ticker,
-            name: f.name,
-            logoUrl: f.logoUrl ?? f.imageUrl ?? null,
-            colorRgb: "74,222,128",
-            balanceLabel: auditCompact(units),
-            phase: f.phase,
-            priceUsd: f.priceUsd,
-            valueUsd,
-            change24hPct: f.change24h,
-          };
-        });
+            vm: {
+              mint: f.mint,
+              ticker: f.ticker,
+              name: f.name,
+              logoUrl: f.logoUrl ?? f.imageUrl ?? null,
+              colorRgb: "74,222,128",
+              balanceLabel: auditCompact(units),
+              phase: f.phase,
+              priceUsd: f.priceUsd,
+              valueUsd,
+              change24hPct: f.change24h,
+            } as TokenHoldingVM,
+            launch: f,
+            series:
+              f.chartSeries && f.chartSeries.length > 1 ? f.chartSeries : null,
+          } as DockAuditHolding;
+        };
+        const holdings: DockAuditHolding[] = [
+          // The dev's own token rides at the top of the list (founder).
+          ...(own ? [toHolding(own, Math.round(18_000 + rng() * 60_000))] : []),
+          ...pick
+            .map((f) => toHolding(f, Math.round(1_500 + rng() * 46_500)))
+            .sort((a, b) => b.vm.valueUsd - a.vm.valueUsd),
+        ];
         const launched: DockAuditLaunched[] = FAKE_SIGMA_LAUNCHES.filter(
           (f) =>
             (handle != null && f.creator === handle) ||
@@ -2910,29 +3010,75 @@ function DockDevAudit({
         const liquidUsd =
           Math.round(12 + rng() * 168) * (solUsd ?? 0) +
           Math.round(500 + rng() * 19_500);
-        const closes = new Date(
-          Date.now() + Math.round(7 + rng() * 21) * 86_400_000
-        ).toISOString();
-        const markets: DockAuditMarket[] = [
-          {
-            id: `demo-${l.mint}`,
-            question: `Will $${l.ticker} hit ${formatCompactUsd(l.marketCapUsd * 2)} market cap this month?`,
-            closesAt: closes,
-          },
-        ];
+        // Markets: the demo feed's own rows by this author, else ONE seeded
+        // LivePredictionCardData-shaped market so the bubble is reviewable.
+        const fromFeed = demoPredictionMarkets().filter(
+          (m) => m.createdBy?.username === handle
+        );
+        const yesP = 0.45 + rng() * 0.3;
+        const markets: LivePredictionCardData[] =
+          fromFeed.length > 0
+            ? fromFeed
+            : [
+                {
+                  id: `demo-audit-${l.mint}`,
+                  slug: `demo-audit-${l.mint}`,
+                  question: `Will $${l.ticker} hit ${formatCompactUsd(l.marketCapUsd * 2)} market cap this month?`,
+                  description: `Demo thesis — ${creatorName}: the curve's ${
+                    l.phase === "graduated" ? "done and the AMM is deepening" : "nearly through"
+                  }, holder count keeps climbing and my own bags aren't moving. I'm calling a 2× cap inside the month.`,
+                  imageUrl: own?.logoUrl ?? own?.imageUrl ?? null,
+                  category: "Crypto",
+                  createdBy: {
+                    username: handle ?? "creator",
+                    displayName: c.displayName,
+                    avatarUrl: avatar,
+                  },
+                  createdAt: new Date(
+                    Date.now() - Math.round(1 + rng() * 6) * 86_400_000
+                  ).toISOString(),
+                  marketType: "BINARY",
+                  closesAt: new Date(
+                    Date.now() + Math.round(7 + rng() * 21) * 86_400_000
+                  ).toISOString(),
+                  volumeUsdc: String(Math.round(800 + rng() * 14_000)),
+                  liquidityUsdc: null,
+                  outcomes: [
+                    { id: `demo-audit-${l.mint}-yes`, label: "Yes", currentPrice: yesP.toFixed(4) },
+                    { id: `demo-audit-${l.mint}-no`, label: "No", currentPrice: (1 - yesP).toFixed(4) },
+                  ],
+                  engine: "AMM",
+                  currency: "USDC",
+                  escrowAddress: null,
+                },
+              ];
+        // Listings: the demo market's rows by this seller, else two seeded
+        // bundles under the creator's identity (ids stay non-pubkey so the
+        // provider's demo ledger settles them, never chain).
+        const demoSellerBundles = demoDiamondMarket().bundles.filter(
+          (b) => b.seller.username === handle
+        );
         const tiers: DiamondTier[] = ["gold", "blue", "green"];
-        const listings: DockAuditListing[] = [0, 1].map((i) => ({
-          id: `demo-listing-${i}`,
-          tier: tiers[Math.floor(rng() * 3)],
-          serial: 1 + Math.floor(rng() * 999),
-          priceSol: Number((0.4 + rng() * 6).toFixed(2)),
-        }));
+        const listings: DiamondBundleVM[] =
+          demoSellerBundles.length > 0
+            ? demoSellerBundles
+            : [0, 1].map((i) => ({
+                id: `demo-listing-${l.mint}-${i}`,
+                tier: tiers[Math.floor(rng() * 3)],
+                serial: 1 + Math.floor(rng() * 999),
+                priceSol: Number((0.4 + rng() * 6).toFixed(2)),
+                seller: {
+                  username: handle ?? "creator",
+                  displayName: c.displayName,
+                  avatarUrl: avatar,
+                  badges: probe?.badges,
+                },
+              }));
         if (!cancelled)
           setData({ holdings, liquidUsd, lpUsd: 0, launched, markets, listings });
         return;
       }
-      // REAL — every leg guarded; a failed leg is an empty section, never
-      // an invented figure.
+      // REAL — every leg guarded; a failed leg is an empty section.
       const safe = async <T,>(fn: () => Promise<T>, fallback: T) => {
         try {
           return await fn();
@@ -2940,7 +3086,15 @@ function DockDevAudit({
           return fallback;
         }
       };
-      const [holdings, lpUsd, liquidUsd, launched, markets, listings] =
+      const launchesByMint = new Map<string, FakeSigmaLaunch>();
+      const liveRows = await safe(async () => {
+        const r = await fetch(`/api/launchpad/live`);
+        if (!r.ok) return [] as LaunchCardData[];
+        const j = (await r.json()) as { launches?: LaunchCardData[] };
+        return j.launches ?? [];
+      }, [] as LaunchCardData[]);
+      for (const row of liveRows) launchesByMint.set(row.mint, row);
+      const [rawHoldings, lpUsd, liquidUsd, markets, listings] =
         await Promise.all([
           safe(async () => {
             if (!walletOk) return [] as TokenHoldingVM[];
@@ -2973,42 +3127,16 @@ function DockDevAudit({
             );
           }, 0),
           safe(async () => {
-            const r = await fetch(`/api/launchpad/live`);
-            if (!r.ok) return [] as DockAuditLaunched[];
-            const j = (await r.json()) as { launches?: LaunchCardData[] };
-            return (j.launches ?? [])
-              .filter((row) => walletOk && row.creator === c.wallet)
-              .map((row) => ({
-                mint: row.mint,
-                ticker: row.ticker,
-                name: row.name,
-                imageUrl: row.imageUrl,
-                marketCapUsd: row.marketCapUsd,
-                phase: row.phase,
-              }));
-          }, [] as DockAuditLaunched[]),
-          safe(async () => {
-            if (!handle) return [] as DockAuditMarket[];
+            if (!handle) return [] as LivePredictionCardData[];
             const r = await fetch(`/api/prediction-markets/open`);
             if (!r.ok) return [];
-            const j = (await r.json()) as {
-              markets?: {
-                id: string;
-                question: string;
-                closesAt: string;
-                createdBy?: { username: string } | null;
-              }[];
-            };
-            return (j.markets ?? [])
-              .filter((m) => m.createdBy?.username === handle)
-              .map((m) => ({
-                id: m.id,
-                question: m.question,
-                closesAt: m.closesAt,
-              }));
-          }, [] as DockAuditMarket[]),
+            const j = (await r.json()) as { markets?: LivePredictionCardData[] };
+            return (j.markets ?? []).filter(
+              (m) => m.createdBy?.username === handle
+            );
+          }, [] as LivePredictionCardData[]),
           safe(async () => {
-            if (!DIAMONDS_ONCHAIN || !walletOk) return [] as DockAuditListing[];
+            if (!DIAMONDS_ONCHAIN || !walletOk) return [] as DiamondBundleVM[];
             const conn = new Connection(
               process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
                 "https://api.devnet.solana.com",
@@ -3022,7 +3150,7 @@ function DockDevAudit({
             const byId = new Map(
               assets.filter((a) => a !== null).map((a) => [a!.id, a!])
             );
-            const out: DockAuditListing[] = [];
+            const out: DiamondBundleVM[] = [];
             for (const x of ls) {
               const asset = byId.get(x.assetId.toBase58());
               const nft = asset ? dasAssetToDiamond(asset) : null;
@@ -3032,11 +3160,53 @@ function DockDevAudit({
                   tier: nft.tier,
                   serial: nft.serial,
                   priceSol: Number(x.priceLamports) / 1e9,
+                  seller: {
+                    username: handle ?? tv2ShortAddr(c.wallet),
+                    displayName: c.displayName,
+                    avatarUrl: avatar,
+                    badges: probe?.badges,
+                    wallet: c.wallet,
+                  },
                 });
             }
             return out;
-          }, [] as DockAuditListing[]),
+          }, [] as DiamondBundleVM[]),
         ]);
+      // This token first, then largest → smallest (founder).
+      const ordered = [...rawHoldings].sort((a, b) => {
+        if (a.mint === l.mint) return -1;
+        if (b.mint === l.mint) return 1;
+        return b.valueUsd - a.valueUsd;
+      });
+      // Hero line = holdings-weighted sum of each position's 24h series.
+      const series = await Promise.all(
+        ordered.slice(0, 6).map((vm) =>
+          safe(async () => {
+            const r = await fetch(
+              `/api/launchpad/${encodeURIComponent(vm.mint)}/chart?range=24h&points=48`
+            );
+            if (!r.ok) return null as number[] | null;
+            const j = (await r.json()) as { points?: { c: number }[] };
+            const pts = (j.points ?? []).map((pt) => pt.c);
+            return pts.length > 1 ? pts : null;
+          }, null as number[] | null)
+        )
+      );
+      const holdings: DockAuditHolding[] = ordered.map((vm, i) => ({
+        vm,
+        launch: launchesByMint.get(vm.mint) ?? null,
+        series: series[i] ?? null,
+      }));
+      const launched: DockAuditLaunched[] = liveRows
+        .filter((row) => walletOk && row.creator === c.wallet)
+        .map((row) => ({
+          mint: row.mint,
+          ticker: row.ticker,
+          name: row.name,
+          imageUrl: row.imageUrl,
+          marketCapUsd: row.marketCapUsd,
+          phase: row.phase,
+        }));
       if (!cancelled)
         setData({ holdings, liquidUsd, lpUsd, launched, markets, listings });
     })().catch(() => {
@@ -3045,14 +3215,110 @@ function DockDevAudit({
     return () => {
       cancelled = true;
     };
-  }, [fixture, handle, c.wallet, l.mint, l.ticker, l.marketCapUsd, walletOk, solUsd]);
+  }, [fixture, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, solUsd, creatorName, probe]);
 
-  const tokensUsd = data?.holdings.reduce((s, h) => s + h.valueUsd, 0) ?? 0;
+  const tokensUsd = data?.holdings.reduce((s, h) => s + h.vm.valueUsd, 0) ?? 0;
   const total = data ? data.liquidUsd + tokensUsd + data.lpUsd : null;
-  const persona = handle ? getPersonaByHandle(handle) : null;
-  const avatar = persona?.avatarUrl ?? c.avatarUrl;
-  const ROW =
-    "flex items-center gap-2.5 rounded-xl bg-ink-800/70 px-3 py-2";
+  // Hero performance line: Σ units × series, aligned by index.
+  const perfSeries = useMemo(() => {
+    if (!data) return null;
+    const withSeries = data.holdings.filter(
+      (h) => h.series && h.series.length > 1 && h.vm.priceUsd > 0
+    );
+    if (withSeries.length === 0) return null;
+    const len = Math.min(...withSeries.map((h) => h.series!.length));
+    const out: number[] = [];
+    for (let k = 0; k < len; k++) {
+      let v = 0;
+      for (const h of withSeries) {
+        const units = h.vm.valueUsd / h.vm.priceUsd;
+        const s = h.series!;
+        v += units * s[s.length - len + k];
+      }
+      out.push(v);
+    }
+    return out.length > 1 ? out : null;
+  }, [data]);
+  const perfPct =
+    perfSeries && perfSeries[0] > 0
+      ? ((perfSeries[perfSeries.length - 1] - perfSeries[0]) / perfSeries[0]) * 100
+      : null;
+
+  // ── Token detail: the DEX drawer's green line chart + the dev's fills ──
+  const [devFills, setDevFills] = useState<DockAuditFill[]>([]);
+  useEffect(() => {
+    if (!detail || detail.kind !== "token") return;
+    const h = detail.h;
+    let cancelled = false;
+    setDevFills([]);
+    (async () => {
+      if (fixture) {
+        const rng = auditRng(`fills:${h.vm.mint}:${handle ?? c.wallet}`);
+        const n = 3 + Math.floor(rng() * 3);
+        const fills: DockAuditFill[] = Array.from({ length: n }, () => ({
+          mint: h.vm.mint,
+          ticker: h.vm.ticker,
+          side: rng() > 0.35 ? ("buy" as const) : ("sell" as const),
+          at: Date.now() - Math.round(1 + rng() * 20) * 3_600_000,
+          solIn: Number((0.2 + rng() * 4).toFixed(2)),
+          simulated: true,
+        }));
+        if (!cancelled) setDevFills(fills);
+        return;
+      }
+      if (!walletOk) return;
+      try {
+        const r = await fetch(
+          `/api/launchpad/${encodeURIComponent(h.vm.mint)}/trades?limit=200`
+        );
+        if (!r.ok) return;
+        const j = (await r.json()) as {
+          trades?: {
+            id?: string;
+            side?: string;
+            isBuy?: boolean;
+            wallet?: string;
+            sol?: number;
+            solLamports?: number | string;
+            at?: string;
+            createdAt?: string;
+            txHash?: string;
+            tx?: string;
+          }[];
+        };
+        const mine = (j.trades ?? []).filter((t) => t.wallet === c.wallet);
+        const fills: DockAuditFill[] = mine.map((t) => ({
+          mint: h.vm.mint,
+          ticker: h.vm.ticker,
+          side:
+            (typeof t.side === "string" ? t.side.toUpperCase() === "BUY" : !!t.isBuy)
+              ? "buy"
+              : "sell",
+          at: Date.parse(t.at ?? t.createdAt ?? "") || Date.now(),
+          solIn:
+            t.sol ?? (t.solLamports != null ? Number(t.solLamports) / 1e9 : 0),
+          ...(t.txHash || t.tx ? { signature: t.txHash ?? t.tx } : {}),
+        }));
+        if (!cancelled) setDevFills(fills);
+      } catch {
+        /* no fills → empty overlay, honest */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [detail, fixture, handle, c.wallet, walletOk]);
+
+  // ── Market detail: the dock's own outcome pair + chart + bet ticket ──
+  const detailMarket = detail?.kind === "market" ? detail.m : null;
+  const [localOutcomes, setLocalOutcomes] = useState<
+    LivePredictionCardData["outcomes"]
+  >([]);
+  useEffect(() => {
+    setLocalOutcomes(detailMarket?.outcomes ?? []);
+  }, [detailMarket]);
+
+  const ROW = "flex items-center gap-2.5 rounded-xl bg-ink-800/70 px-3 py-2";
   const daysUntil = (iso: string) => {
     const d = Math.max(
       0,
@@ -3060,11 +3326,145 @@ function DockDevAudit({
     );
     return d === 0 ? "closes today" : `closes in ${d}d`;
   };
+  const BackHeader = ({ title, sub }: { title: string; sub?: string }) => (
+    <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
+      <button
+        type="button"
+        onClick={() => setDetail(null)}
+        aria-label="Back to holdings"
+        title="Back"
+        data-testid="dock-semi-audit-back"
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-ink-700 bg-ink-900/60 pl-1.5 pr-2.5 text-[11px] font-extrabold text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+      >
+        <ChevronLeft size={14} />
+        Back
+      </button>
+      <div className="min-w-0 flex-1 leading-tight">
+        <div className="truncate text-[12.5px] font-extrabold text-white">
+          {title}
+        </div>
+        {sub && (
+          <div className="truncate text-[10px] font-bold text-ink-400">{sub}</div>
+        )}
+      </div>
+    </div>
+  );
 
+  /* ── DETAIL VIEWS ─────────────────────────────────────────────────── */
+  if (detail?.kind === "token") {
+    const h = detail.h;
+    const chartToken: ChartToken = {
+      seed: h.vm.mint,
+      up: h.vm.change24hPct >= 0,
+      priceUsd: h.vm.priceUsd,
+      ticker: h.vm.ticker,
+      change24h: h.vm.change24hPct,
+      mint: h.vm.mint,
+      hostWallet: c.wallet ?? null,
+    };
+    const buys = devFills.filter((f) => f.side === "buy").length;
+    const sells = devFills.length - buys;
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-audit-token-detail">
+        <BackHeader
+          title={`${h.vm.name} · $${h.vm.ticker}`}
+          sub={
+            devFills.length
+              ? `${creatorName}'s fills on this chart — ${buys} buy${buys === 1 ? "" : "s"} · ${sells} sell${sells === 1 ? "" : "s"}`
+              : `${creatorName} · ${h.vm.balanceLabel} $${h.vm.ticker} held`
+          }
+        />
+        {/* The DEX drawer's token-detail mount, verbatim: green LINE chart,
+            search hidden, menus portaled; the dev's fills ride as marks. */}
+        <div className="relative min-h-0 flex-1 px-2 py-2">
+          <div className="h-full w-full overflow-hidden rounded-xl">
+            <DockChartSurface
+              key={h.vm.mint}
+              chart={chartToken}
+              active
+              initialChartType="line"
+              hideSearch
+              portalMenus
+              candleLaunch={h.launch ?? undefined}
+              tradeMarks={devFills.length ? devFills : undefined}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (detailMarket) {
+    const m = detailMarket;
+    const yes =
+      localOutcomes.find((o) => o.label.toUpperCase() === "YES") ??
+      localOutcomes[0];
+    const no =
+      localOutcomes.find((o) => o.label.toUpperCase() === "NO") ??
+      localOutcomes[1];
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-audit-market-detail">
+        <BackHeader title={m.question} sub={`${m.category} · ${daysUntil(m.closesAt)}`} />
+        <div className="flex min-h-0 flex-1 flex-col gap-2 px-2.5 py-2">
+          <DockOutcomePair yes={yes} no={no} />
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/10">
+            <PredictionPriceChart
+              slug={m.slug}
+              fallbackOutcomes={localOutcomes}
+              activity={[]}
+              dense
+              fill
+            />
+          </div>
+          <div className="shrink-0">
+            <InlineTrade
+              marketId={m.id}
+              market={m}
+              hidePaper
+              outcomes={localOutcomes}
+              onSuccess={(result) =>
+                setLocalOutcomes((prev) =>
+                  prev.map((o) => {
+                    const updated = result.market.outcomes.find(
+                      (u) => u.id === o.id
+                    );
+                    return updated
+                      ? { ...o, currentPrice: updated.currentPrice }
+                      : o;
+                  })
+                )
+              }
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (detail?.kind === "diamond") {
+    const b = detail.b;
+    const tm = TIERS[b.tier];
+    return (
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-audit-diamond-detail">
+        <BackHeader
+          title={`${tm.label} ${serialTag(b.serial)}`}
+          sub={`listed by ${creatorName} · ${formatSol(b.priceSol)} SOL`}
+        />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <DockDiamondChartView
+            bundle={b}
+            spend={account.spendFor(b)}
+            onConfirm={() => account.buy(b)}
+            onBack={() => setDetail(null)}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  /* ── OVERVIEW ─────────────────────────────────────────────────────── */
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* Hero — the creator + the figure. */}
-      <div className="shrink-0 px-3.5 pb-3 pt-3">
+      {/* Hero — the creator, the figure, the performance line. */}
+      <div className="shrink-0 px-3.5 pb-2.5 pt-3">
         <div className="flex items-center gap-2.5">
           {avatar ? (
             // eslint-disable-next-line @next/next/no-img-element
@@ -3082,7 +3482,7 @@ function DockDevAudit({
           <div className="min-w-0 flex-1 leading-tight">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-[13.5px] font-extrabold text-white">
-                {c.displayName ?? (handle ? `@${handle}` : "Creator")}
+                {creatorName}
               </span>
               {probe != null && probe.badges.length > 0 && (
                 <BadgeRow badges={probe.badges} size={14} />
@@ -3103,35 +3503,58 @@ function DockDevAudit({
             </span>
           )}
         </div>
-        <div className="mt-3 text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
-          Total holdings
-        </div>
-        <div
-          className="mt-1 text-[30px] font-extrabold leading-none tabular-nums text-white"
-          data-testid="dock-semi-audit-total"
-        >
-          {total == null ? (failed ? "—" : "…") : formatUsd2(total)}
-        </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold tabular-nums text-ink-400">
-          {data && (
-            <>
-              <span>liquid {formatCompactUsd(data.liquidUsd)}</span>
-              <span className="text-ink-700">·</span>
-              <span>tokens {formatCompactUsd(tokensUsd)}</span>
-              {data.lpUsd > 0 && (
+        <div className="mt-2.5 flex items-end justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
+              Total holdings
+            </div>
+            <div
+              className="mt-1 text-[30px] font-extrabold leading-none tabular-nums text-white"
+              data-testid="dock-semi-audit-total"
+            >
+              {total == null ? (failed ? "—" : "…") : formatUsd2(total)}
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold tabular-nums text-ink-400">
+              {data && (
                 <>
+                  <span>liquid {formatCompactUsd(data.liquidUsd)}</span>
                   <span className="text-ink-700">·</span>
-                  <span>LP {formatCompactUsd(data.lpUsd)}</span>
+                  <span>tokens {formatCompactUsd(tokensUsd)}</span>
+                  {data.lpUsd > 0 && (
+                    <>
+                      <span className="text-ink-700">·</span>
+                      <span>LP {formatCompactUsd(data.lpUsd)}</span>
+                    </>
+                  )}
                 </>
               )}
-            </>
-          )}
-          {devPct != null && (
-            <span className="ml-auto rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-green-300">
-              holds {devPct.toFixed(2)}% of ${l.ticker}
-            </span>
+            </div>
+          </div>
+          {/* Small green performance line — holdings-weighted 24h. */}
+          {perfSeries && (
+            <div className="flex w-[150px] shrink-0 flex-col items-end" data-testid="dock-semi-audit-spark">
+              <TokenAreaSparkline points={perfSeries} height={60} className="h-[44px] w-full" />
+              {perfPct != null && (
+                <span
+                  className={cn(
+                    "mt-0.5 text-[10.5px] font-extrabold tabular-nums",
+                    perfPct >= 0 ? "text-green-400" : "text-rose-400"
+                  )}
+                >
+                  {perfPct >= 0 ? "+" : ""}
+                  {perfPct.toFixed(1)}% 24h
+                </span>
+              )}
+            </div>
           )}
         </div>
+        {devPct != null && (
+          <div className="mt-1.5">
+            <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-green-300">
+              holds {devPct.toFixed(2)}% of ${l.ticker}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Sections — scroll as a list. */}
@@ -3148,9 +3571,68 @@ function DockDevAudit({
           </DockSectionLabel>
           {data && data.holdings.length > 0 ? (
             <div className="mt-1.5 divide-y divide-white/[0.05] overflow-hidden rounded-2xl border border-white/[0.08] bg-ink-800">
-              {data.holdings.map((h) => (
-                <TokenRow key={h.mint} holding={h} />
-              ))}
+              {data.holdings.map((h) => {
+                const held = h.launch;
+                const isThis = h.vm.mint === l.mint;
+                return (
+                  <div key={h.vm.mint} className="flex items-center pr-1.5" data-testid="dock-semi-audit-holding">
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setDetail({ kind: "token", h })}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setDetail({ kind: "token", h });
+                        }
+                      }}
+                      className={cn(
+                        "min-w-0 flex-1 cursor-pointer text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70",
+                        isThis && "bg-green-500/[0.04]"
+                      )}
+                      title={`Open the $${h.vm.ticker} chart with ${creatorName}'s fills`}
+                    >
+                      <TokenRow holding={h.vm} />
+                    </div>
+                    <ItemActionsMenu
+                      label={`$${h.vm.ticker}`}
+                      actions={standardItemActions({
+                        onPost: () => {
+                          if (held) void repost(held);
+                          else flashItemToast(`Post — $${h.vm.ticker} isn't in the live window yet`);
+                        },
+                        onQuotePost: () => {
+                          if (held) openQuote(held);
+                          else flashItemToast(`Quote Post — $${h.vm.ticker} isn't in the live window yet`);
+                        },
+                        onSendDM: () =>
+                          shareViaDM({
+                            title: `$${h.vm.ticker}`,
+                            subtitle: `${h.vm.name} · ${formatUsd2(h.vm.valueUsd)} held`,
+                            avatarUrl: h.vm.logoUrl ?? undefined,
+                            message: `${creatorName} (creator of $${l.ticker}) holds ${h.vm.balanceLabel} $${h.vm.ticker} (${formatUsd2(h.vm.valueUsd)})`,
+                          }),
+                        onPinLiveRoom: () =>
+                          pinned.available
+                            ? pinned.pin({
+                                id: `token:${h.vm.mint}`,
+                                kind: "token",
+                                label: `$${h.vm.ticker}`,
+                                sublabel: h.vm.name,
+                                data: held ?? h.vm,
+                              })
+                            : flashItemToast(`Pin to Live Room — coming soon for $${h.vm.ticker}`),
+                        onVideoOverlay: () =>
+                          flashItemToast("Video Overlay — coming to Live Rooms"),
+                        onReactVideo: () => {
+                          if (held) openReact(held);
+                          else flashItemToast(`React — $${h.vm.ticker} isn't in the live window yet`);
+                        },
+                      })}
+                    />
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <div className="mt-1.5 rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
@@ -3238,21 +3720,62 @@ function DockDevAudit({
           >
             Open predictions
           </DockSectionLabel>
-          <div className="mt-1.5 space-y-1">
+          <div className="mt-1.5 flex flex-col gap-1.5">
             {data && data.markets.length > 0 ? (
-              data.markets.map((m) => (
-                <div key={m.id} className={ROW}>
-                  <span className="shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider bg-blue-500/20 text-blue-300">
-                    open
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-white">
-                    {m.question}
-                  </span>
-                  <span className="shrink-0 text-[10.5px] font-bold tabular-nums text-ink-400">
-                    {daysUntil(m.closesAt)}
-                  </span>
-                </div>
-              ))
+              data.markets.map((m) => {
+                const yes =
+                  m.outcomes.find((o) => o.label.toUpperCase() === "YES") ??
+                  m.outcomes[0];
+                const yesPct = yes ? Math.round(Number(yes.currentPrice) * 100) : null;
+                const thesis = m.description?.trim() || null;
+                return (
+                  <div
+                    key={m.id}
+                    role="button"
+                    tabIndex={0}
+                    className={DECK_BUBBLE}
+                    data-testid="dock-semi-audit-market"
+                    onClick={(e) => {
+                      // Portaled peek clicks propagate along the React tree —
+                      // the callout card's exact guard.
+                      if (!e.currentTarget.contains(e.target as Node)) return;
+                      setDetail({ kind: "market", m });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setDetail({ kind: "market", m });
+                      }
+                    }}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider bg-blue-500/20 text-blue-300">
+                        open
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-white">
+                        {m.question}
+                      </span>
+                      {yesPct != null && (
+                        <span className="shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider bg-sky-500/20 text-sky-300 tabular-nums">
+                          yes {yesPct}%
+                        </span>
+                      )}
+                      {thesis && <DockThesisPeek text={thesis} />}
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] font-bold text-ink-400">
+                      {m.category}
+                      <span className="text-ink-700"> · </span>
+                      {daysUntil(m.closesAt)}
+                      {m.createdBy?.username && (
+                        <>
+                          <span className="text-ink-700"> · </span>
+                          <span className="text-amber-300">@{m.createdBy.username}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
             ) : (
               <div className="rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
                 {data ? "No open markets by this creator." : "Checking markets…"}
@@ -3271,41 +3794,44 @@ function DockDevAudit({
           >
             Diamonds listed
           </DockSectionLabel>
-          <div className="mt-1.5 space-y-1">
-            {data && data.listings.length > 0 ? (
-              data.listings.map((d) => {
-                const tm = TIERS[d.tier];
-                return (
-                  <div key={d.id} className={ROW}>
-                    <span style={{ color: `rgb(${tm.rgb})` }}>
-                      <Gem size={18} fill="currentColor" />
-                    </span>
-                    <div className="min-w-0 flex-1 leading-tight">
-                      <div className="text-[12.5px] font-bold text-white">
-                        {tm.label}{" "}
-                        <span className="font-semibold tabular-nums text-ink-400">
-                          {serialTag(d.serial)}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-[12px] font-extrabold tabular-nums text-white">
-                      {formatSol(d.priceSol)} SOL
-                    </div>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
-                {data
-                  ? DIAMONDS_ONCHAIN || fixture
-                    ? "No diamonds listed by this creator."
-                    : "Diamond listings come online with on-chain mode."
-                  : "Scanning listings…"}
-              </div>
-            )}
-          </div>
+          {data && data.listings.length > 0 ? (
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5" data-testid="dock-semi-audit-diamonds">
+              {data.listings.map((b) => (
+                <div
+                  key={b.id}
+                  role="button"
+                  tabIndex={0}
+                  className="cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70 rounded-xl"
+                  onClick={() => setDetail({ kind: "diamond", b })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setDetail({ kind: "diamond", b });
+                    }
+                  }}
+                >
+                  <DockNftCard
+                    bundle={b}
+                    owned={account.isOwned(b.id)}
+                    onBuy={() => setDetail({ kind: "diamond", b })}
+                    onMenu={() => {}}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="mt-1.5 rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+              {data
+                ? DIAMONDS_ONCHAIN || fixture
+                  ? "No diamonds listed by this creator."
+                  : "Diamond listings come online with on-chain mode."
+                : "Scanning listings…"}
+            </div>
+          )}
         </section>
       </div>
+      {composer}
+      {dmModal}
     </div>
   );
 }

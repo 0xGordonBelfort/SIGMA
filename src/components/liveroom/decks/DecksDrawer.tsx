@@ -5843,7 +5843,7 @@ function DiamondsMarket({
    (~1.4 ◎); on a linear scale two of the three lines would be a flatline on
    the floor of the plot. log1p keeps all three legible while the stacked
    right-side tags state the REAL SOL figures. */
-function DiamondChartView({
+export function DiamondChartView({
   bundle,
   spend,
   onConfirm,

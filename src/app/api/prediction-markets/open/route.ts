@@ -199,6 +199,10 @@ export async function GET() {
         id: m.id,
         slug: m.slug,
         question: m.question,
+        // The author's thesis (PredictionMarket.description) — read back for
+        // the first time so creator-audit surfaces can peek it; null when the
+        // market was created without one.
+        description: m.description ?? null,
         imageUrl: m.imageUrl,
         category: m.category,
         marketType: m.marketType,

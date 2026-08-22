@@ -99,6 +99,9 @@ export interface LivePredictionCardData {
   id: string;
   slug: string;
   question: string;
+  /** The author's thesis — PredictionMarket.description, passed through by
+   *  /api/prediction-markets/open. Absent/null on older payloads. */
+  description?: string | null;
   imageUrl: string | null;
   category: string;
   /** Human-facing market identifier — shown prominently on cue
