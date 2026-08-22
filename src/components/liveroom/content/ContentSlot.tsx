@@ -6614,6 +6614,9 @@ export function ChartSurface({
         id: m.signature ?? `${m.mint}-${m.at}-${i}`,
         at: m.at,
         side: m.side,
+        // Fill facts ride along so the engine can hover-bubble the mark
+        // (additive — the candles card ignores it).
+        fill: { solIn: m.solIn, ticker: m.ticker, simulated: m.simulated },
         label: `${m.simulated ? "Sample " : ""}${
           m.side === "buy" ? "buy" : "sell"
         } marker — ${String(Number(m.solIn.toFixed(4)))} SOL of $${m.ticker}${

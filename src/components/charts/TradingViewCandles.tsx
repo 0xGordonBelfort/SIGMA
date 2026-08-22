@@ -119,10 +119,16 @@ export type ChartTradeMark = {
   side: "buy" | "sell";
   /** Accessible description — the visible mark is a bare bolt. */
   label?: string;
+  /** Optional fill facts (founder 2026-08-22, dock creator-audit chart):
+   *  when present the mark becomes HOVERABLE and shows a small bubble —
+   *  size, fill price (the bar it landed on), price now, % since, and an
+   *  estimated SOL PnL for buys. Absent (every other caller) → the mark is
+   *  the inert bolt it has always been. */
+  fill?: { solIn: number; ticker: string; simulated?: boolean };
 };
 
 /** Where a mark landed, in container pixels. */
-type PlacedMark = ChartTradeMark & { x: number; y: number };
+type PlacedMark = ChartTradeMark & { x: number; y: number; price: number };
 
 export function TradingViewCandles({
   seed,
@@ -506,6 +512,13 @@ export function TradingViewCandles({
      drawn range is DROPPED rather than clamped to an edge — clamping would put
      it at a time it did not happen. */
   const repositionMarksRef = useRef<(() => void) | null>(null);
+  const [hoverMarkId, setHoverMarkId] = useState<string | null>(null);
+  const formatPriceCompact = (v: number) =>
+    v >= 1
+      ? `$${v.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+      : v >= 0.0001
+        ? `$${v.toFixed(4)}`
+        : `$${v.toPrecision(3)}`;
   useEffect(() => {
     const marks = tradeMarks ?? [];
     if (marks.length === 0) {
@@ -535,7 +548,7 @@ export function TradingViewCandles({
         const x = ts.timeToCoordinate(bar.time);
         const y = series.priceToCoordinate(bar.close);
         if (x == null || y == null) continue;
-        out.push({ ...m, x, y });
+        out.push({ ...m, x, y, price: bar.close });
       }
       setPlacedMarks(out);
     };
@@ -649,27 +662,93 @@ export function TradingViewCandles({
           className="pointer-events-none absolute inset-0 overflow-hidden"
           data-testid="chart-trade-marks"
         >
-          {placedMarks.map((m) => (
-            <span
-              key={m.id}
-              data-testid="chart-trade-mark"
-              data-side={m.side}
-              role="img"
-              aria-label={m.label ?? `${m.side} marker`}
-              /* Centred on the point: the span is a zero-size anchor AT the
-                 coordinate, and the disc is pulled back by half its own box. */
-              className={
-                "pointer-events-none absolute inline-flex h-[15px] w-[15px] -translate-x-1/2 -translate-y-1/2 " +
-                "items-center justify-center rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)] " +
-                (m.side === "buy"
-                  ? "bg-green-500 border-green-200/80 text-black"
-                  : "bg-rose-500 border-rose-200/80 text-black")
-              }
-              style={{ left: m.x, top: m.y }}
-            >
-              <Zap size={9} strokeWidth={3} fill="currentColor" />
-            </span>
-          ))}
+          {placedMarks.map((m) => {
+            // Fill-aware marks (see ChartTradeMark.fill) are hoverable —
+            // only the 15px disc takes the pointer; the layer stays inert so
+            // pan/zoom/crosshair are untouched.
+            const hoverable = !!m.fill;
+            const lastClose = candles.length ? candles[candles.length - 1].close : null;
+            const sincePct =
+              lastClose != null && m.price > 0
+                ? ((lastClose - m.price) / m.price) * 100
+                : null;
+            const pnlSol =
+              m.fill && sincePct != null ? (m.fill.solIn * sincePct) / 100 : null;
+            const open = hoverable && hoverMarkId === m.id;
+            const ago = Math.max(0, Date.now() - m.at);
+            const agoLabel =
+              ago < 3_600_000
+                ? `${Math.max(1, Math.round(ago / 60_000))}m ago`
+                : ago < 86_400_000
+                  ? `${Math.round(ago / 3_600_000)}h ago`
+                  : `${Math.round(ago / 86_400_000)}d ago`;
+            return (
+              <span
+                key={m.id}
+                data-testid="chart-trade-mark"
+                data-side={m.side}
+                role="img"
+                aria-label={m.label ?? `${m.side} marker`}
+                onMouseEnter={hoverable ? () => setHoverMarkId(m.id) : undefined}
+                onMouseLeave={hoverable ? () => setHoverMarkId(null) : undefined}
+                /* Centred on the point: the span is a zero-size anchor AT the
+                   coordinate, and the disc is pulled back by half its own box. */
+                className={
+                  (hoverable ? "pointer-events-auto cursor-default " : "pointer-events-none ") +
+                  "absolute inline-flex h-[15px] w-[15px] -translate-x-1/2 -translate-y-1/2 " +
+                  "items-center justify-center rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)] " +
+                  (m.side === "buy"
+                    ? "bg-green-500 border-green-200/80 text-black"
+                    : "bg-rose-500 border-rose-200/80 text-black")
+                }
+                style={{ left: m.x, top: m.y, zIndex: open ? 2 : undefined }}
+              >
+                <Zap size={9} strokeWidth={3} fill="currentColor" />
+                {open && m.fill && (
+                  <span
+                    role="tooltip"
+                    data-testid="chart-trade-mark-bubble"
+                    className={
+                      "pointer-events-none absolute left-1/2 w-max max-w-[220px] -translate-x-1/2 rounded-lg border border-white/[0.12] bg-ink-900/[0.97] px-2.5 py-1.5 text-left text-[10.5px] font-semibold leading-snug text-ink-200 shadow-[0_8px_24px_rgba(0,0,0,0.6)] " +
+                      (m.y < 84 ? "top-[22px]" : "bottom-[22px]")
+                    }
+                  >
+                    <span
+                      className={
+                        "block text-[11px] font-extrabold " +
+                        (m.side === "buy" ? "text-green-300" : "text-rose-300")
+                      }
+                    >
+                      {m.side === "buy" ? "Bought" : "Sold"}{" "}
+                      {String(Number(m.fill.solIn.toFixed(4)))} SOL
+                      {m.fill.simulated ? " · sample" : ""}
+                    </span>
+                    <span className="block tabular-nums">
+                      @ {formatPriceCompact(m.price)} · {agoLabel}
+                    </span>
+                    {lastClose != null && sincePct != null && (
+                      <span className="block tabular-nums">
+                        now {formatPriceCompact(lastClose)} ·{" "}
+                        <span className={sincePct >= 0 ? "text-green-300" : "text-rose-300"}>
+                          {sincePct >= 0 ? "+" : ""}
+                          {sincePct.toFixed(1)}%
+                        </span>
+                        {m.side === "buy" && pnlSol != null && (
+                          <>
+                            {" "}· est. PnL{" "}
+                            <span className={pnlSol >= 0 ? "text-green-300" : "text-rose-300"}>
+                              {pnlSol >= 0 ? "+" : ""}
+                              {pnlSol.toFixed(3)} SOL
+                            </span>
+                          </>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </span>
+            );
+          })}
         </div>
       )}
     </>

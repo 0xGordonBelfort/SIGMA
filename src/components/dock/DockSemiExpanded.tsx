@@ -2880,7 +2880,11 @@ type DockAuditFill = {
 };
 type DockAuditData = {
   holdings: DockAuditHolding[];
-  liquidUsd: number;
+  /** Liquid legs kept as balances — USD is derived at render off the live
+   *  SOL/USD price, so a price tick never re-runs the load (round 29: that
+   *  re-run was resetting the drawer's detail view every ~60s). */
+  liquidSol: number;
+  liquidUsdc: number;
   lpUsd: number;
   launched: DockAuditLaunched[];
   markets: LivePredictionCardData[];
@@ -3026,7 +3030,6 @@ function DockDevAuditBody({
     let cancelled = false;
     setFailed(false);
     setData(null);
-    setDetail(null);
     (async () => {
       if (fixture) {
         const rng = auditRng(`audit:${handle ?? c.wallet ?? l.mint}`);
@@ -3074,9 +3077,8 @@ function DockDevAuditBody({
           marketCapUsd: f.marketCapUsd,
           phase: f.phase,
         }));
-        const liquidUsd =
-          Math.round(12 + rng() * 168) * (solUsd ?? 0) +
-          Math.round(500 + rng() * 19_500);
+        const liquidSol = Math.round(12 + rng() * 168);
+        const liquidUsdc = Math.round(500 + rng() * 19_500);
         // Markets: the demo feed's own rows by this author, else ONE seeded
         // LivePredictionCardData-shaped market so the bubble is reviewable.
         const fromFeed = demoPredictionMarkets().filter(
@@ -3142,7 +3144,7 @@ function DockDevAuditBody({
                 },
               }));
         if (!cancelled)
-          setData({ holdings, liquidUsd, lpUsd: 0, launched, markets, listings });
+          setData({ holdings, liquidSol, liquidUsdc, lpUsd: 0, launched, markets, listings });
         return;
       }
       // REAL — every leg guarded; a failed leg is an empty section.
@@ -3161,7 +3163,7 @@ function DockDevAuditBody({
         return j.launches ?? [];
       }, [] as LaunchCardData[]);
       for (const row of liveRows) launchesByMint.set(row.mint, row);
-      const [rawHoldings, lpUsd, liquidUsd, markets, listings] =
+      const [rawHoldings, lpUsd, liquid, markets, listings] =
         await Promise.all([
           safe(async () => {
             if (!walletOk) return [] as TokenHoldingVM[];
@@ -3187,12 +3189,10 @@ function DockDevAuditBody({
             );
           }, 0),
           safe(async () => {
-            if (!walletOk) return 0;
+            if (!walletOk) return { sol: 0, usdc: 0 };
             const b = await fetchSigmaWalletBalances(c.wallet);
-            return (
-              (b.solBalance ?? 0) * (solUsd ?? 0) + (b.usdcBalance ?? 0)
-            );
-          }, 0),
+            return { sol: b.solBalance ?? 0, usdc: b.usdcBalance ?? 0 };
+          }, { sol: 0, usdc: 0 }),
           safe(async () => {
             if (!handle) return [] as LivePredictionCardData[];
             const r = await fetch(`/api/prediction-markets/open`);
@@ -3275,17 +3275,28 @@ function DockDevAuditBody({
           phase: row.phase,
         }));
       if (!cancelled)
-        setData({ holdings, liquidUsd, lpUsd, launched, markets, listings });
+        setData({
+          holdings,
+          liquidSol: liquid.sol,
+          liquidUsdc: liquid.usdc,
+          lpUsd,
+          launched,
+          markets,
+          listings,
+        });
     })().catch(() => {
       if (!cancelled) setFailed(true);
     });
     return () => {
       cancelled = true;
     };
-  }, [fixture, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, solUsd, creatorName, probe]);
+    // ⚠️ No solUsd here — liquid USD derives at render. The SOL/USD poller
+    // ticking every ~60s used to re-run this whole load and blank the view.
+  }, [fixture, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe]);
 
   const tokensUsd = data?.holdings.reduce((s, h) => s + h.vm.valueUsd, 0) ?? 0;
-  const total = data ? data.liquidUsd + tokensUsd + data.lpUsd : null;
+  const liquidUsd = data ? data.liquidSol * (solUsd ?? 0) + data.liquidUsdc : 0;
+  const total = data ? liquidUsd + tokensUsd + data.lpUsd : null;
   // Hero performance line: Σ units × series, aligned by index.
   const perfSeries = useMemo(() => {
     if (!data) return null;
@@ -3429,8 +3440,6 @@ function DockDevAuditBody({
       mint: h.vm.mint,
       hostWallet: c.wallet ?? null,
     };
-    const buys = devFills.filter((f) => f.side === "buy").length;
-    const sells = devFills.length - buys;
     const mcap = h.launch?.marketCapUsd ?? null;
     const vol = h.launch?.volumeUsd24h ?? null;
     const up = h.vm.change24hPct >= 0;
@@ -3490,21 +3499,19 @@ function DockDevAuditBody({
                   {h.vm.change24hPct.toFixed(1)}%
                 </span>
               </span>
-              <span className="flex items-baseline gap-1">
-                <span className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
-                  VOL
-                </span>
-                <span className="text-white">
-                  {vol != null ? fmtUsdCompact(vol) : "—"}
-                </span>
-              </span>
             </div>
           </div>
-          {devFills.length > 0 && (
-            <span className="shrink-0 rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300">
-              {creatorName.split(" ")[0]}: {buys} buy{buys === 1 ? "" : "s"} · {sells} sell{sells === 1 ? "" : "s"}
+          {/* VOL rides the right edge (founder round 29) — the fills recap is
+              gone; the marks on the chart say it, and each one hover-bubbles
+              its own size/price/PnL. */}
+          <span className="flex shrink-0 flex-col items-end leading-tight">
+            <span className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
+              VOL
             </span>
-          )}
+            <span className="font-mono text-[14px] font-extrabold tabular-nums text-white">
+              {vol != null ? fmtUsdCompact(vol) : "—"}
+            </span>
+          </span>
         </div>
         {/* The DEX drawer's token-detail mount, verbatim: green LINE chart,
             search hidden, menus portaled; the dev's fills ride as marks. */}
@@ -3708,7 +3715,7 @@ function DockDevAuditBody({
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold tabular-nums text-ink-400">
               {data && (
                 <>
-                  <span>liquid {formatCompactUsd(data.liquidUsd)}</span>
+                  <span>liquid {formatCompactUsd(liquidUsd)}</span>
                   <span className="text-ink-700">·</span>
                   <span>tokens {formatCompactUsd(tokensUsd)}</span>
                   {data.lpUsd > 0 && (
@@ -3965,8 +3972,10 @@ function DockDevAuditBody({
                   />
                   {/* Thesis magnifier rides the bubble's bottom row, left of
                       its heart — clear of the category label top-right. */}
+                  {/* Thesis magnifier sits LEFT of the bubble's YES/NO chip on
+                      its middle row (founder round 29). */}
                   {m.description?.trim() && (
-                    <span className="absolute bottom-2.5 right-14 z-10">
+                    <span className="absolute right-[90px] top-[57px] z-10">
                       <DockThesisPeek text={m.description.trim()} align="left" />
                     </span>
                   )}
