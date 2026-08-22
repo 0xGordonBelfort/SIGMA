@@ -60,6 +60,12 @@ import {
   microUsdToDisplay,
   invalidateLedgerBalance,
 } from "@/lib/ledger/useLedgerBalance";
+import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
+import {
+  CHAINS,
+  isValidAddressFor,
+  type SigmaChain,
+} from "@/lib/wallets/chains";
 import {
   EXPLORER_CLUSTER_PARAM,
   SOLANA_RPC_URL,
@@ -124,6 +130,19 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   );
 
   const [token, setToken] = useState<WithdrawToken>("SOL");
+  // ── WHICH CHAIN THE USDC LEAVES ON ──
+  // The balance is one unified figure, but a withdrawal spends the stablecoin
+  // on ONE chain and rebalancing is not automatic. So the exit has to name a
+  // chain — and show what is actually on each, rather than let the user pick
+  // blind and be refused. SOL is Solana by definition and ignores this.
+  //
+  // Only fetched while the USDC tab is selected: it is four RPC round-trips.
+  const [chain, setChain] = useState<SigmaChain>("solana");
+  const custody = useLedgerCustody(token === "USDC");
+  const chainRow = custody.chains?.find((c) => c.chain === chain) ?? null;
+  /** The asset genuinely differs per chain — USDG on Robinhood, Binance-Peg on
+   *  BNB. Never hardcode "USDC" in the UI. */
+  const assetSymbol = chainRow?.assetSymbol ?? "USDC";
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
   const [step, setStep] = useState<Step>("form");
@@ -161,8 +180,14 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const maxAmount = useMemo(() => {
     if (token === "SOL")
       return Math.max(0, (wallet.solBalance ?? 0) - SOL_FEE_BUFFER);
-    return ledgerUsd;
-  }, [token, wallet.solBalance, ledgerUsd]);
+    // ── CAPPED BY THE CHAIN, NOT THE UNIFIED BALANCE ──
+    // You can only take out what is actually on the chain you picked. Offering
+    // the full balance here would let the user type an amount the exit cannot
+    // honour and be refused after the fact.
+    const onChain =
+      chainRow?.available != null ? Number(chainRow.available) / 1e6 : null;
+    return onChain == null ? ledgerUsd : Math.min(ledgerUsd, onChain);
+  }, [token, wallet.solBalance, ledgerUsd, chainRow]);
 
   // Live recipient validation — base58 decode via new PublicKey, a
   // self-send guard (sending to yourself only burns the fee), and an
@@ -174,6 +199,21 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const recipientError = useMemo((): string | null => {
     const trimmed = recipient.trim();
     if (!trimmed) return null; // untouched — no error yet
+
+    // ── VALIDATE FOR THE CHAIN THE USER PICKED ──
+    // A withdrawal on Base wants an 0x address; on Solana, base58. Validating
+    // everything as Solana would reject a correct Base address with "Not a
+    // valid Solana address", which is how someone ends up pasting an EVM
+    // address into a Solana field and losing funds. isValidAddressFor is the
+    // same check the server applies.
+    const targetChain: SigmaChain = token === "USDC" ? chain : "solana";
+    if (targetChain !== "solana") {
+      if (!isValidAddressFor(targetChain, trimmed)) {
+        return `Not a valid ${CHAINS[targetChain].label} address.`;
+      }
+      return null;
+    }
+
     let pk: PublicKey;
     try {
       pk = new PublicKey(trimmed);
@@ -187,7 +227,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       return "That's a program or token account, not a wallet — funds sent there can't be recovered. Paste the recipient's main wallet address instead.";
     }
     return null;
-  }, [recipient, wallet.address]);
+  }, [recipient, wallet.address, token, chain]);
 
   const recipientValid = recipient.trim().length > 0 && !recipientError;
 
@@ -327,7 +367,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
     // off-by-one discrepancy enters.
     const micro = BigInt(Math.round(parsedAmount * 1_000_000)).toString();
     const res = await withdraw({
-      chain: "solana",
+      chain,
       amountMicroUsd: micro,
       destination: recipient.trim(),
     });
@@ -572,8 +612,8 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                 spends your unified USD balance, but this modal settles it on
                 Solana — a user whose custody sits on Base will be told so
                 (INSUFFICIENT_CUSTODY_ON_CHAIN) rather than misled here. */}
-            Withdraw your USD balance as USDC, or send SOL, to any Solana
-            address. On-chain and can&apos;t be reversed.
+            Withdraw your USD balance on any chain that holds it, or send SOL
+            on Solana. On-chain and can&apos;t be reversed.
           </p>
         </div>
 
@@ -768,6 +808,79 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
+              {/* Chain picker — USDC only. SOL is Solana by definition. */}
+              {token === "USDC" && (
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400 mb-2">
+                    Withdraw on
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(custody.chains ?? []).map((c) => {
+                      // null available = unknown (no wallet, or an unreadable
+                      // RPC). NEVER render that as $0 and never silently
+                      // disable — say which it is.
+                      const known = c.available !== null;
+                      const amount = known ? Number(c.available) / 1e6 : null;
+                      const empty = known && (c.available as bigint) <= 0n;
+                      const disabled = !known || empty;
+                      return (
+                        <button
+                          key={c.chain}
+                          type="button"
+                          onClick={() => {
+                            setChain(c.chain);
+                            setAmount("");
+                            setRecipient("");
+                          }}
+                          disabled={disabled}
+                          title={
+                            c.error === "NO_WALLET"
+                              ? "No wallet on this chain yet"
+                              : !known
+                                ? "Could not read this chain right now"
+                                : empty
+                                  ? `No ${c.assetSymbol} on ${c.label} yet`
+                                  : undefined
+                          }
+                          className={cn(
+                            "h-auto py-2 px-2.5 rounded-xl border text-left transition",
+                            chain === c.chain
+                              ? "border-green-400/50 bg-green-400/10"
+                              : "border-ink-700 bg-ink-900/40 hover:bg-ink-800",
+                            disabled && "opacity-40 cursor-not-allowed"
+                          )}
+                        >
+                          <div className="text-[12px] font-bold text-white">
+                            {c.label}
+                          </div>
+                          <div className="text-[11px] tabular-nums text-ink-400">
+                            {known
+                              ? `$${(amount as number).toFixed(2)} ${c.assetSymbol}`
+                              : c.error === "NO_WALLET"
+                                ? "no wallet"
+                                : "unavailable"}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {custody.loading && (
+                    <div className="mt-1.5 text-[11px] text-ink-500">
+                      Checking where your balance is…
+                    </div>
+                  )}
+                  {chainRow && !chainRow.canonical && (
+                    // Binance-Peg USDC and USDG are NOT redeemable 1:1 with
+                    // Circle and carry independent depeg risk. The user is
+                    // choosing to hold that, so say so.
+                    <div className="mt-1.5 text-[11px] text-amber-300/80">
+                      {chainRow.label} settles in {chainRow.assetSymbol}, which
+                      is not Circle-issued USDC.
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Recipient */}
               <div>
                 <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400 mb-2">
@@ -777,7 +890,11 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                   type="text"
                   value={recipient}
                   onChange={(e) => setRecipient(e.target.value)}
-                  placeholder="Solana address"
+                  placeholder={
+                    token === "USDC" && chain !== "solana"
+                      ? `${CHAINS[chain].label} address (0x…)`
+                      : "Solana address"
+                  }
                   spellCheck={false}
                   autoComplete="off"
                   className={cn(
