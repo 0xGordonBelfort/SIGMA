@@ -566,7 +566,7 @@ export async function POST(req: Request) {
       // Sigma's own fee, separate from the rail's. The UI shows ONE number to
       // the user; this is the part of it that is ours.
       sigmaFeeMicroUsd: feeMicroUsd.toString(),
-      sigmaFeeLabel: crossChainFeeLabel(referred),
+      sigmaFeeLabel: crossChainFeeLabel(notionalMicroUsd, referred),
       feesMicroUsd: decision.best.feesMicroUsd.toString(),
       minReceiveRaw: built.minReceiveRaw.toString(),
       // What the user actually receives, and what it is worth — so the UI can
