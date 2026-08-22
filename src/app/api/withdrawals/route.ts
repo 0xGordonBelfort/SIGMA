@@ -329,6 +329,43 @@ export async function POST(req: Request) {
       );
     }
 
+    // ══════════════════════════════════════════════════════════════════
+    //  CAN THE SENDER PAY THE NETWORK FEE — AND THE RECIPIENT'S RENT?
+    // ══════════════════════════════════════════════════════════════════
+    // Checked HERE, on the server, because only the server can see the right
+    // network. The client's wallet.solBalance comes from solanaConfig.ts,
+    // which is network-aware and DEFAULTS TO DEVNET — so it reads 0 for a user
+    // holding real mainnet SOL and blocked the withdrawal with "you need SOL
+    // in this wallet" while they had plenty. Two client gates did this; both
+    // are gone in favour of this one.
+    //
+    // An SPL transfer costs ~5000 lamports. If the destination has never held
+    // this token the transfer also CREATES their token account, and the SENDER
+    // pays its rent (~0.00204 SOL). Refuse with a readable message rather than
+    // letting preflight reject with "Attempt to debit an account…" AFTER the
+    // ledger has locked.
+    const destAtaExists =
+      (await connection.getAccountInfo(destAta, "confirmed")) !== null;
+    const requiredLamports =
+      10_000n + (destAtaExists ? 0n : 2_039_280n); // fee + rent-exempt minimum
+    const senderLamports = BigInt(
+      await connection.getBalance(senderOwner, "confirmed")
+    );
+    if (senderLamports < requiredLamports) {
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_SOL_FOR_FEE",
+          detail: destAtaExists
+            ? "You need a small amount of SOL in this wallet to pay the network fee."
+            : "The recipient doesn't hold USDC yet, so this withdrawal must also create their USDC account (~0.002 SOL rent, paid by you). Top up this wallet with a little SOL and try again.",
+          haveLamports: senderLamports.toString(),
+          needLamports: requiredLamports.toString(),
+          createsDestinationAccount: !destAtaExists,
+        },
+        { status: 409 }
+      );
+    }
+
     // Idempotent ATA creation: a destination that has never held this token has
     // no token account, and a bare transferChecked to a missing one fails. The
     // idempotent variant is a no-op when it exists, so ONE build serves both
