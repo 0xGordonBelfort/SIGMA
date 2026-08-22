@@ -23,7 +23,9 @@ export type ValueUnavailable = {
     | "NO_WALLET"
     | "NO_DEX"
     | "NO_POOL"
-    | "RPC_FAILED";
+    | "RPC_FAILED"
+    /** The order failed and where the money went is not yet known. */
+    | "UNDER_REVIEW";
   detail: string;
 };
 
@@ -52,8 +54,11 @@ export type Position = {
   /** Present exactly when valueMicroUsd is null. */
   valueUnavailable?: ValueUnavailable;
   firstBought: string;
-  /** "gas" is the chain's own coin — a real holding that is never sellable. */
-  kind: "token" | "gas";
+  /** "gas"      — the chain's own coin; a real holding, never sellable.
+   *  "stranded" — a PARTIAL order left the user holding this instead of what
+   *               they ordered. Real, sellable, and needs saying out loud.
+   *  "review"   — the order failed and the funds' whereabouts are unknown. */
+  kind: "token" | "gas" | "stranded" | "review";
   sellable: boolean;
   /** Why not sellable, in words meant for the user rather than a log. */
   reason?: string;

@@ -22,7 +22,7 @@
 // after finality, PENDING first and then available.
 
 import { useState } from "react";
-import { ArrowDownLeft, ExternalLink, Fuel, Loader2, TriangleAlert } from "lucide-react";
+import { AlertCircle, ArrowDownLeft, ExternalLink, Fuel, Loader2, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CrossChainBuy } from "./CrossChainBuy";
 import {
@@ -72,6 +72,24 @@ function PositionRow({ p, onSold }: { p: Position; onSold: () => void }) {
             <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-semibold text-ink-400">
               {p.chainLabel}
             </span>
+            {p.kind === "stranded" && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300"
+                title="Your order bridged but the final swap didn't run"
+              >
+                <TriangleAlert size={9} />
+                stuck
+              </span>
+            )}
+            {p.kind === "review" && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300"
+                title="This order failed and is being investigated"
+              >
+                <AlertCircle size={9} />
+                under review
+              </span>
+            )}
             {p.kind === "gas" && (
               <span
                 className="inline-flex items-center gap-1 rounded-full bg-ink-700 px-2 py-0.5 text-[10px] font-semibold text-ink-300"
@@ -83,7 +101,11 @@ function PositionRow({ p, onSold }: { p: Position; onSold: () => void }) {
             )}
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-ink-500">
-            {p.error ? (
+            {p.kind === "review" ? (
+              <span className="text-amber-300/80">
+                {p.valueUnavailable?.detail ?? "Under review."}
+              </span>
+            ) : p.error ? (
               // A read failure is NOT a zero balance. Saying "0" here would
               // read as "your position is gone".
               <span className="text-amber-300/80">
@@ -132,12 +154,22 @@ function PositionRow({ p, onSold }: { p: Position; onSold: () => void }) {
           >
             {p.error
               ? "unavailable"
-              : p.kind === "gas"
-                ? "pays fees"
-                : "no market here"}
+              : p.kind === "review"
+                // "no market here" would be a nonsense answer for funds whose
+                // location is the open question.
+                ? "investigating"
+                : p.kind === "gas"
+                  ? "pays fees"
+                  : "no market here"}
           </span>
         )}
       </div>
+
+      {p.kind === "stranded" && p.reason && !p.error && (
+        <p className="mt-1.5 rounded-lg bg-amber-400/10 px-2.5 py-1.5 text-[11px] leading-snug text-amber-300">
+          {p.reason}
+        </p>
+      )}
 
       {state.phase === "done" && (
         <div className="mt-2 rounded-xl bg-green-500/10 px-3 py-2 text-[11px] text-green-300">
