@@ -34,6 +34,10 @@ import {
 } from "lucide-react";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { Button } from "@/components/ui/Button";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
 
 export interface PrimaryWalletCardProps {
   /** Visual size + which action buttons to show. */
@@ -54,6 +58,21 @@ export function PrimaryWalletCard({
   readOnly = false,
 }: PrimaryWalletCardProps) {
   const wallet = useSigmaWallet();
+  // ── THE USDC FIGURE IS A LEDGER BALANCE ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET while the USD ledger is MAINNET, so it
+  // rendered 0 for a user holding real money. It is also the wrong question:
+  // the balance is backed by stablecoins across four chains, not by one
+  // wallet's token account, so a Base deposit belongs in this figure too.
+  //
+  // null while loading, NOT 0 — these tiles render "—" for null, and a
+  // confident zero over an unread balance is how a user concludes their money
+  // is gone. SOL beside it stays a wallet read: SOL is not a ledger asset.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance
+    ? microUsdToDisplay(ledger.balance.available)
+    : null;
+
   const address = addressOverride ?? wallet.address;
   const [copied, setCopied] = useState(false);
 
@@ -149,7 +168,7 @@ export function PrimaryWalletCard({
         <div className="grid grid-cols-2 gap-2">
           <BalanceTile
             label="USDC"
-            value={wallet.usdcBalance}
+            value={ledgerUsd}
             precision={2}
             accent="emerald"
           />
