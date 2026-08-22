@@ -5817,7 +5817,7 @@ function DockTokenSemiRedesign({
               <span
                 className="font-black leading-none select-none text-white"
                 style={{
-                  fontSize: 17,
+                  fontSize: 34,
                   lineHeight: 1,
                   fontFamily:
                     "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
