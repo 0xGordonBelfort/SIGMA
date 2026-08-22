@@ -300,6 +300,17 @@ export async function POST(req: Request) {
     },
     buy: {
       chain: body.targetChain,
+      // ── SAFE ONLY BECAUSE THE TARGET IS PROVABLY EVM HERE ──
+      // EVM addresses are hex and case-insensitive, so folding is harmless.
+      // Solana mints are BASE58 and case-SIGNIFICANT — lowercasing
+      // EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v yields a different string
+      // that decodes to a different key, or to nothing.
+      //
+      // The Solana refusal above narrows targetChain to "base"|"bsc"|"robinhood",
+      // and the compiler enforces it: adding a `=== "solana"` branch here is
+      // rejected as unreachable. WHOEVER LIFTS THAT REFUSAL must make this
+      // conditional in the same change, or every Solana buy will fail as a token
+      // that does not exist.
       token: body.targetToken.toLowerCase(),
       // A starting guess; the rail's reply overrides it before anything is
       // persisted or used to compute a floor.
