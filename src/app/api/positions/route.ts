@@ -38,10 +38,12 @@ import {
 // The value is REALIZABLE (quoted at the actual position size, price impact
 // included), not a mid-market mark — see src/lib/execution/priceEvmToken.ts.
 //
-// ── WHY buyFilledRaw IS NOT USED ──
-// It is null on every FILLED row (a known gap: the watcher concludes FILLED
-// from provider status without recording the delivered amount). Reading
-// balanceOf is more truthful anyway — it reflects what is there NOW.
+// ── WHY buyFilledRaw IS STILL NOT USED ──
+// It is now populated (the provider reports the delivered amount, and history
+// was backfilled), but it is the wrong number for THIS route: it records what
+// arrived once, not what is held now. A user who has since sold, transferred or
+// spent the token would still show the original fill. balanceOf is the truthful
+// answer to "what do you have", which is the question this endpoint answers.
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

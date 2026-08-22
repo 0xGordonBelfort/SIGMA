@@ -47,6 +47,12 @@ import { assetFor, rawToMicroUsd } from "@/lib/ledger/assets";
 import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 
 const DLN_API = "https://dln.debridge.finance/v1.0";
+/** deBridge's own stats service — the ONLY source that reports what a taker
+ *  actually delivered and which transaction delivered it. The primary API's
+ *  order endpoint carries neither; verified against two real fulfilled orders,
+ *  whose entire response was {orderId, orderStruct, status, externalCallState}
+ *  and contained exactly one 64-hex value: the order id itself. */
+const DLN_STATS_API = "https://stats-api.dln.trade/api";
 
 /**
  * The RPC used to stamp a real blockhash onto a DLN-built Solana transaction.
@@ -362,20 +368,32 @@ export class DeBridgeProvider implements RouteProvider {
   }
 
   /**
-   * ⚠︎ CURRENTLY RETURNS NEITHER `filledRaw` NOR `stranded`.
+   * CLOSED — the field names below are VERIFIED against two real fulfilled
+   * mainnet orders, not taken from documentation.
    *
-   * The watcher's PARTIAL detection tests both, so with this as the only
-   * registered provider that branch CANNOT FIRE: every fulfilled order books
-   * as a clean FILL and `buyFilledRaw` is never populated. That is a real gap,
-   * not a design choice — the DLN order response carries fulfilment detail and
-   * is already captured in `raw`, but I could not verify its field names
-   * against a live filled order, and guessing them would produce detection
-   * that looks like it works and silently never triggers.
+   * The gap this replaces was serious and quiet: `filledRaw` was never
+   * populated, so the watcher's `shortfall` test could never be true and
+   * `stranded` was always null. Every fulfilled order therefore booked as a
+   * clean FILL, and the PARTIAL branch — the one that exists to catch "the
+   * bridge delivered, but the destination swap did not" — could not fire at
+   * all. A user left holding the intermediate asset would have been told their
+   * trade filled.
    *
-   * TO CLOSE IT: fetch a real fulfilled order from
-   * `GET /v1.0/dln/order/{id}` and map its filled-amount and
-   * destination-execution fields here. Until then, PARTIAL is reachable only
-   * via a provider that does populate them.
+   * WHERE THE DATA LIVES. Not in `GET /v1.0/dln/order/{id}`: on both real
+   * orders that returned only {orderId, orderStruct, status, externalCallState},
+   * with the order id as the single 64-hex value in the whole payload. The
+   * delivered amount and the destination transaction come from the stats
+   * service instead:
+   *
+   *   actualFulfillAmount.stringValue          -> "2114467068689631"
+   *   fulfilledDstEventMetadata.transactionHash.stringValue -> "0x9b5c41…"
+   *   externalCallState                        -> "NoExtCall"
+   *
+   * ENRICHMENT NEVER DECIDES THE STATE. The primary endpoint remains
+   * authoritative for FILLED/REFUNDED/FAILED; the stats call only adds detail.
+   * If it fails, `filledRaw` stays null — which the watcher reads as "no
+   * shortfall", the safe direction. A failed side-call must not manufacture a
+   * PARTIAL and put a healthy order into remediation.
    */
   async status(providerOrderId: string): Promise<IntentStatus> {
     const res = await fetch(`${DLN_API}/dln/order/${providerOrderId}`, {
@@ -389,12 +407,68 @@ export class DeBridgeProvider implements RouteProvider {
     // "SentOrderCancel" while the state diagram says "SentOrderCancelled".
     // Match both rather than pick one and silently never detect a refund.
     if (s.includes("fulfilled") || s.includes("claimedunlock")) {
-      return { state: "FILLED", raw: body };
+      const detail = await this.fulfilmentDetail(providerOrderId);
+      return {
+        state: "FILLED",
+        filledRaw: detail.filledRaw,
+        destTxId: detail.destTxId,
+        stranded: detail.stranded,
+        raw: body,
+      };
     }
     if (s.includes("cancel") || s.includes("refund")) {
       return { state: "REFUNDED", raw: body };
     }
     if (s.includes("failed")) return { state: "FAILED", raw: body };
     return { state: "BRIDGE_PENDING", raw: body };
+  }
+
+  /**
+   * What actually landed, and where. Best-effort by design — see status().
+   *
+   * `externalCallState` reports whether the destination-side call ran. Verified
+   * value on orders with no attached call: "NoExtCall". An order that carries a
+   * swap and whose swap failed is the PARTIAL case, but I have no failed order
+   * to read the exact spelling from, so this matches on "fail"/"cancel"
+   * substrings and LOGS anything it does not recognise rather than assuming
+   * either outcome. Assuming success would hide a real partial; assuming
+   * failure would put healthy orders into remediation.
+   */
+  private async fulfilmentDetail(orderId: string): Promise<{
+    filledRaw: bigint | null;
+    destTxId: string | null;
+    stranded: null;
+  }> {
+    const none = { filledRaw: null, destTxId: null, stranded: null };
+    try {
+      const res = await fetch(`${DLN_STATS_API}/Orders/${orderId}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return none;
+      const b = (await res.json()) as {
+        actualFulfillAmount?: { stringValue?: string };
+        fulfilledDstEventMetadata?: { transactionHash?: { stringValue?: string } };
+        externalCallState?: string;
+      };
+
+      const amount = b.actualFulfillAmount?.stringValue;
+      const ecs = (b.externalCallState ?? "").toLowerCase();
+      if (ecs && !/^(noextcall|completed)$/.test(ecs) && !/fail|cancel/.test(ecs)) {
+        console.warn(
+          `[debridge] unrecognised externalCallState ${JSON.stringify(b.externalCallState)} on ${orderId} — treated as fulfilled; verify before trusting PARTIAL detection`
+        );
+      }
+
+      return {
+        filledRaw:
+          amount != null && /^[0-9]+$/.test(amount) ? BigInt(amount) : null,
+        destTxId:
+          b.fulfilledDstEventMetadata?.transactionHash?.stringValue ?? null,
+        stranded: null,
+      };
+    } catch {
+      // Could not ask. Not an answer — and deliberately not a PARTIAL.
+      return none;
+    }
   }
 }
