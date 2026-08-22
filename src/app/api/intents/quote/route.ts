@@ -10,6 +10,8 @@ import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import { lockForIntent } from "@/lib/execution/settlement";
 import { caip2For, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { Connection, PublicKey } from "@solana/web3.js";
+import { solanaRpcUrl } from "@/lib/execution/debridge";
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -176,6 +178,60 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: "NO_DESTINATION_WALLET", chain: body.targetChain },
       { status: 409 }
+    );
+  }
+
+  // ── CAN THEY PAY THE SOLANA RENT? ──
+  // Affording the trade in USD is not the same as being able to place it. A DLN
+  // order creates accounts on Solana and the SENDER funds their rent, in SOL,
+  // which the unified USD balance does not cover and gas sponsorship does not
+  // pay (policy.ts keeps it off — users pay their own).
+  //
+  // MEASURED, not guessed, from this user's two real mainnet orders:
+  //   $5.06 order -> 0.020172 SOL   (0.017116 order state + 0.002039 ATA
+  //                                  + 0.001002 + 0.000015 fee)
+  //   $1.49 order -> 0.019170 SOL
+  // Most of it comes BACK: the order account and the ATA are closed on fill,
+  // returning ~0.0182 SOL, so the true net cost is ~0.002 SOL. But the full
+  // amount must be HELD up front or the transaction cannot be built.
+  //
+  // Without this check the failure lands AFTER lockForIntent has already moved
+  // the user's dollars to USER_LOCKED — they would watch their balance drop and
+  // the trade fail, for a reason no message explained. The withdrawal path
+  // learned this first (withdrawals/route.ts:365); this is the same guard.
+  const requiredLamports = 21_000_000n; // 0.021 SOL — measured max + headroom
+  try {
+    const connection = new Connection(solanaRpcUrl(), "confirmed");
+    const senderLamports = BigInt(
+      await connection.getBalance(new PublicKey(sender), "confirmed")
+    );
+    if (senderLamports < requiredLamports) {
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_SOL_FOR_RENT",
+          detail:
+            `A cross-chain order needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL on Solana to open it — ` +
+            `most of which is returned to you when the order fills. ` +
+            `This wallet holds ${(Number(senderLamports) / 1e9).toFixed(6)} SOL. ` +
+            `Nothing has been charged and your balance has not been touched.`,
+          requiredLamports: requiredLamports.toString(),
+          haveLamports: senderLamports.toString(),
+        },
+        { status: 402 }
+      );
+    }
+  } catch (e) {
+    // Could not ASK. That is not "they have no SOL" — refuse to guess in either
+    // direction, and say which it is. Proceeding would risk the very
+    // lock-then-fail this guard exists to prevent.
+    console.error("[intents/quote] SOL rent preflight failed:", e);
+    return NextResponse.json(
+      {
+        error: "RENT_PREFLIGHT_UNAVAILABLE",
+        detail:
+          "Couldn't reach Solana to check whether this wallet can cover the order's rent. Nothing was charged — please try again shortly.",
+      },
+      { status: 503 }
     );
   }
 

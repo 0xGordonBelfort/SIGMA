@@ -56,7 +56,7 @@ const DLN_API = "https://dln.debridge.finance/v1.0";
  * would be rejected at broadcast exactly like the placeholder it replaces —
  * only harder to spot, because it would look like a real hash.
  */
-function solanaRpcUrl(): string {
+export function solanaRpcUrl(): string {
   return (
     process.env.SOLANA_RPC_URL ??
     process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
