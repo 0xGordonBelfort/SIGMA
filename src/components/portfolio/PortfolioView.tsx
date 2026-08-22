@@ -147,7 +147,9 @@ export function PortfolioView({
     let cancelled = false;
     const owner = wallet.address;
     const get = (p: string) =>
-      fetch(`/api/portfolio/${p}?owner=${owner}`)
+      // No ?owner= — these are session-scoped now, covering every wallet on
+      // the account so the on-chain legs and the ledger describe one subject.
+      fetch(`/api/portfolio/${p}`)
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
     void Promise.all([
