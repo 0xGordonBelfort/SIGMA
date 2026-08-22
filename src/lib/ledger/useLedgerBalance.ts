@@ -12,6 +12,57 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+// ── ONE FETCH, SHARED ──
+// Four components call this hook (top bar, wallet panel, withdraw modal,
+// portfolio page) and several can be mounted at once, so a naive per-hook
+// fetch meant up to four identical round-trips on one page — each a Supabase
+// pooler hop, which is exactly the sluggishness a user feels when opening the
+// withdraw modal.
+//
+// An in-flight request is shared, and a fresh result is reused for a short
+// window. Deliberately NOT a long cache: this figure gates whether money can
+// leave, and a stale balance is worse than a slow one.
+const FRESH_MS = 4_000;
+let inflight: Promise<LedgerBalance | null> | null = null;
+let cached: { at: number; value: LedgerBalance } | null = null;
+
+async function fetchBalance(): Promise<LedgerBalance | null> {
+  if (cached && Date.now() - cached.at < FRESH_MS) return cached.value;
+  if (inflight) return inflight;
+  inflight = (async () => {
+    try {
+      const res = await fetch("/api/ledger/balance", {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        if (res.status === 401) return null;
+        throw new Error(`BALANCE_FAILED_${res.status}`);
+      }
+      const j = (await res.json()) as {
+        availableMicroUsd: string;
+        pendingMicroUsd: string;
+        lockedMicroUsd: string;
+      };
+      const value: LedgerBalance = {
+        available: BigInt(j.availableMicroUsd),
+        pending: BigInt(j.pendingMicroUsd),
+        locked: BigInt(j.lockedMicroUsd),
+      };
+      cached = { at: Date.now(), value };
+      return value;
+    } finally {
+      inflight = null;
+    }
+  })();
+  return inflight;
+}
+
+/** Drop the shared cache — call after anything that MOVES the balance. */
+export function invalidateLedgerBalance(): void {
+  cached = null;
+}
+
 export type LedgerBalance = {
   available: bigint;
   pending: bigint;
@@ -38,29 +89,11 @@ export function useLedgerBalance(): LedgerBalanceState {
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/ledger/balance", {
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        // A signed-out user is not an error worth showing; it just means no
-        // balance. Anything else is worth surfacing rather than rendering a
-        // confident $0 over a failed read — that is how a user concludes their
-        // money is gone.
-        setError(res.status === 401 ? null : `BALANCE_FAILED_${res.status}`);
-        setBalance(null);
-        return;
-      }
-      const j = (await res.json()) as {
-        availableMicroUsd: string;
-        pendingMicroUsd: string;
-        lockedMicroUsd: string;
-      };
-      setBalance({
-        available: BigInt(j.availableMicroUsd),
-        pending: BigInt(j.pendingMicroUsd),
-        locked: BigInt(j.lockedMicroUsd),
-      });
+      const value = await fetchBalance();
+      setBalance(value);
+      // A 401 is "signed out", not an error worth showing. Anything else must
+      // NOT render a confident $0 — that is how a user concludes their money
+      // is gone.
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

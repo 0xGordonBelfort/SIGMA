@@ -53,10 +53,12 @@ import {
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { readWindowSigner } from "@/lib/solana/useSigma";
+import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
 import {
   useLedgerBalance,
   microUsdToDisplay,
+  invalidateLedgerBalance,
 } from "@/lib/ledger/useLedgerBalance";
 import {
   EXPLORER_CLUSTER_PARAM,
@@ -146,7 +148,12 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   // SOL keeps the wallet read, correctly: SOL is not a ledger asset.
   const ledger = useLedgerBalance();
   const ledgerUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : 0;
-  const usdcAvailable = ledgerUsd > 0;
+  // While the balance is still loading, ledgerUsd is 0 — so a naive
+  // `ledgerUsd > 0` greys USDC out for the first few hundred milliseconds and
+  // then flips. That reads as lag, and worse, the amount validation sees
+  // maxAmount 0 and says "exceeds balance" for a moment. Treat LOADING as
+  // not-yet-known rather than zero, and gate Review on it below.
+  const usdcAvailable = ledger.loading || ledgerUsd > 0;
 
   // Spendable ceiling per token. SOL reserves the fee buffer (floored
   // at 0 for dust balances); USDC can go to zero — the SOL balance
@@ -219,7 +226,23 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
 
   // The signer can be null while signed out / Privy still booting —
   // read it per render (cheap global read) so the CTA gates honestly.
-  const signerReady = readWindowSigner() !== null;
+  // ── READINESS IS PER-TOKEN, BECAUSE THE TWO PATHS SIGN DIFFERENTLY ──
+  // SOL still signs through the window-scoped SigmaWalletBridge
+  // (readWindowSigner). USDC goes through the ledger path, which signs via the
+  // Privy SNAPSHOT bridge — a different mechanism entirely. Gating USDC on the
+  // window signer asked the wrong question and blocked it with "wallet signer
+  // not ready" while the signer it actually uses was fine.
+  //
+  // It is also not REACTIVE: readWindowSigner() reads a global during render,
+  // so if the bridge publishes after mount nothing re-renders and the modal
+  // stays stuck on "not ready" until some other state change happens to
+  // refresh it. The snapshot is context, so it re-renders properly.
+  const snapshot = usePrivySnapshot();
+  const solanaLinked = snapshot.linkedWallets.some(
+    (w) => w.chainType === "solana"
+  );
+  const signerReady =
+    token === "USDC" ? snapshot.ready && solanaLinked : readWindowSigner() !== null;
 
   // USDC still needs SOL for the network fee (an SPL transfer's fee is
   // paid in lamports) — with zero SOL the send is guaranteed to die at
@@ -241,6 +264,9 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
     signerReady &&
     recipientValid &&
     amountValid &&
+    // Never let a USDC review proceed on a balance we have not read yet — the
+    // amount would be validated against 0.
+    !(token === "USDC" && ledger.loading) &&
     !usdcFeeShort;
 
   const fillMax = () => {
@@ -297,6 +323,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       void wallet.refresh();
       // The lock already moved USER_AVAILABLE, so the ledger figure is stale
       // the instant this returns.
+      invalidateLedgerBalance();
       void ledger.refresh();
       return;
     }
