@@ -3372,16 +3372,81 @@ function DockDevAuditBody({
     };
     const buys = devFills.filter((f) => f.side === "buy").length;
     const sells = devFills.length - buys;
+    const mcap = h.launch?.marketCapUsd ?? null;
+    const vol = h.launch?.volumeUsd24h ?? null;
+    const up = h.vm.change24hPct >= 0;
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-audit-token-detail">
-        <BackHeader
-          title={`${h.vm.name} · $${h.vm.ticker}`}
-          sub={
-            devFills.length
-              ? `${creatorName}'s fills on this chart — ${buys} buy${buys === 1 ? "" : "s"} · ${sells} sell${sells === 1 ? "" : "s"}`
-              : `${creatorName} · ${h.vm.balanceLabel} $${h.vm.ticker} held`
-          }
-        />
+        {/* Header (founder round 27): no Back button — the token's square
+            art leads, ticker + name beside it, MCAP · 24H · VOL larger and
+            legible. The whole strip is tappable to return to the list. */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => setDetail(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " " || e.key === "Escape") {
+              e.preventDefault();
+              setDetail(null);
+            }
+          }}
+          title="Back to holdings"
+          className="flex shrink-0 cursor-pointer items-center gap-3 border-b border-ink-800/60 px-3 py-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70"
+          data-testid="dock-semi-audit-token-header"
+        >
+          <span className="relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+            {h.vm.logoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={h.vm.logoUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+            ) : (
+              <span className="flex h-full w-full items-center justify-center text-[14px] font-black text-ink-300">
+                {h.vm.ticker.slice(0, 1)}
+              </span>
+            )}
+          </span>
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="flex min-w-0 items-baseline gap-2">
+              <span className="shrink-0 text-[15px] font-extrabold text-white">
+                ${h.vm.ticker}
+              </span>
+              <span className="min-w-0 truncate text-[12px] font-bold text-ink-400">
+                {h.vm.name}
+              </span>
+            </div>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px] font-extrabold tabular-nums">
+              <span className="flex items-baseline gap-1">
+                <span className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
+                  MCAP
+                </span>
+                <span className="text-white">
+                  {mcap != null ? fmtUsdCompact(mcap) : "—"}
+                </span>
+              </span>
+              <span className="flex items-baseline gap-1">
+                <span className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
+                  24H
+                </span>
+                <span className={up ? "text-green-300" : "text-rose-300"}>
+                  {up ? "+" : ""}
+                  {h.vm.change24hPct.toFixed(1)}%
+                </span>
+              </span>
+              <span className="flex items-baseline gap-1">
+                <span className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
+                  VOL
+                </span>
+                <span className="text-white">
+                  {vol != null ? fmtUsdCompact(vol) : "—"}
+                </span>
+              </span>
+            </div>
+          </div>
+          {devFills.length > 0 && (
+            <span className="shrink-0 rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300">
+              {creatorName.split(" ")[0]}: {buys} buy{buys === 1 ? "" : "s"} · {sells} sell{sells === 1 ? "" : "s"}
+            </span>
+          )}
+        </div>
         {/* The DEX drawer's token-detail mount, verbatim: green LINE chart,
             search hidden, menus portaled; the dev's fills ride as marks. */}
         <div className="relative min-h-0 flex-1 px-2 py-2">
