@@ -3828,7 +3828,7 @@ function PoolBubble({
 
 /** Prediction market — the question is the identity, the leading side is the
  *  pill (blue = YES ahead, orange = NO ahead, the cards' own convention). */
-function MarketBubble({
+export function MarketBubble({
   market,
   onOpen,
   onMenu,

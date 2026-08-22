@@ -351,7 +351,6 @@ import type { DiamondBundleVM } from "@/lib/diamonds/types";
 // are the portfolio's PUBLIC by-owner routes + the same client balance and
 // on-chain listing primitives the portfolio/marketplace use; the holdings
 // row is the portfolio's own exported TokenRow.
-import { TokenRow } from "@/components/portfolio/PortfolioPanels";
 import type { TokenHoldingVM } from "@/lib/portfolio/types";
 import { formatUsd2, formatCompactUsd } from "@/lib/portfolio/format";
 import { fetchSigmaWalletBalances } from "@/lib/privy/balances";
@@ -436,6 +435,15 @@ const DockDiamondChartView = dynamic(
   () =>
     import("@/components/liveroom/decks/DecksDrawer").then((m) => ({
       default: m.DiamondChartView,
+    })),
+  { ssr: false, loading: () => null }
+);
+// The live-room DEX drawer's prediction bubble, verbatim (exported for this;
+// dynamic for the cycle) — exact height/width/design of the room's bubbles.
+const DockMarketBubble = dynamic(
+  () =>
+    import("@/components/liveroom/decks/DecksDrawer").then((m) => ({
+      default: m.MarketBubble,
     })),
   { ssr: false, loading: () => null }
 );
@@ -3461,34 +3469,70 @@ function DockDevAuditBody({
   }
 
   /* ── OVERVIEW ─────────────────────────────────────────────────────── */
+  // The Frats leaderboard's grammar + two-tone palette (founder round 26):
+  // ink-800 cards with ink-700 hairlines on the ink-900 drawer; square
+  // rounded-[9px] art with an ink-700 ring; 13.5px bold names; mono money.
+  const CARD = "overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 divide-y divide-ink-700";
+  const LB_ROW = "flex items-center gap-3 py-2.5 pl-3 pr-2 transition-colors hover:bg-green-500/[0.04]";
+  const LB_RANK = "w-6 shrink-0 text-center text-[12.5px] font-bold tabular-nums text-ink-500";
+  const LB_ART = "relative block h-11 w-11 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700";
+  // The leaderboard's exact glows (SyndicatesBoard GREEN_GLOW / ROSE_GLOW).
+  const GREEN_GLOW = "0 0 10px rgba(74,222,128,0.45)";
+  const ROSE_GLOW = "0 0 10px rgba(251,113,133,0.3)";
+  const EMPTY = "rounded-2xl border border-ink-700 bg-ink-800 px-3.5 py-3 text-[12px] font-semibold text-ink-400";
+  const SquareArt = ({ src, fallback }: { src: string | null; fallback: string }) =>
+    src ? (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+    ) : (
+      <span className="flex h-full w-full items-center justify-center text-[14px] font-black text-ink-300">
+        {fallback}
+      </span>
+    );
+  const toDeckMarket = (m: LivePredictionCardData) => {
+    const yes =
+      m.outcomes.find((o) => o.label.toUpperCase() === "YES") ?? m.outcomes[0];
+    const yesPct = yes ? Math.round(Number(yes.currentPrice) * 100) : 50;
+    const yesSeries = (m.chartSeries ?? []).find(
+      (s) => s.outcomeId === yes?.id
+    );
+    const series = yesSeries?.points?.length
+      ? yesSeries.points.map((pt) => Math.round(Number(pt.price) * 100))
+      : [yesPct, yesPct];
+    const days = Math.max(
+      0,
+      Math.round((new Date(m.closesAt).getTime() - Date.now()) / 86_400_000)
+    );
+    return {
+      id: m.id,
+      question: m.question,
+      category: m.category,
+      yesPct,
+      volumeUsd: Number(m.volumeUsdc) || 0,
+      closesIn: days === 0 ? "today" : `${days}d`,
+      series,
+      creator: m.createdBy?.username ?? handle ?? "creator",
+    };
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Hero — the creator, the figure, the performance line. */}
       <div className="shrink-0 px-3.5 pb-2.5 pt-3">
         <div className="flex items-center gap-2.5">
-          {avatar ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={avatar}
-              alt=""
-              aria-hidden
-              className="h-9 w-9 shrink-0 rounded-xl bg-ink-800 object-cover"
-            />
-          ) : (
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-ink-800 text-[15px] font-black text-ink-300">
-              {(handle?.[0] ?? "?").toUpperCase()}
-            </span>
-          )}
+          <span className="relative block h-10 w-10 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+            <SquareArt src={avatar} fallback={(handle?.[0] ?? "?").toUpperCase()} />
+          </span>
           <div className="min-w-0 flex-1 leading-tight">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[13.5px] font-extrabold text-white">
+              <span className="truncate text-[14px] font-extrabold text-white">
                 {creatorName}
               </span>
               {probe != null && probe.badges.length > 0 && (
                 <BadgeRow badges={probe.badges} size={14} />
               )}
             </div>
-            <div className="truncate text-[11px] font-bold text-ink-400">
+            <div className="truncate text-[11.5px] font-bold text-ink-400">
               {handle ? (
                 <span className="text-amber-300">@{handle}</span>
               ) : (
@@ -3497,9 +3541,13 @@ function DockDevAuditBody({
               {" · "}creator of ${l.ticker}
             </div>
           </div>
-          {fixture && (
-            <span className="shrink-0 rounded-md border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-300/90">
-              Demo data
+          {/* The audit's headline honesty stat rides the top-right. */}
+          {devPct != null && (
+            <span
+              className="shrink-0 rounded-md border border-ink-700 bg-ink-900/70 px-2 py-1 text-[11px] font-extrabold tabular-nums text-green-300"
+              data-testid="dock-semi-audit-devpct"
+            >
+              holds {devPct.toFixed(2)}% of ${l.ticker}
             </span>
           )}
         </div>
@@ -3514,7 +3562,7 @@ function DockDevAuditBody({
             >
               {total == null ? (failed ? "—" : "…") : formatUsd2(total)}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold tabular-nums text-ink-400">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold tabular-nums text-ink-400">
               {data && (
                 <>
                   <span>liquid {formatCompactUsd(data.liquidUsd)}</span>
@@ -3530,16 +3578,16 @@ function DockDevAuditBody({
               )}
             </div>
           </div>
-          {/* Small green performance line — holdings-weighted 24h. */}
           {perfSeries && (
             <div className="flex w-[150px] shrink-0 flex-col items-end" data-testid="dock-semi-audit-spark">
               <TokenAreaSparkline points={perfSeries} height={60} className="h-[44px] w-full" />
               {perfPct != null && (
                 <span
                   className={cn(
-                    "mt-0.5 text-[10.5px] font-extrabold tabular-nums",
-                    perfPct >= 0 ? "text-green-400" : "text-rose-400"
+                    "mt-0.5 text-[11px] font-extrabold tabular-nums",
+                    perfPct >= 0 ? "text-green-300" : "text-rose-300"
                   )}
+                  style={{ textShadow: perfPct >= 0 ? GREEN_GLOW : ROSE_GLOW }}
                 >
                   {perfPct >= 0 ? "+" : ""}
                   {perfPct.toFixed(1)}% 24h
@@ -3548,13 +3596,6 @@ function DockDevAuditBody({
             </div>
           )}
         </div>
-        {devPct != null && (
-          <div className="mt-1.5">
-            <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-green-300">
-              holds {devPct.toFixed(2)}% of ${l.ticker}
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Sections — scroll as a list. */}
@@ -3562,7 +3603,7 @@ function DockDevAuditBody({
         <section>
           <DockSectionLabel
             right={
-              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+              <span className="rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-ink-400">
                 {data ? data.holdings.length : "…"}
               </span>
             }
@@ -3570,12 +3611,18 @@ function DockDevAuditBody({
             Holdings
           </DockSectionLabel>
           {data && data.holdings.length > 0 ? (
-            <div className="mt-1.5 divide-y divide-white/[0.05] overflow-hidden rounded-2xl border border-white/[0.08] bg-ink-800">
-              {data.holdings.map((h) => {
+            <div className={cn("mt-1.5", CARD)}>
+              {data.holdings.map((h, i) => {
                 const held = h.launch;
                 const isThis = h.vm.mint === l.mint;
+                const up = h.vm.change24hPct >= 0;
                 return (
-                  <div key={h.vm.mint} className="flex items-center pr-1.5" data-testid="dock-semi-audit-holding">
+                  <div
+                    key={h.vm.mint}
+                    className={cn(LB_ROW, isThis && "bg-green-500/[0.05]")}
+                    data-testid="dock-semi-audit-holding"
+                  >
+                    <span className={LB_RANK}>{i + 1}.</span>
                     <div
                       role="button"
                       tabIndex={0}
@@ -3586,13 +3633,42 @@ function DockDevAuditBody({
                           setDetail({ kind: "token", h });
                         }
                       }}
-                      className={cn(
-                        "min-w-0 flex-1 cursor-pointer text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70",
-                        isThis && "bg-green-500/[0.04]"
-                      )}
                       title={`Open the $${h.vm.ticker} chart with ${creatorName}'s fills`}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70 rounded-lg"
                     >
-                      <TokenRow holding={h.vm} />
+                      <span className={LB_ART}>
+                        <SquareArt src={h.vm.logoUrl} fallback={h.vm.ticker.slice(0, 1)} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="min-w-0 truncate text-[13.5px] font-bold text-white">
+                            {h.vm.name}
+                          </span>
+                          {isThis && (
+                            <span className="shrink-0 text-[9.5px] font-extrabold uppercase tracking-wider text-green-300">
+                              this token
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-0.5 block text-[11.5px] font-semibold tabular-nums text-ink-400">
+                          {h.vm.balanceLabel} ${h.vm.ticker}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-right">
+                        <span className="block font-mono text-[13px] font-extrabold tabular-nums text-white">
+                          {formatUsd2(h.vm.valueUsd)}
+                        </span>
+                        <span
+                          className={cn(
+                            "mt-0.5 block font-mono text-[11.5px] font-extrabold tabular-nums",
+                            up ? "text-green-300" : "text-rose-300"
+                          )}
+                          style={{ textShadow: up ? GREEN_GLOW : ROSE_GLOW }}
+                        >
+                          {up ? "+" : ""}
+                          {h.vm.change24hPct.toFixed(1)}% 24h
+                        </span>
+                      </span>
                     </div>
                     <ItemActionsMenu
                       label={`$${h.vm.ticker}`}
@@ -3635,7 +3711,7 @@ function DockDevAuditBody({
               })}
             </div>
           ) : (
-            <div className="mt-1.5 rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+            <div className={cn("mt-1.5", EMPTY)}>
               {data
                 ? walletOk || fixture
                   ? "No Sigma token holdings on this wallet."
@@ -3648,35 +3724,26 @@ function DockDevAuditBody({
         <section>
           <DockSectionLabel
             right={
-              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+              <span className="rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-ink-400">
                 {data ? data.launched.length : "…"}
               </span>
             }
           >
             Launched
           </DockSectionLabel>
-          <div className="mt-1.5 space-y-1">
-            {data && data.launched.length > 0 ? (
-              data.launched.map((t) => (
-                <div key={t.mint} className={ROW} data-testid="dock-semi-audit-launch">
-                  {t.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={t.imageUrl}
-                      alt=""
-                      aria-hidden
-                      className="h-7 w-7 shrink-0 rounded-lg bg-ink-900 object-cover"
-                    />
-                  ) : (
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-ink-900 text-[11px] font-black text-ink-300">
-                      {t.ticker.slice(0, 1)}
-                    </span>
-                  )}
-                  <div className="min-w-0 flex-1 leading-tight">
-                    <div className="truncate text-[12.5px] font-extrabold text-white">
+          {data && data.launched.length > 0 ? (
+            <div className={cn("mt-1.5", CARD)}>
+              {data.launched.map((t, i) => (
+                <div key={t.mint} className={LB_ROW} data-testid="dock-semi-audit-launch">
+                  <span className={LB_RANK}>{i + 1}.</span>
+                  <span className={LB_ART}>
+                    <SquareArt src={t.imageUrl} fallback={t.ticker.slice(0, 1)} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13.5px] font-bold text-white">
                       {t.name}
-                    </div>
-                    <div className="truncate text-[10.5px] font-bold text-ink-400">
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11.5px] font-semibold text-ink-400">
                       ${t.ticker}
                       <span className="text-ink-700"> · </span>
                       <span
@@ -3690,30 +3757,32 @@ function DockDevAuditBody({
                       >
                         {t.phase}
                       </span>
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right text-[12px] font-extrabold tabular-nums text-white">
-                    {fmtUsdCompact(t.marketCapUsd)}
-                    <div className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
+                    </span>
+                  </span>
+                  <span className="shrink-0 pr-1 text-right">
+                    <span className="block font-mono text-[13px] font-extrabold tabular-nums text-white">
+                      {fmtUsdCompact(t.marketCapUsd)}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] font-bold uppercase tracking-wide text-ink-500">
                       mcap
-                    </div>
-                  </div>
+                    </span>
+                  </span>
                 </div>
-              ))
-            ) : (
-              <div className="rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
-                {data
-                  ? "No launches by this creator in the live window."
-                  : "Looking up launches…"}
-              </div>
-            )}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className={cn("mt-1.5", EMPTY)}>
+              {data
+                ? "No launches by this creator in the live window."
+                : "Looking up launches…"}
+            </div>
+          )}
         </section>
 
         <section>
           <DockSectionLabel
             right={
-              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+              <span className="rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-ink-400">
                 {data ? data.markets.length : "…"}
               </span>
             }
@@ -3722,62 +3791,27 @@ function DockDevAuditBody({
           </DockSectionLabel>
           <div className="mt-1.5 flex flex-col gap-1.5">
             {data && data.markets.length > 0 ? (
-              data.markets.map((m) => {
-                const yes =
-                  m.outcomes.find((o) => o.label.toUpperCase() === "YES") ??
-                  m.outcomes[0];
-                const yesPct = yes ? Math.round(Number(yes.currentPrice) * 100) : null;
-                const thesis = m.description?.trim() || null;
-                return (
-                  <div
-                    key={m.id}
-                    role="button"
-                    tabIndex={0}
-                    className={DECK_BUBBLE}
-                    data-testid="dock-semi-audit-market"
-                    onClick={(e) => {
-                      // Portaled peek clicks propagate along the React tree —
-                      // the callout card's exact guard.
-                      if (!e.currentTarget.contains(e.target as Node)) return;
-                      setDetail({ kind: "market", m });
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setDetail({ kind: "market", m });
-                      }
-                    }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider bg-blue-500/20 text-blue-300">
-                        open
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[12px] font-bold text-white">
-                        {m.question}
-                      </span>
-                      {yesPct != null && (
-                        <span className="shrink-0 rounded px-1 py-0.5 text-[9px] font-extrabold uppercase tracking-wider bg-sky-500/20 text-sky-300 tabular-nums">
-                          yes {yesPct}%
-                        </span>
-                      )}
-                      {thesis && <DockThesisPeek text={thesis} />}
-                    </div>
-                    <div className="mt-0.5 truncate text-[10px] font-bold text-ink-400">
-                      {m.category}
-                      <span className="text-ink-700"> · </span>
-                      {daysUntil(m.closesAt)}
-                      {m.createdBy?.username && (
-                        <>
-                          <span className="text-ink-700"> · </span>
-                          <span className="text-amber-300">@{m.createdBy.username}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
+              data.markets.map((m) => (
+                <div key={m.id} className="relative" data-testid="dock-semi-audit-market">
+                  {/* The room's prediction bubble, verbatim — exact height,
+                      width and design. The thesis magnifier rides its
+                      top-right corner (the bubble has no thesis slot). */}
+                  <DockMarketBubble
+                    market={toDeckMarket(m)}
+                    onOpen={() => setDetail({ kind: "market", m })}
+                    onMenu={() => {}}
+                  />
+                  {/* Thesis magnifier rides the bubble's bottom row, left of
+                      its heart — clear of the category label top-right. */}
+                  {m.description?.trim() && (
+                    <span className="absolute bottom-2.5 right-14 z-10">
+                      <DockThesisPeek text={m.description.trim()} />
+                    </span>
+                  )}
+                </div>
+              ))
             ) : (
-              <div className="rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+              <div className={EMPTY}>
                 {data ? "No open markets by this creator." : "Checking markets…"}
               </div>
             )}
@@ -3787,7 +3821,7 @@ function DockDevAuditBody({
         <section>
           <DockSectionLabel
             right={
-              <span className="rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-400">
+              <span className="rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-ink-400">
                 {data ? data.listings.length : "…"}
               </span>
             }
@@ -3801,7 +3835,7 @@ function DockDevAuditBody({
                   key={b.id}
                   role="button"
                   tabIndex={0}
-                  className="cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70 rounded-xl"
+                  className="cursor-pointer rounded-xl focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70"
                   onClick={() => setDetail({ kind: "diamond", b })}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -3820,7 +3854,7 @@ function DockDevAuditBody({
               ))}
             </div>
           ) : (
-            <div className="mt-1.5 rounded-xl bg-ink-800/50 px-3 py-2.5 text-[11.5px] font-semibold text-ink-400">
+            <div className={cn("mt-1.5", EMPTY)}>
               {data
                 ? DIAMONDS_ONCHAIN || fixture
                   ? "No diamonds listed by this creator."
