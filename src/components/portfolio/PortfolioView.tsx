@@ -198,6 +198,22 @@ export function PortfolioView({
   // the user's real positions. With the flag off the swap is unchanged: real
   // wins outright, empty included.
   const viewData: PortfolioData = useMemo(() => {
+    // ── FIXTURE MONEY MUST NEVER RENDER WITHOUT ITS LABEL ──
+    // `liquidUsd` falls back to sample dollars whenever `live` is false, and
+    // `live` is false whenever the DEVNET SOL read returns null — which happens
+    // on a transient RPC failure just as readily as before the first read
+    // lands. The "Preview data" chip, meanwhile, was derived only from the four
+    // /api/portfolio/* reads, which are independent server-side fetches.
+    //
+    // So the two disagreed: those reads could succeed (chip off, demo:false)
+    // while the SOL read failed (fixture liquid on). A signed-in user then saw
+    // 128.4 SOL + $12,840 of money belonging to nobody, presented as theirs,
+    // with no indication whatsoever — and, with DEMO_MODE off, that is exactly
+    // $32,356.80 of fiction in a figure the share menu posts to the timeline.
+    //
+    // Tying the chip to the SAME predicate as the fallback makes that state
+    // unrepresentable: if the liquid leg is sample, the page says so.
+    const liquidIsSample = !live;
     if (!real) return data;
     const allReal: PortfolioData = {
       ...data,
@@ -210,7 +226,8 @@ export function PortfolioView({
       // No cost-basis or earnings source behind the real read layers.
       pnl: undefined,
       rewards: undefined,
-      demo: false,
+      // NOT a flat false any more — the liquid leg can still be sample here.
+      demo: liquidIsSample,
     };
     if (!DEMO_MODE) return allReal;
 
@@ -233,9 +250,9 @@ export function PortfolioView({
       // a real balance.
       pnl: tokensReal ? undefined : data.pnl,
       rewards: tokensReal ? undefined : data.rewards,
-      demo: anySample,
+      demo: anySample || liquidIsSample,
     };
-  }, [real, data]);
+  }, [real, data, live]);
   const tokens = viewData.tokens;
 
   const tokensUsd = useMemo(
@@ -273,6 +290,14 @@ export function PortfolioView({
         ? "your USD balance, which couldn't be loaded"
         : "your USD balance, which is still loading"
     );
+  } else if (live && !ledger.balance) {
+    // ── THE 401 HOLE ──
+    // useLedgerBalance treats a 401 as "signed out, not an error worth
+    // showing": it returns null with error === null and loading === false. The
+    // check above therefore stays silent while `ledgerUsd` is a coerced 0, so a
+    // user whose session went stale lost their ENTIRE USD balance out of the
+    // headline without a word. It is the most likely real failure of the three.
+    incomplete.push("your USD balance — your session may have expired");
   }
   if (live && unvaluedPositions > 0) {
     incomplete.push(
