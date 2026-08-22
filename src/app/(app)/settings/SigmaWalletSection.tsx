@@ -199,7 +199,7 @@ export function SigmaWalletSection({
           accent="violet"
         />
         <BalanceTile
-          label="USDC"
+          label="USD Balance"
           gradientClass={USDC_GRADIENT}
           value={fmtBalance(ledgerUsd, 2)}
           accent="emerald"

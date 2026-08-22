@@ -364,7 +364,7 @@ export function PortfolioPanel({
         <PortfolioAction
           icon={<ArrowUpRight size={16} />}
           title="Withdraw"
-          sub="SOL / USDC"
+          sub="USD or SOL"
           onClick={() => setWithdrawOpen(true)}
           disabled={
             !wallet.ready ||

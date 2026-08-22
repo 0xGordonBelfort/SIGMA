@@ -346,8 +346,6 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
     const friendly: Record<string, string> = {
       DESTINATION_IS_YOUR_OWN_WALLET:
         "That address is already your Sigma wallet, so the funds would not be leaving. Withdraw to an address outside Sigma.",
-      INSUFFICIENT_CUSTODY_ON_CHAIN:
-        "Your balance is spendable, but the USDC backing it is not on Solana yet. Try again shortly, or withdraw a smaller amount.",
       AMOUNT_TOO_SMALL: "The minimum withdrawal is $1.00.",
       INSUFFICIENT_BALANCE: "That is more than your available balance.",
       LEDGER_UNHEALTHY:
@@ -570,8 +568,12 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
             </h3>
           </div>
           <p className="text-[13px] text-ink-300 leading-relaxed mt-2.5 max-w-[36ch]">
-            Send SOL or USDC from your Sigma Wallet to any Solana address.
-            Withdrawals are on-chain and can&apos;t be reversed.
+            {/* Deliberately does NOT claim the balance is chain-free. USDC
+                spends your unified USD balance, but this modal settles it on
+                Solana — a user whose custody sits on Base will be told so
+                (INSUFFICIENT_CUSTODY_ON_CHAIN) rather than misled here. */}
+            Withdraw your USD balance as USDC, or send SOL, to any Solana
+            address. On-chain and can&apos;t be reversed.
           </p>
         </div>
 
@@ -801,12 +803,15 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                   <div className="text-[11px] text-ink-500 tabular-nums">
                     {/* Floor-truncated so typing the displayed figure
                         always passes the <= max validation. */}
+                    {/* USDC draws on the USD ledger, so show it as money.
+                        SOL is a wallet asset and stays denominated in SOL. */}
                     Available:{" "}
+                    {token === "USDC" ? "$" : ""}
                     {floorTo(maxAmount, token === "SOL" ? 4 : 2).toLocaleString(
                       undefined,
                       { maximumFractionDigits: token === "SOL" ? 4 : 2 }
-                    )}{" "}
-                    {token}
+                    )}
+                    {token === "SOL" ? " SOL" : ""}
                   </div>
                 </div>
                 <div className="relative">

@@ -14,7 +14,7 @@ import {
 } from "@solana/spl-token";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { assetFor, microUsdToRaw } from "@/lib/ledger/assets";
+import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import {
@@ -315,14 +315,29 @@ export async function POST(req: Request) {
       onChainRaw = 0n; // no token account means nothing has ever landed here
     }
     if (onChainRaw < amountRaw) {
+      // ── SAY WHERE THE MONEY ACTUALLY IS ──
+      // "not on Solana" is true and useless. The balance is deliberately
+      // presented as one unified figure, so when the exit cannot honour it the
+      // user is owed the specific reason: how much is here, and how much is
+      // elsewhere. Without this the unified balance looks broken rather than
+      // partially located.
+      const availableHere = rawToMicroUsd(onChainRaw, asset.decimals);
+      const elsewhere = available > availableHere ? available - availableHere : 0n;
+      const money = (m: bigint) => `$${(Number(m) / 1e6).toFixed(2)}`;
       return NextResponse.json(
         {
           error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
           detail:
-            `Your balance is spendable, but the ${asset.symbol} backing it is ` +
-            `not on ${CHAINS[chain].label}. Rebalancing is not yet automatic.`,
+            `You have ${money(available)} available, but only ` +
+            `${money(availableHere)} of it is on ${CHAINS[chain].label} right ` +
+            `now — the other ${money(elsewhere)} is on a different chain. ` +
+            `Moving it across is not automatic yet, so withdraw up to ` +
+            `${money(availableHere)} here, or withdraw the rest from the chain ` +
+            `it is on.`,
           chain,
-          onChainRaw: onChainRaw.toString(),
+          availableMicroUsd: available.toString(),
+          availableOnChainMicroUsd: availableHere.toString(),
+          elsewhereMicroUsd: elsewhere.toString(),
           requiredRaw: amountRaw.toString(),
         },
         { status: 409 }
@@ -421,14 +436,29 @@ export async function POST(req: Request) {
       onChainRaw = 0n;
     }
     if (onChainRaw < amountRaw) {
+      // ── SAY WHERE THE MONEY ACTUALLY IS ──
+      // "not on Solana" is true and useless. The balance is deliberately
+      // presented as one unified figure, so when the exit cannot honour it the
+      // user is owed the specific reason: how much is here, and how much is
+      // elsewhere. Without this the unified balance looks broken rather than
+      // partially located.
+      const availableHere = rawToMicroUsd(onChainRaw, asset.decimals);
+      const elsewhere = available > availableHere ? available - availableHere : 0n;
+      const money = (m: bigint) => `$${(Number(m) / 1e6).toFixed(2)}`;
       return NextResponse.json(
         {
           error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
           detail:
-            `Your balance is spendable, but the ${asset.symbol} backing it is ` +
-            `not on ${CHAINS[chain].label}. Rebalancing is not yet automatic.`,
+            `You have ${money(available)} available, but only ` +
+            `${money(availableHere)} of it is on ${CHAINS[chain].label} right ` +
+            `now — the other ${money(elsewhere)} is on a different chain. ` +
+            `Moving it across is not automatic yet, so withdraw up to ` +
+            `${money(availableHere)} here, or withdraw the rest from the chain ` +
+            `it is on.`,
           chain,
-          onChainRaw: onChainRaw.toString(),
+          availableMicroUsd: available.toString(),
+          availableOnChainMicroUsd: availableHere.toString(),
+          elsewhereMicroUsd: elsewhere.toString(),
           requiredRaw: amountRaw.toString(),
         },
         { status: 409 }
