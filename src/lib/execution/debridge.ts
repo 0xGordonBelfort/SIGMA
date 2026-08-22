@@ -76,8 +76,18 @@ export function solanaRpcUrl(): string {
   );
 }
 
-/** Refuse a route that destroys more than this share of the input's value. */
-const MAX_COST_BPS = Number(process.env.DEBRIDGE_MAX_COST_BPS ?? 5_000); // 50%
+/** Refuse a route that destroys more than this share of the input's value.
+ *
+ *  WAS 5_000 — fifty percent. A route that returned half the user's money was
+ *  accepted without comment, and on small orders that is not hypothetical: the
+ *  measured Base -> Solana curve puts a $3 order at 23% before anything unusual
+ *  happens. A ceiling that no realistic bad route can reach is not a ceiling.
+ *
+ *  2_500 still tolerates genuinely expensive routes (thin markets, small sizes
+ *  above the minimum) while refusing the ones that destroy most of the trade.
+ *  The UI shows the exact figure either way, so this is the backstop rather
+ *  than the disclosure. */
+const MAX_COST_BPS = Number(process.env.DEBRIDGE_MAX_COST_BPS ?? 2_500); // 25%
 
 /**
  * deBridge's internal chain ids.
