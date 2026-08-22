@@ -34,6 +34,10 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
 import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
 
 /**
  * Per-asset background treatment for the SOL and USDC tiles.
@@ -111,6 +115,21 @@ export function SigmaWalletSection({
   userId?: string;
 } = {}) {
   const wallet = useSigmaWallet();
+  // ── THE USDC FIGURE IS A LEDGER BALANCE ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET while the USD ledger is MAINNET, so it
+  // rendered 0 for a user holding real money. It is also the wrong question:
+  // the balance is backed by stablecoins across four chains, not by one
+  // wallet's token account, so a Base deposit belongs in this figure too.
+  //
+  // null while loading, NOT 0 — these tiles render "—" for null, and a
+  // confident zero over an unread balance is how a user concludes their money
+  // is gone. SOL beside it stays a wallet read: SOL is not a ledger asset.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance
+    ? microUsdToDisplay(ledger.balance.available)
+    : null;
+
   const [addressOpen, setAddressOpen] = useState(false);
   // Fund Wallet opens its own branded modal — distinct from the
   // plain "View Wallet Address" modal so users get a premium,
@@ -182,7 +201,7 @@ export function SigmaWalletSection({
         <BalanceTile
           label="USDC"
           gradientClass={USDC_GRADIENT}
-          value={fmtBalance(wallet.usdcBalance, 2)}
+          value={fmtBalance(ledgerUsd, 2)}
           accent="emerald"
         />
       </div>
