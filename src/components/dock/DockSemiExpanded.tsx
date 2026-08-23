@@ -5601,13 +5601,13 @@ function DockTokenSemiRedesign({
                 className="relative min-w-0 pb-0.5"
               >
                 {/* LIVE pill (founder round 16 → moved round 36, +12px up
-                    36b): above the title, right of the avatar, just inside
-                    the banner's bottom edge (bottom ≈5px above it).
+                    36b, +7px up 36c): above the title, right of the avatar,
+                    inside the banner's bottom edge (bottom ≈8px above it).
                     Borderless black-gradient rectangle, pulsating green dot;
                     one click still flips the docking station to the live
                     room. */}
                 {creatorIsLive && (
-                  <div className="absolute left-0 -top-[33px] z-10">
+                  <div className="absolute left-0 -top-[40px] z-10">
                     <button
                       type="button"
                       onClick={joinCreatorSpace}
