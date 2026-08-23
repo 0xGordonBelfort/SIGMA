@@ -11,6 +11,7 @@ import { CircleAvatar } from "./CircleAvatar";
 import { formatCompactAmount, formatUsd } from "@/lib/bagwork/format";
 import { UserShareMenu } from "./UserShareMenu";
 import type { BagWorkEligibility, HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "@/lib/bagwork/types";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 /**
  * Payout / earner row shell — always a profile link.
@@ -85,7 +86,10 @@ function PanelHead({
 }
 
 function rewardText(usd: number | null, compact: string, symbol: string) {
-  return usd != null ? formatUsd(usd) : `${compact} ${symbol}`;
+  // USD-first: a SOL reward with no USD estimate withholds the figure
+  // rather than printing SOL; token rewards keep their counts.
+  if (usd != null) return formatUsd(usd);
+  return symbol === "SOL" ? "—" : `${compact} ${symbol}`;
 }
 
 export function BagWorkRightRail({
@@ -99,6 +103,8 @@ export function BagWorkRightRail({
   recentPayouts: RecentPayoutVM[];
   eligibility: BagWorkEligibility;
 }) {
+  // USD-first: earner totals at the live rate; withheld when down.
+  const { price: railSolUsd } = useSolUsd();
   const top = highestOpen[0];
   const rest = highestOpen.slice(1);
 
@@ -232,12 +238,17 @@ export function BagWorkRightRail({
               // Pick the earner's dominant denomination; token-only earners
               // show their meme-coin payout count instead of a bogus "◎ 0".
               const tokenOnly = e.totalSol === 0 && e.totalUsdc === 0 && e.totalTokenBounties > 0;
+              // USD-first: SOL earnings state dollars at the live rate
+              // ("—" withheld while it's down); token-only earners keep
+              // their meme-coin payout count.
               const usesSol = !tokenOnly && (e.totalSol > 0 || e.totalUsdc === 0);
-              const glyph = tokenOnly ? "◆" : usesSol ? "◎" : "$";
+              const glyph = tokenOnly ? "◆" : "$";
               const value = tokenOnly
                 ? formatCompactAmount(e.totalTokenBounties)
                 : usesSol
-                  ? formatCompactAmount(e.totalSol)
+                  ? railSolUsd != null
+                    ? formatCompactAmount(e.totalSol * railSolUsd)
+                    : "—"
                   : formatCompactAmount(e.totalUsdc);
               const medal = e.rank <= 3 ? MEDAL[e.rank - 1] : null;
               return (

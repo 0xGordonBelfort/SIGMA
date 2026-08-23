@@ -68,7 +68,7 @@ const BUBBLES: Bubble[] = [
   },
   {
     persona: "tobimakes", // Tobi
-    message: [{ text: "just sold a Diamond for " }, { text: "647 SOL", accent: "value" }],
+    message: [{ text: "just sold a Diamond for " }, { text: "$97K", accent: "value" }],
     pos: BOTTOM_MID,
     at: 5,
   },
@@ -86,7 +86,7 @@ const BUBBLES: Bubble[] = [
   },
   {
     persona: "leofounder", // Leo
-    message: [{ text: "just funded a bounty for " }, { text: "40 SOL", accent: "value" }],
+    message: [{ text: "just funded a bounty for " }, { text: "$6K", accent: "value" }],
     pos: BOTTOM_LEFT,
     at: 12.5,
   },
@@ -110,7 +110,7 @@ const BUBBLES: Bubble[] = [
   },
   {
     persona: "kirawave", // Kira
-    message: [{ text: "just sold a Diamond for " }, { text: "312 SOL", accent: "value" }],
+    message: [{ text: "just sold a Diamond for " }, { text: "$47K", accent: "value" }],
     pos: BOTTOM_LEFT,
     at: 22.5,
   },

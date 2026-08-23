@@ -59,7 +59,7 @@ function WalletDropdown() {
               <Eye size={13} className="text-[#8b938b]" />
             </div>
             <div className="mt-1 text-[30px] font-extrabold leading-none tracking-tight text-white">$3,687.25</div>
-            <div className="mt-1.5 text-[12px] font-semibold text-[#8b938b]">24.50 SOL Available</div>
+            <div className="mt-1.5 text-[12px] font-semibold text-[#8b938b]">$3,675.00 Available</div>
             <div className="mt-1 flex items-center gap-1.5 text-[12px] font-semibold text-green-300">
               <DiamondGlyph size={13} className="shrink-0" />
               12,480 Green Diamonds

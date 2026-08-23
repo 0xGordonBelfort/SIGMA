@@ -250,7 +250,17 @@ export function PostBountyModal({
   }, [onClose, busy, confirmClose, isDirty]);
 
   /* ── derived form values ── */
-  const amountNum = Number(amount);
+  // USD-first (founder 2026-08-23): SOL bounties are FUNDED in dollars —
+  // the typed figure converts to the escrowed SOL at the live rate (post
+  // blocked while it's down). USDC is 1:1; meme-coin rewards stay token
+  // quantities (the count IS the reward).
+  const typedNum = Number(amount);
+  const amountNum =
+    token.currency === "SOL"
+      ? solUsd != null && solUsd > 0
+        ? typedNum / solUsd
+        : NaN
+      : typedNum;
   const minAmount = MIN_AMOUNT[token.currency] ?? 0;
   const amountValid = Number.isFinite(amountNum) && amountNum > 0 && amountNum >= minAmount;
   const windowFitsDeadline = windowHours < refundDays * 24;
@@ -297,7 +307,11 @@ export function PostBountyModal({
   }, [fundMode, fundDisplay, title, amountNum, token.symbol, usdEstimate, winners, windowHours, refundDays]);
 
   const amountLabel = receipt
-    ? `${receipt.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${receipt.symbol}`
+    ? receipt.symbol === "SOL" && solUsd != null
+      ? `$${(receipt.amount * solUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })} (in SOL)`
+      : receipt.symbol === "SOL"
+        ? "the escrowed reward"
+        : `${receipt.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${receipt.symbol}`
     : "";
 
   /* ── deliverables editor ── */
@@ -761,11 +775,6 @@ export function PostBountyModal({
                   <div>
                     <label className={LABEL}>
                       Total reward pool
-                      {usdEstimate != null ? (
-                        <span className="ml-auto font-mono normal-case tracking-normal text-green-300/90">
-                          ≈ ${usdEstimate.toLocaleString("en-US", { maximumFractionDigits: 0 })}
-                        </span>
-                      ) : null}
                     </label>
                     <div className="flex items-center gap-2">
                       <input
@@ -774,16 +783,20 @@ export function PostBountyModal({
                         min={0}
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
-                        placeholder={token.currency === "SOL" ? "3.5" : token.currency === "USDC" ? "500" : "2000000"}
+                        placeholder={token.currency === "SOL" ? "500" : token.currency === "USDC" ? "500" : "2000000"}
                         className={cn(FIELD, "flex-1")}
                       />
                       <span className="inline-flex h-11 shrink-0 items-center rounded-xl border border-ink-700 bg-ink-800 px-3 font-mono text-[13px] font-bold text-white">
-                        ${token.symbol}
+                        {token.currency === "SOL" ? "USD" : `$${token.symbol}`}
                       </span>
                     </div>
                     {amount && !amountValid && minAmount > 0 ? (
                       <p className="mt-1.5 text-[11.5px] font-semibold text-rose-300">
-                        Minimum {minAmount} {token.symbol}.
+                        {token.currency === "SOL"
+                          ? solUsd == null
+                            ? "Live price unavailable — try again in a moment."
+                            : `Minimum $${Math.max(1, Math.ceil(minAmount * solUsd))}.`
+                          : `Minimum ${minAmount} ${token.symbol}.`}
                       </p>
                     ) : null}
                   </div>
@@ -819,7 +832,11 @@ export function PostBountyModal({
                         {winners > 1 ? (
                           <>
                             <div className="font-mono text-[13px] font-extrabold text-green-300" style={{ textShadow: "0 0 8px rgba(74,222,128,0.35)" }}>
-                              {perWinner ? `≈ ${perWinner} ${token.symbol} each` : "— each"}
+                              {perWinner
+                                ? token.currency === "SOL"
+                                  ? `≈ $${(typedNum / winners).toFixed(2)} each`
+                                  : `≈ ${perWinner} ${token.symbol} each`
+                                : "— each"}
                             </div>
                             <div className="text-[11px] leading-snug text-ink-500">
                               {winners} winners split the pool equally. Each approved submission redeems its share.
@@ -978,7 +995,7 @@ export function PostBountyModal({
 
                       {insufficient ? (
                         <p className="text-[11.5px] font-semibold text-rose-300">
-                          Your wallet balance looks short for this deposit{escrowParams?.mint ? "" : " (plus ~0.01 SOL for fees/rent)"}.
+                          Your wallet balance looks short for this deposit{escrowParams?.mint ? "" : " (plus a small network fee)"}.
                         </p>
                       ) : null}
 
@@ -1028,10 +1045,14 @@ export function PostBountyModal({
                   <p className="min-w-0 flex-1 truncate text-center font-mono text-[11px] text-ink-500">
                     {amountValid
                       ? winners > 1
-                        ? `${amount} ${token.symbol} · ${winners} winners · ≈${perWinner} each`
-                        : `${amount} ${token.symbol} · 1 winner`
+                        ? `${token.currency === "SOL" ? `$${amount}` : `${amount} ${token.symbol}`} · ${winners} winners · ≈${token.currency === "SOL" ? `$${(typedNum / winners).toFixed(2)}` : `${perWinner}`} each`
+                        : `${token.currency === "SOL" ? `$${amount}` : `${amount} ${token.symbol}`} · 1 winner`
                       : minAmount > 0
-                        ? `min ${minAmount} ${token.symbol}`
+                        ? token.currency === "SOL"
+                          ? solUsd != null
+                            ? `min $${Math.max(1, Math.ceil(minAmount * solUsd))}`
+                            : "live price pending"
+                          : `min ${minAmount} ${token.symbol}`
                         : " "}
                   </p>
                   <button

@@ -16,6 +16,7 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { CollectionVM } from "@/lib/collections/types";
+import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 
 const TRIGGER_CLASS =
   "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white";
@@ -23,11 +24,16 @@ const TRIGGER_CLASS =
 function boardUrl() {
   return typeof window !== "undefined" ? `${window.location.origin}/diamonds` : "/diamonds";
 }
-function priceGlyph(c: CollectionVM) {
-  return c.currency === "SOL" ? "◎" : "◆";
+/** USD-first mint label (share strings are built at click time — the
+ *  sync oracle read is warm by then; "—" withheld when it isn't). */
+function mintLabel(c: CollectionVM): string {
+  if (c.currency !== "SOL")
+    return `◆ ${Math.round(c.mintPrice).toLocaleString("en-US")}`;
+  const rate = readSolUsdSync();
+  return rate != null ? `$${(c.mintPrice * rate).toFixed(2)}` : "—";
 }
 function shareLine(c: CollectionVM) {
-  return `🖼️ Collection: ${c.name} — mint ${priceGlyph(c)} ${c.mintPrice} · ${c.minted}/${c.supply} minted`;
+  return `🖼️ Collection: ${c.name} — mint ${mintLabel(c)} · ${c.minted}/${c.supply} minted`;
 }
 
 export function CollectionShareMenu({ collection }: { collection: CollectionVM }) {
@@ -93,7 +99,7 @@ function ActiveMenu({ collection: c }: { collection: CollectionVM }) {
   function sendDM() {
     shareViaDM({
       title: c.name,
-      subtitle: `${priceGlyph(c)} ${c.mintPrice} mint · ${c.minted}/${c.supply} minted · @${c.creator.username}`,
+      subtitle: `${mintLabel(c)} mint · ${c.minted}/${c.supply} minted · @${c.creator.username}`,
       avatarUrl: c.creator.avatarUrl ?? undefined,
       message: `Check out this collection — ${c.name}\n${boardUrl()}`,
     });
@@ -253,7 +259,7 @@ function CollectionQuoteModal({
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] font-bold text-white">{c.name}</div>
               <div className="truncate text-[11px] text-ink-400">
-                {priceGlyph(c)} {c.mintPrice} mint · {c.minted}/{c.supply} minted · @{c.creator.username}
+                {mintLabel(c)} mint · {c.minted}/{c.supply} minted · @{c.creator.username}
               </div>
             </div>
           </div>

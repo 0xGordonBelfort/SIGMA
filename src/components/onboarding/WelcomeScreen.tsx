@@ -38,6 +38,7 @@ import { Check, Copy, Globe2, Wallet } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { Button } from "@/components/ui/Button";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export function WelcomeScreen({
   /** The handle already on the row, so the card is right even when the
@@ -47,6 +48,8 @@ export function WelcomeScreen({
 }: {
   fallbackHandle?: string;
 }) {
+  // USD-first: balance pills denominate in dollars at the live rate.
+  const { price: wsSolUsd } = useSolUsd();
   const params = useSearchParams();
   const handle = (params.get("handle") ?? fallbackHandle ?? "").trim();
   // `?fresh=1` means the user just signed up — first impression. We
@@ -159,11 +162,17 @@ export function WelcomeScreen({
               label="USDC"
               value={wallet.usdcBalance}
               precision={2}
+              usd
             />
             <BalancePill
               label="SOL"
-              value={wallet.solBalance}
-              precision={4}
+              value={
+                wallet.solBalance != null && wsSolUsd != null
+                  ? wallet.solBalance * wsSolUsd
+                  : null
+              }
+              precision={2}
+              usd
             />
           </div>
         </section>
@@ -201,13 +210,17 @@ function BalancePill({
   label,
   value,
   precision,
+  usd,
 }: {
   label: string;
   value: number | null;
   precision: number;
+  /** Denominate in USD ($ prefix); null still renders "—" (withheld). */
+  usd?: boolean;
 }) {
-  const display =
-    value == null ? "—" : value.toFixed(precision).replace(/\.?0+$/, "");
+  const raw =
+    value == null ? null : value.toFixed(precision).replace(/\.?0+$/, "");
+  const display = raw == null ? "—" : usd ? `$${raw || "0"}` : raw;
   return (
     <div className="flex-1 rounded-xl border border-ink-700 bg-ink-800/60 px-3 py-2 flex items-center justify-between">
       <span className="text-[10px] uppercase tracking-widest text-ink-400 font-bold">

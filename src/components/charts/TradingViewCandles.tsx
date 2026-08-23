@@ -27,6 +27,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { generateCandles } from "@/lib/charts/generateCandles";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   computeRSI,
   computeEMA,
@@ -191,6 +192,8 @@ export function TradingViewCandles({
   /** Fills to pin to the series. Omitted ⇒ no overlay renders at all. */
   tradeMarks?: ChartTradeMark[];
 }) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: tvSolUsd } = useSolUsd();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -720,7 +723,9 @@ export function TradingViewCandles({
                       }
                     >
                       {m.side === "buy" ? "Bought" : "Sold"}{" "}
-                      {String(Number(m.fill.solIn.toFixed(4)))} SOL
+                      {tvSolUsd != null
+                        ? `$${String(Number((m.fill.solIn * tvSolUsd).toFixed(2)))}`
+                        : "—"}
                       {m.fill.simulated ? " · sample" : ""}
                     </span>
                     <span className="block tabular-nums">
@@ -737,8 +742,9 @@ export function TradingViewCandles({
                           <>
                             {" "}· est. PnL{" "}
                             <span className={pnlSol >= 0 ? "text-green-300" : "text-rose-300"}>
-                              {pnlSol >= 0 ? "+" : ""}
-                              {pnlSol.toFixed(3)} SOL
+                              {tvSolUsd != null
+                                ? `${pnlSol >= 0 ? "+" : "-"}$${Math.abs(pnlSol * tvSolUsd).toFixed(2)}`
+                                : "—"}
                             </span>
                           </>
                         )}

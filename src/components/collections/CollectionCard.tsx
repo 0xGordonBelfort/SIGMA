@@ -28,6 +28,7 @@ import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
 import { useCollectionHeart } from "./useCollectionHeart";
 import { CollectionShareMenu } from "./CollectionShareMenu";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Button grammar — identical constants to BountyCard/AuctionCard.
 const BTN =
@@ -64,14 +65,12 @@ function mediaStyle(tier: CollectionVM["tier"]): React.CSSProperties {
   };
 }
 
-function priceGlyph(currency: CollectionVM["currency"]) {
-  return currency === "SOL" ? "◎" : "◆";
-}
-
-function formatPrice(c: CollectionVM) {
-  return c.currency === "SOL"
-    ? c.mintPrice.toLocaleString("en-US", { maximumFractionDigits: 4 })
-    : Math.round(c.mintPrice).toLocaleString("en-US");
+/** USD-first mint label: SOL collections price in dollars at the live
+ *  rate ("—" withheld while it's down); diamond mints keep ◆ counts. */
+function mintLabel(c: CollectionVM, solUsd: number | null): string {
+  if (c.currency !== "SOL")
+    return `◆ ${Math.round(c.mintPrice).toLocaleString("en-US")}`;
+  return solUsd != null ? `$${(c.mintPrice * solUsd).toFixed(2)}` : "—";
 }
 
 export function CollectionCard({
@@ -84,6 +83,8 @@ export function CollectionCard({
   /** Lifts local heart bumps to the page so other surfaces stay in sync. */
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
 }) {
+  // USD-first: SOL figures at the live rate; withheld when down.
+  const { price: ccSolUsd } = useSolUsd();
   const pill = PILL[c.status];
   const glyphColor = c.tier ? `rgba(${TIERS[c.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
   const pct = c.supply > 0 ? Math.min(100, Math.round((c.minted / c.supply) * 100)) : 0;
@@ -205,7 +206,7 @@ export function CollectionCard({
                 style={{ textShadow: "0 0 8px rgba(74,222,128,0.4)" }}
                 title={c.status === "SOLD_OUT" ? "Minted-out price" : "Mint price"}
               >
-                {priceGlyph(c.currency)} {formatPrice(c)}
+                {mintLabel(c, ccSolUsd)}
               </span>
             </div>
           </div>

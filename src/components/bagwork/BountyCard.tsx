@@ -390,7 +390,7 @@ export function BountyCard({
                   {formatUsd(r.usd)}
                 </span>
                 <span className="truncate rounded-md bg-ink-800 px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-ink-300 ring-1 ring-inset ring-white/5">
-                  {r.compact} {r.symbol}
+                  {r.symbol}
                 </span>
               </>
             ) : (

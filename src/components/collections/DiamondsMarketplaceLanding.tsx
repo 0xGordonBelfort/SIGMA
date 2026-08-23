@@ -35,23 +35,23 @@ import { MintingCueCard } from "./MintingCueCard";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { TrendingDiamondCard } from "./TrendingDiamondCard";
 import { useCollectionHeart } from "./useCollectionHeart";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 type SortKey = "price" | "floor" | "volume" | "minted" | "hearts";
 
-/** Secondary-market cell: "◎ 0.71", or an em-dash when the collection hasn't
- *  traded yet (an UPCOMING drop has no floor — printing ◎ 0 would invent a
- *  market for something that hasn't minted). */
-function fmtSol(v: number | undefined): string {
-  return v === undefined ? "—" : `◎ ${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+/** Secondary-market cell in DOLLARS at the live rate, or an em-dash when
+ *  the collection hasn't traded yet (an UPCOMING drop has no floor —
+ *  printing $0 would invent a market) or the rate is down (withheld). */
+function fmtSolUsdCell(v: number | undefined, solUsd: number | null): string {
+  if (v === undefined || solUsd == null) return "—";
+  return `$${(v * solUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 }
 
-function priceGlyph(c: CollectionVM) {
-  return c.currency === "SOL" ? "◎" : "◆";
-}
-function fmtPrice(c: CollectionVM) {
-  return c.currency === "SOL"
-    ? c.mintPrice.toLocaleString("en-US", { maximumFractionDigits: 4 })
-    : Math.round(c.mintPrice).toLocaleString("en-US");
+/** USD-first mint label: SOL mints in dollars; diamond mints keep ◆. */
+function fmtPrice(c: CollectionVM, solUsd: number | null): string {
+  if (c.currency !== "SOL")
+    return `◆ ${Math.round(c.mintPrice).toLocaleString("en-US")}`;
+  return solUsd != null ? `$${(c.mintPrice * solUsd).toFixed(2)}` : "—";
 }
 
 /* ── auto-scroll marquee: rails advance on their own, pause on hover, and
@@ -254,6 +254,8 @@ function CollectionRow({
   rank: number;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
 }) {
+  // USD-first: SOL figures at the live rate; withheld when down.
+  const { price: rowSolUsd } = useSolUsd();
   const { hearts, diamonds, rewardPulse, note, onHeart, heartBtnRef, diamondChipRef, creatorRef } =
     useCollectionHeart(c, onEngagement);
   const pct = c.supply > 0 ? Math.min(100, Math.round((c.minted / c.supply) * 100)) : 0;
@@ -339,19 +341,19 @@ function CollectionRow({
           className="whitespace-nowrap font-mono text-[13px] font-extrabold text-green-300"
           style={{ textShadow: "0 0 8px rgba(74,222,128,0.35)" }}
         >
-          {priceGlyph(c)} {fmtPrice(c)}
+          {fmtPrice(c, rowSolUsd)}
         </span>
       </td>
       {/* Secondary market — where it trades NOW (floor) and how much moved in
           24h. Dash, never a zero, for a drop that hasn't minted yet. */}
       <td className="px-2.5 py-3 text-right">
         <span className="whitespace-nowrap font-mono text-[13px] font-extrabold tabular-nums text-white">
-          {fmtSol(c.floorSol)}
+          {fmtSolUsdCell(c.floorSol, rowSolUsd)}
         </span>
       </td>
       <td className="px-2.5 py-3 text-right">
         <span className="whitespace-nowrap font-mono text-[12.5px] font-semibold tabular-nums text-ink-300">
-          {fmtSol(c.volume24hSol)}
+          {fmtSolUsdCell(c.volume24hSol, rowSolUsd)}
         </span>
       </td>
       <td className="px-2.5 py-3">

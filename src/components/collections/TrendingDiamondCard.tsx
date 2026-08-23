@@ -18,6 +18,7 @@ import type { CollectionVM } from "@/lib/collections/types";
 import type { DiamondItemVM } from "@/lib/collections/demoDiamonds";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { useCollectionHeart } from "./useCollectionHeart";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 /** The share menu + engagement hook speak CollectionVM — adapt the diamond. */
 function toShareVM(d: DiamondItemVM): CollectionVM {
@@ -52,6 +53,8 @@ export function TrendingDiamondCard({
   diamond: DiamondItemVM;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
 }) {
+  // USD-first: SOL figures at the live rate; withheld when down.
+  const { price: tdSolUsd } = useSolUsd();
   const t = TIERS[d.tier];
   const vm = toShareVM(d);
   const { hearts, diamonds, rewardPulse, note, onHeart, heartBtnRef, diamondChipRef, creatorRef } =
@@ -109,7 +112,9 @@ export function TrendingDiamondCard({
           style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
           title="Floor price"
         >
-          ◎ {d.floorSol.toLocaleString("en-US", { maximumFractionDigits: 3 })}
+          {tdSolUsd != null
+            ? `$${(d.floorSol * tdSolUsd).toFixed(2)}`
+            : "—"}{" "}
           <span className="text-[8.5px] font-bold uppercase tracking-wider text-ink-400">floor</span>
         </span>
 

@@ -15,6 +15,7 @@ import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { useCollectionHeart } from "./useCollectionHeart";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 function mediaStyle(tier: CollectionVM["tier"]): React.CSSProperties {
   if (tier) return { background: TIERS[tier].cardBg };
@@ -33,6 +34,8 @@ export function TrendingCueCard({
   rank: number;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
 }) {
+  // USD-first: SOL figures at the live rate; withheld when down.
+  const { price: tcSolUsd } = useSolUsd();
   const glyphColor = c.tier ? `rgba(${TIERS[c.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
   const { hearts, diamonds, rewardPulse, note, onHeart, heartBtnRef, diamondChipRef, creatorRef } =
     useCollectionHeart(c, onEngagement);
@@ -104,7 +107,11 @@ export function TrendingCueCard({
             ) : null}
           </button>
           <span className="ml-auto font-mono text-[11px] font-extrabold text-white">
-            {c.currency === "SOL" ? "◎" : "◆"} {c.currency === "SOL" ? c.mintPrice : formatCompactAmount(c.mintPrice)}
+            {c.currency === "SOL"
+              ? tcSolUsd != null
+                ? `$${(c.mintPrice * tcSolUsd).toFixed(2)}`
+                : "—"
+              : `◆ ${formatCompactAmount(c.mintPrice)}`}
           </span>
           <span className="-mr-1">
             <CollectionShareMenu collection={c} />

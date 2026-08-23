@@ -18,6 +18,7 @@ import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { useCollectionHeart } from "./useCollectionHeart";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 const PILL: Record<CollectionVM["status"], { label: string; cls: string }> = {
   LIVE: { label: "Minting", cls: "bg-green-400 text-black shadow-[0_0_14px_rgba(74,222,128,0.35)]" },
@@ -42,6 +43,8 @@ export function MintingCueCard({
   onMint?: (c: CollectionVM) => void;
   onEngagement?: (id: string, hearts: number, diamonds: number) => void;
 }) {
+  // USD-first: SOL figures at the live rate; withheld when down.
+  const { price: mcSolUsd } = useSolUsd();
   const glyphColor = c.tier ? `rgba(${TIERS[c.tier].rgb},0.95)` : "rgba(196,181,253,0.95)";
   const pct = c.supply > 0 ? Math.min(100, Math.round((c.minted / c.supply) * 100)) : 0;
   const { hearts, diamonds, rewardPulse, note, onHeart, heartBtnRef, diamondChipRef, creatorRef } =
@@ -50,7 +53,12 @@ export function MintingCueCard({
   const rawBadges = c.creator.badges ?? [];
   const hasGold = rawBadges.some((b) => b.goldCheck || b.kind === "FOUNDER" || b.kind === "ORG");
   const displayBadges = rawBadges.filter((b) => b.kind !== "DELTA" || hasGold);
-  const price = c.currency === "SOL" ? `◎ ${c.mintPrice}` : `◆ ${Math.round(c.mintPrice).toLocaleString()}`;
+  const price =
+    c.currency === "SOL"
+      ? mcSolUsd != null
+        ? `$${(c.mintPrice * mcSolUsd).toFixed(2)}`
+        : "—"
+      : `◆ ${Math.round(c.mintPrice).toLocaleString()}`;
 
   return (
     <article className="group w-[316px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">

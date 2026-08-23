@@ -34,6 +34,7 @@ import {
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   REFERRAL_SUB_PCT_MATRIX,
   REFERRAL_SUB_PCT_FOUNDER,
@@ -110,6 +111,8 @@ export function ReferralsScreen({
   demoClaim,
   claimOnly = false,
 }: ReferralsScreenProps) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: refSolUsd } = useSolUsd();
   const [copied, setCopied] = useState(false);
   const [token, setToken] = useState<TokenReferralSummary | null>(
     demoToken ?? null
@@ -273,11 +276,11 @@ export function ReferralsScreen({
           ) : (
             <>
               <div className="mt-1 text-2xl font-extrabold tabular-nums text-amber-300">
-                {(token?.totals.dexEarningsSol ?? 0).toLocaleString(undefined, {
-                  maximumFractionDigits: 4,
-                })}{" "}
+                {refSolUsd != null
+                  ? `$${((token?.totals.dexEarningsSol ?? 0) * refSolUsd).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                  : "—"}{" "}
                 <span className="text-[13px] font-bold text-ink-400">
-                  SOL earned
+                  earned
                 </span>
               </div>
               <p className="text-[11px] text-ink-400 mt-1">
@@ -404,16 +407,16 @@ export function ReferralsScreen({
                 </div>
                 <div className="text-right shrink-0 text-[11px] text-ink-300 tabular-nums">
                   <div>
-                    {r.dexVolumeSol.toLocaleString(undefined, {
-                      maximumFractionDigits: 2,
-                    })}{" "}
-                    SOL DEX vol
+                    {refSolUsd != null
+                      ? `$${Math.round(r.dexVolumeSol * refSolUsd).toLocaleString()}`
+                      : "—"}{" "}
+                    DEX vol
                   </div>
                   <div className="text-ink-500">
-                    {r.launchVolumeSol.toLocaleString(undefined, {
-                      maximumFractionDigits: 2,
-                    })}{" "}
-                    SOL launch vol
+                    {refSolUsd != null
+                      ? `$${Math.round(r.launchVolumeSol * refSolUsd).toLocaleString()}`
+                      : "—"}{" "}
+                    launch vol
                   </div>
                 </div>
               </Link>
