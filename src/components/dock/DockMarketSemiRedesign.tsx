@@ -882,17 +882,30 @@ export function DockMarketSemiRedesign({
           banner's edge. The gradient box hugs the text (inline-block). */}
       <div
         className="pointer-events-none absolute left-[126px] right-3 z-20 flex items-end"
-        style={{ bottom: 42 }}
+        // Founder: +6px up for breathing room (was 42).
+        style={{ bottom: 48 }}
         data-testid="dock-semi-market-title"
       >
         {/* Outer box hugs the text (inline-block); the inner clamps to TWO
             lines so a long question grows UP over the banner instead of
             cutting off — the box's bottom stays pinned at the Follow row. */}
         <span
-          className="pointer-events-auto inline-block max-w-full rounded-md bg-gradient-to-r from-black/80 via-black/65 to-black/45 px-2 py-0.5 backdrop-blur-[2px]"
+          // A soft elliptical fade, not a shape: darkest under the text,
+          // dissolving to nothing at the edges (founder: "blends with the
+          // banner instead of looking like a distinct bubble"). The padding
+          // grows the fade outward; the negative margins keep the TEXT at the
+          // same x/y as before.
+          className="pointer-events-auto -mx-4 -my-1 inline-block max-w-[calc(100%+2rem)] px-6 py-1.5"
+          style={{
+            background:
+              "radial-gradient(ellipse 100% 140% at 35% 50%, rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.42) 45%, rgba(0,0,0,0.18) 75%, rgba(0,0,0,0) 100%)",
+          }}
           title={market.question}
         >
-          <span className="line-clamp-2 break-words text-[16px] font-bold leading-tight text-white">
+          <span
+            className="line-clamp-2 break-words text-[16px] font-bold leading-tight text-white"
+            style={{ textShadow: "0 1px 2px rgba(0,0,0,0.85), 0 0 12px rgba(0,0,0,0.55)" }}
+          >
             {market.question}
           </span>
         </span>
