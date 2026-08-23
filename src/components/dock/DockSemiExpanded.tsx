@@ -5668,7 +5668,9 @@ function DockTokenSemiRedesign({
           bannerIsVideo={bannerIsVideo}
           onShare={() => void shareToken()}
           shareLabel={`Share $${l.ticker}`}
-          onExpand={onExpand}
+          // MODAL RULES (founder 2026-08-23): a PRE-SALE is semi-expanded
+          // ONLY — no ⤢ until it's a live token. Live/graduated keep it.
+          onExpand={presale ? undefined : onExpand}
           onClose={onClose}
           isLive={creatorIsLive}
           liveLabel={`@${c.handle} is live — open their space`}

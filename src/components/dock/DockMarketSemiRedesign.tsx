@@ -463,8 +463,10 @@ export function DockMarketSemiRedesign({
   ads = [],
 }: {
   market: LivePredictionCardData;
-  /** Take over the embed with the full MarketViewV2. */
-  onExpand: () => void;
+  /** Accepted for host-contract parity but NEVER rendered: MODAL RULES
+   *  (founder 2026-08-23) — Prediction Markets are semi-expanded ONLY, no
+   *  fully expanded version exists for them. */
+  onExpand?: () => void;
   onClose?: () => void;
   /** THE BANNER IS AN AD SLOT (founder 2026-08-22: for prediction markets
    *  the top banner is advertisement space, not a creator banner). The same
@@ -994,7 +996,7 @@ export function DockMarketSemiRedesign({
         }
         onShare={() => void shareMarket()}
         shareLabel="Share this market"
-        onExpand={onExpand}
+        // No ⤢ — markets have no fully expanded modal (founder rule).
         onClose={onClose}
         isLive={creatorIsLive}
         liveLabel={`@${c.handle} is live — open their space`}

@@ -96,7 +96,11 @@ export function SemiBannerHeader({
   bannerOverlay?: ReactNode;
   onShare: () => void;
   shareLabel: string;
-  onExpand: () => void;
+  /** ⤢ Expand to the fully expanded modal. MODAL RULES (founder
+   *  2026-08-23): only LIVE tokens (including graduated ex-pre-sales) have
+   *  a fully expanded view — Prediction Markets and Pre-sales are
+   *  semi-expanded ONLY, so those variants omit this and no ⤢ renders. */
+  onExpand?: () => void;
   onClose?: () => void;
   /** The subject's creator / a member is live right now. */
   isLive: boolean;
@@ -156,7 +160,7 @@ export function SemiBannerHeader({
         {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
             chrome ExpandButton ships so the pair reads as one control set. */}
         <div className="absolute right-2 top-2 flex items-center gap-2">
-          <ExpandButton onExpand={onExpand} />
+          {onExpand && <ExpandButton onExpand={onExpand} />}
           {onClose && (
             <button
               type="button"
