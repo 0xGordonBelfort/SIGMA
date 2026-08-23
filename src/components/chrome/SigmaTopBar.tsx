@@ -648,7 +648,7 @@ export function SigmaTopBar({
           onMouseEnter={() => void tradeSettingsChunk()}
           onFocus={() => void tradeSettingsChunk()}
           onClick={openSettings}
-          title={quickBuy.on ? `Quick Buy is ON — ◎ ${quickBuy.amountSol} per buy` : "Quick Buy is OFF"}
+          title={quickBuy.on ? `Quick Buy is ON — $${quickBuy.amountUsd} per buy` : "Quick Buy is OFF"}
           className={`inline-flex h-full w-10 shrink-0 items-center justify-center rounded-lg border transition active:scale-[0.98] ${
             quickBuy.on || settingsOpen
               ? "border-[#4ade80]/40 bg-[#4ade80]/10 text-white"

@@ -414,7 +414,9 @@ export function SemiOutsideCatcher({
 export type SemiBoltState = {
   ticker: string;
   armed: boolean;
-  amountSol: number;
+  /** Dollars the armed tap spends (USD-first 2026-08-23); null = live
+   *  rate pending, the figure is spoken as withheld. */
+  amountUsd: number | null;
   mode: "buy" | "sell";
   busy: boolean;
 };

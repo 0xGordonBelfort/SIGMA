@@ -1219,7 +1219,7 @@ export function NewLiveRoomPreview({
   );
   const predictionLiveKey =
     liveDeckMarket && predictionArm
-      ? `${liveDeckMarket.id}|${predictionArm.side}|${quickBuy.amountSol}`
+      ? `${liveDeckMarket.id}|${predictionArm.side}|${quickBuy.amountUsd}`
       : null;
   const predictionArmedByTap =
     predictionBoltKey !== null && predictionBoltKey === predictionLiveKey;
@@ -1301,18 +1301,18 @@ export function NewLiveRoomPreview({
     mint: string | null,
     isAmm: boolean,
     on: boolean,
-    amountSol: number,
+    amountUsd: number,
     mode: "buy" | "sell"
   ): string | null =>
     mint
-      ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}|${mode}`
+      ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountUsd}|${mode}`
       : null;
 
   const boltLiveArmKey = armKeyFor(
     chartedBuyableMint,
     !!boltTarget && isAmmFor(boltTarget),
     quickBuy.on,
-    quickBuy.amountSol,
+    quickBuy.amountUsd,
     quickBuy.mode
   );
   /* DERIVED, never stored. If the stored key does not describe the trade the
@@ -1388,9 +1388,9 @@ export function NewLiveRoomPreview({
     if (!market) return;
     if (!predictionPicked || !predictionArm) {
       sayBolt(
-        `Pick YES or NO above the chart, then tap ⚡ to arm a ${String(
-          Number(quickBuy.amountSol.toFixed(4))
-        )} SOL bet.`
+        `Pick YES or NO above the chart, then tap ⚡ to arm a $${String(
+          Number(quickBuy.amountUsd.toFixed(2))
+        )} bet.`
       );
       return;
     }
@@ -1402,7 +1402,15 @@ export function NewLiveRoomPreview({
     // ── TAP 2: stake. ──
     setPredictionBoltKey(null);
     const side = predictionArm.side;
-    const sol = quickBuy.amountSol;
+    // USD-first: the stake is DOLLARS; the chart mark stores SOL, sized
+    // at the live rate. No rate ⇒ no stake — never a guessed conversion.
+    if (solUsd == null) {
+      sayBolt(
+        `Live price unavailable — try again in a moment. Nothing was charged.`
+      );
+      return;
+    }
+    const sol = quickBuy.amountUsd / solUsd;
     rememberBetMark(market.id, {
       side,
       at: Date.now(),
@@ -1412,7 +1420,7 @@ export function NewLiveRoomPreview({
     fireBoltDiamonds();
     setPredictionArm(null);
     sayBolt(
-      `SAMPLE bet — ${String(Number(sol.toFixed(4)))} SOL on ${side.toUpperCase()}. This is a demo market: no transaction was created and nothing was charged.`
+      `SAMPLE bet — $${String(Number(quickBuy.amountUsd.toFixed(2)))} on ${side.toUpperCase()}. This is a demo market: no transaction was created and nothing was charged.`
     );
   };
 
@@ -1438,7 +1446,7 @@ export function NewLiveRoomPreview({
       chartedBuyableMint,
       isAmm,
       quickBuy.on,
-      quickBuy.amountSol,
+      quickBuy.amountUsd,
       quickBuy.mode
     );
     const isConfirmTap =
@@ -1482,7 +1490,7 @@ export function NewLiveRoomPreview({
         return;
       }
       setBoltArmKey(
-        armKeyFor(armMint, isAmm, quickBuy.on, quickBuy.amountSol, quickBuy.mode)
+        armKeyFor(armMint, isAmm, quickBuy.on, quickBuy.amountUsd, quickBuy.mode)
       );
       return;
     }
@@ -1507,8 +1515,8 @@ export function NewLiveRoomPreview({
      * Order is cheapest-and-most-actionable first, and nothing that could
      * reach the chain is evaluated before the demo check. */
 
-    // 1. MASTER SWITCH. Off ⇒ no trade, at any amount, ever. `amountSol`
-    //    defaults to 0.5 even for a user who has never opened the panel, and
+    // 1. MASTER SWITCH. Off ⇒ no trade, at any amount, ever. `amountUsd`
+    //    defaults to $50 even for a user who has never opened the panel, and
     //    spending a figure nobody chose is the one failure this button cannot
     //    come back from.
     if (!quickBuy.on) {
@@ -1517,15 +1525,26 @@ export function NewLiveRoomPreview({
       );
       return;
     }
-    // 2. AMOUNT. The figure printed on the armed button IS the confirmation
+    // 2. AMOUNT. The figure on the armed button IS the confirmation
     //    step, so it must be a real positive number the user chose.
-    const solAmount = quickBuy.amountSol;
-    if (!(solAmount > 0)) {
+    const usdAmount = quickBuy.amountUsd;
+    if (!(usdAmount > 0)) {
       sayBolt(
         `Set a Quick Buy amount in the ⚡ panel first. Nothing was charged.`
       );
       return;
     }
+    // 2b. THE LIVE RATE (USD-first, founder 2026-08-23). The amount is
+    //    DOLLARS; sizing ANY fill — sample or real — needs the live SOL
+    //    price. No rate ⇒ no trade, ever — a conversion at a guessed rate
+    //    would spend money the user did not size.
+    if (solUsd == null) {
+      sayBolt(
+        `Live price unavailable — try again in a moment. Nothing was charged.`
+      );
+      return;
+    }
+    const solAmount = usdAmount / solUsd;
     // 3. VENUE — resolved at the top of this handler by `isAmmFor(token)` and
     //    already baked into the arm key, so an arm made against the bonding
     //    curve cannot fire against the AMM pool (or the reverse). See isAmmFor
@@ -1609,6 +1628,8 @@ export function NewLiveRoomPreview({
         // Measured at fire time against the frame — the scale cancels. Same
         // call, same anchor, as the confirmed path below.
         origin: boltBurstOrigin(),
+        // USD-first: the plate prints the dollars the user sized.
+        amountText: `$${String(Number(usdAmount.toFixed(2)))}`,
         // No `signature`. No `diamonds`. Deliberately absent, not falsy —
         // see the doc on FastBuyFill.
       });
@@ -1675,8 +1696,8 @@ export function NewLiveRoomPreview({
       const selling = quickBuy.mode === "sell";
       sayBolt(
         selling
-          ? `Selling ~${solAmount} SOL of $${token.ticker}…`
-          : `Buying ${solAmount} SOL of $${token.ticker}…`
+          ? `Selling ~$${String(Number(usdAmount.toFixed(2)))} of $${token.ticker}…`
+          : `Buying $${String(Number(usdAmount.toFixed(2)))} of $${token.ticker}…`
       );
       // ── 8. THE USER'S SETTINGS, NOT THE PLATFORM'S ──
       // The Terminal takes slippage from the active trade preset (P1 = 20%)
@@ -1830,6 +1851,8 @@ export function NewLiveRoomPreview({
         ticker: token.ticker,
         solIn: solAmount,
         signature: res.signature,
+        // USD-first: the plate prints the dollars the user sized.
+        amountText: `$${String(Number(usdAmount.toFixed(2)))}`,
         // THE APP'S SHIPPED RULE, priced by the REAL oracle — or null, and
         // then no figure prints at all. See buyDiamondsFor().
         diamonds: buyDiamondsFor(solAmount),
@@ -3512,7 +3535,7 @@ export function NewLiveRoomPreview({
               ? {
                   ticker: boltTarget.ticker,
                   armed: boltArmed,
-                  amountSol: quickBuy.amountSol,
+                  amountUsd: quickBuy.amountUsd,
                   // Straight from the ⚡ panel the user armed from, so the
                   // button's colour and the trade it submits cannot disagree.
                   mode: quickBuy.mode,
@@ -3525,7 +3548,7 @@ export function NewLiveRoomPreview({
                        unused in this mode — the bet payload names the market. */
                     ticker: "",
                     armed: predictionArmedByTap,
-                    amountSol: quickBuy.amountSol,
+                    amountUsd: quickBuy.amountUsd,
                     mode: "buy",
                     busy: false,
                     bet: {
@@ -3538,16 +3561,19 @@ export function NewLiveRoomPreview({
                       /* DIAMOND MODE (founder 2026-08-17): the open chart IS
                          tap one, so armed is unconditionally true — standard
                          yellow, "just like tokens" — and the next tap buys
-                         THIS NFT at its ask. amountSol carries the ask so the
+                         THIS NFT at its ask (stated in dollars at the
+                         live rate; withheld while the rate is down) so the
                          armed figure is the real spend, not the ⚡ preset. */
                       ticker: "",
                       armed: diamondArmed,
-                      amountSol: liveDiamond.priceSol,
+                      amountUsd:
+                        solUsd != null ? liveDiamond.priceSol * solUsd : null,
                       mode: "buy",
                       busy: false,
                       diamond: {
                         label: `${liveDiamond.tier === "gold" ? "Gold" : liveDiamond.tier === "blue" ? "Blue" : "Green"} #${String(liveDiamond.serial).padStart(4, "0")}`,
-                        priceSol: liveDiamond.priceSol,
+                        priceUsd:
+                          solUsd != null ? liveDiamond.priceSol * solUsd : null,
                       },
                     }
                   : null

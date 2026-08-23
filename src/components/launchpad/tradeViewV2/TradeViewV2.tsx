@@ -96,7 +96,6 @@ import {
   Activity,
   ArrowLeftRight,
   ArrowRight,
-  ArrowUpDown,
   Check,
   ChevronDown,
   Clapperboard,
@@ -2541,30 +2540,19 @@ export function TradePanel({
   populate,
   controlsSize = "md",
   onOpenTradeSettings,
-  onUnitChange,
-  usdOnly = false,
 }: {
   aboveBalance?: React.ReactNode;
   /** ADDITIVE external fill (the dock trade drawer's quick-populate row).
-   *  Each press hands a fresh {add, unit, key} object; the effect below
-   *  keys on its identity and ADDS the figure to the current amount in
-   *  that unit — founder: 500 once → \$500, again → \$1000. A figure in the
-   *  OTHER unit is never silently converted: the base resets to 0 when
-   *  the ticket's unit differs (the unit toggle's own no-mixing rule).
-   *  Omitted (every other caller) the ticket behaves exactly as before —
-   *  an input seam, the trade-submission path is untouched. */
-  populate?: { add: number; unit: "USD" | "SOL"; key: number } | null;
-  /** Reports unit-toggle flips (USD ⇄ SOL) so a host can retune its own
-   *  chrome — the dock drawer flips its quick-populate row to SOL presets. */
-  onUnitChange?: (unit: "USD" | "SOL") => void;
+   *  Each press hands a fresh {add, key} object in DOLLARS; the effect
+   *  below keys on its identity and ADDS the figure to the current amount
+   *  — founder: 500 once → \$500, again → \$1000. Omitted (every other
+   *  caller) the ticket behaves exactly as before — an input seam, the
+   *  trade-submission path is untouched. */
+  populate?: { add: number; key: number } | null;
   /** Control sizing (dock trade drawer, founder 2026-08-20): "lg" lifts
    *  the Buy/Sell toggles and the CTA ~12% and bumps the balance row's
    *  legibility. Default "md" keeps every other mount byte-identical. */
   controlsSize?: "md" | "lg";
-  /** PRE-SALE flow (founder 2026-08-23): the user thinks in USD only — the
-   *  USD⇄SOL toggle is hidden (unit stays USD) and the balance row prints
-   *  USD alone. Conversion to SOL still happens at submit, unchanged. */
-  usdOnly?: boolean;
   /** When provided, the settings gear calls THIS instead of opening the
    *  PriorityFeeModal — the dock trade drawer slides its settings in as a
    *  sub-drawer. Omitted (every other mount): the modal, unchanged. */
@@ -2573,10 +2561,9 @@ export function TradePanel({
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState(0);
   const [pctPreset, setPctPreset] = useState<string | null>(null);
-  // Display unit for the big figure + slider. The ArrowUpDown toggle
-  // cycles USD ⇄ SOL; switching clears the amount so a $14,000 figure
-  // can't silently become ◎14,000.
-  const [unit, setUnit] = useState<"USD" | "SOL">("USD");
+  // USD-FIRST (founder 2026-08-23): the ticket is dollars, full stop —
+  // the old USD⇄SOL display toggle is gone platform-wide. SOL exists
+  // only past the submit boundary (amountSol below).
   // Direct typing on the big figure (founder 2026-08-20): a string DRAFT
   // while the field is being edited (so "1." survives mid-keystroke),
   // committed to `amount` on every change and cleared on blur / external
@@ -2584,13 +2571,10 @@ export function TradePanel({
   const [amountText, setAmountText] = useState<string | null>(null);
   useEffect(() => {
     if (!populate) return;
-    const base = unit === populate.unit ? amount : 0;
-    setUnit(populate.unit);
-    setAmount(base + populate.add);
+    setAmount((a) => a + populate.add);
     setPctPreset(null);
     setAmountText(null);
-    // Deliberately keyed on the populate object alone (one shot per press);
-    // unit/amount are read from the closing render, which is current.
+    // Deliberately keyed on the populate object alone (one shot per press).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [populate]);
   const [submitting, setSubmitting] = useState(false);
@@ -2644,10 +2628,9 @@ export function TradePanel({
     };
   }, [wallet.address, launch.mint, positionVersion]);
 
-  // Typed amount → SOL for the on-chain calls. USD divides by the live
+  // Typed dollars → SOL for the on-chain calls. Divides by the live
   // oracle rate; fails closed (null) while the oracle hasn't loaded.
-  const amountSol =
-    unit === "SOL" ? amount : solUsd && solUsd > 0 ? amount / solUsd : null;
+  const amountSol = solUsd && solUsd > 0 ? amount / solUsd : null;
 
   async function handleSubmit() {
     if (side === "buy" && !hasSol) {
@@ -2696,9 +2679,7 @@ export function TradePanel({
           }
         }
         if (amountSol === null) {
-          setError(
-            "SOL/USD price unavailable — try again in a moment or switch the input to SOL."
-          );
+          setError("Live price unavailable — try again in a moment.");
           return;
         }
         // A PRESALE_FIXED contribution has no tokens-out leg → no slippage guard.
@@ -2720,9 +2701,7 @@ export function TradePanel({
           tokensRaw = (position.raw * BigInt(pct)) / 100n;
         } else {
           if (amountSol === null) {
-            setError(
-              "SOL/USD price unavailable — try again in a moment or switch the input to SOL."
-            );
+            setError("Live price unavailable — try again in a moment.");
             return;
           }
           tokensRaw = await trade.tokensForSol(amountSol);
@@ -2750,17 +2729,12 @@ export function TradePanel({
     }
   }
 
-  // CTA: 0 SOL → "Add Solana" (opens the Privy on-ramp); any SOL → "Buy".
-  const solLabel =
-    solBalance == null
-      ? "0"
-      : solBalance.toLocaleString(undefined, { maximumFractionDigits: 4 });
-  // USD value of the shown SOL only (the row reads "{solLabel} SOL ({usdLabel})",
-  // so it must not fold in USDC — that would misrepresent the SOL's dollar value).
+  // Spendable balance in dollars. Withheld ("—") until the oracle
+  // answers — never valued at a guessed rate, never a false $0.00.
   const usdLabel =
-    solBalance == null
-      ? "$0.00"
-      : `$${(solBalance * (solUsd ?? 0)).toLocaleString(undefined, {
+    solBalance == null || solUsd == null
+      ? "—"
+      : `$${(solBalance * solUsd).toLocaleString(undefined, {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`;
@@ -2809,12 +2783,12 @@ export function TradePanel({
       <div className="relative flex items-center justify-center py-8">
         <div className="flex items-start gap-1">
           <span className="pt-2 text-[28px] font-semibold text-[#646c64]">
-            {unit === "SOL" ? "◎" : "$"}
+            $
           </span>
           <input
             type="text"
             inputMode="decimal"
-            aria-label={unit === "SOL" ? "Amount in SOL" : "Amount in USD"}
+            aria-label="Amount in USD"
             value={amountText ?? (amount === 0 ? "" : amount.toLocaleString())}
             placeholder="0"
             onFocus={() => setAmountText(amount === 0 ? "" : String(amount))}
@@ -2826,7 +2800,7 @@ export function TradePanel({
                   ? raw
                   : raw.slice(0, firstDot + 1) +
                     raw.slice(firstDot + 1).replace(/\./g, "");
-              const cap = unit === "SOL" ? 100 : 15000;
+              const cap = 15000;
               const n = Math.min(cap, parseFloat(clean) || 0);
               setAmountText(clean);
               setAmount(n);
@@ -2849,24 +2823,6 @@ export function TradePanel({
             )}
           />
         </div>
-        {!usdOnly && (
-        <button
-          type="button"
-          onClick={() => {
-            const next = unit === "USD" ? "SOL" : "USD";
-            setUnit(next);
-            setAmount(0);
-            setAmountText(null);
-            onUnitChange?.(next);
-          }}
-          className={cx(
-            "absolute right-0 top-1/2 flex -translate-y-1/2 items-center gap-1 font-semibold text-[#8b938b] transition hover:text-white",
-            controlsSize === "lg" ? "text-[16px]" : "text-[12.5px]"
-          )}
-        >
-          {unit} <ArrowUpDown size={controlsSize === "lg" ? 15 : 12} />
-        </button>
-        )}
       </div>
 
       {aboveBalance}
@@ -2884,28 +2840,14 @@ export function TradePanel({
           }
         >
           Balance{" "}
-          {usdOnly ? (
-            <span
-              className={cx(
-                "font-semibold",
-                controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
-              )}
-            >
-              {usdLabel}
-            </span>
-          ) : (
-            <>
-              <span
-                className={cx(
-                  "font-semibold",
-                  controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
-                )}
-              >
-                {solLabel} SOL
-              </span>{" "}
-              <span>({usdLabel})</span>
-            </>
-          )}
+          <span
+            className={cx(
+              "font-semibold",
+              controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
+            )}
+          >
+            {usdLabel}
+          </span>
         </span>
         <span className="flex items-center gap-2.5">
           <button
@@ -2927,9 +2869,7 @@ export function TradePanel({
               // slider range. 0.01 SOL stays behind for fees.
               if (solBalance == null) return;
               const spendable = Math.max(0, solBalance - 0.01);
-              if (unit === "SOL") {
-                setAmount(Math.min(100, Math.floor(spendable * 4) / 4));
-              } else if (solUsd && solUsd > 0) {
+              if (solUsd && solUsd > 0) {
                 setAmount(Math.min(15000, Math.floor(spendable * solUsd)));
               }
             }}
@@ -2998,24 +2938,24 @@ export function TradePanel({
 
       {/* Buy amount — draggable green slider, $0–$15,000 (replaces the $ preset
           chips, #2). The track fills green up to the thumb; dragging drives the
-          big $ amount above. The ◎ unit rescales the lane to 0–100 SOL. */}
+          big $ amount above. */}
       <div className="mt-4">
         <input
           type="range"
           min={0}
-          max={unit === "SOL" ? 100 : 15000}
-          step={unit === "SOL" ? 0.25 : 25}
+          max={15000}
+          step={25}
           value={amount}
           onChange={(e) => setAmount(Number(e.target.value))}
-          aria-label={unit === "SOL" ? "Amount in SOL" : "Amount in USD"}
+          aria-label="Amount in USD"
           className="h-2 w-full cursor-pointer appearance-none rounded-full outline-none [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#052e16] [&::-moz-range-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#052e16] [&::-webkit-slider-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(74,222,128,0.25)] [&::-webkit-slider-thumb]:transition"
           style={{
-            background: `linear-gradient(to right, #4ade80 ${(amount / (unit === "SOL" ? 100 : 15000)) * 100}%, #232723 ${(amount / (unit === "SOL" ? 100 : 15000)) * 100}%)`,
+            background: `linear-gradient(to right, #4ade80 ${(amount / 15000) * 100}%, #232723 ${(amount / 15000) * 100}%)`,
           }}
         />
         <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold tabular-nums text-[#8b938b]">
-          <span>{unit === "SOL" ? "◎0" : "$0"}</span>
-          <span>{unit === "SOL" ? "◎100" : "$15,000"}</span>
+          <span>$0</span>
+          <span>$15,000</span>
         </div>
       </div>
 

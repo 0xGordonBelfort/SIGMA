@@ -123,14 +123,15 @@ export interface BoltState {
   /** True once tap 1 has opened the drawer on this token — the NEXT tap
    *  submits the buy. */
   armed: boolean;
-  /** SOL the armed tap will spend (the Quick Buy preset).
+  /** DOLLARS the armed tap will spend (the Quick Buy preset; USD-first
+   *  re-denomination 2026-08-23 — the user never sees SOL).
    *
-   *  ⚠️ NO LONGER PRINTED ON THE BUTTON (founder 2026-08-13: "remove the SOL
-   *  amount that appears below the button"). It is still the figure the armed
-   *  tap spends, and it still carries the button's aria-label / tooltip — but
-   *  the room's visible disclosure of it is now the ⚡ Quick Buy panel that
-   *  set it and the bolt's own "Buying 0.5 SOL of $X…" notice. */
-  amountSol: number;
+   *  ⚠️ NO LONGER PRINTED ON THE BUTTON (founder 2026-08-13: "remove the
+   *  amount that appears below the button"). It still carries the button's
+   *  aria-label / tooltip. Null = the figure can't be stated yet (a
+   *  SOL-priced subject waiting on the live rate) — spoken as withheld,
+   *  never guessed. */
+  amountUsd: number | null;
   /** Set when the bolt is a PREDICTION BET (founder 2026-08-17: "the
    *  lightning bolt should now represent betting on Yes or No for that
    *  specific prediction"). Carries the outcome the drawer's YES/NO pair
@@ -139,12 +140,13 @@ export interface BoltState {
   bet?: { side: "yes" | "no"; question: string } | null;
   /** Set when the bolt is a DIAMOND PURCHASE (founder 2026-08-17): opening a
    *  diamond's chart IS tap one — the bolt arrives ARMED in the standard
-   *  yellow, and the next tap buys that exact NFT. */
-  diamond?: { label: string; priceSol: number } | null;
+   *  yellow, and the next tap buys that exact NFT. priceUsd is the ask at
+   *  the live rate; null = rate pending, the price is spoken as withheld. */
+  diamond?: { label: string; priceUsd: number | null } | null;
   /** Direction of the armed trade (founder 2026-08-16).
    *
-   *  "buy"  — spend `amountSol` on the token; ARMED renders YELLOW.
-   *  "sell" — sell enough of the token to receive about `amountSol`; ARMED
+   *  "buy"  — spend `amountUsd` on the token; ARMED renders YELLOW.
+   *  "sell" — sell enough of the token to receive about `amountUsd`; ARMED
    *           renders RED.
    *
    *  Optional and defaulting to "buy" so the cue-card catalog and any other
@@ -570,36 +572,42 @@ function BoltButton({
   onBolt: () => void;
   buttonRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const { ticker, armed, amountSol, busy, mode = "buy", bet = null, diamond = null } = bolt;
+  const { ticker, armed, amountUsd, busy, mode = "buy", bet = null, diamond = null } = bolt;
   const selling = mode === "sell";
-  // Trim the preset to its shortest true form: 0.5 → "0.5", 1 → "1". Never
-  // rounded — this is the figure the next tap spends, and it is still what the
-  // accessible name promises even though it is no longer printed.
-  const amountLabel = String(Number(amountSol.toFixed(4)));
+  // The dollar figure the next tap spends, in its shortest true form —
+  // withheld ("an amount") only while the live rate can't state it.
+  const amountLabel =
+    amountUsd == null ? "—" : `$${String(Number(amountUsd.toFixed(2)))}`;
   // ⚠️ EVERY STRING IS DIRECTIONAL. The accessible name is this control's only
-  // spoken statement of what tap 2 does (the printed SOL figure was removed in
+  // spoken statement of what tap 2 does (the printed figure was removed in
   // 2026-08-13), so a screen-reader user hearing "spends" before a SELL would
   // be told the opposite of the truth about their own money.
+  const diamondPriceLabel =
+    diamond == null
+      ? ""
+      : diamond.priceUsd == null
+        ? "at its listed price"
+        : `for $${String(Number(diamond.priceUsd.toFixed(2)))}`;
   const label = diamond
     ? busy
       ? `Buying ${diamond.label} — in progress`
       : armed
-        ? `Confirm purchase — the next tap buys ${diamond.label} for ${diamond.priceSol} ◎`
-        : `Buy ${diamond.label} for ${diamond.priceSol} ◎ — the first tap arms`
+        ? `Confirm purchase — the next tap buys ${diamond.label} ${diamondPriceLabel}`
+        : `Buy ${diamond.label} ${diamondPriceLabel} — the first tap arms`
     : bet
     ? busy
-      ? `Placing ${amountLabel} SOL on ${bet.side.toUpperCase()} — in progress`
+      ? `Placing ${amountLabel} on ${bet.side.toUpperCase()} — in progress`
       : armed
-        ? `Confirm bet — the next tap stakes ${amountLabel} SOL on ${bet.side.toUpperCase()} · ${bet.question}`
-        : `Bet ${amountLabel} SOL on ${bet.side.toUpperCase()} — the first tap arms · ${bet.question}`
+        ? `Confirm bet — the next tap stakes ${amountLabel} on ${bet.side.toUpperCase()} · ${bet.question}`
+        : `Bet ${amountLabel} on ${bet.side.toUpperCase()} — the first tap arms · ${bet.question}`
     : busy
       ? selling
-        ? `Selling ${amountLabel} SOL of $${ticker} — in progress`
-        : `Buying ${amountLabel} SOL of $${ticker} — in progress`
+        ? `Selling ${amountLabel} of $${ticker} — in progress`
+        : `Buying ${amountLabel} of $${ticker} — in progress`
       : armed
         ? selling
-          ? `Confirm Fast Sell — the next tap sells about ${amountLabel} SOL of $${ticker}`
-          : `Confirm Fast Buy — the next tap spends ${amountLabel} SOL on $${ticker}`
+          ? `Confirm Fast Sell — the next tap sells about ${amountLabel} of $${ticker}`
+          : `Confirm Fast Buy — the next tap spends ${amountLabel} on $${ticker}`
         : selling
           ? `Fast Sell $${ticker} — opens its chart`
           : `Fast Buy $${ticker} — opens its chart`;

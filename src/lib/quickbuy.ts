@@ -13,15 +13,17 @@ export type QuickTradeMode = "buy" | "sell";
 
 export interface QuickBuyState {
   on: boolean;
-  /** ONE amount, in SOL, for BOTH directions (founder 2026-08-16).
+  /** ONE amount, in DOLLARS, for BOTH directions (founder 2026-08-16;
+   *  USD-first re-denomination 2026-08-23 — users never think in SOL).
    *
-   *  Buy  — spend this much SOL on the linked token.
-   *  Sell — sell enough of the linked token to RECEIVE about this much SOL.
+   *  Buy  — spend this many dollars on the linked token.
+   *  Sell — sell enough of the linked token to RECEIVE about this much.
    *
-   *  The units are asymmetric on-chain (`sell` takes raw tokens), so the sell
-   *  path converts via quoteSellTokensForSol. Keeping one number is the point:
-   *  the user sets "0.5" once and the bolt means 0.5 SOL in either direction. */
-  amountSol: number;
+   *  Execution converts USD → SOL at FIRE time through the live oracle
+   *  (fail closed when it hasn't answered — never a guessed rate). The
+   *  field was RENAMED from amountSol so a stored SOL figure can never be
+   *  silently re-read as dollars: old blobs fall back to the default. */
+  amountUsd: number;
   /** Buy or sell. Drives the ARMED colour: yellow for buy, red for sell. */
   mode: QuickTradeMode;
   /** Sniper Gas — accept the highest gas for sniping (round-14 user ask;
@@ -44,24 +46,23 @@ export interface QuickBuyState {
   autoApprove: boolean;
 }
 
-export const QUICK_BUY_PRESETS = [0.1, 0.5, 1, 2, 5];
+export const QUICK_BUY_PRESETS = [25, 50, 100, 250, 500];
 
-/** Ceiling for the amount, in SOL.
+/** Ceiling for the amount, in dollars.
  *
- *  ⚠️ ADDED WITH THE CUSTOM FIELD, AND REQUIRED BY IT. Until now `amountSol`
- *  could only ever be one of the five presets, so it needed no bound. A free
- *  text field removes that guarantee: `posNum` accepts any positive finite
- *  number, so a typo of 9999 would persist across reloads and arm a bolt whose
- *  second tap spends it. Clamped on READ as well as on input, because the
- *  store is localStorage and anything can be written into it by hand.
- *  Precedent: maxSlippagePct is already clamped the same way. */
-export const QUICK_BUY_MAX_SOL = 100;
+ *  ⚠️ ADDED WITH THE CUSTOM FIELD, AND REQUIRED BY IT. A free text field
+ *  means `posNum` accepts any positive finite number, so a typo of 999999
+ *  would persist across reloads and arm a bolt whose second tap spends it.
+ *  Clamped on READ as well as on input, because the store is localStorage
+ *  and anything can be written into it by hand. Precedent: maxSlippagePct
+ *  is already clamped the same way. */
+export const QUICK_BUY_MAX_USD = 15000;
 
 const KEY = "sigma:quickbuy";
 const EVT = "sigma:quickbuy-changed";
 export const QUICK_BUY_DEFAULTS: QuickBuyState = {
   on: false,
-  amountSol: 0.5,
+  amountUsd: 50,
   mode: "buy",
   sniperGas: false,
   maxSlippagePct: 10,
@@ -83,9 +84,9 @@ export function readQuickBuy(): QuickBuyState {
     const p = JSON.parse(raw) as Partial<QuickBuyState>;
     return {
       on: p.on === true,
-      amountSol: Math.min(
-        QUICK_BUY_MAX_SOL,
-        posNum(p.amountSol, DEFAULTS.amountSol)
+      amountUsd: Math.min(
+        QUICK_BUY_MAX_USD,
+        posNum(p.amountUsd, DEFAULTS.amountUsd)
       ),
       // BACKWARD COMPATIBLE BY OMISSION. Every browser already carrying a
       // "sigma:quickbuy" blob predates this field, so an absent (or

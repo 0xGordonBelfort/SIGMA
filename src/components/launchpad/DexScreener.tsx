@@ -89,7 +89,6 @@ import {
 } from "./dexScreenerData";
 
 /* ── view state types ── */
-type PriceUnit = "usdc" | "sol";
 /** Global time range driving the Volume column + the second-nav Volume/TXNS
  *  totals. Selected from the second-nav Time Range control. */
 type VolWindow = "4h" | "6h" | "12h" | "24h";
@@ -97,7 +96,6 @@ type AgeSort = "default" | "newest" | "oldest";
 
 /** Display rate used to convert the USD price into a SOL-denominated price.
  *  Fallback only — rows render the live useSolUsd() value once it loads. */
-const SOL_USD = 152;
 /** Fraction of 24h volume (and txns) attributable to each shorter window. */
 const VOL_FACTOR: Record<VolWindow, number> = {
   "4h": 0.17,
@@ -179,19 +177,6 @@ function fmtPrice(n: number): string {
 }
 /** Price in the selected quote unit — $USDC or ◎SOL. Avoids exponent notation
  *  for tiny SOL values (e.g. ◎0.000000579 rather than ◎5.8e-7). */
-function fmtPriceUnit(
-  priceUsd: number,
-  unit: PriceUnit,
-  solUsd: number = SOL_USD
-): string {
-  if (unit === "usdc") return fmtPrice(priceUsd);
-  const sol = priceUsd / solUsd;
-  const body =
-    sol >= 1
-      ? sol.toFixed(3)
-      : sol.toFixed(9).replace(/0+$/, "").replace(/\.$/, "");
-  return `◎${body}`;
-}
 function fmtAge(hours: number): { short: string; long: string } {
   const d = Math.floor(hours / 24);
   const h = Math.floor(hours % 24);
@@ -887,8 +872,8 @@ function RowIconGrid({
             title={pairUsdc ? "Pairs with USDC" : "Pairs with SOL"}
             sub={
               pairUsdc
-                ? "Liquidity is quoted in USDC."
-                : "Liquidity is quoted in SOL (◎)."
+                ? "Paired with USDC — figures shown in USD."
+                : "Paired with SOL — figures shown in USD."
             }
           />
         </DexPopover>
@@ -1402,6 +1387,8 @@ function BoostBadge({
 }) {
   const score = boosts.scoreOf(ticker);
   const sol = boosts.solSpentOf(ticker);
+  // Live rate to state the spend in dollars; withheld ("—") while down.
+  const { price: solUsdBoost } = useSolUsd();
   // Round 21: 2× Diamonds = Top-10 rank privilege (no countdown).
   const active = boosts.multiplierActive(ticker);
   const rank = boosts.rankOf(ticker);
@@ -1424,9 +1411,9 @@ function BoostBadge({
             </span>
           </div>
           <div className="mt-1 flex items-center justify-between text-[12px]">
-            <span className="text-ink-400">SOL spent</span>
+            <span className="text-ink-400">Boost spend</span>
             <span className="font-extrabold tabular-nums text-white">
-              {sol.toFixed(2)} SOL
+              {solUsdBoost != null ? `$${(sol * solUsdBoost).toFixed(2)}` : "—"}
             </span>
           </div>
           {active && (
@@ -1543,14 +1530,15 @@ interface RowHandlers {
   boosts: DexBoostsApi;
   rewards: ReturnType<typeof useDiamondRewards>;
   instantBuy: boolean;
-  buyAmount: string;
+  /** Quick Buy amount in DOLLARS (the shared sigma:quickbuy store). */
+  buyAmountUsd: number;
   /** Shared tx layer — one hook instance owned by the table, not per-row. */
   sigma: UseSigmaApi;
   /** Active preset slippage (%) — the instant-buy min_tokens_out guard. */
   slippagePct: number;
-  /** Live SOL/USD (shared oracle hook), already SOL_USD-fallbacked. */
-  solUsd: number;
-  priceUnit: PriceUnit;
+  /** Live SOL/USD — null until the oracle answers. Execution sizing
+   *  fails closed on null (never a hardcoded fallback on a money path). */
+  solUsdLive: number | null;
   volWindow: VolWindow;
   compact: boolean;
   /** Narrow grid variant active (measured column < 1520px). */
@@ -1653,7 +1641,7 @@ function DexRowItem({
         console.info(
           "[Sigma DEX] Quick buy:",
           launch.ticker,
-          h.buyAmount || "—",
+          `$${h.buyAmountUsd}`,
           `+${amount} diamonds`
         );
       };
@@ -1662,14 +1650,22 @@ function DexRowItem({
       // min_tokens_out guard; the reward fires only after the tx confirms.
       // The 50 fabricated rows (dexScreenerData mints like "goatsigmadex")
       // never parse as pubkeys, so they keep the instant animation below.
-      const solIn = Number(h.buyAmount);
+      const usdIn = h.buyAmountUsd;
       let mintPk: PublicKey | null = null;
       try {
         mintPk = new PublicKey(launch.mint);
       } catch {
         mintPk = null;
       }
-      if (mintPk && h.sigma.configured && Number.isFinite(solIn) && solIn > 0) {
+      if (mintPk && h.sigma.configured && Number.isFinite(usdIn) && usdIn > 0) {
+        // USD-first: the stored amount is DOLLARS — sizing the on-chain
+        // buy needs the LIVE rate. No rate ⇒ no trade, said plainly
+        // (never a hardcoded fallback on a money path).
+        if (h.solUsdLive == null) {
+          flashItemToast("Live price unavailable — try again in a moment.");
+          return;
+        }
+        const solIn = usdIn / h.solUsdLive;
         const mint = mintPk;
         void (async () => {
           // Connect if needed, then CONTINUE into the buy — returning here
@@ -1850,7 +1846,7 @@ function DexRowItem({
         </span>
         {/* Price — USDC or SOL per the header dropdown */}
         <span className="text-right text-[15px] font-bold tabular-nums text-white">
-          {fmtPriceUnit(row.priceUsd, h.priceUnit, h.solUsd)}
+          {fmtPrice(row.priceUsd)}
         </span>
         {/* Age (hover → progress bar) */}
         <AgeCell hours={row.ageHours} />
@@ -1992,7 +1988,7 @@ function DexRowItem({
               onClick={onBuy}
               title={
                 h.instantBuy
-                  ? `Quick buy ${h.buyAmount || ""} $${launch.ticker}`.trim()
+                  ? `Quick buy $${h.buyAmountUsd} of $${launch.ticker}`
                   : `Open $${launch.ticker}`
               }
               className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-green-500 px-1 py-1 text-[11px] font-extrabold text-black transition hover:bg-green-400 active:scale-95"
@@ -2426,7 +2422,6 @@ export function DexScreener({
   searchQuery?: string;
 }) {
   const [sub, setSub] = useState<DexSubTab>("allpairs");
-  const [priceUnit, setPriceUnit] = useState<PriceUnit>("usdc");
   const [volWindow, setVolWindow] = useState<VolWindow>("24h");
   const [ageSort, setAgeSort] = useState<AgeSort>("default");
   // Compact (one-line) is the default view when the DEX tab loads; users can
@@ -2570,11 +2565,10 @@ export function DexScreener({
     // second-bar cluster's tradePresets.instantBuy + local amount are
     // gone from this surface.
     instantBuy: quickBuy.on,
-    buyAmount: String(quickBuy.amountSol),
+    buyAmountUsd: quickBuy.amountUsd,
     sigma,
     slippagePct: presetsState.presets[presetsState.active].slippagePct,
-    solUsd: liveSolUsd ?? SOL_USD,
-    priceUnit,
+    solUsdLive: liveSolUsd,
     volWindow,
     compact,
     narrow,
@@ -2799,15 +2793,7 @@ export function DexScreener({
               Tags
             </span>
             <span className="text-right text-sky-300/90">MCap</span>
-            <HeaderDropdown
-              trigger={`Price ${priceUnit === "sol" ? "SOL" : "USDC"}`}
-              value={priceUnit}
-              options={[
-                { value: "usdc", label: "USDC" },
-                { value: "sol", label: "SOL" },
-              ]}
-              onSelect={setPriceUnit}
-            />
+            <span className="text-right">Price USD</span>
             <HeaderDropdown
               trigger="Age"
               value={ageSort}

@@ -40,11 +40,12 @@
 
 import { useEffect, useState } from "react";
 import { Crosshair, Zap } from "lucide-react";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   useQuickBuy,
   writeQuickBuy,
   QUICK_BUY_PRESETS,
-  QUICK_BUY_MAX_SOL,
+  QUICK_BUY_MAX_USD,
   QUICK_BUY_DEFAULTS,
 } from "@/lib/quickbuy";
 
@@ -135,7 +136,9 @@ function SettingsNumberRow({
 }: {
   label: string;
   desc: string;
-  value: number;
+  /** Null = the figure can't be stated yet (live rate pending) — the
+   *  field renders "—" and is disabled rather than showing a guess. */
+  value: number | null;
   suffix: string;
   step: number;
   onCommit: (v: number) => void;
@@ -155,7 +158,9 @@ function SettingsNumberRow({
           inputMode="decimal"
           step={step}
           min={0}
-          defaultValue={value}
+          defaultValue={value ?? undefined}
+          placeholder={value == null ? "—" : undefined}
+          disabled={value == null}
           data-testid={testId}
           onChange={(e) => {
             const n = Number(e.target.value);
@@ -210,7 +215,10 @@ export function TradeSettingsPanel({
      typed their own. Drives which control reads as selected, so the panel
      never shows a preset lit up while a different custom number is what the
      bolt will actually trade. */
-  const customActive = !QUICK_BUY_PRESETS.includes(quickBuy.amountSol);
+  const customActive = !QUICK_BUY_PRESETS.includes(quickBuy.amountUsd);
+  // Live rate — ONLY for stating the SOL-stored execution knobs
+  // (priority fee / tip) in dollars; entry disabled while it's down.
+  const { price: solUsd } = useSolUsd();
 
   return (
     <div
@@ -283,14 +291,14 @@ export function TradeSettingsPanel({
 
           <div className="mt-3.5 flex items-baseline justify-between px-0.5">
             <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">
-              {/* The label has to follow the mode: "SOL per buy" over a red
+              {/* The label has to follow the mode: "per buy" over a red
                   armed bolt would describe the wrong trade. */}
-              {quickBuy.mode === "sell" ? "SOL per sell" : "SOL per buy"}
+              {quickBuy.mode === "sell" ? "USD per sell" : "USD per buy"}
             </span>
             <span
               className={`font-mono text-[11.5px] font-extrabold tabular-nums ${quickBuy.on ? "text-green-300" : "text-[#8b938b]"}`}
             >
-              ◎ {quickBuy.amountSol}
+              $ {quickBuy.amountUsd}
             </span>
           </div>
           <div className="mt-2 grid grid-cols-5 gap-2">
@@ -299,11 +307,11 @@ export function TradeSettingsPanel({
                 key={amt}
                 type="button"
                 onClick={() =>
-                  writeQuickBuy({ ...quickBuy, on: true, amountSol: amt })
+                  writeQuickBuy({ ...quickBuy, on: true, amountUsd: amt })
                 }
-                aria-pressed={quickBuy.amountSol === amt}
+                aria-pressed={quickBuy.amountUsd === amt}
                 className={`h-11 rounded-lg font-mono text-[13px] font-extrabold tabular-nums transition ${
-                  quickBuy.amountSol === amt
+                  quickBuy.amountUsd === amt
                     ? "bg-green-500/20 text-green-300 shadow-[inset_0_0_0_1px_rgba(74,222,128,0.4)]"
                     : "bg-[#0e100e] text-[#8b938b] shadow-[inset_0_0_0_1px_#232723] hover:text-white"
                 }`}
@@ -314,8 +322,8 @@ export function TradeSettingsPanel({
           </div>
 
           {/* ── CUSTOM AMOUNT (founder 2026-08-16) ─────────────────────────
-              "a custom amount field where I can type in any SOL amount and
-               save it as my quick buy amount."
+              "a custom amount field" (founder 2026-08-16) — a dollar
+              figure since the USD-first re-denomination.
 
               Uncontrolled, like SettingsNumberRow above, so partial typing
               ("0." on the way to "0.25") never fights the store mid-keystroke.
@@ -335,17 +343,17 @@ export function TradeSettingsPanel({
             </label>
             <div className="relative flex-1">
               <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[12px] font-bold text-[#8b938b]">
-                ◎
+                $
               </span>
               <input
                 id="quickbuy-custom-amount"
-                key={`custom-${quickBuy.amountSol}-${resetNonce}`}
+                key={`custom-${quickBuy.amountUsd}-${resetNonce}`}
                 type="number"
                 min={0}
-                max={QUICK_BUY_MAX_SOL}
-                step={0.01}
+                max={QUICK_BUY_MAX_USD}
+                step={1}
                 inputMode="decimal"
-                defaultValue={quickBuy.amountSol}
+                defaultValue={quickBuy.amountUsd}
                 data-testid="quickbuy-custom-amount"
                 onKeyDown={(e) => {
                   if (e.key === "Enter") e.currentTarget.blur();
@@ -356,14 +364,14 @@ export function TradeSettingsPanel({
                   // put the stored value back, rather than writing 0/NaN and
                   // arming a bolt that would trade nothing.
                   if (!Number.isFinite(n) || n <= 0) {
-                    e.currentTarget.value = String(quickBuy.amountSol);
+                    e.currentTarget.value = String(quickBuy.amountUsd);
                     return;
                   }
                   // Clamp on input too, so the field can never SHOW a number
                   // the store would silently reduce on the next read.
-                  const clamped = Math.min(QUICK_BUY_MAX_SOL, n);
+                  const clamped = Math.min(QUICK_BUY_MAX_USD, n);
                   e.currentTarget.value = String(clamped);
-                  writeQuickBuy({ ...quickBuy, on: true, amountSol: clamped });
+                  writeQuickBuy({ ...quickBuy, on: true, amountUsd: clamped });
                 }}
                 className={`h-11 w-full rounded-lg bg-[#0e100e] pl-7 pr-2.5 text-right font-mono text-[13px] font-extrabold tabular-nums text-white outline-none transition focus:shadow-[inset_0_0_0_1px_rgba(74,222,128,0.55)] ${
                   customActive
@@ -441,28 +449,42 @@ export function TradeSettingsPanel({
           <SettingsNumberRow
             label="Priority fee"
             desc="Paid to validators to land your trade faster on-chain. Not active yet — the fee on a trade still comes from the active trade preset."
-            value={quickBuy.priorityFeeSol}
-            suffix="SOL"
-            step={0.001}
-            fieldKey={fieldKey}
+            value={
+              solUsd != null
+                ? Number((quickBuy.priorityFeeSol * solUsd).toFixed(2))
+                : null
+            }
+            suffix="USD"
+            step={0.01}
+            fieldKey={`${fieldKey}:${solUsd != null ? "usd" : "wait"}`}
             testId="setting-priority-fee"
-            onCommit={(v) => writeQuickBuy({ ...quickBuy, priorityFeeSol: v })}
+            onCommit={(v) => {
+              if (solUsd != null)
+                writeQuickBuy({ ...quickBuy, priorityFeeSol: v / solUsd });
+            }}
           />
           <SettingsToggleRow
             label="MEV protection"
-            desc="Route buys through the Jito block engine as a bundle instead of the public mempool. Costs a 0.001 SOL tip per trade (Jito requires one). Needs NEXT_PUBLIC_JITO_RELAY_URL — without it this stays off and trades go out normally."
+            desc="Route buys through the Jito block engine as a bundle instead of the public mempool. Costs a small relay tip per trade (Jito requires one). Needs NEXT_PUBLIC_JITO_RELAY_URL — without it this stays off and trades go out normally."
             checked={quickBuy.mevProtection}
             onChange={(v) => writeQuickBuy({ ...quickBuy, mevProtection: v })}
           />
           <SettingsNumberRow
             label="Tip"
             desc="Extra incentive paid to the relay to confirm sooner. Not active yet — the relay tip is set by the routing path, not by this value."
-            value={quickBuy.tipSol}
-            suffix="SOL"
-            step={0.001}
-            fieldKey={fieldKey}
+            value={
+              solUsd != null
+                ? Number((quickBuy.tipSol * solUsd).toFixed(2))
+                : null
+            }
+            suffix="USD"
+            step={0.01}
+            fieldKey={`${fieldKey}:${solUsd != null ? "usd" : "wait"}`}
             testId="setting-tip"
-            onCommit={(v) => writeQuickBuy({ ...quickBuy, tipSol: v })}
+            onCommit={(v) => {
+              if (solUsd != null)
+                writeQuickBuy({ ...quickBuy, tipSol: v / solUsd });
+            }}
           />
         </section>
 

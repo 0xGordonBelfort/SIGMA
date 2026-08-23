@@ -407,6 +407,12 @@ export interface FastBuyFill {
    *  button area, not the middle of the room). Absent → the shared default,
    *  which is the only thing a missing measurement can safely fall back to. */
   origin?: BurstOrigin | null;
+  /** USD-first (founder 2026-08-23): the figure the plate PRINTS — "$50",
+   *  sized at fire time from the user's dollar amount. When present it
+   *  replaces the SOL readout entirely; solIn stays for burst intensity
+   *  and the diamonds rule. Absent → the legacy SOL readout (no caller
+   *  should leave it absent any more). */
+  amountText?: string;
 }
 
 /** How long the bolt's beat holds. The regular reward burst's own particles
@@ -437,6 +443,9 @@ export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
   if (!active) return null;
 
   const sol = String(Number(active.solIn.toFixed(4)));
+  // The printed figure: dollars when the fill carries them (every
+  // USD-first caller does), the legacy SOL string otherwise.
+  const spoken = active.amountText ?? `${sol} SOL`;
   const simulated = active.simulated === true;
   // Only a REAL fill may show a diamond figure, and only when the oracle
   // actually priced it. Both conditions, not either.
@@ -461,8 +470,8 @@ export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
       intensity={Math.min(1.8, 1 + active.solIn / 4)}
       ariaLabel={
         simulated
-          ? `Sample fill — ${sol} SOL of $${active.ticker}. Nothing was charged.`
-          : `Buy confirmed — ${sol} SOL of $${active.ticker}`
+          ? `Sample fill — ${spoken} of $${active.ticker}. Nothing was charged.`
+          : `Buy confirmed — ${spoken} of $${active.ticker}`
       }
       headline={
         <div className="flex items-center gap-1.5">
@@ -490,7 +499,7 @@ export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
               (simulated ? "text-amber-100" : "text-green-300")
             }
           >
-            {sol} SOL
+            {spoken}
           </span>
           <span className="text-[12px] font-extrabold leading-none text-white/70">
             ${active.ticker}

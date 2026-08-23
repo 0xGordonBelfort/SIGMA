@@ -354,7 +354,7 @@ export function TokenTradingView({
           <div className="shrink-0 p-2">
             <div className="flex items-center gap-2 px-1 pb-1.5">
               <span className="text-[12px] font-extrabold text-white">
-                {launch.ticker}/SOL
+                {launch.ticker}/USD
               </span>
               <span className="text-[11px] text-ink-500">· Sigma Terminal</span>
               <span
@@ -1693,10 +1693,9 @@ function HoldersTable({ entry }: { entry: TerminalEntry }) {
  *  the figures are always consistent with the tier the token is actually in. */
 function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const { launch } = entry;
-  // Live SOL/USD from the shared oracle hook; the old hardcoded 152 stays
-  // as the fallback until the first oracle read lands.
+  // Live SOL/USD from the shared oracle hook — used ONLY to price the
+  // network tip row; null withholds that figure (never a guessed rate).
   const { price: liveSolUsd } = useSolUsd();
-  const SOL_USD = liveSolUsd ?? 152;
 
   // Resolve the correct tier from status + market cap, then its canonical
   // split. hasReferrer:false folds the referral share into the House (the
@@ -1708,7 +1707,6 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false });
   const volumeUsd = launch.volumeUsd24h;
   const amounts = computeTradeFeeAmounts(volumeUsd, breakdown);
-  const toSol = (usd: number) => usd / SOL_USD;
 
   // Protocol-fee recipients — these three sum to the tier total.
   const rows: Array<{ label: string; note: string; bps: number; usd: number }> = [
@@ -1756,10 +1754,7 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
         </div>
         <div className="mt-1.5 flex items-baseline gap-2">
           <span className="text-[28px] font-black leading-none tabular-nums text-white">
-            ◎{toSol(amounts.total).toFixed(2)}
-          </span>
-          <span className="text-[13px] font-bold tabular-nums text-ink-400">
-            ≈ ${fmtCompact(amounts.total)}
+            ${fmtCompact(amounts.total)}
           </span>
         </div>
         <div className="mt-1 text-[10.5px] text-ink-500">
@@ -1775,19 +1770,21 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
             label={r.label}
             note={r.note}
             bps={r.bps}
-            sol={toSol(r.usd)}
             usd={r.usd}
           />
         ))}
         {/* Priority / network fee — outside the protocol % tiers. */}
         <FeeBreakdownRow
           label="Priority Fees"
-          note={`Network validator tip · ~◎${NETWORK_FEE_PER_SWAP_SOL.toFixed(
-            5
-          )} per swap`}
+          note={
+            liveSolUsd != null
+              ? `Network validator tip · ~$${(
+                  NETWORK_FEE_PER_SWAP_SOL * liveSolUsd
+                ).toFixed(4)} per swap`
+              : "Network validator tip"
+          }
           chip="NETWORK"
-          sol={prioritySol}
-          usd={prioritySol * SOL_USD}
+          usd={liveSolUsd != null ? prioritySol * liveSolUsd : null}
           muted
         />
       </div>
@@ -1807,7 +1804,6 @@ function FeeBreakdownRow({
   note,
   bps,
   chip,
-  sol,
   usd,
   muted,
 }: {
@@ -1815,8 +1811,8 @@ function FeeBreakdownRow({
   note: string;
   bps?: number;
   chip?: string;
-  sol: number;
-  usd: number;
+  /** Null = the live rate hasn't answered — the figure is withheld. */
+  usd: number | null;
   muted?: boolean;
 }) {
   const zero = bps === 0;
@@ -1850,10 +1846,7 @@ function FeeBreakdownRow({
             zero ? "text-ink-500" : "text-white"
           )}
         >
-          {zero ? "—" : `◎${sol.toFixed(3)}`}
-        </div>
-        <div className="text-[10.5px] text-ink-500">
-          {zero ? "" : `$${fmtCompact(usd)}`}
+          {zero || usd == null ? "—" : `$${fmtCompact(usd)}`}
         </div>
       </div>
     </div>

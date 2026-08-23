@@ -796,7 +796,7 @@ export function DockMarketSemiRedesign({
   const quickBuy = useQuickBuy();
   const { price: solUsd } = useSolUsd();
   const side: "YES" | "NO" = quickBuy.mode === "sell" ? "NO" : "YES";
-  const liveKey = `${market.id}|${side}|${quickBuy.amountSol}|${quickBuy.on ? "on" : "off"}`;
+  const liveKey = `${market.id}|${side}|${quickBuy.amountUsd}|${quickBuy.on ? "on" : "off"}`;
   const [armKey, setArmKey] = useState<string | null>(null);
   const boltArmed = armKey !== null && armKey === liveKey;
   useEffect(() => {
@@ -873,7 +873,10 @@ export function DockMarketSemiRedesign({
       sayBolt("No price on that side yet.");
       return;
     }
-    const stakeUsd = solUsd != null ? quickBuy.amountSol * solUsd : null;
+    // USD-first: the stake IS the stored dollar figure — no oracle needed
+    // to state it. SOL appears only in the celebration/mark plumbing.
+    const stakeUsd = quickBuy.amountUsd;
+    const stakeSol = solUsd != null ? stakeUsd / solUsd : null;
     if (market.engine === "PARIMUTUEL") {
       // On-chain market: the wallet-signed sheet owns the bet.
       setSwapOpen(true);
@@ -884,7 +887,7 @@ export function DockMarketSemiRedesign({
     if (isDemo) {
       // SAMPLE fill — demo market, nothing charged, nothing earned.
       const p = priceOf(outcome) ?? 0.5;
-      const bump = Math.min(0.03, Math.max(0.005, quickBuy.amountSol * 0.01));
+      const bump = Math.min(0.03, Math.max(0.005, (stakeUsd / 100) * 0.01));
       const nextP = Math.max(0.01, Math.min(0.99, p + bump));
       mergeOutcomes(
         localOutcomes.map((o) => ({
@@ -897,22 +900,19 @@ export function DockMarketSemiRedesign({
       setFastBuyFill({
         key: fastBuyKey.current,
         ticker: side,
-        solIn: quickBuy.amountSol,
+        solIn: stakeSol ?? 0,
         simulated: true,
         origin: boltBurstOrigin(),
+        amountText: `$${stakeUsd.toFixed(0)}`,
       });
       setBetMarks((prev) => {
-        const mark: DeckBetMark = { side: side === "YES" ? "yes" : "no", at: Date.now(), sol: quickBuy.amountSol, simulated: true };
+        const mark: DeckBetMark = { side: side === "YES" ? "yes" : "no", at: Date.now(), sol: stakeSol ?? 0, simulated: true };
         return [...prev, mark].slice(-12);
       });
       sayBolt(
-        `Sample: ${stakeUsd != null ? `$${stakeUsd.toFixed(0)}` : `◎${quickBuy.amountSol}`} on ${side} @ ${outcomePct(outcome)} — demo market, nothing charged.`
+        `Sample: $${stakeUsd.toFixed(0)} on ${side} @ ${outcomePct(outcome)} — demo market, nothing charged.`
       );
       fireBoltDiamonds();
-      return;
-    }
-    if (stakeUsd == null) {
-      sayBolt("SOL/USD price unavailable — try again in a moment.");
       return;
     }
     setBoltBusy(true);
@@ -945,12 +945,13 @@ export function DockMarketSemiRedesign({
       setFastBuyFill({
         key: fastBuyKey.current,
         ticker: side,
-        solIn: quickBuy.amountSol,
+        solIn: stakeSol ?? 0,
         diamonds: market.diamondReward ?? null,
         origin: boltBurstOrigin(),
+        amountText: `$${stakeUsd.toFixed(0)}`,
       });
       setBetMarks((prev) => {
-        const mark: DeckBetMark = { side: side === "YES" ? "yes" : "no", at: Date.now(), sol: quickBuy.amountSol };
+        const mark: DeckBetMark = { side: side === "YES" ? "yes" : "no", at: Date.now(), sol: stakeSol ?? 0 };
         return [...prev, mark].slice(-12);
       });
       sayBolt(
@@ -1532,7 +1533,7 @@ export function DockMarketSemiRedesign({
             ? {
                 ticker: side,
                 armed: boltArmed,
-                amountSol: quickBuy.amountSol,
+                amountUsd: quickBuy.amountUsd,
                 mode: quickBuy.mode,
                 busy: boltBusy,
               }

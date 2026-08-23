@@ -5296,7 +5296,7 @@ function DockTokenSemiRedesign({
     l.mint,
     boltIsAmm,
     quickBuy.on,
-    quickBuy.amountSol,
+    quickBuy.amountUsd,
     quickBuy.mode
   );
   /* DERIVED, never stored — the room's load-bearing line. */
@@ -5391,11 +5391,18 @@ function DockTokenSemiRedesign({
       );
       return;
     }
-    const solAmount = quickBuy.amountSol;
-    if (!(solAmount > 0)) {
+    const usdAmount = quickBuy.amountUsd;
+    if (!(usdAmount > 0)) {
       sayBolt("Set a Quick Buy amount in the ⚡ panel first.");
       return;
     }
+    // USD-first (founder 2026-08-23): the amount is DOLLARS; sizing any
+    // fill — sample or real — needs the live rate. No rate ⇒ no trade.
+    if (solUsd == null) {
+      sayBolt("Live price unavailable — try again in a moment. Nothing was charged.");
+      return;
+    }
+    const solAmount = usdAmount / solUsd;
     const venue = boltIsAmm ? dex : sigma;
     // Demo-token double check ABOVE venue.configured (doctrine 2026-08-13)
     // so fixture tokens get the honest SAMPLE message in every environment.
@@ -5414,9 +5421,8 @@ function DockTokenSemiRedesign({
         solIn: solAmount,
         simulated: true,
         origin: boltBurstOrigin(),
-        ...(presale && solUsd != null
-          ? { amountText: `$${(solAmount * solUsd).toFixed(0)}` }
-          : {}),
+        // USD-first: the celebration plate speaks dollars everywhere now.
+        amountText: `$${String(Number(usdAmount.toFixed(2)))}`,
       });
       rememberMark({ side: quickBuy.mode, solIn: solAmount, simulated: true });
       fireBoltDiamonds();
@@ -5453,10 +5459,7 @@ function DockTokenSemiRedesign({
         return;
       }
       const selling = quickBuy.mode === "sell";
-      const spokenAmt =
-        presale && solUsd != null
-          ? `$${(solAmount * solUsd).toFixed(0)}`
-          : `${solAmount} SOL`;
+      const spokenAmt = `$${String(Number(usdAmount.toFixed(2)))}`;
       sayBolt(
         selling
           ? `Selling ~${spokenAmt} of $${l.ticker}…`
@@ -5558,16 +5561,15 @@ function DockTokenSemiRedesign({
         signature: res.signature,
         diamonds: buyDiamondsFor(solAmount),
         origin: boltBurstOrigin(),
-        ...(presale && solUsd != null
-          ? { amountText: `$${(solAmount * solUsd).toFixed(0)}` }
-          : {}),
+        // USD-first: the celebration plate speaks dollars everywhere now.
+        amountText: `$${String(Number(usdAmount.toFixed(2)))}`,
       });
       rememberMark({ side: "buy", solIn: solAmount, signature: res.signature });
       fireBoltDiamonds();
       sayBolt(
         presale
           ? `Contribution confirmed — ${spokenAmt} to the $${l.ticker} pre-sale (${res.signature.slice(0, 8)}…).`
-          : `Buy confirmed — ${solAmount} SOL of $${l.ticker} (${res.signature.slice(0, 8)}…).`
+          : `Buy confirmed — ${spokenAmt} of $${l.ticker} (${res.signature.slice(0, 8)}…).`
       );
     })()
       .catch((err) => {
@@ -5761,19 +5763,14 @@ function DockTokenSemiRedesign({
   const tradeFillKey = useRef(0);
   // The ticket's display unit, reported by TradePanel's toggle — flips the
   // quick-populate row between USD (50/100/250/500) and SOL (0.5/1/2/5).
-  const [tradeUnit, setTradeUnit] = useState<"USD" | "SOL">("USD");
   const [tradeFill, setTradeFill] = useState<{
     add: number;
-    unit: "USD" | "SOL";
     key: number;
   } | null>(null);
-  const fillTrade = useCallback(
-    (add: number, unit: "USD" | "SOL") => {
-      tradeFillKey.current += 1;
-      setTradeFill({ add, unit, key: tradeFillKey.current });
-    },
-    []
-  );
+  const fillTrade = useCallback((add: number) => {
+    tradeFillKey.current += 1;
+    setTradeFill({ add, key: tradeFillKey.current });
+  }, []);
   const chatRoomKey = `c-${l.mint}`;
   // Cast parity with /c/[mint] (CommunityPage's exact recipe): creator
   // voice first — persona avatar, NOT the token art Tv2 carries — then
@@ -6504,9 +6501,6 @@ function DockTokenSemiRedesign({
                     <TradePanel
                       controlsSize="lg"
                       populate={tradeFill}
-                      onUnitChange={setTradeUnit}
-                      // USD-only pre-sale flow (founder 2026-08-23).
-                      usdOnly={presale}
                       aboveBalance={
                         <div className="flex items-end justify-between">
                           {/* Which token this ticket trades — founder round
@@ -6528,18 +6522,13 @@ function DockTokenSemiRedesign({
                         the black gradient read too dark): the green wash
                         that predicts the armed bolt. No border, no $. */}
                     <div className="flex shrink-0 items-center gap-1.5 pt-2">
-                      {(tradeUnit === "SOL"
-                        ? [0.5, 1, 2, 5]
-                        : [50, 100, 250, 500]
-                      ).map((v) => (
+                      {[50, 100, 250, 500].map((v) => (
                         <button
-                          key={`${tradeUnit}-${v}`}
+                          key={v}
                           type="button"
-                          onClick={() => fillTrade(v, tradeUnit)}
+                          onClick={() => fillTrade(v)}
                           data-testid={`dock-semi-trade-fill-${v}`}
-                          title={
-                            tradeUnit === "SOL" ? `Add ◎${v}` : `Add $${v}`
-                          }
+                          title={`Add $${v}`}
                           className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
                         >
                           {v}
@@ -6568,12 +6557,9 @@ function DockTokenSemiRedesign({
               ? {
                   ticker: l.ticker,
                   armed: boltArmed,
-                  amountSol: quickBuy.amountSol,
+                  amountUsd: quickBuy.amountUsd,
                   mode: quickBuy.mode,
                   busy: boltBusy,
-                  ...(presale && solUsd != null
-                    ? { amountText: `$${(quickBuy.amountSol * solUsd).toFixed(0)}` }
-                    : {}),
                 }
               : null
           }
