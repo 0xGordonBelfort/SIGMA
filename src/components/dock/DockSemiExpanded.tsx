@@ -212,6 +212,7 @@ import {
   MessageCircle,
   Repeat2,
   Send,
+  SquareArrowOutUpRight,
   Star,
   TrendingUp,
   Lock,
@@ -311,6 +312,9 @@ import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel
 import { RecentTradesBody, TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
 import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
+// The shared token-link builder (the cue cards' own) — the share button
+// hands out the SAME URL every other surface opens.
+import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -5291,6 +5295,31 @@ function DockTokenSemiRedesign({
     setReposting(false);
     if (ok) setReposted(true);
   }, [l, repostLaunch, reposting]);
+  // Round 37: the banner's top-left share/send button (where the LIVE pill
+  // used to sit). Real share path: the platform share sheet when the
+  // browser has one (navigator.share — the same route TerminalBottomBar's
+  // PnL share takes), else the link goes to the clipboard with the house
+  // toast. URL = the cue cards' tokenHref, never a second recipe.
+  const shareToken = useCallback(async () => {
+    const url = `${window.location.origin}${tokenHref(l.mint)}`;
+    const title = `$${l.ticker} — ${l.name}`;
+    const text = `$${l.ticker} on Sigma`;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title, text, url });
+        return;
+      }
+    } catch (e) {
+      // The user dismissed the sheet — not an error, not a fallback.
+      if ((e as { name?: string } | null)?.name === "AbortError") return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("Link copied");
+    } catch {
+      showToast("Couldn't copy the link.");
+    }
+  }, [l.mint, l.ticker, l.name, showToast]);
 
   /* ── Chat drawer (founder round 18) ────────────────────────────────
      The footer's Chat button slides a drawer UP FROM THE BOTTOM over the
@@ -5536,6 +5565,21 @@ function DockTokenSemiRedesign({
             {/* LIVE pill moved (round 36): it now sits above the title, right
                 of the avatar, straddling the banner's bottom edge — see the
                 name column below. Same button, same click (→ live room). */}
+            {/* Share / send (round 37) — the banner's top-left, the slot the
+                LIVE pill vacated: rounded-square, the ✕'s exact chrome so the
+                banner's controls read as one set; box-with-arrow-out glyph. */}
+            <div className="absolute left-2 top-2">
+              <button
+                type="button"
+                onClick={() => void shareToken()}
+                aria-label={`Share $${l.ticker}`}
+                title={`Share $${l.ticker}`}
+                data-testid="dock-semi-share"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+              >
+                <SquareArrowOutUpRight size={14} />
+              </button>
+            </div>
             {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
                 chrome ExpandButton ships so the pair reads as one control
                 set (founder: "put a thin border around the X button so it
