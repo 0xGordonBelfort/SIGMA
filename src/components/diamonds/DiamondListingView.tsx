@@ -21,6 +21,7 @@ import { TierDiamondVideo } from "./TierDiamondVideo";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export function DiamondListingView({
   listing,
@@ -36,6 +37,8 @@ export function DiamondListingView({
    *  than quoting a "floor" derived from this listing alone. */
   tierStats?: { floorSol: number; listings: number } | null;
 }) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: lvSolUsd } = useSolUsd();
   const { seller, tier } = listing;
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
@@ -159,9 +162,10 @@ export function DiamondListingView({
             </span>
             <div className="flex items-baseline gap-1.5">
               <span className="text-3xl font-extrabold tabular-nums text-white">
-                {formatSol(listing.priceSol)}
+                {lvSolUsd != null
+                  ? `$${(listing.priceSol * lvSolUsd).toFixed(2)}`
+                  : "—"}
               </span>
-              <span className="text-sm font-bold text-ink-300">SOL</span>
             </div>
             {/* Where the ask sits against the rest of the tier. Both numbers are
                 read off the live market, so "at floor" here means this really is
@@ -171,7 +175,9 @@ export function DiamondListingView({
                 <span className="tabular-nums">
                   {t.short} floor{" "}
                   <span className="font-extrabold text-ink-200">
-                    {formatSol(tierStats.floorSol)} SOL
+                    {lvSolUsd != null
+                      ? `$${(tierStats.floorSol * lvSolUsd).toFixed(2)}`
+                      : "—"}
                   </span>
                 </span>
                 <span aria-hidden className="text-ink-600">
@@ -227,12 +233,14 @@ export function DiamondListingView({
               className="inline-flex h-12 w-full items-center justify-center rounded-xl text-[15px] font-bold text-black transition active:scale-[0.99]"
               style={{ background: `rgb(${t.rgb})`, boxShadow: `0 8px 24px -6px ${ac(0.55)}` }}
             >
-              Buy for {formatSol(listing.priceSol)} SOL
+              {lvSolUsd != null
+                ? `Buy for $${(listing.priceSol * lvSolUsd).toFixed(2)}`
+                : "Buy"}
             </button>
           )}
 
           <div className="flex items-center justify-between text-[12px] text-ink-400">
-            <span>Your SOL balance</span>
+            <span>Your balance</span>
             <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-ink-200">
               <span className="text-violet-300">
                 <Coins size={12} />
@@ -244,7 +252,7 @@ export function DiamondListingView({
                   <Loader2 size={11} className="animate-spin" /> Checking…
                 </span>
               ) : (
-                <>{formatSol(solBalance)} SOL</>
+                <>{lvSolUsd != null ? `$${(solBalance * lvSolUsd).toFixed(2)}` : "—"}</>
               )}
             </span>
           </div>
@@ -294,8 +302,9 @@ export function DiamondListingView({
                   </span>
                   <span className="px-0.5">
                     <span className="block text-[13px] font-extrabold tabular-nums text-white">
-                      {formatSol(b.priceSol)}{" "}
-                      <span className="text-[10px] font-bold text-ink-400">SOL</span>
+                      {lvSolUsd != null
+                        ? `$${(b.priceSol * lvSolUsd).toFixed(2)}`
+                        : "—"}
                     </span>
                     <span className="mt-0.5 block text-[10px] font-semibold tabular-nums text-ink-500">
                       {serialTag(b.serial)}

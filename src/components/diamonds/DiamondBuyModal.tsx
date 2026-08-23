@@ -19,6 +19,7 @@ import { TierDiamondVideo } from "./TierDiamondVideo";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export function DiamondBuyModal({
   bundle,
@@ -48,6 +49,8 @@ export function DiamondBuyModal({
   onConfirm: () => void | Promise<void>;
   onClose: () => void;
 }) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: buySolUsd } = useSolUsd();
   // Flips to the success view after a confirmed purchase. Reset per-open via the
   // key on this modal in DiamondsView (a new bundle id remounts a fresh instance).
   const [purchased, setPurchased] = useState(false);
@@ -217,24 +220,25 @@ export function DiamondBuyModal({
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-semibold text-ink-200">You pay</span>
                   <span className="text-[15px] font-extrabold">
-                    <span className="tabular-nums text-white">{formatSol(price)}</span>{" "}
-                    <span className="text-ink-400">SOL</span>
+                    <span className="tabular-nums text-white">
+                      {buySolUsd != null ? `$${(price * buySolUsd).toFixed(2)}` : "—"}
+                    </span>
                   </span>
                 </div>
                 <div className="h-px bg-white/5" />
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="text-ink-400">Seller receives</span>
-                  <span className="tabular-nums font-semibold text-ink-300">{formatSol(sellerGets)} SOL</span>
+                  <span className="tabular-nums font-semibold text-ink-300">{buySolUsd != null ? `$${(sellerGets * buySolUsd).toFixed(2)}` : "—"}</span>
                 </div>
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="text-ink-400">Platform fee (10%)</span>
-                  <span className="tabular-nums font-semibold text-ink-300">{formatSol(fee)} SOL</span>
+                  <span className="tabular-nums font-semibold text-ink-300">{buySolUsd != null ? `$${(fee * buySolUsd).toFixed(2)}` : "—"}</span>
                 </div>
               </div>
 
               {/* balance / affordability — the connected wallet's real SOL on-chain */}
               <div className="mt-2.5 flex items-center justify-between px-1 text-[12px]">
-                <span className="text-ink-400">Your SOL balance</span>
+                <span className="text-ink-400">Your balance</span>
                 {!walletConnected ? (
                   <span className="font-bold text-ink-400">Wallet not connected</span>
                 ) : balanceLoading ? (
@@ -245,15 +249,17 @@ export function DiamondBuyModal({
                   <span
                     className={`tabular-nums font-bold ${canAfford ? "text-ink-200" : "text-rose-400"}`}
                   >
-                    {formatSol(solBalance)} SOL
+                    {buySolUsd != null
+                      ? `$${(solBalance * buySolUsd).toFixed(2)}`
+                      : "—"}
                   </span>
                 )}
               </div>
               {balanceKnown && !canAfford ? (
                 <p className="mt-1 px-1 text-[12px] font-semibold text-rose-400">
-                  {needed - solBalance < 0.01
-                    ? "You need a little more SOL to complete this purchase."
-                    : `You need ${formatSol(needed - solBalance)} more SOL to buy this.`}
+                  {buySolUsd == null || needed - solBalance < 0.01
+                    ? "You need a little more to complete this purchase."
+                    : `You need $${((needed - solBalance) * buySolUsd).toFixed(2)} more to buy this.`}
                 </p>
               ) : null}
               {!walletConnected ? (
@@ -304,7 +310,7 @@ export function DiamondBuyModal({
                     disabled
                     className="h-11 flex-[1.4] cursor-not-allowed rounded-xl bg-ink-800 text-[14px] font-bold text-rose-300/80 ring-1 ring-inset ring-rose-500/30"
                   >
-                    Insufficient SOL
+                    Insufficient funds
                   </button>
                 )}
               </div>

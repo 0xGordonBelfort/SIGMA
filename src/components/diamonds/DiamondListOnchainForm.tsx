@@ -14,6 +14,7 @@ import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import { getAssetsByOwner, dasAssetToDiamond } from "@/lib/diamonds/onchain/dasClient";
 import type { DiamondNft } from "@/lib/diamonds/onchain/types";
 import { useDiamondSettlement } from "@/lib/diamonds/onchain/useDiamondSettlement";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 const INPUT_CLASS =
   "h-11 w-full rounded-xl border border-ink-600 bg-ink-900 px-3.5 text-sm font-semibold tabular-nums text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none";
@@ -64,9 +65,15 @@ export function DiamondListOnchainForm({ onClose }: { onClose: () => void }) {
     };
   }, [address]);
 
+  // USD-first (founder 2026-08-23): the ask is TYPED in dollars; the
+  // escrowed lamports are sized at the live rate (listing blocked while
+  // it's down — never a guessed conversion on a money path).
+  const { price: listSolUsd } = useSolUsd();
   const priceNum = Number(price) || 0;
+  const priceSolNum =
+    listSolUsd != null && listSolUsd > 0 ? priceNum / listSolUsd : null;
   const sel = useMemo(() => owned?.find((d) => d.assetId === selected) ?? null, [owned, selected]);
-  const valid = !!sel && priceNum > 0 && ready;
+  const valid = !!sel && priceNum > 0 && priceSolNum != null && ready;
 
   const onList = async () => {
     if (!valid || !sel) return;
@@ -75,7 +82,7 @@ export function DiamondListOnchainForm({ onClose }: { onClose: () => void }) {
     try {
       const { signature } = await listDiamond({
         assetId: new PublicKey(sel.assetId),
-        priceLamports: BigInt(Math.round(priceNum * LAMPORTS_PER_SOL)),
+        priceLamports: BigInt(Math.round((priceSolNum ?? 0) * LAMPORTS_PER_SOL)),
       });
       setDoneSig(signature);
     } catch (e) {
@@ -91,7 +98,7 @@ export function DiamondListOnchainForm({ onClose }: { onClose: () => void }) {
         <div>
           <h2 className="text-lg font-extrabold text-white">List a diamond for sale</h2>
           <p className="mt-1 text-sm text-ink-400">
-            Pick a diamond you own and set a fixed SOL price. Listing delegates it to the
+            Pick a diamond you own and set a fixed dollar price. Listing delegates it to the
             marketplace escrow and records your ask — one signature.
           </p>
         </div>
@@ -171,12 +178,15 @@ export function DiamondListOnchainForm({ onClose }: { onClose: () => void }) {
                   className={`${INPUT_CLASS} pr-14`}
                 />
                 <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-ink-400">
-                  SOL
+                  USD
                 </span>
               </div>
               <p className="px-1 text-[12px] text-ink-500">
-                You receive {priceNum > 0 ? formatSol(priceNum * 0.9) : "—"} SOL after the 10%
-                platform fee.
+                You receive {priceNum > 0 ? `$${(priceNum * 0.9).toFixed(2)}` : "—"} after
+                the 10% platform fee.
+                {listSolUsd == null && priceNum > 0
+                  ? " Live price pending — listing is paused."
+                  : ""}
               </p>
             </div>
 

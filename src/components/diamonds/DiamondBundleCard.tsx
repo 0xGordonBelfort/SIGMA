@@ -23,6 +23,7 @@ import { makeReactionSource } from "@/lib/reaction-sources";
 import { TIERS, serialTag, type TierMeta } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Gate the per-card clip to the viewport (rootMargin pre-arms ~200px before scroll-in) so
 // off-screen cards never decode — the grid can hold many listings but only three tiny clips
@@ -140,6 +141,10 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
   /** Buy CTA handler. Real settlement is wired later; the modal debits SOL locally. */
   onBuy?: (bundle: DiamondBundleVM) => void;
 }) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: bcSolUsd } = useSolUsd();
+  const askLabel =
+    bcSolUsd != null ? `$${(bundle.priceSol * bcSolUsd).toFixed(2)}` : "—";
   const { seller, tier } = bundle;
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
@@ -224,10 +229,10 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
               items={SHARE_MENU_ITEMS}
               share={{
                 title: `${t.label} ${serialTag(bundle.serial)}`,
-                subtitle: `${formatSol(bundle.priceSol)} SOL ask · @${seller.username}`,
+                subtitle: `${askLabel} ask · @${seller.username}`,
                 avatarUrl: seller.avatarUrl,
                 emoji: "💎",
-                message: `${t.label} ${serialTag(bundle.serial)} · ${formatSol(bundle.priceSol)} SOL ask`,
+                message: `${t.label} ${serialTag(bundle.serial)} · ${askLabel} ask`,
                 path: `/diamonds/${bundle.id}`,
               }}
               onReact={() =>
@@ -236,7 +241,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
                     id: bundle.id,
                     title: `${t.label} ${serialTag(bundle.serial)}`,
                     videoUrl: `${t.video}.mp4`,
-                    postText: `${t.label} ${serialTag(bundle.serial)} · ${formatSol(bundle.priceSol)} SOL ask`,
+                    postText: `${t.label} ${serialTag(bundle.serial)} · ${askLabel} ask`,
                     author: {
                       username: seller.username,
                       displayName: seller.displayName,
@@ -252,7 +257,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
         {/* Stretched link over media + seller → listing detail. */}
         <Link
           href={`/diamonds/${bundle.id}`}
-          aria-label={`${t.label} ${serialTag(bundle.serial)} from @${seller.username} for ${formatSol(bundle.priceSol)} SOL`}
+          aria-label={`${t.label} ${serialTag(bundle.serial)} from @${seller.username}${bcSolUsd != null ? ` for ${askLabel}` : ""}`}
           className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
         />
       </div>
@@ -262,9 +267,8 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
         <div className="leading-tight">
           <div className="flex items-baseline gap-1">
             <span className="text-[15px] font-extrabold tabular-nums text-white">
-              {formatSol(bundle.priceSol)}
+              {askLabel}
             </span>
-            <span className="text-[11px] font-bold text-ink-400">SOL</span>
           </div>
           <div className="mt-0.5 text-[10px] font-semibold tabular-nums" style={{ color: ac(0.9) }}>
             {t.label} · {serialTag(bundle.serial)}
@@ -284,7 +288,7 @@ export const DiamondBundleCard = memo(function DiamondBundleCard({
           <button
             type="button"
             onClick={() => onBuy?.(bundle)}
-            aria-label={`Buy ${t.label} for ${formatSol(bundle.priceSol)} SOL`}
+            aria-label={`Buy ${t.label}${bcSolUsd != null ? ` for ${askLabel}` : ""}`}
             className="group/buy relative inline-flex h-9 min-w-[92px] shrink-0 items-center justify-center overflow-hidden rounded-lg px-3.5 text-[13px] font-bold transition active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             style={{ color: ac(1), background: ac(0.15), boxShadow: `inset 0 0 0 1px ${ac(0.3)}` }}
           >

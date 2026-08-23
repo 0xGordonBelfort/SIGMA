@@ -220,8 +220,30 @@ export function CreateAuctionModal({
   const startNum = Number(startPrice);
   const incNum = Number(minIncrement);
   const reserveNum = reserve.trim() ? Number(reserve) : null;
+  // USD-first (founder 2026-08-23): for SOL auctions the three price
+  // fields are typed in DOLLARS and converted to SOL at create time via
+  // the live rate (create blocked while it's down). MIN_START stays the
+  // native program floor; the typed-dollar floor below mirrors it.
   const min = MIN_START[currency];
-  const startValid = Number.isFinite(startNum) && startNum >= min;
+  const minTypedLabel =
+    currency === "SOL"
+      ? solUsd != null
+        ? `$${Math.max(1, Math.ceil(MIN_START.SOL * solUsd))}`
+        : "$1"
+      : `${MIN_START.DIAMONDS.toLocaleString()} diamonds`;
+  /** Typed-figure label: dollars keep cents, diamonds stay whole. */
+  const fmtTyped = (n: number): string =>
+    currency === "SOL"
+      ? n.toLocaleString("en-US", { maximumFractionDigits: 2 })
+      : formatBid(n, currency);
+  /** Typed figure (USD for SOL auctions) → native currency units. */
+  const toNative = (n: number): number | null =>
+    currency === "SOL" ? (solUsd != null && solUsd > 0 ? n / solUsd : null) : n;
+  const startValid =
+    Number.isFinite(startNum) &&
+    (currency === "SOL"
+      ? (toNative(startNum) ?? 0) >= min && startNum >= 1
+      : startNum >= min);
   const incValid = Number.isFinite(incNum) && incNum > 0;
   const reserveValid = reserveNum == null || (Number.isFinite(reserveNum) && reserveNum >= startNum);
   const oddsValid = kind === "NFT" || odds.every((o) => o.label.trim() && o.rgb.trim());
@@ -234,7 +256,7 @@ export function CreateAuctionModal({
     return startNum * solUsd;
   }, [startValid, startNum, currency, solUsd]);
 
-  const glyphOf = auctionCurrencyGlyph(currency);
+  const glyphOf = currency === "SOL" ? "$" : auctionCurrencyGlyph(currency);
 
   /* ── odds editor (loot box) ── */
   function setOddRow(i: number, patch: Partial<LootOddsVM>) {
@@ -341,6 +363,10 @@ export function CreateAuctionModal({
    *  Same payload → reuse; edited payload → delete the stale draft and make a
    *  fresh one. Never duplicates. */
   const ensureRow = useCallback(async () => {
+    if (currency === "SOL" && (solUsd == null || solUsd <= 0)) {
+      fail("create", "Live price unavailable — try again in a moment.");
+      return;
+    }
     const payload = {
       kind,
       title: title.trim(),
@@ -349,9 +375,10 @@ export function CreateAuctionModal({
       glyph,
       tier,
       currency,
-      startPrice: startNum,
-      minIncrement: incNum,
-      reservePrice: reserveNum ?? undefined,
+      // Typed dollars → native units for SOL auctions (guarded below).
+      startPrice: toNative(startNum) ?? 0,
+      minIncrement: toNative(incNum) ?? 0,
+      reservePrice: reserveNum != null ? toNative(reserveNum) ?? undefined : undefined,
       durationSecs,
       odds: kind === "LOOT_BOX" ? odds : undefined,
     };
@@ -643,11 +670,6 @@ export function CreateAuctionModal({
                   <div>
                     <label className={LABEL}>
                       Starting price
-                      {usdEstimate != null ? (
-                        <span className="ml-auto font-mono normal-case tracking-normal text-green-300/90">
-                          ≈ ${usdEstimate.toLocaleString("en-US", { maximumFractionDigits: 0 })}
-                        </span>
-                      ) : null}
                     </label>
                     <div className="flex items-center gap-2">
                       <input
@@ -656,7 +678,7 @@ export function CreateAuctionModal({
                         min={0}
                         value={startPrice}
                         onChange={(e) => setStartPrice(e.target.value)}
-                        placeholder={currency === "SOL" ? "1.0" : "500"}
+                        placeholder={currency === "SOL" ? "150" : "500"}
                         className={cn(FIELD, "flex-1")}
                       />
                       <span className="inline-flex h-11 shrink-0 items-center rounded-xl border border-ink-700 bg-ink-800 px-3 font-mono text-[13px] font-bold text-white">
@@ -665,7 +687,7 @@ export function CreateAuctionModal({
                     </div>
                     {startPrice && !startValid ? (
                       <p className="mt-1.5 text-[11.5px] font-semibold text-rose-300">
-                        Minimum {min} {currency === "SOL" ? "SOL" : "diamonds"}.
+                        Minimum {minTypedLabel}.
                       </p>
                     ) : null}
                   </div>
@@ -682,7 +704,7 @@ export function CreateAuctionModal({
                         min={0}
                         value={minIncrement}
                         onChange={(e) => setMinIncrement(e.target.value)}
-                        placeholder={currency === "SOL" ? "0.25" : "100"}
+                        placeholder={currency === "SOL" ? "25" : "100"}
                         className={cn(FIELD, "flex-1")}
                       />
                       <span className="inline-flex h-11 shrink-0 items-center rounded-xl border border-ink-700 bg-ink-800 px-3 font-mono text-[13px] font-bold text-white">
@@ -776,13 +798,13 @@ export function CreateAuctionModal({
                           <div className="px-4 py-3">
                             <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-ink-500">Start price</div>
                             <div className="font-mono text-[15px] font-extrabold tabular-nums text-white">
-                              {glyphOf} {startValid ? formatBid(startNum, currency) : "—"}
+                              {glyphOf} {startValid ? fmtTyped(startNum) : "—"}
                             </div>
                           </div>
                           <div className="px-4 py-3">
                             <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-ink-500">Min increment</div>
                             <div className="font-mono text-[15px] font-extrabold tabular-nums text-white">
-                              {glyphOf} {incValid ? formatBid(incNum, currency) : "—"}
+                              {glyphOf} {incValid ? fmtTyped(incNum) : "—"}
                             </div>
                           </div>
                         </div>
@@ -790,7 +812,7 @@ export function CreateAuctionModal({
                           <div className="px-4 py-3">
                             <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-ink-500">Reserve</div>
                             <div className="text-[13px] font-bold text-white">
-                              {reserveNum != null ? `${glyphOf} ${formatBid(reserveNum, currency)}` : "None"}
+                              {reserveNum != null ? `${glyphOf} ${fmtTyped(reserveNum)}` : "None"}
                             </div>
                           </div>
                           <div className="px-4 py-3">

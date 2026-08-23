@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
-import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
+import { auctionCurrencyGlyph, formatBid, formatBidUsd } from "@/lib/auctions/format";
 import { auctionPill, PILL_TONE, PILL_TIP } from "@/lib/auctions/state";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import type { AuctionDetailVM, BidRowVM } from "@/lib/auctions/types";
@@ -33,6 +33,7 @@ import { LootBox3D } from "@/components/ui/LootBox3D";
 import { auctionMediaStyle } from "./AuctionCard";
 import { BidModal } from "./BidModal";
 import { useAuctionChannel } from "./useAuctionChannel";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Poll cadence while waiting on the close cron to settle a locally-ended
 // auction. Each tick is a full RSC round-trip, so the responsive 5s beat is
@@ -62,6 +63,8 @@ export function AuctionDetailView({
   auction: AuctionDetailVM;
   viewerId: string | null;
 }) {
+  // USD-first: bid figures at the live rate; withheld when down.
+  const { price: advSolUsd } = useSolUsd();
   const glyph = auctionCurrencyGlyph(auction.currency);
 
   // Live top-of-book — seeded from the server, kept hot by the channel.
@@ -299,7 +302,11 @@ export function AuctionDetailView({
           {settled && hasWinner ? (
             <WinnerSection
               auction={auction}
-              glyph={glyph}
+              bidLabel={formatBidUsd(
+                auction.winningBid ?? currentBid,
+                auction.currency,
+                advSolUsd
+              )}
               winningBid={auction.winningBid ?? currentBid}
               claimedAt={claimedAt}
               claiming={claiming}
@@ -332,13 +339,13 @@ export function AuctionDetailView({
                     className="sigma-count-pop inline-block font-mono text-[30px] font-extrabold leading-none tabular-nums text-green-300"
                     style={{ textShadow: "0 0 14px rgba(74,222,128,0.45)" }}
                   >
-                    {glyph} {formatBid(currentBid, auction.currency)}
+                    {formatBidUsd(currentBid, auction.currency, advSolUsd)}
                   </span>
                   <span className="mt-1.5 block text-[11.5px] text-ink-500">
                     {topBidder ? (
-                      <>@{topBidder} leads · min next {glyph} {formatBid(minNext, auction.currency)}</>
+                      <>@{topBidder} leads · min next {formatBidUsd(minNext, auction.currency, advSolUsd)}</>
                     ) : (
-                      <>No bids yet · opening {glyph} {formatBid(auction.startPrice, auction.currency)}</>
+                      <>No bids yet · opening {formatBidUsd(auction.startPrice, auction.currency, advSolUsd)}</>
                     )}
                   </span>
                 </div>
@@ -360,7 +367,7 @@ export function AuctionDetailView({
                   title={auction.viewerIsSeller ? "You can't bid on your own auction" : undefined}
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-2xl bg-green-500 text-sm font-extrabold text-black transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none"
                 >
-                  <Gavel size={16} /> Bid {glyph} {formatBid(minNext, auction.currency)}
+                  <Gavel size={16} /> Bid {formatBidUsd(minNext, auction.currency, advSolUsd)}
                 </button>
               </div>
               {auction.reservePrice != null ? (
@@ -369,7 +376,7 @@ export function AuctionDetailView({
                       moment realtime bids cross the reserve mid-view. */}
                   {auction.reserveMet || currentBid >= auction.reservePrice
                     ? "Reserve met ✓"
-                    : `Reserve ${glyph} ${formatBid(auction.reservePrice, auction.currency)} not met`}
+                    : `Reserve ${formatBidUsd(auction.reservePrice, auction.currency, advSolUsd)} not met`}
                 </p>
               ) : null}
             </div>
@@ -407,7 +414,7 @@ export function AuctionDetailView({
                       )}
                       style={i === 0 ? { textShadow: "0 0 8px rgba(74,222,128,0.4)" } : undefined}
                     >
-                      {glyph} {formatBid(b.amount, auction.currency)}
+                      {formatBidUsd(b.amount, auction.currency, advSolUsd)}
                     </span>
                   </div>
                 ))}
@@ -432,7 +439,7 @@ export function AuctionDetailView({
 /* ── Winner section — appears once settled, with the claim button ── */
 function WinnerSection({
   auction,
-  glyph,
+  bidLabel,
   winningBid,
   claimedAt,
   claiming,
@@ -440,7 +447,8 @@ function WinnerSection({
   onClaim,
 }: {
   auction: AuctionDetailVM;
-  glyph: string;
+  /** Pre-formatted USD bid label (withheld "—" while the rate is down). */
+  bidLabel: string;
   winningBid: number;
   claimedAt: string | null;
   claiming: boolean;
@@ -478,7 +486,7 @@ function WinnerSection({
         <div className="ml-auto text-right">
           <div className="text-[9px] font-bold uppercase tracking-[0.16em] text-green-300/70">Winning bid</div>
           <div className="font-mono text-[17px] font-extrabold tabular-nums text-green-200">
-            {glyph} {formatBid(winningBid, auction.currency)}
+            {bidLabel}
           </div>
         </div>
       </div>

@@ -13,6 +13,7 @@ import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { fetchListingsBySeller } from "@/lib/diamonds/onchain/listings";
 import { getAssetBatch, dasAssetToDiamond } from "@/lib/diamonds/onchain/dasClient";
 import { useDiamondSettlement } from "@/lib/diamonds/onchain/useDiamondSettlement";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 const RPC = process.env.NEXT_PUBLIC_SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 
@@ -25,6 +26,8 @@ function walletAddress(): string | null {
 }
 
 export function MyListings() {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: mlSolUsd } = useSolUsd();
   const { cancelListing } = useDiamondSettlement();
   const conn = useMemo(() => new Connection(RPC, "confirmed"), []);
   const address = walletAddress();
@@ -143,7 +146,9 @@ export function MyListings() {
                       </span>
                     </div>
                     <div className="text-[12px] font-semibold tabular-nums text-ink-300">
-                      {formatSol(r.priceSol)} SOL
+                      {mlSolUsd != null
+                        ? `$${(r.priceSol * mlSolUsd).toFixed(2)}`
+                        : "—"}
                     </div>
                   </div>
                 </div>

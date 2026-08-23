@@ -219,7 +219,7 @@ export function DiamondAccountProvider({
       if (onchainLive && isLikelyAssetPubkey(bundle.id)) {
         if (!DIAMONDS_TREASURY) throw new Error("Diamonds treasury is not configured");
         if (realBalance !== null && realBalance < bundle.priceSol + FEE_HEADROOM_SOL)
-          throw new Error("Not enough SOL to cover this purchase and the network fee.");
+          throw new Error("Not enough funds to cover this purchase and the network fee.");
         const { seller, cnft, transferArgs } = await fetchBuyArgs(bundle.id);
         await settlement.buyDiamond({
           assetId: new PublicKey(bundle.id),
@@ -235,7 +235,7 @@ export function DiamondAccountProvider({
       }
 
       // Demo path — local debit + mark owned (gated on the play-money balance).
-      if (demoBalance < bundle.priceSol) throw new Error("Not enough SOL to cover this purchase.");
+      if (demoBalance < bundle.priceSol) throw new Error("Not enough funds to cover this purchase.");
       setDemoBalance((s) => s - bundle.priceSol);
       setOwned((prev) => new Set(prev).add(bundle.id));
     },

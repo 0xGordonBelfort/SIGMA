@@ -41,8 +41,9 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
 
+  // USD-first: the demo listing price is typed in dollars.
   const summary = useMemo(
-    () => (priceNum > 0 ? `${formatSol(priceNum)} SOL` : "—"),
+    () => (priceNum > 0 ? `$${priceNum.toLocaleString()}` : "—"),
     [priceNum]
   );
 
@@ -57,7 +58,7 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
         <div>
           <h2 className="text-lg font-extrabold text-white">List a collectible for sale</h2>
           <p className="mt-1 text-sm text-ink-400">
-            Sell a rare diamond you&apos;ve won at a fixed price in SOL.
+            Sell a rare diamond you&apos;ve won at a fixed dollar price.
           </p>
         </div>
 
@@ -118,7 +119,7 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
               className={`${INPUT_CLASS} pr-14`}
             />
             <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-ink-400">
-              SOL
+              USD
             </span>
           </div>
         </div>
@@ -148,7 +149,7 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
           {listed ? "Listed ✓" : "List for sale"}
         </button>
         <p className="text-center text-[12px] text-ink-500">
-          Fixed-price listing · settled in SOL. You can cancel any time before it sells.
+          Fixed-price listing. You can cancel any time before it sells.
         </p>
       </div>
     </div>

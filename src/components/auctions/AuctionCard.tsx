@@ -14,7 +14,7 @@ import { useState } from "react";
 import { Gavel } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
-import { auctionCurrencyGlyph, ended, formatBid } from "@/lib/auctions/format";
+import { auctionCurrencyGlyph, ended, formatBid, formatBidUsd } from "@/lib/auctions/format";
 import { auctionPill, PILL_TONE, PILL_TIP } from "@/lib/auctions/state";
 import type { AuctionVM } from "@/lib/auctions/types";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
@@ -24,6 +24,7 @@ import { DiamondActionsMenu, SHARE_MENU_ITEMS } from "@/components/diamonds/Diam
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Button grammar — identical constants to BountyCard.
 const BTN =
@@ -48,6 +49,8 @@ export function AuctionCard({
   auction: AuctionVM;
   onBid: (a: AuctionVM) => void;
 }) {
+  // USD-first: bid figures at the live rate; withheld when down.
+  const { price: cardSolUsd } = useSolUsd();
   const pill = auctionPill(auction);
   // Rows only leave the board when the settle cron flips them to ENDED, so an
   // expired-but-still-LIVE auction can sit here with a dead clock. The pill
@@ -58,7 +61,7 @@ export function AuctionCard({
   // Share menu "React" → Clip Studio in reaction mode over this auction
   // (state-held so the source reference stays stable — the DiamondBundleCard pattern).
   const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
-  const bidLine = `${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.currentBid, auction.currency)}`;
+  const bidLine = formatBidUsd(auction.currentBid, auction.currency, cardSolUsd);
   const shareLine = `🔨 Auction: ${auction.title} — current bid ${bidLine} · ${auction.bids} bids`;
 
   return (
@@ -170,7 +173,7 @@ export function AuctionCard({
             className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
             style={{ textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
           >
-            {auctionCurrencyGlyph(auction.currency)} {formatBid(auction.currentBid, auction.currency)}
+            {formatBidUsd(auction.currentBid, auction.currency, cardSolUsd)}
           </span>
         </div>
         <button
@@ -180,7 +183,7 @@ export function AuctionCard({
           title={
             isOver
               ? "This auction has ended"
-              : `Min increment ${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.minIncrement, auction.currency)}`
+              : `Min increment ${formatBidUsd(auction.minIncrement, auction.currency, cardSolUsd)}`
           }
           className={cn(BTN, LIFT, PRIMARY, "min-w-[92px]")}
         >

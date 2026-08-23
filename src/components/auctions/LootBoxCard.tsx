@@ -11,7 +11,7 @@ import { useState } from "react";
 import { Gavel } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
-import { auctionCurrencyGlyph, ended, formatBid } from "@/lib/auctions/format";
+import { auctionCurrencyGlyph, ended, formatBid, formatBidUsd } from "@/lib/auctions/format";
 import { auctionPill, PILL_TONE, PILL_TIP } from "@/lib/auctions/state";
 import type { AuctionVM } from "@/lib/auctions/types";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
@@ -23,6 +23,7 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { auctionMediaStyle } from "./AuctionCard";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 const BTN =
   "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[12.5px] font-bold transition-all duration-150 ease-out will-change-transform active:scale-[0.97] disabled:opacity-50 disabled:pointer-events-none";
@@ -36,6 +37,8 @@ export function LootBoxCard({
   auction: AuctionVM;
   onBid: (a: AuctionVM) => void;
 }) {
+  // USD-first: bid figures at the live rate; withheld when down.
+  const { price: lootSolUsd } = useSolUsd();
   const pill = auctionPill(auction);
   // Same expired-but-still-LIVE case as AuctionCard: don't offer a bid on a
   // drop whose clock has already run out (BidModal would only show its
@@ -44,7 +47,7 @@ export function LootBoxCard({
   // Share menu "React" → Clip Studio in reaction mode over this drop
   // (state-held so the source reference stays stable — the DiamondBundleCard pattern).
   const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
-  const bidLine = `${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.currentBid, auction.currency)}`;
+  const bidLine = formatBidUsd(auction.currentBid, auction.currency, lootSolUsd);
   const shareLine = `🎁 Σ Loot Box: ${auction.title} — current bid ${bidLine} · ${auction.bids} bids`;
 
   return (
@@ -148,7 +151,7 @@ export function LootBoxCard({
             className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
             style={{ textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
           >
-            {auctionCurrencyGlyph(auction.currency)} {formatBid(auction.currentBid, auction.currency)}
+            {formatBidUsd(auction.currentBid, auction.currency, lootSolUsd)}
           </span>
         </div>
         <button
@@ -158,7 +161,7 @@ export function LootBoxCard({
           title={
             isOver
               ? "This drop has ended"
-              : `Min increment ${auctionCurrencyGlyph(auction.currency)} ${formatBid(auction.minIncrement, auction.currency)}`
+              : `Min increment ${formatBidUsd(auction.minIncrement, auction.currency, lootSolUsd)}`
           }
           className={cn(BTN, LIFT, PRIMARY, "min-w-[92px]")}
         >

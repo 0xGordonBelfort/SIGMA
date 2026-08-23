@@ -17,7 +17,7 @@ import { Search, Plus, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { demoAuctions } from "@/lib/auctions/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { ended, endingSoon, formatBid, auctionCurrencyGlyph } from "@/lib/auctions/format";
+import { ended, endingSoon, formatBid, formatBidUsd, auctionCurrencyGlyph } from "@/lib/auctions/format";
 import type { AuctionVM } from "@/lib/auctions/types";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
 import { AuctionCard } from "./AuctionCard";
@@ -25,6 +25,7 @@ import { LootBoxCard } from "./LootBoxCard";
 import { BidModal } from "./BidModal";
 import { CreateAuctionModal } from "./CreateAuctionModal";
 import { useAuctionsBoard } from "./useAuctionChannel";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 type Filter = "all" | "nft" | "loot" | "ending";
 
@@ -67,6 +68,8 @@ export function AuctionsView({
    *  board's own toolbar search (the DiamondsMarketplaceLanding pattern). */
   search?: string;
 }) {
+  // USD-first: bid figures at the live rate; withheld when down.
+  const { price: avSolUsd } = useSolUsd();
   const [rows, setRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
@@ -115,7 +118,7 @@ export function AuctionsView({
         if (e.bidderUserId === viewerId) return; // skip our own echo
         const row = rows.find((r) => r.id === e.auctionId);
         if (row) {
-          say(`@${e.bidder} bid ${auctionCurrencyGlyph(row.currency)} ${formatBid(e.currentBid, row.currency)} on ${row.title}`);
+          say(`@${e.bidder} bid ${formatBidUsd(e.currentBid, row.currency, avSolUsd)} on ${row.title}`);
         }
       },
       [patchRow, rows, viewerId]
@@ -198,7 +201,7 @@ export function AuctionsView({
           <div className="flex flex-wrap gap-2">
             <StatBox label="Live now" value={String(liveCount)} />
             <StatBox label="Ending < 1h" value={String(endingCount)} />
-            <StatBox label="Standing bids" value={`◎ ${formatBid(standingBidsSol, "SOL")}`} money />
+            <StatBox label="Standing bids" value={formatBidUsd(standingBidsSol, "SOL", avSolUsd)} money />
             <StatBox label="Loot boxes" value={String(lootCount)} />
           </div>
         </div>

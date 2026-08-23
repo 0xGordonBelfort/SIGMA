@@ -18,7 +18,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Gavel, Loader2, TriangleAlert, X, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { auctionCurrencyGlyph, ended, formatBid } from "@/lib/auctions/format";
+import { ended, formatBid, formatBidUsd } from "@/lib/auctions/format";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { sendBidMemoTx } from "@/lib/auctions/bidTx";
 import { toRawUnits } from "@/lib/auctions/clientUnits";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
@@ -49,8 +50,14 @@ export function BidModal({
   onClose: () => void;
   onPlaced: (e: AuctionBidEvent) => void;
 }) {
-  const glyph = auctionCurrencyGlyph(auction.currency);
   const isSol = auction.currency === "SOL";
+  // USD-first (founder 2026-08-23): SOL bids are ENTERED and shown in
+  // dollars at the live rate; the native SOL amount stays the source of
+  // truth underneath (rungs, signing, API). No rate ⇒ bidding paused.
+  const { price: solUsd } = useSolUsd();
+  const bidLabel = (v: number) => formatBidUsd(v, auction.currency, solUsd);
+  // Draft of the user's typed dollars — null = follow the computed rung.
+  const [usdDraft, setUsdDraft] = useState<string | null>(null);
 
   // Live top-of-book — seeded from the card, kept hot by the channel. The
   // LEADER is state for the same reason the amount is: opened from the board,
@@ -192,13 +199,15 @@ export function BidModal({
       // leading, they just got outbid — say so.
       if (!touched.current) {
         setAmount(String(priceFor(bump, e.currentBid)));
+        setUsdDraft(null);
       }
       if (phase === "leading") {
         setPhase("form");
-        setError(`@${e.bidder} outbid you — the new minimum is ${glyph} ${formatBid(e.currentBid + auction.minIncrement, auction.currency)}.`);
+        setError(`@${e.bidder} outbid you — the new minimum is ${bidLabel(e.currentBid + auction.minIncrement)}.`);
       }
     },
-    [auction.id, auction.minIncrement, auction.currency, glyph, bump, phase, priceFor, viewerId]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [auction.id, auction.minIncrement, auction.currency, solUsd, bump, phase, priceFor, viewerId]
   );
   useAuctionChannel(auction.demo ? null : auction.id, onLive);
 
@@ -231,6 +240,7 @@ export function BidModal({
     setBump(kind);
     touched.current = false;
     setAmount(String(priceFor(kind, currentBid)));
+    setUsdDraft(null);
   }
 
   /* ── place the bid ── */
@@ -242,7 +252,7 @@ export function BidModal({
     }
     const value = Number(amount);
     if (!Number.isFinite(value) || value < minNext) {
-      setError(`Minimum bid is ${glyph} ${formatBid(minNext, auction.currency)}.`);
+      setError(`Minimum bid is ${bidLabel(minNext)}.`);
       return;
     }
     setError(null);
@@ -279,12 +289,13 @@ export function BidModal({
           const fresh = typeof data.minNext === "number" ? data.minNext : minNext;
           touched.current = false;
           setAmount(String(fresh));
+          setUsdDraft(null);
           throw new Error(data.message ?? "Someone bid at the same moment — go again at the new minimum.");
         }
         throw new Error(
           ({
             INSUFFICIENT_DIAMONDS: "Not enough diamonds — your balance covers the whole bid while you lead.",
-            SIGNATURE_REQUIRED: "SOL bids must be wallet-signed.",
+            SIGNATURE_REQUIRED: "Bids on this auction must be wallet-signed.",
             SIGNATURE_REUSED: "That signature was already used — sign a fresh bid.",
             OWN_AUCTION: "You can't bid on your own auction.",
             ENDED: "This auction has ended.",
@@ -330,7 +341,9 @@ export function BidModal({
         ? "Placing bid…"
         : phase === "leading"
           ? "You're leading"
-          : `Bid ${glyph} ${formatBid(Number(amount) || minNext, auction.currency)}`;
+          : isSol && solUsd == null
+            ? "Waiting for live price…"
+            : `Bid ${bidLabel(Number(amount) || minNext)}`;
 
   return (
     <div className="fixed inset-0 z-[120] grid place-items-center px-4 py-6">
@@ -367,7 +380,7 @@ export function BidModal({
                 className="sigma-count-pop inline-block font-mono text-[22px] font-extrabold leading-none tabular-nums text-green-300"
                 style={{ textShadow: "0 0 12px rgba(74,222,128,0.45)" }}
               >
-                {glyph} {formatBid(currentBid, auction.currency)}
+                {bidLabel(currentBid)}
               </span>
               {/* `topBidder` STATE, not the prop: the prop is frozen at mount
                   while the state tracks realtime outbid events, so this used
@@ -423,7 +436,7 @@ export function BidModal({
                       )}
                       style={i === 0 ? { textShadow: "0 0 8px rgba(74,222,128,0.4)" } : undefined}
                     >
-                      {glyph} {formatBid(b.amount, auction.currency)}
+                      {bidLabel(b.amount)}
                     </span>
                   </div>
                 ))}
@@ -442,7 +455,7 @@ export function BidModal({
           <div className="mt-3 flex gap-1.5">
             {(
               [
-                { k: "min", label: `+ min (${glyph} ${formatBid(auction.minIncrement, auction.currency)})` },
+                { k: "min", label: `+ min (${bidLabel(auction.minIncrement)})` },
                 { k: "p5", label: "+5%" },
                 { k: "p10", label: "+10%" },
               ] as { k: "min" | "p5" | "p10"; label: string }[]
@@ -464,17 +477,39 @@ export function BidModal({
           </div>
           <div className="mt-2 flex gap-2">
             <div className="flex h-11 flex-1 items-center gap-2 rounded-xl border border-ink-700 bg-ink-900 px-3.5 transition-colors focus-within:border-green-400/50">
-              <span className="shrink-0 font-mono text-[13px] font-bold text-ink-400">{glyph}</span>
+              <span className="shrink-0 font-mono text-[13px] font-bold text-ink-400">
+                {isSol ? "$" : "◆"}
+              </span>
               <input
                 type="number"
                 inputMode="decimal"
                 min={0}
-                value={amount}
+                value={
+                  isSol
+                    ? usdDraft ??
+                      (solUsd != null
+                        ? String(
+                            Math.round((Number(amount) || 0) * solUsd * 100) / 100
+                          )
+                        : "")
+                    : amount
+                }
                 onChange={(e) => {
                   touched.current = true;
-                  setAmount(e.target.value);
+                  if (isSol) {
+                    // Typed DOLLARS → the native SOL amount underneath.
+                    if (solUsd == null || solUsd <= 0) return;
+                    setUsdDraft(e.target.value);
+                    const usd = Number(e.target.value) || 0;
+                    setAmount(String(usd / solUsd));
+                  } else {
+                    setAmount(e.target.value);
+                  }
                 }}
-                className="min-w-0 flex-1 bg-transparent font-mono text-[15px] font-bold text-white focus:outline-none"
+                onBlur={() => setUsdDraft(null)}
+                disabled={isSol && solUsd == null}
+                placeholder={isSol && solUsd == null ? "—" : undefined}
+                className="min-w-0 flex-1 bg-transparent font-mono text-[15px] font-bold text-white focus:outline-none disabled:opacity-50"
               />
             </div>
           </div>
@@ -482,7 +517,7 @@ export function BidModal({
             Anti-snipe: bids in the final <span className="font-bold text-amber-300">2 minutes</span> push the clock
             back to 2 minutes.{" "}
             {isSol
-              ? "SOL bids are wallet-signed (a small network fee applies); the winner settles at claim."
+              ? "Bids are wallet-signed (a small network fee applies); the winner settles at claim."
               : "Diamond bids lock your balance while you lead and release the instant you're outbid."}
           </p>
         </div>

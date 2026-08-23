@@ -31,6 +31,7 @@ import { formatCount } from "@/lib/streams/format";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { cohortIdentity, demoCohortVerified } from "@/lib/diamonds/demoCohort";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   VAULT_PRIZES,
   SCAN_LINES,
@@ -2365,6 +2366,8 @@ function FloorChartEmpty() {
 }
 
 function FloorChart({ range }: { range: FloorRange }) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: fcSolUsd } = useSolUsd();
   const n = RANGE_POINTS[range];
   const lines = TIER_LIST.map((t) => ({ tier: t.tier, rgb: t.rgb, short: t.short, data: FLOOR_24H[t.tier].slice(-n) }));
   // Share menu "React" → Clip Studio in reaction mode over the current floors,
@@ -2372,7 +2375,14 @@ function FloorChart({ range }: { range: FloorRange }) {
   const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
   // The one-line floors summary — shared by React, Post/Quote Post and Send via DM.
   const floorsLine = `Diamond floors (${range}) — ${lines
-    .map((l) => `${l.short} ${l.data[l.data.length - 1].toFixed(1)} SOL`)
+    .map(
+      (l) =>
+        `${l.short} ${
+          fcSolUsd != null
+            ? `$${(l.data[l.data.length - 1] * fcSolUsd).toFixed(0)}`
+            : "—"
+        }`
+    )
     .join(" · ")}`;
   const onReact = () =>
     setReactSource(
@@ -2449,8 +2459,7 @@ function FloorChart({ range }: { range: FloorRange }) {
               className="absolute right-0 -translate-y-1/2 whitespace-nowrap text-[10px] font-bold tabular-nums"
               style={{ top: `${(yFor(last) / H) * 100}%`, color: `rgb(${l.rgb})` }}
             >
-              {last.toFixed(1)}
-              <span className="ml-0.5 text-[8px] font-semibold opacity-75">SOL</span>
+              {fcSolUsd != null ? `$${(last * fcSolUsd).toFixed(0)}` : "—"}
             </span>
           );
         })}
