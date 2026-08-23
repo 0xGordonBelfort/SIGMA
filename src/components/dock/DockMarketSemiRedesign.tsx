@@ -71,6 +71,7 @@ import {
 } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
 import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
+import { CalloutsList, type CalloutRow } from "@/components/launchpad/CalloutsList";
 import {
   InlineTrade,
   TraderRowComponent,
@@ -544,6 +545,7 @@ export function DockMarketSemiRedesign({
         avatarUrl: null,
         side,
         priceCents: Math.round((priceOf(side === "YES" ? yes : no) ?? 0.5) * 100),
+        stakeUsd: null,
         quote: caption,
         at: new Date().toISOString(),
       };
@@ -1104,6 +1106,25 @@ export function DockMarketSemiRedesign({
             market={market}
             outcomes={localOutcomes}
             posted={postedCalls}
+            launch={auditToken.launch as unknown as FakeSigmaLaunch}
+            actions={{
+              onRepost: () => void repost.toggle(),
+              onQuote: () => {
+                closeAll();
+                setComposerMode("quote");
+                setQuoteOpen(true);
+              },
+              onReact: () =>
+                setReactSource(
+                  makeReactionSource({
+                    id: market.id,
+                    title: market.question,
+                    thumbnailUrl: market.imageUrl,
+                    postText: market.description ?? market.question,
+                    author: { username: c.handle ?? "sigma" },
+                  })
+                ),
+            }}
             onCall={() => {
               closeAll();
               setComposerMode("callout");
@@ -1417,7 +1438,7 @@ export function DockMarketSemiRedesign({
   );
 }
 
-/* ── Callouts tab — people can call out on markets too ───────────────── */
+/* ── Callouts tab — THE existing CalloutsList (same bubbles), market rows ── */
 
 export interface MarketCallRow {
   id: string;
@@ -1425,6 +1446,7 @@ export interface MarketCallRow {
   avatarUrl: string | null;
   side: "YES" | "NO";
   priceCents: number;
+  stakeUsd: number | null;
   quote: string | null;
   at: string;
 }
@@ -1432,17 +1454,22 @@ export interface MarketCallRow {
 /** Honesty: POST /api/callouts accepts MARKET subjects (the real write path
  *  used here), but no route READS a market's callouts back yet — so the list
  *  shows this session's own calls plus, for demo markets, a labelled sample
- *  cohort; a real market with no session calls says so. */
+ *  cohort (with sample USD stakes); a real market with no session calls says
+ *  so. The bubbles are CalloutsList's own — nothing redesigned. */
 function DockMarketCalloutsTab({
   market,
   outcomes,
   posted,
+  launch,
   onCall,
+  actions,
 }: {
   market: LivePredictionCardData;
   outcomes: LivePredictionCardOutcome[];
   posted: MarketCallRow[];
+  launch: FakeSigmaLaunch;
   onCall: () => void;
+  actions: { onRepost: () => void; onQuote: () => void; onReact: () => void };
 }) {
   const demo = isLocalOnlyMarket(market);
   const { yes } = yesNo(outcomes);
@@ -1463,6 +1490,7 @@ function DockMarketCalloutsTab({
       "the base rate says no, the tape says yes",
       "adding on every dip under 50¢",
     ];
+    const vol = Number.parseFloat(market.volumeUsdc) || 5_000;
     return pool.slice(0, 6).map((h, i) => {
       const side: "YES" | "NO" = rng() < yesP ? "YES" : "NO";
       const drift = (rng() - 0.5) * 0.16;
@@ -1472,81 +1500,54 @@ function DockMarketCalloutsTab({
         avatarUrl: pravatarFor(h, 72),
         side,
         priceCents: Math.round(Math.max(0.03, Math.min(0.97, yesP + drift)) * 100),
+        stakeUsd: Math.round(vol * (0.004 + rng() * 0.03)),
         quote: takes[i % takes.length],
         at: new Date(Date.now() - Math.round((0.3 + rng() * 30) * 3_600_000)).toISOString(),
       };
     });
-  }, [demo, market.id, yesP]);
-  const rows = [...posted, ...sample];
+  }, [demo, market.id, market.volumeUsdc, yesP]);
+  const rows = useMemo<CalloutRow[]>(
+    () =>
+      [...posted, ...sample].map((r) => ({
+        id: r.id,
+        username: r.username,
+        avatarUrl: r.avatarUrl,
+        calledAtMc: null,
+        multiple: null,
+        ageLabel: tv2Ago(r.at).replace(" ago", ""),
+        stakeUsd: r.stakeUsd,
+        side: r.side,
+        quote: r.quote,
+      })),
+    [posted, sample]
+  );
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="dock-semi-market-callouts-tab">
-      {rows.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-          <div className="text-[12px] text-ink-400">No callouts on this market yet.</div>
-          <button
-            type="button"
-            onClick={onCall}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[12px] font-bold text-black transition hover:bg-green-400"
-          >
-            <Megaphone size={13} /> Call it
-          </button>
-        </div>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {rows.map((r) => {
-            const yesSide = r.side === "YES";
-            return (
-              <div
-                key={r.id}
-                className="flex items-center gap-2.5 border-b border-ink-800/60 px-3 py-2 transition-colors hover:bg-white/[0.03]"
-                data-testid="dock-semi-market-callout"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={r.avatarUrl ?? pravatarFor(r.username, 72)}
-                  alt=""
-                  aria-hidden
-                  loading="lazy"
-                  decoding="async"
-                  className="shrink-0 rounded-md bg-ink-900 object-cover"
-                  style={{ width: 30, height: 30 }}
-                />
-                <div className="flex min-w-0 flex-1 flex-col leading-tight">
-                  <span className="truncate text-[13px] font-extrabold text-white">
-                    @{r.username}
-                    {r.quote ? (
-                      <span className="ml-1.5 font-semibold text-ink-300">“{r.quote}”</span>
-                    ) : null}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
-                  <span className={cn("font-extrabold uppercase", yesSide ? "text-sky-300" : "text-orange-300")}>
-                    {r.side}
-                  </span>
-                  <span className="text-[13px] font-extrabold text-white">{r.priceCents}¢</span>
-                  <span className={cn("font-semibold", yesSide ? "text-sky-400" : "text-orange-400")}>
-                    {tv2Ago(r.at).replace(" ago", "")}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={onCall}
-                  aria-label="Call out on this market"
-                  title="Call it"
-                  className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] text-ink-500 transition hover:bg-white/10 hover:text-white"
-                >
-                  <Megaphone size={13} />
-                </button>
-              </div>
-            );
-          })}
-          {demo && sample.length > 0 && (
-            <div className="px-3 py-1.5 text-center text-[9px] font-extrabold uppercase tracking-[0.12em] text-ink-600">
-              Sample callouts · demo market
-            </div>
-          )}
-        </div>
-      )}
+    <div className="h-full" data-testid="dock-semi-market-callouts-tab">
+      <CalloutsList
+        launch={launch}
+        compact
+        repostInMenu
+        rows={rows}
+        subjectName="this market"
+        marketActions={actions}
+        footer={
+          <div className="flex items-center justify-center gap-2 px-3 pb-2">
+            <button
+              type="button"
+              onClick={onCall}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[11px] font-bold text-black transition hover:bg-green-400"
+              data-testid="dock-semi-market-call"
+            >
+              <Megaphone size={12} /> Call it
+            </button>
+            {demo && sample.length > 0 && (
+              <span className="text-[9px] font-extrabold uppercase tracking-[0.12em] text-ink-600">
+                sample calls · demo market
+              </span>
+            )}
+          </div>
+        }
+      />
     </div>
   );
 }

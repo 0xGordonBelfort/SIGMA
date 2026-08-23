@@ -34,12 +34,21 @@ import { useTv2Callouts } from "./tradeViewV2/useTv2Tables";
 import { DEMO_MODE } from "@/lib/demoMode";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-interface CalloutRow {
+/** Exported (dock semi Predictions variant, 2026-08-22): a market mounts
+ *  this list with its own rows — the SAME bubble, with `stakeUsd` (how much
+ *  the caller bet) as the headline badge and `quote` (their thesis) on the
+ *  sub-line, in place of the token's MC-at-call · multiple. */
+export interface CalloutRow {
   id: string;
   /** @-less handle — rendered (and pravatar-seeded) as `@${username}`. */
   username: string;
   /** Real avatar when the caller has one; null → seeded fallback. */
   avatarUrl: string | null;
+  /** MARKET rows: the caller's bet in USD (the headline badge), their side
+   *  and their thesis. Token rows leave these undefined. */
+  stakeUsd?: number | null;
+  side?: "YES" | "NO" | null;
+  quote?: string | null;
   /** Market cap (USD) the caller called the token at. Null when the
    *  call predates a usable market cap (legacy rows). */
   calledAtMc: number | null;
@@ -53,8 +62,21 @@ export function CalloutsList({
   launch,
   compact = false,
   repostInMenu = false,
+  rows: rowsOverride,
+  subjectName,
+  marketActions,
+  footer,
 }: {
   launch: FakeSigmaLaunch;
+  /** MARKET mode (additive): the rows to show instead of the launch's
+   *  callouts — same bubbles, `stakeUsd` badge + `quote` sub-line. */
+  rows?: CalloutRow[];
+  /** What the subject is called in copy ("this market"); default $TICKER. */
+  subjectName?: string;
+  /** MARKET mode: the ⇄ trio's handlers (the launch ones don't apply). */
+  marketActions?: { onRepost: () => void; onQuote: () => void; onReact: () => void };
+  /** Rendered under the list (e.g. the market's 📣 Call it). */
+  footer?: React.ReactNode;
   /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
    *  the dock semi-modal's 151px bubble shows three full eyelines with
    *  this on. Default off: every shipped mount is byte-identical. */
@@ -69,6 +91,7 @@ export function CalloutsList({
   const { rows, loading, error } = useTv2Callouts(DEMO_MODE ? "" : launch.mint);
 
   const callouts = useMemo<CalloutRow[]>(() => {
+    if (rowsOverride) return rowsOverride;
     if (DEMO_MODE) {
       return generateMockCallouts(launch.mint, 18, launch.marketCapUsd).map(
         (c) => ({
@@ -96,8 +119,14 @@ export function CalloutsList({
           : null,
       ageLabel: r.time,
     }));
-  }, [rows, launch.mint, launch.marketCapUsd]);
+  }, [rows, rowsOverride, launch.mint, launch.marketCapUsd]);
   const { openQuote, repost, openReact, composer } = useTokenQuote();
+  const subject = subjectName ?? `$${launch.ticker}`;
+  const act = {
+    repost: () => (marketActions ? marketActions.onRepost() : void repost(launch)),
+    quote: () => (marketActions ? marketActions.onQuote() : openQuote(launch)),
+    react: () => (marketActions ? marketActions.onReact() : openReact(launch)),
+  };
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
 
@@ -107,12 +136,13 @@ export function CalloutsList({
     return (
       <div className="h-full flex items-center justify-center px-6 py-10 text-center">
         <div className="text-xs text-ink-400 max-w-[16rem]">
-          {loading
+          {loading && !rowsOverride
             ? "Loading callouts…"
-            : error
+            : error && !rowsOverride
               ? "Callouts unavailable."
-              : `Nobody has called $${launch.ticker} yet.`}
+              : `Nobody has called ${subject} yet.`}
         </div>
+        {footer}
       </div>
     );
   }
@@ -127,19 +157,26 @@ export function CalloutsList({
       >
         {callouts.map((c) => {
           const handle = `@${c.username}`;
+          const isMarket = c.stakeUsd !== undefined || c.side != null || c.quote != null;
           const up = (c.multiple ?? 1) >= 1;
           const multLabel =
             c.multiple != null
               ? `${c.multiple.toFixed(c.multiple >= 10 ? 0 : 1)}×`
               : null;
-          const subline = [
-            multLabel,
-            c.calledAtMc != null
-              ? `called at $${formatCompact(c.calledAtMc)} MC`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
+          const stakeLabel =
+            c.stakeUsd != null ? `$${formatCompact(c.stakeUsd)}` : null;
+          const subline = isMarket
+            ? [c.quote ? `“${c.quote}”` : null, c.side ? `called ${c.side}` : null]
+                .filter(Boolean)
+                .join(" · ")
+            : [
+                multLabel,
+                c.calledAtMc != null
+                  ? `called at $${formatCompact(c.calledAtMc)} MC`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ");
           return (
             <div
               key={c.id}
@@ -172,13 +209,42 @@ export function CalloutsList({
                       "text-[10px] text-ink-500 tabular-nums truncate",
                       compact ? "mt-0.5" : "mt-1"
                     )}
+                    title={isMarket && c.quote ? c.quote : undefined}
                   >
-                    {c.calledAtMc != null
-                      ? `Called at $${formatCompact(c.calledAtMc)} MC · `
-                      : "Called "}
+                    {isMarket
+                      ? c.quote
+                        ? `“${c.quote}” · `
+                        : c.side
+                          ? `Called ${c.side} · `
+                          : "Called "
+                      : c.calledAtMc != null
+                        ? `Called at $${formatCompact(c.calledAtMc)} MC · `
+                        : "Called "}
                     {c.ageLabel}
                   </span>
                 </div>
+                {/* MARKET rows: the bet's USD amount is the headline badge —
+                    the same chip, toned by side (YES sky · NO orange, the
+                    modal's pair colours). */}
+                {isMarket && stakeLabel && (
+                  <span
+                    className={cn(
+                      "shrink-0 text-[13px] font-extrabold tabular-nums px-2 py-0.5 rounded-md border",
+                      c.side === "NO"
+                        ? "text-orange-300 border-orange-500/40 bg-orange-500/10"
+                        : "text-sky-300 border-sky-500/40 bg-sky-500/10"
+                    )}
+                    style={{
+                      textShadow:
+                        c.side === "NO"
+                          ? "0 0 6px rgba(251,146,60,0.45)"
+                          : "0 0 6px rgba(56,189,248,0.45)",
+                    }}
+                    title={`Bet $${formatCompact(c.stakeUsd!)} on ${c.side ?? "this market"}`}
+                  >
+                    {stakeLabel}
+                  </span>
+                )}
                 {/* Multiplier badge — the headline number people scan.
                     Hidden when the multiple genuinely can't be measured. */}
                 {c.multiple != null && (
@@ -214,9 +280,9 @@ export function CalloutsList({
                 {!repostInMenu && (
                   <RepostEntryMenu
                     label={handle}
-                    onRepost={() => repost(launch)}
-                    onQuote={() => openQuote(launch)}
-                    onReact={() => openReact(launch)}
+                    onRepost={act.repost}
+                    onQuote={act.quote}
+                    onReact={act.react}
                   />
                 )}
                 {(() => {
@@ -233,12 +299,13 @@ export function CalloutsList({
                       title: handle,
                       subtitle: subline || `called ${c.ageLabel}`,
                       avatarUrl: c.avatarUrl || pravatarFor(c.username, 80),
-                      message:
-                        c.calledAtMc != null
-                          ? `${handle} called $${launch.ticker} at $${formatCompact(
+                      message: isMarket
+                        ? `${handle} called ${c.side ?? ""} on ${subject}${stakeLabel ? ` with ${stakeLabel}` : ""}${c.quote ? ` — “${c.quote}”` : ""}`
+                        : c.calledAtMc != null
+                          ? `${handle} called ${subject} at $${formatCompact(
                               c.calledAtMc
                             )} MC${multLabel ? ` — now ${multLabel}` : ""}`
-                          : `${handle} called $${launch.ticker} ${c.ageLabel}`,
+                          : `${handle} called ${subject} ${c.ageLabel}`,
                     });
                   return repostInMenu ? (
                     <ItemActionsMenu
@@ -246,9 +313,9 @@ export function CalloutsList({
                       // The ⇄ trio (same handlers as RepostEntryMenu) ahead of
                       // the shipped Pin + Send-via-DM pair.
                       actions={[
-                        { label: "Repost", icon: Repeat2, onClick: () => void repost(launch) },
-                        { label: "Quote Post", icon: Quote, onClick: () => openQuote(launch) },
-                        { label: "React", icon: PictureInPicture2, onClick: () => openReact(launch) },
+                        { label: "Repost", icon: Repeat2, onClick: act.repost },
+                        { label: "Quote Post", icon: Quote, onClick: act.quote },
+                        { label: "React", icon: PictureInPicture2, onClick: act.react },
                         { label: "Pin", icon: PinIcon, onClick: onPin },
                         { label: "Send via DM", icon: Send, onClick: onSendDM },
                       ]}
@@ -263,8 +330,9 @@ export function CalloutsList({
         })}
       </div>
       <div className="px-3 py-2 text-center text-[9px] uppercase font-extrabold tracking-[0.12em] text-ink-600">
-        {callouts.length} calls · ${launch.ticker}
+        {callouts.length} calls · {subject}
       </div>
+      {footer}
       {composer}
       {dmModal}
     </div>
