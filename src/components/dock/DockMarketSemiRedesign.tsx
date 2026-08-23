@@ -376,11 +376,16 @@ export function DockMarketSemiRedesign({
   market,
   onExpand,
   onClose,
+  bannerUrl,
 }: {
   market: LivePredictionCardData;
   /** Take over the embed with the full MarketViewV2. */
   onExpand: () => void;
   onClose?: () => void;
+  /** A banner graphic for the header (the market payload carries only
+   *  `imageUrl`, which is the art/avatar). The preview stamps one; a real
+   *  host may pass the creator's banner. Falls back to the market art. */
+  bannerUrl?: string | null;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
@@ -822,7 +827,7 @@ export function DockMarketSemiRedesign({
              (avatar, pill, bell, Follow, band) moves. */}
       <div className="relative">
       <SemiBannerHeader
-        bannerUrl={market.imageUrl}
+        bannerUrl={bannerUrl ?? market.imageUrl}
         bannerIsVideo={false}
         onShare={() => void shareMarket()}
         shareLabel="Share this market"
@@ -855,8 +860,9 @@ export function DockMarketSemiRedesign({
           // (founder: "place the creator info below"): the token meta line's
           // grammar, 15px art · @handle · badges.
           c.handle ? (
+            // ×1.6 (founder): 24px art · 19px handle · 22px badges.
             <span
-              className="flex min-w-0 items-center gap-1.5 text-[12px] font-extrabold leading-tight"
+              className="flex min-w-0 items-center gap-2 text-[19px] font-extrabold leading-tight"
               data-testid="dock-semi-market-creator"
               data-fx-creator
             >
@@ -868,14 +874,14 @@ export function DockMarketSemiRedesign({
                   aria-hidden
                   loading="lazy"
                   decoding="async"
-                  className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
+                  className="h-[24px] w-[24px] shrink-0 rounded-[6px] bg-ink-900 object-cover"
                 />
               ) : null}
               <span className="truncate text-amber-300" title={`@${c.handle} created this market`}>
                 @{c.handle}
               </span>
               {creatorBadges != null && creatorBadges.badges.length > 0 && (
-                <BadgeRow badges={creatorBadges.badges} size={14} />
+                <BadgeRow badges={creatorBadges.badges} size={22} />
               )}
             </span>
           ) : (
@@ -911,8 +917,9 @@ export function DockMarketSemiRedesign({
           banner's edge. The gradient box hugs the text (inline-block). */}
       <div
         className="pointer-events-none absolute left-[126px] right-3 z-20 flex items-end"
-        // Founder: +6px up for breathing room (was 42).
-        style={{ bottom: 48 }}
+        // Founder: +6px (42→48), then +5px (→53) so it doesn't crowd the
+        // banner's bottom edge.
+        style={{ bottom: 53 }}
         data-testid="dock-semi-market-title"
       >
         {/* Outer box hugs the text (inline-block); the inner clamps to TWO

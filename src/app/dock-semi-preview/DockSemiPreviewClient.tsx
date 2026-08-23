@@ -181,6 +181,8 @@ export function DockSemiPreviewClient() {
                 >
                   <DockMarketSemiRedesign
                     market={market}
+                    // PREVIEW-ONLY banner graphic (markets carry no banner field).
+                    bannerUrl={previewBanner(market.slug)}
                     onExpand={() => {}}
                     onClose={() => {}}
                   />
