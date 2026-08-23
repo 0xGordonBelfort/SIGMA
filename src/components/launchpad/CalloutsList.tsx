@@ -68,10 +68,11 @@ export interface CalloutRow {
   nowCents?: number | null;
   returnPct?: number | null;
   /** PRE-SALE rows (founder 2026-08-23 — no multiples/PnL before a market
-   *  exists): the raise level when they called (SOL), how much has been
-   *  raised SINCE, and what their escrowed position is worth. */
-  calledAtRaisedSol?: number | null;
-  raisedSinceSol?: number | null;
+   *  exists; USD-only flow): pre-formatted labels — the raise level when
+   *  they called, the amount raised SINCE (the green chip), and what their
+   *  escrowed position is worth. */
+  calledAtLabel?: string | null;
+  sinceLabel?: string | null;
   positionUsd?: number | null;
   /** Market cap (USD) the caller called the token at. Null when the
    *  call predates a usable market cap (legacy rows). */
@@ -186,7 +187,7 @@ export function CalloutsList({
         {callouts.map((c) => {
           const handle = `@${c.username}`;
           const isMarket = c.stakeUsd !== undefined || c.side != null || c.quote != null;
-          const isPresale = c.calledAtRaisedSol != null || c.raisedSinceSol != null;
+          const isPresale = c.calledAtLabel != null || c.sinceLabel != null || c.positionUsd !== undefined;
           const up = (c.multiple ?? 1) >= 1;
           const multLabel =
             c.multiple != null
@@ -242,11 +243,7 @@ export function CalloutsList({
                     title={isMarket && c.quote ? c.quote : undefined}
                   >
                     {isPresale ? (
-                      <>
-                        {c.calledAtRaisedSol != null
-                          ? `Called at ${c.calledAtRaisedSol.toFixed(0)} SOL raised · `
-                          : "Called "}
-                      </>
+                      <>{c.calledAtLabel != null ? `${c.calledAtLabel} · ` : "Called "}</>
                     ) : isMarket ? (
                       <>
                         {"Called "}
@@ -276,13 +273,13 @@ export function CalloutsList({
                     borderless green (the raise only climbs) — and their
                     escrowed position's worth as the headline badge (the
                     pre-sale's blue). */}
-                {isPresale && c.raisedSinceSol != null && (
+                {isPresale && c.sinceLabel != null && (
                   <span
                     className="shrink-0 px-1 text-[13px] font-extrabold tabular-nums text-green-300"
                     style={{ textShadow: "0 0 6px rgba(74,222,128,0.45)" }}
-                    title="SOL raised since this call"
+                    title="Raised since this call"
                   >
-                    +{c.raisedSinceSol.toFixed(0)} SOL
+                    {c.sinceLabel}
                   </span>
                 )}
                 {isPresale && c.positionUsd != null && (

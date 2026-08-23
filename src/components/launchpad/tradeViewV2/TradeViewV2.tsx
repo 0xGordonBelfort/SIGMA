@@ -2542,6 +2542,7 @@ export function TradePanel({
   controlsSize = "md",
   onOpenTradeSettings,
   onUnitChange,
+  usdOnly = false,
 }: {
   aboveBalance?: React.ReactNode;
   /** ADDITIVE external fill (the dock trade drawer's quick-populate row).
@@ -2560,6 +2561,10 @@ export function TradePanel({
    *  the Buy/Sell toggles and the CTA ~12% and bumps the balance row's
    *  legibility. Default "md" keeps every other mount byte-identical. */
   controlsSize?: "md" | "lg";
+  /** PRE-SALE flow (founder 2026-08-23): the user thinks in USD only — the
+   *  USD⇄SOL toggle is hidden (unit stays USD) and the balance row prints
+   *  USD alone. Conversion to SOL still happens at submit, unchanged. */
+  usdOnly?: boolean;
   /** When provided, the settings gear calls THIS instead of opening the
    *  PriorityFeeModal — the dock trade drawer slides its settings in as a
    *  sub-drawer. Omitted (every other mount): the modal, unchanged. */
@@ -2844,6 +2849,7 @@ export function TradePanel({
             )}
           />
         </div>
+        {!usdOnly && (
         <button
           type="button"
           onClick={() => {
@@ -2860,6 +2866,7 @@ export function TradePanel({
         >
           {unit} <ArrowUpDown size={controlsSize === "lg" ? 15 : 12} />
         </button>
+        )}
       </div>
 
       {aboveBalance}
@@ -2877,15 +2884,28 @@ export function TradePanel({
           }
         >
           Balance{" "}
-          <span
-            className={cx(
-              "font-semibold",
-              controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
-            )}
-          >
-            {solLabel} SOL
-          </span>{" "}
-          <span>({usdLabel})</span>
+          {usdOnly ? (
+            <span
+              className={cx(
+                "font-semibold",
+                controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
+              )}
+            >
+              {usdLabel}
+            </span>
+          ) : (
+            <>
+              <span
+                className={cx(
+                  "font-semibold",
+                  controlsSize === "lg" ? "text-white" : "text-[#c9d1c9]"
+                )}
+              >
+                {solLabel} SOL
+              </span>{" "}
+              <span>({usdLabel})</span>
+            </>
+          )}
         </span>
         <span className="flex items-center gap-2.5">
           <button

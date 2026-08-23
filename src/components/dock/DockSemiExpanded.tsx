@@ -4490,6 +4490,7 @@ function DockAuditTab({
 }) {
   const { rows, top10Pct, loading: holdersLoading } = useTv2Holders(l.mint);
   const dev = rows.find((r) => r.isDev);
+  const { price: auditSolUsd } = useSolUsd();
   const { stats, loading } = useTv2Trades(l.mint, "24h", 1);
   const totalTrades = stats ? stats.buys + stats.sells : 0;
   const buysPct =
@@ -4510,7 +4511,7 @@ function DockAuditTab({
       label: "Liquidity",
       value: 69,
       tone: "text-green-300",
-      hint: "69% of the supply is locked into the Sigma DEX pool at graduation, together with the raised SOL.",
+      hint: "69% of the supply is locked into the Sigma DEX pool at graduation, together with the full raise.",
     },
     {
       key: "team",
@@ -4620,7 +4621,12 @@ function DockAuditTab({
                     valueSize={30}
                     valueGlowBlur={12}
                     valueGlowAlpha={0.7}
-                    caption={`${raised.toFixed(0)} / ${goal.toFixed(0)} SOL`}
+                    // USD-only flow: never SOL. No oracle → no figures.
+                    caption={
+                      auditSolUsd != null
+                        ? `$${auditCompact(raised * auditSolUsd)} / $${auditCompact(goal * auditSolUsd)}`
+                        : "of the goal"
+                    }
                   />
                 </div>
               )}
@@ -4856,8 +4862,8 @@ function DockPresaleRaiseChart({
 }) {
   const usdMode = solUsd != null;
   const toY = (sol: number) => (usdMode ? sol * (solUsd as number) : sol);
-  const fmtY = (v: number) =>
-    usdMode ? `$${auditCompact(v)}` : `◎${auditCompact(v)}`;
+  // USD-only flow: with no oracle the figures are WITHHELD, never SOL.
+  const fmtY = (v: number) => (usdMode ? `$${auditCompact(v)}` : "—");
   const ageDays = Math.max(
     1,
     Math.round((Date.now() - new Date(l.launchedAt).getTime()) / 86_400_000)
@@ -4910,9 +4916,13 @@ function DockPresaleRaiseChart({
         <span
           className="text-[13px] font-extrabold tabular-nums text-blue-300"
           style={{ textShadow: "0 0 8px rgba(96,165,250,0.5)" }}
-          title={`${raisedSol.toFixed(2)} SOL raised${usdMode ? ` ≈ ${fmtY(maxY)}` : ""}`}
+          title={
+            usdMode
+              ? `${fmtY(maxY)} raised so far`
+              : "USD pricing unavailable right now — figures return with the price feed."
+          }
         >
-          {fmtY(maxY)} raised
+          {usdMode ? `${fmtY(maxY)} raised` : "— raised"}
         </span>
       </div>
       {/* Plot — SVG stretches to the box; labels are HTML so nothing skews. */}
@@ -4952,8 +4962,8 @@ function DockPresaleRaiseChart({
             style={{ filter: "drop-shadow(0 0 6px rgba(96,165,250,0.5))" }}
           />
         </svg>
-        {/* Y labels — right edge, on the gridlines. */}
-        {yTicks.map((t) => (
+        {/* Y labels — right edge, on the gridlines (withheld with no oracle). */}
+        {usdMode && yTicks.map((t) => (
           <span
             key={t.frac}
             className="absolute right-0 -translate-y-1/2 rounded-sm bg-[#151815]/80 px-1 text-[8.5px] font-semibold tabular-nums text-ink-500"
@@ -5212,6 +5222,13 @@ function DockTokenSemiRedesign({
   // level at call time, the SOL raised since, and the caller's escrowed
   // position's worth (contribution × live SOL/USD; "—" with no oracle).
   // Real presales record neither figure yet — rows then fall back plain.
+  // USD-ONLY flow (founder 2026-08-23): the pre-sale never shows SOL — every
+  // figure is converted through the live oracle; with no oracle answer the
+  // figure is withheld ("—"/omitted), never shown in SOL.
+  const presaleUsd = useCallback(
+    (sol: number) => (solUsd != null ? `$${auditCompact(sol * solUsd)}` : null),
+    [solUsd]
+  );
   const presaleCalloutRows = useMemo<CalloutRow[] | undefined>(() => {
     if (!presale || !DEMO_MODE) return undefined;
     const rng = auditRng(`${l.mint}:presale-calls`);
@@ -5224,6 +5241,8 @@ function DockTokenSemiRedesign({
       const frac = 0.08 + rng() * 0.84;
       const at = presaleRaised * frac;
       const contributionSol = 2 + rng() * 38;
+      const atUsd = presaleUsd(at);
+      const sinceUsd = presaleUsd(Math.max(0, presaleRaised - at));
       return {
         id: `presale-call-${h}`,
         username: h,
@@ -5231,12 +5250,12 @@ function DockTokenSemiRedesign({
         calledAtMc: null,
         multiple: null,
         ageLabel: `${Math.max(1, Math.round((1 - frac) * 72 + i))}h`,
-        calledAtRaisedSol: at,
-        raisedSinceSol: Math.max(0, presaleRaised - at),
+        calledAtLabel: atUsd != null ? `Called at ${atUsd} raised` : null,
+        sinceLabel: sinceUsd != null ? `+${sinceUsd}` : null,
         positionUsd: solUsd != null ? contributionSol * solUsd : null,
       };
     });
-  }, [presale, l.mint, presaleRaised, solUsd]);
+  }, [presale, l.mint, presaleRaised, presaleUsd, solUsd]);
   const [boltArmKey, setBoltArmKey] = useState<string | null>(null);
   const [boltBusy, setBoltBusy] = useState(false);
   const boltInFlight = useRef<Set<string>>(new Set());
@@ -5395,6 +5414,9 @@ function DockTokenSemiRedesign({
         solIn: solAmount,
         simulated: true,
         origin: boltBurstOrigin(),
+        ...(presale && solUsd != null
+          ? { amountText: `$${(solAmount * solUsd).toFixed(0)}` }
+          : {}),
       });
       rememberMark({ side: quickBuy.mode, solIn: solAmount, simulated: true });
       fireBoltDiamonds();
@@ -5431,10 +5453,16 @@ function DockTokenSemiRedesign({
         return;
       }
       const selling = quickBuy.mode === "sell";
+      const spokenAmt =
+        presale && solUsd != null
+          ? `$${(solAmount * solUsd).toFixed(0)}`
+          : `${solAmount} SOL`;
       sayBolt(
         selling
-          ? `Selling ~${solAmount} SOL of $${l.ticker}…`
-          : `Buying ${solAmount} SOL of $${l.ticker}…`
+          ? `Selling ~${spokenAmt} of $${l.ticker}…`
+          : presale
+            ? `Contributing ${spokenAmt} to the $${l.ticker} pre-sale…`
+            : `Buying ${spokenAmt} of $${l.ticker}…`
       );
       // Params from the user's ⚡ panel — never the Terminal presets: a
       // one-tap button must never spend a figure the user did not choose.
@@ -5530,11 +5558,16 @@ function DockTokenSemiRedesign({
         signature: res.signature,
         diamonds: buyDiamondsFor(solAmount),
         origin: boltBurstOrigin(),
+        ...(presale && solUsd != null
+          ? { amountText: `$${(solAmount * solUsd).toFixed(0)}` }
+          : {}),
       });
       rememberMark({ side: "buy", solIn: solAmount, signature: res.signature });
       fireBoltDiamonds();
       sayBolt(
-        `Buy confirmed — ${solAmount} SOL of $${l.ticker} (${res.signature.slice(0, 8)}…).`
+        presale
+          ? `Contribution confirmed — ${spokenAmt} to the $${l.ticker} pre-sale (${res.signature.slice(0, 8)}…).`
+          : `Buy confirmed — ${solAmount} SOL of $${l.ticker} (${res.signature.slice(0, 8)}…).`
       );
     })()
       .catch((err) => {
@@ -5913,7 +5946,11 @@ function DockTokenSemiRedesign({
               {presale ? (
                 <span
                   className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-400/40 bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-blue-200"
-                  title={`${presaleRaised.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL committed to this pre-sale — it graduates to a live curve at 100%.`}
+                  title={
+                    solUsd != null
+                      ? `${presaleUsd(presaleRaised)} of ${presaleUsd(l.graduationSol)} committed to this pre-sale — it graduates to a live curve at 100%.`
+                      : `${presalePct.toFixed(0)}% of the goal committed — it graduates to a live curve at 100%.`
+                  }
                   data-testid="dock-semi-header-presale"
                 >
                   <Flame size={11} className="text-blue-300" />
@@ -6468,6 +6505,8 @@ function DockTokenSemiRedesign({
                       controlsSize="lg"
                       populate={tradeFill}
                       onUnitChange={setTradeUnit}
+                      // USD-only pre-sale flow (founder 2026-08-23).
+                      usdOnly={presale}
                       aboveBalance={
                         <div className="flex items-end justify-between">
                           {/* Which token this ticket trades — founder round
@@ -6532,6 +6571,9 @@ function DockTokenSemiRedesign({
                   amountSol: quickBuy.amountSol,
                   mode: quickBuy.mode,
                   busy: boltBusy,
+                  ...(presale && solUsd != null
+                    ? { amountText: `$${(quickBuy.amountSol * solUsd).toFixed(0)}` }
+                    : {}),
                 }
               : null
           }
