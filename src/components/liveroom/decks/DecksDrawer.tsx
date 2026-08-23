@@ -124,6 +124,7 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
 import type { DeckTarget } from "./deckTarget";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 type Tab =
   "dex" | "callouts" | "liquidity" | "creator" | "presales" | "predictions";
@@ -1903,7 +1904,7 @@ function CreatePreSaleModal({ onClose }: { onClose: () => void }) {
   return (
     <CreateSheet
       title="Create Pre-Sale"
-      subtitle="Raise SOL toward a launch target before you go live."
+      subtitle="Raise funds toward a launch target before you go live."
       icon={<Ticket size={18} />}
       accent="blue"
       ctaLabel="Create Pre-Sale"
@@ -1932,11 +1933,11 @@ function CreatePreSaleModal({ onClose }: { onClose: () => void }) {
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
-          <label className={CREATE_LABEL_CLS}>Target (SOL)</label>
+          <label className={CREATE_LABEL_CLS}>Target (USD)</label>
           <input
             value={target}
             onChange={(e) => setTarget(e.target.value.replace(/[^\d.]/g, ""))}
-            placeholder="1000"
+            placeholder="150000"
             inputMode="decimal"
             className={cn(CREATE_INPUT_CLS, "tabular-nums")}
           />
@@ -3440,6 +3441,8 @@ function TokenBubble({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: deckSolUsd } = useSolUsd();
   const isPresale = tone === "blue";
   const pct = bondingPct(launch);
   const vm = launchToTokenCueVM(launch);
@@ -3585,7 +3588,9 @@ function TokenBubble({
         </span>
         <span className="text-[17px] font-extrabold tabular-nums text-white truncate">
           {isPresale
-            ? `${Math.round(launch.raisedSol ?? 0)} SOL`
+            ? deckSolUsd != null
+              ? `$${Math.round((launch.raisedSol ?? 0) * deckSolUsd).toLocaleString()}`
+              : "—"
             : fmtCompactUsd(launch.marketCapUsd)}
         </span>
         <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-ink-500">
@@ -3593,7 +3598,9 @@ function TokenBubble({
         </span>
         <span className="text-[12.5px] font-bold tabular-nums text-ink-300 truncate">
           {isPresale
-            ? `${Math.round(launch.graduationSol)} SOL`
+            ? deckSolUsd != null
+              ? `$${Math.round(launch.graduationSol * deckSolUsd).toLocaleString()}`
+              : "—"
             : fmtPrice(launch.priceUsd)}
         </span>
         {!isPresale && (
@@ -4021,6 +4028,8 @@ export function TokenCard({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: cueSolUsd } = useSolUsd();
   const isPresale = tone === "blue";
   const pct = bondingPct(launch);
   const hue = hueFor(launch.ticker, isPresale ? 168 : 142);
@@ -4093,10 +4102,16 @@ export function TokenCard({
       <div className="mt-0.5 flex items-center justify-between gap-2 leading-none">
         {isPresale ? (
           <div className="min-w-0 text-[14px] font-extrabold tabular-nums text-white">
-            {Math.round(launch.raisedSol ?? 0)} /{" "}
-            {Math.round(launch.graduationSol)}
+            {cueSolUsd != null ? (
+              <>
+                ${Math.round((launch.raisedSol ?? 0) * cueSolUsd).toLocaleString()} /{" "}
+                ${Math.round(launch.graduationSol * cueSolUsd).toLocaleString()}
+              </>
+            ) : (
+              "— / —"
+            )}
             <span className="ml-[3px] text-[9px] font-semibold tracking-wide text-ink-500">
-              SOL RAISED
+              RAISED
             </span>
           </div>
         ) : (
@@ -4518,6 +4533,8 @@ export function MarketBetView({
    *  elsewhere (its band) — hide the strip's creator chip. Default on. */
   showCreator?: boolean;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: markSolUsd } = useSolUsd();
   void onBack; // exits ride the tab icons, the token chart's own way out
   const hue = hueFor(market.id, 220);
   const motif = motifFor(market.id);
@@ -4730,9 +4747,11 @@ export function MarketBetView({
             data-testid="bet-mark"
             data-side={m.side}
             role="img"
-            aria-label={`${m.simulated ? "Sample bet" : "Bet"} — ${String(
-              Number(m.sol.toFixed(4))
-            )} SOL on ${m.side.toUpperCase()}`}
+            aria-label={`${m.simulated ? "Sample bet" : "Bet"} — ${
+              markSolUsd != null
+                ? `$${String(Number((m.sol * markSolUsd).toFixed(2)))} on `
+                : "on "
+            }${m.side.toUpperCase()}`}
             className={cn(
               "absolute h-[9px] w-[9px] -translate-x-1/2 -translate-y-1/2 rounded-full border shadow-[0_0_0_2px_rgba(0,0,0,0.55)]",
               m.side === "yes"
@@ -4926,10 +4945,10 @@ function AddLiquidityView({
             <div className="min-w-0 flex-1 rounded-xl bg-ink-900 border border-ink-800 px-3 py-2.5">
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-ink-800 border border-ink-700 pl-1 pr-2.5 py-1">
                 <span className="h-5 w-5 rounded-[5px] inline-flex items-center justify-center text-[10px] font-black bg-violet-500/25 text-violet-200">
-                  {quote === "SOL" ? "◎" : "$"}
+                  $
                 </span>
                 <span className="text-[12px] font-bold text-white">
-                  {quote}
+                  USD{quote === "SOL" ? " · as SOL" : ""}
                 </span>
               </span>
               <input
@@ -4941,7 +4960,7 @@ function AddLiquidityView({
                 className="mt-1.5 w-full min-w-0 bg-transparent text-[19px] font-extrabold text-white tabular-nums focus:outline-none placeholder:text-ink-600"
               />
               <div className="mt-0.5 text-[9.5px] text-ink-500 truncate">
-                Balance {quote === "SOL" ? "0.35 SOL" : "40 USDC"}
+                Balance {quote === "SOL" ? "$52" : "$40"}
               </div>
             </div>
           </div>
@@ -5755,6 +5774,8 @@ function DiamondsMarket({
   onTarget?: (bundle: DiamondBundleVM | null) => void;
   fireNonce?: number;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: dmSolUsd } = useSolUsd();
   const { spendFor, isOwned, buy } = useDiamondAccount();
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
   /* Report the open diamond up as the bolt's subject — and null it on back
@@ -5796,14 +5817,14 @@ function DiamondsMarket({
         <span className="text-ink-400">
           Floor{" "}
           <span className="font-bold text-white">
-            {formatSol(s.floorSol)} SOL
+            {dmSolUsd != null ? `$${(s.floorSol * dmSolUsd).toFixed(2)}` : "—"}
           </span>
         </span>
         <span className="text-ink-600">·</span>
         <span className="text-ink-400">
           Vol{" "}
           <span className="font-bold text-green-300">
-            {formatSol(s.volume24hSol)} SOL
+            {dmSolUsd != null ? `$${(s.volume24hSol * dmSolUsd).toFixed(2)}` : "—"}
           </span>
         </span>
         <span className="text-ink-600">·</span>
@@ -5880,6 +5901,8 @@ export function DiamondChartView({
   fireNonce?: number;
   onPurchased?: () => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: dcSolUsd } = useSolUsd();
   void onBack; // exits ride the ◆ / tab icons, the chart views' way out
   const seller = bundle.seller;
   const price = bundle.priceSol;
@@ -6058,7 +6081,8 @@ export function DiamondChartView({
                 background: `rgba(${TIERS[l.tier].rgb},0.15)`,
               }}
             >
-              {TIERS[l.tier].short} {l.floor} ◎
+              {TIERS[l.tier].short}{" "}
+              {dcSolUsd != null ? `$${(l.floor * dcSolUsd).toFixed(0)}` : "—"}
             </span>
           ))}
         </div>
@@ -6078,13 +6102,13 @@ export function DiamondChartView({
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
           {TIERS[bundle.tier].short} {serialTag(bundle.serial)}{" "}
           <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal" style={{ color: `rgb(${TIERS[bundle.tier].rgb})` }}>
-            {price} ◎
+            {dcSolUsd != null ? `$${(price * dcSolUsd).toFixed(2)}` : "—"}
           </span>
         </span>
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
           24h Vol{" "}
           <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
-            {s.volume24hSol} ◎
+            {dcSolUsd != null ? `$${(s.volume24hSol * dcSolUsd).toFixed(0)}` : "—"}
           </span>
         </span>
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
@@ -6108,7 +6132,13 @@ export function DiamondChartView({
                 : "bg-ink-800 text-ink-500 cursor-not-allowed"
           )}
         >
-          {purchased ? "Owned ✓" : busy ? "Buying…" : `Buy · ${price} ◎`}
+          {purchased
+            ? "Owned ✓"
+            : busy
+              ? "Buying…"
+              : dcSolUsd != null
+                ? `Buy · $${(price * dcSolUsd).toFixed(2)}`
+                : "Buy"}
         </button>
       </div>
     </div>
@@ -6131,6 +6161,8 @@ function DiamondBuyView({
   onConfirm: () => void | Promise<void>;
   onBack: () => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: dbSolUsd } = useSolUsd();
   const t = TIERS[bundle.tier];
   const rgb = `rgb(${t.rgb})`;
   const price = bundle.priceSol;
@@ -6244,28 +6276,27 @@ function DiamondBuyView({
                   You pay
                 </span>
                 <span className="text-[15px] font-extrabold tabular-nums text-white">
-                  {formatSol(price)}{" "}
-                  <span className="text-ink-400 font-bold">SOL</span>
+                  {dbSolUsd != null ? `$${(price * dbSolUsd).toFixed(2)}` : "—"}
                 </span>
               </div>
               <div className="h-px bg-white/5" />
               <div className="flex items-center justify-between text-[12px]">
                 <span className="text-ink-400">Seller receives</span>
                 <span className="tabular-nums font-semibold text-ink-300">
-                  {formatSol(sellerGets)} SOL
+                  {dbSolUsd != null ? `$${(sellerGets * dbSolUsd).toFixed(2)}` : "—"}
                 </span>
               </div>
               <div className="flex items-center justify-between text-[12px]">
                 <span className="text-ink-400">Platform fee (10%)</span>
                 <span className="tabular-nums font-semibold text-ink-300">
-                  {formatSol(fee)} SOL
+                  {dbSolUsd != null ? `$${(fee * dbSolUsd).toFixed(2)}` : "—"}
                 </span>
               </div>
             </div>
 
             {/* Balance / affordability. */}
             <div className="flex items-center justify-between px-1 text-[12px]">
-              <span className="text-ink-400">Your SOL balance</span>
+              <span className="text-ink-400">Your balance</span>
               {spend.balanceLoading ? (
                 <span className="inline-flex items-center gap-1.5 font-bold text-ink-400">
                   <Loader2 size={12} className="animate-spin" /> Checking…
@@ -6277,15 +6308,17 @@ function DiamondBuyView({
                     canAfford ? "text-ink-200" : "text-rose-400"
                   )}
                 >
-                  {formatSol(spend.solBalance)} SOL
+                  {dbSolUsd != null
+                    ? `$${(spend.solBalance * dbSolUsd).toFixed(2)}`
+                    : "—"}
                 </span>
               )}
             </div>
             {balanceKnown && !canAfford && (
               <p className="px-1 text-[12px] font-semibold text-rose-400">
-                {needed - spend.solBalance < 0.01
-                  ? "You need a little more SOL to complete this purchase."
-                  : `You need ${formatSol(needed - spend.solBalance)} more SOL to buy this.`}
+                {dbSolUsd == null || needed - spend.solBalance < 0.01
+                  ? "You need a little more to complete this purchase."
+                  : `You need $${((needed - spend.solBalance) * dbSolUsd).toFixed(2)} more to buy this.`}
               </p>
             )}
             {error && (
@@ -6324,7 +6357,7 @@ function DiamondBuyView({
             disabled
             className="w-full h-12 rounded-2xl bg-ink-800 text-sm font-extrabold text-rose-300/80 ring-1 ring-inset ring-rose-500/30 cursor-not-allowed"
           >
-            Insufficient SOL
+            Insufficient funds
           </button>
         )}
       </div>
@@ -6344,6 +6377,8 @@ export function NftCard({
   /** Opens the ⋮ actions menu (Post / Quote Post / Send via DM / Pin / Overlay). */
   onMenu: (rect: DOMRect) => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: cardSolUsd } = useSolUsd();
   const t = TIERS[bundle.tier];
   const rgb = `rgb(${t.rgb})`;
   return (
@@ -6405,10 +6440,9 @@ export function NftCard({
             @{bundle.seller.username}
           </span>
           <span className="ml-auto shrink-0 text-[13px] font-extrabold text-white tabular-nums leading-none">
-            {formatSol(bundle.priceSol)}
-            <span className="ml-0.5 text-[9px] font-bold text-ink-400">
-              SOL
-            </span>
+            {cardSolUsd != null
+              ? `$${(bundle.priceSol * cardSolUsd).toFixed(2)}`
+              : "—"}
           </span>
         </div>
         <button

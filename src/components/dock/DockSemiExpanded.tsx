@@ -1238,10 +1238,11 @@ function DockTokenCurveChip({ token }: { token: Tv2TokenData }) {
       ? Math.max(0, Math.min(100, (curveRaised / l.graduationSol) * 100))
       : null;
   if (curvePct == null) return null;
+  const pctLabel = `${curvePct.toFixed(0)}%`;
   return (
     <span
       className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300"
-      title={`${curveRaised?.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL raised on this token's bonding curve — it graduates to a pool at 100%.`}
+      title={`This token's bonding curve is ${pctLabel} of the way to graduation — it graduates to a pool at 100%.`}
       data-testid="dock-semi-header-curve"
     >
       <Flame size={11} className="text-green-400" />
@@ -1722,6 +1723,8 @@ function DockLaunchLinkTiles({
  *  blue tone) and Contract → Solscan, which is the one external link a
  *  pre-sale always has. */
 function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
+  // USD-first: the fill tooltip states dollars at the live rate.
+  const { price: fillSolUsd } = useSolUsd();
   const l = token.launch;
   const raised = token.raisedSol ?? l.raisedSol;
   const pct =
@@ -1741,7 +1744,13 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
           wide
           tone="blue"
           label="Pre-sale fill"
-          desc={`${raised?.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL committed to this pre-sale.`}
+          desc={
+            fillSolUsd != null && raised != null
+              ? `$${Math.round(raised * fillSolUsd).toLocaleString()} of $${Math.round(
+                  l.graduationSol * fillSolUsd
+                ).toLocaleString()} committed to this pre-sale.`
+              : "Committed funds toward this pre-sale's fixed target."
+          }
           count={`${pct.toFixed(0)}%`}
           icon={<Flame size={14} />}
         />
@@ -2476,6 +2485,9 @@ const PRESALE_RING_MAX = 168;
 const PRESALE_RING_PAD = 12;
 
 function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; bare?: boolean }) {
+  // USD-first: raise figures stated in dollars at the live rate ("—"
+  // while it's down); the SOL amounts stay untouched underneath.
+  const { price: raiseSolUsd } = useSolUsd();
   const l = token.launch;
   const raised = token.raisedSol ?? l.raisedSol ?? 0;
   const goal = l.graduationSol > 0 ? l.graduationSol : null;
@@ -2532,10 +2544,12 @@ function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; ba
             className="text-[26px] font-extrabold leading-none tabular-nums text-white"
             style={{ textShadow: "0 0 16px rgba(59,130,246,0.45)" }}
           >
-            {raised.toFixed(2)}
+            {raiseSolUsd != null
+              ? `$${Math.round(raised * raiseSolUsd).toLocaleString()}`
+              : "—"}
           </span>
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-300">
-            SOL
+            raised
           </span>
         </div>
         {/* Goal / still-needed: was a 2-column stacked label-over-value
@@ -2548,7 +2562,9 @@ function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; ba
               Goal
             </span>
             <span className="text-[12px] font-extrabold tabular-nums text-ink-200">
-              {goal ? `${goal.toFixed(0)} SOL` : "—"}
+              {goal && raiseSolUsd != null
+                ? `$${Math.round(goal * raiseSolUsd).toLocaleString()}`
+                : "—"}
             </span>
           </div>
           <div className="flex items-baseline gap-1.5">
@@ -2556,7 +2572,9 @@ function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; ba
               Still needed
             </span>
             <span className="text-[12px] font-extrabold tabular-nums text-blue-200">
-              {remaining != null ? `${remaining.toFixed(0)} SOL` : "—"}
+              {remaining != null && raiseSolUsd != null
+                ? `$${Math.round(remaining * raiseSolUsd).toLocaleString()}`
+                : "—"}
             </span>
           </div>
         </div>
@@ -2640,7 +2658,7 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
           value={l.kind === "max" ? "Sigma Pre-sale" : "Fair"}
           title={
             l.kind === "max"
-              ? "Sigma Pre-sale: the raise fills a fixed SOL target before the token trades."
+              ? "Sigma Pre-sale: the raise fills a fixed funding target before the token trades."
               : "Fair launch: the curve is live from mint."
           }
         />
@@ -2708,7 +2726,6 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
   const { price: solUsd } = useSolUsd();
   const isMaxCap = fee.mode === "maxCap";
   const amount = isMaxCap ? fee.maxCapSol : fee.exactFeeSol;
-  const usd = (Number.isFinite(amount) ? amount : 0) * (solUsd ?? 0);
   const patch = (p: Partial<PriorityFeeConfig>) =>
     setPriorityFee({ ...fee, ...p });
 
@@ -2784,7 +2801,7 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
         <div className="mb-1 flex items-baseline justify-between">
           <span className={LABEL}>{isMaxCap ? "Max cap" : "Exact fee"}</span>
           <span className="text-[11.5px] font-bold tabular-nums text-ink-400">
-            ~${usd.toFixed(2)}
+            {solUsd == null ? "live price pending" : ""}
           </span>
         </div>
         <div className="flex items-stretch gap-1.5">
@@ -2811,17 +2828,23 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
               type="number"
               inputMode="decimal"
               min={0}
-              step={0.001}
-              value={Number.isFinite(amount) ? amount : ""}
+              step={0.01}
+              value={
+                solUsd != null && Number.isFinite(amount)
+                  ? Number((amount * solUsd).toFixed(2))
+                  : ""
+              }
               onChange={(e) => {
-                const v = parseFloat(e.target.value) || 0;
+                if (solUsd == null || solUsd <= 0) return;
+                const v = (parseFloat(e.target.value) || 0) / solUsd;
                 patch(isMaxCap ? { maxCapSol: v } : { exactFeeSol: v });
               }}
-              className="min-w-0 flex-1 bg-transparent text-[14px] font-bold text-white focus:outline-none"
-              placeholder="0.00"
+              disabled={solUsd == null}
+              className="min-w-0 flex-1 bg-transparent text-[14px] font-bold text-white focus:outline-none disabled:opacity-50"
+              placeholder={solUsd == null ? "—" : "0.00"}
             />
             <span className="shrink-0 text-[11px] font-bold uppercase text-ink-500">
-              SOL
+              USD
             </span>
           </div>
         </div>
@@ -3643,7 +3666,9 @@ function DockDevAuditBody({
       <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-audit-diamond-detail">
         <BackHeader
           title={`${tm.label} ${serialTag(b.serial)}`}
-          sub={`listed by ${creatorName} · ${formatSol(b.priceSol)} SOL`}
+          sub={`listed by ${creatorName}${
+            solUsd != null ? ` · $${(b.priceSol * solUsd).toFixed(2)}` : ""
+          }`}
         />
         <div className="flex min-h-0 flex-1 flex-col">
           <DockDiamondChartView
@@ -5499,7 +5524,7 @@ function DockTokenSemiRedesign({
         );
         if (tokensIn <= 0n) {
           sayBolt(
-            `Can't size a ${solAmount} SOL sell of $${l.ticker} right now.`
+            `Can't size that sell of $${l.ticker} right now.`
           );
           return;
         }

@@ -43,6 +43,7 @@ import {
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
 import { Sparkline } from "@/components/streams/Sparkline";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // ── Compact market model (drawer-local; the full LivePredictionCardData is far
 //    heavier than this surface needs). Yes-probability 0..100. ──
@@ -418,6 +419,9 @@ function DexTokenDetail({
 }) {
   // Real fixture tokens represent graduated tokens → AMM route.
   const trade = useTokenTrade({ mint: token.address, phase: "graduated" });
+  // USD-first (founder 2026-08-23): amounts are typed in dollars; the SOL
+  // leg is sized at the live rate and fails closed without it.
+  const { price: drawerSolUsd } = useSolUsd();
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
@@ -425,19 +429,24 @@ function DexTokenDetail({
   const [pinned, setPinned] = useState(false);
   const up = token.change24h >= 0;
 
-  const buyChips = ["0.1", "0.5", "1", "2"];
-  // Sell is denominated in SOL-WORTH. We can't read the wallet's token balance
-  // in this pass, so %-of-holdings chips would be misleading; tokensForSol()
-  // converts this SOL amount → raw tokens for the sell, keeping units correct.
-  const sellChips = ["0.25", "0.5", "1"];
+  const buyChips = ["20", "50", "100", "250"];
+  // Sell is denominated in USD-WORTH. We can't read the wallet's token
+  // balance in this pass, so %-of-holdings chips would be misleading;
+  // dollars → SOL at the live rate → tokensForSol() keeps units correct.
+  const sellChips = ["25", "50", "100"];
 
   async function execute() {
     setStatus(null);
-    const amt = parseFloat(amount);
-    if (!amt || amt <= 0) {
+    const usdAmt = parseFloat(amount);
+    if (!usdAmt || usdAmt <= 0) {
       setStatus("Enter an amount.");
       return;
     }
+    if (drawerSolUsd == null || drawerSolUsd <= 0) {
+      setStatus("Live price unavailable — try again in a moment.");
+      return;
+    }
+    const amt = usdAmt / drawerSolUsd;
     if (!trade.configured) {
       setStatus("Trading goes live when the Sigma DEX launches.");
       return;
@@ -514,10 +523,10 @@ function DexTokenDetail({
           value={amount}
           onChange={(e) => setAmount(decimalOnly(e.target.value))}
           inputMode="decimal"
-          placeholder={side === "buy" ? "Amount in SOL" : "SOL worth to sell"}
+          placeholder={side === "buy" ? "Amount in USD" : "USD worth to sell"}
           className="h-11 w-full rounded-xl border border-ink-700 bg-ink-950 px-3 text-[14px] font-semibold text-white placeholder:text-ink-500 focus:border-green-400/50 focus:outline-none"
         />
-        <span className="shrink-0 text-[12px] font-bold text-ink-400">SOL</span>
+        <span className="shrink-0 text-[12px] font-bold text-ink-400">USD</span>
       </div>
       <div className="mt-2 flex gap-1.5">
         {(side === "buy" ? buyChips : sellChips).map((c) => (
@@ -527,7 +536,7 @@ function DexTokenDetail({
             onClick={() => setAmount(c)}
             className="flex-1 rounded-lg bg-ink-800 py-1.5 text-[12px] font-bold text-ink-300 ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 hover:text-white"
           >
-            {c}
+            ${c}
           </button>
         ))}
       </div>

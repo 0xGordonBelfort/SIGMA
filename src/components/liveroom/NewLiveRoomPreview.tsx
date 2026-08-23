@@ -1763,7 +1763,7 @@ export function NewLiveRoomPreview({
         );
         if (tokensIn <= 0n) {
           sayBolt(
-            `Can't size a ${solAmount} SOL sell of $${token.ticker} right now.`
+            `Can't size that sell of $${token.ticker} right now.`
           );
           setBoltArmKey(null);
           return;

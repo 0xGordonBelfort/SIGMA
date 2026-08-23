@@ -186,6 +186,7 @@ import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 // THE shared callouts reader — the same hook the trade view and every other
 // callout surface uses. See the panel's note on why this is not a local fetch.
 import { useTv2CalloutsFeed } from "@/components/launchpad/tradeViewV2/useTv2Tables";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export type ContentMode =
   | "video"
@@ -351,7 +352,11 @@ function HostTradeBubbles({
                   ? "border-green-300/70 bg-green-500/85 text-black"
                   : "border-rose-300/70 bg-rose-500/85 text-black"
               )}
-              aria-label={`${buy ? "Buy" : "Sell"} ${t.sol.toFixed(3)} SOL`}
+              aria-label={`${buy ? "Buy" : "Sell"}${
+                t.usd != null
+                  ? ` $${t.usd.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                  : ""
+              }`}
             >
               {buy ? "+" : "−"}
             </span>
@@ -361,12 +366,10 @@ function HostTradeBubbles({
                 data-testid="trade-bubble-tooltip"
                 className="absolute bottom-full left-1/2 mb-1 -translate-x-1/2 whitespace-nowrap rounded-lg border border-ink-700 bg-black/95 px-2 py-1 text-[10px] font-bold text-white shadow-xl"
               >
-                {buy ? "Buy" : "Sell"} {t.sol.toFixed(3)} SOL
-                {t.usd != null && (
-                  <span className="ml-1 text-ink-400">
-                    (${t.usd.toLocaleString(undefined, { maximumFractionDigits: 2 })})
-                  </span>
-                )}
+                {buy ? "Buy" : "Sell"}{" "}
+                {t.usd != null
+                  ? `$${t.usd.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                  : "—"}
               </div>
             )}
           </div>
@@ -1453,7 +1456,7 @@ export const DRAWER_PINNED: PinnedItem[] = [
     title: "$ANCR",
     sub: "Anchor Harbor · ends in 2d",
     pct: 62,
-    raised: "312/500 SOL",
+    raised: "$46K/$75K",
     creator: "anchorharbor",
   },
   {
@@ -4735,12 +4738,12 @@ function TokenTradesPanel({
   const r = seededStream(token.mint + "trades", Math.max(n, 1) * 3);
   const trades = (DEMO_MODE ? TRADE_WALLET_SEEDS : []).map((s, i) => {
     const buy = r[i] > 0.42;
-    const sol = +(0.2 + r[i + n] * 12).toFixed(2);
-    const usd = Math.round(sol * 168); // ~SOL price
+    // USD-first: the fixture generates DOLLARS directly — the old
+    // hardcoded ~168 SOL rate is gone with the SOL display.
+    const usd = Math.round(30 + r[i + n] * 2000);
     return {
       wallet: fakeWallet(`${token.mint}-${s}`),
       buy,
-      sol,
       usd,
       secs: i * 7 + Math.round(r[i + 2 * n] * 6) + 2,
     };
@@ -4787,9 +4790,6 @@ function TokenTradesPanel({
               </div>
               <div className="shrink-0 text-right leading-tight">
                 <span className="block text-[13px] font-extrabold tabular-nums text-white">
-                  {t.sol} SOL
-                </span>
-                <span className="block text-[10px] tabular-nums text-ink-500">
                   {fmtUsdCompact(t.usd)}
                 </span>
               </div>
@@ -6608,6 +6608,9 @@ export function ChartSurface({
      descriptive lives in the accessible name.
      ⚠️ The name says WHEN, never "filled at". There is no fill price to state:
      y is the value this chart was drawing at that time, nothing more. */
+  // USD-first: mark labels state dollars at the live rate; the figure
+  // is omitted (never guessed) while the oracle is down.
+  const { price: markSolUsd } = useSolUsd();
   const chartTradeMarks = useMemo(
     () =>
       (tradeMarks ?? []).map((m, i) => ({
@@ -6619,7 +6622,11 @@ export function ChartSurface({
         fill: { solIn: m.solIn, ticker: m.ticker, simulated: m.simulated },
         label: `${m.simulated ? "Sample " : ""}${
           m.side === "buy" ? "buy" : "sell"
-        } marker — ${String(Number(m.solIn.toFixed(4)))} SOL of $${m.ticker}${
+        } marker — ${
+          markSolUsd != null
+            ? `$${String(Number((m.solIn * markSolUsd).toFixed(2)))} of `
+            : ""
+        }$${m.ticker}${
           m.simulated
             ? ". A demo token: no transaction was created and nothing was charged."
             : m.signature
@@ -6627,7 +6634,7 @@ export function ChartSurface({
               : "."
         } Placed at the time of the trade.`,
       })),
-    [tradeMarks]
+    [tradeMarks, markSolUsd]
   );
 
   /* ⚠️ THE HEADER-SLIDE MACHINERY IS GONE (founder 2026-08-16).

@@ -188,6 +188,7 @@ import { MaxOrb } from "@/components/max/MaxOrb";
 import { isMaxAI } from "@/lib/max/identity";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   DecksDrawer,
   type DeckLoadTarget,
@@ -4936,6 +4937,8 @@ function VideoView({
    *  in-drawer pinned-presale chip taps. */
   onOpenPresaleModal?: (launch: FakePumpMaxLaunch) => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: chipSolUsd } = useSolUsd();
   const handleUnpinPost = setPinnedPosts && spoof?.pinnedPosts
     ? (postId: string) =>
         setPinnedPosts!(
@@ -5482,7 +5485,9 @@ function VideoView({
                         </span>
                       </div>
                       <div className="text-[11px] text-blue-200/90 leading-snug tabular-nums font-semibold">
-                        {launch.raisedSol.toFixed(1)} / 60 SOL
+                        {chipSolUsd != null
+                          ? `$${Math.round(launch.raisedSol * chipSolUsd).toLocaleString()} / $${Math.round(60 * chipSolUsd).toLocaleString()}`
+                          : "— / —"}
                         <span className="text-ink-500 font-normal mx-1.5">·</span>
                         <span className="text-blue-300">{pct}%</span>
                       </div>
@@ -6688,6 +6693,8 @@ type LiveTrade = {
 const TRADE_FEED_CAP = 8;
 
 function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: tapeSolUsd } = useSolUsd();
   const [trades, setTrades] = useState<LiveTrade[]>(() =>
     seedTrades(token.address, TRADE_FEED_CAP)
   );
@@ -6783,7 +6790,7 @@ function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
               }}
             >
               {isBuy ? "+" : "-"}
-              {t.amount.toFixed(2)} SOL
+              {tapeSolUsd != null ? `$${(t.amount * tapeSolUsd).toFixed(0)}` : "—"}
             </span>
           );
         })}
@@ -12431,6 +12438,8 @@ function PinnedPresaleChipCard({
    *  omitted (audio surface). */
   onOverlay?: (launch: FakePumpMaxLaunch) => void;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: pmSolUsd } = useSolUsd();
   const pct = Math.min(
     100,
     (launch.raisedSol / PUMP_MAX_MAX_RAISE_SOL) * 100
@@ -12488,7 +12497,9 @@ function PinnedPresaleChipCard({
               </span>
             </div>
             <div className="text-[11px] text-blue-200/90 leading-snug tabular-nums font-semibold">
-              {launch.raisedSol.toFixed(1)} / {PUMP_MAX_MAX_RAISE_SOL} SOL
+              {pmSolUsd != null
+                ? `$${Math.round(launch.raisedSol * pmSolUsd).toLocaleString()} / $${Math.round(PUMP_MAX_MAX_RAISE_SOL * pmSolUsd).toLocaleString()}`
+                : "— / —"}
               <span className="text-ink-500 font-normal mx-1.5">·</span>
               <span className="text-blue-300">{Math.round(pct)}%</span>
             </div>
@@ -14612,6 +14623,8 @@ function TickerMode({
   /** Active view mode — drives which action buttons render. */
   viewMode: ViewMode;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: nftSolUsd } = useSolUsd();
   const [query, setQuery] = useState("");
   const [showResults, setShowResults] = useState(false);
   // Real Sigma launches (LIVE curve + GRADUATED AMM) — the only mints
@@ -14750,7 +14763,9 @@ function TickerMode({
                 {selectedCollection.name}
               </span>
               <span className="text-[11px] text-ink-200/80 tabular-nums shrink-0 ml-auto">
-                ◎ {selectedCollection.floorPriceSol.toFixed(2)}
+                {nftSolUsd != null
+                  ? `$${(selectedCollection.floorPriceSol * nftSolUsd).toFixed(2)}`
+                  : "—"}
               </span>
             </div>
             <button
@@ -14890,7 +14905,9 @@ function TickerMode({
                                 {c.name}
                               </span>
                               <span className="text-[11px] text-ink-300 tabular-nums shrink-0">
-                                ◎ {c.floorPriceSol.toFixed(2)}
+                                {nftSolUsd != null
+                                  ? `$${(c.floorPriceSol * nftSolUsd).toFixed(2)}`
+                                  : "—"}
                               </span>
                             </button>
                           </li>
@@ -15217,7 +15234,9 @@ function TickerMode({
                     Floor
                   </div>
                   <div className="text-[13px] font-extrabold text-white tabular-nums">
-                    ◎ {selectedCollection.floorPriceSol.toFixed(2)}
+                    {nftSolUsd != null
+                      ? `$${(selectedCollection.floorPriceSol * nftSolUsd).toFixed(2)}`
+                      : "—"}
                   </div>
                 </div>
                 <div>
@@ -15225,7 +15244,9 @@ function TickerMode({
                     Vol All
                   </div>
                   <div className="text-[13px] font-extrabold text-white tabular-nums">
-                    ◎ {formatCompactUsd(selectedCollection.volumeAllSol)}
+                    {nftSolUsd != null
+                      ? `$${formatCompactUsd(selectedCollection.volumeAllSol * nftSolUsd).replace(/^\$/, "")}`
+                      : "—"}
                   </div>
                 </div>
                 <div>
@@ -15677,6 +15698,13 @@ function TradeSheet({
   const numeric = Number(amount);
   const isBuy = side === "buy";
   const decimals = position?.decimals ?? 6;
+  // USD-first (founder 2026-08-23): the BUY amount is typed in dollars;
+  // the SOL leg is sized at the live rate and fails closed without it.
+  const { price: sheetSolUsd } = useSolUsd();
+  const buySol =
+    isBuy && sheetSolUsd != null && sheetSolUsd > 0
+      ? numeric / sheetSolUsd
+      : null;
 
   // Max: buy = SOL balance minus the fee buffer; sell = full position.
   // The buffer is sized from the ACTIVE preset's execution plan (tip +
@@ -15695,7 +15723,7 @@ function TradeSheet({
     Number.isFinite(numeric) &&
     numeric > 0 &&
     (isBuy
-      ? maxBuy === null || numeric <= maxBuy
+      ? buySol != null && (maxBuy === null || buySol <= maxBuy)
       : position !== null && sellRaw > 0n && sellRaw <= position.raw);
 
   /** input → confirm. Kicks off the spot estimate in the background;
@@ -15707,8 +15735,12 @@ function TradeSheet({
     void (async () => {
       try {
         if (isBuy) {
-          // SOL → tokens at the active venue's spot price.
-          const rawOut = await trade.tokensForSol(numeric);
+          // Dollars → SOL → tokens at the active venue's spot price.
+          if (buySol == null) {
+            setEstOut("");
+            return;
+          }
+          const rawOut = await trade.tokensForSol(buySol);
           setEstOut(
             rawOut > 0n ? `≈ ${rawToUiString(rawOut, decimals)} ${launch.ticker}` : ""
           );
@@ -15717,7 +15749,11 @@ function TradeSheet({
           const perSol = await trade.tokensForSol(1);
           if (perSol > 0n) {
             const sol = Number(sellRaw) / Number(perSol);
-            setEstOut(Number.isFinite(sol) ? `≈ ${sol.toFixed(4)} SOL` : "");
+            setEstOut(
+              Number.isFinite(sol) && sheetSolUsd != null
+                ? `≈ $${(sol * sheetSolUsd).toFixed(2)}`
+                : ""
+            );
           } else {
             setEstOut("");
           }
@@ -15764,7 +15800,13 @@ function TradeSheet({
             });
           }
         }
-        result = await trade.buy(numeric, slippagePct, { referrer });
+        if (buySol == null) {
+          throw new TxError({
+            message: "Live price unavailable — try again in a moment.",
+            code: "NO_LIVE_PRICE",
+          });
+        }
+        result = await trade.buy(buySol, slippagePct, { referrer });
       } else {
         result = await trade.sell(sellRaw, slippagePct, { referrer });
       }
@@ -15906,7 +15948,7 @@ function TradeSheet({
             <div className="flex justify-between text-ink-200">
               <span>You {isBuy ? "pay" : "sell"}</span>
               <span className="font-bold text-white tabular-nums">
-                {amount} {isBuy ? "SOL" : launch.ticker}
+                {isBuy ? `$${amount}` : `${amount} ${launch.ticker}`}
               </span>
             </div>
             <div className="flex justify-between text-ink-200">
@@ -15966,27 +16008,32 @@ function TradeSheet({
               onChange={(e) => setAmount(tradeDecimalOnly(e.target.value))}
               inputMode="decimal"
               autoFocus
-              placeholder={isBuy ? "Amount in SOL" : `${launch.ticker} to sell`}
+              placeholder={isBuy ? "Amount in USD" : `${launch.ticker} to sell`}
               className="h-11 w-full min-w-0 rounded-xl bg-black/40 border border-white/15 px-3 text-white text-sm font-semibold placeholder:text-ink-400 focus:outline-none focus:border-green-400/60 transition"
             />
             <span className="shrink-0 text-[11px] font-bold text-ink-300 w-10 text-center">
-              {isBuy ? "SOL" : launch.ticker.slice(0, 6)}
+              {isBuy ? "USD" : launch.ticker.slice(0, 6)}
             </span>
             <button
               type="button"
               onClick={() => {
                 if (isBuy) {
-                  // FLOOR to 4dp — toFixed rounds half-up, which can
-                  // push the filled amount ABOVE maxBuy and instantly
-                  // trip the "Not enough SOL" validation on the
-                  // user's own Max tap.
-                  if (maxBuy !== null && maxBuy > 0)
-                    setAmount(String(Math.floor(maxBuy * 1e4) / 1e4));
+                  // FLOOR in DOLLARS — flooring then dividing by the
+                  // same live rate always lands ≤ maxBuy, so the Max
+                  // tap can never trip its own validation.
+                  if (maxBuy !== null && maxBuy > 0 && sheetSolUsd != null)
+                    setAmount(
+                      String(Math.floor(maxBuy * sheetSolUsd * 100) / 100)
+                    );
                 } else if (maxSell > 0) {
                   setAmount(String(maxSell));
                 }
               }}
-              disabled={isBuy ? maxBuy === null || maxBuy <= 0 : maxSell <= 0}
+              disabled={
+                isBuy
+                  ? maxBuy === null || maxBuy <= 0 || sheetSolUsd == null
+                  : maxSell <= 0
+              }
               className="shrink-0 h-11 px-3 rounded-xl bg-white/10 border border-white/15 text-[11px] font-extrabold text-ink-200 hover:text-white transition disabled:opacity-40"
             >
               Max
@@ -15995,7 +16042,15 @@ function TradeSheet({
           {/* Honest balance line — real wallet reads, "—" while loading. */}
           <div className="text-[10px] text-ink-400 tabular-nums">
             {isBuy
-              ? `Balance: ${solBalance !== null ? `${solBalance.toFixed(4)} SOL` : "—"} · keeps ${feeBuffer.toFixed(4)} SOL for fees`
+              ? `Balance: ${
+                  solBalance !== null && sheetSolUsd != null
+                    ? `$${(solBalance * sheetSolUsd).toFixed(2)}`
+                    : "—"
+                } · keeps ${
+                  sheetSolUsd != null
+                    ? `$${(feeBuffer * sheetSolUsd).toFixed(2)}`
+                    : "a small amount"
+                } for fees`
               : `Balance: ${position !== null ? `${position.ui.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${launch.ticker}` : "—"}`}
           </div>
           {amount !== "" && !amountValid && (
@@ -16003,7 +16058,9 @@ function TradeSheet({
               {numeric <= 0 || !Number.isFinite(numeric)
                 ? "Enter an amount above 0."
                 : isBuy
-                  ? "Not enough SOL (fee buffer included)."
+                  ? sheetSolUsd == null
+                    ? "Live price unavailable — try again in a moment."
+                    : "Not enough funds (fee buffer included)."
                   : `Exceeds your ${launch.ticker} balance.`}
             </div>
           )}

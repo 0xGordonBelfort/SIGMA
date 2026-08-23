@@ -143,11 +143,6 @@ function fmtUsd(n: number): string {
 }
 // Token amount for a USD value: majors / stables (price ≥ $1) show up to 3
 // decimals; cheap SPL tokens show whole numbers with thousands separators.
-function fmtTokenAmount(n: number, t: PayToken): string {
-  return t.priceUsd >= 1
-    ? n.toLocaleString(undefined, { maximumFractionDigits: 3 })
-    : Math.round(n).toLocaleString();
-}
 
 export interface SuperChatSend {
   amountUsd: number;
@@ -181,7 +176,6 @@ export function SuperChatModal({
   const isCharity = recipient === "charity";
   const isSol = token.id === "SOL";
   // How many of the selected token cover this USD tip.
-  const tokenAmount = amount / token.priceUsd;
   // Diamonds: 1 per $1, awarded to EACH side (1:1 sender ↔ creator split).
   const diamonds = Math.max(1, Math.round(amount));
   const creatorReceives = amount * (CREATOR_PCT / 100);
@@ -192,12 +186,12 @@ export function SuperChatModal({
   const wallet = useSigmaWallet();
   const balanceUsd = token.balance * token.priceUsd;
   const insufficient = amount > balanceUsd;
-  const balanceLabel = `${fmtTokenAmount(token.balance, token)} ${token.ticker}`;
+  // USD-first (founder 2026-08-23): balances and the CTA speak dollars
+  // for EVERY pay token — the token leg settles underneath.
+  const balanceLabel = `${fmtUsd(balanceUsd)} in ${token.ticker}`;
 
-  // SOL settles token-denominated ("Send 0.5 SOL"); USDC + SPL tokens show the
-  // USD value + ticker ("Send $20 USDC" / "Send $20 SIGMA").
   const payLabel = isSol
-    ? `Send ${fmtTokenAmount(tokenAmount, token)} SOL`
+    ? `Send ${fmtUsd(amount)} in SOL`
     : `Send ${fmtUsd(amount)} ${token.ticker}`;
 
   const submit = () => {
@@ -282,9 +276,7 @@ export function SuperChatModal({
               {fmtUsd(amount)}
             </div>
             <div className="mt-1.5 text-[11px] uppercase tracking-widest text-ink-400 font-bold">
-              {token.id === "USDC"
-                ? "USDC"
-                : `≈ ${fmtTokenAmount(tokenAmount, token)} ${token.ticker}`}
+              {token.id === "USDC" ? "USDC" : `paid in ${token.ticker}`}
             </div>
 
             {/* Diamond reward preview — 1:1 to sender + creator. */}
@@ -507,7 +499,7 @@ export function SuperChatModal({
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-[12px] font-bold text-ink-200 tabular-nums">
-                      {fmtTokenAmount(t.balance, t)}
+                      {fmtUsd(t.balance * t.priceUsd)}
                     </div>
                     <div className="text-[10px] text-ink-500">{t.ticker}</div>
                   </div>
