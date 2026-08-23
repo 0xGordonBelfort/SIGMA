@@ -4500,7 +4500,9 @@ export function PoolCard({
    value there, the same honesty rule the token trade marks carry: the mark
    states WHEN and lets the chart say where it was drawing. Consecutive marks
    nudge left a few px purely so they don't paint on top of each other. */
-function MarketBetView({
+/** Exported (dock semi Predictions variant, 2026-08-22): the semi-expanded
+ *  market modal mounts this SAME binary bet surface in its chart slot. */
+export function MarketBetView({
   market,
   marks,
   onBack,

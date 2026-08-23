@@ -37,6 +37,7 @@
 // figure the payload does not carry, never a guess.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { Flame, Heart, Megaphone, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
@@ -57,7 +58,6 @@ import {
   tv2Ago,
   type Tv2TokenData,
 } from "@/components/launchpad/tradeViewV2/tokenContext";
-import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
 import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
 import { SplitRow } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import {
@@ -77,7 +77,10 @@ import {
   type TraderRow,
 } from "@/components/prediction-markets/PredictionPageRightRail";
 import type { BuyFormSuccessPayload } from "@/components/prediction-markets/PredictionBuyForm";
-import { PredictionPriceChart } from "@/components/prediction-markets/PredictionPriceChart";
+import type {
+  DeckBetMark,
+  DeckMarket,
+} from "@/components/liveroom/decks/DecksDrawer";
 import type {
   CardActivityPreview,
   LivePredictionCardData,
@@ -124,6 +127,45 @@ import {
 } from "./semiShared";
 
 type ReactionSource = ReturnType<typeof makeReactionSource>;
+
+/** The live room's binary bet surface (DecksDrawer.MarketBetView — dual
+ *  YES/NO probability lines, the tags riding the line ends, the timeframe
+ *  cycle, bet marks, the creator strip). Dynamic, ssr:false — DecksDrawer is
+ *  the room's heavy client bundle and sits behind ContentSlot, the same
+ *  import discipline the token view keeps for ChartSurface. */
+const DockMarketBetView = dynamic(
+  () =>
+    import("@/components/liveroom/decks/DecksDrawer").then((m) => ({
+      default: m.MarketBetView,
+    })),
+  { ssr: false }
+);
+
+/** LivePredictionCardData → the room's DeckMarket (the σ drawer's own
+ *  adapter, lifted): YES% from the Yes outcome, the YES series from the
+ *  bundled chartSeries, closes-in in days, the author as creator. */
+function marketToDeckMarket(m: LivePredictionCardData, outcomes: LivePredictionCardOutcome[]): DeckMarket {
+  const yes = outcomes.find((o) => o.label.toUpperCase() === "YES") ?? outcomes[0];
+  const yesPct = yes ? Math.round(Number(yes.currentPrice) * 100) : 50;
+  const yesSeries = (m.chartSeries ?? []).find((s) => s.outcomeId === yes?.id);
+  const series = yesSeries?.points?.length
+    ? [...yesSeries.points.map((pt) => Math.round(Number(pt.price) * 100)), yesPct]
+    : [yesPct, yesPct];
+  const days = Math.max(
+    0,
+    Math.round((new Date(m.closesAt).getTime() - Date.now()) / 86_400_000)
+  );
+  return {
+    id: m.id,
+    question: m.question,
+    category: m.category,
+    yesPct,
+    volumeUsd: Number(m.volumeUsdc) || 0,
+    closesIn: days === 0 ? "today" : `${days}d`,
+    series,
+    creator: m.createdBy?.username ?? "creator",
+  };
+}
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
 
@@ -353,8 +395,15 @@ export function DockMarketSemiRedesign({
   }, [market.id]);
   const { yes, no } = yesNo(localOutcomes);
   const yesPrice = priceOf(yes);
-  const yesPct = yesPrice != null ? Math.round(yesPrice * 100) : null;
   const closesIn = fmtUntil(market.closesAt);
+  // The room's DeckMarket view of this market (re-derived as prices move) +
+  // the bolt's bets as the surface's marks.
+  const deckMarket = useMemo(
+    () => marketToDeckMarket(market, localOutcomes),
+    [market, localOutcomes]
+  );
+  const [betMarks, setBetMarks] = useState<DeckBetMark[]>([]);
+  useEffect(() => setBetMarks([]), [market.id]);
 
   // Creator = the market author (the REAL createdBy from /open; null on
   // payloads that don't carry it — the header then shows no handle line).
@@ -689,6 +738,10 @@ export function DockMarketSemiRedesign({
         simulated: true,
         origin: boltBurstOrigin(),
       });
+      setBetMarks((prev) => {
+        const mark: DeckBetMark = { side: side === "YES" ? "yes" : "no", at: Date.now(), sol: quickBuy.amountSol, simulated: true };
+        return [...prev, mark].slice(-12);
+      });
       sayBolt(
         `Sample: ${stakeUsd != null ? `$${stakeUsd.toFixed(0)}` : `◎${quickBuy.amountSol}`} on ${side} @ ${outcomePct(outcome)} — demo market, nothing charged.`
       );
@@ -732,6 +785,10 @@ export function DockMarketSemiRedesign({
         solIn: quickBuy.amountSol,
         diamonds: market.diamondReward ?? null,
         origin: boltBurstOrigin(),
+      });
+      setBetMarks((prev) => {
+        const mark: DeckBetMark = { side: side === "YES" ? "yes" : "no", at: Date.now(), sol: quickBuy.amountSol };
+        return [...prev, mark].slice(-12);
       });
       sayBolt(
         `Bet $${j.bet?.stakeUsdc ?? Math.round(stakeUsd)} on ${side} @ ${
@@ -940,34 +997,10 @@ export function DockMarketSemiRedesign({
       {/* ── The band (shared block): YES-probability bar · ⇄ · YES / NO. */}
       <SemiBand
         left={
-          <div
-            className="ml-5 flex min-w-0 max-w-[250px] flex-1 items-center gap-2.5"
-            data-testid="dock-semi-market-odds-bar"
-            title={`Yes ${outcomePct(yes)} · No ${outcomePct(no)}`}
-          >
-            <div className="min-w-0 flex-1">
-              <BondingCurveBar
-                seed={market.id}
-                metrics={null}
-                progress={yesPct ?? 0}
-                showPercent
-                sparkler
-                // A probability isn't a raise: no milestone bursts.
-                milestoneBursts={false}
-                loop={false}
-                portalBursts={false}
-                percentClassName="w-12 shrink-0 text-right text-[14px] font-bold tabular-nums text-white"
-                barClassName="rounded-full h-[11px] border-transparent bg-[#242824]"
-                fillStyle={{
-                  background:
-                    "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
-                }}
-              />
-            </div>
-            <span className="shrink-0 text-[11px] font-extrabold uppercase tracking-wide text-green-300">
-              Yes
-            </span>
-          </div>
+          // No bonding / probability bar here (founder: market metrics don't
+          // apply) — the slot stays so the ⇄ + YES/NO cluster keeps the
+          // token band's right-aligned geometry.
+          <div className="ml-5 min-w-0 flex-1" aria-hidden />
         }
         right={
           <>
@@ -1016,11 +1049,13 @@ export function DockMarketSemiRedesign({
                       title={m === "YES" ? "Lightning bolt bets Yes" : "Lightning bolt bets No"}
                       className={cn(
                         SEMI_PAIR_BTN,
-                        active
-                          ? m === "YES"
-                            ? "bg-green-500/[0.16] text-green-300"
-                            : "bg-rose-500/[0.16] text-rose-300"
-                          : "bg-ink-800/60 text-ink-400 hover:text-white"
+                        m === "YES"
+                          ? active
+                            ? "bg-green-500/[0.22] text-green-200 ring-1 ring-green-400/50"
+                            : "bg-green-500/[0.09] text-green-300/80 hover:bg-green-500/[0.16] hover:text-green-200"
+                          : active
+                            ? "bg-orange-500/[0.22] text-orange-200 ring-1 ring-orange-400/50"
+                            : "bg-orange-500/[0.09] text-orange-300/80 hover:bg-orange-500/[0.16] hover:text-orange-200"
                       )}
                     >
                       {m}
@@ -1035,14 +1070,15 @@ export function DockMarketSemiRedesign({
 
       {/* ── 3. The chart box (shared block): the binary price line + drawers. */}
       <SemiChartBox>
-        <div className="flex min-h-0 flex-1 flex-col p-2" data-testid="dock-semi-market-chart">
-          <PredictionPriceChart
-            key={market.slug}
-            slug={market.slug}
-            fallbackOutcomes={localOutcomes}
-            fallbackSeries={market.chartSeries}
-            dense
-            fill
+        {/* The live room's binary bet surface (founder): dual YES/NO lines,
+            tags on the line ends, timeframe cycle, the bolt's bets as marks,
+            the creator strip — mounted whole, keyed by market. */}
+        <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-market-chart">
+          <DockMarketBetView
+            key={market.id}
+            market={deckMarket}
+            marks={betMarks}
+            onBack={() => {}}
           />
         </div>
 
