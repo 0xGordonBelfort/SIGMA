@@ -4499,12 +4499,15 @@ function DockAuditTab({
     stats && totalActors > 0 ? (stats.buyers / totalActors) * 100 : null;
   const empty = !loading && totalTrades === 0;
 
-  // PRE-SALE tokenomics — the sigma-launchpad program's OWN constants
-  // (constants.rs / claim_presale): 1B fixed supply (mint authority revoked
-  // at create), backers split the 793.1M curve pool pro-rata at graduation
-  // (79.3%), 206.9M is LP-reserved and seeded into the Sigma DEX as locked
-  // liquidity (20.7%), and the team/Sigma hold ZERO supply — revenue is the
-  // 1.30% trade fee (0.45% creator · 0.15% referral · 0.70% Sigma).
+  // PRE-SALE tokenomics — the ACTUAL contract (sigma-launchpad-bigred, the
+  // Big Red V2 that ships as the in-place upgrade; core constants identical
+  // in V1): 1B fixed supply, mint authority revoked at create; backers split
+  // the 793.1M curve pool pro-rata at graduation (claim_presale → 79.31%);
+  // 206.9M is LP-reserved (20.69%); `graduate` takes graduation_fee_bps = 0,
+  // so 100% OF THE RAISED SOL becomes lp_sol and `migrate` locks it into the
+  // Sigma DEX with the LP tokens. Team/Sigma hold ZERO supply — revenue is
+  // the 1.30% trade fee (0.45% creator · 0.15% referral · 0.70% Sigma), and
+  // V2 lets the creator redirect their 0.45% slice into Big Red buyback+LP.
   const tiles: { key: string; label: string; value: string; hint: string }[] = presale
     ? [
         {
@@ -4517,13 +4520,13 @@ function DockAuditTab({
           key: "liquidity",
           label: "Liquidity",
           value: "20.7%",
-          hint: "206.9M tokens are LP-reserved and seeded into the Sigma DEX as locked liquidity at graduation, together with the LP SOL.",
+          hint: "206.9M tokens are LP-reserved and locked into the Sigma DEX at graduation — together with 100% of the raised SOL (the graduation fee is 0%).",
         },
         {
           key: "team",
           label: "Team + Sigma",
           value: "0%",
-          hint: "No founder, team or Sigma token allocation — the fixed 1B supply is minted once and the mint authority is revoked. Revenue is the 1.30% trade fee only.",
+          hint: "No founder, team or Sigma token allocation — the fixed 1B supply is minted once and the mint authority is revoked. Revenue is the 1.30% trade fee only; the creator can redirect their 0.45% slice into Big Red buyback + locked LP.",
         },
       ]
     : [
@@ -4596,19 +4599,19 @@ function DockAuditTab({
                 leftPct={pct ?? 0}
                 unknown={pct == null}
               />
-              {/* REAL tokenomics lines — the program's constants, not copy. */}
+              {/* REAL tokenomics lines — the deployed contract's own numbers. */}
               <div className="flex items-center justify-between text-[11.5px] leading-[15px]">
+                <span title="graduate(): lp_sol = raised − graduation fee, and the graduation fee is 0 bps — every lamport raised is locked into the Sigma DEX pool by migrate().">
+                  <span className="font-bold text-[#4ade80]">100%</span>{" "}
+                  <span className="text-[#8b938b]">of the raise → locked liquidity</span>
+                </span>
                 <span title="TOTAL_SUPPLY is minted once at create and the mint authority is revoked — no inflation, ever.">
                   <span className="font-bold text-white">1B</span>{" "}
-                  <span className="text-[#8b938b]">fixed supply · mint revoked</span>
-                </span>
-                <span>
-                  <span className="font-bold text-[#4ade80]">{pct != null ? `${pct.toFixed(0)}%` : "—"}</span>{" "}
-                  <span className="text-[#8b938b]">filled</span>
+                  <span className="text-[#8b938b]">supply · mint revoked</span>
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11.5px] leading-[15px]">
-                <span title="The bonding-curve/pre-sale trade fee, from the program: 0.45% creator · 0.15% referral · 0.70% Sigma. Contributions stay escrowed until graduation.">
+                <span title="The bonding-curve/pre-sale trade fee, from the contract: 0.45% creator (redirectable into Big Red buyback + LP) · 0.15% referral · 0.70% Sigma. Contributions stay escrowed until graduation.">
                   <span className="font-bold text-white">1.30%</span>{" "}
                   <span className="text-[#8b938b]">trade fee · 0.45 creator · 0.70 Sigma</span>
                 </span>
