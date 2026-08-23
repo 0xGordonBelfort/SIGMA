@@ -72,6 +72,9 @@ export interface RoomLeaderRow {
   /** Additive (dock semi round 32): replaces the "@handle" sub-line for
    *  the rare holder with no Sigma identity (prints the wallet). */
   sub?: string;
+  /** Additive (dock semi Predictions): rendered right after the display
+   *  name — the trader's affiliate / Δ badges. */
+  nameSuffix?: ReactNode;
 }
 
 export interface DevWalletFooter {
@@ -218,8 +221,9 @@ export function RoomLeaderboardPanel({
                 className="!rounded-lg shrink-0"
               />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] font-bold text-white">
-                  {r.displayName}
+                <span className="flex min-w-0 items-center gap-1 text-[13px] font-bold text-white">
+                  <span className="truncate">{r.displayName}</span>
+                  {r.nameSuffix}
                 </span>
                 <span className="block truncate text-[11px] font-semibold text-ink-500">
                   {r.sub ?? `@${r.handle}`}

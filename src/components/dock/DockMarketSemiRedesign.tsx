@@ -72,6 +72,7 @@ import {
 import { TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
 import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { CalloutsList, type CalloutRow } from "@/components/launchpad/CalloutsList";
+import { SevenSegLCD } from "@/components/cuecards/SevenSegLCD";
 import {
   InlineTrade,
   TraderRowComponent,
@@ -174,6 +175,54 @@ function marketToDeckMarket(m: LivePredictionCardData, outcomes: LivePredictionC
 }
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
+
+/** A user's affiliate / Δ badges right after their @handle — the same
+ *  /api/users/[handle]/badges probe the banner's creator uses (demo 404 →
+ *  the demo cohort's seeded marks). Renders nothing when there are none. */
+function HandleBadges({ handle, size = 12 }: { handle: string | null | undefined; size?: number }) {
+  const probe = useCreatorBadgesProbe(handle ?? null);
+  if (!probe || probe.badges.length === 0) return null;
+  return <BadgeRow badges={probe.badges} size={size} />;
+}
+
+/** Time left until the market closes, ticking — "117d" + HH:MM:SS. */
+function useCountdown(closesAt: string) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const ms = Math.max(0, new Date(closesAt).getTime() - now);
+  // Founder: "just hours" — the hour field runs as TOTAL hours (no day
+  // roll-over): 117 days reads 2831:59:45, not 117d 23:59:45.
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const sec = Math.floor((ms % 60_000) / 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return { ms, hours: h, clock: `${pad(h)}:${pad(m)}:${pad(sec)}`, closed: ms <= 0 };
+}
+
+/** The band's countdown — big, green, bold, borderless: the cue cards' own
+ *  7-seg LCD (SevenSegLCD, lit green + glow) for HH:MM:SS, the day count
+ *  beside it. "Closed" when the market has ended. */
+function MarketCountdown({ closesAt }: { closesAt: string }) {
+  const { hours, clock, closed } = useCountdown(closesAt);
+  return (
+    <div
+      className="flex shrink-0 items-center gap-1.5"
+      title={closed ? "This market has closed" : `Closes ${new Date(closesAt).toLocaleString()}`}
+      data-testid="dock-semi-market-countdown"
+      aria-label={closed ? "Market closed" : `${hours} hours ${clock.slice(clock.indexOf(":") + 1)} until this market closes`}
+      style={{ filter: "drop-shadow(0 0 8px rgba(74,222,128,.45)) drop-shadow(0 1px 3px rgba(0,0,0,.8))" }}
+    >
+      {closed ? (
+        <span className="text-[14px] font-black uppercase tracking-wider text-green-300">Closed</span>
+      ) : (
+        <SevenSegLCD value={clock} color="rgba(74,222,128,.95)" height={22} />
+      )}
+    </div>
+  );
+}
 
 /** DockFollowSubscribeButton's toast slot takes a node; the house DOM toast
  *  takes text — flatten the simple cases. */
@@ -948,9 +997,10 @@ export function DockMarketSemiRedesign({
           // grammar, 15px art · @handle · badges.
           c.handle ? (
             // Founder: the avatar is the Follow button's height (32px) on
-            // its exact eye-line; the handle sized to sit with it (20px).
+            // its exact eye-line; the handle + badges the SAME size as the
+            // Positions / Callouts rows' @handles (13px / 14px).
             <span
-              className="flex min-w-0 items-center gap-2 text-[17px] font-extrabold leading-tight"
+              className="flex min-w-0 items-center gap-2 text-[13px] font-extrabold leading-tight"
               data-testid="dock-semi-market-creator"
               data-fx-creator
             >
@@ -969,7 +1019,7 @@ export function DockMarketSemiRedesign({
                 @{c.handle}
               </span>
               {creatorBadges != null && creatorBadges.badges.length > 0 && (
-                <BadgeRow badges={creatorBadges.badges} size={19} />
+                <BadgeRow badges={creatorBadges.badges} size={14} />
               )}
             </span>
           ) : (
@@ -1169,13 +1219,33 @@ export function DockMarketSemiRedesign({
       {/* ── The band (shared block): YES-probability bar · ⇄ · YES / NO. */}
       <SemiBand
         left={
-          // Empty by design (founder): no bar (market metrics don't apply)
-          // and the creator moved up under the title — the slot stays so
-          // the ⇄ + YES/NO cluster keeps the token band's geometry.
-          <div className="ml-5 min-w-0 flex-1" aria-hidden />
+          // Far left: the countdown (big green bold, borderless 7-seg LCD)
+          // until the market closes. No bar — market metrics don't apply.
+          <div className="ml-5 flex min-w-0 flex-1 items-center">
+            <MarketCountdown closesAt={market.closesAt} />
+          </div>
         }
         right={
           <>
+            {/* 📣 Callout — left of ⇄, the same 38px hollow rounded-square;
+                opens the call composer (the real MARKET callout path). */}
+            <button
+              type="button"
+              onClick={() => {
+                closeAll();
+                setComposerMode("callout");
+                setQuoteOpen(true);
+              }}
+              aria-label="Call out on this market"
+              title="Call it"
+              data-testid="dock-semi-band-callout"
+              className={cn(
+                "inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors",
+                SEMI_TOGGLE_OFF
+              )}
+            >
+              <Megaphone size={19} />
+            </button>
             <span data-testid="dock-semi-band-repost">
               <RepostEntryMenu
                 label="this market"
@@ -1546,6 +1616,7 @@ function DockMarketCalloutsTab({
         rows={rows}
         subjectName="this market"
         marketActions={actions}
+        renderHandleSuffix={(u) => <HandleBadges handle={u} />}
         footer={
           <div className="flex items-center justify-center gap-2 px-3 pb-2">
             <button
@@ -1603,8 +1674,9 @@ function DockMarketPositionRow({
       />
       {/* Identity left; the metrics cluster rides the RIGHT, just left of
           the ⋮ (founder): YES/NO · bold USD · age. */}
-      <span className="min-w-0 flex-1 truncate text-[13px] font-extrabold text-white">
-        @{a.username}
+      <span className="flex min-w-0 flex-1 items-center gap-1 text-[13px] font-extrabold text-white">
+        <span className="truncate">@{a.username}</span>
+        <HandleBadges handle={a.username} />
       </span>
       <div className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
         <span className={cn("font-extrabold uppercase", yes ? "text-sky-300" : "text-orange-300")}>
@@ -1650,8 +1722,9 @@ function DockMarketThesisTab({ market }: { market: LivePredictionCardData }) {
       data-testid="dock-semi-market-thesis-tab"
     >
       <div className="flex shrink-0 items-center justify-between">
-        <span className="text-[10px] font-extrabold uppercase tracking-wide text-ink-400">
+        <span className="flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wide text-ink-400">
           {market.createdBy?.username ? `@${market.createdBy.username}'s thesis` : "Thesis"}
+          {market.createdBy?.username && <HandleBadges handle={market.createdBy.username} size={11} />}
           {demo && thesis ? " · sample" : ""}
         </span>
         <span className="text-[10px] font-bold text-ink-500">{market.category}</span>
@@ -1800,6 +1873,7 @@ function DockMarketTradersBoard({
         return {
           handle: t.username,
           displayName: t.displayName ?? titleCase(t.username),
+          nameSuffix: <HandleBadges handle={t.username} />,
           avatarUrl: t.avatarUrl ?? (DEMO_MODE ? pravatarFor(t.username, 80) : null),
           value: usd(t.stakeUsdc),
           valueSub: (

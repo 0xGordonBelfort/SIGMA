@@ -50,7 +50,7 @@ export function SevenSegLCD({
   let x = 0;
   for (const ch of value.split("")) {
     glyphs.push({ ch, x });
-    x += (ch === "," || ch === "." ? NARROW_W : CHAR_W) + GAP;
+    x += (ch === "," || ch === "." || ch === ":" ? NARROW_W : CHAR_W) + GAP;
   }
   const w = Math.max(1, x - GAP) + PAD * 2;
   return (
@@ -76,6 +76,16 @@ export function SevenSegLCD({
                 <circle cx={13} cy={19} r={11} />
                 <circle cx={43} cy={81} r={11} />
                 <line x1={5} y1={94} x2={51} y2={6} strokeLinecap="round" />
+              </g>
+            );
+          }
+          if (ch === ":") {
+            // Clock colon (dock semi Predictions countdown): two dots on the
+            // digit's mid-lines, the narrow cell.
+            return (
+              <g key={i} fill={color}>
+                <rect x={x} y={26} width={13} height={14} rx={6.5} />
+                <rect x={x} y={60} width={13} height={14} rx={6.5} />
               </g>
             );
           }

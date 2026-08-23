@@ -84,6 +84,7 @@ export function CalloutsList({
   subjectName,
   marketActions,
   footer,
+  renderHandleSuffix,
 }: {
   launch: FakeSigmaLaunch;
   /** MARKET mode (additive): the rows to show instead of the launch's
@@ -95,6 +96,9 @@ export function CalloutsList({
   marketActions?: { onRepost: () => void; onQuote: () => void; onReact: () => void };
   /** Rendered under the list (e.g. the market's 📣 Call it). */
   footer?: React.ReactNode;
+  /** Rendered right after each row's @handle (the market rows' affiliate /
+   *  Δ badges). Default none → shipped rows byte-identical. */
+  renderHandleSuffix?: (username: string) => React.ReactNode;
   /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
    *  the dock semi-modal's 151px bubble shows three full eyelines with
    *  this on. Default off: every shipped mount is byte-identical. */
@@ -219,8 +223,9 @@ export function CalloutsList({
                   }
                 />
                 <div className="min-w-0 flex-1 flex flex-col leading-tight">
-                  <span className="text-[13px] font-extrabold text-white truncate">
-                    {handle}
+                  <span className="flex min-w-0 items-center gap-1 text-[13px] font-extrabold text-white">
+                    <span className="truncate">{handle}</span>
+                    {renderHandleSuffix?.(c.username)}
                   </span>
                   <span
                     className={cn(
