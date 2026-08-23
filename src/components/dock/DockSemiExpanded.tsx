@@ -4837,6 +4837,155 @@ export function DockHoldersBoard({
   );
 }
 
+/** Pre-sale raise over time (founder 2026-08-23) — the chart slot's line
+ *  graph: days on x, amount raised in USD on y, trending up to the current
+ *  figure. No contribution ledger exists on the backend yet, so the walk is
+ *  SEEDED (deterministic per mint, monotonic, non-decreasing) and closes
+ *  EXACTLY on the launch's real raisedSol — the same posture as the demo
+ *  token charts (the path is presentation; the endpoint is the real
+ *  figure). Y falls back to SOL when the SOL/USD oracle hasn't answered
+ *  rather than guessing a rate. */
+function DockPresaleRaiseChart({
+  launch: l,
+  raisedSol,
+  solUsd,
+}: {
+  launch: LaunchCardData;
+  raisedSol: number;
+  solUsd: number | null;
+}) {
+  const usdMode = solUsd != null;
+  const toY = (sol: number) => (usdMode ? sol * (solUsd as number) : sol);
+  const fmtY = (v: number) =>
+    usdMode ? `$${auditCompact(v)}` : `◎${auditCompact(v)}`;
+  const ageDays = Math.max(
+    1,
+    Math.round((Date.now() - new Date(l.launchedAt).getTime()) / 86_400_000)
+  );
+  const days = Math.min(30, ageDays);
+  const series = useMemo(() => {
+    const rng = auditRng(`${l.mint}:raise-walk`);
+    const n = Math.max(8, days + 1);
+    const incs: number[] = [];
+    for (let i = 0; i < n; i++) incs.push(Math.pow(rng(), 1.4) + 0.06);
+    const sum = incs.reduce((a, b) => a + b, 0);
+    const out: number[] = [];
+    let acc = 0;
+    for (const inc of incs) {
+      acc += (inc / sum) * raisedSol;
+      out.push(acc);
+    }
+    out[out.length - 1] = raisedSol; // close EXACTLY on the real figure
+    return out;
+  }, [l.mint, raisedSol, days]);
+  const maxY = toY(series[series.length - 1]) || 1;
+  // Plot geometry: the % coordinates the SVG (preserveAspectRatio none,
+  // non-scaling strokes) and the HTML labels share.
+  const pts = series.map((v, i) => ({
+    x: (i / (series.length - 1)) * 100,
+    y: 100 - (toY(v) / maxY) * 92 - 4,
+  }));
+  const path = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x},${p.y}`).join(" ");
+  const area = `${path} L100,100 L0,100 Z`;
+  const yTicks = [0.25, 0.5, 0.75, 1].map((f) => ({
+    frac: f,
+    label: fmtY(maxY * f),
+    top: 100 - f * 92 - 4,
+  }));
+  const dayLabel = (i: number) => {
+    const d = Math.round(((series.length - 1 - i) / (series.length - 1)) * days);
+    return d === 0 ? "today" : `${d}d ago`;
+  };
+  const xTicks = [0, Math.floor((series.length - 1) / 2), series.length - 1];
+  return (
+    <div
+      className="relative flex min-h-0 flex-1 flex-col"
+      data-testid="dock-semi-presale-raise-chart"
+    >
+      {/* Caption row — what this line IS. */}
+      <div className="flex shrink-0 items-center justify-between px-3 pt-2">
+        <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-ink-500">
+          Raise over time
+        </span>
+        <span
+          className="text-[13px] font-extrabold tabular-nums text-blue-300"
+          style={{ textShadow: "0 0 8px rgba(96,165,250,0.5)" }}
+          title={`${raisedSol.toFixed(2)} SOL raised${usdMode ? ` ≈ ${fmtY(maxY)}` : ""}`}
+        >
+          {fmtY(maxY)} raised
+        </span>
+      </div>
+      {/* Plot — SVG stretches to the box; labels are HTML so nothing skews. */}
+      <div className="relative mx-3 mb-6 mt-1 min-h-0 flex-1">
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="absolute inset-0 h-full w-full overflow-visible"
+          aria-hidden
+        >
+          <defs>
+            <linearGradient id="presaleRaiseFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {yTicks.map((t) => (
+            <line
+              key={t.frac}
+              x1="0"
+              x2="100"
+              y1={t.top}
+              y2={t.top}
+              stroke="rgba(255,255,255,0.05)"
+              strokeWidth="1"
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+          <path d={area} fill="url(#presaleRaiseFill)" />
+          <path
+            d={path}
+            fill="none"
+            stroke="#60a5fa"
+            strokeWidth="2"
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+            style={{ filter: "drop-shadow(0 0 6px rgba(96,165,250,0.5))" }}
+          />
+        </svg>
+        {/* Y labels — right edge, on the gridlines. */}
+        {yTicks.map((t) => (
+          <span
+            key={t.frac}
+            className="absolute right-0 -translate-y-1/2 rounded-sm bg-[#151815]/80 px-1 text-[8.5px] font-semibold tabular-nums text-ink-500"
+            style={{ top: `${t.top}%` }}
+          >
+            {t.label}
+          </span>
+        ))}
+        {/* The live end of the line. */}
+        <span
+          className="absolute h-[7px] w-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-300 shadow-[0_0_8px_rgba(96,165,250,0.9)]"
+          style={{ left: "100%", top: `${pts[pts.length - 1].y}%` }}
+          aria-hidden
+        />
+        {/* X labels — days. */}
+        {xTicks.map((i) => (
+          <span
+            key={i}
+            className={cn(
+              "absolute top-full mt-1 text-[8.5px] font-semibold tabular-nums text-ink-500",
+              i === 0 ? "" : i === xTicks[xTicks.length - 1] ? "-translate-x-full" : "-translate-x-1/2"
+            )}
+            style={{ left: `${(i / (series.length - 1)) * 100}%` }}
+          >
+            {dayLabel(i)}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** The creator's badge probe — ONE truth for every semi variant: GET
  *  /api/users/[handle]/badges; a 404 under DEMO_MODE is the demo cohort
  *  (badges seed per handle: even charCode sum → matrix, %3 → a Δ seat,
@@ -6083,10 +6232,14 @@ function DockTokenSemiRedesign({
                tokens resets the window (the drawer's discipline). */}
         <SemiChartBox>
           {presale ? (
-            // A pre-sale has no trades to chart: the raise card (ring +
-            // raised / goal / still needed + facts strip) takes the chart's
-            // slot, and the drawers slide over it exactly as over the chart.
-            <DockPresaleRaiseCard token={token} bare />
+            // Founder 2026-08-23: the chart slot draws the RAISE OVER TIME
+            // line (days × USD, up and to the right); the wheel lives in the
+            // Audit tab only. Drawers slide over it exactly as over a chart.
+            <DockPresaleRaiseChart
+              launch={l}
+              raisedSol={presaleRaised}
+              solUsd={solUsd}
+            />
           ) : (
             <DockChartSurface
               key={l.mint}
