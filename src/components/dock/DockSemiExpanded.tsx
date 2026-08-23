@@ -5716,28 +5716,6 @@ function DockTokenSemiRedesign({
                 useCardEngagement write path; its reward flight lands on the
                 borderless session-◆ beside it. */}
             <div className="flex shrink-0 items-center gap-2.5 pr-1">
-              {/* Round 33: ⇄ repost — the list rows' RepostEntryMenu (Repost /
-                  Quote Post / React) on the modal's token, hollow
-                  rounded-square trigger; green once a repost really posted. */}
-              <span data-testid="dock-semi-header-repost">
-                <RepostEntryMenu
-                  label={`$${l.ticker}`}
-                  onRepost={() => void onRepostLaunch()}
-                  onQuote={() => openRepostQuote(l)}
-                  onReact={() => openRepostReact(l)}
-                  active={reposted}
-                  triggerTitle={
-                    reposted ? `Reposted $${l.ticker} to your timeline` : "Repost"
-                  }
-                  triggerClassName={cn(
-                    "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
-                    reposted
-                      ? "border-green-300 bg-green-400/20 text-green-300"
-                      : "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white",
-                    reposting && "opacity-60"
-                  )}
-                />
-              </span>
               <span
                 ref={diamondRef}
                 className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
@@ -5858,6 +5836,32 @@ function DockTokenSemiRedesign({
           {/* The quick Buy/Sell toggles hide while the trade drawer is up
               (founder round 20: the ticket owns direction there — cleaner
               look); they return when it closes. */}
+          <div className="flex shrink-0 items-center gap-3">
+            {/* Round 33b (founder): the ⇄ repost sits BETWEEN the bonding
+                bar and the quick Buy/Sell toggles — the list rows'
+                RepostEntryMenu (Repost / Quote Post / React) on the modal's
+                token, hollow rounded-square trigger at the toggles' height;
+                green only once a repost really posted. It stays put when
+                the toggles hide for the trade drawer. */}
+            <span data-testid="dock-semi-band-repost">
+              <RepostEntryMenu
+                label={`$${l.ticker}`}
+                onRepost={() => void onRepostLaunch()}
+                onQuote={() => openRepostQuote(l)}
+                onReact={() => openRepostReact(l)}
+                active={reposted}
+                triggerTitle={
+                  reposted ? `Reposted $${l.ticker} to your timeline` : "Repost"
+                }
+                triggerClassName={cn(
+                  "inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors",
+                  reposted
+                    ? "border-green-300 bg-green-400/20 text-green-300"
+                    : "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white",
+                  reposting && "opacity-60"
+                )}
+              />
+            </span>
           {!swapOpen && (
           <div className="flex shrink-0 items-center gap-1.5">
           {(["buy", "sell"] as const).map((m) => {
@@ -5887,6 +5891,7 @@ function DockTokenSemiRedesign({
           })}
           </div>
           )}
+          </div>
         </div>
 
         {/* ── 3. The chart — now the live room's OWN ChartSurface, mounted
