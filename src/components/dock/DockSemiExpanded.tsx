@@ -315,6 +315,20 @@ import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
 // The shared token-link builder (the cue cards' own) — the share button
 // hands out the SAME URL every other surface opens.
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+// The LOCKED semi-expanded layout blocks, shared by the Token / Pre-sale /
+// Predictions variants (see semiShared.tsx — extracted verbatim, DOM-diffed).
+import {
+  ExpandButton,
+  SemiActionBar,
+  SemiBand,
+  SemiBannerHeader,
+  SemiBoltNotice,
+  SemiChartBox,
+  SemiDrawer,
+  SemiOutsideCatcher,
+  SemiReminderBell,
+  SemiTabStrip,
+} from "./semiShared";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -718,23 +732,7 @@ function DockSlipReadout() {
   );
 }
 
-/** ⤢ Expand — the SECOND click: lands on the full V2 view. */
-function ExpandButton({ onExpand }: { onExpand: () => void }) {
-  return (
-    <button
-      type="button"
-      data-testid="dock-semi-expand"
-      aria-label="Expand to the full view"
-      title="Expand"
-      onClick={onExpand}
-      // h-7, not h-8 (round 43): it has to clear the 36px hero band, which
-      // clips its overflow. Still a 28px hit target with a 16px glyph.
-      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
-    >
-      <Maximize2 className="h-4 w-4" />
-    </button>
-  );
-}
+/* ExpandButton lives in semiShared.tsx (shared by all three variants). */
 
 /* ── Round 41: the HEADER GRAPHIC ───────────────────────────────────
    This replaced DockIdentityStrip — a 69px row with a 44px art square
@@ -5530,210 +5528,85 @@ function DockTokenSemiRedesign({
         style={frameH != null ? { height: frameH } : undefined}
         data-testid="dock-semi-token"
       >
-        {/* ── 1. Banner + avatar header (founder round 3). ProfileHeader's
-               plate + half-over avatar stay, but every border is now the
-               modal's one thin white hairline (border-white/10 — the thick
-               ring-4 is gone), ⤢/✕ overlay the banner's top-right, ◆+♥
-               metrics sit at the band's right directly below the banner,
-               and the name moved to the avatar's RIGHT with a bolder
-               $TICKER · @handle · age line under it. ─────────────────── */}
-        <div className="shrink-0 px-2">
-          <div className="relative w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-800 aspect-[3/1]">
-            {bannerUrl ? (
-              bannerIsVideo ? (
-                <video
-                  src={bannerUrl}
-                  autoPlay
-                  muted
-                  loop
-                  playsInline
-                  aria-hidden
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-              ) : (
+        {/* ── 1. Banner + avatar header — the shared SemiBannerHeader
+               (semiShared.tsx): banner + share top-left + ⤢/✕ top-right,
+               avatar half-over with the live ring, LIVE pill above the
+               title, title/meta, bell + Follow⇄Subscribe right. ───────── */}
+        <SemiBannerHeader
+          bannerUrl={bannerUrl}
+          bannerIsVideo={bannerIsVideo}
+          onShare={() => void shareToken()}
+          shareLabel={`Share $${l.ticker}`}
+          onExpand={onExpand}
+          onClose={onClose}
+          isLive={creatorIsLive}
+          liveLabel={`@${c.handle} is live — open their space`}
+          onLive={joinCreatorSpace}
+          avatar={
+            l.imageUrl ? (
+              <Avatar
+                src={l.imageUrl}
+                alt={l.name}
+                size={96}
+                className="!rounded-2xl"
+              />
+            ) : (
+              <span
+                aria-hidden
+                className="flex h-24 w-24 items-center justify-center rounded-2xl bg-ink-900 text-[40px]"
+              >
+                {l.emoji}
+              </span>
+            )
+          }
+          title={
+            <>
+              <span className="truncate">{l.name}</span>
+              {/* Creation metric — directly right of the title (round 14). */}
+              <span
+                className="shrink-0 text-[12px] font-extrabold text-ink-400"
+                title={new Date(l.launchedAt).toLocaleString()}
+              >
+                {tv2Ago(l.launchedAt).replace(" ago", "")}
+              </span>
+              <DockTokenCurveChip token={token} />
+            </>
+          }
+          meta={
+            <>
+              {/* Bolder, brighter take on the DockProvenance line. Same facts,
+                  same honesty chain: handle is c.handle or the SHORT wallet,
+                  never l.creator (see DockTokenSemiView's burn note). */}
+              <span className="shrink-0 text-ink-200">${l.ticker}</span>
+              <span className="shrink-0 text-ink-600">·</span>
+              {c.avatarUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={bannerUrl}
+                  src={c.avatarUrl}
                   alt=""
                   aria-hidden
-                  className="absolute inset-0 h-full w-full object-cover"
+                  loading="lazy"
+                  decoding="async"
+                  className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
                 />
-              )
-            ) : (
-              <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
-            )}
-            {/* LIVE pill moved (round 36): it now sits above the title, right
-                of the avatar, straddling the banner's bottom edge — see the
-                name column below. Same button, same click (→ live room). */}
-            {/* Share / send (round 37) — the banner's top-left, the slot the
-                LIVE pill vacated: rounded-square, the ✕'s exact chrome so the
-                banner's controls read as one set; box-with-arrow-out glyph. */}
-            <div className="absolute left-2 top-2">
-              <button
-                type="button"
-                onClick={() => void shareToken()}
-                aria-label={`Share $${l.ticker}`}
-                title={`Share $${l.ticker}`}
-                data-testid="dock-semi-share"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
-              >
-                <SquareArrowOutUpRight size={14} />
-              </button>
-            </div>
-            {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
-                chrome ExpandButton ships so the pair reads as one control
-                set (founder: "put a thin border around the X button so it
-                matches the expand button"). */}
-            <div className="absolute right-2 top-2 flex items-center gap-2">
-              <ExpandButton onExpand={onExpand} />
-              {onClose && (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close"
-                  title="Close"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
-                >
-                  <X size={14} />
-                </button>
+              ) : null}
+              <span className="truncate text-amber-300" title={c.wallet}>
+                @{c.handle ?? tv2ShortAddr(c.wallet ?? l.creator)}
+              </span>
+              {creatorBadges != null && creatorBadges.badges.length > 0 && (
+                <BadgeRow badges={creatorBadges.badges} size={14} />
               )}
-            </div>
-          </div>
-          {/* Stagger band — avatar half over the banner edge (h-24, -mt-12),
-              name to its RIGHT below the banner, Follow ⇄ Subscribe at the
-              band's right directly below the banner (founder round 7 — the
-              slot ◆+♥ held before they moved to the tab strip). */}
-          <div className="flex items-end justify-between gap-3">
-            <div className="flex min-w-0 items-end gap-3">
-              <div className="relative -mt-12 ml-2 shrink-0">
-                <div className="relative rounded-2xl border border-white/10">
-                  {/* Round 36: while the creator / a community member is live
-                      with this token, the token avatar wears a green glowing,
-                      pulsating rounded-square ring (a separate overlay so the
-                      art itself never fades). */}
-                  {creatorIsLive && (
-                    <span
-                      aria-hidden
-                      data-testid="dock-semi-avatar-live-ring"
-                      className="pointer-events-none absolute -inset-[3px] z-10 animate-pulse rounded-[19px] border-2 border-green-400"
-                      style={{
-                        boxShadow:
-                          "0 0 16px rgba(74,222,128,0.8), 0 0 4px rgba(74,222,128,0.9), inset 0 0 8px rgba(74,222,128,0.35)",
-                      }}
-                    />
-                  )}
-                  {l.imageUrl ? (
-                    <Avatar
-                      src={l.imageUrl}
-                      alt={l.name}
-                      size={96}
-                      className="!rounded-2xl"
-                    />
-                  ) : (
-                    <span
-                      aria-hidden
-                      className="flex h-24 w-24 items-center justify-center rounded-2xl bg-ink-900 text-[40px]"
-                    >
-                      {l.emoji}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div
-                // relative = the LIVE pill's anchor (round 36); the title
-                // itself never moves, live or not.
-                className="relative min-w-0 pb-0.5"
-              >
-                {/* LIVE pill (founder round 16 → moved round 36, +12px up
-                    36b, +7px up 36c): above the title, right of the avatar,
-                    inside the banner's bottom edge (bottom ≈8px above it).
-                    Borderless black-gradient rectangle, pulsating green dot;
-                    one click still flips the docking station to the live
-                    room. */}
-                {creatorIsLive && (
-                  <div className="absolute left-0 -top-[40px] z-10">
-                    <button
-                      type="button"
-                      onClick={joinCreatorSpace}
-                      data-testid="dock-semi-live-pill"
-                      aria-label={`@${c.handle} is live — open their space`}
-                      title={`@${c.handle} is live — open their space`}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-gradient-to-r from-black/90 to-black/55 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-white transition hover:from-black hover:to-black/70 active:scale-95"
-                    >
-                      <span className="relative flex h-2 w-2" aria-hidden>
-                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
-                        <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
-                      </span>
-                      LIVE
-                    </button>
-                  </div>
-                )}
-                <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold leading-tight">
-                  <span className="truncate">{l.name}</span>
-                  {/* Creation metric — directly right of the title
-                      (founder round 14; it closed the meta line before). */}
-                  <span
-                    className="shrink-0 text-[12px] font-extrabold text-ink-400"
-                    title={new Date(l.launchedAt).toLocaleString()}
-                  >
-                    {tv2Ago(l.launchedAt).replace(" ago", "")}
-                  </span>
-                  <DockTokenCurveChip token={token} />
-                </h1>
-                {/* Bolder, brighter take on the DockProvenance line (its
-                    10px/ink-500 grammar read too faint here — founder). Same
-                    facts, same honesty chain: handle is c.handle or the
-                    SHORT wallet, never l.creator (see DockTokenSemiView's
-                    burn note). */}
-                <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] font-extrabold leading-tight">
-                  <span className="shrink-0 text-ink-200">${l.ticker}</span>
-                  <span className="shrink-0 text-ink-600">·</span>
-                  {c.avatarUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={c.avatarUrl}
-                      alt=""
-                      aria-hidden
-                      loading="lazy"
-                      decoding="async"
-                      className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
-                    />
-                  ) : null}
-                  <span
-                    className="truncate text-amber-300"
-                    title={c.wallet}
-                  >
-                    @{c.handle ?? tv2ShortAddr(c.wallet ?? l.creator)}
-                  </span>
-                  {creatorBadges != null &&
-                    creatorBadges.badges.length > 0 && (
-                      <BadgeRow badges={creatorBadges.badges} size={14} />
-                    )}
-                </div>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2 self-start pt-2 pr-1">
-              {/* Round 33: reminder bell LEFT of Follow — hollow rounded-square
-                  border (the σ drawer's bell, same state, same follow gate). */}
+            </>
+          }
+          right={
+            <>
+              {/* Round 33: reminder bell LEFT of Follow — the σ drawer's bell,
+                  same state, same follow gate. */}
               {c.handle && (
-                <button
-                  type="button"
-                  onClick={() => void toggleRemind()}
-                  aria-pressed={remind}
-                  aria-label={
-                    remind ? "Reminders on — tap to turn off" : "Remind me about this creator"
-                  }
-                  title={remind ? "Reminders on" : "Remind me"}
-                  data-testid="dock-semi-header-bell"
-                  className={cn(
-                    "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
-                    remind
-                      ? "border-green-300 bg-green-400/20 text-green-300"
-                      : "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white"
-                  )}
-                >
-                  <Bell size={14} fill={remind ? "currentColor" : "none"} />
-                </button>
+                <SemiReminderBell
+                  remind={remind}
+                  onToggle={() => void toggleRemind()}
+                />
               )}
               <DockFollowSubscribeButton
                 creator={c}
@@ -5742,48 +5615,29 @@ function DockTokenSemiRedesign({
                 onFollowingChange={setFollowing}
                 showToast={showToast}
               />
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        />
 
-        {/* ── 2. Trades | Callouts — deliberately SHORT. De-carded
-               (founder round 2): a full-bleed band on the surface itself,
-               founder round 3: boxed again in the modal's thin white
-               hairline (rounded, inset) so the band is not full bleed. ── */}
-        <div className="mx-2 shrink-0">
-          {/* Tab buttons live OUTSIDE the box (founder round 5): the
-              hairline encloses just the metrics list below them. */}
-          <div className="flex items-center justify-between px-2 py-1.5">
-            <div className="flex items-center gap-1">
-            {(
-              [
-                ["trades", "Trades"],
-                ["callouts", "Callouts"],
-                ["audit", "Audit"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTab(key)}
-                aria-pressed={tab === key}
-                className={cn(
-                  "rounded-lg border px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide transition",
-                  tab === key
-                    ? "border-ink-700 bg-white/[0.06] text-white"
-                    : "border-transparent text-ink-400 hover:text-ink-200"
-                )}
-              >
-                {label}
-              </button>
-            ))}
-            </div>
-            {/* ◆ + ♥ — right side of the tab strip, same eyeline as the two
-                tabs, directly above the bubble's top-right (founder round 6).
-                The ♥ is the engagement bar's own EngagementButton on the same
-                useCardEngagement write path; its reward flight lands on the
-                borderless session-◆ beside it. */}
-            <div className="flex shrink-0 items-center gap-2.5 pr-1">
+        {/* ── 2. Trades | Callouts | Audit — the shared SemiTabStrip over the
+               fixed 151px bubble (round 11: the bubble NEVER changes
+               height; density comes from the lists' compact variants). ── */}
+        <SemiTabStrip
+          tabs={
+            [
+              ["trades", "Trades"],
+              ["callouts", "Callouts"],
+              ["audit", "Audit"],
+            ] as const
+          }
+          active={tab}
+          onChange={setTab}
+          right={
+            <>
+              {/* ◆ + ♥ — same eyeline as the tabs (round 6). The ♥ is the
+                  engagement bar's own EngagementButton on the same
+                  useCardEngagement write path; its reward flight lands on
+                  the borderless session-◆ beside it. */}
               <span
                 ref={diamondRef}
                 className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
@@ -5817,43 +5671,29 @@ function DockTokenSemiRedesign({
                   compact
                 />
               </span>
-            </div>
-          </div>
-          {/* All three lists are h-full + overflow-y-auto — the fixed
-              151px box is what keeps this section short, and it NEVER
-              changes height (founder round 11: "do not extend or change
-              the bubble height"). Three full eyelines per metric instead
-              come from the lists' compact density variant below (Trades
-              is already 3 × 50.25px rows at this height). */}
-          <div className="h-[151px] min-h-0 overflow-hidden rounded-xl border border-white/10">
-            {tab === "audit" ? (
-              <DockAuditTab launch={l} />
-            ) : tab === "callouts" ? (
-              <CalloutsList launch={l} compact repostInMenu />
-            ) : (
-              <RecentTradesBody launch={l} repostInMenu />
-            )}
-          </div>
-        </div>
-
-        {/* ── The button band (founder rounds 4 + 12): the bolt's
-               DIRECTION, right side. The DEX drawer's Buy/Sell pair
-               verbatim (borderless, active = the same green/rose wash the
-               armed bolt turns, inactive greyed) — fixed padding instead
-               of the drawer's slot-filling flex-1, right-aligned. Clicking
-               a side only writes the shared ⚡ store; mode is part of the
-               arm key, so a flip DISARMS an armed bolt (never re-arms). */}
-        <div
-          className="mx-2 flex h-10 shrink-0 items-center justify-between gap-3"
-          data-testid="dock-semi-button-band"
+            </>
+          }
         >
-          {/* Bonding curve / ATH — the live room's mechanic, BAR ONLY
-              (founder round 17: no label above, no SOL text below, ~18%
-              shorter so the band reads cohesive). Skins are BondingBar's
-              verbatim: green curve fill with the live %, gold full bar +
-              real ATH value once graduated (never a fabricated high).
-              portalBursts=false — the milestone portal aims at the TV2
-              header and would paint over this modal. */}
+          {tab === "audit" ? (
+            <DockAuditTab launch={l} />
+          ) : tab === "callouts" ? (
+            <CalloutsList launch={l} compact repostInMenu />
+          ) : (
+            <RecentTradesBody launch={l} repostInMenu />
+          )}
+        </SemiTabStrip>
+
+        {/* ── The button band (rounds 4 + 12) — the shared SemiBand: the
+               bonding/ATH bar left, ⇄ repost + the bolt's DIRECTION pair
+               right. Clicking a side only writes the shared ⚡ store; mode is
+               part of the arm key, so a flip DISARMS an armed bolt. ────── */}
+        <SemiBand
+          left={
+            <>
+              {/* Bonding curve / ATH — the live room's mechanic, BAR ONLY
+                  (round 17). Skins are BondingBar's verbatim: green curve
+                  fill with the live %, gold full bar + real ATH value once
+                  graduated (never a fabricated high). */}
           <div
             // ml-5 = the founder's 20px breathing room off the band's left
             // edge (round 17: "so it's not hugging the left side so hard").
@@ -5901,16 +5741,14 @@ function DockTokenSemiRedesign({
               </span>
             )}
           </div>
-          {/* The quick Buy/Sell toggles hide while the trade drawer is up
-              (founder round 20: the ticket owns direction there — cleaner
-              look); they return when it closes. */}
-          <div className="flex shrink-0 items-center gap-3">
-            {/* Round 33b (founder): the ⇄ repost sits BETWEEN the bonding
-                bar and the quick Buy/Sell toggles — the list rows'
-                RepostEntryMenu (Repost / Quote Post / React) on the modal's
-                token, hollow rounded-square trigger at the toggles' height;
-                green only once a repost really posted. It stays put when
-                the toggles hide for the trade drawer. */}
+            </>
+          }
+          right={
+            <>
+              {/* Round 33b: the ⇄ repost sits BETWEEN the bonding bar and the
+                  quick Buy/Sell toggles — RepostEntryMenu (Repost / Quote
+                  Post / React) on the modal's token; green only once a repost
+                  really posted. It stays put when the toggles hide. */}
             <span data-testid="dock-semi-band-repost">
               <RepostEntryMenu
                 label={`$${l.ticker}`}
@@ -5932,6 +5770,8 @@ function DockTokenSemiRedesign({
                 )}
               />
             </span>
+              {/* The quick Buy/Sell toggles hide while the trade drawer is up
+                  (round 20: the ticket owns direction there). */}
           {!swapOpen && (
           <div className="flex shrink-0 items-center gap-1.5">
           {(["buy", "sell"] as const).map((m) => {
@@ -5961,8 +5801,10 @@ function DockTokenSemiRedesign({
           })}
           </div>
           )}
-          </div>
-        </div>
+
+            </>
+          }
+        />
 
         {/* ── 3. The chart — now the live room's OWN ChartSurface, mounted
                whole (founder round 9: "the exact chart tool/time expanding
@@ -5975,7 +5817,7 @@ function DockTokenSemiRedesign({
                sanctioned reuse precedent). Candles still render the same
                DockTokenChartCard inside it; keyed by mint so switching
                tokens resets the window (the drawer's discipline). */}
-        <div className="relative mx-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/10">
+        <SemiChartBox>
           <DockChartSurface
             key={l.mint}
             chart={chartToken}
@@ -5989,22 +5831,7 @@ function DockTokenSemiRedesign({
                  Transaction Priority / Slippage form as a SECOND drawer over
                  the trade drawer: same shell, same 320ms slide. ← Back
                  returns to the ticket (the trade drawer stays beneath). */}
-          <div
-            className="absolute inset-0 z-[35] overflow-hidden"
-            aria-hidden={!tradeSettingsOpen}
-            inert={!tradeSettingsOpen}
-            style={{ pointerEvents: tradeSettingsOpen ? "auto" : "none" }}
-          >
-            <div
-              className="absolute inset-0 flex flex-col bg-ink-900"
-              style={{
-                transform: tradeSettingsOpen
-                  ? "translateY(0)"
-                  : "translateY(100%)",
-                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
-              }}
-              data-testid="dock-semi-trade-settings"
-            >
+          <SemiDrawer open={tradeSettingsOpen} testid="dock-semi-trade-settings" z={35}>
               <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
                 <button
                   type="button"
@@ -6033,25 +5860,11 @@ function DockTokenSemiRedesign({
                   </DockFitScale>
                 )}
               </div>
-            </div>
-          </div>
+          </SemiDrawer>
           {/* ── Holders drawer (founder round 32) — the footer's second
                  seat: same shell, same slide; body = the Frats linked-token
                  leaderboard on the token's holders read. */}
-          <div
-            className="absolute inset-0 z-30 overflow-hidden"
-            aria-hidden={!holdersOpen}
-            inert={!holdersOpen}
-            style={{ pointerEvents: holdersOpen ? "auto" : "none" }}
-          >
-            <div
-              className="absolute inset-0 flex flex-col bg-ink-900"
-              style={{
-                transform: holdersOpen ? "translateY(0)" : "translateY(100%)",
-                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
-              }}
-              data-testid="dock-semi-holders-drawer"
-            >
+          <SemiDrawer open={holdersOpen} testid="dock-semi-holders-drawer">
               {holdersEverOpen && (
                 <DockHoldersBoard
                   key={l.mint}
@@ -6060,24 +5873,10 @@ function DockTokenSemiRedesign({
                   onClose={() => setHoldersOpen(false)}
                 />
               )}
-            </div>
-          </div>
+          </SemiDrawer>
           {/* ── Creator audit drawer (founder round 24) — the σ slot's
                  bottom drawer: same shell, same slide. */}
-          <div
-            className="absolute inset-0 z-30 overflow-hidden"
-            aria-hidden={!auditOpen}
-            inert={!auditOpen}
-            style={{ pointerEvents: auditOpen ? "auto" : "none" }}
-          >
-            <div
-              className="absolute inset-0 flex flex-col bg-ink-900"
-              style={{
-                transform: auditOpen ? "translateY(0)" : "translateY(100%)",
-                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
-              }}
-              data-testid="dock-semi-audit-drawer"
-            >
+          <SemiDrawer open={auditOpen} testid="dock-semi-audit-drawer">
               {auditEverOpen && (
                 <DockDevAudit
                   key={l.mint}
@@ -6088,29 +5887,13 @@ function DockTokenSemiRedesign({
                   toggleRemind={toggleRemind}
                 />
               )}
-            </div>
-          </div>
+          </SemiDrawer>
           {/* ── Chat drawer (founder round 18) — slides UP FROM THE BOTTOM
                  over the chart: the room ChatDrawer's slide, verbatim
                  (320ms cubic-bezier, inert + pointer-events gating). Body = the REAL community chat (ChatRoom,
                  roomKey c-<mint>): its built-in pinned strip carries the
                  main room's pins verbatim. ─────────────────────────── */}
-          <div
-            className="absolute inset-0 z-30 overflow-hidden"
-            aria-hidden={!chatOpen}
-            inert={!chatOpen}
-            style={{ pointerEvents: chatOpen ? "auto" : "none" }}
-          >
-            <div
-              className="absolute inset-0 flex flex-col bg-ink-900"
-              // Founder round 18b: slide UP from the BOTTOM — the room
-              // ChatDrawer's native direction, verbatim.
-              style={{
-                transform: chatOpen ? "translateY(0)" : "translateY(100%)",
-                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
-              }}
-              data-testid="dock-semi-chat-drawer"
-            >
+          <SemiDrawer open={chatOpen} testid="dock-semi-chat-drawer">
               {/* Header: room identity · Follow ⇄ Subscribe · ✕. The
                   follow button is the SAME lifted state as the banner's —
                   following here also satisfies the gate's follow leg. */}
@@ -6241,8 +6024,7 @@ function DockTokenSemiRedesign({
                   </div>
                 )}
               </div>
-            </div>
-          </div>
+          </SemiDrawer>
           {/* ── Trade drawer (founder rounds 19 + 19b) — the $ button's
                  bottom drawer: same height + slide as the chat drawer.
                  Inside: THE BUY/SELL TICKET from the pre-redesign
@@ -6250,20 +6032,7 @@ function DockTokenSemiRedesign({
                  TradePanel (the V2 trade-submission path, untouchable)
                  with the slippage readout in its aboveBalance slot. It
                  reads this token from the surrounding Tv2TokenProvider. */}
-          <div
-            className="absolute inset-0 z-30 overflow-hidden"
-            aria-hidden={!swapOpen}
-            inert={!swapOpen}
-            style={{ pointerEvents: swapOpen ? "auto" : "none" }}
-          >
-            <div
-              className="absolute inset-0 flex flex-col bg-ink-900"
-              style={{
-                transform: swapOpen ? "translateY(0)" : "translateY(100%)",
-                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
-              }}
-              data-testid="dock-semi-swap-drawer"
-            >
+          <SemiDrawer open={swapOpen} testid="dock-semi-swap-drawer">
               {/* No header (founder round 20): the ticket owns the whole
                   drawer. Close = tap anywhere outside (the root catcher
                   below) or the $ footer button again. */}
@@ -6316,115 +6085,50 @@ function DockTokenSemiRedesign({
                   </DockFitScale>
                 )}
               </div>
-            </div>
-          </div>
-        </div>
+          </SemiDrawer>
+        </SemiChartBox>
 
-        {/* ── 4. Live Room five-button bar, pinned at the very bottom.
-               76 = LiveActionBar's ACTION_BAR_PX; bottomInset 0 makes the
-               absolute band fill this wrapper exactly. ───────────────── */}
-        <div className="relative shrink-0" style={{ height: 76 }}>
-          <LiveActionBar
-            isHost={false}
-            micOn={false}
-            toggleMic={SEMI_NOOP}
-            myRequestPending={false}
-            toggleSpeakRequest={SEMI_NOOP}
-            // Round 32: the MIC seat is the HOLDERS leaderboard drawer — a
-            // Users face (no stage in this modal, so no mic to own).
-            onMicClick={toggleHolders}
-            micIcon={<Users size={16} />}
-            micSlotLabel="Holders"
-            micActive={holdersOpen}
-            viewMode="AUDIO"
-            onOpenChat={toggleChat}
-            // Σ's job in THIS modal (founder round 12): tap 1 arms Quick
-            // Buy — the face swaps to the ⚡ — and the bolt's tap 2 fires.
-            // No Super Chat here.
-            onOpenSuperChat={armBolt}
-            onOpenCreateClip={SEMI_NOOP}
-            onOpenPresale={SEMI_NOOP}
-            // Round 19: the far-right slot is the SWAP drawer — $ face.
-            onOpenDecks={toggleSwap}
-            decksIcon={<DollarSign size={16} />}
-            decksLabel="Open swap"
-            // Round 24: the PLUS slot is the creator-audit drawer — a
-            // lowercase sigma face (the house Σ glyph treatment, no glow:
-            // side buttons never compete with the centre).
-            plusIcon={
-              <span
-                className="font-black leading-none select-none text-white"
-                style={{
-                  fontSize: 27,
-                  lineHeight: 1,
-                  // σ is an x-height glyph: its ink sits ~0.11em below the
-                  // em-box centre, so lift it to centre the INK, not the box
-                  // (measured 2.94px low at 27px before this nudge).
-                  transform: "translate(0.25px, -0.11em)",
-                  fontFamily:
-                    "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
-                }}
-              >
-                σ
-              </span>
-            }
-            plusLabel="Creator holdings"
-            onPlusClick={toggleAudit}
-            plusActive={auditOpen}
-            onEmojiReact={SEMI_NOOP}
-            spamMode="off"
-            onCycleSpamMode={SEMI_NOOP}
-            onHeart={SEMI_NOOP}
-            transparent
-            bottomInset={0}
-            bolt={
-              boltArmed || boltBusy
-                ? {
-                    ticker: l.ticker,
-                    armed: boltArmed,
-                    amountSol: quickBuy.amountSol,
-                    mode: quickBuy.mode,
-                    busy: boltBusy,
-                  }
-                : null
-            }
-            onBolt={boltArmed || boltBusy ? handleBolt : undefined}
-            boltRef={boltRef}
-          />
-        </div>
+        {/* ── 4. Live Room five-button bar — the shared SemiActionBar:
+               chat · Holders · Σ bolt · σ · $ (LiveActionBar, 76px). ── */}
+        <SemiActionBar
+          onChat={toggleChat}
+          onHolders={toggleHolders}
+          holdersActive={holdersOpen}
+          onArm={armBolt}
+          onSigma={toggleAudit}
+          sigmaActive={auditOpen}
+          onDollar={toggleSwap}
+          bolt={
+            boltArmed || boltBusy
+              ? {
+                  ticker: l.ticker,
+                  armed: boltArmed,
+                  amountSol: quickBuy.amountSol,
+                  mode: quickBuy.mode,
+                  busy: boltBusy,
+                }
+              : null
+          }
+          onBolt={boltArmed || boltBusy ? handleBolt : undefined}
+          boltRef={boltRef}
+        />
         {/* Click-anywhere-outside closes an open drawer (founder round 20)
             — the room's transparent catcher: z-[25] sits below the drawers
             and the action bar (both z-30), above everything else, so any
             tap outside the drawer or the footer dismisses. */}
-        {(swapOpen || chatOpen || auditOpen || holdersOpen) && (
-          <button
-            type="button"
-            aria-label="Close drawer"
-            className="absolute inset-0 z-[25] cursor-default"
-            onClick={() => {
-              setSwapOpen(false);
-              setChatOpen(false);
-              setAuditOpen(false);
-              setHoldersOpen(false);
-              setTradeSettingsOpen(false);
-            }}
-          />
-        )}
+        <SemiOutsideCatcher
+          open={swapOpen || chatOpen || auditOpen || holdersOpen}
+          onClose={() => {
+            setSwapOpen(false);
+            setChatOpen(false);
+            setAuditOpen(false);
+            setHoldersOpen(false);
+            setTradeSettingsOpen(false);
+          }}
+        />
         {/* The bolt's report pill — the room's notice, frame-scoped, above
             the action bar. role=status so screen readers hear the spend. */}
-        {boltNotice && (
-          <div
-            className="pointer-events-none absolute inset-x-0 z-[46] flex justify-center px-6"
-            style={{ bottom: 88 }}
-            role="status"
-            aria-live="polite"
-            data-testid="dock-semi-bolt-notice"
-          >
-            <div className="max-w-[300px] rounded-xl border border-green-400/35 bg-black/90 px-3 py-2 text-center text-[11px] font-bold leading-snug text-white shadow-[0_6px_24px_rgba(0,0,0,0.7)] backdrop-blur-sm">
-              {boltNotice}
-            </div>
-          </div>
-        )}
+        <SemiBoltNotice notice={boltNotice} />
         {/* Confirmed-fill burst, frame-scoped (never the fixed full-window
             DiamondExplosion), erupting from the bolt's measured origin. */}
         <FastBuyCelebration fill={fastBuyFill} />

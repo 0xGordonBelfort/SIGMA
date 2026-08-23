@@ -1,0 +1,516 @@
+"use client";
+
+// semiShared — the LOCKED semi-expanded modal's layout blocks, shared by all
+// three variants (Token 🔒 2026-08-22 @ bab9c89, Pre-sale, Predictions).
+//
+// Every block here is PURE PRESENTATION extracted verbatim from
+// DockTokenSemiRedesign's JSX: same tags, same classes, same data-testids,
+// same inline styles. The token view was re-pointed at these blocks with a
+// DOM-signature diff guard (tags/classes/testids/styles before vs after), so
+// the locked design did not move; the other two variants compose the SAME
+// blocks with their own content, which is how "match the token design as
+// closely as possible" is enforced rather than approximated.
+//
+// Rules:
+//   • No data hooks in here — blocks take ReactNodes / handlers only.
+//   • Changing a block changes all three variants: that is the point.
+//   • Variant-specific chrome (chart, lists, tickets, bolt logic) stays in
+//     the variant files.
+
+import { type ReactNode } from "react";
+import {
+  Bell,
+  DollarSign,
+  Maximize2,
+  SquareArrowOutUpRight,
+  Users,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
+
+/* ── Shared chrome tokens ───────────────────────────────────────────── */
+
+/** The modal's one control chrome: ⤢ / ✕ / share / bell / drawer ✕. */
+export const SEMI_CTRL =
+  "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white";
+
+/** Hollow rounded-square toggle chrome (bell / band ⇄) — off / on. */
+export const SEMI_TOGGLE_OFF =
+  "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white";
+export const SEMI_TOGGLE_ON = "border-green-300 bg-green-400/20 text-green-300";
+
+/** The quick-toggle pair's face (BUY/SELL, YES/NO): 38px, borderless. */
+export const SEMI_PAIR_BTN =
+  "h-[38px] rounded-lg px-6 text-[12px] font-extrabold uppercase tracking-wide transition";
+
+const SEMI_NOOP = () => {};
+
+/* ── ⤢ Expand ───────────────────────────────────────────────────────── */
+
+/** ⤢ Expand — the SECOND click: lands on the full V2 view. */
+export function ExpandButton({ onExpand }: { onExpand: () => void }) {
+  return (
+    <button
+      type="button"
+      data-testid="dock-semi-expand"
+      aria-label="Expand to the full view"
+      title="Expand"
+      onClick={onExpand}
+      // h-7, not h-8 (round 43): it has to clear the 36px hero band, which
+      // clips its overflow. Still a 28px hit target with a 16px glyph.
+      className={SEMI_CTRL}
+    >
+      <Maximize2 className="h-4 w-4" />
+    </button>
+  );
+}
+
+/* ── 1. Banner + avatar header ──────────────────────────────────────── */
+
+export function SemiBannerHeader({
+  bannerUrl,
+  bannerIsVideo,
+  onShare,
+  shareLabel,
+  onExpand,
+  onClose,
+  isLive,
+  liveLabel,
+  onLive,
+  avatar,
+  title,
+  meta,
+  right,
+}: {
+  bannerUrl: string | null | undefined;
+  bannerIsVideo: boolean;
+  onShare: () => void;
+  shareLabel: string;
+  onExpand: () => void;
+  onClose?: () => void;
+  /** The subject's creator / a member is live right now. */
+  isLive: boolean;
+  liveLabel: string;
+  onLive: () => void;
+  /** The 96px art (Avatar or glyph fallback) — the header wraps it. */
+  avatar: ReactNode;
+  /** Contents of the title row (name span + age + chip). */
+  title: ReactNode;
+  /** Contents of the meta line under the title. */
+  meta: ReactNode;
+  /** The right cluster: bell + Follow⇄Subscribe. */
+  right: ReactNode;
+}) {
+  return (
+    <div className="shrink-0 px-2">
+      <div className="relative w-full overflow-hidden rounded-2xl border border-white/10 bg-ink-800 aspect-[3/1]">
+        {bannerUrl ? (
+          bannerIsVideo ? (
+            <video
+              src={bannerUrl}
+              autoPlay
+              muted
+              loop
+              playsInline
+              aria-hidden
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={bannerUrl}
+              alt=""
+              aria-hidden
+              className="absolute inset-0 h-full w-full object-cover"
+            />
+          )
+        ) : (
+          <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
+        )}
+        {/* Share / send (round 37) — the banner's top-left: rounded-square,
+            the ✕'s exact chrome so the banner's controls read as one set. */}
+        <div className="absolute left-2 top-2">
+          <button
+            type="button"
+            onClick={onShare}
+            aria-label={shareLabel}
+            title={shareLabel}
+            data-testid="dock-semi-share"
+            className={SEMI_CTRL}
+          >
+            <SquareArrowOutUpRight size={14} />
+          </button>
+        </div>
+        {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
+            chrome ExpandButton ships so the pair reads as one control set. */}
+        <div className="absolute right-2 top-2 flex items-center gap-2">
+          <ExpandButton onExpand={onExpand} />
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              title="Close"
+              className={SEMI_CTRL}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+      {/* Stagger band — avatar half over the banner edge (h-24, -mt-12),
+          name to its RIGHT below the banner, bell + Follow ⇄ Subscribe at
+          the band's right directly below the banner. The band is 50px,
+          avatar-driven; anything extra in the name column must stay
+          absolute or the avatar shifts. */}
+      <div className="flex items-end justify-between gap-3">
+        <div className="flex min-w-0 items-end gap-3">
+          <div className="relative -mt-12 ml-2 shrink-0">
+            <div className="relative rounded-2xl border border-white/10">
+              {/* Round 36: while live, the art wears a green glowing,
+                  pulsating rounded-square ring (a separate overlay so the
+                  art itself never fades). */}
+              {isLive && (
+                <span
+                  aria-hidden
+                  data-testid="dock-semi-avatar-live-ring"
+                  className="pointer-events-none absolute -inset-[3px] z-10 animate-pulse rounded-[19px] border-2 border-green-400"
+                  style={{
+                    boxShadow:
+                      "0 0 16px rgba(74,222,128,0.8), 0 0 4px rgba(74,222,128,0.9), inset 0 0 8px rgba(74,222,128,0.35)",
+                  }}
+                />
+              )}
+              {avatar}
+            </div>
+          </div>
+          <div
+            // relative = the LIVE pill's anchor (round 36); the title
+            // itself never moves, live or not.
+            className="relative min-w-0 pb-0.5"
+          >
+            {/* LIVE pill (round 16 → moved round 36, −40px): above the
+                title, right of the avatar, inside the banner's bottom edge.
+                Borderless black-gradient rectangle, pulsating green dot; one
+                click flips the docking station to the live room. */}
+            {isLive && (
+              <div className="absolute left-0 -top-[40px] z-10">
+                <button
+                  type="button"
+                  onClick={onLive}
+                  data-testid="dock-semi-live-pill"
+                  aria-label={liveLabel}
+                  title={liveLabel}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-gradient-to-r from-black/90 to-black/55 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-white transition hover:from-black hover:to-black/70 active:scale-95"
+                >
+                  <span className="relative flex h-2 w-2" aria-hidden>
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
+                  </span>
+                  LIVE
+                </button>
+              </div>
+            )}
+            <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold leading-tight">
+              {title}
+            </h1>
+            <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] font-extrabold leading-tight">
+              {meta}
+            </div>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 self-start pt-2 pr-1">
+          {right}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The reminder bell — hollow rounded-square; left of Follow. */
+export function SemiReminderBell({
+  remind,
+  onToggle,
+  testid = "dock-semi-header-bell",
+  subject = "this creator",
+}: {
+  remind: boolean;
+  onToggle: () => void;
+  testid?: string;
+  subject?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={remind}
+      aria-label={
+        remind ? "Reminders on — tap to turn off" : `Remind me about ${subject}`
+      }
+      title={remind ? "Reminders on" : "Remind me"}
+      data-testid={testid}
+      className={cn(
+        "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+        remind ? SEMI_TOGGLE_ON : SEMI_TOGGLE_OFF
+      )}
+    >
+      <Bell size={14} fill={remind ? "currentColor" : "none"} />
+    </button>
+  );
+}
+
+/* ── 2. Tab strip + the fixed 151px bubble ──────────────────────────── */
+
+export function SemiTabStrip<K extends string>({
+  tabs,
+  active,
+  onChange,
+  right,
+  children,
+}: {
+  tabs: ReadonlyArray<readonly [K, string]>;
+  active: K;
+  onChange: (k: K) => void;
+  /** ◆ + ♥ cluster (or the variant's equivalent). */
+  right: ReactNode;
+  /** The active tab's body — lives in the fixed 151px hairline box. */
+  children: ReactNode;
+}) {
+  return (
+    <div className="mx-2 shrink-0">
+      {/* Tab buttons live OUTSIDE the box (round 5): the hairline encloses
+          just the metrics list below them. */}
+      <div className="flex items-center justify-between px-2 py-1.5">
+        <div className="flex items-center gap-1">
+          {tabs.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onChange(key)}
+              aria-pressed={active === key}
+              className={cn(
+                "rounded-lg border px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide transition",
+                active === key
+                  ? "border-ink-700 bg-white/[0.06] text-white"
+                  : "border-transparent text-ink-400 hover:text-ink-200"
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5 pr-1">{right}</div>
+      </div>
+      {/* The fixed 151px box is what keeps this section short, and it
+          NEVER changes height (round 11). */}
+      <div className="h-[151px] min-h-0 overflow-hidden rounded-xl border border-white/10">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* ── The button band ─────────────────────────────────────────────────── */
+
+export function SemiBand({ left, right }: { left: ReactNode; right: ReactNode }) {
+  return (
+    <div
+      className="mx-2 flex h-10 shrink-0 items-center justify-between gap-3"
+      data-testid="dock-semi-button-band"
+    >
+      {left}
+      <div className="flex shrink-0 items-center gap-3">{right}</div>
+    </div>
+  );
+}
+
+/* ── The chart box + its drawers ────────────────────────────────────── */
+
+/** The flex-1 hairline box the chart lives in; drawers are its children. */
+export function SemiChartBox({ children }: { children: ReactNode }) {
+  return (
+    <div className="relative mx-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/10">
+      {children}
+    </div>
+  );
+}
+
+/** A bottom drawer over the chart: the room ChatDrawer's slide, verbatim
+ *  (320ms cubic-bezier, inert + pointer-events gating). z 30 = the four
+ *  peers; z 35 = a sub-drawer over one of them (trade settings). */
+export function SemiDrawer({
+  open,
+  testid,
+  z = 30,
+  children,
+}: {
+  open: boolean;
+  testid: string;
+  z?: 30 | 35;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "absolute inset-0 overflow-hidden",
+        z === 35 ? "z-[35]" : "z-30"
+      )}
+      aria-hidden={!open}
+      inert={!open}
+      style={{ pointerEvents: open ? "auto" : "none" }}
+    >
+      <div
+        className="absolute inset-0 flex flex-col bg-ink-900"
+        style={{
+          transform: open ? "translateY(0)" : "translateY(100%)",
+          transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+        }}
+        data-testid={testid}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Click-anywhere-outside closes an open drawer (round 20) — z-[25] sits
+ *  below the drawers and the action bar (both z-30). */
+export function SemiOutsideCatcher({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <button
+      type="button"
+      aria-label="Close drawer"
+      className="absolute inset-0 z-[25] cursor-default"
+      onClick={onClose}
+    />
+  );
+}
+
+/* ── 4. The Live Room five-button bar ───────────────────────────────── */
+
+export type SemiBoltState = {
+  ticker: string;
+  armed: boolean;
+  amountSol: number;
+  mode: "buy" | "sell";
+  busy: boolean;
+};
+
+/** The footer: chat · Holders · Σ bolt · σ · $ — LiveActionBar with the
+ *  modal's slot assignments. 76 = LiveActionBar's ACTION_BAR_PX. */
+export function SemiActionBar({
+  onChat,
+  onHolders,
+  holdersActive,
+  holdersLabel = "Holders",
+  onArm,
+  onSigma,
+  sigmaActive,
+  sigmaLabel = "Creator holdings",
+  onDollar,
+  dollarLabel = "Open swap",
+  bolt,
+  onBolt,
+  boltRef,
+}: {
+  onChat: () => void;
+  onHolders: () => void;
+  holdersActive: boolean;
+  holdersLabel?: string;
+  /** Σ tap 1 — arms the bolt (the face swaps to ⚡; tap 2 fires). */
+  onArm: () => void;
+  onSigma: () => void;
+  sigmaActive: boolean;
+  sigmaLabel?: string;
+  onDollar: () => void;
+  dollarLabel?: string;
+  bolt: SemiBoltState | null;
+  onBolt?: () => void;
+  boltRef?: React.RefObject<HTMLButtonElement | null>;
+}) {
+  return (
+    <div className="relative shrink-0" style={{ height: 76 }}>
+      <LiveActionBar
+        isHost={false}
+        micOn={false}
+        toggleMic={SEMI_NOOP}
+        myRequestPending={false}
+        toggleSpeakRequest={SEMI_NOOP}
+        // Round 32: the MIC seat is the HOLDERS leaderboard drawer — a
+        // Users face (no stage in this modal, so no mic to own).
+        onMicClick={onHolders}
+        micIcon={<Users size={16} />}
+        micSlotLabel={holdersLabel}
+        micActive={holdersActive}
+        viewMode="AUDIO"
+        onOpenChat={onChat}
+        // Σ's job in THIS modal (round 12): tap 1 arms Quick Buy — the
+        // face swaps to the ⚡ — and the bolt's tap 2 fires. No Super Chat.
+        onOpenSuperChat={onArm}
+        onOpenCreateClip={SEMI_NOOP}
+        onOpenPresale={SEMI_NOOP}
+        // Round 19: the far-right slot is the ticket drawer — $ face.
+        onOpenDecks={onDollar}
+        decksIcon={<DollarSign size={16} />}
+        decksLabel={dollarLabel}
+        // Round 24: the PLUS slot is the creator-audit drawer — a lowercase
+        // sigma face (the house Σ glyph treatment, no glow).
+        plusIcon={
+          <span
+            className="font-black leading-none select-none text-white"
+            style={{
+              fontSize: 27,
+              lineHeight: 1,
+              // σ is an x-height glyph: its ink sits ~0.11em below the
+              // em-box centre, so lift it to centre the INK, not the box
+              // (measured 2.94px low at 27px before this nudge).
+              transform: "translate(0.25px, -0.11em)",
+              fontFamily:
+                "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+            }}
+          >
+            σ
+          </span>
+        }
+        plusLabel={sigmaLabel}
+        onPlusClick={onSigma}
+        plusActive={sigmaActive}
+        onEmojiReact={SEMI_NOOP}
+        spamMode="off"
+        onCycleSpamMode={SEMI_NOOP}
+        onHeart={SEMI_NOOP}
+        transparent
+        bottomInset={0}
+        bolt={bolt}
+        onBolt={onBolt}
+        boltRef={boltRef}
+      />
+    </div>
+  );
+}
+
+/** The bolt's report pill — frame-scoped, above the action bar. */
+export function SemiBoltNotice({ notice }: { notice: string | null }) {
+  if (!notice) return null;
+  return (
+    <div
+      className="pointer-events-none absolute inset-x-0 z-[46] flex justify-center px-6"
+      style={{ bottom: 88 }}
+      role="status"
+      aria-live="polite"
+      data-testid="dock-semi-bolt-notice"
+    >
+      <div className="max-w-[300px] rounded-xl border border-green-400/35 bg-black/90 px-3 py-2 text-center text-[11px] font-bold leading-snug text-white shadow-[0_6px_24px_rgba(0,0,0,0.7)] backdrop-blur-sm">
+        {notice}
+      </div>
+    </div>
+  );
+}
