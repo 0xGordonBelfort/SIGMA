@@ -254,12 +254,6 @@ export function CalloutsList({
                     {c.ageLabel}
                   </span>
                 </div>
-                {/* MARKET rows: the live room's green thesis magnifier —
-                    hover reveals WHY they backed that side. Only when a
-                    thesis exists. */}
-                {isMarket && c.quote && (
-                  <CalloutThesisPeek text={c.quote} align="left" />
-                )}
                 {/* MARKET rows: the position's return since the call — the
                     token row's multiple chip, verbatim (green up / rose
                     down, same glow). Hidden when it can't be measured. */}
@@ -334,6 +328,12 @@ export function CalloutsList({
                     <DiamondGlyph size={13} />
                     {formatPoints(calculateCalloutReward(c.multiple))}
                   </span>
+                )}
+                {/* MARKET rows: the live room's green thesis magnifier —
+                    hover reveals WHY they backed that side — sits right
+                    before the ⋮ (founder). Only when a thesis exists. */}
+                {isMarket && c.quote && (
+                  <CalloutThesisPeek text={c.quote} align="left" />
                 )}
                 {!repostInMenu && (
                   <RepostEntryMenu
