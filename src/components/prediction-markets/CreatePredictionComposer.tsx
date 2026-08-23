@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 /* ── Domain constants (mirror the V3 spec + escrow program) ───────────────── */
 
@@ -70,9 +71,12 @@ const PRICE_ASSETS = [
 ];
 type PriceAssetKey = (typeof PRICE_ASSETS)[number]["key"];
 
+// Escrow RAIL picker — the on-chain asset the market settles in. Asset
+// names stay (the creator genuinely picks the escrow asset); every
+// user-facing FIGURE is dollars (USD-first 2026-08-23).
 const CURRENCIES = [
-  { key: "SOL" as const, label: "SOL", sub: "lamports", glyph: "◎" },
-  { key: "USDC" as const, label: "USDC", sub: "1e6 base", glyph: "$" },
+  { key: "SOL" as const, label: "SOL", sub: "native escrow", glyph: "◎" },
+  { key: "USDC" as const, label: "USDC", sub: "dollar escrow", glyph: "$" },
 ];
 type CurrencyKey = (typeof CURRENCIES)[number]["key"];
 
@@ -164,6 +168,8 @@ export function CreatePredictionComposer({
   onClose,
   onCreate,
 }: CreatePredictionComposerProps) {
+  // USD-first: the create fee is stated at the live rate.
+  const { price: composerSolUsd } = useSolUsd();
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
@@ -662,7 +668,11 @@ export function CreatePredictionComposer({
                   <Clock size={12} />
                   Closes in {fmtDuration(durationSec)} · {TOTAL_FEE_PCT}% fee
                 </span>
-                <span className="text-[11px] text-ink-500">0.1 SOL to create</span>
+                <span className="text-[11px] text-ink-500">
+                  {composerSolUsd != null
+                    ? `~$${(0.1 * composerSolUsd).toFixed(2)} to create`
+                    : "small create fee"}
+                </span>
               </div>
               <button
                 type="submit"
@@ -977,6 +987,8 @@ function DoneState({
   signature: string | null;
   onClose: () => void;
 }) {
+  // USD-first: the create fee is stated at the live rate.
+  const { price: composerSolUsd } = useSolUsd();
   return (
     <div className="flex-1 overflow-y-auto px-6 py-8 flex flex-col items-center text-center">
       <div
@@ -994,9 +1006,13 @@ function DoneState({
           </h3>
           <p className="text-[13px] text-ink-300 mt-1.5 max-w-[340px] leading-relaxed">
             <span className="font-semibold text-white">“{question}”</span> is
-            created on-chain ({currency}, {fmtDuration(durationSec)}). Your 0.1
-            SOL create fee opened the escrow — every bet and payout is
-            verifiable on Solscan.
+            created on-chain ({currency} escrow, {fmtDuration(durationSec)}).
+            Your{" "}
+            {composerSolUsd != null
+              ? `~$${(0.1 * composerSolUsd).toFixed(2)}`
+              : "small"}{" "}
+            create fee opened the escrow — every bet and payout is verifiable
+            on Solscan.
           </p>
           {signature && (
             <div className="mt-4 w-full max-w-[320px] rounded-xl border border-green-400/50 bg-green-500/15 px-3 py-2 text-left space-y-1">
@@ -1029,8 +1045,12 @@ function DoneState({
           <p className="text-[13px] text-ink-300 mt-1.5 max-w-[340px] leading-relaxed">
             Sign in your wallet to post{" "}
             <span className="font-semibold text-white">“{question}”</span> on-chain
-            ({currency}, {fmtDuration(durationSec)}). Your 0.1 SOL create fee opens
-            the escrow — every bet and payout is verifiable on Solscan.
+            ({currency} escrow, {fmtDuration(durationSec)}). Your{" "}
+            {composerSolUsd != null
+              ? `~$${(0.1 * composerSolUsd).toFixed(2)}`
+              : "small"}{" "}
+            create fee opens the escrow — every bet and payout is verifiable
+            on Solscan.
           </p>
           <div className="mt-4 px-3 py-1.5 rounded-full bg-ink-800/70 border border-ink-700 text-[11px] text-ink-400">
             On-chain creation activates once the escrow program is deployed.

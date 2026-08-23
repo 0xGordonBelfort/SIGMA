@@ -151,7 +151,7 @@ export function MarketViewV2({
                     <span>ends {endsLabel(market.closesAt)}</span>
                     {market.engine === "PARIMUTUEL" && (
                       <span className="text-[#86efac]">
-                        Real-money parimutuel · {market.currency ?? "SOL"}
+                        Real-money parimutuel
                       </span>
                     )}
                   </div>
@@ -273,7 +273,7 @@ export function MarketViewV2({
                   <dt className="text-[#8b938b]">Engine</dt>
                   <dd className="font-bold">
                     {market.engine === "PARIMUTUEL"
-                      ? `Parimutuel (${market.currency ?? "SOL"})`
+                      ? `Parimutuel · ${market.currency ?? "SOL"} escrow`
                       : "AMM"}
                   </dd>
                 </div>

@@ -10,9 +10,10 @@
 // Presentational only — odds come from src/lib/parimutuel.ts. No funds move.
 
 import { cn } from "@/lib/utils";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   computeOdds,
-  formatAmount,
+  formatAmountUsd,
   formatMultiple,
   type PredictionCurrency,
 } from "@/lib/parimutuel";
@@ -38,6 +39,8 @@ export function ParimutuelOddsStrip({
   compact = false,
   className,
 }: ParimutuelOddsStripProps) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: oddsSolUsd } = useSolUsd();
   const odds = computeOdds(poolYesRaw, poolNoRaw, totalFeeBps ?? undefined);
 
   // ── Resolved / voided states ──
@@ -97,7 +100,7 @@ export function ParimutuelOddsStrip({
         </span>
         {!compact && (
           <span className="text-ink-400">
-            {odds.empty ? "No bets yet" : `${formatAmount(odds.potRaw, currency)} pot`}
+            {odds.empty ? "No bets yet" : `${formatAmountUsd(odds.potRaw, currency, oddsSolUsd)} pot`}
           </span>
         )}
         <span className="font-extrabold text-rose-300">

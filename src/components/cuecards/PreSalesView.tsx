@@ -30,7 +30,7 @@ export function PreSalesView({ items }: { items: PresaleCueCardVM[] }) {
     <div className="relative mx-auto max-w-[1440px]">
       <CueCardPageChrome
         title="Pre-Sales"
-        subtitle="PUMP_MAX raises still filling their curve — blue grammar, real SOL totals."
+        subtitle="PUMP_MAX raises still filling their curve — blue grammar, real dollar totals."
       />
 
       <div className="mb-[18px] mt-1.5 flex items-center gap-2.5">

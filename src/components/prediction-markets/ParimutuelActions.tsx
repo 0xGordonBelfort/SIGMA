@@ -17,9 +17,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Check, Gavel, Loader2, Trophy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   computeOdds,
-  formatAmount,
+  formatAmountUsd,
   toTokens,
   type PredictionCurrency,
 } from "@/lib/parimutuel";
@@ -54,6 +55,8 @@ export function ParimutuelClaimButton({
   onClaimed?: () => void;
   className?: string;
 }) {
+  // USD-first: figures stated at the live rate; withheld when down.
+  const { price: actSolUsd } = useSolUsd();
   const escrow = useEscrow();
   const [positions, setPositions] = useState<{
     yes: PositionAccount | null;
@@ -149,7 +152,7 @@ export function ParimutuelClaimButton({
             <>
               <Trophy size={15} />
               {voided ? "Claim refund" : "Claim winnings"} ·{" "}
-              {formatAmount(payout, currency)}
+              {formatAmountUsd(payout, currency, actSolUsd)}
             </>
           )}
         </button>

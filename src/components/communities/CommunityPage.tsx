@@ -183,7 +183,7 @@ export function CommunityPage({
           id: `bs-${i}`,
           kind: buy ? ("buy" as const) : ("sell" as const),
           handle: actCast[Math.floor(actRnd() * actCast.length)],
-          headline: `${(2 + actRnd() * 60).toFixed(1)}K $${ticker} · ◎${(0.2 + actRnd() * 6).toFixed(1)}`,
+          headline: `${(2 + actRnd() * 60).toFixed(1)}K $${ticker} · $${Math.round(30 + actRnd() * 900)}`,
           time: `${Math.round(1 + i * 3 + actRnd() * 4)}m ago`,
         };
       });
@@ -216,7 +216,7 @@ export function CommunityPage({
               : `https://solscan.io/token/${mint}`,
             holds: `holds ${(2 + walletRnd() * 7).toFixed(1)}%`,
             feesPaid: isAdmin
-              ? `◎${(4 + walletRnd() * 18).toFixed(1)}`
+              ? `$${Math.round(600 + walletRnd() * 2700)}`
               : undefined,
           }}
         />

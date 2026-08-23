@@ -128,6 +128,25 @@ export function formatAmount(
   return "◎" + tokens.toLocaleString(undefined, { maximumFractionDigits: digits });
 }
 
+/** USD-first display (founder 2026-08-23): states the amount in DOLLARS.
+ *  USDC is 1:1; SOL converts at the LIVE rate — a null rate withholds the
+ *  figure ("—"), never prints ◎ and never guesses a conversion. */
+export function formatAmountUsd(
+  raw: bigint | number,
+  c: PredictionCurrency,
+  solUsd: number | null
+): string {
+  const tokens = typeof raw === "bigint" ? toTokens(raw, c) : raw;
+  const usd = c === "USDC" ? tokens : solUsd != null ? tokens * solUsd : null;
+  if (usd == null) return "—";
+  return (
+    "$" +
+    usd.toLocaleString(undefined, {
+      maximumFractionDigits: usd >= 1000 ? 0 : 2,
+    })
+  );
+}
+
 export function formatMultiple(m: number | null | undefined): string {
   if (m == null || !Number.isFinite(m) || m <= 0) return "—";
   return m.toFixed(m >= 100 ? 0 : 2) + "×";

@@ -162,7 +162,7 @@ function useFratDock(
           id: `bs-${i}`,
           kind: buy ? ("buy" as const) : ("sell" as const),
           handle: actCast[Math.floor(actRnd() * actCast.length)],
-          headline: `${(2 + actRnd() * 40).toFixed(1)}K $${ticker} · ◎${(0.2 + actRnd() * 4).toFixed(1)}`,
+          headline: `${(2 + actRnd() * 40).toFixed(1)}K $${ticker} · $${Math.round(30 + actRnd() * 600)}`,
           time: `${Math.round(1 + i * 4 + actRnd() * 5)}m ago`,
         };
       });
