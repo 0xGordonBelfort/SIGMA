@@ -99,6 +99,7 @@ import {
   type FastBuyFill,
 } from "@/components/liveroom/money/SuperChatCelebration";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { postCallout } from "@/lib/launchpad/postCallout";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import {
@@ -526,10 +527,57 @@ export function DockMarketSemiRedesign({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteBusy, setQuoteBusy] = useState(false);
+  // The same sub-drawer composer serves Quote Post (QUOTE engagement) and
+  // 📣 Call (POST /api/callouts, subjectKind MARKET — the real write path
+  // MarketEngagementRow uses, 6h cooldown store included).
+  const [composerMode, setComposerMode] = useState<"quote" | "callout">("quote");
+  const [postedCalls, setPostedCalls] = useState<MarketCallRow[]>([]);
   const [reactSource, setReactSource] = useState<ReactionSource | null>(null);
   const postQuote = async () => {
     const caption = quoteText.trim();
     if (!caption || quoteBusy) return;
+    if (composerMode === "callout") {
+      // 📣 Call on this MARKET — optimistic row, real POST unless demo.
+      const row: MarketCallRow = {
+        id: `posted-${Date.now().toString(36)}`,
+        username: "you",
+        avatarUrl: null,
+        side,
+        priceCents: Math.round((priceOf(side === "YES" ? yes : no) ?? 0.5) * 100),
+        quote: caption,
+        at: new Date().toISOString(),
+      };
+      if (isDemo) {
+        setPostedCalls((prev) => [row, ...prev]);
+        flashItemToast(`Called ${side} on this market (demo — nothing written).`);
+        setQuoteText("");
+        setQuoteOpen(false);
+        return;
+      }
+      setQuoteBusy(true);
+      try {
+        const res = await postCallout({
+          subjectKind: "MARKET",
+          subjectId: market.id,
+          subjectName: market.question,
+          quote: caption,
+        });
+        if (!res.ok) {
+          const mins = Math.ceil(res.remainingMs / 60_000);
+          flashItemToast(`On cooldown — call again in ${mins >= 60 ? `${Math.ceil(mins / 60)}h` : `${mins}m`}.`);
+          return;
+        }
+        setPostedCalls((prev) => [row, ...prev]);
+        flashItemToast(res.reward > 0 ? `Called ${side} · +${res.reward} ◆` : `Called ${side}`);
+        setQuoteText("");
+        setQuoteOpen(false);
+      } catch {
+        flashItemToast("Couldn't record that call — try again.");
+      } finally {
+        setQuoteBusy(false);
+      }
+      return;
+    }
     if (isDemo) {
       flashItemToast("Quote posted (demo market — nothing written).");
       setQuoteText("");
@@ -600,7 +648,7 @@ export function DockMarketSemiRedesign({
   }, [closeAll]);
 
   /* ── Tabs: Bets | Traders | Audit ──────────────────────────────────── */
-  const [tab, setTab] = useState<"positions" | "thesis">("positions");
+  const [tab, setTab] = useState<"positions" | "callouts" | "thesis">("positions");
   const activity = useMarketActivity(market);
   const tradersApi = useTraders(
     isDemo ? null : `/api/prediction-markets/${encodeURIComponent(market.slug)}/traders`
@@ -848,6 +896,16 @@ export function DockMarketSemiRedesign({
         bannerUrl={ad ? ad.src : null}
         bannerIsVideo={ad?.type === "video"}
         bannerPoster={ad?.type === "video" ? ad.poster ?? null : null}
+        // The creator token pages' own scrim (DockHeroHeader's recipe, a
+        // touch darker): a full-width vertical fade that dissolves into the
+        // banner — it backs the question overlay with no edges of its own.
+        bannerOverlay={
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[68%] bg-gradient-to-t from-[#151815]/95 via-[#151815]/45 to-transparent"
+            data-testid="dock-semi-market-scrim"
+          />
+        }
         onShare={() => void shareMarket()}
         shareLabel="Share this market"
         onExpand={onExpand}
@@ -946,11 +1004,19 @@ export function DockMarketSemiRedesign({
           sponsor + title ride its tooltip (the banner's base is the title's). */}
       {ad && (
         <span
-          className="pointer-events-none absolute left-12 top-2 z-20 rounded-md bg-black/55 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/85 backdrop-blur-sm"
+          // The share button's exact chrome + size (28px rounded-square), on
+          // its eye-line right beside it (founder: cohesive).
+          className={cn(
+            SEMI_CTRL,
+            "pointer-events-auto absolute left-12 top-2 z-20 text-[9px] font-extrabold tracking-[0.12em]"
+          )}
+          // left = px-2 + share 28 + gap 8; top = the share's exact y (the
+          // banner box's 1px border sits between the two origins).
+          style={{ left: 8 + 28 + 8, top: 9 }}
           title={`Sponsored · ${ad.sponsor} — ${ad.title}`}
           data-testid="dock-semi-market-ad"
         >
-          Ad
+          AD
         </span>
       )}
       {/* The question — one eyeline above the token's title slot: bottom 8px
@@ -974,13 +1040,9 @@ export function DockMarketSemiRedesign({
           // grows the fade outward; the negative margins keep the TEXT at the
           // same x/y as before.
           className="pointer-events-auto -mx-4 -my-1 inline-block max-w-[calc(100%+2rem)] px-6 py-1.5"
-          // ~20% at its darkest, dissolving to nothing — barely a tint
-          // (founder: not a UI element; it only exists for white text over a
-          // bright banner). The text-shadow carries the legibility.
-          style={{
-            background:
-              "radial-gradient(ellipse 110% 150% at 35% 50%, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.14) 45%, rgba(0,0,0,0.06) 75%, rgba(0,0,0,0) 100%)",
-          }}
+          // No tint of its own any more: the banner's bottom scrim (the
+          // creator pages' vertical fade) backs the question; the text-shadow
+          // carries the rest.
           title={market.question}
         >
           <span
@@ -998,6 +1060,7 @@ export function DockMarketSemiRedesign({
         tabs={
           [
             ["positions", "Positions"],
+            ["callouts", "Callouts"],
             ["thesis", "Thesis"],
           ] as const
         }
@@ -1036,6 +1099,17 @@ export function DockMarketSemiRedesign({
       >
         {tab === "thesis" ? (
           <DockMarketThesisTab market={market} />
+        ) : tab === "callouts" ? (
+          <DockMarketCalloutsTab
+            market={market}
+            outcomes={localOutcomes}
+            posted={postedCalls}
+            onCall={() => {
+              closeAll();
+              setComposerMode("callout");
+              setQuoteOpen(true);
+            }}
+          />
         ) : (
           <div className="h-full overflow-y-auto" data-testid="dock-semi-market-positions-tab">
             {activity.length === 0 ? (
@@ -1050,6 +1124,7 @@ export function DockMarketSemiRedesign({
                   onRepost={() => void repost.toggle()}
                   onQuote={() => {
                     closeAll();
+                    setComposerMode("quote");
                     setQuoteOpen(true);
                   }}
                   onReact={() =>
@@ -1086,6 +1161,7 @@ export function DockMarketSemiRedesign({
                 onRepost={() => void repost.toggle()}
                 onQuote={() => {
                   closeAll();
+                  setComposerMode("quote");
                   setQuoteOpen(true);
                 }}
                 onReact={() =>
@@ -1168,7 +1244,7 @@ export function DockMarketSemiRedesign({
         <SemiDrawer open={quoteOpen} testid="dock-semi-market-quote" z={35}>
           <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
             <div className="min-w-0 flex-1 truncate text-[13px] font-extrabold text-white">
-              Quote this market
+              {composerMode === "callout" ? `Call ${side} on this market` : "Quote this market"}
             </div>
             <button
               type="button"
@@ -1188,8 +1264,8 @@ export function DockMarketSemiRedesign({
               value={quoteText}
               onChange={(e) => setQuoteText(e.target.value.slice(0, 280))}
               rows={3}
-              placeholder="Your take…"
-              aria-label="Quote caption"
+              placeholder={composerMode === "callout" ? `Your thesis for ${side}…` : "Your take…"}
+              aria-label={composerMode === "callout" ? "Call thesis" : "Quote caption"}
               className="w-full resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-2 text-[12.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none"
             />
             <button
@@ -1198,7 +1274,7 @@ export function DockMarketSemiRedesign({
               onClick={() => void postQuote()}
               className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-green-500 text-[12px] font-bold text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
             >
-              <Megaphone size={13} /> Post quote
+              <Megaphone size={13} /> {composerMode === "callout" ? `Post call · ${side}` : "Post quote"}
             </button>
           </div>
         </SemiDrawer>
@@ -1337,6 +1413,140 @@ export function DockMarketSemiRedesign({
       <SemiBoltNotice notice={boltNotice} />
       <FastBuyCelebration fill={fastBuyFill} />
       <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
+    </div>
+  );
+}
+
+/* ── Callouts tab — people can call out on markets too ───────────────── */
+
+export interface MarketCallRow {
+  id: string;
+  username: string;
+  avatarUrl: string | null;
+  side: "YES" | "NO";
+  priceCents: number;
+  quote: string | null;
+  at: string;
+}
+
+/** Honesty: POST /api/callouts accepts MARKET subjects (the real write path
+ *  used here), but no route READS a market's callouts back yet — so the list
+ *  shows this session's own calls plus, for demo markets, a labelled sample
+ *  cohort; a real market with no session calls says so. */
+function DockMarketCalloutsTab({
+  market,
+  outcomes,
+  posted,
+  onCall,
+}: {
+  market: LivePredictionCardData;
+  outcomes: LivePredictionCardOutcome[];
+  posted: MarketCallRow[];
+  onCall: () => void;
+}) {
+  const demo = isLocalOnlyMarket(market);
+  const { yes } = yesNo(outcomes);
+  const yesP = priceOf(yes) ?? 0.5;
+  const sample = useMemo<MarketCallRow[]>(() => {
+    if (!demo) return [];
+    const rng = auditRng(`${market.id}:callouts`);
+    const pool = Array.from(new Set([...TRADER_NAMES, ...HOLDER_NAMES]));
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const takes = [
+      "flows say yes — sizing up here",
+      "priced way too rich, fading this",
+      "timeline + catalyst line up, easy yes",
+      "no shot before the deadline",
+      "the base rate says no, the tape says yes",
+      "adding on every dip under 50¢",
+    ];
+    return pool.slice(0, 6).map((h, i) => {
+      const side: "YES" | "NO" = rng() < yesP ? "YES" : "NO";
+      const drift = (rng() - 0.5) * 0.16;
+      return {
+        id: `sample-${h}`,
+        username: h,
+        avatarUrl: pravatarFor(h, 72),
+        side,
+        priceCents: Math.round(Math.max(0.03, Math.min(0.97, yesP + drift)) * 100),
+        quote: takes[i % takes.length],
+        at: new Date(Date.now() - Math.round((0.3 + rng() * 30) * 3_600_000)).toISOString(),
+      };
+    });
+  }, [demo, market.id, yesP]);
+  const rows = [...posted, ...sample];
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="dock-semi-market-callouts-tab">
+      {rows.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          <div className="text-[12px] text-ink-400">No callouts on this market yet.</div>
+          <button
+            type="button"
+            onClick={onCall}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-green-500 px-3 text-[12px] font-bold text-black transition hover:bg-green-400"
+          >
+            <Megaphone size={13} /> Call it
+          </button>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {rows.map((r) => {
+            const yesSide = r.side === "YES";
+            return (
+              <div
+                key={r.id}
+                className="flex items-center gap-2.5 border-b border-ink-800/60 px-3 py-2 transition-colors hover:bg-white/[0.03]"
+                data-testid="dock-semi-market-callout"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={r.avatarUrl ?? pravatarFor(r.username, 72)}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  decoding="async"
+                  className="shrink-0 rounded-md bg-ink-900 object-cover"
+                  style={{ width: 30, height: 30 }}
+                />
+                <div className="flex min-w-0 flex-1 flex-col leading-tight">
+                  <span className="truncate text-[13px] font-extrabold text-white">
+                    @{r.username}
+                    {r.quote ? (
+                      <span className="ml-1.5 font-semibold text-ink-300">“{r.quote}”</span>
+                    ) : null}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
+                  <span className={cn("font-extrabold uppercase", yesSide ? "text-sky-300" : "text-orange-300")}>
+                    {r.side}
+                  </span>
+                  <span className="text-[13px] font-extrabold text-white">{r.priceCents}¢</span>
+                  <span className={cn("font-semibold", yesSide ? "text-sky-400" : "text-orange-400")}>
+                    {tv2Ago(r.at).replace(" ago", "")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onCall}
+                  aria-label="Call out on this market"
+                  title="Call it"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] text-ink-500 transition hover:bg-white/10 hover:text-white"
+                >
+                  <Megaphone size={13} />
+                </button>
+              </div>
+            );
+          })}
+          {demo && sample.length > 0 && (
+            <div className="px-3 py-1.5 text-center text-[9px] font-extrabold uppercase tracking-[0.12em] text-ink-600">
+              Sample callouts · demo market
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

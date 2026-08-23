@@ -72,6 +72,7 @@ export function SemiBannerHeader({
   bannerUrl,
   bannerIsVideo,
   bannerPoster,
+  bannerOverlay,
   onShare,
   shareLabel,
   onExpand,
@@ -89,6 +90,10 @@ export function SemiBannerHeader({
   /** Poster for a video banner (ad creatives carry one); omitted by the
    *  token view → the <video> renders exactly as before. */
   bannerPoster?: string | null;
+  /** Rendered INSIDE the banner box, over the media and under the controls
+   *  (e.g. the Predictions variant's bottom scrim). Omitted by the token
+   *  view → nothing rendered. */
+  bannerOverlay?: ReactNode;
   onShare: () => void;
   shareLabel: string;
   onExpand: () => void;
@@ -133,6 +138,7 @@ export function SemiBannerHeader({
         ) : (
           <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
         )}
+        {bannerOverlay}
         {/* Share / send (round 37) — the banner's top-left: rounded-square,
             the ✕'s exact chrome so the banner's controls read as one set. */}
         <div className="absolute left-2 top-2">
