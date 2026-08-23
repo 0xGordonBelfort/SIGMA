@@ -97,7 +97,12 @@ export function RepostEntryMenu({
             <div
               role="menu"
               aria-label="Repost options"
-              className="fixed z-[210] min-w-[170px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
+              // w-max + block-level `flex` items (dock semi round 35): the
+              // items were `inline-flex w-full`, so the intrinsic pass laid
+              // the three side by side (~295px) and each then stretched to
+              // that — a ~300px menu for ~95px of content. Width is now the
+              // widest label, floored at 170px (the ⋮ menu's family).
+              className="fixed z-[210] w-max min-w-[170px] rounded-xl border border-ink-600 bg-ink-800 shadow-2xl py-1"
               style={{ top: pos.top, right: pos.right }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -109,7 +114,7 @@ export function RepostEntryMenu({
                   onRepost();
                   setOpen(false);
                 }}
-                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 flex items-center gap-2"
               >
                 <Repeat2 size={14} />
                 Repost
@@ -122,7 +127,7 @@ export function RepostEntryMenu({
                   onQuote();
                   setOpen(false);
                 }}
-                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 flex items-center gap-2"
               >
                 <Quote size={14} />
                 Quote Post
@@ -136,7 +141,7 @@ export function RepostEntryMenu({
                     onReact();
                     setOpen(false);
                   }}
-                  className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                  className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 flex items-center gap-2"
                 >
                   <PictureInPicture2 size={14} />
                   React
