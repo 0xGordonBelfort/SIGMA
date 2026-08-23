@@ -265,11 +265,10 @@ export function CalloutsList({
                     down, same glow). Hidden when it can't be measured. */}
                 {isMarket && c.returnPct != null && (
                   <span
+                    // Borderless (founder): the % rides bare, tinted + glowing.
                     className={cn(
-                      "shrink-0 text-[13px] font-extrabold tabular-nums px-2 py-0.5 rounded-md border",
-                      c.returnPct >= 0
-                        ? "text-green-300 border-green-500/40 bg-green-500/10"
-                        : "text-rose-300 border-rose-500/40 bg-rose-500/10"
+                      "shrink-0 text-[13px] font-extrabold tabular-nums px-1",
+                      c.returnPct >= 0 ? "text-green-300" : "text-rose-300"
                     )}
                     style={{
                       textShadow:
