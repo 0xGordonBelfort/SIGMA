@@ -22,6 +22,9 @@ export function RepostEntryMenu({
   onRepost,
   onQuote,
   onReact,
+  triggerClassName,
+  active,
+  triggerTitle,
 }: {
   /** Describes the entry for a11y, e.g. "@nightshade" or "holder #3". */
   label: string;
@@ -30,6 +33,14 @@ export function RepostEntryMenu({
   /** Opens the Clip Studio in reaction mode over this entry's token
    *  (camera green-screen/PiP — same system as clip reactions). */
   onReact?: () => void;
+  /** Additive (dock semi round 33): the host's own trigger chrome — the
+   *  semi-expanded modal's header wants a hollow rounded-square border.
+   *  Omit → the shipped borderless round trigger, byte-identical. */
+  triggerClassName?: string;
+  /** Persistent "already reposted" state for the trigger (aria-pressed +
+   *  the host's active classes); omit → no pressed semantics. */
+  active?: boolean;
+  triggerTitle?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -58,8 +69,12 @@ export function RepostEntryMenu({
           else openMenu();
         }}
         aria-label={`Repost ${label}`}
-        title="Repost"
-        className="shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-emerald-300 hover:bg-white/5 transition"
+        aria-pressed={active}
+        title={triggerTitle ?? "Repost"}
+        className={
+          triggerClassName ??
+          "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-emerald-300 hover:bg-white/5 transition"
+        }
       >
         <Repeat2 size={15} />
       </button>

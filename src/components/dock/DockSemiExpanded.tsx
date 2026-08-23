@@ -310,6 +310,7 @@ import {
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RecentTradesBody, TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
 import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
+import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -2928,15 +2929,67 @@ const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const DECK_BUBBLE =
   "w-full rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors px-2.5 py-2 text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-green-400/70";
 
+/** Round 33 — the creator reminder bell's ONE truth for the whole modal
+ *  (banner bell left of Follow + the σ drawer's bell). The profile header's
+ *  follow-gated PATCH (notifyOn) on the follow row; the demo cohort toggles
+ *  locally (no follow row exists for a fixture creator). */
+function useCreatorReminder({
+  handle,
+  following,
+  fixture,
+}: {
+  handle: string | null;
+  following: boolean;
+  fixture: boolean;
+}) {
+  const [remind, setRemind] = useState(false);
+  const [remindBusy, setRemindBusy] = useState(false);
+  const toggleRemind = useCallback(async () => {
+    if (!handle || remindBusy) return;
+    if (!following) {
+      flashItemToast("Follow this account first to set up reminders.");
+      return;
+    }
+    const next = !remind;
+    setRemind(next);
+    if (fixture) return;
+    setRemindBusy(true);
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(handle)}/follow`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ notifyOn: next ? "POSTS" : "NONE" }),
+      });
+      if (!res.ok) {
+        setRemind(!next);
+        flashItemToast(
+          res.status === 401 ? "Sign in to set reminders." : "Couldn't save that reminder."
+        );
+      }
+    } catch {
+      setRemind(!next);
+      flashItemToast("Couldn't reach Sigma. Try again.");
+    } finally {
+      setRemindBusy(false);
+    }
+  }, [handle, remindBusy, following, remind, fixture]);
+  return { remind, toggleRemind };
+}
+
 function DockDevAudit({
   token,
   probe,
   following,
+  remind,
+  toggleRemind,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
   /** The modal's lifted follow truth — the reminder bell is follow-gated. */
   following: boolean;
+  /** The modal's lifted reminder truth (shared with the banner bell). */
+  remind: boolean;
+  toggleRemind: () => void | Promise<void>;
 }) {
   // The DEX drawer's exact provider recipe: demo ledger, local settles.
   return (
@@ -2944,7 +2997,13 @@ function DockDevAudit({
       initialSolBalance={demoDiamondMarket().solBalance}
       onchainLive={false}
     >
-      <DockDevAuditBody token={token} probe={probe} following={following} />
+      <DockDevAuditBody
+        token={token}
+        probe={probe}
+        following={following}
+        remind={remind}
+        toggleRemind={toggleRemind}
+      />
     </DiamondAccountProvider>
   );
 }
@@ -2953,10 +3012,14 @@ function DockDevAuditBody({
   token,
   probe,
   following,
+  remind,
+  toggleRemind,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
   following: boolean;
+  remind: boolean;
+  toggleRemind: () => void | Promise<void>;
 }) {
   const l = token.launch;
   const c = token.creator;
@@ -2992,39 +3055,9 @@ function DockDevAuditBody({
     }
     flashItemToast(nowOn ? "Added to your watchlist" : "Removed from your watchlist");
   };
-  // Reminder bell (founder round 28) — the profile header's follow-gated
-  // PATCH (notifyOn) on the follow row; demo cohort toggles locally.
-  const [remind, setRemind] = useState(false);
-  const [remindBusy, setRemindBusy] = useState(false);
-  const toggleRemind = async () => {
-    if (!handle || remindBusy) return;
-    if (!following) {
-      flashItemToast("Follow this account first to set up reminders.");
-      return;
-    }
-    const next = !remind;
-    setRemind(next);
-    if (probe?.fixture) return;
-    setRemindBusy(true);
-    try {
-      const res = await fetch(`/api/users/${encodeURIComponent(handle)}/follow`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ notifyOn: next ? "POSTS" : "NONE" }),
-      });
-      if (!res.ok) {
-        setRemind(!next);
-        flashItemToast(
-          res.status === 401 ? "Sign in to set reminders." : "Couldn't save that reminder."
-        );
-      }
-    } catch {
-      setRemind(!next);
-      flashItemToast("Couldn't reach Sigma. Try again.");
-    } finally {
-      setRemindBusy(false);
-    }
-  };
+  // Reminder bell (founder round 28 → lifted in round 33): ONE reminder
+  // truth for the modal — the banner bell and this drawer's bell are the
+  // same state (`useCreatorReminder` in DockTokenSemiRedesign), passed in.
   // Row menus — the live list wiring (RecentTradesBody's), hooks at this
   // level, {composer}{dmModal} rendered once at the root.
   const { openQuote, repost, openReact, composer } = useTokenQuote();
@@ -5223,6 +5256,41 @@ function DockTokenSemiRedesign({
   // ONE follow truth (round 18) — banner button, drawer-header button and
   // the chat gate all share it.
   const [following, setFollowing] = useState(false);
+  // Round 33: the banner reminder bell (left of Follow) + the σ drawer's
+  // bell share this one truth; follow-gated, PATCH notifyOn on the real row.
+  const { remind, toggleRemind } = useCreatorReminder({
+    handle: c.handle ?? null,
+    following,
+    fixture: creatorBadges?.fixture ?? false,
+  });
+  // Round 33: the header ⇄ — the SHIPPED launch-repost path (useTokenQuote:
+  // POST /api/posts { quotedLaunchMint } / the real CreatePostModal pre-set
+  // to this launch / the Clip Studio reaction), with the engagement bar's
+  // honesty rule: the persistent "reposted" state flips ONLY when the post
+  // was actually created (repost() returns that outcome).
+  const {
+    openQuote: openRepostQuote,
+    repost: repostLaunch,
+    openReact: openRepostReact,
+    composer: repostComposer,
+  } = useTokenQuote();
+  const [reposting, setReposting] = useState(false);
+  const [reposted, setReposted] = useState(false);
+  const repostAlive = useRef(true);
+  useEffect(() => {
+    repostAlive.current = true;
+    return () => {
+      repostAlive.current = false;
+    };
+  }, []);
+  const onRepostLaunch = useCallback(async () => {
+    if (reposting) return;
+    setReposting(true);
+    const ok = await repostLaunch(l);
+    if (!repostAlive.current) return;
+    setReposting(false);
+    if (ok) setReposted(true);
+  }, [l, repostLaunch, reposting]);
 
   /* ── Chat drawer (founder round 18) ────────────────────────────────
      The footer's Chat button slides a drawer UP FROM THE BOTTOM over the
@@ -5576,7 +5644,29 @@ function DockTokenSemiRedesign({
                 </div>
               </div>
             </div>
-            <div className="shrink-0 self-start pt-2 pr-1">
+            <div className="flex shrink-0 items-center gap-2 self-start pt-2 pr-1">
+              {/* Round 33: reminder bell LEFT of Follow — hollow rounded-square
+                  border (the σ drawer's bell, same state, same follow gate). */}
+              {c.handle && (
+                <button
+                  type="button"
+                  onClick={() => void toggleRemind()}
+                  aria-pressed={remind}
+                  aria-label={
+                    remind ? "Reminders on — tap to turn off" : "Remind me about this creator"
+                  }
+                  title={remind ? "Reminders on" : "Remind me"}
+                  data-testid="dock-semi-header-bell"
+                  className={cn(
+                    "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                    remind
+                      ? "border-green-300 bg-green-400/20 text-green-300"
+                      : "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white"
+                  )}
+                >
+                  <Bell size={14} fill={remind ? "currentColor" : "none"} />
+                </button>
+              )}
               <DockFollowSubscribeButton
                 creator={c}
                 probe={creatorBadges}
@@ -5626,6 +5716,28 @@ function DockTokenSemiRedesign({
                 useCardEngagement write path; its reward flight lands on the
                 borderless session-◆ beside it. */}
             <div className="flex shrink-0 items-center gap-2.5 pr-1">
+              {/* Round 33: ⇄ repost — the list rows' RepostEntryMenu (Repost /
+                  Quote Post / React) on the modal's token, hollow
+                  rounded-square trigger; green once a repost really posted. */}
+              <span data-testid="dock-semi-header-repost">
+                <RepostEntryMenu
+                  label={`$${l.ticker}`}
+                  onRepost={() => void onRepostLaunch()}
+                  onQuote={() => openRepostQuote(l)}
+                  onReact={() => openRepostReact(l)}
+                  active={reposted}
+                  triggerTitle={
+                    reposted ? `Reposted $${l.ticker} to your timeline` : "Repost"
+                  }
+                  triggerClassName={cn(
+                    "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                    reposted
+                      ? "border-green-300 bg-green-400/20 text-green-300"
+                      : "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white",
+                    reposting && "opacity-60"
+                  )}
+                />
+              </span>
               <span
                 ref={diamondRef}
                 className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
@@ -5897,6 +6009,8 @@ function DockTokenSemiRedesign({
                   token={token}
                   probe={creatorBadges}
                   following={following}
+                  remind={remind}
+                  toggleRemind={toggleRemind}
                 />
               )}
             </div>
@@ -6240,6 +6354,7 @@ function DockTokenSemiRedesign({
             DiamondExplosion), erupting from the bolt's measured origin. */}
         <FastBuyCelebration fill={fastBuyFill} />
         {toastPortal}
+        {repostComposer}
       </div>
     </Tv2TokenProvider>
   );
