@@ -66,6 +66,7 @@ import {
   type LivePredictionCardData,
 } from "@/components/prediction-markets/LivePredictionCard";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
+import { MarketChatSheet } from "@/components/prediction-markets/MarketChatAccess";
 // ── THE DISCOVER CARDS' REPLY SURFACES ───────────────────────────────
 // A Discover card is NOT a post — there is no /posts/[id] thread behind it,
 // which is why its comment used to be hidden (token / market) or dead
@@ -1015,20 +1016,21 @@ export function DiscoveryCard({
             <TimelineMarketCard market={item.market} />
           </div>
           <div className="mt-1 px-3">
-            {/* COMMENT — SURFACED (was `hideReply`). Opens the market's
-                expanded modal, whose bottom section is the REAL
-                MarketChatNewsPanel (chat + news, with a composer and
-                per-message replies). Unlike the token and space subjects
-                this one is a genuine PredictionMarket row, so its REPLY
-                engagement and its count are PERSISTED by
-                POST /api/prediction-markets/<slug>/engagement. */}
+            {/* COMMENT — the branched chat access (founder 2026-08-23): the
+                creator's FRAT (join wall / subscriber paywall) when one
+                exists, else the market's comment room — the SAME body the
+                semi-expanded market modal's chat drawer mounts, on the same
+                `m-<id>` room, so the two surfaces stay in sync. Replaces the
+                ExpandedMarketModal open (markets have no fully expanded
+                view under the 2026-08-23 modal rules). REPLY counts still
+                persist via POST /api/prediction-markets/<slug>/engagement. */}
             <MarketEngagementRow
               market={item.market}
               onReply={() => setChatOpen(true)}
             />
           </div>
           {chatOpen && (
-            <ExpandedMarketModal
+            <MarketChatSheet
               market={item.market}
               onClose={() => setChatOpen(false)}
             />

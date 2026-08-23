@@ -65,10 +65,11 @@ import {
   RoomLeaderboardPanel,
   type RoomLeaderRow,
 } from "@/components/chat/RoomLeaderboardPanel";
+import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import {
-  LiveChatBody,
-  pravatarFor,
-} from "@/components/prediction-markets/MarketChatNewsPanel";
+  MarketChatBody,
+  useCreatorFrat,
+} from "@/components/prediction-markets/MarketChatAccess";
 import { TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
 import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { CalloutsList, type CalloutRow } from "@/components/launchpad/CalloutsList";
@@ -527,6 +528,10 @@ export function DockMarketSemiRedesign({
     [market.createdBy]
   );
   const auditToken = useMemo(() => marketToAuditToken(market), [market]);
+  // Chat branching (founder 2026-08-23): the creator's Frat when one exists
+  // (join wall, subscriber paywall when gated), the market's comment room
+  // otherwise — MarketChatAccess is the one truth, shared with the feed.
+  const creatorFrat = useCreatorFrat(c.handle);
   const creatorBadges = useCreatorBadgesProbe(c.handle);
   const [following, setFollowing] = useState(false);
   const { remind, toggleRemind } = useCreatorReminder({
@@ -1435,15 +1440,17 @@ export function DockMarketSemiRedesign({
           )}
         </SemiDrawer>
 
-        {/* Chat — the market pages' own chat body. */}
+        {/* Chat — the branched access (founder 2026-08-23): the creator's
+            Frat (join wall / subscriber paywall) when one exists, the
+            market's synced comment room otherwise. */}
         <SemiDrawer open={chatOpen} testid="dock-semi-chat-drawer">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
             <div className="min-w-0 flex-1 leading-tight">
               <div className="truncate text-[13px] font-extrabold text-white">
-                {market.question}
+                {creatorFrat ? creatorFrat.name : market.question}
               </div>
               <div className="truncate text-[10.5px] font-bold text-ink-400">
-                Market chat
+                {creatorFrat ? "Frat chat" : "Comments"}
                 {c.handle ? (
                   <>
                     {" · "}
@@ -1472,7 +1479,7 @@ export function DockMarketSemiRedesign({
             </button>
           </div>
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            {chatEverOpen && <LiveChatBody market={market} hideEngagement />}
+            {chatEverOpen && <MarketChatBody market={market} />}
           </div>
         </SemiDrawer>
 

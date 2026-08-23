@@ -1,0 +1,279 @@
+"use client";
+
+// MarketChatAccess — ONE truth for "what does the chat icon open on a
+// prediction market?" (founder 2026-08-23), shared by the semi-expanded
+// market modal's chat drawer AND the timeline/For You/profile bubbles:
+//
+//   creator HAS a Frat  → that Frat's LIVE chat (the real ChatRoom engine,
+//                         the same room /sq mounts) behind a JOIN wall —
+//                         and behind the founder's SUBSCRIBE paywall first
+//                         when the frat is subscriberGated.
+//   creator has NO Frat → the market's plain COMMENT section — the same
+//                         ChatRoom engine on roomKey `m-<marketId>`, so the
+//                         timeline bubble and the modal read/write ONE room
+//                         and stay in sync.
+//
+// Honesty: frat membership + the subscriber grant are demo/local today
+// (localStorage, the community-join key pattern) — no frats API exists yet;
+// the wall says nothing is charged. Comments persist through the chat
+// store's own layer (in-session sync across every surface that mounts the
+// key); server persistence for market comments is a separate backend step.
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
+import { Check, Lock, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { ChatRoom } from "@/components/chat/ChatRoom";
+import type { ChatAuthorVM } from "@/lib/chat/store";
+import { fratFoundedBy, type FratVM } from "@/lib/frats/demo";
+import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+
+/** The frat this creator FOUNDED, or null — the branching key. */
+export function useCreatorFrat(
+  handle: string | null | undefined
+): FratVM | null {
+  return useMemo(() => (handle ? fratFoundedBy(handle) : null), [handle]);
+}
+
+/* ── The frat branch: join wall (+ subscribe paywall) over the REAL room ── */
+
+function FratChatGate({ frat }: { frat: FratVM }) {
+  const founder = frat.members.find((m) => m.founder) ?? frat.members[0];
+  const gated = !!frat.subscriberGated;
+  const [joined, setJoined] = useState(false);
+  const [subscribed, setSubscribed] = useState(false);
+  useEffect(() => {
+    try {
+      setJoined(localStorage.getItem(`sigma:frat-joined:${frat.id}`) != null);
+      setSubscribed(localStorage.getItem(`sigma:frat-sub:${frat.id}`) != null);
+    } catch {
+      /* localStorage unavailable */
+    }
+  }, [frat.id]);
+  const subscribe = useCallback(() => {
+    // Demo grant — no charge, said plainly. The real creator-subs checkout
+    // slots in here once frats carry a live paywall product.
+    setSubscribed(true);
+    try {
+      localStorage.setItem(`sigma:frat-sub:${frat.id}`, "1");
+    } catch {}
+    flashItemToast(`Subscribed to @${founder.handle} — demo, nothing charged.`);
+  }, [frat.id, founder.handle]);
+  const join = useCallback(() => {
+    if (gated && !subscribed) {
+      flashItemToast(`Subscribe to @${founder.handle} first.`);
+      return false;
+    }
+    setJoined(true);
+    try {
+      localStorage.setItem(`sigma:frat-joined:${frat.id}`, "1");
+    } catch {}
+    flashItemToast(`Joined ${frat.name}`);
+    return true;
+  }, [frat.id, frat.name, gated, subscribed, founder.handle]);
+
+  // The /sq room-key rule verbatim (FratRoom): syn-* keeps its s- key.
+  const roomKey = frat.id.startsWith("syn-") ? `s-${frat.id}` : `sq-${frat.id}`;
+  const cast = useMemo<ChatAuthorVM[]>(
+    () =>
+      frat.members.slice(0, 6).map((m) => ({
+        handle: m.handle,
+        displayName: m.displayName,
+        avatarUrl: m.avatarUrl,
+      })),
+    [frat.members]
+  );
+  const unlocked = joined && (!gated || subscribed);
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col" data-testid="market-chat-frat">
+      <ChatRoom
+        key={roomKey}
+        roomKey={roomKey}
+        roomName={frat.name}
+        cast={cast}
+        joinGate={{ joined: unlocked, busy: false, onJoin: async () => join() }}
+      />
+      {!unlocked && (
+        <div
+          className="absolute inset-0 z-40 overflow-hidden"
+          data-testid="market-chat-frat-wall"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* The token chat drawer's lock grammar, verbatim. */}
+          <div
+            aria-hidden
+            className="absolute inset-0 scale-110 bg-gradient-to-br from-green-500/15 via-ink-800 to-ink-950 blur-2xl"
+          />
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" />
+          <div className="relative flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center">
+            <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-green-400/50 bg-green-400/10 text-green-300">
+              <Lock size={17} />
+            </span>
+            <div className="text-[14px] font-extrabold text-white">
+              This is @{founder.handle}&apos;s Frat
+            </div>
+            <p className="max-w-[34ch] text-[12px] font-semibold text-ink-300">
+              {frat.name} — {frat.tagline}.{" "}
+              {gated
+                ? "Subscribe to the founder, then join to enter the live chat."
+                : "Join to enter the live chat."}
+            </p>
+            <div className="flex w-full max-w-[250px] flex-col gap-1.5">
+              {gated && (
+                <div className="flex items-center gap-2 rounded-lg bg-white/[0.04] px-2.5 py-1.5 text-left">
+                  <span
+                    className={cn(
+                      "inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full",
+                      subscribed
+                        ? "bg-green-500/20 text-green-300"
+                        : "bg-white/10 text-ink-400"
+                    )}
+                  >
+                    <Check size={11} strokeWidth={3} />
+                  </span>
+                  <span className="min-w-0 flex-1 text-[11px] font-bold leading-tight text-white">
+                    Subscribe to @{founder.handle}
+                    <span className="block text-[9.5px] font-semibold text-ink-400">
+                      {subscribed ? "Requirement met" : "This Frat is subscriber-only"}
+                    </span>
+                  </span>
+                  {!subscribed && (
+                    <button
+                      type="button"
+                      onClick={subscribe}
+                      data-testid="market-chat-frat-subscribe"
+                      className="inline-flex h-7 shrink-0 items-center rounded-lg bg-green-500 px-2.5 text-[11px] font-bold text-black transition hover:bg-green-400"
+                    >
+                      Subscribe
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => void join()}
+                disabled={gated && !subscribed}
+                data-testid="market-chat-frat-join"
+                className={cn(
+                  "inline-flex h-9 w-full items-center justify-center rounded-lg text-[12px] font-bold transition",
+                  gated && !subscribed
+                    ? "cursor-not-allowed bg-ink-700 text-ink-500"
+                    : "bg-green-500 text-black hover:bg-green-400"
+                )}
+              >
+                Join {frat.name}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── The comment branch: ONE room per market, every surface in sync ────── */
+
+function MarketCommentsRoom({ market }: { market: LivePredictionCardData }) {
+  const creator = market.createdBy?.username ?? null;
+  // The community chat's cast recipe: creator voice first, then personas.
+  const cast = useMemo<ChatAuthorVM[]>(() => {
+    const persona = creator ? getPersonaByHandle(creator) : null;
+    return [
+      {
+        handle: creator ?? "creator",
+        displayName: creator ? `@${creator}` : "Creator",
+        avatarUrl: persona?.avatarUrl ?? market.createdBy?.avatarUrl ?? null,
+      },
+      ...PERSONAS.filter((p) => p.username !== creator)
+        .slice(0, 5)
+        .map((p) => ({
+          handle: p.username,
+          displayName: p.displayName,
+          avatarUrl: p.avatarUrl,
+        })),
+    ];
+  }, [creator, market.createdBy?.avatarUrl]);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="market-chat-comments">
+      <ChatRoom
+        key={`m-${market.id}`}
+        roomKey={`m-${market.id}`}
+        roomName="Comments"
+        cast={cast}
+      />
+    </div>
+  );
+}
+
+/* ── The branched body + the timeline's sheet ──────────────────────────── */
+
+/** What the chat icon opens for this market — the branching in one place. */
+export function MarketChatBody({ market }: { market: LivePredictionCardData }) {
+  const frat = useCreatorFrat(market.createdBy?.username);
+  return frat ? <FratChatGate frat={frat} /> : <MarketCommentsRoom market={market} />;
+}
+
+/** The timeline / For You / profile bubbles' 💬 target: a centered sheet
+ *  hosting the SAME branched body the semi-expanded modal's drawer mounts
+ *  (it replaced the ExpandedMarketModal open — markets have no fully
+ *  expanded view under the 2026-08-23 modal rules). */
+export function MarketChatSheet({
+  market,
+  onClose,
+}: {
+  market: LivePredictionCardData;
+  onClose: () => void;
+}) {
+  const frat = useCreatorFrat(market.createdBy?.username);
+  const founder = frat?.members.find((m) => m.founder);
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div className="fixed inset-0 z-[220] flex items-center justify-center p-4" data-testid="market-chat-sheet">
+      <button
+        type="button"
+        aria-label="Close"
+        onClick={onClose}
+        className="absolute inset-0 cursor-default bg-black/70 backdrop-blur-sm"
+        tabIndex={-1}
+      />
+      <div className="relative flex h-[min(640px,85vh)] w-[420px] max-w-full flex-col overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-900/95 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="truncate text-[13px] font-extrabold text-white">
+              {frat ? frat.name : market.question}
+            </div>
+            <div className="truncate text-[10.5px] font-bold text-ink-400">
+              {frat ? (
+                <>
+                  Frat chat
+                  {founder ? (
+                    <>
+                      {" · "}
+                      <span className="text-amber-300">@{founder.handle}</span>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                "Comments"
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close chat"
+            title="Close"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X size={14} />
+          </button>
+        </div>
+        <MarketChatBody market={market} />
+      </div>
+    </div>,
+    document.body
+  );
+}

@@ -50,6 +50,10 @@ export interface FratVM {
    *  appear on the leaderboard and accumulate P&L). Absent → $0/NEW. */
   pnl7dUsd?: number;
   pnl7dPct?: number;
+  /** Founder 2026-08-23: the frat sits behind the founder's subscriber
+   *  paywall — joining (and reading the chat) requires subscribing to the
+   *  founder first. Absent/false → a plain join wall. */
+  subscriberGated?: boolean;
 }
 
 // A group chat needs you + at least one other; the cap is generous —
@@ -162,10 +166,15 @@ const poolByHandle = new Map(FRAT_POOL.map((u) => [u.handle, u]));
 function crew(...handles: string[]): FratMemberVM[] {
   return handles.map((h, i) => {
     const u = poolByHandle.get(h);
+    // Fallback through the shared mock-content identities (a founder like a
+    // market author may not sit in the verified pool) — never invented.
+    const persona =
+      PERSONAS.find((x) => x.username === h) ??
+      EXTRA_AUDIENCE.find((x) => x.username === h);
     return {
       handle: h,
-      displayName: u?.displayName ?? h,
-      avatarUrl: u?.avatarUrl ?? null,
+      displayName: u?.displayName ?? persona?.displayName ?? h,
+      avatarUrl: u?.avatarUrl ?? persona?.avatarUrl ?? null,
       ...(i === 0 ? { founder: true } : {}),
     };
   });
@@ -253,7 +262,32 @@ const DEMO_FRATS: FratVM[] = [
     31,
     { pnl7dUsd: 148_775.91, pnl7dPct: 4.6 }
   ),
+  // ── Prediction-modal chat branching (founder 2026-08-23): ONE frat
+  // founded by a demo MARKET AUTHOR behind the subscriber paywall, so the
+  // gated wall is reviewable (@kirawave's Night Shift above already covers
+  // the plain join wall; @tobimakes / @leofounder stay fratless → their
+  // markets fall through to the plain comment section).
+  frat(
+    "sq-scoutscircle",
+    "Scout's Circle",
+    "ariascout's paid research floor",
+    crew("ariascout", "jasperj", "remyhandles"),
+    14,
+    { subscriberGated: true, pnl7dUsd: 63_902.18, pnl7dPct: 2.9 }
+  ),
 ];
+
+/** The frat a creator FOUNDED, or null — the prediction modal's chat
+ *  branching key (founder 2026-08-23: frat chat when one exists, the plain
+ *  comment section otherwise). Demo cohort today; the real syndicates API
+ *  resolves the same way once it lands. */
+export function fratFoundedBy(handle: string): FratVM | null {
+  return (
+    demoFrats().find(
+      (f) => f.members.find((m) => m.founder)?.handle === handle
+    ) ?? null
+  );
+}
 
 /** The demo cohort — DEMO_MODE only (same contract as demoSyndicates:
  *  nothing here can leak into a flag-off render). */

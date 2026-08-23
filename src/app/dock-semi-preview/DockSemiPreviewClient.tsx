@@ -63,8 +63,25 @@ export function DockSemiPreviewClient() {
     () => FAKE_SIGMA_LAUNCHES.filter((l) => l.phase === "presale"),
     []
   );
-  // The /open route's own DEMO_MODE cohort (16 markets) — the first five.
-  const marketCandidates = useMemo(() => demoPredictionMarkets().slice(0, 5), []);
+  // The /open route's own DEMO_MODE cohort — FIVE picked to cover the chat
+  // branching (founder 2026-08-23): @kirawave founds Night Shift (plain
+  // join wall), @ariascout founds the subscriber-GATED Scout's Circle,
+  // @junodelta founds Galley Club, @leofounder + @tobimakes are fratless →
+  // the plain comment section.
+  const marketCandidates = useMemo(() => {
+    const all = demoPredictionMarkets();
+    const want = [
+      "solana-etf-approved",
+      "fed-cuts-september",
+      "eth-flips-2t",
+      "memecoin-supercycle",
+      "wif-new-ath",
+    ];
+    const picked = want
+      .map((slug) => all.find((m) => m.slug === slug))
+      .filter((m): m is NonNullable<typeof m> => m != null);
+    return picked.length >= 3 ? picked : all.slice(0, 5);
+  }, []);
 
   const [tokenIdx, setTokenIdx] = useState(0);
   const [presaleIdx, setPresaleIdx] = useState(0);
