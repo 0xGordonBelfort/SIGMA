@@ -5761,9 +5761,9 @@ function DockTokenSemiRedesign({
             {tab === "audit" ? (
               <DockAuditTab launch={l} />
             ) : tab === "callouts" ? (
-              <CalloutsList launch={l} compact />
+              <CalloutsList launch={l} compact repostInMenu />
             ) : (
-              <RecentTradesBody launch={l} />
+              <RecentTradesBody launch={l} repostInMenu />
             )}
           </div>
         </div>

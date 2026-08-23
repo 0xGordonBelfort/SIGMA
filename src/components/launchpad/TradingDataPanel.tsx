@@ -11,7 +11,14 @@
 // Callouts come from their own reusable list components.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import {
+  ChevronDown,
+  PictureInPicture2,
+  Pin as PinIcon,
+  Quote,
+  Repeat2,
+  Send,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import {
@@ -193,12 +200,17 @@ export const TRADER_NAMES = [
 export function RecentTradesBody({
   launch,
   variant = "flat",
+  repostInMenu = false,
 }: {
   launch: FakeSigmaLaunch;
   /** "flat" = bordered rows (the live-room default used in the modal +
    *  data dropdown). "cards" = each row wrapped in the same rounded
    *  bubble/card chrome CalloutsList uses — for the token-view Trades tab. */
   variant?: "flat" | "cards";
+  /** Fold the row's ⇄ (Repost / Quote Post / React) into the ⋮ menu and
+   *  drop the separate repost icon — the dock semi-modal's bubble rows
+   *  (founder round 34). Default off: shipped rows byte-identical. */
+  repostInMenu?: boolean;
 }) {
   const { price: liveSolUsd } = useSolUsd();
   const solUsd = liveSolUsd ?? TRADE_SOL_USD;
@@ -302,32 +314,46 @@ export function RecentTradesBody({
                 )
               )}
             </span>
-            <RepostEntryMenu
-              label={`${buy ? "buy" : "sell"} by @${t.username}`}
-              onRepost={() => repost(launch)}
-              onQuote={() => openQuote(launch)}
-              onReact={() => openReact(launch)}
-            />
-            <ItemActionsMenu
-              label={`${buy ? "buy" : "sell"} by @${t.username}`}
-              onPin={() =>
+            {!repostInMenu && (
+              <RepostEntryMenu
+                label={`${buy ? "buy" : "sell"} by @${t.username}`}
+                onRepost={() => repost(launch)}
+                onQuote={() => openQuote(launch)}
+                onReact={() => openReact(launch)}
+              />
+            )}
+            {(() => {
+              const rowLabel = `${buy ? "buy" : "sell"} by @${t.username}`;
+              const onPin = () =>
                 pin({
                   id: `trade:${t.id}`,
                   kind: "trade",
                   label: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)}`,
                   sublabel: `@${t.username}`,
                   data: t,
-                })
-              }
-              onSendDM={() =>
+                });
+              const onSendDM = () =>
                 shareViaDM({
                   title: `@${t.username}`,
                   subtitle: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)} · $${t.usd.toLocaleString()}`,
                   avatarUrl: pravatarFor(t.username, 80),
                   message: `@${t.username} ${buy ? "bought" : "sold"} ◎${t.sol.toFixed(2)} ($${t.usd.toLocaleString()}) of $${launch.ticker}`,
-                })
-              }
-            />
+                });
+              return repostInMenu ? (
+                <ItemActionsMenu
+                  label={rowLabel}
+                  actions={[
+                    { label: "Repost", icon: Repeat2, onClick: () => void repost(launch) },
+                    { label: "Quote Post", icon: Quote, onClick: () => openQuote(launch) },
+                    { label: "React", icon: PictureInPicture2, onClick: () => openReact(launch) },
+                    { label: "Pin", icon: PinIcon, onClick: onPin },
+                    { label: "Send via DM", icon: Send, onClick: onSendDM },
+                  ]}
+                />
+              ) : (
+                <ItemActionsMenu label={rowLabel} onPin={onPin} onSendDM={onSendDM} />
+              );
+            })()}
           </div>
         );
       })}

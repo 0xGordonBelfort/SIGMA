@@ -17,6 +17,13 @@ import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import {
+  PictureInPicture2,
+  Pin as PinIcon,
+  Quote,
+  Repeat2,
+  Send,
+} from "lucide-react";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
@@ -45,12 +52,18 @@ interface CalloutRow {
 export function CalloutsList({
   launch,
   compact = false,
+  repostInMenu = false,
 }: {
   launch: FakeSigmaLaunch;
   /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
    *  the dock semi-modal's 151px bubble shows three full eyelines with
    *  this on. Default off: every shipped mount is byte-identical. */
   compact?: boolean;
+  /** Fold the row's ⇄ (Repost / Quote Post / React) into the ⋮ menu and
+   *  drop the separate repost icon — the dock semi-modal's bubble rows
+   *  (founder round 34: "a better look"). Default off: shipped rows keep
+   *  the ⇄ beside the ⋮, byte-identical. */
+  repostInMenu?: boolean;
 }) {
   // Real read path (skipped entirely in DEMO_MODE — empty mint = no fetch).
   const { rows, loading, error } = useTv2Callouts(DEMO_MODE ? "" : launch.mint);
@@ -198,24 +211,24 @@ export function CalloutsList({
                     {formatPoints(calculateCalloutReward(c.multiple))}
                   </span>
                 )}
-                <RepostEntryMenu
-                  label={handle}
-                  onRepost={() => repost(launch)}
-                  onQuote={() => openQuote(launch)}
-                  onReact={() => openReact(launch)}
-                />
-                <ItemActionsMenu
-                  label={handle}
-                  onPin={() =>
+                {!repostInMenu && (
+                  <RepostEntryMenu
+                    label={handle}
+                    onRepost={() => repost(launch)}
+                    onQuote={() => openQuote(launch)}
+                    onReact={() => openReact(launch)}
+                  />
+                )}
+                {(() => {
+                  const onPin = () =>
                     pin({
                       id: `callout:${c.id}`,
                       kind: "callout",
                       label: handle,
                       sublabel: subline || `called ${c.ageLabel}`,
                       data: c,
-                    })
-                  }
-                  onSendDM={() =>
+                    });
+                  const onSendDM = () =>
                     shareViaDM({
                       title: handle,
                       subtitle: subline || `called ${c.ageLabel}`,
@@ -226,9 +239,24 @@ export function CalloutsList({
                               c.calledAtMc
                             )} MC${multLabel ? ` — now ${multLabel}` : ""}`
                           : `${handle} called $${launch.ticker} ${c.ageLabel}`,
-                    })
-                  }
-                />
+                    });
+                  return repostInMenu ? (
+                    <ItemActionsMenu
+                      label={handle}
+                      // The ⇄ trio (same handlers as RepostEntryMenu) ahead of
+                      // the shipped Pin + Send-via-DM pair.
+                      actions={[
+                        { label: "Repost", icon: Repeat2, onClick: () => void repost(launch) },
+                        { label: "Quote Post", icon: Quote, onClick: () => openQuote(launch) },
+                        { label: "React", icon: PictureInPicture2, onClick: () => openReact(launch) },
+                        { label: "Pin", icon: PinIcon, onClick: onPin },
+                        { label: "Send via DM", icon: Send, onClick: onSendDM },
+                      ]}
+                    />
+                  ) : (
+                    <ItemActionsMenu label={handle} onPin={onPin} onSendDM={onSendDM} />
+                  );
+                })()}
               </div>
             </div>
           );
