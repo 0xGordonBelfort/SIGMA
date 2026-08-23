@@ -2419,14 +2419,14 @@ function mulberry32(a: number) {
   };
 }
 const MOTIFS = ["sigma", "rings", "wave", "pixels", "grid"] as const;
-type Motif = (typeof MOTIFS)[number];
-function motifFor(seed: string): Motif {
+export type Motif = (typeof MOTIFS)[number];
+export function motifFor(seed: string): Motif {
   return MOTIFS[seedFrom(seed) % MOTIFS.length];
 }
 // Art hue is per-type (green / teal / sky / indigo) with a small per-item jitter
 // so no two neighbours share the exact same wash. The LCD + pill accents are set
 // separately (they don't follow the art hue).
-function hueFor(seed: string, base: number): number {
+export function hueFor(seed: string, base: number): number {
   return base + (seedFrom(seed + "h") % 22) - 11;
 }
 
@@ -2589,7 +2589,10 @@ function paintArt(
   g.fillRect(0, 0, W, H);
 }
 
-function MotifArt({
+/** Exported (dock semi Predictions variant): the market's own graphic —
+ *  the semi-expanded market modal's big avatar is this art when the market
+ *  has no image, the same tile the bubbles and the bet surface draw. */
+export function MotifArt({
   seed,
   hue,
   motif,

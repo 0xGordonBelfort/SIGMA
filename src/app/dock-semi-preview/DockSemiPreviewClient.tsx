@@ -15,6 +15,7 @@
 import { useMemo, useState } from "react";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { DockMarketSemiRedesign } from "@/components/dock/DockMarketSemiRedesign";
+import { TV2_DEMO_ADS } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import { DockTakeoverFrame } from "@/components/dock/useDockOrModal";
 import {
   FAKE_SIGMA_LAUNCHES,
@@ -181,8 +182,9 @@ export function DockSemiPreviewClient() {
                 >
                   <DockMarketSemiRedesign
                     market={market}
-                    // PREVIEW-ONLY banner graphic (markets carry no banner field).
-                    bannerUrl={previewBanner(market.slug)}
+                    // The banner is an AD SLOT — the trade view's own demo
+                    // creatives (TV2_DEMO_ADS), exactly what Tv2AdPanel rotates.
+                    ads={TV2_DEMO_ADS}
                     onExpand={() => {}}
                     onClose={() => {}}
                   />

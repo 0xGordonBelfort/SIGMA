@@ -71,6 +71,7 @@ export function ExpandButton({ onExpand }: { onExpand: () => void }) {
 export function SemiBannerHeader({
   bannerUrl,
   bannerIsVideo,
+  bannerPoster,
   onShare,
   shareLabel,
   onExpand,
@@ -85,6 +86,9 @@ export function SemiBannerHeader({
 }: {
   bannerUrl: string | null | undefined;
   bannerIsVideo: boolean;
+  /** Poster for a video banner (ad creatives carry one); omitted by the
+   *  token view → the <video> renders exactly as before. */
+  bannerPoster?: string | null;
   onShare: () => void;
   shareLabel: string;
   onExpand: () => void;
@@ -109,6 +113,7 @@ export function SemiBannerHeader({
           bannerIsVideo ? (
             <video
               src={bannerUrl}
+              poster={bannerPoster ?? undefined}
               autoPlay
               muted
               loop

@@ -78,10 +78,14 @@ import {
   type TraderRow,
 } from "@/components/prediction-markets/PredictionPageRightRail";
 import type { BuyFormSuccessPayload } from "@/components/prediction-markets/PredictionBuyForm";
-import type {
-  DeckBetMark,
-  DeckMarket,
+import {
+  MotifArt,
+  hueFor,
+  motifFor,
+  type DeckBetMark,
+  type DeckMarket,
 } from "@/components/liveroom/decks/DecksDrawer";
+import type { AdMedia } from "@/components/launchpad/tradeViewV2/Tv2AdPanel";
 import type {
   CardActivityPreview,
   LivePredictionCardData,
@@ -376,20 +380,33 @@ export function DockMarketSemiRedesign({
   market,
   onExpand,
   onClose,
-  bannerUrl,
+  ads = [],
 }: {
   market: LivePredictionCardData;
   /** Take over the embed with the full MarketViewV2. */
   onExpand: () => void;
   onClose?: () => void;
-  /** A banner graphic for the header (the market payload carries only
-   *  `imageUrl`, which is the art/avatar). The preview stamps one; a real
-   *  host may pass the creator's banner. Falls back to the market art. */
-  bannerUrl?: string | null;
+  /** THE BANNER IS AN AD SLOT (founder 2026-08-22: for prediction markets
+   *  the top banner is advertisement space, not a creator banner). The same
+   *  AdMedia creatives Tv2AdPanel rotates (images dwell ~5.5s, videos
+   *  autoplay muted and advance ~22s). Empty → the plain plate. */
+  ads?: AdMedia[];
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
   const isDemo = isLocalOnlyMarket(market);
+
+  // The ad slot's rotation — AdCarousel's own cadence (images dwell 5.5s,
+  // videos advance at 22s as the fallback to "ended").
+  const [adIdx, setAdIdx] = useState(0);
+  useEffect(() => setAdIdx(0), [ads]);
+  const ad = ads[adIdx % Math.max(1, ads.length)] ?? null;
+  useEffect(() => {
+    if (!ad || ads.length <= 1) return;
+    const ms = ad.type === "image" ? 5500 : 22000;
+    const t = window.setTimeout(() => setAdIdx((i) => (i + 1) % ads.length), ms);
+    return () => window.clearTimeout(t);
+  }, [ad, ads.length]);
 
   // Local outcome copy so a bet's fresh prices render immediately (the
   // same merge MarketViewV2 / the old dock view perform).
@@ -827,8 +844,10 @@ export function DockMarketSemiRedesign({
              (avatar, pill, bell, Follow, band) moves. */}
       <div className="relative">
       <SemiBannerHeader
-        bannerUrl={bannerUrl ?? market.imageUrl}
-        bannerIsVideo={false}
+        // AD SLOT — never the creator's (or the market's) banner.
+        bannerUrl={ad ? ad.src : null}
+        bannerIsVideo={ad?.type === "video"}
+        bannerPoster={ad?.type === "video" ? ad.poster ?? null : null}
         onShare={() => void shareMarket()}
         shareLabel="Share this market"
         onExpand={onExpand}
@@ -837,10 +856,13 @@ export function DockMarketSemiRedesign({
         liveLabel={`@${c.handle} is live — open their space`}
         onLive={joinCreatorSpace}
         avatar={
-          market.imageUrl || c.avatarUrl ? (
-            // The market's art; a market without art wears its author's.
+          // THE MARKET'S OWN GRAPHIC (founder: the big avatar belongs to the
+          // prediction market, not the creator): its image, else the live
+          // room's motif art for this market — the same tile the bubbles and
+          // the bet surface draw. The creator lives beside it.
+          market.imageUrl ? (
             <Avatar
-              src={market.imageUrl ?? c.avatarUrl}
+              src={market.imageUrl}
               alt={market.question}
               size={96}
               className="!rounded-2xl"
@@ -848,9 +870,14 @@ export function DockMarketSemiRedesign({
           ) : (
             <span
               aria-hidden
-              className="flex h-24 w-24 items-center justify-center rounded-2xl bg-ink-900 text-[40px]"
+              className="relative block h-24 w-24 overflow-hidden rounded-2xl bg-black"
+              data-testid="dock-semi-market-art"
             >
-              🎯
+              <MotifArt
+                seed={market.id}
+                hue={hueFor(market.id, 220)}
+                motif={motifFor(market.id)}
+              />
             </span>
           )
         }
@@ -915,6 +942,17 @@ export function DockMarketSemiRedesign({
           </>
         }
       />
+      {/* AD chip — AdCarousel's exact label, right of the share button; the
+          sponsor + title ride its tooltip (the banner's base is the title's). */}
+      {ad && (
+        <span
+          className="pointer-events-none absolute left-12 top-2 z-20 rounded-md bg-black/55 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-white/85 backdrop-blur-sm"
+          title={`Sponsored · ${ad.sponsor} — ${ad.title}`}
+          data-testid="dock-semi-market-ad"
+        >
+          Ad
+        </span>
+      )}
       {/* The question — one eyeline above the token's title slot: bottom 8px
           below the banner edge (level with the bell/Follow row's top), 17px
           over the art; left = the avatar's right edge + gap, right = the
