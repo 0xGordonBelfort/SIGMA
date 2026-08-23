@@ -142,6 +142,17 @@ export interface PredictionPriceChartProps {
    *  Default false → the rail / expanded-modal / MarketViewV2 mounts are
    *  byte-identical to before. */
   fill?: boolean;
+  /** Additive (dock semi variants, 2026-08-22): series to draw when the
+   *  /chart route has nothing for this slug — the card payload's bundled
+   *  `chartSeries` (the /open route's snapshots, and the demo cohort's).
+   *  Only used when the fetch returns an empty series; a live chart always
+   *  wins. */
+  fallbackSeries?: Array<{
+    outcomeId: string;
+    label: string;
+    order: number;
+    points: Array<{ t: string; price: string }>;
+  }>;
 }
 
 export function PredictionPriceChart({
@@ -151,6 +162,7 @@ export function PredictionPriceChart({
   tall = false,
   dense = false,
   fill = false,
+  fallbackSeries,
 }: PredictionPriceChartProps) {
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const [data, setData] = useState<ChartResponse | null>(null);
@@ -227,7 +239,14 @@ export function PredictionPriceChart({
 
       <ChartCanvas
         loading={loading}
-        series={data?.series ?? []}
+        series={
+          data?.series?.length
+            ? data.series
+            : (fallbackSeries ?? []).map((sr) => ({
+                ...sr,
+                points: sr.points.map((pt) => ({ t: pt.t, price: pt.price, volume: "0" })),
+              }))
+        }
         fallbackOutcomes={fallbackOutcomes}
         activity={activity}
         tall={tall}

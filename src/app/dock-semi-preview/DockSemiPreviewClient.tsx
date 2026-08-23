@@ -1,21 +1,27 @@
 "use client";
 
-// Renders the REAL DockTokenSemiView (whose token branch is the redesigned
-// layout) inside a verbatim replica of AppShell's dock-shell in override
-// mode, wrapped in the same `DockTakeoverFrame bare` recipe useOpenTokenSemi
-// uses — the dock's own mount, not a lookalike.
+// Renders the REAL semi-expanded views inside a verbatim replica of
+// AppShell's dock-shell in override mode, wrapped in the same
+// `DockTakeoverFrame bare` recipe useOpenTokenSemi uses — the dock's own
+// mount, not a lookalike. Three variants (founder 2026-08-22), one toggle:
+//   Token       — DockTokenSemiView → DockTokenSemiRedesign (🔒 locked)
+//   Prediction  — DockMarketSemiRedesign (the same shared blocks)
+//   Pre-sale    — DockTokenSemiView with redesignPresale (the same component
+//                 in its pre-sale mode)
 //
 // ⚠️ Judge FINAL behavior in the real dock: preview routes have disagreed
 // with the dock before (the /liveroom-v2-preview parallax lesson).
 
 import { useMemo, useState } from "react";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { DockMarketSemiRedesign } from "@/components/dock/DockMarketSemiRedesign";
 import { DockTakeoverFrame } from "@/components/dock/useDockOrModal";
 import {
   FAKE_SIGMA_LAUNCHES,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import { fakeLaunchToTv2Token } from "@/components/launchpad/fakeLaunchToTv2Token";
+import { demoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import {
   LiveRoomProvider,
@@ -29,25 +35,46 @@ import { cn } from "@/lib/utils";
 const previewBanner = (seed: string) =>
   `https://picsum.photos/seed/${seed}-banner/960/320`;
 
+type Kind = "token" | "prediction" | "presale";
+const KINDS: { key: Kind; label: string }[] = [
+  { key: "token", label: "Token" },
+  { key: "prediction", label: "Prediction" },
+  { key: "presale", label: "Pre-sale" },
+];
+
 export function DockSemiPreviewClient() {
-  const candidates = useMemo(() => {
+  const [kind, setKind] = useState<Kind>("token");
+
+  const tokenCandidates = useMemo(() => {
     const live = FAKE_SIGMA_LAUNCHES.filter((l) => l.phase !== "presale").slice(
       0,
       4
     );
     // ATH showcase (founder 2026-08-20: "show me the flip") — the first row
     // presented AS GRADUATED, so the bonding bar wears its gold all-time-high
-    // face and the rest of the modal renders the graduated state (AMM venue,
-    // no curve chip). Preview framing only; the value printed is the
-    // fixture's own athUsd.
+    // face and the rest of the modal renders the graduated state.
     const grad = live[0]
       ? [{ ...live[0], isLive: false, phase: "graduated" as const }]
       : [];
     return [...live, ...grad];
   }, []);
-  const [idx, setIdx] = useState(0);
-  const launch = candidates[idx];
+  const presaleCandidates = useMemo(
+    () => FAKE_SIGMA_LAUNCHES.filter((l) => l.phase === "presale"),
+    []
+  );
+  // The /open route's own DEMO_MODE cohort (16 markets) — the first five.
+  const marketCandidates = useMemo(() => demoPredictionMarkets().slice(0, 5), []);
+
+  const [tokenIdx, setTokenIdx] = useState(0);
+  const [presaleIdx, setPresaleIdx] = useState(0);
+  const [marketIdx, setMarketIdx] = useState(0);
+
+  const launch =
+    kind === "presale"
+      ? presaleCandidates[presaleIdx] ?? presaleCandidates[0]
+      : tokenCandidates[tokenIdx] ?? tokenCandidates[0];
   const token = useMemo(() => {
+    if (!launch) return null;
     const withBanner: FakeSigmaLaunch = {
       ...launch,
       bannerUrl: launch.bannerUrl ?? previewBanner(launch.ticker.toLowerCase()),
@@ -55,6 +82,15 @@ export function DockSemiPreviewClient() {
     };
     return fakeLaunchToTv2Token(withBanner);
   }, [launch]);
+  const market = marketCandidates[marketIdx] ?? marketCandidates[0] ?? null;
+
+  const pickerClass = (active: boolean) =>
+    cn(
+      "rounded-lg border px-3 py-1.5 text-xs font-bold uppercase tracking-wide transition",
+      active
+        ? "border-green-400/60 bg-green-500/10 text-green-300"
+        : "border-ink-700 bg-ink-800 text-ink-300 hover:text-white"
+    );
 
   return (
     // LiveRoomProvider + Host: the LIVE pill's openRoom needs the app's
@@ -62,54 +98,115 @@ export function DockSemiPreviewClient() {
     // controller's own fallback presents the room as the MODAL surface —
     // fine for judging the pill; judge the true dock flip in the real app.
     <LiveRoomProvider>
-    <main
-      className="min-h-screen w-full flex flex-col items-center justify-center gap-4 py-8 px-4"
-      style={{ background: "#0b0b0b" }}
-    >
-      {/* Token picker — iterate the header against different art/name widths. */}
-      <div className="flex items-center gap-2">
-        {candidates.map((l, i) => (
-          <button
-            key={`${l.mint}-${l.phase}`}
-            type="button"
-            onClick={() => setIdx(i)}
-            className={cn(
-              "rounded-lg border px-3 py-1.5 text-xs font-bold uppercase tracking-wide transition",
-              i === idx
-                ? "border-green-400/60 bg-green-500/10 text-green-300"
-                : "border-ink-700 bg-ink-800 text-ink-300 hover:text-white"
-            )}
-          >
-            ${l.ticker}
-            {l.phase === "graduated" ? " · ATH" : ""}
-          </button>
-        ))}
-      </div>
-      {/* Verbatim dock-shell replica (AppShell dock column, override mode). */}
-      <div
-        data-testid="dock-shell"
-        className="h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm px-3 py-0 overflow-hidden"
+      <main
+        className="min-h-screen w-full flex flex-col items-center justify-center gap-3 py-8 px-4"
+        style={{ background: "#0b0b0b" }}
       >
-        <div data-testid="dock-semi-view" className="h-full min-h-0">
-          <DiamondRewardsProvider>
-            <DockTakeoverFrame
-              key={`${launch.mint}-${launch.phase}`}
-              label="Creator token"
-              bare
-              seamless
-              onClose={() => {}}
+        {/* Variant toggle — Token | Prediction | Pre-sale. */}
+        <div
+          className="flex items-center gap-1 rounded-xl border border-ink-700 bg-ink-900 p-1"
+          data-testid="dock-semi-kind-toggle"
+        >
+          {KINDS.map((k) => (
+            <button
+              key={k.key}
+              type="button"
+              onClick={() => setKind(k.key)}
+              aria-pressed={kind === k.key}
+              data-testid={`dock-semi-kind-${k.key}`}
+              className={cn(
+                "h-8 rounded-lg px-4 text-[12px] font-extrabold uppercase tracking-wide transition",
+                kind === k.key
+                  ? "bg-green-500 text-black"
+                  : "text-ink-300 hover:bg-white/[0.05] hover:text-white"
+              )}
             >
-              <DockTokenSemiView
-                token={token}
-                onExpand={() => {}}
-                onClose={() => {}}
-              />
-            </DockTakeoverFrame>
-          </DiamondRewardsProvider>
+              {k.label}
+            </button>
+          ))}
         </div>
-      </div>
-      <LiveRoomHost currentUser={null} />
-    </main>
+        {/* Subject picker — iterate the header against different art/name widths. */}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {kind === "token" &&
+            tokenCandidates.map((l, i) => (
+              <button
+                key={`${l.mint}-${l.phase}`}
+                type="button"
+                onClick={() => setTokenIdx(i)}
+                className={pickerClass(i === tokenIdx)}
+              >
+                ${l.ticker}
+                {l.phase === "graduated" ? " · ATH" : ""}
+              </button>
+            ))}
+          {kind === "presale" &&
+            presaleCandidates.map((l, i) => (
+              <button
+                key={l.mint}
+                type="button"
+                onClick={() => setPresaleIdx(i)}
+                className={pickerClass(i === presaleIdx)}
+              >
+                ${l.ticker}
+                {l.isLive ? " · LIVE" : ""}
+              </button>
+            ))}
+          {kind === "prediction" &&
+            marketCandidates.map((m, i) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setMarketIdx(i)}
+                className={pickerClass(i === marketIdx)}
+                title={m.question}
+              >
+                {m.displayNumber ?? m.category}
+              </button>
+            ))}
+        </div>
+        {/* Verbatim dock-shell replica (AppShell dock column, override mode). */}
+        <div
+          data-testid="dock-shell"
+          className="h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm px-3 py-0 overflow-hidden"
+        >
+          <div data-testid="dock-semi-view" className="h-full min-h-0">
+            <DiamondRewardsProvider>
+              {kind === "prediction" && market ? (
+                <DockTakeoverFrame
+                  key={`market-${market.id}`}
+                  label="Prediction market"
+                  bare
+                  seamless
+                  onClose={() => {}}
+                >
+                  <DockMarketSemiRedesign
+                    market={market}
+                    onExpand={() => {}}
+                    onClose={() => {}}
+                  />
+                </DockTakeoverFrame>
+              ) : token && launch ? (
+                <DockTakeoverFrame
+                  key={`${kind}-${launch.mint}-${launch.phase}`}
+                  label={kind === "presale" ? "Pre-sale" : "Creator token"}
+                  bare
+                  seamless
+                  onClose={() => {}}
+                >
+                  <DockTokenSemiView
+                    token={token}
+                    presale={kind === "presale"}
+                    redesignPresale={kind === "presale"}
+                    onExpand={() => {}}
+                    onClose={() => {}}
+                  />
+                </DockTakeoverFrame>
+              ) : null}
+            </DiamondRewardsProvider>
+          </div>
+        </div>
+        <LiveRoomHost currentUser={null} />
+      </main>
     </LiveRoomProvider>
   );
 }

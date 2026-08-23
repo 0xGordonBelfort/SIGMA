@@ -310,7 +310,7 @@ import {
 } from "@/components/chat/RoomLeaderboardPanel";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RecentTradesBody, TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
-import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
+import { HoldersList, HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
 // The shared token-link builder (the cue cards' own) — the share button
 // hands out the SAME URL every other surface opens.
@@ -539,7 +539,7 @@ const DOCK_CHART_H = 104;
  *  Overflow is still honest: if the fixed children ever exceed this box the
  *  flex-1 child shrinks to its floor and then the dock scrolls, exactly as
  *  it does today. */
-const DOCK_FRAME_H = "h-[min(884px,calc(100vh-118px))]";
+export const DOCK_FRAME_H = "h-[min(884px,calc(100vh-118px))]";
 
 /** …and the RUNTIME correction to it.
  *
@@ -563,7 +563,7 @@ const DOCK_FRAME_H = "h-[min(884px,calc(100vh-118px))]";
  *  for any host that is not the dock shell. No oscillation is possible —
  *  a VERTICAL scrollbar changes clientWidth, not clientHeight, so this
  *  height can never be the cause of its own input. */
-function useDockFrameHeight(ref: React.RefObject<HTMLElement | null>): number | null {
+export function useDockFrameHeight(ref: React.RefObject<HTMLElement | null>): number | null {
   const [h, setH] = useState<number | null>(null);
   useEffect(() => {
     const el = ref.current;
@@ -677,7 +677,7 @@ export function fmtCount(n: number): string {
 }
 
 /** "3d" / "14h" / "22m" until an ISO instant, or null once it's past. */
-function fmtUntil(iso: string): string | null {
+export function fmtUntil(iso: string): string | null {
   const ms = new Date(iso).getTime() - Date.now();
   if (!Number.isFinite(ms) || ms <= 0) return null;
   const mins = Math.floor(ms / 60_000);
@@ -2475,7 +2475,7 @@ const PRESALE_RING_MAX = 168;
  *  is subtracted from the observed box rather than assumed. */
 const PRESALE_RING_PAD = 12;
 
-function DockPresaleRaiseCard({ token }: { token: Tv2TokenData }) {
+function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; bare?: boolean }) {
   const l = token.launch;
   const raised = token.raisedSol ?? l.raisedSol ?? 0;
   const goal = l.graduationSol > 0 ? l.graduationSol : null;
@@ -2513,7 +2513,10 @@ function DockPresaleRaiseCard({ token }: { token: Tv2TokenData }) {
     // the token's chart card carries it (a flex item won't shrink below its
     // content without it, which would push the column into dock scroll).
     <div
-      className={cn(CARD, "flex min-h-0 flex-1 flex-col overflow-hidden")}
+      className={cn(
+        bare ? "" : CARD,
+        "flex min-h-0 flex-1 flex-col overflow-hidden"
+      )}
       data-testid="dock-semi-presale-raise"
     >
     <div
@@ -2907,7 +2910,7 @@ type DockAuditDetail =
   | { kind: "diamond"; b: DiamondBundleVM }
   | null;
 
-function auditRng(seed: string) {
+export function auditRng(seed: string) {
   let h = 2166136261 >>> 0;
   for (const ch of seed) {
     h ^= ch.charCodeAt(0);
@@ -2921,7 +2924,7 @@ function auditRng(seed: string) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const auditCompact = (n: number) =>
+export const auditCompact = (n: number) =>
   new Intl.NumberFormat("en-US", {
     notation: "compact",
     maximumFractionDigits: 2,
@@ -2935,7 +2938,7 @@ const DECK_BUBBLE =
  *  (banner bell left of Follow + the σ drawer's bell). The profile header's
  *  follow-gated PATCH (notifyOn) on the follow row; the demo cohort toggles
  *  locally (no follow row exists for a fixture creator). */
-function useCreatorReminder({
+export function useCreatorReminder({
   handle,
   following,
   fixture,
@@ -2978,12 +2981,13 @@ function useCreatorReminder({
   return { remind, toggleRemind };
 }
 
-function DockDevAudit({
+export function DockDevAudit({
   token,
   probe,
   following,
   remind,
   toggleRemind,
+  marketSubject,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
@@ -2992,6 +2996,10 @@ function DockDevAudit({
   /** The modal's lifted reminder truth (shared with the banner bell). */
   remind: boolean;
   toggleRemind: () => void | Promise<void>;
+  /** Predictions variant: the audited creator is a MARKET author. The
+   *  token-specific facts (holds X% of $T, this-token-first) switch off,
+   *  the market itself heads the Markets section. */
+  marketSubject?: LivePredictionCardData;
 }) {
   // The DEX drawer's exact provider recipe: demo ledger, local settles.
   return (
@@ -3005,6 +3013,7 @@ function DockDevAudit({
         following={following}
         remind={remind}
         toggleRemind={toggleRemind}
+        marketSubject={marketSubject}
       />
     </DiamondAccountProvider>
   );
@@ -3016,24 +3025,28 @@ function DockDevAuditBody({
   following,
   remind,
   toggleRemind,
+  marketSubject,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
   following: boolean;
   remind: boolean;
   toggleRemind: () => void | Promise<void>;
+  marketSubject?: LivePredictionCardData;
 }) {
   const l = token.launch;
   const c = token.creator;
   const handle = c.handle;
   const { price: solUsd } = useSolUsd();
   const fixture =
-    DEMO_MODE && FAKE_SIGMA_LAUNCHES.some((f) => f.mint === l.mint);
+    (marketSubject != null && marketSubject.id.startsWith("demo-market-")) ||
+    (DEMO_MODE && FAKE_SIGMA_LAUNCHES.some((f) => f.mint === l.mint));
   const walletOk = !!c.wallet && B58.test(c.wallet);
   const [data, setData] = useState<DockAuditData | null>(null);
   const [failed, setFailed] = useState(false);
   const [detail, setDetail] = useState<DockAuditDetail>(null);
-  const holders = useTv2Holders(l.mint);
+  // A market author has no token to hold — no holders read, no dev chip.
+  const holders = useTv2Holders(marketSubject ? "" : l.mint);
   const devPct = holders.rows.find((r) => r.isDev)?.supplyPct ?? null;
   const account = useDiamondAccount();
   // Watchlist stars (founder round 28) — the dock tile's own favorites
@@ -3129,7 +3142,9 @@ function DockDevAuditBody({
         );
         const yesP = 0.45 + rng() * 0.3;
         const markets: LivePredictionCardData[] =
-          fromFeed.length > 0
+          marketSubject != null
+            ? [marketSubject, ...fromFeed.filter((m) => m.id !== marketSubject.id)]
+            : fromFeed.length > 0
             ? fromFeed
             : [
                 {
@@ -3335,7 +3350,7 @@ function DockDevAuditBody({
     };
     // ⚠️ No solUsd here — liquid USD derives at render. The SOL/USD poller
     // ticking every ~60s used to re-run this whole load and blank the view.
-  }, [fixture, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe]);
+  }, [fixture, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe, marketSubject]);
 
   const tokensUsd = data?.holdings.reduce((s, h) => s + h.vm.valueUsd, 0) ?? 0;
   const liquidUsd = data ? data.liquidSol * (solUsd ?? 0) + data.liquidUsdc : 0;
@@ -3712,7 +3727,8 @@ function DockDevAuditBody({
               ) : (
                 tv2ShortAddr(c.wallet ?? l.creator)
               )}
-              {" · "}creator of ${l.ticker}
+              {" · "}
+              {marketSubject ? "created this market" : `creator of $${l.ticker}`}
             </div>
           </div>
           {/* The audit's headline honesty stat rides the top-right, with the
@@ -3898,7 +3914,7 @@ function DockDevAuditBody({
                             title: `$${h.vm.ticker}`,
                             subtitle: `${h.vm.name} · ${formatUsd2(h.vm.valueUsd)} held`,
                             avatarUrl: h.vm.logoUrl ?? undefined,
-                            message: `${creatorName} (creator of $${l.ticker}) holds ${h.vm.balanceLabel} $${h.vm.ticker} (${formatUsd2(h.vm.valueUsd)})`,
+                            message: `${creatorName} (${marketSubject ? "market creator" : `creator of $${l.ticker}`}) holds ${h.vm.balanceLabel} $${h.vm.ticker} (${formatUsd2(h.vm.valueUsd)})`,
                           }),
                         onPinLiveRoom: () =>
                           pinned.available
@@ -4092,7 +4108,7 @@ function DockDevAuditBody({
  * back by f) so the shrunken content still spans the drawer edge-to-edge.
  * scrollHeight is layout-space (transforms don't move it), so there is no
  * observer feedback loop; the 0.01 epsilon kills residual jitter. */
-function DockFitScale({ children }: { children: React.ReactNode }) {
+export function DockFitScale({ children }: { children: React.ReactNode }) {
   const outerRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -4157,7 +4173,7 @@ const SEMI_MAX_TRADE_MARKS = 20;
  *    user's missing subs product (creator-subs 404) stays an honest
  *    "sells nothing" and never seeds.
  */
-function DockFollowSubscribeButton({
+export function DockFollowSubscribeButton({
   creator,
   probe,
   following,
@@ -4461,7 +4477,17 @@ function DockFollowSubscribeButton({
  *             Stats card itself takes (useTv2Trades), "—" otherwise.
  *
  *  Everything sizes to the box — the bubble's height never changes. */
-function DockAuditTab({ launch: l }: { launch: FakeSigmaLaunch }) {
+function DockAuditTab({
+  launch: l,
+  presale = false,
+  raisedSol = null,
+}: {
+  launch: FakeSigmaLaunch;
+  /** Pre-sale flavour: Holders → Backers, and the raise replaces the
+   *  trade split rows (a pre-sale has contributions, not buys and sells). */
+  presale?: boolean;
+  raisedSol?: number | null;
+}) {
   const { rows, top10Pct, loading: holdersLoading } = useTv2Holders(l.mint);
   const dev = rows.find((r) => r.isDev);
   const { stats, loading } = useTv2Trades(l.mint, "24h", 1);
@@ -4476,7 +4502,7 @@ function DockAuditTab({ launch: l }: { launch: FakeSigmaLaunch }) {
   const tiles: { key: string; label: string; value: string; hint: string }[] = [
     {
       key: "holders",
-      label: "Holders",
+      label: presale ? "Backers" : "Holders",
       value: l.holders > 0 ? fmtCount(l.holders) : holdersLoading ? "…" : "—",
       hint: "Distinct wallets holding a non-zero balance, counted on-chain.",
     },
@@ -4526,7 +4552,52 @@ function DockAuditTab({ launch: l }: { launch: FakeSigmaLaunch }) {
         ))}
       </div>
 
-      {empty ? (
+      {presale ? (
+        (() => {
+          const raised = raisedSol ?? l.raisedSol ?? 0;
+          const goal = l.graduationSol > 0 ? l.graduationSol : null;
+          const pct = goal ? Math.max(0, Math.min(100, (raised / goal) * 100)) : null;
+          const remaining = goal ? Math.max(0, goal - raised) : null;
+          return (
+            <div className="space-y-1.5" title="Raise progress">
+              <SplitRow
+                compact
+                leftVal={`${raised.toFixed(0)} SOL`}
+                leftLabel="raised"
+                rightVal={remaining != null ? `${remaining.toFixed(0)} SOL` : "—"}
+                rightLabel="to go"
+                leftPct={pct ?? 0}
+                unknown={pct == null}
+              />
+              <div className="flex items-center justify-between text-[11.5px] leading-[15px]">
+                <span>
+                  <span className="font-bold text-white">{goal ? `${goal.toFixed(0)} SOL` : "—"}</span>{" "}
+                  <span className="text-[#8b938b]">goal</span>
+                </span>
+                <span>
+                  <span className="font-bold text-white">
+                    {tv2Ago(l.launchedAt).replace(" ago", "")}
+                  </span>{" "}
+                  <span className="text-[#8b938b]">old</span>
+                </span>
+                <span>
+                  <span className="font-bold text-white">{l.kind === "max" ? "Pump Max" : "Fair"}</span>{" "}
+                  <span className="text-[#8b938b]">launch</span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11.5px] leading-[15px]">
+                <span>
+                  <span className="font-bold text-[#4ade80]">{pct != null ? `${pct.toFixed(0)}%` : "—"}</span>{" "}
+                  <span className="text-[#8b938b]">filled</span>
+                </span>
+                <span className="text-[#8b938b]">
+                  escrowed until graduation
+                </span>
+              </div>
+            </div>
+          );
+        })()
+      ) : empty ? (
         <div className="flex flex-1 items-center justify-center text-[11.5px] text-ink-400">
           No trades in the last 24h.
         </div>
@@ -4587,10 +4658,11 @@ function DockAuditTab({ launch: l }: { launch: FakeSigmaLaunch }) {
  *  Honesty: no Position model exists (Tv2HolderRow.pnlUsd is typed null),
  *  so the real path prints no PnL; DEMO rows get a deterministic sample
  *  PnL and the header subtitle says so. */
-function DockHoldersBoard({
+export function DockHoldersBoard({
   launch: l,
   creator,
   onClose,
+  noun = "holders",
 }: {
   launch: FakeSigmaLaunch;
   creator: {
@@ -4599,6 +4671,8 @@ function DockHoldersBoard({
     avatarUrl?: string | null;
   };
   onClose: () => void;
+  /** Pre-sale: the same board reads "backers" (escrowed contributors). */
+  noun?: "holders" | "backers";
 }) {
   const { rows, loading, error } = useTv2Holders(l.mint);
   const leaderRows = useMemo<RoomLeaderRow[]>(() => {
@@ -4691,7 +4765,7 @@ function DockHoldersBoard({
           ${l.ticker} LEADERBOARD
         </span>
         <span className="ml-auto shrink-0 text-[10.5px] font-semibold text-ink-500">
-          top ${l.ticker} holders{samplePnl ? " · sample PnL" : ""}
+          top ${l.ticker} {noun}{samplePnl ? " · sample PnL" : ""}
         </span>
         <button
           type="button"
@@ -4715,7 +4789,7 @@ function DockHoldersBoard({
         ) : (
           <RoomLeaderboardPanel
             title={`$${l.ticker} LEADERBOARD`}
-            subtitle={`top $${l.ticker} holders`}
+            subtitle={`top $${l.ticker} ${noun}`}
             rows={leaderRows}
             hideHeader
             devWallet={{
@@ -4733,20 +4807,100 @@ function DockHoldersBoard({
   );
 }
 
+/** The creator's badge probe — ONE truth for every semi variant: GET
+ *  /api/users/[handle]/badges; a 404 under DEMO_MODE is the demo cohort
+ *  (badges seed per handle: even charCode sum → matrix, %3 → a Δ seat,
+ *  %5 → a gold-check org) so the marks are reviewable on fixtures; a real
+ *  user's answer is always exactly what /badges returns. */
+export function useCreatorBadgesProbe(handleIn: string | null | undefined) {
+  const [creatorBadges, setCreatorBadges] = useState<{
+    badges: UserBadge[];
+    fixture: boolean;
+  } | null>(null);
+  useEffect(() => {
+    const handle = handleIn ?? null;
+    if (!handle) {
+      setCreatorBadges(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/users/${encodeURIComponent(handle)}/badges`
+        );
+        if (res.ok) {
+          const { badges } = (await res.json()) as { badges?: UserBadge[] };
+          if (!cancelled)
+            setCreatorBadges({ badges: badges ?? [], fixture: false });
+          return;
+        }
+        if (res.status === 404 && DEMO_MODE) {
+          const seed = [...handle].reduce((a, ch) => a + ch.charCodeAt(0), 0);
+          const badges: UserBadge[] = [];
+          if (seed % 5 === 0)
+            badges.push({
+              kind: "ORG",
+              orgSlug: "_demo_org",
+              orgName: "Sigma Labs",
+              badgeUrl: null,
+              goldCheck: true,
+            });
+          if (seed % 2 === 0)
+            badges.push({
+              kind: "GREEN_MATRIX",
+              orgSlug: "_matrix",
+              orgName: "Matrix subscriber",
+              badgeUrl: null,
+            });
+          // Δ always AFTER the check badges (founder 2026-08-19) — BadgeRow
+          // canonicalizes anyway, but the seed shouldn't contradict it.
+          if (seed % 3 === 0)
+            badges.push({
+              kind: "DELTA",
+              orgSlug: "_demo_org",
+              orgName: "Sigma Labs",
+              badgeUrl: null,
+            });
+          if (!cancelled) setCreatorBadges({ badges, fixture: true });
+          return;
+        }
+        if (!cancelled) setCreatorBadges({ badges: [], fixture: false });
+      } catch {
+        if (!cancelled) setCreatorBadges(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [handleIn]);
+  return creatorBadges;
+}
+
 function DockTokenSemiRedesign({
   token,
   onExpand,
   onClose,
+  presale = false,
 }: {
   token: Tv2TokenData;
   onExpand: () => void;
   onClose?: () => void;
+  /** PRE-SALE variant (founder 2026-08-22): the SAME locked layout with the
+   *  pre-sale's own metrics and actions — Backers | Callouts | Audit tabs,
+   *  the raise bar (blue) in the band, CONTRIBUTE as the bolt's only
+   *  direction, the raise card in the chart slot, "backers" on the board.
+   *  Everything else — banner, avatar, LIVE, bell, Follow, share, chat,
+   *  ticket (TradePanel's Contribute), σ audit, footer — is identical. */
+  presale?: boolean;
 }) {
   const l = token.launch;
   const c = token.creator;
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
-  const [tab, setTab] = useState<"audit" | "callouts" | "trades">("trades");
+  const [tab, setTab] = useState<"audit" | "callouts" | "trades" | "backers">(
+    presale ? "backers" : "trades"
+  );
   // The live room's ChartSurface identity row — the launch's OWN figures,
   // nothing fabricated (ChartToken's documented contract).
   const chartToken = useMemo<ChartToken>(
@@ -4823,6 +4977,12 @@ function DockTokenSemiRedesign({
     l.marketCapUsd > 0
       ? bondingAthUsd * (l.marketCapUsd / l.priceUsd)
       : null;
+  // Pre-sale raise (the band's bar + the Audit tab's rows).
+  const presaleRaised = token.raisedSol ?? l.raisedSol ?? 0;
+  const presalePct =
+    l.graduationSol > 0
+      ? Math.max(0, Math.min(100, (presaleRaised / l.graduationSol) * 100))
+      : 0;
   const creatorIsLive =
     c.handle != null &&
     liveRoomCtl != null &&
@@ -4860,6 +5020,12 @@ function DockTokenSemiRedesign({
      the modal's own chart IS the charted subject, so the key's mint is
      always this launch. */
   const quickBuy = useQuickBuy();
+  // A pre-sale has ONE direction (contribute): if the shared ⚡ store is
+  // parked on sell, point it back at buy so the bolt never tries to sell
+  // an allocation that doesn't trade yet.
+  useEffect(() => {
+    if (presale && quickBuy.mode === "sell") writeQuickBuy({ ...quickBuy, mode: "buy" });
+  }, [presale, quickBuy]);
   const sigma = useSigma();
   const dex = useSigmaDex();
   const { price: solUsd } = useSolUsd();
@@ -5193,67 +5359,7 @@ function DockTokenSemiRedesign({
      cohort: badges seed per handle (even charCode sum → matrix, %3 → a Δ
      seat, %5 → a gold-check org) so the marks are reviewable on fixtures;
      a real user's answer is always exactly what /badges returns. ── */
-  const [creatorBadges, setCreatorBadges] = useState<{
-    badges: UserBadge[];
-    fixture: boolean;
-  } | null>(null);
-  useEffect(() => {
-    const handle = c.handle;
-    if (!handle) {
-      setCreatorBadges(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch(
-          `/api/users/${encodeURIComponent(handle)}/badges`
-        );
-        if (res.ok) {
-          const { badges } = (await res.json()) as { badges?: UserBadge[] };
-          if (!cancelled)
-            setCreatorBadges({ badges: badges ?? [], fixture: false });
-          return;
-        }
-        if (res.status === 404 && DEMO_MODE) {
-          const seed = [...handle].reduce((a, ch) => a + ch.charCodeAt(0), 0);
-          const badges: UserBadge[] = [];
-          if (seed % 5 === 0)
-            badges.push({
-              kind: "ORG",
-              orgSlug: "_demo_org",
-              orgName: "Sigma Labs",
-              badgeUrl: null,
-              goldCheck: true,
-            });
-          if (seed % 2 === 0)
-            badges.push({
-              kind: "GREEN_MATRIX",
-              orgSlug: "_matrix",
-              orgName: "Matrix subscriber",
-              badgeUrl: null,
-            });
-          // Δ always AFTER the check badges (founder 2026-08-19) — BadgeRow
-          // canonicalizes anyway, but the seed shouldn't contradict it.
-          if (seed % 3 === 0)
-            badges.push({
-              kind: "DELTA",
-              orgSlug: "_demo_org",
-              orgName: "Sigma Labs",
-              badgeUrl: null,
-            });
-          if (!cancelled) setCreatorBadges({ badges, fixture: true });
-          return;
-        }
-        if (!cancelled) setCreatorBadges({ badges: [], fixture: false });
-      } catch {
-        if (!cancelled) setCreatorBadges(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [c.handle]);
+  const creatorBadges = useCreatorBadgesProbe(c.handle);
 
   // ONE follow truth (round 18) — banner button, drawer-header button and
   // the chat gate all share it.
@@ -5569,7 +5675,18 @@ function DockTokenSemiRedesign({
               >
                 {tv2Ago(l.launchedAt).replace(" ago", "")}
               </span>
-              <DockTokenCurveChip token={token} />
+              {presale ? (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-400/40 bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-blue-200"
+                  title={`${presaleRaised.toFixed(2)} of ${l.graduationSol.toFixed(0)} SOL committed to this pre-sale — it graduates to a live curve at 100%.`}
+                  data-testid="dock-semi-header-presale"
+                >
+                  <Flame size={11} className="text-blue-300" />
+                  Pre-Sale · {presalePct.toFixed(0)}%
+                </span>
+              ) : (
+                <DockTokenCurveChip token={token} />
+              )}
             </>
           }
           meta={
@@ -5624,11 +5741,17 @@ function DockTokenSemiRedesign({
                height; density comes from the lists' compact variants). ── */}
         <SemiTabStrip
           tabs={
-            [
-              ["trades", "Trades"],
-              ["callouts", "Callouts"],
-              ["audit", "Audit"],
-            ] as const
+            presale
+              ? ([
+                  ["backers", "Backers"],
+                  ["callouts", "Callouts"],
+                  ["audit", "Audit"],
+                ] as const)
+              : ([
+                  ["trades", "Trades"],
+                  ["callouts", "Callouts"],
+                  ["audit", "Audit"],
+                ] as const)
           }
           active={tab}
           onChange={setTab}
@@ -5675,9 +5798,13 @@ function DockTokenSemiRedesign({
           }
         >
           {tab === "audit" ? (
-            <DockAuditTab launch={l} />
+            <DockAuditTab launch={l} presale={presale} raisedSol={token.raisedSol} />
           ) : tab === "callouts" ? (
             <CalloutsList launch={l} compact repostInMenu />
+          ) : tab === "backers" ? (
+            // Pre-sale: the escrowed contributors (the holders directory,
+            // compact — the same three-eyeline density as Trades).
+            <HoldersList launch={l} compact />
           ) : (
             <RecentTradesBody launch={l} repostInMenu />
           )}
@@ -5705,7 +5832,11 @@ function DockTokenSemiRedesign({
                 seed={l.mint}
                 metrics={null}
                 progress={
-                  l.phase === "graduated" ? 100 : bondingPctOf(l)
+                  presale
+                    ? presalePct
+                    : l.phase === "graduated"
+                      ? 100
+                      : bondingPctOf(l)
                 }
                 showPercent
                 sparkler
@@ -5718,15 +5849,21 @@ function DockTokenSemiRedesign({
                 }
                 barClassName="rounded-full h-[11px] border-transparent bg-[#242824]"
                 fillStyle={
-                  l.phase === "graduated"
+                  presale
                     ? {
+                        // The pre-sale's blue (PresaleProgressRing's tone).
                         background:
-                          "linear-gradient(90deg, #a16207 0%, #eab308 55%, #fde047 100%)",
+                          "linear-gradient(90deg, #1d4ed8 0%, #3b82f6 60%, #93c5fd 100%)",
                       }
-                    : {
-                        background:
-                          "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
-                      }
+                    : l.phase === "graduated"
+                      ? {
+                          background:
+                            "linear-gradient(90deg, #a16207 0%, #eab308 55%, #fde047 100%)",
+                        }
+                      : {
+                          background:
+                            "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
+                        }
                 }
               />
             </div>
@@ -5774,7 +5911,7 @@ function DockTokenSemiRedesign({
                   (round 20: the ticket owns direction there). */}
           {!swapOpen && (
           <div className="flex shrink-0 items-center gap-1.5">
-          {(["buy", "sell"] as const).map((m) => {
+          {(presale ? (["buy"] as const) : (["buy", "sell"] as const)).map((m) => {
             const active = quickBuy.mode === m;
             return (
               <button
@@ -5784,7 +5921,11 @@ function DockTokenSemiRedesign({
                 aria-pressed={active}
                 data-testid={`dock-semi-trade-mode-${m}`}
                 title={
-                  m === "buy" ? "Lightning bolt buys" : "Lightning bolt sells"
+                  presale
+                    ? "Lightning bolt contributes"
+                    : m === "buy"
+                      ? "Lightning bolt buys"
+                      : "Lightning bolt sells"
                 }
                 className={cn(
                   "h-[38px] rounded-lg px-6 text-[12px] font-extrabold uppercase tracking-wide transition",
@@ -5795,7 +5936,7 @@ function DockTokenSemiRedesign({
                     : "bg-ink-800/60 text-ink-400 hover:text-white"
                 )}
               >
-                {m}
+                {presale ? "Contribute" : m}
               </button>
             );
           })}
@@ -5818,15 +5959,22 @@ function DockTokenSemiRedesign({
                DockTokenChartCard inside it; keyed by mint so switching
                tokens resets the window (the drawer's discipline). */}
         <SemiChartBox>
-          <DockChartSurface
-            key={l.mint}
-            chart={chartToken}
-            active
-            hideSearch
-            portalMenus
-            candleLaunch={l}
-            tradeMarks={tradeMarks.length ? tradeMarks : undefined}
-          />
+          {presale ? (
+            // A pre-sale has no trades to chart: the raise card (ring +
+            // raised / goal / still needed + facts strip) takes the chart's
+            // slot, and the drawers slide over it exactly as over the chart.
+            <DockPresaleRaiseCard token={token} bare />
+          ) : (
+            <DockChartSurface
+              key={l.mint}
+              chart={chartToken}
+              active
+              hideSearch
+              portalMenus
+              candleLaunch={l}
+              tradeMarks={tradeMarks.length ? tradeMarks : undefined}
+            />
+          )}
           {/* ── Trade-settings sub-drawer (founder round 22) — the gear's
                  Transaction Priority / Slippage form as a SECOND drawer over
                  the trade drawer: same shell, same 320ms slide. ← Back
@@ -5871,6 +6019,7 @@ function DockTokenSemiRedesign({
                   launch={l}
                   creator={token.creator}
                   onClose={() => setHoldersOpen(false)}
+                  noun={presale ? "backers" : "holders"}
                 />
               )}
           </SemiDrawer>
@@ -6094,6 +6243,7 @@ function DockTokenSemiRedesign({
           onChat={toggleChat}
           onHolders={toggleHolders}
           holdersActive={holdersOpen}
+          holdersLabel={presale ? "Backers" : "Holders"}
           onArm={armBolt}
           onSigma={toggleAudit}
           sigmaActive={auditOpen}
@@ -6144,6 +6294,7 @@ export function DockTokenSemiView({
   presale = false,
   onExpand,
   onClose,
+  redesignPresale = false,
 }: {
   /** Prepared by the Terminal via its entryToTv2Token mapper — the same
    *  value the r29 rail fed Tv2TokenProvider. */
@@ -6154,6 +6305,10 @@ export function DockTokenSemiView({
   /** Dismiss the semi-view — renders the ✕ in the hero's control row.
    *  Omitted (the cue-card review catalog) simply renders no ✕. */
   onClose?: () => void;
+  /** Route PRE-SALES to the redesigned layout too (the Pre-sale variant,
+   *  founder 2026-08-22). Off by default: the shipped pre-sale view stays
+   *  until the variant is approved on the preview page. */
+  redesignPresale?: boolean;
 }) {
   const l = token.launch;
   const frameRef = useRef<HTMLDivElement>(null);
@@ -6163,9 +6318,14 @@ export function DockTokenSemiView({
   const isPresale = presale || l.phase === "presale";
   // REDESIGN branch (see DockTokenSemiRedesign above): every non-pre-sale
   // token gets the new layout; pre-sales continue into the shipped JSX.
-  if (!isPresale) {
+  if (!isPresale || redesignPresale) {
     return (
-      <DockTokenSemiRedesign token={token} onExpand={onExpand} onClose={onClose} />
+      <DockTokenSemiRedesign
+        token={token}
+        onExpand={onExpand}
+        onClose={onClose}
+        presale={isPresale}
+      />
     );
   }
   const c = token.creator;
@@ -6392,7 +6552,7 @@ export function DockTokenSemiView({
 
 /* ── Prediction market ──────────────────────────────────────────── */
 
-function outcomePct(o: LivePredictionCardOutcome | undefined): string {
+export function outcomePct(o: LivePredictionCardOutcome | undefined): string {
   const p = o ? Number.parseFloat(o.currentPrice) : NaN;
   return Number.isFinite(p) ? `${Math.round(p * 100)}¢` : "—";
 }
@@ -6401,7 +6561,7 @@ function outcomePct(o: LivePredictionCardOutcome | undefined): string {
  *  price is missing or outside (0,1) — 1/price is only meaningful inside
  *  it. Not a new number: PredictionBuyForm computes `maxPayout = stake /
  *  price`, so at the current price a $1 stake returns 1/price. */
-function outcomePayout(o: LivePredictionCardOutcome | undefined): number | null {
+export function outcomePayout(o: LivePredictionCardOutcome | undefined): number | null {
   const p = o ? Number.parseFloat(o.currentPrice) : NaN;
   return Number.isFinite(p) && p > 0 && p < 1 ? 1 / p : null;
 }
@@ -6419,7 +6579,7 @@ function outcomePayout(o: LivePredictionCardOutcome | undefined): number | null 
  *  inverted. Fusing them is 63px back for zero information, and it puts
  *  the multiple next to the cent price a bettor is reading it against
  *  instead of 500px below it. DockPayoutCell is deleted. */
-function DockOutcomePair({
+export function DockOutcomePair({
   yes,
   no,
 }: {
@@ -6481,7 +6641,7 @@ function DockOutcomePair({
  *  There is no exported component for this shape (the cue card draws its
  *  own inline strip), so this is the one small row this file defines
  *  itself; every value on it comes straight off CardActivityPreview. */
-function DockActivityRow({
+export function DockActivityRow({
   entry,
 }: {
   entry: NonNullable<LivePredictionCardData["recentActivity"]>[number];

@@ -1,0 +1,1423 @@
+"use client";
+
+// DockMarketSemiRedesign — the PREDICTION MARKET semi-expanded modal built on
+// the LOCKED token design's shared blocks (semiShared.tsx — same banner +
+// avatar header, same tab strip over the 151px bubble, same band, same chart
+// box with the same four bottom drawers, same five-button footer).
+//
+// Founder 2026-08-22: "match the new token design as closely as possible …
+// the only differences: Buy/Sell toggles → Yes/No, chart/metrics tailored to
+// a binary market." Every difference below is exactly that and nothing else:
+//
+//   banner/avatar   the market's own art (it has no banner field: the art is
+//                   the banner, object-cover), title = the question, age =
+//                   createdAt, chip = category · closes-in, meta = #number ·
+//                   @creator + badges. LIVE / bell / Follow / share / ⤢ / ✕ as
+//                   on the token (creator = market.createdBy).
+//   bubble tabs     Bets | Traders | Audit — /[slug]/activity, /[slug]/traders
+//                   (the per-market leaderboard) and the market's own figures.
+//   band            the YES-probability bar (the bonding bar's engine) · ⇄ ·
+//                   YES / NO (the bolt's direction — YES=buy, NO=sell in the
+//                   shared ⚡ store).
+//   chart           PredictionPriceChart (the binary price line every market
+//                   surface draws), in the token's chart box.
+//   drawers         chat = LiveChatBody (the market pages' own chat),
+//                   $ = InlineTrade (the REAL bet ticket: paper AMM POST
+//                   /bet or the on-chain ParimutuelBetSheet), σ = the creator
+//                   audit with the market as its subject, Users seat =
+//                   the Frats leaderboard of this market's traders.
+//   Σ bolt          arms / fires a quick bet at the ⚡ amount (USD via the live
+//                   SOL/USD): POST /api/prediction-markets/bet for paper
+//                   markets; on-chain markets hand off to the ticket; demo
+//                   markets take a SAMPLE fill (labelled, nothing charged).
+//
+// Honesty: demo markets (id "demo-market-*") are the /open route's own
+// DEMO_MODE cohort; their engagement/bets never hit the network (the same
+// isLocalOnlySubject rule MarketEngagementRow applies). Every "—" below is a
+// figure the payload does not carry, never a guess.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Flame, Heart, Megaphone, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Avatar } from "@/components/ui/Avatar";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { BadgeRow } from "@/components/org/BadgeIcon";
+import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { EngagementButton } from "@/components/prediction-markets/MarketEngagementRow";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
+import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
+import {
+  FAKE_SIGMA_LAUNCHES,
+  type FakeSigmaLaunch,
+} from "@/components/launchpad/fakeLaunches";
+import { fakeLaunchToTv2Token } from "@/components/launchpad/fakeLaunchToTv2Token";
+import {
+  tv2Ago,
+  type Tv2TokenData,
+} from "@/components/launchpad/tradeViewV2/tokenContext";
+import { BondingCurveBar } from "@/components/launchpad/BondingCurveBar";
+import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
+import { SplitRow } from "@/components/launchpad/tradeViewV2/TradeViewV2";
+import {
+  RoomLeaderboardPanel,
+  type RoomLeaderRow,
+} from "@/components/chat/RoomLeaderboardPanel";
+import {
+  LiveChatBody,
+  pravatarFor,
+} from "@/components/prediction-markets/MarketChatNewsPanel";
+import { TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
+import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
+import {
+  InlineTrade,
+  TraderRowComponent,
+  useTraders,
+  type TraderRow,
+} from "@/components/prediction-markets/PredictionPageRightRail";
+import type { BuyFormSuccessPayload } from "@/components/prediction-markets/PredictionBuyForm";
+import { PredictionPriceChart } from "@/components/prediction-markets/PredictionPriceChart";
+import type {
+  CardActivityPreview,
+  LivePredictionCardData,
+  LivePredictionCardOutcome,
+} from "@/components/prediction-markets/LivePredictionCard";
+import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import {
+  FastBuyCelebration,
+  type BurstOrigin,
+  type FastBuyFill,
+} from "@/components/liveroom/money/SuperChatCelebration";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import {
+  DOCK_FRAME_H,
+  DockActivityRow,
+  DockDevAudit,
+  DockFitScale,
+  DockFollowSubscribeButton,
+  auditCompact,
+  auditRng,
+  fmtUntil,
+  outcomePct,
+  useCreatorBadgesProbe,
+  useCreatorReminder,
+  useDockFrameHeight,
+} from "./DockSemiExpanded";
+import {
+  SEMI_CTRL,
+  SEMI_PAIR_BTN,
+  SEMI_TOGGLE_OFF,
+  SEMI_TOGGLE_ON,
+  SemiActionBar,
+  SemiBand,
+  SemiBannerHeader,
+  SemiBoltNotice,
+  SemiChartBox,
+  SemiDrawer,
+  SemiOutsideCatcher,
+  SemiReminderBell,
+  SemiTabStrip,
+} from "./semiShared";
+
+type ReactionSource = ReturnType<typeof makeReactionSource>;
+
+/* ── helpers ─────────────────────────────────────────────────────────── */
+
+/** DockFollowSubscribeButton's toast slot takes a node; the house DOM toast
+ *  takes text — flatten the simple cases. */
+const toastNode = (node: React.ReactNode) => {
+  if (typeof node === "string" || typeof node === "number") flashItemToast(String(node));
+};
+
+/** MarketEngagementRow's rule: demo / synthetic subjects never hit the
+ *  engagement or bet routes — they toggle locally. */
+const isLocalOnlyMarket = (m: LivePredictionCardData) =>
+  m.id.startsWith("demo-market-") ||
+  m.slug.startsWith("t-") ||
+  m.slug.startsWith("sp-");
+
+const usd = (v: number | string | null | undefined): string => {
+  const n = typeof v === "string" ? Number.parseFloat(v) : v ?? NaN;
+  return Number.isFinite(n) ? `$${auditCompact(n)}` : "—";
+};
+
+const titleCase = (h: string) =>
+  h.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+const yesNo = (outcomes: LivePredictionCardOutcome[]) => ({
+  yes:
+    outcomes.find((o) => o.label.toUpperCase() === "YES") ?? outcomes[0],
+  no: outcomes.find((o) => o.label.toUpperCase() === "NO") ?? outcomes[1],
+});
+
+const priceOf = (o: LivePredictionCardOutcome | undefined): number | null => {
+  const p = o ? Number.parseFloat(o.currentPrice) : NaN;
+  return Number.isFinite(p) ? p : null;
+};
+
+/** The σ audit drawer reads a Tv2TokenData; a market has none — this is a
+ *  stub whose launch has NO mint (so no holders / dev-% read ever fires) and
+ *  whose creator is the market author. The drawer's `marketSubject` prop
+ *  switches the token-specific copy off. */
+function marketToAuditToken(market: LivePredictionCardData): Tv2TokenData {
+  const base = FAKE_SIGMA_LAUNCHES[0];
+  const handle = market.createdBy?.username ?? null;
+  const stub: FakeSigmaLaunch = {
+    ...base,
+    mint: "",
+    ticker: "",
+    name: market.question,
+    imageUrl: market.imageUrl ?? base.imageUrl,
+    creator: handle ?? "",
+    isLive: false,
+    phase: "live",
+    marketCapUsd: 0,
+    priceUsd: 0,
+    volumeUsd24h: 0,
+    holders: 0,
+  };
+  const t = fakeLaunchToTv2Token(stub);
+  return {
+    ...t,
+    creator: {
+      ...t.creator,
+      wallet: "",
+      handle,
+      displayName: market.createdBy?.displayName ?? null,
+      avatarUrl: market.createdBy?.avatarUrl ?? null,
+    },
+  };
+}
+
+/** One engagement kind on one market: count + active + toggle, on the REAL
+ *  /engagement route (GET on mount, POST to toggle); local-only subjects
+ *  toggle in place. */
+function useMarketEngagement(
+  market: LivePredictionCardData,
+  kind: "HEART" | "REPOST",
+  initialCount: number
+) {
+  const local = isLocalOnlyMarket(market);
+  const [count, setCount] = useState(initialCount);
+  const [active, setActive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setCount(initialCount);
+    setActive(false);
+    if (local) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/prediction-markets/${encodeURIComponent(market.slug)}/engagement`
+        );
+        if (!res.ok) return;
+        const j = (await res.json()) as {
+          counts?: Record<string, number>;
+          activeKinds?: string[];
+        };
+        if (cancelled) return;
+        const key = kind === "HEART" ? "heartCount" : "repostCount";
+        if (j.counts && typeof j.counts[key] === "number") setCount(j.counts[key]);
+        setActive(!!j.activeKinds?.includes(kind));
+      } catch {
+        /* counts stay at the payload's */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [market.slug, kind, initialCount, local]);
+  const toggle = useCallback(async (): Promise<boolean> => {
+    if (busy) return active;
+    const next = !active;
+    setActive(next);
+    setCount((c) => Math.max(0, c + (next ? 1 : -1)));
+    if (local) return next;
+    setBusy(true);
+    try {
+      const res = await fetch(
+        `/api/prediction-markets/${encodeURIComponent(market.slug)}/engagement`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind }),
+        }
+      );
+      if (!res.ok) {
+        setActive(!next);
+        setCount((c) => Math.max(0, c + (next ? -1 : 1)));
+        flashItemToast(
+          res.status === 401
+            ? `Sign in to ${kind === "HEART" ? "heart" : "repost"}.`
+            : "Couldn't save that — try again."
+        );
+        return !next;
+      }
+      const j = (await res.json()) as {
+        active: boolean;
+        counts: Record<string, number>;
+      };
+      setActive(j.active);
+      const key = kind === "HEART" ? "heartCount" : "repostCount";
+      if (typeof j.counts?.[key] === "number") setCount(j.counts[key]);
+      return j.active;
+    } catch {
+      setActive(!next);
+      setCount((c) => Math.max(0, c + (next ? -1 : 1)));
+      flashItemToast("Couldn't reach Sigma. Try again.");
+      return !next;
+    } finally {
+      setBusy(false);
+    }
+  }, [active, busy, kind, local, market.slug]);
+  return { count, active, toggle, busy };
+}
+
+type ActivityApiRow = {
+  betId: string;
+  createdAt: string;
+  user: { userId: string; username: string; avatarUrl: string | null };
+  outcomeId: string;
+  outcomeLabel: string;
+  side: "YES" | "NO";
+  stakeUsdc: string;
+  priceAtBet: string;
+  shares: string;
+};
+
+/** The market's bet tape: /[slug]/activity, else the payload's bundled
+ *  recentActivity (the /open route's newest 3 — and the demo cohort's). */
+function useMarketActivity(market: LivePredictionCardData) {
+  const [rows, setRows] = useState<CardActivityPreview[]>(
+    market.recentActivity ?? []
+  );
+  useEffect(() => {
+    setRows(market.recentActivity ?? []);
+    if (isLocalOnlyMarket(market)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/prediction-markets/${encodeURIComponent(market.slug)}/activity?limit=20`
+        );
+        if (!res.ok) return;
+        const j = (await res.json()) as { activity?: ActivityApiRow[] };
+        if (cancelled || !j.activity?.length) return;
+        setRows(
+          j.activity.map((r) => ({
+            username: r.user.username,
+            avatarUrl: r.user.avatarUrl,
+            side: r.side,
+            stakeUsdc: r.stakeUsdc,
+            createdAt: r.createdAt,
+          }))
+        );
+      } catch {
+        /* keep the bundled rows */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [market]);
+  return rows;
+}
+
+/* ── the modal ───────────────────────────────────────────────────────── */
+
+export function DockMarketSemiRedesign({
+  market,
+  onExpand,
+  onClose,
+}: {
+  market: LivePredictionCardData;
+  /** Take over the embed with the full MarketViewV2. */
+  onExpand: () => void;
+  onClose?: () => void;
+}) {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const frameH = useDockFrameHeight(frameRef);
+  const isDemo = isLocalOnlyMarket(market);
+
+  // Local outcome copy so a bet's fresh prices render immediately (the
+  // same merge MarketViewV2 / the old dock view perform).
+  const [localOutcomes, setLocalOutcomes] = useState(market.outcomes);
+  useEffect(() => {
+    setLocalOutcomes(market.outcomes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [market.id]);
+  const { yes, no } = yesNo(localOutcomes);
+  const yesPrice = priceOf(yes);
+  const yesPct = yesPrice != null ? Math.round(yesPrice * 100) : null;
+  const closesIn = fmtUntil(market.closesAt);
+
+  // Creator = the market author (the REAL createdBy from /open; null on
+  // payloads that don't carry it — the header then shows no handle line).
+  const c = useMemo(
+    () => ({
+      handle: market.createdBy?.username ?? null,
+      displayName: market.createdBy?.displayName ?? null,
+      avatarUrl: market.createdBy?.avatarUrl ?? null,
+      wallet: "" as string,
+    }),
+    [market.createdBy]
+  );
+  const auditToken = useMemo(() => marketToAuditToken(market), [market]);
+  const creatorBadges = useCreatorBadgesProbe(c.handle);
+  const [following, setFollowing] = useState(false);
+  const { remind, toggleRemind } = useCreatorReminder({
+    handle: c.handle,
+    following,
+    fixture: creatorBadges?.fixture ?? false,
+  });
+
+  // ♥ / ⇄ on the REAL market engagement route.
+  const heart = useMarketEngagement(market, "HEART", market.heartCount ?? 0);
+  const repost = useMarketEngagement(market, "REPOST", market.repostCount ?? 0);
+  const rewards = useDiamondRewards();
+  const sessionDiamonds = rewards?.bonus ?? 0;
+  const heartRef = useRef<HTMLSpanElement>(null);
+  const diamondRef = useRef<HTMLSpanElement>(null);
+  const onHeart = async () => {
+    const on = await heart.toggle();
+    const heartRect = heartRef.current?.getBoundingClientRect() ?? null;
+    if (on && heartRect) {
+      rewards?.rewardFromHeart({
+        heartRect,
+        diamondRect: diamondRef.current?.getBoundingClientRect() ?? null,
+        creatorRect: null,
+      });
+    }
+  };
+
+  // LIVE pill: the creator's live room (real: useLiveRooms by handle; demo:
+  // a live fixture creator with this handle). Same click as the token.
+  const liveRoomCtl = useOptionalLiveRoom();
+  const liveInfo = useLiveRooms(null, c.handle);
+  const demoLive =
+    DEMO_MODE &&
+    c.handle != null &&
+    FAKE_SIGMA_LAUNCHES.some((f) => f.isLive && f.creator === c.handle);
+  const creatorIsLive =
+    c.handle != null && liveRoomCtl != null && (liveInfo.creatorLive || demoLive);
+  const joinCreatorSpace = useCallback(() => {
+    if (!c.handle || !liveRoomCtl) return;
+    liveRoomCtl.openRoom(liveInfo.creatorStreamId ?? `space-${c.handle}`, {
+      surface: "dock",
+      meta: {
+        title: `@${c.handle}'s space`,
+        hostName: c.displayName ?? c.handle,
+        hostUsername: c.handle,
+        hostAvatarUrl: c.avatarUrl ?? null,
+        ...(liveInfo.totalListeners
+          ? { listenerCount: liveInfo.totalListeners }
+          : DEMO_MODE
+            ? {
+                listenerCount: demoRoomListeners(
+                  market.id,
+                  Number.parseFloat(market.volumeUsdc) || 0
+                ),
+              }
+            : {}),
+      },
+    });
+  }, [c, liveRoomCtl, liveInfo, market.id, market.volumeUsdc]);
+
+  // Share — the market's deep link (the Predictions page reads ?market=).
+  const shareMarket = useCallback(async () => {
+    const url = `${window.location.origin}/prediction-markets?market=${encodeURIComponent(market.id)}`;
+    const title = market.question;
+    const text = `${market.question} — predict it on Sigma`;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title, text, url });
+        return;
+      }
+    } catch (e) {
+      if ((e as { name?: string } | null)?.name === "AbortError") return;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      flashItemToast("Link copied");
+    } catch {
+      flashItemToast("Couldn't copy the link.");
+    }
+  }, [market.id, market.question]);
+
+  // ⇄ menu: Repost = REPOST engagement · Quote Post = the inline quote
+  // composer (QUOTE engagement with a caption) · React = the Clip Studio
+  // reaction over the market's art.
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [quoteText, setQuoteText] = useState("");
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [reactSource, setReactSource] = useState<ReactionSource | null>(null);
+  const postQuote = async () => {
+    const caption = quoteText.trim();
+    if (!caption || quoteBusy) return;
+    if (isDemo) {
+      flashItemToast("Quote posted (demo market — nothing written).");
+      setQuoteText("");
+      setQuoteOpen(false);
+      return;
+    }
+    setQuoteBusy(true);
+    try {
+      const res = await fetch(
+        `/api/prediction-markets/${encodeURIComponent(market.slug)}/engagement`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "QUOTE", caption }),
+        }
+      );
+      if (!res.ok) {
+        flashItemToast(
+          res.status === 401 ? "Sign in to quote post." : "Couldn't post that quote."
+        );
+        return;
+      }
+      flashItemToast("Quote posted");
+      setQuoteText("");
+      setQuoteOpen(false);
+    } catch {
+      flashItemToast("Couldn't reach Sigma. Try again.");
+    } finally {
+      setQuoteBusy(false);
+    }
+  };
+
+  /* ── Drawers (mutually exclusive; the token's discipline) ─────────── */
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatEverOpen, setChatEverOpen] = useState(false);
+  const [swapOpen, setSwapOpen] = useState(false);
+  const [swapEverOpen, setSwapEverOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditEverOpen, setAuditEverOpen] = useState(false);
+  const [tradersOpen, setTradersOpen] = useState(false);
+  const [tradersEverOpen, setTradersEverOpen] = useState(false);
+  const closeAll = useCallback(() => {
+    setChatOpen(false);
+    setSwapOpen(false);
+    setAuditOpen(false);
+    setTradersOpen(false);
+    setQuoteOpen(false);
+  }, []);
+  const toggleChat = useCallback(() => {
+    closeAll();
+    setChatOpen((v) => !v);
+    setChatEverOpen(true);
+  }, [closeAll]);
+  const toggleSwap = useCallback(() => {
+    closeAll();
+    setSwapOpen((v) => !v);
+    setSwapEverOpen(true);
+  }, [closeAll]);
+  const toggleAudit = useCallback(() => {
+    closeAll();
+    setAuditOpen((v) => !v);
+    setAuditEverOpen(true);
+  }, [closeAll]);
+  const toggleTraders = useCallback(() => {
+    closeAll();
+    setTradersOpen((v) => !v);
+    setTradersEverOpen(true);
+  }, [closeAll]);
+
+  /* ── Tabs: Bets | Traders | Audit ──────────────────────────────────── */
+  const [tab, setTab] = useState<"bets" | "traders" | "audit">("bets");
+  const activity = useMarketActivity(market);
+  const tradersApi = useTraders(
+    isDemo ? null : `/api/prediction-markets/${encodeURIComponent(market.slug)}/traders`
+  );
+  // Traders: the per-market leaderboard; demo markets carry only their two
+  // bundled topTraders, so the cohort is seeded from the tape's cast (sample).
+  const traders: { rows: TraderRow[]; sample: boolean } = useMemo(() => {
+    if (tradersApi.traders.length > 0) return { rows: tradersApi.traders, sample: false };
+    const bundled: TraderRow[] = (market.topTraders ?? []).map((t, i) => ({
+      userId: `${t.username}-${i}`,
+      username: t.username,
+      displayName: null,
+      avatarUrl: t.avatarUrl,
+      side: t.side,
+      stakeUsdc: t.stakeUsdc,
+      pnlUsdc: "0",
+      pnlPct: t.pnlPct,
+      betCount: 0,
+    }));
+    if (!isDemo) return { rows: bundled, sample: false };
+    const rng = auditRng(`${market.id}:traders`);
+    const taken = new Set(bundled.map((b) => b.username));
+    const pool = Array.from(new Set([...TRADER_NAMES, ...HOLDER_NAMES])).filter(
+      (h) => !taken.has(h) && h !== c.handle
+    );
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const vol = Number.parseFloat(market.volumeUsdc) || 5_000;
+    const seeded: TraderRow[] = pool.slice(0, 12).map((h, i) => {
+      const stake = Math.round((vol * (0.03 + rng() * 0.12)) / (1 + i * 0.35));
+      return {
+        userId: h,
+        username: h,
+        displayName: null,
+        avatarUrl: pravatarFor(h, 80),
+        side: rng() < (yesPrice ?? 0.5) ? "YES" : "NO",
+        stakeUsdc: String(stake),
+        pnlUsdc: String(Math.round(stake * (-0.3 + rng() * 0.8))),
+        pnlPct: Number((-30 + rng() * 80).toFixed(1)),
+        betCount: 1 + Math.floor(rng() * 6),
+      };
+    });
+    const rows = [...bundled, ...seeded].sort(
+      (a, b) => Number.parseFloat(b.stakeUsdc) - Number.parseFloat(a.stakeUsdc)
+    );
+    return { rows, sample: true };
+  }, [tradersApi.traders, market.topTraders, market.id, market.volumeUsdc, isDemo, c.handle, yesPrice]);
+
+  /* ── Quick bet (Σ bolt) — the token's arm/fire discipline ──────────── */
+  const quickBuy = useQuickBuy();
+  const { price: solUsd } = useSolUsd();
+  const side: "YES" | "NO" = quickBuy.mode === "sell" ? "NO" : "YES";
+  const liveKey = `${market.id}|${side}|${quickBuy.amountSol}|${quickBuy.on ? "on" : "off"}`;
+  const [armKey, setArmKey] = useState<string | null>(null);
+  const boltArmed = armKey !== null && armKey === liveKey;
+  useEffect(() => {
+    setArmKey((k) => (k === null || k === liveKey ? k : null));
+  }, [liveKey]);
+  const [boltBusy, setBoltBusy] = useState(false);
+  const boltRef = useRef<HTMLButtonElement | null>(null);
+  const [boltNotice, setBoltNotice] = useState<string | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sayBolt = useCallback((msg: string) => {
+    setBoltNotice(msg);
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setBoltNotice(null), 4200);
+  }, []);
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    },
+    []
+  );
+  const [fastBuyFill, setFastBuyFill] = useState<FastBuyFill | null>(null);
+  const fastBuyKey = useRef(0);
+  const boltBurstOrigin = useCallback((): BurstOrigin | null => {
+    const btn = boltRef.current;
+    const frame = frameRef.current;
+    if (!btn || !frame) return null;
+    const b = btn.getBoundingClientRect();
+    const f = frame.getBoundingClientRect();
+    if (!f.width || !f.height) return null;
+    return {
+      xPct: ((b.left + b.width / 2 - f.left) / f.width) * 100,
+      yPct: ((b.top + b.height / 2 - f.top) / f.height) * 100,
+    };
+  }, []);
+  const fireBoltDiamonds = useCallback(() => {
+    const heartRect = boltRef.current?.getBoundingClientRect() ?? null;
+    if (!heartRect) return;
+    rewards?.rewardFromHeart({
+      heartRect,
+      diamondRect: null,
+      creatorRect: null,
+      amount: 1,
+      glyph: "none",
+    });
+  }, [rewards]);
+  const armBolt = useCallback(() => {
+    if (!quickBuy.on) {
+      sayBolt(
+        "Quick Buy is off — turn it on in the ⚡ panel in the top bar to bet from here."
+      );
+      return;
+    }
+    setArmKey(liveKey);
+  }, [quickBuy.on, liveKey, sayBolt]);
+  const mergeOutcomes = useCallback(
+    (outs: { id: string; currentPrice: string }[]) =>
+      setLocalOutcomes((prev) =>
+        prev.map((o) => {
+          const u = outs.find((x) => x.id === o.id);
+          return u ? { ...o, currentPrice: u.currentPrice } : o;
+        })
+      ),
+    []
+  );
+  const handleBolt = async () => {
+    if (!boltArmed) {
+      armBolt();
+      return;
+    }
+    if (boltBusy) return;
+    setArmKey(null);
+    const outcome = side === "YES" ? yes : no;
+    if (!outcome) {
+      sayBolt("No price on that side yet.");
+      return;
+    }
+    const stakeUsd = solUsd != null ? quickBuy.amountSol * solUsd : null;
+    if (market.engine === "PARIMUTUEL") {
+      // On-chain market: the wallet-signed sheet owns the bet.
+      setSwapOpen(true);
+      setSwapEverOpen(true);
+      sayBolt("On-chain market — confirm the bet in the ticket.");
+      return;
+    }
+    if (isDemo) {
+      // SAMPLE fill — demo market, nothing charged, nothing earned.
+      const p = priceOf(outcome) ?? 0.5;
+      const bump = Math.min(0.03, Math.max(0.005, quickBuy.amountSol * 0.01));
+      const nextP = Math.max(0.01, Math.min(0.99, p + bump));
+      mergeOutcomes(
+        localOutcomes.map((o) => ({
+          id: o.id,
+          currentPrice:
+            o.id === outcome.id ? nextP.toFixed(4) : (1 - nextP).toFixed(4),
+        }))
+      );
+      fastBuyKey.current += 1;
+      setFastBuyFill({
+        key: fastBuyKey.current,
+        ticker: side,
+        solIn: quickBuy.amountSol,
+        simulated: true,
+        origin: boltBurstOrigin(),
+      });
+      sayBolt(
+        `Sample: ${stakeUsd != null ? `$${stakeUsd.toFixed(0)}` : `◎${quickBuy.amountSol}`} on ${side} @ ${outcomePct(outcome)} — demo market, nothing charged.`
+      );
+      fireBoltDiamonds();
+      return;
+    }
+    if (stakeUsd == null) {
+      sayBolt("SOL/USD price unavailable — try again in a moment.");
+      return;
+    }
+    setBoltBusy(true);
+    try {
+      const res = await fetch("/api/prediction-markets/bet", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketId: market.id,
+          outcomeId: outcome.id,
+          stakeUsdc: Math.max(1, Math.round(stakeUsd)),
+        }),
+      });
+      const j = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        bet?: { stakeUsdc: number; priceAtBet: number };
+        market?: { outcomes: { id: string; currentPrice: string }[] };
+      };
+      if (!res.ok) {
+        sayBolt(
+          res.status === 401
+            ? "Sign in to bet."
+            : j.message ?? `Couldn't place that bet (${j.error ?? res.status}).`
+        );
+        return;
+      }
+      if (j.market?.outcomes) mergeOutcomes(j.market.outcomes);
+      fastBuyKey.current += 1;
+      setFastBuyFill({
+        key: fastBuyKey.current,
+        ticker: side,
+        solIn: quickBuy.amountSol,
+        diamonds: market.diamondReward ?? null,
+        origin: boltBurstOrigin(),
+      });
+      sayBolt(
+        `Bet $${j.bet?.stakeUsdc ?? Math.round(stakeUsd)} on ${side} @ ${
+          j.bet ? `${Math.round(j.bet.priceAtBet * 100)}¢` : outcomePct(outcome)
+        }`
+      );
+      fireBoltDiamonds();
+    } catch {
+      sayBolt("Couldn't reach Sigma. Try again.");
+    } finally {
+      setBoltBusy(false);
+    }
+  };
+
+  const ageLabel = market.createdAt ? tv2Ago(market.createdAt).replace(" ago", "") : null;
+
+  return (
+    <div
+      ref={frameRef}
+      className={cn("relative flex min-h-0 flex-col gap-1.5 py-1.5", DOCK_FRAME_H)}
+      style={frameH != null ? { height: frameH } : undefined}
+      data-testid="dock-semi-market"
+    >
+      {/* ── 1. Banner + avatar header (shared block). A market has no banner
+             field: its own art is the banner; the avatar is the same art. */}
+      <SemiBannerHeader
+        bannerUrl={market.imageUrl}
+        bannerIsVideo={false}
+        onShare={() => void shareMarket()}
+        shareLabel="Share this market"
+        onExpand={onExpand}
+        onClose={onClose}
+        isLive={creatorIsLive}
+        liveLabel={`@${c.handle} is live — open their space`}
+        onLive={joinCreatorSpace}
+        avatar={
+          market.imageUrl || c.avatarUrl ? (
+            // The market's art; a market without art wears its author's.
+            <Avatar
+              src={market.imageUrl ?? c.avatarUrl}
+              alt={market.question}
+              size={96}
+              className="!rounded-2xl"
+            />
+          ) : (
+            <span
+              aria-hidden
+              className="flex h-24 w-24 items-center justify-center rounded-2xl bg-ink-900 text-[40px]"
+            >
+              🎯
+            </span>
+          )
+        }
+        title={
+          // The question gets the whole row (a notch smaller than a token
+          // name — questions are sentences); age + closes ride the meta line.
+          <span className="truncate text-[17px]" title={market.question}>
+            {market.question}
+          </span>
+        }
+        meta={
+          <>
+            <span className="shrink-0 text-ink-200">
+              {market.displayNumber ?? market.category}
+            </span>
+            {ageLabel && (
+              <>
+                <span className="shrink-0 text-ink-600">·</span>
+                <span
+                  className="shrink-0 text-ink-400"
+                  title={new Date(market.createdAt!).toLocaleString()}
+                >
+                  {ageLabel}
+                </span>
+              </>
+            )}
+            {c.handle && (
+              <>
+                <span className="shrink-0 text-ink-600">·</span>
+                {c.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={c.avatarUrl}
+                    alt=""
+                    aria-hidden
+                    loading="lazy"
+                    decoding="async"
+                    className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
+                  />
+                ) : null}
+                <span className="truncate text-amber-300" title="Market creator">
+                  @{c.handle}
+                </span>
+              </>
+            )}
+            {creatorBadges != null && creatorBadges.badges.length > 0 && (
+              <BadgeRow badges={creatorBadges.badges} size={14} />
+            )}
+            {/* Closes-in — the market's chip (the token's curve-chip slot). */}
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300"
+              title={`Closes ${new Date(market.closesAt).toLocaleString()}`}
+              data-testid="dock-semi-market-chip"
+            >
+              <Flame size={11} className="text-green-400" />
+              {closesIn ? `closes ${closesIn}` : "closed"}
+            </span>
+          </>
+        }
+        right={
+          <>
+            {c.handle && (
+              <SemiReminderBell remind={remind} onToggle={() => void toggleRemind()} />
+            )}
+            {c.handle && (
+              <DockFollowSubscribeButton
+                creator={auditToken.creator}
+                probe={creatorBadges}
+                following={following}
+                onFollowingChange={setFollowing}
+                showToast={toastNode}
+              />
+            )}
+          </>
+        }
+      />
+
+      {/* ── 2. Bets | Traders | Audit over the 151px bubble (shared block). */}
+      <SemiTabStrip
+        tabs={
+          [
+            ["bets", "Bets"],
+            ["traders", "Traders"],
+            ["audit", "Audit"],
+          ] as const
+        }
+        active={tab}
+        onChange={setTab}
+        right={
+          <>
+            <span
+              ref={diamondRef}
+              className="inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-green-300"
+              title="Diamonds you have earned this session — the same running total the PTS counter in the left rail is showing."
+              data-testid="dock-semi-header-diamonds"
+            >
+              <DiamondGlyph size={12} glow />
+              {sessionDiamonds > 0 ? sessionDiamonds : "0"}
+            </span>
+            <span ref={heartRef} className="relative inline-flex">
+              <EngagementButton
+                icon={
+                  <Heart
+                    size={13}
+                    className={heart.active ? "fill-rose-400 text-rose-400" : ""}
+                    strokeWidth={2}
+                  />
+                }
+                count={heart.count}
+                active={heart.active}
+                activeClass="text-rose-300"
+                label={heart.active ? "Unheart" : "Heart"}
+                onClick={() => void onHeart()}
+                compact
+              />
+            </span>
+          </>
+        }
+      >
+        {tab === "audit" ? (
+          <DockMarketAuditTab
+            market={market}
+            outcomes={localOutcomes}
+            traders={traders.rows}
+            tradersSample={traders.sample}
+          />
+        ) : tab === "traders" ? (
+          <div className="h-full overflow-y-auto px-1.5 py-1" data-testid="dock-semi-market-traders-tab">
+            {traders.rows.length === 0 ? (
+              <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-ink-400">
+                {tradersApi.loading ? "Loading traders…" : "No bets on this market yet."}
+              </div>
+            ) : (
+              traders.rows.slice(0, 24).map((t, i) => (
+                <TraderRowComponent key={t.userId} rank={i + 1} trader={t} />
+              ))
+            )}
+          </div>
+        ) : (
+          <div className="h-full overflow-y-auto px-2 py-1" data-testid="dock-semi-market-bets-tab">
+            {activity.length === 0 ? (
+              <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-ink-400">
+                No bets on this market yet.
+              </div>
+            ) : (
+              <div className="flex flex-col divide-y divide-white/[0.05]">
+                {activity.map((a, i) => (
+                  <DockActivityRow key={`${a.username}-${a.createdAt}-${i}`} entry={a} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </SemiTabStrip>
+
+      {/* ── The band (shared block): YES-probability bar · ⇄ · YES / NO. */}
+      <SemiBand
+        left={
+          <div
+            className="ml-5 flex min-w-0 max-w-[250px] flex-1 items-center gap-2.5"
+            data-testid="dock-semi-market-odds-bar"
+            title={`Yes ${outcomePct(yes)} · No ${outcomePct(no)}`}
+          >
+            <div className="min-w-0 flex-1">
+              <BondingCurveBar
+                seed={market.id}
+                metrics={null}
+                progress={yesPct ?? 0}
+                showPercent
+                sparkler
+                // A probability isn't a raise: no milestone bursts.
+                milestoneBursts={false}
+                loop={false}
+                portalBursts={false}
+                percentClassName="w-12 shrink-0 text-right text-[14px] font-bold tabular-nums text-white"
+                barClassName="rounded-full h-[11px] border-transparent bg-[#242824]"
+                fillStyle={{
+                  background:
+                    "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
+                }}
+              />
+            </div>
+            <span className="shrink-0 text-[11px] font-extrabold uppercase tracking-wide text-green-300">
+              Yes
+            </span>
+          </div>
+        }
+        right={
+          <>
+            <span data-testid="dock-semi-band-repost">
+              <RepostEntryMenu
+                label="this market"
+                onRepost={() => void repost.toggle()}
+                onQuote={() => {
+                  closeAll();
+                  setQuoteOpen(true);
+                }}
+                onReact={() =>
+                  setReactSource(
+                    makeReactionSource({
+                      id: market.id,
+                      title: market.question,
+                      thumbnailUrl: market.imageUrl,
+                      postText: market.description ?? market.question,
+                      author: { username: c.handle ?? "sigma" },
+                    })
+                  )
+                }
+                active={repost.active}
+                iconSize={21}
+                triggerTitle={repost.active ? "Reposted to your timeline" : "Repost"}
+                triggerClassName={cn(
+                  "inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors",
+                  repost.active ? SEMI_TOGGLE_ON : SEMI_TOGGLE_OFF,
+                  repost.busy && "opacity-60"
+                )}
+              />
+            </span>
+            {!swapOpen && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {(["YES", "NO"] as const).map((m) => {
+                  const active = side === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() =>
+                        writeQuickBuy({ ...quickBuy, mode: m === "YES" ? "buy" : "sell" })
+                      }
+                      aria-pressed={active}
+                      data-testid={`dock-semi-market-side-${m.toLowerCase()}`}
+                      title={m === "YES" ? "Lightning bolt bets Yes" : "Lightning bolt bets No"}
+                      className={cn(
+                        SEMI_PAIR_BTN,
+                        active
+                          ? m === "YES"
+                            ? "bg-green-500/[0.16] text-green-300"
+                            : "bg-rose-500/[0.16] text-rose-300"
+                          : "bg-ink-800/60 text-ink-400 hover:text-white"
+                      )}
+                    >
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        }
+      />
+
+      {/* ── 3. The chart box (shared block): the binary price line + drawers. */}
+      <SemiChartBox>
+        <div className="flex min-h-0 flex-1 flex-col p-2" data-testid="dock-semi-market-chart">
+          <PredictionPriceChart
+            key={market.slug}
+            slug={market.slug}
+            fallbackOutcomes={localOutcomes}
+            fallbackSeries={market.chartSeries}
+            dense
+            fill
+          />
+        </div>
+
+        {/* Quote composer — a sub-drawer (the token's settings-drawer tier). */}
+        <SemiDrawer open={quoteOpen} testid="dock-semi-market-quote" z={35}>
+          <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
+            <div className="min-w-0 flex-1 truncate text-[13px] font-extrabold text-white">
+              Quote this market
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuoteOpen(false)}
+              aria-label="Close quote"
+              title="Close"
+              className={SEMI_CTRL}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
+            <div className="truncate text-[11.5px] font-bold text-ink-400">
+              {market.question}
+            </div>
+            <textarea
+              value={quoteText}
+              onChange={(e) => setQuoteText(e.target.value.slice(0, 280))}
+              rows={3}
+              placeholder="Your take…"
+              aria-label="Quote caption"
+              className="w-full resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-2 text-[12.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={quoteText.trim() === "" || quoteBusy}
+              onClick={() => void postQuote()}
+              className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-green-500 text-[12px] font-bold text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
+            >
+              <Megaphone size={13} /> Post quote
+            </button>
+          </div>
+        </SemiDrawer>
+
+        {/* Traders leaderboard — the Users seat (the token's Holders). */}
+        <SemiDrawer open={tradersOpen} testid="dock-semi-traders-drawer">
+          {tradersEverOpen && (
+            <DockMarketTradersBoard
+              market={market}
+              rows={traders.rows}
+              sample={traders.sample}
+              loading={tradersApi.loading}
+              onClose={() => setTradersOpen(false)}
+            />
+          )}
+        </SemiDrawer>
+
+        {/* Creator audit — σ, with the market as its subject. */}
+        <SemiDrawer open={auditOpen} testid="dock-semi-audit-drawer">
+          {auditEverOpen && (
+            <DockDevAudit
+              key={market.id}
+              token={auditToken}
+              probe={creatorBadges}
+              following={following}
+              remind={remind}
+              toggleRemind={toggleRemind}
+              marketSubject={market}
+            />
+          )}
+        </SemiDrawer>
+
+        {/* Chat — the market pages' own chat body. */}
+        <SemiDrawer open={chatOpen} testid="dock-semi-chat-drawer">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="truncate text-[13px] font-extrabold text-white">
+                {market.question}
+              </div>
+              <div className="truncate text-[10.5px] font-bold text-ink-400">
+                Market chat
+                {c.handle ? (
+                  <>
+                    {" · "}
+                    <span className="text-amber-300">@{c.handle}</span>
+                  </>
+                ) : null}
+              </div>
+            </div>
+            {c.handle && (
+              <DockFollowSubscribeButton
+                creator={auditToken.creator}
+                probe={creatorBadges}
+                following={following}
+                onFollowingChange={setFollowing}
+                showToast={toastNode}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => setChatOpen(false)}
+              aria-label="Close chat"
+              title="Close chat"
+              className={SEMI_CTRL}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {chatEverOpen && <LiveChatBody market={market} hideEngagement />}
+          </div>
+        </SemiDrawer>
+
+        {/* Bet ticket — $: InlineTrade, the real YES/NO ticket. */}
+        <SemiDrawer open={swapOpen} testid="dock-semi-swap-drawer">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 pb-2 pt-2">
+            {swapEverOpen && (
+              <DockFitScale>
+                <div className="mb-2 flex items-end justify-between">
+                  <span
+                    className="text-[26px] font-black uppercase leading-none tracking-tight text-ink-200"
+                    data-testid="dock-semi-market-ticket-title"
+                  >
+                    Bet
+                  </span>
+                  <span className="text-[11px] font-bold text-ink-400">
+                    Yes {outcomePct(yes)} · No {outcomePct(no)}
+                  </span>
+                </div>
+                <InlineTrade
+                  marketId={market.id}
+                  outcomes={localOutcomes}
+                  market={market}
+                  onSuccess={(result: BuyFormSuccessPayload) => {
+                    mergeOutcomes(result.market.outcomes);
+                    flashItemToast(
+                      `Bet $${result.stakeUsdc} @ ${Math.round(result.priceAtBet * 100)}¢`
+                    );
+                  }}
+                />
+              </DockFitScale>
+            )}
+          </div>
+        </SemiDrawer>
+      </SemiChartBox>
+
+      {/* ── 4. Footer (shared block): chat · Traders · Σ bolt · σ · $. */}
+      <SemiActionBar
+        onChat={toggleChat}
+        onHolders={toggleTraders}
+        holdersActive={tradersOpen}
+        holdersLabel="Traders"
+        onArm={armBolt}
+        onSigma={toggleAudit}
+        sigmaActive={auditOpen}
+        onDollar={toggleSwap}
+        dollarLabel="Open bet ticket"
+        bolt={
+          boltArmed || boltBusy
+            ? {
+                ticker: side,
+                armed: boltArmed,
+                amountSol: quickBuy.amountSol,
+                mode: quickBuy.mode,
+                busy: boltBusy,
+              }
+            : null
+        }
+        onBolt={boltArmed || boltBusy ? () => void handleBolt() : undefined}
+        boltRef={boltRef}
+      />
+      <SemiOutsideCatcher
+        open={swapOpen || chatOpen || auditOpen || tradersOpen || quoteOpen}
+        onClose={closeAll}
+      />
+      <SemiBoltNotice notice={boltNotice} />
+      <FastBuyCelebration fill={fastBuyFill} />
+      <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
+    </div>
+  );
+}
+
+/* ── Audit tab — the binary market's figures ─────────────────────────── */
+
+function DockMarketAuditTab({
+  market,
+  outcomes,
+  traders,
+  tradersSample,
+}: {
+  market: LivePredictionCardData;
+  outcomes: LivePredictionCardOutcome[];
+  traders: TraderRow[];
+  tradersSample: boolean;
+}) {
+  const { yes, no } = yesNo(outcomes);
+  const yesP = priceOf(yes);
+  const noP = priceOf(no);
+  const closesIn = fmtUntil(market.closesAt);
+  const vol = Number.parseFloat(market.volumeUsdc);
+  // Liquidity: the AMM pool figure when the payload carries it, else the
+  // on-chain pools (parimutuel, base units); "—" otherwise.
+  const poolYes = market.poolYesRaw != null ? Number(market.poolYesRaw) : null;
+  const poolNo = market.poolNoRaw != null ? Number(market.poolNoRaw) : null;
+  const unit = market.currency === "SOL" ? 1e9 : 1e6;
+  const liquidity =
+    market.liquidityUsdc != null
+      ? usd(market.liquidityUsdc)
+      : poolYes != null && poolNo != null && poolYes + poolNo > 0
+        ? `${auditCompact((poolYes + poolNo) / unit)} ${market.currency ?? ""}`.trim()
+        : "—";
+  // YES / NO stake + bettor splits from the per-market leaderboard
+  // (REAL rows aggregate real stake; sample rows are labelled).
+  const yesStake = traders.filter((t) => t.side === "YES").reduce((a, t) => a + (Number.parseFloat(t.stakeUsdc) || 0), 0);
+  const noStake = traders.filter((t) => t.side === "NO").reduce((a, t) => a + (Number.parseFloat(t.stakeUsdc) || 0), 0);
+  const yesN = traders.filter((t) => t.side === "YES").length;
+  const noN = traders.filter((t) => t.side === "NO").length;
+  const haveTraders = traders.length > 0;
+  const tiles = [
+    {
+      key: "volume",
+      label: "Volume",
+      value: usd(Number.isFinite(vol) ? vol : null),
+      hint: "Total stake traded on this market.",
+    },
+    {
+      key: "liquidity",
+      label: "Liquidity",
+      value: liquidity,
+      hint: "Pool depth backing the odds.",
+    },
+    {
+      key: "closes",
+      label: "Closes",
+      value: closesIn ?? "closed",
+      hint: `Closes ${new Date(market.closesAt).toLocaleString()}`,
+    },
+  ];
+  return (
+    <div
+      className="flex h-full min-h-0 flex-col justify-between px-2.5 py-2"
+      data-testid="dock-semi-market-audit-tab"
+    >
+      <div className="grid shrink-0 grid-cols-3 gap-1.5">
+        {tiles.map((a) => (
+          <div
+            key={a.key}
+            title={a.hint}
+            className="flex h-[38px] flex-col items-center justify-center rounded-lg bg-gradient-to-b from-black/90 to-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
+            data-testid={`dock-semi-market-tile-${a.key}`}
+          >
+            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide leading-none text-ink-400">
+              {a.label}
+            </div>
+            <div className="mt-1 text-[13px] font-extrabold leading-none tabular-nums text-white">
+              {a.value}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="space-y-1.5" title={tradersSample ? "Sample figures (demo market)" : "Live figures"}>
+        <SplitRow
+          compact
+          leftVal={outcomePct(yes)}
+          leftLabel="yes"
+          rightVal={outcomePct(no)}
+          rightLabel="no"
+          leftPct={yesP != null ? yesP * 100 : 0}
+          unknown={yesP == null || noP == null}
+        />
+        <SplitRow
+          compact
+          leftVal={haveTraders ? usd(yesStake) : "—"}
+          leftLabel="yes stake"
+          rightVal={haveTraders ? usd(noStake) : "—"}
+          rightLabel="no stake"
+          leftPct={yesStake + noStake > 0 ? (yesStake / (yesStake + noStake)) * 100 : 0}
+          unknown={!haveTraders || yesStake + noStake === 0}
+        />
+        <SplitRow
+          compact
+          leftVal={haveTraders ? String(yesN) : "—"}
+          leftLabel="yes bettors"
+          rightVal={haveTraders ? String(noN) : "—"}
+          rightLabel="no bettors"
+          leftPct={yesN + noN > 0 ? (yesN / (yesN + noN)) * 100 : 0}
+          unknown={!haveTraders}
+        />
+      </div>
+    </div>
+  );
+}
+
+/* ── Traders drawer — the Frats leaderboard of this market's bettors ──── */
+
+function DockMarketTradersBoard({
+  market,
+  rows,
+  sample,
+  loading,
+  onClose,
+}: {
+  market: LivePredictionCardData;
+  rows: TraderRow[];
+  sample: boolean;
+  loading: boolean;
+  onClose: () => void;
+}) {
+  const leaderRows = useMemo<RoomLeaderRow[]>(
+    () =>
+      rows.map((t) => {
+        const pnl = t.pnlPct;
+        return {
+          handle: t.username,
+          displayName: t.displayName ?? titleCase(t.username),
+          avatarUrl: t.avatarUrl ?? (DEMO_MODE ? pravatarFor(t.username, 80) : null),
+          value: usd(t.stakeUsdc),
+          valueSub: (
+            <>
+              <span className={t.side === "YES" ? "text-green-300" : "text-rose-300"}>
+                {t.side}
+              </span>
+              {" · "}
+              <span className={pnl >= 0 ? "text-green-300" : "text-rose-300"}>
+                {pnl >= 0 ? "+" : ""}
+                {pnl.toFixed(1)}%
+              </span>
+            </>
+          ),
+        };
+      }),
+    [rows]
+  );
+  const label = market.displayNumber ?? market.category;
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-testid="dock-semi-market-traders-board">
+      <div className="flex shrink-0 items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2.5 pt-3">
+        <span className="ml-1 truncate text-[13px] font-extrabold tracking-tight text-white" data-testid="dock-semi-traders-title">
+          {label} LEADERBOARD
+        </span>
+        <span className="ml-auto shrink-0 text-[10.5px] font-semibold text-ink-500">
+          top traders{sample ? " · sample" : ""}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close traders"
+          title="Close traders"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+        >
+          <X size={14} />
+        </button>
+      </div>
+      <div className="relative min-h-0 flex-1">
+        {rows.length === 0 ? (
+          <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-ink-400">
+            {loading ? "Loading traders…" : "No bets on this market yet."}
+          </div>
+        ) : (
+          <RoomLeaderboardPanel
+            title={`${label} LEADERBOARD`}
+            subtitle="top traders"
+            rows={leaderRows}
+            hideHeader
+            devWallet={
+              market.escrowAddress
+                ? {
+                    contractAddress: market.escrowAddress,
+                    address: `${market.escrowAddress.slice(0, 4)}…${market.escrowAddress.slice(-4)}`,
+                    href: `https://solscan.io/account/${market.escrowAddress}`,
+                    holds: `${usd(market.volumeUsdc)} vol`,
+                  }
+                : undefined
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
+}
