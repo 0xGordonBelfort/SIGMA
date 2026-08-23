@@ -203,10 +203,21 @@ function useCountdown(closesAt: string) {
 }
 
 /** The band's countdown — big, green, bold, borderless: the cue cards' own
- *  7-seg LCD (SevenSegLCD, lit green + glow) for HH:MM:SS, the day count
- *  beside it. "Closed" when the market has ended. */
-function MarketCountdown({ closesAt }: { closesAt: string }) {
-  const { hours, clock, closed } = useCountdown(closesAt);
+ *  7-seg LCD (SevenSegLCD, lit green + glow), HHH:MM:SS in TOTAL hours.
+ *  Markets run at most 7 days (founder), so the hour field never exceeds
+ *  168. The demo cohort's fixture close dates sit months out, so a demo
+ *  market's clock is seeded inside the 7-day window (review realism —
+ *  nothing real is clamped). "Closed" when the market has ended. */
+function MarketCountdown({ closesAt, demoSeed }: { closesAt: string; demoSeed?: string | null }) {
+  const demoCloses = useMemo(() => {
+    if (!demoSeed) return null;
+    let h = 0;
+    for (const ch of demoSeed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const hoursLeft = 4 + (h % 160); // 4h … 164h, inside the 7-day cap
+    return new Date(Date.now() + hoursLeft * 3_600_000).toISOString();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demoSeed]);
+  const { hours, clock, closed } = useCountdown(demoCloses ?? closesAt);
   return (
     <div
       className="flex shrink-0 items-center gap-1.5"
@@ -1222,7 +1233,10 @@ export function DockMarketSemiRedesign({
           // Far left: the countdown (big green bold, borderless 7-seg LCD)
           // until the market closes. No bar — market metrics don't apply.
           <div className="ml-5 flex min-w-0 flex-1 items-center">
-            <MarketCountdown closesAt={market.closesAt} />
+            <MarketCountdown
+              closesAt={market.closesAt}
+              demoSeed={isDemo ? market.id : null}
+            />
           </div>
         }
         right={
