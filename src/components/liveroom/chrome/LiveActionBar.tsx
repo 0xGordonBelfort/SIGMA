@@ -186,6 +186,10 @@ export function LiveActionBar({
   plusLabel,
   onPlusClick,
   plusActive,
+  micIcon,
+  micSlotLabel,
+  onMicClick,
+  micActive,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -264,6 +268,15 @@ export function LiveActionBar({
   plusLabel?: string;
   onPlusClick?: () => void;
   plusActive?: boolean;
+  /** Additive MIC-slot override (dock semi round 32): the semi-expanded
+   *  modal has no stage, so its second footer slot becomes the token's
+   *  HOLDERS leaderboard drawer (a Users face). Rendered ONLY when
+   *  onMicClick is supplied; omit everywhere else and the Mic / Request
+   *  to Speak button is byte-identical. */
+  micIcon?: React.ReactNode;
+  micSlotLabel?: string;
+  onMicClick?: () => void;
+  micActive?: boolean;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
   // The bolt only takes the centre slot when BOTH the linked-token state and
@@ -363,6 +376,15 @@ export function LiveActionBar({
             controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
           )}
         >
+          {onMicClick ? (
+            <RoundIconButton
+              label={micSlotLabel ?? "Holders"}
+              onClick={onMicClick}
+              active={micActive}
+              icon={micIcon ?? <Mic size={16} />}
+              size="sm"
+            />
+          ) : (
           <button
             type="button"
             onClick={micOnClick}
@@ -403,6 +425,7 @@ export function LiveActionBar({
               <Mic size={16} />
             )}
           </button>
+          )}
         </span>
 
         {/* Σ Super Chat — center. Always visible UNLESS a drawer

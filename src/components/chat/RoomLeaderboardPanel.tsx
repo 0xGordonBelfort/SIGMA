@@ -67,6 +67,15 @@ export interface RoomLeaderRow {
   value: string;
   /** Sub-label under the value (e.g. "held" / "7d PnL"). */
   valueSub?: string;
+  /** Additive (dock semi round 32): replaces the "@handle" sub-line —
+   *  holder rows with no Sigma identity print the wallet here instead
+   *  of an invented handle. */
+  sub?: string;
+  /** Additive (dock semi round 32): a SECOND right column — PnL in the
+   *  board's green/rose mono glow; "—" / null reads neutral (no index). */
+  pnl?: string | null;
+  /** Sub-label under the PnL column (default "PnL"). */
+  pnlSub?: string;
 }
 
 export interface DevWalletFooter {
@@ -90,10 +99,15 @@ export function RoomLeaderboardPanel({
   devWallet,
   activity,
   composeCall,
+  hideHeader = false,
 }: {
   title: string;
   subtitle: string;
   rows: RoomLeaderRow[];
+  /** Additive (dock semi round 32): the host draws its own header (the
+   *  dock's bottom drawers carry their own title + ✕); the list and
+   *  footer render unchanged. Default off = the shipped panel. */
+  hideHeader?: boolean;
   /** ✕ top-right — hands the Docking Station back to its module stack. */
   onClose?: () => void;
   /** Persistent ~40px footer band: the token's dev-wallet metrics +
@@ -130,6 +144,7 @@ export function RoomLeaderboardPanel({
   };
   return (
     <section className="flex h-full flex-col overflow-hidden">
+      {!hideHeader && (
       <div className="flex items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2.5 pt-3">
         {/* The station's + seat stays visible over this panel (founder
             2026-08-18): it returns to the module stack, where the full
@@ -160,6 +175,7 @@ export function RoomLeaderboardPanel({
           </button>
         )}
       </div>
+      )}
       {/* Contained list — side borders + padding so rows never drift to
           the panel edges; scrolls independently above the footer. */}
       <div className="mx-2.5 my-2 max-h-[524px] min-h-0 flex-1 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
@@ -210,7 +226,7 @@ export function RoomLeaderboardPanel({
                   {r.displayName}
                 </span>
                 <span className="block truncate text-[11px] font-semibold text-ink-500">
-                  @{r.handle}
+                  {r.sub ?? `@${r.handle}`}
                 </span>
               </span>
               <span className="shrink-0 text-right">
@@ -233,6 +249,39 @@ export function RoomLeaderboardPanel({
                   </span>
                 )}
               </span>
+              {r.pnl !== undefined && (() => {
+                const none = r.pnl == null || r.pnl === "—";
+                const pnlDown =
+                  !none && (r.pnl!.startsWith("−") || r.pnl!.startsWith("-"));
+                return (
+                  <span className="w-[72px] shrink-0 text-right">
+                    <span
+                      className={cn(
+                        "block font-mono text-[13px] font-extrabold tabular-nums",
+                        none
+                          ? "text-ink-500"
+                          : pnlDown
+                            ? "text-rose-300"
+                            : "text-green-300"
+                      )}
+                      style={
+                        none
+                          ? undefined
+                          : {
+                              textShadow: pnlDown
+                                ? "0 0 8px rgba(251,113,133,0.25)"
+                                : "0 0 8px rgba(74,222,128,0.35)",
+                            }
+                      }
+                    >
+                      {none ? "—" : r.pnl}
+                    </span>
+                    <span className="block text-[10px] font-semibold text-ink-500">
+                      {r.pnlSub ?? "PnL"}
+                    </span>
+                  </span>
+                );
+              })()}
               {/* Borderless vertical ⋮ — the standard sharing options. */}
               <span className="relative shrink-0">
                 <button

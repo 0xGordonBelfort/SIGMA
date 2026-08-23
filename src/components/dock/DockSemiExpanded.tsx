@@ -219,6 +219,7 @@ import {
   // 2026-08-07 — the token hero's control row (✕ at the far right, the
   // expand control to its left) that replaced the media band.
   X,
+  Users,
 } from "lucide-react";
 // 2026-08-06 — the launch engagement row is built from the PREDICTIONS row's
 // own primitives so the two cannot drift. Exported for this call site; nothing
@@ -302,7 +303,11 @@ import {
 } from "@/components/prediction-markets/PredictionPageRightRail";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
 import { CalloutsList } from "@/components/launchpad/CalloutsList";
-import { HoldersList } from "@/components/launchpad/HoldersList";
+import {
+  RoomLeaderboardPanel,
+  type RoomLeaderRow,
+} from "@/components/chat/RoomLeaderboardPanel";
+import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RecentTradesBody } from "@/components/launchpad/TradingDataPanel";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
@@ -4524,6 +4529,125 @@ function DockAuditTab({ launch: l }: { launch: FakeSigmaLaunch }) {
   );
 }
 
+/** Round 32 — the HOLDERS drawer body: the Frats room's linked-token
+ *  leaderboard (`RoomLeaderboardPanel` — crowned 1ST/2ND/3RD, numbered
+ *  ranks, green/rose mono glow, ⋮ share menu, dev-wallet footer with
+ *  copy-CA + Solscan) fed by the SAME `useTv2Holders` read the Audit
+ *  tiles and the full modal's holders table use, so rank / % / balance
+ *  agree everywhere. Columns per row: % held over the token balance (the
+ *  Frats grammar: amount UNDER the %), then PnL.
+ *
+ *  Honesty: the holders route carries no Position model and no balance
+ *  snapshots (Tv2HolderRow.pnlUsd is typed `null`), so PnL on the REAL
+ *  path reads "—". DEMO_MODE rows — the board's own demo cohort, raw
+ *  wallets, no invented handles — get a deterministic per-wallet sample
+ *  PnL labelled "PnL · sample", the same posture as the demo tape. */
+function DockHoldersBoard({
+  launch: l,
+  onClose,
+}: {
+  launch: FakeSigmaLaunch;
+  onClose: () => void;
+}) {
+  const { rows, loading, error } = useTv2Holders(l.mint);
+  const leaderRows = useMemo<RoomLeaderRow[]>(
+    () =>
+      rows.map((h) => {
+        const id = h.fullWallet ?? h.key;
+        let pnl: string | null = null;
+        let pnlSub = "PnL";
+        if (h.pnlUsd != null) {
+          const v = h.pnlUsd as number;
+          pnl = `${v < 0 ? "−" : "+"}$${auditCompact(Math.abs(v))}`;
+        } else if (DEMO_MODE) {
+          // Sample PnL: position value × a seeded −45%…+90% move.
+          const rng = auditRng(`${l.mint}:pnl:${id}`);
+          const posUsd = (h.supplyPct / 100) * l.marketCapUsd;
+          const frac = -0.45 + rng() * 1.35;
+          const v = posUsd * frac;
+          pnl = `${v < 0 ? "−" : "+"}$${auditCompact(Math.abs(v))}`;
+          pnlSub = "PnL · sample";
+        }
+        return {
+          handle: h.handle ?? id,
+          displayName: h.displayName ?? (h.handle ? `@${h.handle}` : h.wallet),
+          avatarUrl:
+            h.avatarUrl ?? (DEMO_MODE ? pravatarFor(id, 80) : null),
+          // Wallet-only rows print the address as the name line, never an
+          // invented @handle — the Tv2 holders table's own rule; the
+          // sub-line says what the wallet IS (dev / holder) instead of
+          // repeating the address.
+          sub: h.handle ? undefined : h.isDev ? "Dev wallet" : "Holder",
+          value: h.supply,
+          valueSub: `${h.balance} $${l.ticker}`,
+          pnl,
+          pnlSub,
+        };
+      }),
+    [rows, l.mint, l.marketCapUsd, l.ticker],
+  );
+  const dev = rows.find((r) => r.isDev);
+  const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
+
+  return (
+    <div
+      className="flex h-full min-h-0 flex-col"
+      data-testid="dock-semi-holders-board"
+    >
+      {/* Header — the drawer grammar: identity left, ✕ right. */}
+      <div className="flex shrink-0 items-center gap-2.5 border-b border-ink-800/60 px-3 py-2">
+        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-300">
+          <Users size={14} />
+        </span>
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="truncate text-[13px] font-extrabold text-white">
+            ${l.ticker} holders
+          </div>
+          <div className="truncate text-[10.5px] font-bold text-ink-400">
+            {rows.length > 0 ? `Top ${rows.length}` : "Leaderboard"}
+            {" · % held · balance · PnL"}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close holders"
+          title="Close holders"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          <X size={14} />
+        </button>
+      </div>
+      <div className="relative min-h-0 flex-1">
+        {rows.length === 0 ? (
+          <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-ink-400">
+            {loading
+              ? "Loading holders…"
+              : error
+                ? "Holders couldn't be read right now."
+                : "Holder data comes online once on-chain indexing is live for this token."}
+          </div>
+        ) : (
+          <RoomLeaderboardPanel
+            title={`$${l.ticker} holders`}
+            subtitle={`top ${rows.length} holders`}
+            rows={leaderRows}
+            hideHeader
+            devWallet={{
+              contractAddress: l.mint,
+              address: short(l.mint),
+              href: dev?.fullWallet
+                ? `https://solscan.io/account/${dev.fullWallet}`
+                : `https://solscan.io/token/${l.mint}`,
+              holds: dev ? `holds ${dev.supply}` : "holds —",
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 function DockTokenSemiRedesign({
   token,
   onExpand,
@@ -4537,7 +4661,7 @@ function DockTokenSemiRedesign({
   const c = token.creator;
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
-  const [tab, setTab] = useState<"audit" | "callouts" | "trades" | "holders">("trades");
+  const [tab, setTab] = useState<"audit" | "callouts" | "trades">("trades");
   // The live room's ChartSurface identity row — the launch's OWN figures,
   // nothing fabricated (ChartToken's documented contract).
   const chartToken = useMemo<ChartToken>(
@@ -5071,6 +5195,7 @@ function DockTokenSemiRedesign({
     setSwapOpen(false);
     setTradeSettingsOpen(false);
     setAuditOpen(false);
+    setHoldersOpen(false);
     setChatOpen((v) => !v);
     setChatEverOpen(true);
   }, []);
@@ -5081,6 +5206,7 @@ function DockTokenSemiRedesign({
   const toggleSwap = useCallback(() => {
     setChatOpen(false);
     setAuditOpen(false);
+    setHoldersOpen(false);
     setSwapOpen((v) => !v);
     setTradeSettingsOpen(false);
     setSwapEverOpen(true);
@@ -5093,8 +5219,25 @@ function DockTokenSemiRedesign({
     setChatOpen(false);
     setSwapOpen(false);
     setTradeSettingsOpen(false);
+    setHoldersOpen(false);
     setAuditOpen((v) => !v);
     setAuditEverOpen(true);
+  }, []);
+  /* ── Holders drawer (founder round 32) — the footer's second slot (the
+     room's Mic seat; this modal has no stage) wears a Users face and
+     opens the token's holders LEADERBOARD: the Frats room's linked-token
+     RoomLeaderboardPanel (crowned 1–3, numbered ranks, green/rose mono
+     glow) on the SAME holders read the Audit tiles use. Same shell, same
+     slide, mutually exclusive with the other drawers. */
+  const [holdersOpen, setHoldersOpen] = useState(false);
+  const [holdersEverOpen, setHoldersEverOpen] = useState(false);
+  const toggleHolders = useCallback(() => {
+    setChatOpen(false);
+    setSwapOpen(false);
+    setTradeSettingsOpen(false);
+    setAuditOpen(false);
+    setHoldersOpen((v) => !v);
+    setHoldersEverOpen(true);
   }, []);
   // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
   // stacking via TradePanel's populate seam (500, 500 again → \$1000…).
@@ -5408,7 +5551,6 @@ function DockTokenSemiRedesign({
               [
                 ["trades", "Trades"],
                 ["callouts", "Callouts"],
-                ["holders", "Holders"],
                 ["audit", "Audit"],
               ] as const
             ).map(([key, label]) => (
@@ -5480,8 +5622,6 @@ function DockTokenSemiRedesign({
               <DockAuditTab launch={l} />
             ) : tab === "callouts" ? (
               <CalloutsList launch={l} compact />
-            ) : tab === "holders" ? (
-              <HoldersList launch={l} compact />
             ) : (
               <RecentTradesBody launch={l} />
             )}
@@ -5656,6 +5796,32 @@ function DockTokenSemiRedesign({
                   </DockFitScale>
                 )}
               </div>
+            </div>
+          </div>
+          {/* ── Holders drawer (founder round 32) — the footer's second
+                 seat: same shell, same slide; body = the Frats linked-token
+                 leaderboard on the token's holders read. */}
+          <div
+            className="absolute inset-0 z-30 overflow-hidden"
+            aria-hidden={!holdersOpen}
+            inert={!holdersOpen}
+            style={{ pointerEvents: holdersOpen ? "auto" : "none" }}
+          >
+            <div
+              className="absolute inset-0 flex flex-col bg-ink-900"
+              style={{
+                transform: holdersOpen ? "translateY(0)" : "translateY(100%)",
+                transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
+              }}
+              data-testid="dock-semi-holders-drawer"
+            >
+              {holdersEverOpen && (
+                <DockHoldersBoard
+                  key={l.mint}
+                  launch={l}
+                  onClose={() => setHoldersOpen(false)}
+                />
+              )}
             </div>
           </div>
           {/* ── Creator audit drawer (founder round 24) — the σ slot's
@@ -5924,6 +6090,12 @@ function DockTokenSemiRedesign({
             toggleMic={SEMI_NOOP}
             myRequestPending={false}
             toggleSpeakRequest={SEMI_NOOP}
+            // Round 32: the MIC seat is the HOLDERS leaderboard drawer — a
+            // Users face (no stage in this modal, so no mic to own).
+            onMicClick={toggleHolders}
+            micIcon={<Users size={16} />}
+            micSlotLabel="Holders"
+            micActive={holdersOpen}
             viewMode="AUDIO"
             onOpenChat={toggleChat}
             // Σ's job in THIS modal (founder round 12): tap 1 arms Quick
@@ -5984,7 +6156,7 @@ function DockTokenSemiRedesign({
             — the room's transparent catcher: z-[25] sits below the drawers
             and the action bar (both z-30), above everything else, so any
             tap outside the drawer or the footer dismisses. */}
-        {(swapOpen || chatOpen || auditOpen) && (
+        {(swapOpen || chatOpen || auditOpen || holdersOpen) && (
           <button
             type="button"
             aria-label="Close drawer"
@@ -5993,6 +6165,7 @@ function DockTokenSemiRedesign({
               setSwapOpen(false);
               setChatOpen(false);
               setAuditOpen(false);
+              setHoldersOpen(false);
               setTradeSettingsOpen(false);
             }}
           />
