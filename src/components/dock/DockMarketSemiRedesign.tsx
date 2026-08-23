@@ -881,7 +881,13 @@ export function DockMarketSemiRedesign({
           over the art; left = the avatar's right edge + gap, right = the
           banner's edge. The gradient box hugs the text (inline-block). */}
       <div
-        className="pointer-events-none absolute left-[126px] right-3 z-20 flex items-end"
+        className={cn(
+          "pointer-events-none absolute right-3 z-20 flex items-end",
+          // The LIVE pill sits at the column's left (-40px); with the
+          // creator line under the question the 2-line title reaches that
+          // height, so the overlay starts right of the pill while live.
+          creatorIsLive ? "left-[194px]" : "left-[126px]"
+        )}
         // Founder: +6px up for breathing room (was 42).
         style={{ bottom: 48 }}
         data-testid="dock-semi-market-title"
@@ -911,6 +917,35 @@ export function DockMarketSemiRedesign({
           >
             {market.question}
           </span>
+          {/* The creator — directly under the question, right of the large
+              avatar (founder): the token meta line's grammar (15px art ·
+              @handle · badges), same text-shadow. */}
+          {c.handle && (
+            <span
+              className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] font-extrabold leading-tight"
+              style={{ textShadow: "0 1px 2px rgba(0,0,0,0.9), 0 0 10px rgba(0,0,0,0.6)" }}
+              data-testid="dock-semi-market-creator"
+              data-fx-creator
+            >
+              {c.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={c.avatarUrl}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  decoding="async"
+                  className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
+                />
+              ) : null}
+              <span className="truncate text-amber-300" title={`@${c.handle} created this market`}>
+                @{c.handle}
+              </span>
+              {creatorBadges != null && creatorBadges.badges.length > 0 && (
+                <BadgeRow badges={creatorBadges.badges} size={14} />
+              )}
+            </span>
+          )}
         </span>
       </div>
       </div>
@@ -995,44 +1030,10 @@ export function DockMarketSemiRedesign({
       {/* ── The band (shared block): YES-probability bar · ⇄ · YES / NO. */}
       <SemiBand
         left={
-          // The CREATOR lives here (founder: "to the left of the repost
-          // button, in the middle section between the two main bubbles"):
-          // avatar + @handle + badges, in the bonding bar's slot. No
-          // probability bar (market metrics don't apply).
-          <div
-            className="ml-5 flex min-w-0 flex-1 items-center gap-2"
-            data-testid="dock-semi-market-creator"
-            data-fx-creator
-          >
-            {c.handle ? (
-              <>
-                {c.avatarUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={c.avatarUrl}
-                    alt=""
-                    aria-hidden
-                    loading="lazy"
-                    decoding="async"
-                    className="h-[26px] w-[26px] shrink-0 rounded-[7px] bg-ink-900 object-cover ring-1 ring-ink-700"
-                  />
-                ) : (
-                  <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px] bg-ink-900 text-[11px] font-extrabold text-ink-300 ring-1 ring-ink-700">
-                    {c.handle[0]?.toUpperCase()}
-                  </span>
-                )}
-                <span
-                  className="truncate text-[13px] font-extrabold text-amber-300"
-                  title={`@${c.handle} created this market`}
-                >
-                  @{c.handle}
-                </span>
-                {creatorBadges != null && creatorBadges.badges.length > 0 && (
-                  <BadgeRow badges={creatorBadges.badges} size={14} />
-                )}
-              </>
-            ) : null}
-          </div>
+          // Empty by design (founder): no bar (market metrics don't apply)
+          // and the creator moved up under the title — the slot stays so
+          // the ⇄ + YES/NO cluster keeps the token band's geometry.
+          <div className="ml-5 min-w-0 flex-1" aria-hidden />
         }
         right={
           <>
@@ -1330,21 +1331,21 @@ function DockMarketPositionRow({
         className="shrink-0 rounded-md bg-ink-900 object-cover"
         style={{ width: 30, height: 30 }}
       />
-      <div className="flex min-w-0 flex-1 flex-col leading-tight">
-        <span className="truncate text-[13px] font-extrabold text-white">
-          @{a.username}
+      {/* Identity left; the metrics cluster rides the RIGHT, just left of
+          the ⋮ (founder): YES/NO · bold USD · age. */}
+      <span className="min-w-0 flex-1 truncate text-[13px] font-extrabold text-white">
+        @{a.username}
+      </span>
+      <div className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
+        <span className={cn("font-extrabold uppercase", yes ? "text-sky-300" : "text-orange-300")}>
+          {a.side}
         </span>
-        <div className="mt-0.5 flex items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
-          <span className={cn("font-extrabold uppercase", yes ? "text-sky-300" : "text-orange-300")}>
-            {a.side}
-          </span>
-          <span className="font-bold text-white">
-            {Number.isFinite(stake) ? `$${stake.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : a.stakeUsdc}
-          </span>
-          <span className={cn("font-semibold", yes ? "text-sky-400" : "text-orange-400")}>
-            {tv2Ago(a.createdAt).replace(" ago", "")}
-          </span>
-        </div>
+        <span className="text-[13px] font-extrabold text-white">
+          {Number.isFinite(stake) ? `$${stake.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : a.stakeUsdc}
+        </span>
+        <span className={cn("font-semibold", yes ? "text-sky-400" : "text-orange-400")}>
+          {tv2Ago(a.createdAt).replace(" ago", "")}
+        </span>
       </div>
       <ItemActionsMenu
         label={`${a.side} by @${a.username}`}
