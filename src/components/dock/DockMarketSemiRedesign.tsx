@@ -813,7 +813,14 @@ export function DockMarketSemiRedesign({
       data-testid="dock-semi-market"
     >
       {/* ── 1. Banner + avatar header (shared block). A market has no banner
-             field: its own art is the banner; the avatar is the same art. */}
+             field: its own art is the banner; the avatar is the same art.
+             Founder (surgical): the QUESTION rides one eyeline HIGHER than
+             the token's title — overlapping the banner's bottom edge, running
+             from the avatar to the right edge above the bell/Follow row — on
+             a soft black gradient so it reads over any art. The header's
+             own title slot keeps an invisible placeholder so nothing else
+             (avatar, pill, bell, Follow, band) moves. */}
+      <div className="relative">
       <SemiBannerHeader
         bannerUrl={market.imageUrl}
         bannerIsVideo={false}
@@ -843,11 +850,8 @@ export function DockMarketSemiRedesign({
           )
         }
         title={
-          // The question gets the whole row (a notch smaller than a token
-          // name — questions are sentences); age + closes ride the meta line.
-          <span className="truncate text-[17px]" title={market.question}>
-            {market.question}
-          </span>
+          // Invisible placeholder — the real title is the overlay below.
+          <span className="invisible select-none text-[17px]">·</span>
         }
         // Founder (clean-up): no #number · age, no closes chip, and the
         // creator moved down to the band — the title stands alone up here. An
@@ -872,8 +876,30 @@ export function DockMarketSemiRedesign({
           </>
         }
       />
+      {/* The question — one eyeline above the token's title slot: bottom 8px
+          below the banner edge (level with the bell/Follow row's top), 17px
+          over the art; left = the avatar's right edge + gap, right = the
+          banner's edge. The gradient box hugs the text (inline-block). */}
+      <div
+        className="pointer-events-none absolute left-[126px] right-3 z-20 flex items-end"
+        style={{ bottom: 42 }}
+        data-testid="dock-semi-market-title"
+      >
+        {/* Outer box hugs the text (inline-block); the inner clamps to TWO
+            lines so a long question grows UP over the banner instead of
+            cutting off — the box's bottom stays pinned at the Follow row. */}
+        <span
+          className="pointer-events-auto inline-block max-w-full rounded-md bg-gradient-to-r from-black/80 via-black/65 to-black/45 px-2 py-0.5 backdrop-blur-[2px]"
+          title={market.question}
+        >
+          <span className="line-clamp-2 break-words text-[16px] font-bold leading-tight text-white">
+            {market.question}
+          </span>
+        </span>
+      </div>
+      </div>
 
-      {/* ── 2. Bets | Traders | Audit over the 151px bubble (shared block). */}
+      {/* ── 2. Positions | Thesis over the 151px bubble (shared block). */}
       <SemiTabStrip
         tabs={
           [
