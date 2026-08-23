@@ -43,6 +43,7 @@ export function HoldersList({
   launch,
   compact = false,
   repostInMenu = false,
+  hideWallets = false,
 }: {
   launch: FakeSigmaLaunch;
   /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
@@ -54,6 +55,11 @@ export function HoldersList({
    *  (founder 2026-08-23, the Trades/Callouts r34 rule). Default off:
    *  every shipped mount is byte-identical. */
   repostInMenu?: boolean;
+  /** Founder 2026-08-23 (pre-sale Backers): no wallet addresses in the
+   *  bubbles — rows are SOCIAL. Handle rows drop the wallet beside the
+   *  @handle; a walletless demo row borrows a cast handle (deterministic)
+   *  instead of printing an address. Default off. */
+  hideWallets?: boolean;
 }) {
   // The holder cohort is fabricated (fake @handles / wallets). Generate it
   // only in demo mode; a real beta renders an honest placeholder (below)
@@ -87,7 +93,17 @@ export function HoldersList({
         )}
       >
         {holders.map((h) => {
-          const handle = h.username ? `@${h.username}` : null;
+          // hideWallets: every row is social — a nameless cohort row borrows
+          // a cast handle seeded off its wallet (deterministic, demo-only).
+          const username =
+            h.username ??
+            (hideWallets
+              ? HOLDER_NAMES[
+                  h.wallet.split("").reduce((a, ch) => a + ch.charCodeAt(0), 0) %
+                    HOLDER_NAMES.length
+                ]
+              : null);
+          const handle = username ? `@${username}` : null;
           const shortWallet = `${h.wallet.slice(0, 4)}…${h.wallet.slice(-4)}`;
           const up = (h.recentDeltaUsd ?? 0) >= 0;
           return (
@@ -97,14 +113,14 @@ export function HoldersList({
                 "flex items-center rounded-xl border border-ink-800/70 bg-white/[0.02] hover:bg-white/[0.05] hover:border-ink-700 transition-colors",
                 compact ? "gap-2 px-2.5 py-1" : "gap-3 px-3.5 py-2.5"
               )}
-              title={`#${h.rank} · ${h.wallet}`}
+              title={hideWallets ? `#${h.rank}` : `#${h.rank} · ${h.wallet}`}
             >
               <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
                 {h.rank}
               </span>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={pravatarFor(h.username ?? h.wallet, 80)}
+                src={pravatarFor(username ?? h.wallet, 80)}
                 alt=""
                 aria-hidden
                 loading="lazy"
@@ -125,9 +141,11 @@ export function HoldersList({
                       <span className="text-[13px] font-extrabold text-white truncate">
                         {handle}
                       </span>
-                      <span className="text-[11px] font-mono text-ink-500 shrink-0">
-                        {shortWallet}
-                      </span>
+                      {!hideWallets && (
+                        <span className="text-[11px] font-mono text-ink-500 shrink-0">
+                          {shortWallet}
+                        </span>
+                      )}
                     </>
                   ) : (
                     <span className="text-[13px] font-extrabold font-mono text-white truncate">

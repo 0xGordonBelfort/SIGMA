@@ -5888,7 +5888,7 @@ function DockTokenSemiRedesign({
             // Pre-sale: the escrowed contributors (the holders directory,
             // compact — the same three-eyeline density as Trades). The ⇄
             // folds into the ⋮ (founder 2026-08-23).
-            <HoldersList launch={l} compact repostInMenu />
+            <HoldersList launch={l} compact repostInMenu hideWallets />
           ) : (
             <RecentTradesBody launch={l} repostInMenu />
           )}
