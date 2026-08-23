@@ -5399,6 +5399,31 @@ function DockTokenSemiRedesign({
     setReposting(false);
     if (ok) setReposted(true);
   }, [l, repostLaunch, reposting]);
+  // Round 38: the band's 📣 — the engagement bar's call flow verbatim: the
+  // GLOBAL 6h cooldown gates the trigger, the quote-first composer records
+  // the call only on submit (postCallout, TOKEN subject).
+  const callCooldown = useCalloutCooldownRemaining();
+  const [callOpen, setCallOpen] = useState(false);
+  const submitBandCall = useCallback(
+    async (quote: string) => {
+      const result = await postCallout({
+        subjectKind: "TOKEN",
+        subjectId: l.mint,
+        subjectName: l.name,
+        quote,
+      });
+      if (!result.ok) {
+        showToast(
+          <span>
+            On cooldown — you can call again in{" "}
+            <b>{formatCalloutCooldown(result.remainingMs)}</b>.
+          </span>
+        );
+      }
+      setCallOpen(false);
+    },
+    [l.mint, l.name, showToast]
+  );
   // Round 37: the banner's top-left share/send button (where the LIVE pill
   // used to sit). Real share path: the platform share sheet when the
   // browser has one (navigator.share — the same route TerminalBottomBar's
@@ -5822,9 +5847,9 @@ function DockTokenSemiRedesign({
                   fill with the live %, gold full bar + real ATH value once
                   graduated (never a fabricated high). */}
           <div
-            // ml-5 = the founder's 20px breathing room off the band's left
-            // edge (round 17: "so it's not hugging the left side so hard").
-            className="ml-5 flex min-w-0 max-w-[250px] flex-1 items-center gap-2.5"
+            // 25px off the band's left edge (round 17's 20px + the founder's
+            // +5, 2026-08-23).
+            className="ml-[25px] flex min-w-0 max-w-[250px] flex-1 items-center gap-2.5"
             data-testid="dock-semi-bonding"
           >
             <div className="min-w-0 flex-1">
@@ -5882,6 +5907,35 @@ function DockTokenSemiRedesign({
           }
           right={
             <>
+              {/* Round 38: 📣 Call — left of ⇄, the same 38px hollow square.
+                  On the global cooldown it disables with the countdown. */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (callCooldown > 0) return;
+                  setCallOpen(true);
+                }}
+                disabled={callCooldown > 0}
+                aria-label={
+                  callCooldown > 0
+                    ? `On cooldown — call again in ${formatCalloutCooldown(callCooldown)}`
+                    : `Call $${l.ticker}`
+                }
+                title={
+                  callCooldown > 0
+                    ? `On cooldown — call again in ${formatCalloutCooldown(callCooldown)}`
+                    : "Call it"
+                }
+                data-testid="dock-semi-band-call"
+                className={cn(
+                  "inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-lg border transition-colors",
+                  callCooldown > 0
+                    ? "cursor-not-allowed border-ink-800 bg-ink-900/40 text-ink-600"
+                    : "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white"
+                )}
+              >
+                <Megaphone size={19} />
+              </button>
               {/* Round 33b: the ⇄ repost sits BETWEEN the bonding bar and the
                   quick Buy/Sell toggles — RepostEntryMenu (Repost / Quote
                   Post / React) on the modal's token; green only once a repost
@@ -6284,6 +6338,22 @@ function DockTokenSemiRedesign({
         <FastBuyCelebration fill={fastBuyFill} />
         {toastPortal}
         {repostComposer}
+        {/* The band 📣's quote-first composer — the feed rows' exact mount. */}
+        {callOpen && (
+          <MarketQuoteComposer
+            open
+            onClose={() => setCallOpen(false)}
+            market={launchToPredictionShape(l)}
+            onSubmit={submitBandCall}
+            calloutMode
+            title="Make your call"
+            ctaLabel="📣 Call it"
+            ctaBusyLabel="Calling…"
+            placeholder="Add your thesis (optional)…"
+            dialogLabel="Make your call"
+            icon={<Megaphone size={14} className="text-green-300" />}
+          />
+        )}
       </div>
     </Tv2TokenProvider>
   );
