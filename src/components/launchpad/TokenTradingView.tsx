@@ -1871,6 +1871,9 @@ function TradeSettingsMenu({
   onEditId: (id: PresetId) => void;
 }) {
   const presetsState = useTradePresets();
+  // Live rate — the priority-fee knob STORES SOL (execution budget) but is
+  // edited in dollars; entry waits ("—") while the rate is down.
+  const { price: solUsd } = useSolUsd();
   const [rpc, setRpc] = useState("");
   const ref = useRef<HTMLDivElement>(null);
   const preset = presetsState.presets[editId];
@@ -1943,20 +1946,32 @@ function TradeSettingsMenu({
             </div>
 
             <PresetField
-              label="Buy amount (SOL)"
-              value={preset.amountSol}
-              onCommit={(v) => updatePreset(editId, { amountSol: v })}
+              label="Buy amount (USD)"
+              value={preset.amountUsd}
+              onCommit={(v) => updatePreset(editId, { amountUsd: v })}
             />
             <PresetField
               label="Slippage (%)"
               value={preset.slippagePct}
               onCommit={(v) => updatePreset(editId, { slippagePct: v })}
             />
-            <PresetField
-              label="Priority fee (SOL)"
-              value={preset.priorityFeeSol}
-              onCommit={(v) => updatePreset(editId, { priorityFeeSol: v })}
-            />
+            {solUsd != null ? (
+              <PresetField
+                key={`fee-${editId}`}
+                label="Priority fee (USD)"
+                value={Number((preset.priorityFeeSol * solUsd).toFixed(2))}
+                onCommit={(v) => updatePreset(editId, { priorityFeeSol: v / solUsd })}
+              />
+            ) : (
+              <div className="mb-2.5">
+                <label className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-ink-500">
+                  Priority fee (USD)
+                </label>
+                <div className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-1.5 text-[13px] font-bold tabular-nums text-ink-500">
+                  — live price pending
+                </div>
+              </div>
+            )}
 
             {/* Sniper Mode toggle */}
             <button
@@ -2060,14 +2075,18 @@ function TradeRail({
   // it focused on the preset that was clicked.
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsEditId, setSettingsEditId] = useState<PresetId>(active);
-  const presets = [0.1, 0.2, 0.5, 1];
+  // Quick-amount chips, DOLLARS (USD-first 2026-08-23).
+  const presets = [20, 50, 100, 250];
+  // Live rate — sizes the on-chain SOL leg from the typed dollars and
+  // states the wallet balance / gas figure in USD. Null ⇒ withheld.
+  const { price: solUsd } = useSolUsd();
   // Prefill the amount when the user SWITCHES preset (P1/P2/P3). A ref tracks
   // the previous active id so the initial mount (and React StrictMode's
   // double-invoke) never fills it — the Total box stays empty / "0" on load.
   const prevActiveRef = useRef(active);
   useEffect(() => {
     if (prevActiveRef.current !== active) {
-      setAmount(String(presetsState.presets[active].amountSol));
+      setAmount(String(presetsState.presets[active].amountUsd));
     }
     prevActiveRef.current = active;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2082,12 +2101,15 @@ function TradeRail({
   // Real embedded-wallet SOL balance for the wallet row (null while
   // loading / signed out) — replaces the old hardcoded "◎12.40".
   const wallet = useSigmaWallet();
-  const walletSolLabel =
-    wallet.solBalance == null
-      ? "0"
-      : wallet.solBalance.toLocaleString(undefined, {
-          maximumFractionDigits: 4,
-        });
+  // Balance in dollars; withheld ("—") until the oracle answers — never
+  // a guessed rate, never a false zero.
+  const walletUsdLabel =
+    wallet.solBalance == null || solUsd == null
+      ? "—"
+      : `$${(wallet.solBalance * solUsd).toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
   // Referral payout wallet (?ref= link or signup referrer) — AMM swaps only.
   const referrer = useReferrerWallet();
   const mintPubkey = useMemo(() => {
@@ -2103,10 +2125,15 @@ function TradeRail({
 
   async function handleTrade() {
     if (!executable || !mintPubkey || submitting) return;
-    // The ticket's amount input is SOL-denominated on BOTH sides (the
-    // "SOL" suffix + the quick-amount buttons are SOL figures).
-    const sol = Number(amount);
-    if (!Number.isFinite(sol) || sol <= 0) return;
+    // The ticket's amount is DOLLARS on BOTH sides (USD-first). The
+    // on-chain leg is sized at the LIVE rate — no rate, no trade.
+    const usd = Number(amount);
+    if (!Number.isFinite(usd) || usd <= 0) return;
+    if (solUsd == null) {
+      console.error("[TokenTradingView] live SOL/USD unavailable — trade blocked");
+      return;
+    }
+    const sol = usd / solUsd;
     if (!trade.ready) {
       try {
         await trade.connect();
@@ -2156,7 +2183,7 @@ function TradeRail({
               <Tip
                 key={p}
                 label={`Preset ${p}`}
-                desc={`${pr.amountSol} SOL · ${pr.slippagePct}% slippage${
+                desc={`$${pr.amountUsd} · ${pr.slippagePct}% slippage${
                   pr.sniper ? " · Sniper" : ""
                 }`}
               >
@@ -2230,7 +2257,7 @@ function TradeRail({
           Main Wallet
         </span>
         <span className="flex items-center gap-1 text-[12px] font-bold tabular-nums text-white">
-          ◎{walletSolLabel}
+          {walletUsdLabel}
         </span>
       </div>
 
@@ -2277,11 +2304,11 @@ function TradeRail({
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="0"
-              aria-label="Amount in SOL"
+              aria-label="Amount in USD"
               className="min-w-0 flex-1 bg-transparent text-right text-[44px] font-black leading-none tracking-tight tabular-nums text-white placeholder:text-ink-600 focus:outline-none"
             />
             <span className="shrink-0 text-[13px] font-extrabold uppercase tracking-wide text-ink-400">
-              SOL
+              USD
             </span>
           </div>
           <span className="pointer-events-none absolute bottom-1.5 left-3 text-[10px] font-bold uppercase tracking-wide text-ink-500">
@@ -2296,7 +2323,7 @@ function TradeRail({
               key={p}
               type="button"
               onClick={() => setAmount(String(p))}
-              title={`Set amount to ${p} SOL`}
+              title={`Set amount to $${p}`}
               className={cn(
                 "h-8 rounded-md border text-[12px] font-bold tabular-nums transition",
                 amount === String(p)
@@ -2356,7 +2383,10 @@ function TradeRail({
             </span>
           ) : (
             <span className="tabular-nums text-ink-300">
-              ◎{activePreset.priorityFeeSol} · {activePreset.slippagePct}% slip
+              {solUsd != null
+                ? `$${(activePreset.priorityFeeSol * solUsd).toFixed(2)}`
+                : "—"}{" "}
+              · {activePreset.slippagePct}% slip
             </span>
           )}
         </div>

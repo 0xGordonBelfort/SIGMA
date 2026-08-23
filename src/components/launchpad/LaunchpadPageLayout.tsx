@@ -136,6 +136,7 @@ import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 import { flashItemToast } from "./standardItemActions";
 
 // Padre-style full-page trading view — replaces the board (keeping the
@@ -668,11 +669,11 @@ export function LaunchpadPageLayout({
   // every tap would churn the row list mid-click.
   const fastBuyInFlight = useRef<Set<string>>(new Set());
   const handleFastBuy = useCallback(
-    (entry: TerminalEntry, solAmount: number) => {
+    (entry: TerminalEntry, usdAmount: number) => {
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
       const isAmm = entry.launch.phase === "graduated";
       const venue = isAmm ? dex : sigma;
-      if (!venue.configured || isMockEntry || !(solAmount > 0)) {
+      if (!venue.configured || isMockEntry || !(usdAmount > 0)) {
         // Quick buy — stubbed for mock mints (no server buy path). Honest
         // on-screen feedback via the house bottom-center toast (the same
         // flashItemToast the board rows use for unwired ⋮ actions).
@@ -681,6 +682,14 @@ export function LaunchpadPageLayout({
         );
         return;
       }
+      // USD-first (founder 2026-08-23): the column amount is DOLLARS —
+      // sizing the on-chain buy needs the LIVE rate. No rate ⇒ no trade.
+      const rate = readSolUsdSync();
+      if (rate == null) {
+        flashItemToast("Live price unavailable — try again in a moment.");
+        return;
+      }
+      const solAmount = usdAmount / rate;
       if (fastBuyInFlight.current.has(entry.launch.mint)) {
         flashItemToast(
           `Fast Buy $${entry.launch.ticker} — purchase already in progress`
@@ -705,7 +714,7 @@ export function LaunchpadPageLayout({
           );
           return;
         }
-        flashItemToast(`Buying ${solAmount} SOL of $${entry.launch.ticker}…`);
+        flashItemToast(`Buying $${usdAmount} of $${entry.launch.ticker}…`);
         const mint = new PublicKey(entry.launch.mint);
         const slippagePct = getActivePreset().slippagePct;
         if (isAmm) {
@@ -721,7 +730,7 @@ export function LaunchpadPageLayout({
           await sigma.buy(mint, solAmount, { minTokensOut });
         }
         flashItemToast(
-          `Buy confirmed — ${solAmount} SOL of $${entry.launch.ticker}`
+          `Buy confirmed — $${usdAmount} of $${entry.launch.ticker}`
         );
       })()
         .catch((err) => {

@@ -869,7 +869,7 @@ export const reviewVariants: ReviewVariant[] = [
       boardEntry ? (
         <TerminalTokenRow
           entry={boardEntry}
-          quickBuySol={1}
+          quickBuyUsd={100}
           onOpen={noop}
           onFastBuy={noop}
         />
@@ -886,7 +886,7 @@ export const reviewVariants: ReviewVariant[] = [
       dockEntry ? (
         <TerminalTokenRow
           entry={dockEntry}
-          quickBuySol={1}
+          quickBuyUsd={100}
           dense
           onOpen={noop}
           onFastBuy={noop}

@@ -52,6 +52,17 @@ function refresh(): Promise<void> {
   return inflight;
 }
 
+/** Synchronous read of the shared cache for CLICK-TIME conversions
+ *  (USD-first fast-buy paths). Null when no consumer has loaded a price
+ *  yet — callers fail closed ("try again in a moment"); a refresh is
+ *  kicked so the next click has it. Never a hardcoded fallback. */
+export function readSolUsdSync(): number | null {
+  if (cachedPrice === null || Date.now() - fetchedAt >= REFRESH_MS) {
+    void refresh();
+  }
+  return cachedPrice;
+}
+
 /** Live SOL/USD price. `price` is null until the first load (and stays null
  *  if the oracle is down) — render your old constant as the fallback. */
 export function useSolUsd(): { price: number | null } {

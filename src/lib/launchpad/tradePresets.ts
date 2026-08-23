@@ -14,8 +14,11 @@ export type PresetId = "P1" | "P2" | "P3";
 
 export interface TradePreset {
   id: PresetId;
-  /** Default buy amount, SOL. */
-  amountSol: number;
+  /** Default buy amount, DOLLARS (USD-first 2026-08-23). Renamed from
+   *  amountSol so a stored SOL figure can never be re-read as dollars —
+   *  old blobs fall back to the USD defaults below. Execution converts
+   *  USD → SOL at trade time via the live oracle. */
+  amountUsd: number;
   /** Slippage tolerance, %. */
   slippagePct: number;
   /** Priority fee budget per tx, SOL. */
@@ -43,9 +46,9 @@ const DEFAULT: TradePresetsState = {
   active: "P1",
   instantBuy: true,
   presets: {
-    P1: { id: "P1", amountSol: 1, slippagePct: 20, priorityFeeSol: 0.003, sniper: false },
-    P2: { id: "P2", amountSol: 2, slippagePct: 15, priorityFeeSol: 0.008, sniper: false },
-    P3: { id: "P3", amountSol: 5, slippagePct: 10, priorityFeeSol: 0.02, sniper: false },
+    P1: { id: "P1", amountUsd: 150, slippagePct: 20, priorityFeeSol: 0.003, sniper: false },
+    P2: { id: "P2", amountUsd: 300, slippagePct: 15, priorityFeeSol: 0.008, sniper: false },
+    P3: { id: "P3", amountUsd: 750, slippagePct: 10, priorityFeeSol: 0.02, sniper: false },
   },
 };
 

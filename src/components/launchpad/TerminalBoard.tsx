@@ -71,7 +71,8 @@ const COLUMN_META: Record<
 
 const ORDER: TerminalBucket[] = ["new", "mid", "graduated"];
 
-const QUICK_BUY_PRESETS = [0.5, 1, 2, 5];
+// DOLLARS (USD-first 2026-08-23).
+const QUICK_BUY_PRESETS = [50, 100, 250, 500];
 
 /** Column row filters (the sliders panel). Applied in BoardColumn's row
  *  list — thresholds mirror the safety popover's own warn cutoffs
@@ -93,8 +94,9 @@ export function TerminalBoard({
   tab: TerminalTab;
   searchQuery: string;
   onOpen: (entry: TerminalEntry) => void;
-  /** Fast Buy — receives the column toolbar's active quick-buy amount. */
-  onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
+  /** Fast Buy — receives the column toolbar's active quick-buy amount,
+   *  in DOLLARS (USD-first 2026-08-23). */
+  onFastBuy: (entry: TerminalEntry, usdAmount: number) => void;
   /** REVIEW-ONLY injection seam: when provided, render these columns
    *  instead of the env-selected mock/live feed (the /trenches-preview
    *  route feeds a deterministic dataset through here). Omitted →
@@ -188,13 +190,13 @@ function BoardColumn({
   onRetry: () => void;
   globalQ: string;
   onOpen: (entry: TerminalEntry) => void;
-  onFastBuy: (entry: TerminalEntry, solAmount: number) => void;
+  onFastBuy: (entry: TerminalEntry, usdAmount: number) => void;
 }) {
   const meta = COLUMN_META[bucket];
   const [colQ, setColQ] = useState("");
-  // Quick-buy amount lives at the column level so the toolbar control and
-  // every row's Fast Buy button share the same value.
-  const [quickBuy, setQuickBuy] = useState(1);
+  // Quick-buy amount (DOLLARS) lives at the column level so the toolbar
+  // control and every row's Fast Buy button share the same value.
+  const [quickBuy, setQuickBuy] = useState(100);
   // Row filters live at the column level too (same pattern as quickBuy) so
   // the toolbar's checkboxes actually filter THIS list, not dead local state.
   const [filters, setFilters] = useState<ColumnFilters>({
@@ -327,7 +329,7 @@ function BoardColumn({
             <TerminalTokenRow
               key={entry.launch.mint}
               entry={entry}
-              quickBuySol={quickBuy}
+              quickBuyUsd={quickBuy}
               onOpen={handleOpen}
               onFastBuy={handleFastBuy}
             />
@@ -485,12 +487,12 @@ function ColumnToolbar({
                   <input
                     type="number"
                     min={0}
-                    step={0.1}
+                    step={5}
                     value={quickBuy}
                     onChange={(e) => onQuickBuy(Number(e.target.value) || 0)}
                     className="w-full rounded-md border border-ink-700 bg-ink-800 px-2 py-1 text-[11px] tabular-nums text-white focus:border-green-400/55 focus:outline-none"
                   />
-                  <span className="text-[10px] font-bold text-ink-300">SOL</span>
+                  <span className="text-[10px] font-bold text-ink-300">USD</span>
                 </label>
               </ToolPanel>
             )}
@@ -512,7 +514,7 @@ function ColumnToolbar({
                     >
                       <span>{p}</span>
                       <span className="text-[9px] tabular-nums text-ink-500">
-                        {`${presets[p].amountSol} SOL · ${presets[p].slippagePct}% slip`}
+                        {`$${presets[p].amountUsd} · ${presets[p].slippagePct}% slip`}
                       </span>
                     </button>
                   ))}

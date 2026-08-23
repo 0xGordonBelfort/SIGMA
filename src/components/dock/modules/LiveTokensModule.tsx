@@ -39,6 +39,7 @@ import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 import {
   liveFairLaunches,
   type FakeSigmaLaunch,
@@ -56,9 +57,9 @@ import { DockDensityContext } from "./DockCueBands";
 const REFRESH_MS = 45_000;
 // Round 32 (item 11): 5–6 quick-trade rows stacked vertically.
 const MAX_CARDS = 6;
-// Board default quick-buy amount (SOL) — mirrors TerminalBoard's toolbar
-// initial value; the dock has no per-column toolbar.
-const QUICK_BUY_SOL = 1;
+// Board default quick-buy amount (DOLLARS, USD-first 2026-08-23) —
+// mirrors TerminalBoard's toolbar initial value; no per-column toolbar.
+const QUICK_BUY_USD = 100;
 
 /* ── shared module cache (one fetch per window across all mounts) ── */
 
@@ -171,8 +172,8 @@ export function LiveTokensModule() {
   const { moduleCount } = useContext(DockDensityContext);
 
   // ── Fast Buy — verbatim the Terminal's quick-buy flow ────────────
-  // Mirrors LaunchpadPageLayout.handleFastBuy line-for-line (solAmount
-  // fixed at the dock's QUICK_BUY_SOL — no per-column toolbar here):
+  // Mirrors LaunchpadPageLayout.handleFastBuy line-for-line (the amount
+  // fixed at the dock's QUICK_BUY_USD — no per-column toolbar here):
   // venue routing by phase, an in-flight latch per mint, then a real
   // on-chain buy ONLY when the venue's env is configured AND the entry
   // is a real DB-backed launch (mock-dataset entries have no market).
@@ -196,11 +197,11 @@ export function LiveTokensModule() {
   const fastBuyInFlight = useRef<Set<string>>(new Set());
   const handleFastBuy = useCallback(
     (entry: TerminalEntry) => {
-      const solAmount = QUICK_BUY_SOL;
+      const usdAmount = QUICK_BUY_USD;
       const isMockEntry = getTerminalEntryByMint(entry.launch.mint) !== null;
       const isAmm = entry.launch.phase === "graduated";
       const venue = isAmm ? dex : sigma;
-      if (!venue.configured || isMockEntry || !(solAmount > 0)) {
+      if (!venue.configured || isMockEntry || !(usdAmount > 0)) {
         // Quick buy — stubbed for mock mints (no server buy path). Honest
         // on-screen feedback via the house bottom-center toast (the same
         // flashItemToast the board rows use for unwired ⋮ actions).
@@ -215,6 +216,14 @@ export function LiveTokensModule() {
         );
         return;
       }
+      // USD-first: size the on-chain leg at the LIVE rate; no rate ⇒ no
+      // trade (never a guessed conversion on a money path).
+      const rate = readSolUsdSync();
+      if (rate == null) {
+        flashItemToast("Live price unavailable — try again in a moment.");
+        return;
+      }
+      const solAmount = usdAmount / rate;
       fastBuyInFlight.current.add(entry.launch.mint);
       void (async () => {
         // Same wallet gate as the DEX screener's quick-buy row (DexScreener
@@ -233,7 +242,7 @@ export function LiveTokensModule() {
           );
           return;
         }
-        flashItemToast(`Buying ${solAmount} SOL of $${entry.launch.ticker}…`);
+        flashItemToast(`Buying $${usdAmount} of $${entry.launch.ticker}…`);
         const mint = new PublicKey(entry.launch.mint);
         const slippagePct = getActivePreset().slippagePct;
         if (isAmm) {
@@ -249,7 +258,7 @@ export function LiveTokensModule() {
           await sigma.buy(mint, solAmount, { minTokensOut });
         }
         flashItemToast(
-          `Buy confirmed — ${solAmount} SOL of $${entry.launch.ticker}`
+          `Buy confirmed — $${usdAmount} of $${entry.launch.ticker}`
         );
       })()
         .catch((err) => {
@@ -360,7 +369,7 @@ export function LiveTokensModule() {
         <TerminalTokenRow
           key={entry.launch.mint}
           entry={entry}
-          quickBuySol={QUICK_BUY_SOL}
+          quickBuyUsd={QUICK_BUY_USD}
           // Round 35 (item 2): dock density — one age per row (the creator
           // line's green age stays; the right-edge CueAgeStamp goes) and a
           // compact Fast Buy pill sized for the 456px rows.

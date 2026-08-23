@@ -384,7 +384,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   entry,
   onOpen,
   onFastBuy,
-  quickBuySol = 0,
+  quickBuyUsd = 0,
   dense = false,
 }: {
   entry: TerminalEntry;
@@ -392,7 +392,8 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   onFastBuy: (entry: TerminalEntry) => void;
   /** Active quick-buy amount (SOL) from the column toolbar — shown on the
    *  Fast Buy button and spent by the parent's onFastBuy handler. */
-  quickBuySol?: number;
+  /** Column quick-buy amount, DOLLARS (USD-first 2026-08-23). */
+  quickBuyUsd?: number;
   /** Round 35 (item 2): dock-context density. The dock's ~456px rows are
    *  narrower than the board's columns, so `dense` (a) drops the r26
    *  right-edge CueAgeStamp — the tier-2 creator line already carries the
@@ -1381,7 +1382,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
             <FastBuyButton
               ticker={launch.ticker}
               tradeFee={tradeFee}
-              amountSol={quickBuySol}
+              amountUsd={quickBuyUsd}
               compact={dense}
               onBuy={(e) => {
                 e.stopPropagation();
@@ -1556,14 +1557,14 @@ export function FeeHoverPopover({
 function FastBuyButton({
   ticker,
   tradeFee,
-  amountSol,
+  amountUsd,
   compact = false,
   onBuy,
 }: {
   ticker: string;
   tradeFee: TradeFeeBreakdown;
-  /** Quick-buy amount (SOL) threaded from the column toolbar. */
-  amountSol: number;
+  /** Quick-buy amount (DOLLARS) threaded from the column toolbar. */
+  amountUsd: number;
   /** Round 35 (item 2): dock-density variant — tighter paddings, smaller
    *  type + bolt, so the pill stops crunching the dock's ~456px rows.
    *  Board rows never pass it. */
@@ -1589,7 +1590,7 @@ function FastBuyButton({
         )}
       >
         <Zap size={compact ? 13 : 16} className="text-black" fill="currentColor" />
-        {amountSol} SOL
+        ${amountUsd}
       </button>
     </FeeHoverPopover>
   );
