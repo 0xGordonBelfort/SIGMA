@@ -850,8 +850,37 @@ export function DockMarketSemiRedesign({
           )
         }
         title={
-          // Invisible placeholder — the real title is the overlay below.
-          <span className="invisible select-none text-[17px]">·</span>
+          // The question rides above (the overlay); THIS row — right of the
+          // large avatar, level with the bell/Follow — carries the creator
+          // (founder: "place the creator info below"): the token meta line's
+          // grammar, 15px art · @handle · badges.
+          c.handle ? (
+            <span
+              className="flex min-w-0 items-center gap-1.5 text-[12px] font-extrabold leading-tight"
+              data-testid="dock-semi-market-creator"
+              data-fx-creator
+            >
+              {c.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={c.avatarUrl}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  decoding="async"
+                  className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
+                />
+              ) : null}
+              <span className="truncate text-amber-300" title={`@${c.handle} created this market`}>
+                @{c.handle}
+              </span>
+              {creatorBadges != null && creatorBadges.badges.length > 0 && (
+                <BadgeRow badges={creatorBadges.badges} size={14} />
+              )}
+            </span>
+          ) : (
+            <span className="invisible select-none text-[17px]">·</span>
+          )
         }
         // Founder (clean-up): no #number · age, no closes chip, and the
         // creator moved down to the band — the title stands alone up here. An
@@ -881,13 +910,7 @@ export function DockMarketSemiRedesign({
           over the art; left = the avatar's right edge + gap, right = the
           banner's edge. The gradient box hugs the text (inline-block). */}
       <div
-        className={cn(
-          "pointer-events-none absolute right-3 z-20 flex items-end",
-          // The LIVE pill sits at the column's left (-40px); with the
-          // creator line under the question the 2-line title reaches that
-          // height, so the overlay starts right of the pill while live.
-          creatorIsLive ? "left-[194px]" : "left-[126px]"
-        )}
+        className="pointer-events-none absolute left-[126px] right-3 z-20 flex items-end"
         // Founder: +6px up for breathing room (was 42).
         style={{ bottom: 48 }}
         data-testid="dock-semi-market-title"
@@ -917,35 +940,6 @@ export function DockMarketSemiRedesign({
           >
             {market.question}
           </span>
-          {/* The creator — directly under the question, right of the large
-              avatar (founder): the token meta line's grammar (15px art ·
-              @handle · badges), same text-shadow. */}
-          {c.handle && (
-            <span
-              className="mt-1 flex min-w-0 items-center gap-1.5 text-[12px] font-extrabold leading-tight"
-              style={{ textShadow: "0 1px 2px rgba(0,0,0,0.9), 0 0 10px rgba(0,0,0,0.6)" }}
-              data-testid="dock-semi-market-creator"
-              data-fx-creator
-            >
-              {c.avatarUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={c.avatarUrl}
-                  alt=""
-                  aria-hidden
-                  loading="lazy"
-                  decoding="async"
-                  className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
-                />
-              ) : null}
-              <span className="truncate text-amber-300" title={`@${c.handle} created this market`}>
-                @{c.handle}
-              </span>
-              {creatorBadges != null && creatorBadges.badges.length > 0 && (
-                <BadgeRow badges={creatorBadges.badges} size={14} />
-              )}
-            </span>
-          )}
         </span>
       </div>
       </div>
