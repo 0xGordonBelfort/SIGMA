@@ -171,7 +171,7 @@ interface MockTrade {
 // Fallback SOL price for the per-trade USD readout while the oracle loads.
 const TRADE_SOL_USD = 150;
 
-const TRADER_NAMES = [
+export const TRADER_NAMES = [
   "nightshade",
   "degenmike",
   "calypsa",

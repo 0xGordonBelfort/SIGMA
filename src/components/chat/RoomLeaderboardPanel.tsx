@@ -7,7 +7,7 @@
 // grammar verbatim), values in the board's green-300/rose-300 mono
 // glow — plus an ✕ in the top-right to clear the panel from the dock.
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   Check,
   Copy,
@@ -65,17 +65,13 @@ export interface RoomLeaderRow {
   avatarUrl: string | null;
   /** Right-aligned value, pre-formatted (e.g. "12.4%" / "+$402,061.07"). */
   value: string;
-  /** Sub-label under the value (e.g. "held" / "7d PnL"). */
-  valueSub?: string;
-  /** Additive (dock semi round 32): replaces the "@handle" sub-line —
-   *  holder rows with no Sigma identity print the wallet here instead
-   *  of an invented handle. */
+  /** Sub-label under the value (e.g. "held" / "7d PnL"). A node is
+   *  accepted (dock semi round 32b) so a host can tint part of it — the
+   *  holders drawer prints "64.0M · +$32.9M" with the PnL in green/rose. */
+  valueSub?: ReactNode;
+  /** Additive (dock semi round 32): replaces the "@handle" sub-line for
+   *  the rare holder with no Sigma identity (prints the wallet). */
   sub?: string;
-  /** Additive (dock semi round 32): a SECOND right column — PnL in the
-   *  board's green/rose mono glow; "—" / null reads neutral (no index). */
-  pnl?: string | null;
-  /** Sub-label under the PnL column (default "PnL"). */
-  pnlSub?: string;
 }
 
 export interface DevWalletFooter {
@@ -249,39 +245,6 @@ export function RoomLeaderboardPanel({
                   </span>
                 )}
               </span>
-              {r.pnl !== undefined && (() => {
-                const none = r.pnl == null || r.pnl === "—";
-                const pnlDown =
-                  !none && (r.pnl!.startsWith("−") || r.pnl!.startsWith("-"));
-                return (
-                  <span className="w-[72px] shrink-0 text-right">
-                    <span
-                      className={cn(
-                        "block font-mono text-[13px] font-extrabold tabular-nums",
-                        none
-                          ? "text-ink-500"
-                          : pnlDown
-                            ? "text-rose-300"
-                            : "text-green-300"
-                      )}
-                      style={
-                        none
-                          ? undefined
-                          : {
-                              textShadow: pnlDown
-                                ? "0 0 8px rgba(251,113,133,0.25)"
-                                : "0 0 8px rgba(74,222,128,0.35)",
-                            }
-                      }
-                    >
-                      {none ? "—" : r.pnl}
-                    </span>
-                    <span className="block text-[10px] font-semibold text-ink-500">
-                      {r.pnlSub ?? "PnL"}
-                    </span>
-                  </span>
-                );
-              })()}
               {/* Borderless vertical ⋮ — the standard sharing options. */}
               <span className="relative shrink-0">
                 <button

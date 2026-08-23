@@ -308,7 +308,8 @@ import {
   type RoomLeaderRow,
 } from "@/components/chat/RoomLeaderboardPanel";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
-import { RecentTradesBody } from "@/components/launchpad/TradingDataPanel";
+import { RecentTradesBody, TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
+import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -4531,89 +4532,138 @@ function DockAuditTab({ launch: l }: { launch: FakeSigmaLaunch }) {
 
 /** Round 32 — the HOLDERS drawer body: the Frats room's linked-token
  *  leaderboard (`RoomLeaderboardPanel` — crowned 1ST/2ND/3RD, numbered
- *  ranks, green/rose mono glow, ⋮ share menu, dev-wallet footer with
- *  copy-CA + Solscan) fed by the SAME `useTv2Holders` read the Audit
- *  tiles and the full modal's holders table use, so rank / % / balance
- *  agree everywhere. Columns per row: % held over the token balance (the
- *  Frats grammar: amount UNDER the %), then PnL.
+ *  ranks, bold name over grey @handle, ONE right value in green mono glow
+ *  with the amount held under it, ⋮ share menu, dev-wallet footer with
+ *  copy-CA + Solscan) fed by the SAME `useTv2Holders` read the Audit tiles
+ *  and the full modal's holders table use, so rank / % / balance agree
+ *  everywhere.
  *
- *  Honesty: the holders route carries no Position model and no balance
- *  snapshots (Tv2HolderRow.pnlUsd is typed `null`), so PnL on the REAL
- *  path reads "—". DEMO_MODE rows — the board's own demo cohort, raw
- *  wallets, no invented handles — get a deterministic per-wallet sample
- *  PnL labelled "PnL · sample", the same posture as the demo tape. */
+ *  Founder round 32b: rows are SOCIAL — every holder is an @handle (the
+ *  wallet behind it is the platform's concern, not the leaderboard's), and
+ *  the row grammar is the Frats one exactly: value = % held (one decimal,
+ *  the Frats format), sub = amount held — with the PnL tinted green/rose
+ *  at the end of that sub-line. Rank 1 on a fresh mint is the dev wallet →
+ *  the token's CREATOR identity. DEMO rows draw their @handles from the
+ *  same cast the Trades tape uses (TRADER_NAMES ∪ HOLDER_NAMES, a seeded
+ *  permutation per mint, no repeats) so the people trading are the people
+ *  holding; real rows carry the API's handle when the wallet maps to a
+ *  Sigma user and fall back to the address otherwise.
+ *
+ *  Honesty: no Position model exists (Tv2HolderRow.pnlUsd is typed null),
+ *  so the real path prints no PnL; DEMO rows get a deterministic sample
+ *  PnL and the header subtitle says so. */
 function DockHoldersBoard({
   launch: l,
+  creator,
   onClose,
 }: {
   launch: FakeSigmaLaunch;
+  creator: {
+    handle?: string | null;
+    displayName?: string | null;
+    avatarUrl?: string | null;
+  };
   onClose: () => void;
 }) {
   const { rows, loading, error } = useTv2Holders(l.mint);
-  const leaderRows = useMemo<RoomLeaderRow[]>(
-    () =>
-      rows.map((h) => {
-        const id = h.fullWallet ?? h.key;
-        let pnl: string | null = null;
-        let pnlSub = "PnL";
-        if (h.pnlUsd != null) {
-          const v = h.pnlUsd as number;
-          pnl = `${v < 0 ? "−" : "+"}$${auditCompact(Math.abs(v))}`;
-        } else if (DEMO_MODE) {
-          // Sample PnL: position value × a seeded −45%…+90% move.
-          const rng = auditRng(`${l.mint}:pnl:${id}`);
-          const posUsd = (h.supplyPct / 100) * l.marketCapUsd;
-          const frac = -0.45 + rng() * 1.35;
-          const v = posUsd * frac;
-          pnl = `${v < 0 ? "−" : "+"}$${auditCompact(Math.abs(v))}`;
-          pnlSub = "PnL · sample";
-        }
-        return {
-          handle: h.handle ?? id,
-          displayName: h.displayName ?? (h.handle ? `@${h.handle}` : h.wallet),
-          avatarUrl:
-            h.avatarUrl ?? (DEMO_MODE ? pravatarFor(id, 80) : null),
-          // Wallet-only rows print the address as the name line, never an
-          // invented @handle — the Tv2 holders table's own rule; the
-          // sub-line says what the wallet IS (dev / holder) instead of
-          // repeating the address.
-          sub: h.handle ? undefined : h.isDev ? "Dev wallet" : "Holder",
-          value: h.supply,
-          valueSub: `${h.balance} $${l.ticker}`,
-          pnl,
-          pnlSub,
-        };
-      }),
-    [rows, l.mint, l.marketCapUsd, l.ticker],
-  );
+  const leaderRows = useMemo<RoomLeaderRow[]>(() => {
+    // Demo cast: the tape's traders + the holder directory's names, de-duped
+    // and shuffled per mint, minus the creator (who IS the dev row).
+    const creatorHandle = creator.handle ?? null;
+    const pool = Array.from(new Set([...TRADER_NAMES, ...HOLDER_NAMES])).filter(
+      (h) => h !== creatorHandle,
+    );
+    const rng = auditRng(`${l.mint}:holder-cast`);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const titleCase = (h: string) =>
+      h.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
+    let demoIdx = 0;
+    return rows.map((h) => {
+      const id = h.fullWallet ?? h.key;
+      // ── identity ──
+      let handle: string | null = h.handle;
+      let displayName: string | null = h.displayName;
+      let avatarUrl: string | null = h.avatarUrl;
+      if (!handle && h.isDev && creatorHandle) {
+        handle = creatorHandle;
+        displayName = creator.displayName ?? `@${creatorHandle}`;
+        avatarUrl = creator.avatarUrl ?? pravatarFor(creatorHandle, 80);
+      } else if (!handle && DEMO_MODE) {
+        handle = pool[demoIdx++ % pool.length];
+        displayName = titleCase(handle);
+        avatarUrl = pravatarFor(handle, 80);
+      }
+      // ── PnL (sample in demo; none on the real path — no Position model) ──
+      let pnl: { text: string; up: boolean } | null = null;
+      if (h.pnlUsd != null) {
+        const v = h.pnlUsd as number;
+        pnl = { text: `${v < 0 ? "−" : "+"}$${auditCompact(Math.abs(v))}`, up: v >= 0 };
+      } else if (DEMO_MODE) {
+        const r = auditRng(`${l.mint}:pnl:${id}`);
+        const posUsd = (h.supplyPct / 100) * l.marketCapUsd;
+        const v = posUsd * (-0.45 + r() * 1.35);
+        pnl = { text: `${v < 0 ? "−" : "+"}$${auditCompact(Math.abs(v))}`, up: v >= 0 };
+      }
+      return {
+        handle: handle ?? id,
+        displayName: displayName ?? (handle ? `@${handle}` : h.wallet),
+        avatarUrl,
+        // The rare wallet with no Sigma identity prints the address here
+        // instead of an "@" nobody owns.
+        sub: handle ? undefined : h.isDev ? "Dev wallet" : h.wallet,
+        // The Frats linked-token grammar: % held (one decimal) over the
+        // amount held — PnL rides the end of the sub-line, tinted.
+        value: `${h.supplyPct.toFixed(1)}%`,
+        valueSub: pnl ? (
+          <>
+            {h.balance}
+            {" · "}
+            <span
+              className={pnl.up ? "text-green-300" : "text-rose-300"}
+              title={DEMO_MODE && h.pnlUsd == null ? "Sample PnL (demo)" : "PnL"}
+            >
+              {pnl.text}
+            </span>
+          </>
+        ) : (
+          h.balance
+        ),
+      };
+    });
+  }, [rows, l.mint, l.marketCapUsd, creator.handle, creator.displayName, creator.avatarUrl]);
   const dev = rows.find((r) => r.isDev);
   const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
+  const samplePnl = DEMO_MODE && rows.some((r) => r.pnlUsd == null);
 
   return (
     <div
       className="flex h-full min-h-0 flex-col"
       data-testid="dock-semi-holders-board"
     >
-      {/* Header — the drawer grammar: identity left, ✕ right. */}
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-ink-800/60 px-3 py-2">
-        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-300">
-          <Users size={14} />
+      {/* Header — the Frats panel's header typography in the drawer's
+          own frame: "$TICKER LEADERBOARD" (founder), subtitle right, ✕. */}
+      <div className="flex shrink-0 items-center gap-2 border-b border-white/[0.06] px-2.5 pb-2.5 pt-3">
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-ink-700 bg-ink-900/60 text-ink-300">
+          <Users size={15} />
         </span>
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="truncate text-[13px] font-extrabold text-white">
-            ${l.ticker} holders
-          </div>
-          <div className="truncate text-[10.5px] font-bold text-ink-400">
-            {rows.length > 0 ? `Top ${rows.length}` : "Leaderboard"}
-            {" · % held · balance · PnL"}
-          </div>
-        </div>
+        <span
+          className="ml-1 truncate text-[13px] font-extrabold tracking-tight text-white"
+          data-testid="dock-semi-holders-title"
+        >
+          ${l.ticker} LEADERBOARD
+        </span>
+        <span className="ml-auto shrink-0 text-[10.5px] font-semibold text-ink-500">
+          top ${l.ticker} holders{samplePnl ? " · sample PnL" : ""}
+        </span>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close holders"
           title="Close holders"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
         >
           <X size={14} />
         </button>
@@ -4629,8 +4679,8 @@ function DockHoldersBoard({
           </div>
         ) : (
           <RoomLeaderboardPanel
-            title={`$${l.ticker} holders`}
-            subtitle={`top ${rows.length} holders`}
+            title={`$${l.ticker} LEADERBOARD`}
+            subtitle={`top $${l.ticker} holders`}
             rows={leaderRows}
             hideHeader
             devWallet={{
@@ -4639,7 +4689,7 @@ function DockHoldersBoard({
               href: dev?.fullWallet
                 ? `https://solscan.io/account/${dev.fullWallet}`
                 : `https://solscan.io/token/${l.mint}`,
-              holds: dev ? `holds ${dev.supply}` : "holds —",
+              holds: dev ? `holds ${dev.supplyPct.toFixed(1)}%` : "holds —",
             }}
           />
         )}
@@ -5819,6 +5869,7 @@ function DockTokenSemiRedesign({
                 <DockHoldersBoard
                   key={l.mint}
                   launch={l}
+                  creator={token.creator}
                   onClose={() => setHoldersOpen(false)}
                 />
               )}

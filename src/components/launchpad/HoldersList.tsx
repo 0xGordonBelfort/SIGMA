@@ -194,7 +194,7 @@ export function HoldersList({
 
 /* ── Mock data generator ────────────────────────────────────── */
 
-const HOLDER_NAMES = [
+export const HOLDER_NAMES = [
   "nightshade",
   "stormrider",
   "calypsa",
