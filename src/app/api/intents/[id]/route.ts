@@ -93,7 +93,7 @@ export async function GET(
 ) {
   const user = await getCurrentUser();
   if (!user) {
-    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+    return NextResponse.json({ error: "UNAUTHENTICATED", detail: "You need to be signed in." }, { status: 401 });
   }
   const { id } = await params;
 
@@ -112,7 +112,7 @@ export async function GET(
   // Ownership before anything else. A guessed id must not reveal that an intent
   // exists, let alone its amount — same reasoning as the cancel route.
   if (!intent || intent.userId !== user.id) {
-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    return NextResponse.json({ error: "NOT_FOUND", detail: "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
 
   const phase = PHASE[intent.state];

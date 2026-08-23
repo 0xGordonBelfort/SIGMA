@@ -39,20 +39,20 @@ export async function POST(
 ) {
   const user = await getCurrentUser();
   if (!user) {
-    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+    return NextResponse.json({ error: "UNAUTHENTICATED", detail: "You need to be signed in." }, { status: 401 });
   }
   const { id } = await params;
 
   const intent = await prisma.crossChainIntent.findUnique({ where: { id } });
   if (!intent) {
-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    return NextResponse.json({ error: "NOT_FOUND", detail: "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
 
   // Ownership is checked before anything else is revealed. Returning a state or
   // an amount for someone else's intent would leak their activity to anyone who
   // can guess an id.
   if (intent.userId !== user.id) {
-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    return NextResponse.json({ error: "NOT_FOUND", detail: "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
 
   // ── ALREADY RELEASED IS A SUCCESS, NOT AN ERROR ──

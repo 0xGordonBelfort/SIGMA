@@ -66,7 +66,9 @@ export async function POST(
 ) {
   const user = await getCurrentUser();
   if (!user) {
-    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+    return NextResponse.json({ error: "UNAUTHENTICATED",
+        detail:
+          "You need to be signed in to trade." }, { status: 401 });
   }
   const { id } = await ctx.params;
 
@@ -74,18 +76,23 @@ export async function POST(
   try {
     parsed = BodySchema.parse(await req.json());
   } catch {
-    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+    return NextResponse.json({ error: "INVALID_BODY",
+        detail:
+          "That order was malformed and wasn't placed. Nothing was charged." }, { status: 400 });
   }
 
   const intent = await prisma.crossChainIntent.findUnique({ where: { id } });
   if (!intent || intent.userId !== user.id) {
     // Same answer for "does not exist" and "not yours" — never confirm the
     // existence of another user's intent.
-    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    return NextResponse.json({ error: "NOT_FOUND",
+        detail:
+          "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
   if (intent.state !== "SIGNING") {
-    return NextResponse.json(
-      { error: "WRONG_STATE", state: intent.state },
+    return NextResponse.json({ error: "WRONG_STATE",
+        detail:
+          "That order isn't waiting to be submitted — it may already have been sent, cancelled, or expired.", state: intent.state },
       { status: 409 }
     );
   }
@@ -94,7 +101,9 @@ export async function POST(
     // moved the row out of SIGNING — the only state the sweeper selects — so
     // the user's funds stayed committed with no code path able to return them.
     await abandonIntent(intent, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
-    return NextResponse.json({ error: "QUOTE_EXPIRED" }, { status: 409 });
+    return NextResponse.json({ error: "QUOTE_EXPIRED",
+        detail:
+          "The price expired before this was submitted, so your balance was released. Get a new price to try again." }, { status: 409 });
   }
 
   // ── Branch on the INTENT'S SELL CHAIN, never on the request body's shape ──
@@ -107,8 +116,9 @@ export async function POST(
   const sellChain = chainForCaip2(intent.sellCaip2);
   const wantsEvm = "evmTxHash" in parsed;
   if (wantsEvm !== (sellChain !== "solana")) {
-    return NextResponse.json(
-      { error: "SUBMIT_KIND_MISMATCH", sellChain },
+    return NextResponse.json({ error: "SUBMIT_KIND_MISMATCH",
+        detail:
+          "That signature is for a different chain than this order. Nothing was broadcast.", sellChain },
       { status: 400 }
     );
   }
@@ -134,7 +144,9 @@ export async function POST(
       },
     });
     if (claimed.count === 0) {
-      return NextResponse.json({ error: "WRONG_STATE" }, { status: 409 });
+      return NextResponse.json({ error: "WRONG_STATE",
+        detail:
+          "That order isn't waiting to be submitted — it may already have been sent, cancelled, or expired." }, { status: 409 });
     }
     return NextResponse.json({ txId: parsed.solanaSignature });
   }
@@ -151,7 +163,9 @@ export async function POST(
       data: { state: "SOURCE_SUBMITTED", sourceTxId: parsed.evmTxHash },
     });
     if (claimed.count === 0) {
-      return NextResponse.json({ error: "WRONG_STATE" }, { status: 409 });
+      return NextResponse.json({ error: "WRONG_STATE",
+        detail:
+          "That order isn't waiting to be submitted — it may already have been sent, cancelled, or expired." }, { status: 409 });
     }
     return NextResponse.json({ txId: parsed.evmTxHash });
   }
@@ -161,7 +175,9 @@ export async function POST(
   try {
     tx = VersionedTransaction.deserialize(hexToBytes(parsed.signedTx));
   } catch {
-    return NextResponse.json({ error: "UNPARSEABLE_TX" }, { status: 400 });
+    return NextResponse.json({ error: "UNPARSEABLE_TX",
+        detail:
+          "The signed transaction couldn't be read. Nothing was broadcast." }, { status: 400 });
   }
 
   // (4a) The message must be byte-identical to what we built. `message.serialize()`
@@ -172,7 +188,9 @@ export async function POST(
       `[intents] ${id}: submitted message hash ${submittedHash.slice(0, 16)} ` +
         `does not match built ${String(intent.builtMessageHash).slice(0, 16)} — refusing`
     );
-    return NextResponse.json({ error: "TX_DOES_NOT_MATCH_INTENT" }, { status: 400 });
+    return NextResponse.json({ error: "TX_DOES_NOT_MATCH_INTENT",
+        detail:
+          "The signed transaction doesn't match the order it was quoted for. Nothing was broadcast." }, { status: 400 });
   }
 
   // (4b) A real signature must be present, from the account the transaction
@@ -185,7 +203,9 @@ export async function POST(
     .slice(0, required)
     .every((sig) => sig.some((b) => b !== 0));
   if (!signed) {
-    return NextResponse.json({ error: "TX_NOT_SIGNED" }, { status: 400 });
+    return NextResponse.json({ error: "TX_NOT_SIGNED",
+        detail:
+          "That transaction wasn't signed, so there was nothing to broadcast." }, { status: 400 });
   }
 
   // (4c) The signer must be a wallet WE know belongs to this user. Without
@@ -201,8 +221,9 @@ export async function POST(
     select: { id: true },
   });
   if (!owned) {
-    return NextResponse.json(
-      { error: "SIGNER_NOT_A_LINKED_WALLET" },
+    return NextResponse.json({ error: "SIGNER_NOT_A_LINKED_WALLET",
+        detail:
+          "That transaction was signed by a wallet that isn't linked to your account." },
       { status: 403 }
     );
   }
@@ -258,8 +279,9 @@ export async function POST(
       where: { id },
       data: { sourceTxId: signature, failureCode: "BROADCAST_AFTER_RESOLVE" },
     });
-    return NextResponse.json(
-      { error: "RESOLVED_CONCURRENTLY", txId: signature },
+    return NextResponse.json({ error: "RESOLVED_CONCURRENTLY",
+        detail:
+          "That order was already resolved. Nothing further was charged.", txId: signature },
       { status: 409 }
     );
   }

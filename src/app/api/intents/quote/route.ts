@@ -108,14 +108,18 @@ const BodySchema = z.object({
 export async function POST(req: Request) {
   const user = await getCurrentUser();
   if (!user) {
-    return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+    return NextResponse.json({ error: "UNAUTHENTICATED",
+        detail:
+          "You need to be signed in to trade." }, { status: 401 });
   }
 
   let body: z.infer<typeof BodySchema>;
   try {
     body = BodySchema.parse(await req.json());
   } catch {
-    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+    return NextResponse.json({ error: "INVALID_BODY",
+        detail:
+          "That order was malformed and wasn't placed. Nothing was charged." }, { status: 400 });
   }
 
   // Conditions that would fail a real quote. On a dry run they are REPORTED;
@@ -169,8 +173,9 @@ export async function POST(req: Request) {
       existing.state !== "SIGNING" ||
       existing.quoteExpiresAt.getTime() < Date.now()
     ) {
-      return NextResponse.json(
-        { error: "QUOTE_STALE_RETRY", state: existing.state },
+      return NextResponse.json({ error: "QUOTE_STALE_RETRY",
+        detail:
+          "Prices moved while this was being prepared. Nothing was charged — try again.", state: existing.state },
         { status: 409 }
       );
     }
@@ -191,7 +196,9 @@ export async function POST(req: Request) {
   } catch {
     // Refuse rather than fall back to a stale constant. points.ts can afford a
     // fallback rate because it is scoring; sizing a real trade cannot.
-    return NextResponse.json({ error: "ORACLE_UNAVAILABLE" }, { status: 503 });
+    return NextResponse.json({ error: "ORACLE_UNAVAILABLE",
+        detail:
+          "Couldn't get a reliable price just now. Nothing was charged — try again shortly." }, { status: 503 });
   }
   // Round DOWN: never size a trade larger than the oracle supports.
   // A dollar amount needs no oracle at all — it IS the notional.
@@ -232,7 +239,9 @@ export async function POST(req: Request) {
     process.env.INTENT_MIN_NOTIONAL_MICRO_USD ?? 2_000_000
   );
   if (notionalMicroUsd <= 0n) {
-    return NextResponse.json({ error: "AMOUNT_TOO_SMALL" }, { status: 400 });
+    return NextResponse.json({ error: "AMOUNT_TOO_SMALL",
+        detail:
+          "That amount rounds to nothing. Enter a larger amount." }, { status: 400 });
   }
   if (notionalMicroUsd < MIN_NOTIONAL_MICRO_USD) {
     const r = blocked(
@@ -298,13 +307,16 @@ export async function POST(req: Request) {
     resolveWallet(user.id, body.targetChain),
   ]);
   if (!sender) {
-    return NextResponse.json({ error: "NO_SOLANA_WALLET" }, { status: 409 });
+    return NextResponse.json({ error: "NO_SOLANA_WALLET",
+        detail:
+          "This spends from your Solana wallet, and there isn't one linked to your account yet." }, { status: 409 });
   }
   if (!recipient) {
     // The destination wallet is provisioned by Privy and linked by
     // EmbeddedWalletLinker. Absent means provisioning has not completed.
-    return NextResponse.json(
-      { error: "NO_DESTINATION_WALLET", chain: body.targetChain },
+    return NextResponse.json({ error: "NO_DESTINATION_WALLET",
+        detail:
+          "Your wallet on that chain is still being set up. Try again in a moment.", chain: body.targetChain },
       { status: 409 }
     );
   }
@@ -347,13 +359,16 @@ export async function POST(req: Request) {
   };
 
   if (dispatchFor(intent).kind === "solana-native") {
-    return NextResponse.json({ error: "USE_EXISTING_DEX" }, { status: 400 });
+    return NextResponse.json({ error: "USE_EXISTING_DEX",
+        detail:
+          "Solana tokens are traded directly, not bridged." }, { status: 400 });
   }
 
   const decision = await routeIntent(intent);
   if (!decision) {
-    return NextResponse.json(
-      { error: "NO_ROUTE", chain: body.targetChain },
+    return NextResponse.json({ error: "NO_ROUTE",
+        detail:
+          "No route to that token right now — it may be too new, too thinly traded, or not tradeable on that chain. Nothing was charged.", chain: body.targetChain },
       { status: 422 }
     );
   }
@@ -657,7 +672,9 @@ export async function POST(req: Request) {
         terminalAt: new Date(),
       },
     });
-    return NextResponse.json({ error: "INSUFFICIENT_BALANCE" }, { status: 402 });
+    return NextResponse.json({ error: "INSUFFICIENT_BALANCE",
+        detail:
+          "Your balance changed while this order was being placed. Nothing was charged." }, { status: 402 });
   }
 
   return NextResponse.json({
