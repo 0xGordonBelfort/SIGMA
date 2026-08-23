@@ -61,6 +61,12 @@ export interface CalloutRow {
   stakeUsd?: number | null;
   side?: "YES" | "NO" | null;
   quote?: string | null;
+  /** MARKET rows: the side's price when they called (¢), the side's price
+   *  now (¢), and the position's return since (%, + up / − down). The
+   *  return is the headline chip — the binary market's "multiple". */
+  calledAtCents?: number | null;
+  nowCents?: number | null;
+  returnPct?: number | null;
   /** Market cap (USD) the caller called the token at. Null when the
    *  call predates a usable market cap (legacy rows). */
   calledAtMc: number | null;
@@ -236,6 +242,8 @@ export function CalloutsList({
                             {c.side}
                           </span>
                         ) : null}
+                        {c.calledAtCents != null ? ` @ ${c.calledAtCents}¢` : ""}
+                        {c.nowCents != null ? ` · now ${c.nowCents}¢` : ""}
                         {" · "}
                       </>
                     ) : c.calledAtMc != null ? (
@@ -252,9 +260,31 @@ export function CalloutsList({
                 {isMarket && c.quote && (
                   <CalloutThesisPeek text={c.quote} align="left" />
                 )}
-                {/* MARKET rows: the bet's USD amount is the headline badge —
-                    the same chip, toned by side (YES sky · NO orange, the
-                    modal's pair colours). */}
+                {/* MARKET rows: the position's return since the call — the
+                    token row's multiple chip, verbatim (green up / rose
+                    down, same glow). Hidden when it can't be measured. */}
+                {isMarket && c.returnPct != null && (
+                  <span
+                    className={cn(
+                      "shrink-0 text-[13px] font-extrabold tabular-nums px-2 py-0.5 rounded-md border",
+                      c.returnPct >= 0
+                        ? "text-green-300 border-green-500/40 bg-green-500/10"
+                        : "text-rose-300 border-rose-500/40 bg-rose-500/10"
+                    )}
+                    style={{
+                      textShadow:
+                        c.returnPct >= 0
+                          ? "0 0 6px rgba(74,222,128,0.45)"
+                          : "0 0 6px rgba(251,113,133,0.45)",
+                    }}
+                    title={`${c.side ?? "Position"} return since the call`}
+                  >
+                    {c.returnPct >= 0 ? "+" : "−"}
+                    {Math.abs(c.returnPct).toFixed(Math.abs(c.returnPct) >= 100 ? 0 : 1)}%
+                  </span>
+                )}
+                {/* MARKET rows: the bet's USD amount — the same chip, toned by
+                    side (YES sky · NO orange, the modal's pair colours). */}
                 {isMarket && stakeLabel && (
                   <span
                     className={cn(

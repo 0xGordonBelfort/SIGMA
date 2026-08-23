@@ -1494,32 +1494,48 @@ function DockMarketCalloutsTab({
     return pool.slice(0, 6).map((h, i) => {
       const side: "YES" | "NO" = rng() < yesP ? "YES" : "NO";
       const drift = (rng() - 0.5) * 0.16;
+      const yesAtCall = Math.max(0.03, Math.min(0.97, yesP + drift));
       return {
         id: `sample-${h}`,
         username: h,
         avatarUrl: pravatarFor(h, 72),
         side,
-        priceCents: Math.round(Math.max(0.03, Math.min(0.97, yesP + drift)) * 100),
+        // The SIDE's price when they called (YES price, or 1 − it for NO).
+        priceCents: Math.round((side === "YES" ? yesAtCall : 1 - yesAtCall) * 100),
         stakeUsd: Math.round(vol * (0.004 + rng() * 0.03)),
         quote: takes[i % takes.length],
         at: new Date(Date.now() - Math.round((0.3 + rng() * 30) * 3_600_000)).toISOString(),
       };
     });
   }, [demo, market.id, market.volumeUsdc, yesP]);
+  // Price now per side (¢) — the position's return is measured against the
+  // side's CURRENT price, exactly as the token row's multiple is measured
+  // against the cap on screen.
+  const { no } = yesNo(outcomes);
+  const yesNow = Math.round(yesP * 100);
+  const noNow = Math.round((priceOf(no) ?? 1 - yesP) * 100);
   const rows = useMemo<CalloutRow[]>(
     () =>
-      [...posted, ...sample].map((r) => ({
-        id: r.id,
-        username: r.username,
-        avatarUrl: r.avatarUrl,
-        calledAtMc: null,
-        multiple: null,
-        ageLabel: tv2Ago(r.at).replace(" ago", ""),
-        stakeUsd: r.stakeUsd,
-        side: r.side,
-        quote: r.quote,
-      })),
-    [posted, sample]
+      [...posted, ...sample].map((r) => {
+        const now = r.side === "YES" ? yesNow : noNow;
+        const at = r.priceCents;
+        const ret = at > 0 ? ((now - at) / at) * 100 : null;
+        return {
+          id: r.id,
+          username: r.username,
+          avatarUrl: r.avatarUrl,
+          calledAtMc: null,
+          multiple: null,
+          ageLabel: tv2Ago(r.at).replace(" ago", ""),
+          stakeUsd: r.stakeUsd,
+          side: r.side,
+          quote: r.quote,
+          calledAtCents: at,
+          nowCents: now,
+          returnPct: ret,
+        };
+      }),
+    [posted, sample, yesNow, noNow]
   );
   return (
     <div className="h-full" data-testid="dock-semi-market-callouts-tab">
