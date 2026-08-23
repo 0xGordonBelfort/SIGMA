@@ -280,7 +280,7 @@ export function CreatorSubscribeModal({
       // "You need ~0.0000 SOL" was the tell that it was being read as one.
       if (wallet.solBalance !== null && wallet.solBalance < solNeeded) {
         throw new Error(
-          `You need ~${solNeeded.toFixed(4)} SOL in your Sigma Wallet to cover network fees for this payment.`
+          "You need a small amount of SOL in your Sigma Wallet to cover network fees for this payment."
         );
       }
 

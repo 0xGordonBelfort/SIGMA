@@ -1872,7 +1872,7 @@ export function NewLiveRoomPreview({
       });
       fireBoltDiamonds();
       sayBolt(
-        `Buy confirmed — ${solAmount} SOL of $${token.ticker} (${res.signature.slice(0, 8)}…).`
+        `Buy confirmed — $${String(Number(usdAmount.toFixed(2)))} of $${token.ticker} (${res.signature.slice(0, 8)}…).`
       );
     })()
       .catch((err) => {

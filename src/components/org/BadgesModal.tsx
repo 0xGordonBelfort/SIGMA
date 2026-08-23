@@ -649,7 +649,7 @@ export function BadgesModal({
           (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL
         ) {
           throw new Error(
-            "You need ~0.0021 SOL in your Sigma Wallet to cover network fees for this payment."
+            "You need a small amount of SOL in your Sigma Wallet to cover network fees for this payment."
           );
         }
         tx.add(

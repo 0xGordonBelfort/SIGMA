@@ -317,12 +317,7 @@ function WalletDropdown() {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`;
-  const solLabel =
-    wallet.solBalance == null
-      ? "—"
-      : wallet.solBalance.toLocaleString(undefined, {
-          maximumFractionDigits: 4,
-        });
+
   const shortAddr = wallet.address
     ? `${wallet.address.slice(0, 4)}...${wallet.address.slice(-5)}`
     : null;
@@ -367,7 +362,7 @@ function WalletDropdown() {
               <Eye size={13} className="text-[#8b938b]" />
             </div>
             <div className="mt-1 text-[30px] font-extrabold leading-none tracking-tight text-white">{usdFull}</div>
-            <div className="mt-1.5 text-[12px] font-semibold text-[#8b938b]">{solLabel} SOL Available</div>
+            <div className="mt-1.5 text-[12px] font-semibold text-[#8b938b]">Available</div>
             {greenDiamonds !== null && (
               <div className="mt-1 flex items-center gap-1.5 text-[12px] font-semibold text-green-300">
                 <DiamondGlyph size={13} className="shrink-0" />
