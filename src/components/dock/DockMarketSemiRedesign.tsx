@@ -863,7 +863,7 @@ export function DockMarketSemiRedesign({
             // Founder: the avatar is the Follow button's height (32px) on
             // its exact eye-line; the handle sized to sit with it (20px).
             <span
-              className="flex min-w-0 items-center gap-2 text-[20px] font-extrabold leading-tight"
+              className="flex min-w-0 items-center gap-2 text-[17px] font-extrabold leading-tight"
               data-testid="dock-semi-market-creator"
               data-fx-creator
             >
@@ -882,7 +882,7 @@ export function DockMarketSemiRedesign({
                 @{c.handle}
               </span>
               {creatorBadges != null && creatorBadges.badges.length > 0 && (
-                <BadgeRow badges={creatorBadges.badges} size={22} />
+                <BadgeRow badges={creatorBadges.badges} size={19} />
               )}
             </span>
           ) : (
