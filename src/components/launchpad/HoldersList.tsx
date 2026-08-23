@@ -16,6 +16,13 @@ import { cn } from "@/lib/utils";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
 import { RepostEntryMenu } from "./RepostEntryMenu";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import {
+  PictureInPicture2,
+  Pin as PinIcon,
+  Quote,
+  Repeat2,
+  Send,
+} from "lucide-react";
 import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
@@ -35,12 +42,18 @@ interface MockHolder {
 export function HoldersList({
   launch,
   compact = false,
+  repostInMenu = false,
 }: {
   launch: FakeSigmaLaunch;
   /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
    *  the dock semi-modal's 151px bubble shows three full eyelines with
    *  this on. Default off: every shipped mount is byte-identical. */
   compact?: boolean;
+  /** Fold the row's ⇄ (Repost / Quote Post / React) into the ⋮ menu and
+   *  drop the separate repost icon — the dock semi-modal's bubble rows
+   *  (founder 2026-08-23, the Trades/Callouts r34 rule). Default off:
+   *  every shipped mount is byte-identical. */
+  repostInMenu?: boolean;
 }) {
   // The holder cohort is fabricated (fake @handles / wallets). Generate it
   // only in demo mode; a real beta renders an honest placeholder (below)
@@ -153,32 +166,45 @@ export function HoldersList({
                   <div className="text-[11px] text-ink-600 mt-0.5">—</div>
                 )}
               </div>
-              <RepostEntryMenu
-                label={handle ?? shortWallet}
-                onRepost={() => repost(launch)}
-                onQuote={() => openQuote(launch)}
-                onReact={() => openReact(launch)}
-              />
-              <ItemActionsMenu
-                label={handle ?? shortWallet}
-                onPin={() =>
+              {!repostInMenu && (
+                <RepostEntryMenu
+                  label={handle ?? shortWallet}
+                  onRepost={() => repost(launch)}
+                  onQuote={() => openQuote(launch)}
+                  onReact={() => openReact(launch)}
+                />
+              )}
+              {(() => {
+                const onPin = () =>
                   pin({
                     id: `holder:${h.wallet}`,
                     kind: "holder",
                     label: handle ?? shortWallet,
                     sublabel: `${h.pct.toFixed(2)}% held`,
                     data: h,
-                  })
-                }
-                onSendDM={() =>
+                  });
+                const onSendDM = () =>
                   shareViaDM({
                     title: handle ?? shortWallet,
                     subtitle: `${h.pct.toFixed(2)}% held · $${formatCompact(h.usdValue)}`,
                     avatarUrl: pravatarFor(h.username ?? h.wallet, 80),
                     message: `${handle ?? shortWallet} holds ${h.pct.toFixed(2)}% of $${launch.ticker} ($${formatCompact(h.usdValue)})`,
-                  })
-                }
-              />
+                  });
+                return repostInMenu ? (
+                  <ItemActionsMenu
+                    label={handle ?? shortWallet}
+                    actions={[
+                      { label: "Repost", icon: Repeat2, onClick: () => repost(launch) },
+                      { label: "Quote Post", icon: Quote, onClick: () => openQuote(launch) },
+                      { label: "React", icon: PictureInPicture2, onClick: () => openReact(launch) },
+                      { label: "Pin", icon: PinIcon, onClick: onPin },
+                      { label: "Send via DM", icon: Send, onClick: onSendDM },
+                    ]}
+                  />
+                ) : (
+                  <ItemActionsMenu label={handle ?? shortWallet} onPin={onPin} onSendDM={onSendDM} />
+                );
+              })()}
             </div>
           );
         })}

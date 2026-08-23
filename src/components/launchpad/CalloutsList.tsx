@@ -67,6 +67,12 @@ export interface CalloutRow {
   calledAtCents?: number | null;
   nowCents?: number | null;
   returnPct?: number | null;
+  /** PRE-SALE rows (founder 2026-08-23 — no multiples/PnL before a market
+   *  exists): the raise level when they called (SOL), how much has been
+   *  raised SINCE, and what their escrowed position is worth. */
+  calledAtRaisedSol?: number | null;
+  raisedSinceSol?: number | null;
+  positionUsd?: number | null;
   /** Market cap (USD) the caller called the token at. Null when the
    *  call predates a usable market cap (legacy rows). */
   calledAtMc: number | null;
@@ -180,6 +186,7 @@ export function CalloutsList({
         {callouts.map((c) => {
           const handle = `@${c.username}`;
           const isMarket = c.stakeUsd !== undefined || c.side != null || c.quote != null;
+          const isPresale = c.calledAtRaisedSol != null || c.raisedSinceSol != null;
           const up = (c.multiple ?? 1) >= 1;
           const multLabel =
             c.multiple != null
@@ -234,7 +241,13 @@ export function CalloutsList({
                     )}
                     title={isMarket && c.quote ? c.quote : undefined}
                   >
-                    {isMarket ? (
+                    {isPresale ? (
+                      <>
+                        {c.calledAtRaisedSol != null
+                          ? `Called at ${c.calledAtRaisedSol.toFixed(0)} SOL raised · `
+                          : "Called "}
+                      </>
+                    ) : isMarket ? (
                       <>
                         {"Called "}
                         {c.side ? (
@@ -259,6 +272,28 @@ export function CalloutsList({
                     {c.ageLabel}
                   </span>
                 </div>
+                {/* PRE-SALE rows: the raise progress SINCE their call —
+                    borderless green (the raise only climbs) — and their
+                    escrowed position's worth as the headline badge (the
+                    pre-sale's blue). */}
+                {isPresale && c.raisedSinceSol != null && (
+                  <span
+                    className="shrink-0 px-1 text-[13px] font-extrabold tabular-nums text-green-300"
+                    style={{ textShadow: "0 0 6px rgba(74,222,128,0.45)" }}
+                    title="SOL raised since this call"
+                  >
+                    +{c.raisedSinceSol.toFixed(0)} SOL
+                  </span>
+                )}
+                {isPresale && c.positionUsd != null && (
+                  <span
+                    className="shrink-0 rounded-md border border-blue-400/40 bg-blue-500/10 px-2 py-0.5 text-[13px] font-extrabold tabular-nums text-blue-200"
+                    style={{ textShadow: "0 0 6px rgba(96,165,250,0.45)" }}
+                    title="What their escrowed contribution is worth"
+                  >
+                    ${formatCompact(c.positionUsd)}
+                  </span>
+                )}
                 {/* MARKET rows: the position's return since the call — the
                     token row's multiple chip, verbatim (green up / rose
                     down, same glow). Hidden when it can't be measured. */}

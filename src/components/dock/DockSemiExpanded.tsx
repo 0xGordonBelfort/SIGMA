@@ -303,7 +303,7 @@ import {
   TraderRowComponent,
 } from "@/components/prediction-markets/PredictionPageRightRail";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
-import { CalloutsList } from "@/components/launchpad/CalloutsList";
+import { CalloutsList, type CalloutRow } from "@/components/launchpad/CalloutsList";
 import {
   RoomLeaderboardPanel,
   type RoomLeaderRow,
@@ -2637,10 +2637,10 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
         />
         <DockFact
           label="Launch"
-          value={l.kind === "max" ? "Pump Max" : "Fair"}
+          value={l.kind === "max" ? "Sigma Pre-sale" : "Fair"}
           title={
             l.kind === "max"
-              ? "Sigma Pre-Sale (PUMP_MAX): the raise fills a fixed SOL target before the token trades."
+              ? "Sigma Pre-sale: the raise fills a fixed SOL target before the token trades."
               : "Fair launch: the curve is live from mint."
           }
         />
@@ -4499,7 +4499,34 @@ function DockAuditTab({
     stats && totalActors > 0 ? (stats.buyers / totalActors) * 100 : null;
   const empty = !loading && totalTrades === 0;
 
-  const tiles: { key: string; label: string; value: string; hint: string }[] = [
+  // PRE-SALE tokenomics — the sigma-launchpad program's OWN constants
+  // (constants.rs / claim_presale): 1B fixed supply (mint authority revoked
+  // at create), backers split the 793.1M curve pool pro-rata at graduation
+  // (79.3%), 206.9M is LP-reserved and seeded into the Sigma DEX as locked
+  // liquidity (20.7%), and the team/Sigma hold ZERO supply — revenue is the
+  // 1.30% trade fee (0.45% creator · 0.15% referral · 0.70% Sigma).
+  const tiles: { key: string; label: string; value: string; hint: string }[] = presale
+    ? [
+        {
+          key: "backers",
+          label: "Backers",
+          value: "79.3%",
+          hint: "793.1M of the 1B supply — the curve pool — is claimed pro-rata by contributors when the pre-sale graduates (claim_presale).",
+        },
+        {
+          key: "liquidity",
+          label: "Liquidity",
+          value: "20.7%",
+          hint: "206.9M tokens are LP-reserved and seeded into the Sigma DEX as locked liquidity at graduation, together with the LP SOL.",
+        },
+        {
+          key: "team",
+          label: "Team + Sigma",
+          value: "0%",
+          hint: "No founder, team or Sigma token allocation — the fixed 1B supply is minted once and the mint authority is revoked. Revenue is the 1.30% trade fee only.",
+        },
+      ]
+    : [
     {
       key: "holders",
       label: presale ? "Backers" : "Holders",
@@ -4569,30 +4596,23 @@ function DockAuditTab({
                 leftPct={pct ?? 0}
                 unknown={pct == null}
               />
+              {/* REAL tokenomics lines — the program's constants, not copy. */}
               <div className="flex items-center justify-between text-[11.5px] leading-[15px]">
-                <span>
-                  <span className="font-bold text-white">{goal ? `${goal.toFixed(0)} SOL` : "—"}</span>{" "}
-                  <span className="text-[#8b938b]">goal</span>
+                <span title="TOTAL_SUPPLY is minted once at create and the mint authority is revoked — no inflation, ever.">
+                  <span className="font-bold text-white">1B</span>{" "}
+                  <span className="text-[#8b938b]">fixed supply · mint revoked</span>
                 </span>
-                <span>
-                  <span className="font-bold text-white">
-                    {tv2Ago(l.launchedAt).replace(" ago", "")}
-                  </span>{" "}
-                  <span className="text-[#8b938b]">old</span>
-                </span>
-                <span>
-                  <span className="font-bold text-white">{l.kind === "max" ? "Pump Max" : "Fair"}</span>{" "}
-                  <span className="text-[#8b938b]">launch</span>
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[11.5px] leading-[15px]">
                 <span>
                   <span className="font-bold text-[#4ade80]">{pct != null ? `${pct.toFixed(0)}%` : "—"}</span>{" "}
                   <span className="text-[#8b938b]">filled</span>
                 </span>
-                <span className="text-[#8b938b]">
-                  escrowed until graduation
+              </div>
+              <div className="flex items-center justify-between text-[11.5px] leading-[15px]">
+                <span title="The bonding-curve/pre-sale trade fee, from the program: 0.45% creator · 0.15% referral · 0.70% Sigma. Contributions stay escrowed until graduation.">
+                  <span className="font-bold text-white">1.30%</span>{" "}
+                  <span className="text-[#8b938b]">trade fee · 0.45 creator · 0.70 Sigma</span>
                 </span>
+                <span className="text-[#8b938b]">escrowed until graduation</span>
               </div>
             </div>
           );
@@ -5029,6 +5049,35 @@ function DockTokenSemiRedesign({
   const sigma = useSigma();
   const dex = useSigmaDex();
   const { price: solUsd } = useSolUsd();
+  // Pre-sale callout rows (founder 2026-08-23): demo-seeded — the raise
+  // level at call time, the SOL raised since, and the caller's escrowed
+  // position's worth (contribution × live SOL/USD; "—" with no oracle).
+  // Real presales record neither figure yet — rows then fall back plain.
+  const presaleCalloutRows = useMemo<CalloutRow[] | undefined>(() => {
+    if (!presale || !DEMO_MODE) return undefined;
+    const rng = auditRng(`${l.mint}:presale-calls`);
+    const pool = Array.from(new Set([...TRADER_NAMES, ...HOLDER_NAMES]));
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    return pool.slice(0, 7).map((h, i) => {
+      const frac = 0.08 + rng() * 0.84;
+      const at = presaleRaised * frac;
+      const contributionSol = 2 + rng() * 38;
+      return {
+        id: `presale-call-${h}`,
+        username: h,
+        avatarUrl: null,
+        calledAtMc: null,
+        multiple: null,
+        ageLabel: `${Math.max(1, Math.round((1 - frac) * 72 + i))}h`,
+        calledAtRaisedSol: at,
+        raisedSinceSol: Math.max(0, presaleRaised - at),
+        positionUsd: solUsd != null ? contributionSol * solUsd : null,
+      };
+    });
+  }, [presale, l.mint, presaleRaised, solUsd]);
   const [boltArmKey, setBoltArmKey] = useState<string | null>(null);
   const [boltBusy, setBoltBusy] = useState(false);
   const boltInFlight = useRef<Set<string>>(new Set());
@@ -5827,11 +5876,19 @@ function DockTokenSemiRedesign({
           {tab === "audit" ? (
             <DockAuditTab launch={l} presale={presale} raisedSol={token.raisedSol} />
           ) : tab === "callouts" ? (
-            <CalloutsList launch={l} compact repostInMenu />
+            <CalloutsList
+              launch={l}
+              compact
+              repostInMenu
+              // Pre-sale rows (founder 2026-08-23): no multiples/PnL before a
+              // market exists — raised-since-the-call + the position's worth.
+              rows={presale ? presaleCalloutRows : undefined}
+            />
           ) : tab === "backers" ? (
             // Pre-sale: the escrowed contributors (the holders directory,
-            // compact — the same three-eyeline density as Trades).
-            <HoldersList launch={l} compact />
+            // compact — the same three-eyeline density as Trades). The ⇄
+            // folds into the ⋮ (founder 2026-08-23).
+            <HoldersList launch={l} compact repostInMenu />
           ) : (
             <RecentTradesBody launch={l} repostInMenu />
           )}
