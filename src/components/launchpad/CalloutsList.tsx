@@ -33,6 +33,18 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useTv2Callouts } from "./tradeViewV2/useTv2Tables";
 import { DEMO_MODE } from "@/lib/demoMode";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import dynamic from "next/dynamic";
+
+/** The live room's thesis magnifier (ContentSlot.ThesisPeek) — MARKET rows
+ *  show the caller's thesis behind it on hover. Dynamic, ssr:false (the
+ *  room's module), exactly as the dock mounts it. */
+const CalloutThesisPeek = dynamic(
+  () =>
+    import("@/components/liveroom/content/ContentSlot").then((m) => ({
+      default: m.ThesisPeek,
+    })),
+  { ssr: false }
+);
 
 /** Exported (dock semi Predictions variant, 2026-08-22): a market mounts
  *  this list with its own rows — the SAME bubble, with `stakeUsd` (how much
@@ -166,7 +178,7 @@ export function CalloutsList({
           const stakeLabel =
             c.stakeUsd != null ? `$${formatCompact(c.stakeUsd)}` : null;
           const subline = isMarket
-            ? [c.quote ? `“${c.quote}”` : null, c.side ? `called ${c.side}` : null]
+            ? [c.side ? `called ${c.side}` : null, stakeLabel ? `with ${stakeLabel}` : null]
                 .filter(Boolean)
                 .join(" · ")
             : [
@@ -211,18 +223,35 @@ export function CalloutsList({
                     )}
                     title={isMarket && c.quote ? c.quote : undefined}
                   >
-                    {isMarket
-                      ? c.quote
-                        ? `“${c.quote}” · `
-                        : c.side
-                          ? `Called ${c.side} · `
-                          : "Called "
-                      : c.calledAtMc != null
-                        ? `Called at $${formatCompact(c.calledAtMc)} MC · `
-                        : "Called "}
+                    {isMarket ? (
+                      <>
+                        {"Called "}
+                        {c.side ? (
+                          <span
+                            className={cn(
+                              "font-extrabold",
+                              c.side === "NO" ? "text-orange-300" : "text-sky-300"
+                            )}
+                          >
+                            {c.side}
+                          </span>
+                        ) : null}
+                        {" · "}
+                      </>
+                    ) : c.calledAtMc != null ? (
+                      `Called at $${formatCompact(c.calledAtMc)} MC · `
+                    ) : (
+                      "Called "
+                    )}
                     {c.ageLabel}
                   </span>
                 </div>
+                {/* MARKET rows: the live room's green thesis magnifier —
+                    hover reveals WHY they backed that side. Only when a
+                    thesis exists. */}
+                {isMarket && c.quote && (
+                  <CalloutThesisPeek text={c.quote} align="left" />
+                )}
                 {/* MARKET rows: the bet's USD amount is the headline badge —
                     the same chip, toned by side (YES sky · NO orange, the
                     modal's pair colours). */}
