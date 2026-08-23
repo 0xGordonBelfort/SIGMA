@@ -38,7 +38,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Flame, Heart, Megaphone, X } from "lucide-react";
+import { Flame, Heart, Megaphone, PictureInPicture2, Quote, Repeat2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -59,6 +59,7 @@ import {
   type Tv2TokenData,
 } from "@/components/launchpad/tradeViewV2/tokenContext";
 import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
+import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { SplitRow } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import {
   RoomLeaderboardPanel,
@@ -98,7 +99,6 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import {
   DOCK_FRAME_H,
-  DockActivityRow,
   DockDevAudit,
   DockFitScale,
   DockFollowSubscribeButton,
@@ -896,15 +896,18 @@ export function DockMarketSemiRedesign({
           // grows the fade outward; the negative margins keep the TEXT at the
           // same x/y as before.
           className="pointer-events-auto -mx-4 -my-1 inline-block max-w-[calc(100%+2rem)] px-6 py-1.5"
+          // ~20% at its darkest, dissolving to nothing — barely a tint
+          // (founder: not a UI element; it only exists for white text over a
+          // bright banner). The text-shadow carries the legibility.
           style={{
             background:
-              "radial-gradient(ellipse 100% 140% at 35% 50%, rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.42) 45%, rgba(0,0,0,0.18) 75%, rgba(0,0,0,0) 100%)",
+              "radial-gradient(ellipse 110% 150% at 35% 50%, rgba(0,0,0,0.22) 0%, rgba(0,0,0,0.14) 45%, rgba(0,0,0,0.06) 75%, rgba(0,0,0,0) 100%)",
           }}
           title={market.question}
         >
           <span
             className="line-clamp-2 break-words text-[16px] font-bold leading-tight text-white"
-            style={{ textShadow: "0 1px 2px rgba(0,0,0,0.85), 0 0 12px rgba(0,0,0,0.55)" }}
+            style={{ textShadow: "0 1px 2px rgba(0,0,0,0.9), 0 0 10px rgba(0,0,0,0.7), 0 0 22px rgba(0,0,0,0.45)" }}
           >
             {market.question}
           </span>
@@ -956,17 +959,34 @@ export function DockMarketSemiRedesign({
         {tab === "thesis" ? (
           <DockMarketThesisTab market={market} />
         ) : (
-          <div className="h-full overflow-y-auto px-2 py-1" data-testid="dock-semi-market-positions-tab">
+          <div className="h-full overflow-y-auto" data-testid="dock-semi-market-positions-tab">
             {activity.length === 0 ? (
               <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-ink-400">
                 No positions on this market yet.
               </div>
             ) : (
-              <div className="flex flex-col divide-y divide-white/[0.05]">
-                {activity.map((a, i) => (
-                  <DockActivityRow key={`${a.username}-${a.createdAt}-${i}`} entry={a} />
-                ))}
-              </div>
+              activity.map((a, i) => (
+                <DockMarketPositionRow
+                  key={`${a.username}-${a.createdAt}-${i}`}
+                  entry={a}
+                  onRepost={() => void repost.toggle()}
+                  onQuote={() => {
+                    closeAll();
+                    setQuoteOpen(true);
+                  }}
+                  onReact={() =>
+                    setReactSource(
+                      makeReactionSource({
+                        id: market.id,
+                        title: market.question,
+                        thumbnailUrl: market.imageUrl,
+                        postText: market.description ?? market.question,
+                        author: { username: c.handle ?? "sigma" },
+                      })
+                    )
+                  }
+                />
+              ))
             )}
           </div>
         )}
@@ -1273,6 +1293,67 @@ export function DockMarketSemiRedesign({
       <SemiBoltNotice notice={boltNotice} />
       <FastBuyCelebration fill={fastBuyFill} />
       <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
+    </div>
+  );
+}
+
+/* ── Positions row — the token modal's Trades row grammar, in bet terms ── */
+
+/** One position: the RecentTradesBody row verbatim (30px art · @handle ·
+ *  side · stake · tinted age · ⋮), with YES/NO wearing the live room's pair
+ *  colours (sky / orange) where Buy/Sell wear green / rose. */
+function DockMarketPositionRow({
+  entry: a,
+  onRepost,
+  onQuote,
+  onReact,
+}: {
+  entry: CardActivityPreview;
+  onRepost: () => void;
+  onQuote: () => void;
+  onReact: () => void;
+}) {
+  const yes = a.side === "YES";
+  const stake = Number.parseFloat(a.stakeUsdc);
+  return (
+    <div
+      className="flex items-center gap-2.5 border-b border-ink-800/60 px-3 py-2 transition-colors hover:bg-white/[0.03]"
+      data-testid="dock-semi-market-position"
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={a.avatarUrl ?? pravatarFor(a.username, 72)}
+        alt=""
+        aria-hidden
+        loading="lazy"
+        decoding="async"
+        className="shrink-0 rounded-md bg-ink-900 object-cover"
+        style={{ width: 30, height: 30 }}
+      />
+      <div className="flex min-w-0 flex-1 flex-col leading-tight">
+        <span className="truncate text-[13px] font-extrabold text-white">
+          @{a.username}
+        </span>
+        <div className="mt-0.5 flex items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
+          <span className={cn("font-extrabold uppercase", yes ? "text-sky-300" : "text-orange-300")}>
+            {a.side}
+          </span>
+          <span className="font-bold text-white">
+            {Number.isFinite(stake) ? `$${stake.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : a.stakeUsdc}
+          </span>
+          <span className={cn("font-semibold", yes ? "text-sky-400" : "text-orange-400")}>
+            {tv2Ago(a.createdAt).replace(" ago", "")}
+          </span>
+        </div>
+      </div>
+      <ItemActionsMenu
+        label={`${a.side} by @${a.username}`}
+        actions={[
+          { label: "Repost", icon: Repeat2, onClick: onRepost },
+          { label: "Quote Post", icon: Quote, onClick: onQuote },
+          { label: "React", icon: PictureInPicture2, onClick: onReact },
+        ]}
+      />
     </div>
   );
 }
