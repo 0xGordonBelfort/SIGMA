@@ -87,6 +87,19 @@ const BodySchema = z.object({
   slippagePct: z.number().min(0).max(50),
   /** Client-supplied dedup key so a double-tap of the bolt is one order. */
   idempotencyKey: z.string().min(8).max(128),
+  /** ── PRICE IT, DO NOT TAKE IT ──
+   *  A normal quote is not a preview: it creates the intent row and atomically
+   *  moves the dollars USER_AVAILABLE -> USER_LOCKED before returning, and the
+   *  only release is the 90s TTL. That is correct for a confirm step and fatal
+   *  for a one-tap Quick Buy, which must be able to show a price — or grey a
+   *  token out — without touching anyone's balance.
+   *
+   *  With dryRun the route stops after ROUTING: same numbers, no intent row, no
+   *  lock, and no provider build (which would register an order on the rail).
+   *  Conditions that would fail a real quote come back as `blockers` instead of
+   *  an error status, so one call answers both "what does it cost" and "would
+   *  it go through". */
+  dryRun: z.boolean().optional(),
 })
   .refine((b) => (b.amountSol == null) !== (b.amountMicroUsd == null), {
     message: "Supply exactly one of amountSol or amountMicroUsd",
@@ -104,6 +117,25 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
+
+  // Conditions that would fail a real quote. On a dry run they are REPORTED;
+  // on a real quote the first one still returns its error status as before.
+  const blockers: Array<{ code: string; detail: string }> = [];
+  const dryRun = body.dryRun === true;
+  /** Fail for real, or record and continue when previewing. */
+  const blocked = (
+    code: string,
+    detail: string,
+    status: number,
+    extra?: Record<string, unknown>
+  ): NextResponse | null => {
+    if (dryRun) {
+      blockers.push({ code, detail });
+      return null;
+    }
+    return NextResponse.json({ error: code, detail, ...extra }, { status });
+  };
+
 
   // A Solana target must never reach here — that is the existing DEX's job and
   // routing it through a bridge would add cost and latency to the app's most
@@ -203,18 +235,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "AMOUNT_TOO_SMALL" }, { status: 400 });
   }
   if (notionalMicroUsd < MIN_NOTIONAL_MICRO_USD) {
-    return NextResponse.json(
+    const r = blocked(
+      "BELOW_MINIMUM",
+      `Cross-chain orders have a minimum of $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} — ` +
+        `below that the fixed network cost is too large a share of the trade. ` +
+        `Nothing has been charged.`,
+      400,
       {
-        error: "BELOW_MINIMUM",
-        detail:
-          `Cross-chain orders have a minimum of $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} — ` +
-          `below that the fixed network cost is too large a share of the trade. ` +
-          `Nothing has been charged.`,
         minimumMicroUsd: MIN_NOTIONAL_MICRO_USD.toString(),
         requestedMicroUsd: notionalMicroUsd.toString(),
-      },
-      { status: 400 }
+      }
     );
+    if (r) return r;
   }
 
   // ── SIGMA'S CROSS-CHAIN FEE ──
@@ -241,15 +273,19 @@ export async function POST(req: Request) {
   // the fee, and the shortfall would surface at lock time instead.
   const available = await availableBalance(user.id);
   if (available < notionalMicroUsd + feeMicroUsd) {
-    return NextResponse.json(
+    const r = blocked(
+      "INSUFFICIENT_BALANCE",
+      `This order needs $${(Number(notionalMicroUsd + feeMicroUsd) / 1e6).toFixed(2)} ` +
+        `(including the $${(Number(feeMicroUsd) / 1e6).toFixed(2)} fee) and your balance is ` +
+        `$${(Number(available) / 1e6).toFixed(2)}.`,
+      402,
       {
-        error: "INSUFFICIENT_BALANCE",
         availableMicroUsd: available.toString(),
         requiredMicroUsd: (notionalMicroUsd + feeMicroUsd).toString(),
         feeMicroUsd: feeMicroUsd.toString(),
-      },
-      { status: 402 }
+      }
     );
+    if (r) return r;
   }
 
   // ── Where does the value come from, and where does it land? ──
@@ -370,19 +406,19 @@ export async function POST(req: Request) {
       await connection.getBalance(new PublicKey(sender.address), "confirmed")
     );
     if (senderLamports < requiredLamports) {
-      return NextResponse.json(
-        {
-          error: "INSUFFICIENT_SOL_FOR_RENT",
-          detail:
+      const r = blocked(
+        "INSUFFICIENT_SOL_FOR_RENT",
             `A cross-chain order needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL on Solana to open it — ` +
             `most of which is returned to you when the order fills. ` +
             `This wallet holds ${(Number(senderLamports) / 1e9).toFixed(6)} SOL. ` +
             `Nothing has been charged and your balance has not been touched.`,
+        402,
+        {
           requiredLamports: requiredLamports.toString(),
           haveLamports: senderLamports.toString(),
-        },
-        { status: 402 }
+        }
       );
+      if (r) return r;
     }
   } catch (e) {
     if (e instanceof SkipRentCheck) {
@@ -401,6 +437,73 @@ export async function POST(req: Request) {
       { status: 503 }
     );
     }
+  }
+
+  // ── CUSTODY, FOR THE PREVIEW ──
+  // The real path checks custody after build(), against built.actualInRaw,
+  // because that is what will actually be spent. A preview stops before build,
+  // so it uses the routing quote's requiredInRaw instead — the same figure one
+  // step earlier and close enough to answer "is the money on the right chain",
+  // which is the blocker a Quick Buy most needs to know about. Skipping it here
+  // would make a preview say "fine" and the real quote then fail.
+  if (dryRun) {
+    try {
+      const custodyMicroUsd = await readOnChainCustody(sellChain, [sender.address]);
+      const needMicroUsd = rawToMicroUsd(
+        decision.best.requiredInRaw,
+        sellAsset.decimals
+      );
+      if (custodyMicroUsd < needMicroUsd) {
+        blockers.push({
+          code: "INSUFFICIENT_CUSTODY_ON_CHAIN",
+          detail:
+            `This order spends ${sellAsset.symbol} on ${CHAINS[sellChain].label}, and that wallet holds ` +
+            `$${(Number(custodyMicroUsd) / 1e6).toFixed(2)} of the ` +
+            `$${(Number(needMicroUsd) / 1e6).toFixed(2)} it needs. Your balance is fine — the money is ` +
+            `just on another chain.`,
+        });
+      }
+    } catch {
+      // Could not ask. Report it rather than implying custody is fine.
+      blockers.push({
+        code: "CUSTODY_PREFLIGHT_UNAVAILABLE",
+        detail: `Couldn't check your ${CHAINS[sellChain].label} balance just now.`,
+      });
+    }
+  }
+
+  // ── DRY RUN STOPS HERE ──
+  // Everything above is pricing and preflight; everything below COMMITS — a
+  // provider build (which registers an order on the rail), an intent row, and
+  // the lock. A preview must do none of it.
+  //
+  // minReceiveRaw is derived here rather than read from the build, using the
+  // same slippage formula both providers apply to their own quote. It is an
+  // estimate of the floor, and the real quote's build is still authoritative.
+  if (dryRun) {
+    const slipDen = 10_000n;
+    const minReceiveRaw =
+      (decision.best.estimatedOutRaw * (slipDen - BigInt(slippageBps))) / slipDen;
+    return NextResponse.json({
+      dryRun: true,
+      // No intentId and no payload on purpose: there is nothing to submit, and
+      // handing back an id would invite a caller to try.
+      quote: {
+        notionalMicroUsd: notionalMicroUsd.toString(),
+        sigmaFeeMicroUsd: feeMicroUsd.toString(),
+        sigmaFeeLabel: crossChainFeeLabel(notionalMicroUsd, referred),
+        feesMicroUsd: decision.best.feesMicroUsd.toString(),
+        minReceiveRaw: minReceiveRaw.toString(),
+        estimatedOutRaw: decision.best.estimatedOutRaw.toString(),
+        buyDecimals: decision.best.buyDecimals,
+        outUsdMicro: decision.best.outUsdMicro.toString(),
+        costBps: decision.best.costBps,
+        provider: decision.best.provider,
+        solUsd,
+      },
+      // Empty means a real quote would go through right now.
+      blockers,
+    });
   }
 
   const built = await providerFor(decision.best.provider).build(
@@ -500,24 +603,26 @@ export async function POST(req: Request) {
     const custodyMicroUsd = await readOnChainCustody(sellChain, [sender.address]);
     const needMicroUsd = rawToMicroUsd(built.actualInRaw, sellAsset.decimals);
     if (custodyMicroUsd < needMicroUsd) {
-      await prisma.crossChainIntent.updateMany({
-        where: { id: row.id, state: "SIGNING" },
-        data: { state: "FAILED", failureCode: "INSUFFICIENT_CUSTODY_ON_CHAIN", terminalAt: new Date() },
-      });
-      return NextResponse.json(
-        {
-          error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
-          chain: sellChain,
-          detail:
+      if (!dryRun) {
+        await prisma.crossChainIntent.updateMany({
+          where: { id: row.id, state: "SIGNING" },
+          data: { state: "FAILED", failureCode: "INSUFFICIENT_CUSTODY_ON_CHAIN", terminalAt: new Date() },
+        });
+      }
+      const r = blocked(
+        "INSUFFICIENT_CUSTODY_ON_CHAIN",
             `This order spends ${sellAsset.symbol} on ${CHAINS[sellChain].label}, and that wallet holds ` +
             `$${(Number(custodyMicroUsd) / 1e6).toFixed(2)} of the ` +
             `$${(Number(needMicroUsd) / 1e6).toFixed(2)} it needs. Your balance is fine — the money is ` +
             `just on another chain. Nothing has been charged.`,
+        409,
+        {
+          chain: sellChain,
           haveMicroUsd: custodyMicroUsd.toString(),
           needMicroUsd: needMicroUsd.toString(),
-        },
-        { status: 409 }
+        }
       );
+      if (r) return r;
     }
   } catch (e) {
     // Could not ASK where the money is. Refuse rather than lock optimistically:
