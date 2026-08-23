@@ -201,6 +201,7 @@ import {
   // set, which includes Creator Rewards — the one icon the pre-sale row
   // legitimately had to drop (no fee stream before launch).
   Heart,
+  Info,
   HandCoins,
   Link2,
   Maximize2,
@@ -247,6 +248,7 @@ import {
 import {
   tv2DemoSeries,
   tv2FmtPrice,
+  SplitRow,
   TradePanel,
   type ChartUi,
 } from "@/components/launchpad/tradeViewV2/TradeViewV2";
@@ -354,7 +356,7 @@ import type { DiamondBundleVM } from "@/lib/diamonds/types";
 import type { TokenHoldingVM } from "@/lib/portfolio/types";
 import { formatUsd2, formatCompactUsd } from "@/lib/portfolio/format";
 import { fetchSigmaWalletBalances } from "@/lib/privy/balances";
-import { useTv2Holders } from "@/components/launchpad/tradeViewV2/useTv2Tables";
+import { useTv2Holders, useTv2Trades } from "@/components/launchpad/tradeViewV2/useTv2Tables";
 import { DIAMONDS_ONCHAIN } from "@/lib/diamonds/onchain/config";
 import { Connection } from "@solana/web3.js";
 import { fetchListingsBySeller } from "@/lib/diamonds/onchain/listings";
@@ -4401,6 +4403,126 @@ function DockFollowSubscribeButton({
 }
 
 
+/** Round 31 — the bubble's AUDIT tab (first, before Trades): the fully
+ *  expanded modal's Stats + Audit cards (TradeViewV2 `StatsCard` /
+ *  `AuditCard`) folded into the fixed 151px box, same reads and the same
+ *  provenance rules:
+ *
+ *    tiles  — three small black-gradient rectangles: Holders · Top 10 · Dev,
+ *             the AuditCard's provenance-honest trio (TokenLaunch.holderCount,
+ *             on-chain top-10 concentration, the creator wallet's observed
+ *             share — "—" when NOT positively observed, never "0.0%").
+ *             Snipers / bundlers / fees stay hidden (nothing indexes them).
+ *    rows   — the StatsCard's three split rows (buys/sells · buy vol/sell
+ *             vol · buyers/sellers, 24h window) on the SAME SplitRow meter,
+ *             compact density. Fixture mints take the DEMO_MODE tape the
+ *             Stats card itself takes (useTv2Trades), "—" otherwise.
+ *
+ *  Everything sizes to the box — the bubble's height never changes. */
+function DockAuditTab({ launch: l }: { launch: FakeSigmaLaunch }) {
+  const { rows, top10Pct, loading: holdersLoading } = useTv2Holders(l.mint);
+  const dev = rows.find((r) => r.isDev);
+  const { stats, loading } = useTv2Trades(l.mint, "24h", 1);
+  const totalTrades = stats ? stats.buys + stats.sells : 0;
+  const buysPct =
+    stats && totalTrades > 0 ? (stats.buys / totalTrades) * 100 : null;
+  const totalActors = stats ? stats.buyers + stats.sellers : 0;
+  const buyersPct =
+    stats && totalActors > 0 ? (stats.buyers / totalActors) * 100 : null;
+  const empty = !loading && totalTrades === 0;
+
+  const tiles: { key: string; label: string; value: string; hint: string }[] = [
+    {
+      key: "holders",
+      label: "Holders",
+      value: l.holders > 0 ? fmtCount(l.holders) : holdersLoading ? "…" : "—",
+      hint: "Distinct wallets holding a non-zero balance, counted on-chain.",
+    },
+    {
+      key: "top10",
+      label: "Top 10",
+      value:
+        top10Pct != null
+          ? `${top10Pct.toFixed(1)}%`
+          : holdersLoading
+            ? "…"
+            : "—",
+      hint: "Share of circulating supply held by the 10 largest wallets (the bonding-curve vault is excluded).",
+    },
+    {
+      key: "dev",
+      label: "Dev",
+      value: dev ? `${dev.supplyPct.toFixed(1)}%` : holdersLoading ? "…" : "—",
+      hint: dev
+        ? "Share of circulating supply held by the creator wallet."
+        : "The creator wallet wasn't in the top 20 holders, so its share is unknown — not necessarily zero.",
+    },
+  ];
+
+  return (
+    <div
+      className="flex h-full min-h-0 flex-col justify-between px-2.5 py-2"
+      data-testid="dock-semi-audit-tab"
+    >
+      {/* Three small black-gradient audit bubbles — the LIVE pill's
+          black→black/55 recipe stood upright, glossy top hairline. */}
+      <div className="grid shrink-0 grid-cols-3 gap-1.5">
+        {tiles.map((a) => (
+          <div
+            key={a.key}
+            title={a.hint}
+            className="flex h-[38px] flex-col items-center justify-center rounded-lg bg-gradient-to-b from-black/90 to-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
+            data-testid={`dock-semi-audit-tile-${a.key}`}
+          >
+            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide leading-none text-ink-400">
+              {a.label} <Info size={9} />
+            </div>
+            <div className="mt-1 text-[13px] font-extrabold leading-none tabular-nums text-white">
+              {a.value}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {empty ? (
+        <div className="flex flex-1 items-center justify-center text-[11.5px] text-ink-400">
+          No trades in the last 24h.
+        </div>
+      ) : (
+        <div className="space-y-1.5" title="Last 24 hours">
+          <SplitRow
+            compact
+            leftVal={stats ? String(stats.buys) : "—"}
+            leftLabel="buys"
+            rightVal={stats ? String(stats.sells) : "—"}
+            rightLabel="sells"
+            leftPct={buysPct ?? 0}
+            unknown={buysPct == null}
+          />
+          <SplitRow
+            compact
+            leftVal={stats?.buyVol ?? "—"}
+            leftLabel="buy vol"
+            rightVal={stats?.sellVol ?? "—"}
+            rightLabel="sell vol"
+            leftPct={stats?.buyVolPct ?? 0}
+            unknown={stats?.buyVolPct == null}
+          />
+          <SplitRow
+            compact
+            leftVal={stats ? String(stats.buyers) : "—"}
+            leftLabel="buyers"
+            rightVal={stats ? String(stats.sellers) : "—"}
+            rightLabel="sellers"
+            leftPct={buyersPct ?? 0}
+            unknown={buyersPct == null}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DockTokenSemiRedesign({
   token,
   onExpand,
@@ -4414,7 +4536,7 @@ function DockTokenSemiRedesign({
   const c = token.creator;
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
-  const [tab, setTab] = useState<"callouts" | "trades" | "holders">("trades");
+  const [tab, setTab] = useState<"audit" | "callouts" | "trades" | "holders">("trades");
   // The live room's ChartSurface identity row — the launch's OWN figures,
   // nothing fabricated (ChartToken's documented contract).
   const chartToken = useMemo<ChartToken>(
@@ -5283,6 +5405,7 @@ function DockTokenSemiRedesign({
             <div className="flex items-center gap-1">
             {(
               [
+                ["audit", "Audit"],
                 ["trades", "Trades"],
                 ["callouts", "Callouts"],
                 ["holders", "Holders"],
@@ -5352,7 +5475,9 @@ function DockTokenSemiRedesign({
               come from the lists' compact density variant below (Trades
               is already 3 × 50.25px rows at this height). */}
           <div className="h-[151px] min-h-0 overflow-hidden rounded-xl border border-white/10">
-            {tab === "callouts" ? (
+            {tab === "audit" ? (
+              <DockAuditTab launch={l} />
+            ) : tab === "callouts" ? (
               <CalloutsList launch={l} compact />
             ) : tab === "holders" ? (
               <HoldersList launch={l} compact />

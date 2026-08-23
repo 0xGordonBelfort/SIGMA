@@ -3032,13 +3032,18 @@ export function TradePanel({
 }
 
 /** One green-vs-rose split row inside the Stats card. */
-function SplitRow({
+/** Exported (dock semi round 31): the Docking Station's semi-expanded
+ *  modal folds the Stats card's three rows into its 151px Audit tab — the
+ *  SAME meter, `compact` density (smaller type, thinner pill). Default =
+ *  the shipped card. */
+export function SplitRow({
   leftVal,
   leftLabel,
   rightVal,
   rightLabel,
   leftPct,
   unknown = false,
+  compact = false,
 }: {
   leftVal: string;
   leftLabel: string;
@@ -3047,10 +3052,17 @@ function SplitRow({
   leftPct: number; // 0-100 → green share
   /** No measurement available — render an inert track instead of a split. */
   unknown?: boolean;
+  /** Dense variant for short hosts (dock semi Audit tab). */
+  compact?: boolean;
 }) {
   return (
     <div>
-      <div className="flex items-center justify-between text-[12.5px]">
+      <div
+        className={cx(
+          "flex items-center justify-between",
+          compact ? "text-[11.5px] leading-[15px]" : "text-[12.5px]"
+        )}
+      >
         <span>
           <span className="font-bold text-[#4ade80]">{leftVal}</span>{" "}
           <span className="text-[#8b938b]">{leftLabel}</span>
@@ -3062,7 +3074,12 @@ function SplitRow({
       </div>
       {/* Premium split meter — glossy pills with a top highlight + soft color
           glow, using the chart's vibrant green & red (#5: no longer muted). */}
-      <div className="mt-2 flex h-2.5 items-stretch gap-1">
+      <div
+        className={cx(
+          "flex items-stretch gap-1",
+          compact ? "mt-1 h-[5px]" : "mt-2 h-2.5"
+        )}
+      >
         {unknown ? (
           <span className="flex-1 rounded-full bg-[#242824]" />
         ) : (
