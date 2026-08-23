@@ -129,7 +129,7 @@ export function SubscribeContent({
                 tone="blue"
                 text={`${REFERRAL_SUB_PCT_MATRIX}% recurring revenue on Sigma Membership + ${REFERRAL_SUB_PCT_FOUNDER}% on Organization subscriptions, ${REFERRAL_DURATION_LABEL}`}
               />
-              <FeatureRow tone="blue" text="Built-in Sigma Wallet (USDC + SOL)" />
+              <FeatureRow tone="blue" text="Built-in Sigma Wallet" />
             </ul>
 
             {/* Primary CTA → submits the Stripe Checkout form below

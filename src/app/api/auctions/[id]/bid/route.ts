@@ -153,7 +153,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json(
       {
         error: "BID_TOO_LOW",
-        message: `Minimum bid is ${toDisplay(minNext, currency)} ${currency === "SOL" ? "SOL" : "diamonds"}.`,
+        // USD-first: no SOL figures in user-facing copy — the modal has
+        // already repriced to the fresh minimum (minNext rides the payload).
+        message:
+          currency === "SOL"
+            ? "Bid too low — go again at the fresh minimum."
+            : `Minimum bid is ${toDisplay(minNext, currency)} diamonds.`,
         minNext: toDisplay(minNext, currency),
       },
       { status: 409 }
@@ -167,7 +172,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   if (currency === "SOL") {
     if (!body.signature) {
-      return NextResponse.json({ error: "SIGNATURE_REQUIRED", message: "SOL bids must be wallet-signed." }, { status: 400 });
+      return NextResponse.json({ error: "SIGNATURE_REQUIRED", message: "This bid must be wallet-signed." }, { status: 400 });
     }
     if (wallets.length === 0) {
       return NextResponse.json({ error: "NO_WALLET", message: "Connect a wallet to bid." }, { status: 400 });

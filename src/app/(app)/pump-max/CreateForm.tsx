@@ -59,12 +59,25 @@ import {
   runFairLaunchPipeline,
 } from "@/lib/solana/launchPipeline";
 import { cn } from "@/lib/utils";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // All inputs share this taller, breathier sizing — h-14 (56px) +
 // extra horizontal padding so they don't feel like a 2010 web form.
 const INPUT_BASE = "h-14 px-5 text-base";
 
 export function CreateForm() {
+  // USD-first: SOL-constant figures stated at the live rate.
+  const { price: cfSolUsd } = useSolUsd();
+  const feeUsd = (
+    k:
+      | "CREATION_FEE_SOL"
+      | "MAX_RAISE_SOL"
+      | "PLATFORM_FEE_SOL"
+      | "MAX_BUY_PER_USER_SOL"
+  ): string =>
+    cfSolUsd != null
+      ? `$${Math.round(PUMP_MAX[k] * cfSolUsd).toLocaleString()}`
+      : "—";
   const sigma = useSigma();
   const [name, setName] = useState("");
   const [ticker, setTicker] = useState("");
@@ -375,7 +388,7 @@ export function CreateForm() {
 
         <Field
           label="Developer wallet"
-          hint={`On-chain identity for the launch. Pays the ${PUMP_MAX.CREATION_FEE_SOL} SOL creation fee.`}
+          hint={`On-chain identity for the launch. Pays the ${feeUsd("CREATION_FEE_SOL")} creation fee.`}
         >
           <WalletInput
             value={devWallet}
@@ -386,7 +399,7 @@ export function CreateForm() {
 
         <Field
           label="Revenue wallet"
-          hint="Where your share lands — SOL or token allocation, depending on the toggle below."
+          hint="Where your share lands — cash payout or token allocation, depending on the toggle below."
         >
           <WalletInput
             value={revenueWallet}
@@ -409,7 +422,7 @@ export function CreateForm() {
             <ModeCard
               active={revenueMode === "SOL"}
               onClick={() => setRevenueMode("SOL")}
-              title="SOL"
+              title="Cash"
               subtitle="Pays out from the raise once the curve fills."
               icon={<SolanaChainLogo size={20} className="text-white" />}
             />
@@ -434,12 +447,12 @@ export function CreateForm() {
         />
 
         <ul className="mt-6 divide-y divide-ink-700/60">
-          <TermRow label="Creation fee" value={`${PUMP_MAX.CREATION_FEE_SOL} SOL`} />
-          <TermRow label="Max raise" value={`${PUMP_MAX.MAX_RAISE_SOL} SOL`} />
-          <TermRow label="Platform fee" value={`${PUMP_MAX.PLATFORM_FEE_SOL} SOL`} />
+          <TermRow label="Creation fee" value={feeUsd("CREATION_FEE_SOL")} />
+          <TermRow label="Max raise" value={feeUsd("MAX_RAISE_SOL")} />
+          <TermRow label="Platform fee" value={feeUsd("PLATFORM_FEE_SOL")} />
           <TermRow
             label="Max buy / wallet"
-            value={`${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL`}
+            value={feeUsd("MAX_BUY_PER_USER_SOL")}
           />
           <TermRow
             label="Creator share"
@@ -515,7 +528,8 @@ export function CreateForm() {
 
       <p className="text-[12px] text-ink-400 text-center leading-relaxed pb-2 max-w-md mx-auto">
         By launching on Pump.Max, you agree to pay the{" "}
-        {PUMP_MAX.CREATION_FEE_SOL} SOL creation fee. All launches are
+        {feeUsd("CREATION_FEE_SOL")} creation fee (charged in SOL at the
+        live rate). All launches are
         subject to Pump.fun&rsquo;s bonding curve mechanics. Pump.Max is
         designed to limit maximum drawdown to {PUMP_MAX.HAIRCUT_CAP_PCT}%
         from your entry price. Token launches carry significant risk —

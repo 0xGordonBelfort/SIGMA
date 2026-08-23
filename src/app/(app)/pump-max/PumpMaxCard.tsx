@@ -36,6 +36,7 @@ import { Pin, Rocket, TrendingUp, Users, Video } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { PUMP_MAX, type PumpMaxFeedEntry } from "@/lib/pump-max";
 import { PumpMaxActionModal } from "./PumpMaxActionModal";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 interface Props {
   launch: PumpMaxFeedEntry;
@@ -77,6 +78,8 @@ export function PumpMaxCard({
   onCreatePresale,
   hideRocketCta,
 }: Props) {
+  // USD-first: figures at the live rate; withheld when down.
+  const { price: cardSolUsd } = useSolUsd();
   const isLive = launch.phase === "live";
   // Real DB-backed launches carry their on-chain raise target
   // (PUMP_MAX graduates at 1000 SOL); fixtures fall back to the
@@ -441,7 +444,9 @@ export function PumpMaxCard({
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-white mb-1.5">
               <span className="tabular-nums">
-                {launch.raisedSol.toFixed(1)} / {maxRaiseSol} SOL
+                {cardSolUsd != null
+                  ? `$${Math.round(launch.raisedSol * cardSolUsd).toLocaleString()} / $${Math.round(maxRaiseSol * cardSolUsd).toLocaleString()}`
+                  : "— / —"}
               </span>
               <span className="inline-flex items-center gap-1 text-ink-200">
                 <Users size={11} />
@@ -474,7 +479,9 @@ export function PumpMaxCard({
                   size={11}
                   className={isLive ? "text-green-300" : "text-blue-300"}
                 />
-                {(maxRaiseSol - launch.raisedSol).toFixed(1)} SOL
+                {cardSolUsd != null
+                  ? `$${Math.round((maxRaiseSol - launch.raisedSol) * cardSolUsd).toLocaleString()}`
+                  : "—"}{" "}
                 left
               </span>
             </div>
@@ -528,7 +535,9 @@ export function PumpMaxCard({
               ? "Tap to open the buy panel"
               : isFull
                 ? "Curve filled — tap to trade"
-                : `Max ${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL per wallet`}
+                : cardSolUsd != null
+                  ? `Max $${Math.round(PUMP_MAX.MAX_BUY_PER_USER_SOL * cardSolUsd).toLocaleString()} per wallet`
+                  : "Per-wallet cap applies"}
           </div>
         </div>
       </article>

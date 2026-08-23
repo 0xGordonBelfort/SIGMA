@@ -37,7 +37,7 @@ export const dynamic = "force-dynamic";
 export const metadata = {
   title: "Wallet · Sigma",
   description:
-    "Manage your built-in Sigma Wallet, view your USDC and SOL balances, and add additional wallets for display.",
+    "Manage your built-in Sigma Wallet, view your balances, and add additional wallets for display.",
 };
 
 export default async function WalletSettingsPage() {
@@ -126,7 +126,7 @@ export default async function WalletSettingsPage() {
           Chat composer) — consistency is the goal. */}
       <p className="text-[11px] text-ink-500 leading-relaxed text-center">
         Subscriptions, organization plans, and Delta badges settle in USDC.
-        Super Chats can be sent in USDC or SOL.
+        Super Chats settle from your wallet balance.
       </p>
     </div>
   );

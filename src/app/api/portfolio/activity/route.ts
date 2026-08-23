@@ -64,7 +64,13 @@ export async function GET(req: Request) {
       id: t.id,
       kind: buy ? ("buy" as const) : ("sell" as const),
       title: `${buy ? "Bought" : "Sold"} $${ticker}`,
-      subtitle: `Swap · ${buy ? `${sol.toFixed(2)} ◎ → ${compact(tokens)}` : `${compact(tokens)} → ${sol.toFixed(2)} ◎`}`,
+      // USD-first: the swap leg is stated in dollars; withheld ("—")
+      // when the oracle fetch failed rather than a fabricated figure.
+      subtitle: `Swap · ${
+        buy
+          ? `${solUsd > 0 ? `$${(sol * solUsd).toFixed(2)}` : "—"} → ${compact(tokens)}`
+          : `${compact(tokens)} → ${solUsd > 0 ? `$${(sol * solUsd).toFixed(2)}` : "—"}`
+      }`,
       amountLabel: `${buy ? "+" : "-"}${compact(tokens)} ${ticker}`,
       valueUsd: sol * (solUsd || 0),
       at: rel(t.createdAt),

@@ -112,7 +112,7 @@ export function PumpMaxDisclaimer() {
             >
               Pump.fun
             </a>{" "}
-            in one batch when the 60 SOL target is met.
+            in one batch when the raise target is met.
           </p>
           <p>
             Because of the one-to-one liquidity ratio before the bonding
@@ -121,7 +121,7 @@ export function PumpMaxDisclaimer() {
             the 10% fee.
           </p>
           <p className="text-white font-semibold">
-            Max 2 SOL per wallet. This is a high-risk DeFi product.
+            A per-wallet cap applies. This is a high-risk DeFi product.
           </p>
         </div>
 

@@ -115,9 +115,8 @@ export default async function PumpMaxPage({
           Pump.Max
         </h1>
         <p className="text-sm text-ink-300 mt-2 max-w-prose">
-          Launch a fair-curve token in two minutes. {PUMP_MAX.MAX_RAISE_SOL}{" "}
-          SOL hard cap, {PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL max per wallet,
-          and a{" "}
+          Launch a fair-curve token in two minutes. A fixed raise hard
+          cap, a per-wallet max, and a{" "}
           <span className="text-white font-semibold">
             {PUMP_MAX.HAIRCUT_CAP_PCT}% "Never Down More"
           </span>{" "}

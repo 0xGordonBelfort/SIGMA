@@ -127,7 +127,15 @@ export async function POST(req: Request) {
 
   if (body.reward.amount < MIN_AMOUNT[currency]) {
     return NextResponse.json(
-      { error: "REWARD_TOO_SMALL", message: `Reward must be at least ${MIN_AMOUNT[currency]} ${symbol}.` },
+      {
+        error: "REWARD_TOO_SMALL",
+        // USD-first: no SOL figures in user-facing copy (USDC/SPL keep
+        // theirs — those are already dollar-ish or token counts).
+        message:
+          currency === "SOL"
+            ? "Reward is below the minimum."
+            : `Reward must be at least ${MIN_AMOUNT[currency]} ${symbol}.`,
+      },
       { status: 400 }
     );
   }

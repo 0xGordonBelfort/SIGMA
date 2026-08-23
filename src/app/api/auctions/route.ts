@@ -93,7 +93,15 @@ export async function POST(req: Request) {
   const minStart = currency === "SOL" ? 0.01 : 1;
   if (body.startPrice < minStart) {
     return NextResponse.json(
-      { error: "START_TOO_LOW", message: `Start price must be at least ${minStart} ${currency === "SOL" ? "SOL" : "diamonds"}.` },
+      {
+        error: "START_TOO_LOW",
+        // USD-first: never a SOL figure in user-facing copy — the client
+        // states the dollar minimum; diamonds keep their count.
+        message:
+          currency === "SOL"
+            ? "Start price is below the minimum."
+            : `Start price must be at least ${minStart} diamonds.`,
+      },
       { status: 400 }
     );
   }
@@ -108,7 +116,7 @@ export async function POST(req: Request) {
   // (a bidder could re-take the top at the same price forever).
   if (toRawUnits(body.minIncrement, currency) <= 0n) {
     return NextResponse.json(
-      { error: "INCREMENT_TOO_LOW", message: `The minimum increment is too small for ${currency === "SOL" ? "SOL" : "diamonds"}.` },
+      { error: "INCREMENT_TOO_LOW", message: "The minimum increment is too small." },
       { status: 400 }
     );
   }

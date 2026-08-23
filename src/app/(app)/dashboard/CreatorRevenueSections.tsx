@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import { getCreatorRevenueDemo } from "@/lib/dashboard/demo";
 import type { CreatorRevenueVM } from "@/lib/dashboard/types";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 const CARD = "rounded-2xl border border-white/[0.08] bg-ink-800";
 const ROW_HOVER = "transition-colors duration-150 hover:bg-white/[0.03]";
@@ -199,6 +200,12 @@ function EarningsOverTime({ rev }: { rev: CreatorRevenueVM }) {
 /* ── 2. Referral / affiliate performance ───────────────────────────── */
 
 function Referrals({ rev }: { rev: CreatorRevenueVM }) {
+  // USD-first: referred-volume figures at the live rate; withheld when down.
+  const { price: refSolUsd } = useSolUsd();
+  const refUsd = (sol: number, dp = 0): string =>
+    refSolUsd != null
+      ? `$${(sol * refSolUsd).toLocaleString("en-US", { maximumFractionDigits: dp })}`
+      : "—";
   const r = rev.referrals;
   return (
     <section>
@@ -291,17 +298,17 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
       <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
         <Stat
           label="Referred volume"
-          value={`${r.volumeTotalSol.toLocaleString("en-US", { maximumFractionDigits: 1 })} ◎`}
+          value={refUsd(r.volumeTotalSol)}
           sub="all referred trades"
         />
         <Stat
           label="Under the $15M cap"
-          value={`${r.volumeUnderCapSol.toLocaleString("en-US", { maximumFractionDigits: 1 })} ◎`}
+          value={refUsd(r.volumeUnderCapSol)}
           sub="the only slice that pays 0.15%"
         />
         <Stat
           label="Volume earnings"
-          value={`${r.volumeEarnedSol.toFixed(4)} ◎`}
+          value={refUsd(r.volumeEarnedSol, 2)}
           sub="0.15% of the slice above"
           valueClass="text-green-400"
         />

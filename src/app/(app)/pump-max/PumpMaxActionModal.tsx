@@ -25,6 +25,7 @@ import { PUMP_MAX, type PumpMaxFeedEntry } from "@/lib/pump-max";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 interface Props {
   launch: PumpMaxFeedEntry;
@@ -144,9 +145,16 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
     perWalletCap,
     isLive ? Number.POSITIVE_INFINITY : remaining
   );
-  const numericAmount = Number(amount) || 0;
+  // USD-first (founder 2026-08-23): the field is typed in DOLLARS; the
+  // SOL leg is sized at the live rate and submit fails closed without it.
+  const { price: pmSolUsd } = useSolUsd();
+  const usdAmount = Number(amount) || 0;
+  const numericAmount =
+    pmSolUsd != null && pmSolUsd > 0 ? usdAmount / pmSolUsd : 0;
   const overCap = numericAmount > cap;
   const valid = numericAmount > 0 && !overCap && !submitting;
+  const usdOf = (sol: number): string =>
+    pmSolUsd != null ? `$${Math.round(sol * pmSolUsd).toLocaleString()}` : "—";
 
   async function handleSubmit() {
     // A claim needs no typed amount; everything else does.
@@ -237,7 +245,7 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
       ? "Connect Sigma wallet"
       : isLive
         ? "Buy"
-        : "Contribute SOL";
+        : "Contribute";
   const ctaClasses = isLive
     ? "bg-green-500 hover:bg-green-400 active:bg-green-600"
     : "bg-blue-500 hover:bg-blue-400 active:bg-blue-600";
@@ -367,7 +375,9 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
           <div>
             <div className="flex items-center justify-between text-xs font-semibold text-white mb-1.5">
               <span className="tabular-nums">
-                {launch.raisedSol.toFixed(1)} / {maxRaiseSol} SOL
+                {pmSolUsd != null
+                  ? `${usdOf(launch.raisedSol)} / ${usdOf(maxRaiseSol)}`
+                  : "— / —"}
               </span>
               <span className="text-ink-300 tabular-nums">
                 {pct.toFixed(1)}%
@@ -412,7 +422,7 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
                 placeholder="0.0"
               />
               <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-bold text-ink-300 tracking-wider">
-                SOL
+                USD
               </span>
             </div>
             <div className="flex gap-1.5 mt-2">
@@ -420,20 +430,26 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
                 <button
                   key={p}
                   type="button"
-                  onClick={() => setAmount(String(p))}
-                  className="flex-1 h-9 rounded-xl bg-ink-900 hover:bg-ink-800 border border-ink-600 text-xs font-bold text-white transition tabular-nums"
+                  // Preset values are SOL rungs (cap math); the field is
+                  // DOLLARS — fill the USD equivalent at the live rate.
+                  onClick={() =>
+                    pmSolUsd != null &&
+                    setAmount(String(Math.round(p * pmSolUsd)))
+                  }
+                  disabled={pmSolUsd == null}
+                  className="flex-1 h-9 rounded-xl bg-ink-900 hover:bg-ink-800 border border-ink-600 text-xs font-bold text-white transition tabular-nums disabled:opacity-50"
                 >
                   {p === Math.min(perWalletCap, remaining) && !isLive
                     ? "Max"
-                    : `${p} SOL`}
+                    : usdOf(p)}
                 </button>
               ))}
             </div>
             {overCap && (
               <p className="text-[11px] text-red-400 mt-2 font-semibold">
                 {isReal
-                  ? `Only ${cap.toFixed(2)} SOL left in this raise.`
-                  : `Max ${cap.toFixed(2)} SOL per wallet.`}
+                  ? `Only ${usdOf(cap)} left in this raise.`
+                  : `Max ${usdOf(cap)} per wallet.`}
               </p>
             )}
           </div>
@@ -471,8 +487,8 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
             {isLive
               ? "Trades route via the Pump.Max DEX."
               : isReal
-                ? `Hard cap ${maxRaiseSol} SOL`
-                : `Max ${PUMP_MAX.MAX_BUY_PER_USER_SOL} SOL per wallet · Hard cap ${maxRaiseSol} SOL`}
+                ? `Hard cap ${usdOf(maxRaiseSol)}`
+                : `Max ${usdOf(PUMP_MAX.MAX_BUY_PER_USER_SOL)} per wallet · Hard cap ${usdOf(maxRaiseSol)}`}
           </p>
         </div>
         {/* End inner scroll container. */}

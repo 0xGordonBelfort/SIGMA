@@ -34,6 +34,7 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 /**
  * Per-asset background treatment for the SOL and USDC tiles.
@@ -110,6 +111,8 @@ export function SigmaWalletSection({
   fallbackAddress?: string | null;
   userId?: string;
 } = {}) {
+  // USD-first: balance tiles denominate in dollars at the live rate.
+  const { price: swSolUsd } = useSolUsd();
   const wallet = useSigmaWallet();
   const [addressOpen, setAddressOpen] = useState(false);
   // Fund Wallet opens its own branded modal — distinct from the
@@ -176,13 +179,21 @@ export function SigmaWalletSection({
         <BalanceTile
           label="SOL"
           gradientClass={SOL_GRADIENT}
-          value={fmtBalance(wallet.solBalance, 4)}
+          value={
+            wallet.solBalance != null && swSolUsd != null
+              ? `$${fmtBalance(wallet.solBalance * swSolUsd, 2)}`
+              : "—"
+          }
           accent="violet"
         />
         <BalanceTile
           label="USDC"
           gradientClass={USDC_GRADIENT}
-          value={fmtBalance(wallet.usdcBalance, 2)}
+          value={
+            wallet.usdcBalance != null
+              ? `$${fmtBalance(wallet.usdcBalance, 2)}`
+              : "—"
+          }
           accent="emerald"
         />
       </div>
