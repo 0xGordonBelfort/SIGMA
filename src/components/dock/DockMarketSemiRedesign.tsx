@@ -1020,18 +1020,19 @@ export function DockMarketSemiRedesign({
                       aria-pressed={active}
                       data-testid={`dock-semi-market-side-${m.toLowerCase()}`}
                       title={m === "YES" ? "Lightning bolt bets Yes" : "Lightning bolt bets No"}
-                      // The bet surface's EXACT binary colours: YES = its
-                      // #38bdf8 line, NO = its #fb923c line. Armed = the
-                      // colour solid with black type; at rest = the wash.
+                      // THE LIVE ROOM'S PAIR, VERBATIM (DecksDrawer
+                      // `deck-predict-yes/no`, founder: "must match the ones
+                      // from the live rooms"): armed YES = sky wash, armed NO
+                      // = orange wash, resting = the neutral ink chip. Only
+                      // the token band's px-6 width differs from the drawer's
+                      // flex-1 slot.
                       className={cn(
                         SEMI_PAIR_BTN,
-                        m === "YES"
-                          ? active
-                            ? "bg-[#38bdf8] text-black shadow-[0_0_12px_rgba(56,189,248,0.45)]"
-                            : "bg-[#38bdf8]/[0.14] text-[#7dd3fc] hover:bg-[#38bdf8]/[0.24]"
-                          : active
-                            ? "bg-[#fb923c] text-black shadow-[0_0_12px_rgba(251,146,60,0.45)]"
-                            : "bg-[#fb923c]/[0.14] text-[#fdba74] hover:bg-[#fb923c]/[0.24]"
+                        active
+                          ? m === "YES"
+                            ? "bg-sky-500/[0.16] text-sky-300"
+                            : "bg-orange-500/[0.16] text-orange-300"
+                          : "bg-ink-800/60 text-ink-400 hover:text-white"
                       )}
                     >
                       {m}
