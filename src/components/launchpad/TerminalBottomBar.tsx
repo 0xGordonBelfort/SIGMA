@@ -79,6 +79,7 @@ import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { Avatar } from "@/components/ui/Avatar";
 import { useRouter } from "next/navigation";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 type DrawerKey = "watchlist" | "wallets" | "pnl" | "alerts" | "feed" | "news";
 
@@ -120,8 +121,8 @@ function buildPnlSharePayload(
       },
     };
   }
-  const up = PNL_TOTAL.sol >= 0;
-  const primary = `${up ? "+" : ""}${PNL_TOTAL.sol.toFixed(1)} SOL`;
+  const up = PNL_TOTAL.usd >= 0;
+  const primary = `${up ? "+" : ""}$${Math.abs(PNL_TOTAL.usd).toLocaleString()}`;
   const secondary = `${up ? "+" : ""}${PNL_TOTAL.pct.toFixed(1)}%`;
   return {
     title: "My Sigma PnL",
@@ -167,6 +168,9 @@ export function TerminalBottomBar({
    *  by the Liquidity P&L drawer's "View all positions" CTA. */
   onOpenLiquidity?: (tab?: "positions") => void;
 }) {
+  // Live SOL price for the right-hand market stat — withheld ("—")
+  // while the oracle is down, never the old hardcoded figure.
+  const { price: bottomSolUsd } = useSolUsd();
   // Two layers of "open":
   //   • hovered — a transient PREVIEW shown while the cursor is over an icon
   //     (or over the open drawer). Clears shortly after the cursor leaves.
@@ -307,7 +311,18 @@ export function TerminalBottomBar({
 
         {/* RIGHT — market stats */}
         <div className="flex shrink-0 items-center gap-3 tabular-nums">
-          <BottomStat label="SOL" value="$171.41" tone="green" />
+          <BottomStat
+            label="SOL"
+            value={
+              bottomSolUsd != null
+                ? `$${bottomSolUsd.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}`
+                : "—"
+            }
+            tone="green"
+          />
           <span className="h-3 w-px bg-white/10" />
           <BottomStat label="24h Vol" value="$619.2M" />
           <span className="h-3 w-px bg-white/10" />
@@ -1045,13 +1060,14 @@ function WalletsDrawer() {
 // user could broadcast a +34.1 SOL result they never made. Demo seam only —
 // outside demo the drawer shows its empty state until a real positions feed
 // is wired.
-const PNL_TOTAL = DEMO_MODE ? { sol: 34.1, pct: 18.4 } : { sol: 0, pct: 0 };
+// USD-first (founder 2026-08-23): the demo PnL fixture is DOLLARS.
+const PNL_TOTAL = DEMO_MODE ? { usd: 5230, pct: 18.4 } : { usd: 0, pct: 0 };
 const PNL_POSITIONS = !DEMO_MODE
   ? []
   : [
-      { emoji: "🐿️", ticker: "PNUT", sol: 22.4, pct: 41.2 },
-      { emoji: "💪", ticker: "GIGA", sol: 11.8, pct: 28.0 },
-      { emoji: "😺", ticker: "POPCAT", sol: -4.1, pct: -9.3 },
+      { emoji: "🐿️", ticker: "PNUT", usd: 3440, pct: 41.2 },
+      { emoji: "💪", ticker: "GIGA", usd: 1810, pct: 28.0 },
+      { emoji: "😺", ticker: "POPCAT", usd: -630, pct: -9.3 },
     ];
 
 function shortAddr(a: string): string {
@@ -1579,7 +1595,7 @@ function PnlDrawer({
   const badges = viewer?.badges ?? [];
 
   const cur = sel === null ? PNL_TOTAL : PNL_POSITIONS[sel];
-  const up = cur.sol >= 0;
+  const up = cur.usd >= 0;
 
   return (
     <div className="flex h-full flex-col gap-3">
@@ -1641,8 +1657,7 @@ function PnlDrawer({
                 )}
                 style={up ? { textShadow: "0 0 24px rgba(74,222,128,0.5)" } : undefined}
               >
-                {up ? "+" : ""}
-                {cur.sol.toFixed(1)} SOL
+                {up ? "+" : ""}${Math.abs(cur.usd).toLocaleString()}
               </div>
               <div className={cn("mt-1 text-[16px] font-extrabold", up ? "text-green-400" : "text-rose-400")}>
                 {up ? "+" : ""}
@@ -1730,7 +1745,7 @@ function PnlDrawer({
                     makeReactionSource({
                       id: sel === null ? "terminal-pnl-portfolio" : `terminal-pnl-${PNL_POSITIONS[sel].ticker}`,
                       title: sel === null ? "My Sigma PnL" : `My $${PNL_POSITIONS[sel].ticker} PnL`,
-                      postText: `My ${sel === null ? "Portfolio" : `$${PNL_POSITIONS[sel].ticker}`} PnL on Sigma 📈 — ${up ? "+" : ""}${cur.sol.toFixed(1)} SOL (${up ? "+" : ""}${cur.pct.toFixed(1)}%)`,
+                      postText: `My ${sel === null ? "Portfolio" : `$${PNL_POSITIONS[sel].ticker}`} PnL on Sigma 📈 — ${up ? "+" : ""}$${Math.abs(cur.usd).toLocaleString()} (${up ? "+" : ""}${cur.pct.toFixed(1)}%)`,
                       author: {
                         username: viewer?.username ?? "you",
                         displayName: name,
@@ -1799,7 +1814,7 @@ function OpenPositionsDropdown({
             active={sel === null}
             emoji="📊"
             label="Portfolio (Total)"
-            sol={PNL_TOTAL.sol}
+            usd={PNL_TOTAL.usd}
             pct={PNL_TOTAL.pct}
             onClick={() => {
               onSelect(null);
@@ -1812,7 +1827,7 @@ function OpenPositionsDropdown({
               active={sel === i}
               emoji={p.emoji}
               label={`$${p.ticker}`}
-              sol={p.sol}
+              usd={p.usd}
               pct={p.pct}
               onClick={() => {
                 onSelect(i);
@@ -1833,14 +1848,14 @@ function PositionOption({
   active,
   emoji,
   label,
-  sol,
+  usd,
   pct,
   onClick,
 }: {
   active: boolean;
   emoji: string;
   label: string;
-  sol: number;
+  usd: number;
   pct: number;
   onClick: () => void;
 }) {
@@ -1862,8 +1877,7 @@ function PositionOption({
       <div className="min-w-0 flex-1">
         <div className="truncate text-[12.5px] font-extrabold text-white">{label}</div>
         <div className="text-[10px] tabular-nums text-ink-500">
-          {up ? "+" : ""}
-          {sol.toFixed(1)} SOL
+          {up ? "+" : ""}${Math.abs(usd).toLocaleString()}
         </div>
       </div>
       <span

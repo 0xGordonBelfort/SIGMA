@@ -360,7 +360,9 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
         handle: "handle" in t ? t.handle : null,
         displayName: "displayName" in t ? t.displayName : null,
         avatarUrl: "avatarUrl" in t ? t.avatarUrl : null,
-        amount: `${t.sol.toFixed(t.sol < 1 ? 3 : 2)} SOL`,
+        // USD-first: the tape prints dollars; withheld ("—") when the
+        // oracle couldn't price the row — never the SOL figure.
+        amount: fmtUsd(t.usd) ?? "—",
         usd: fmtUsd(t.usd),
         time: ago(t.at),
         txHash: t.txHash,
@@ -378,9 +380,9 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
         sells: s.sells,
         buyers: s.buyers,
         sellers: s.sellers,
-        volume: fmtUsd(s.volumeUsd) ?? `${s.volumeSol.toFixed(2)} SOL`,
-        buyVol: fmtUsd(s.buyUsd) ?? `${s.buySol.toFixed(2)} SOL`,
-        sellVol: fmtUsd(s.sellUsd) ?? `${s.sellSol.toFixed(2)} SOL`,
+        volume: fmtUsd(s.volumeUsd) ?? "—",
+        buyVol: fmtUsd(s.buyUsd) ?? "—",
+        sellVol: fmtUsd(s.sellUsd) ?? "—",
         volumeSol: s.volumeSol,
         buySol: s.buySol,
         sellSol: s.sellSol,

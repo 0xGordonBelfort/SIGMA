@@ -346,7 +346,7 @@ function SwapPreview({
             <InfoRow label={`Min received (${slippage}%)`}>
               {fmtToken(minReceived)} {to.ticker}
             </InfoRow>
-            <InfoRow label="Network fee">~0.00005 SOL</InfoRow>
+            <InfoRow label="Network fee">~$0.01</InfoRow>
           </div>
         )}
 

@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AgentDashboard } from "@/lib/launchpad/agent";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 interface AgentDashboardModalProps {
   open: boolean;
@@ -47,6 +48,8 @@ export function AgentDashboardModal({
   mint,
   ticker,
 }: AgentDashboardModalProps) {
+  // USD-first: the received total is stated in dollars at the live rate.
+  const { price: agentSolUsd } = useSolUsd();
   const [data, setData] = useState<AgentDashboard | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -285,7 +288,11 @@ export function AgentDashboardModal({
             <div className="grid grid-cols-2 gap-2">
               <Stat
                 label="Total received"
-                value={`${formatNum(data.stats.receivedSol)} SOL`}
+                value={
+                  agentSolUsd != null
+                    ? `$${formatNum(data.stats.receivedSol * agentSolUsd)}`
+                    : "—"
+                }
               />
               <Stat
                 label="Tokens burned"
@@ -443,13 +450,14 @@ function seedActivity(
     "buyback",
   ];
   return kinds.map((kind, i) => {
-    const amt = (rng() * 4 + 0.2).toFixed(2);
+    // USD-first: fixture amounts are dollars (demo feed, no oracle).
+    const amt = (rng() * 600 + 30).toFixed(0);
     const mins = Math.round(rng() * 50 + i * 12) + 1;
     const label =
       kind === "deposit"
-        ? `Received ${amt} SOL`
+        ? `Received $${amt}`
         : kind === "buyback"
-          ? `Bought back ${amt} SOL`
+          ? `Bought back $${amt}`
           : `Burned ${(rng() * 50_000).toFixed(0)} tokens`;
     return {
       id: `${mint}-act-${i}`,

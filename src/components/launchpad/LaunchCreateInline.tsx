@@ -92,6 +92,7 @@ import {
   normalizeHandle,
 } from "@/lib/launchpad/whitelist";
 import { LaunchPreview } from "./LaunchPreview";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export interface LaunchCreateSubmitPayload {
   mint: string;
@@ -160,12 +161,27 @@ const DESCRIPTION_MAX = 400;
 const IMAGE_MAX_BYTES = 15 * 1024 * 1024;
 const VIDEO_MAX_BYTES = 30 * 1024 * 1024;
 
+const PRESALE_CREATE_FEE_SOL = 3;
+const PRESALE_GRADUATION_SOL = 1000;
+
 export function LaunchCreateInline({
   kind,
   onClose,
   onSubmit,
 }: LaunchCreateInlineProps) {
   const sigma = useSigma();
+  // USD-first: presale fee/graduation figures are stated in dollars at
+  // the live rate (the program charges SOL); withheld when the rate is
+  // down — never a hardcoded conversion.
+  const { price: createSolUsd } = useSolUsd();
+  const createFeeUsd =
+    createSolUsd != null
+      ? `$${Math.round(PRESALE_CREATE_FEE_SOL * createSolUsd).toLocaleString()}`
+      : null;
+  const gradTargetUsd =
+    createSolUsd != null
+      ? `$${Math.round(PRESALE_GRADUATION_SOL * createSolUsd).toLocaleString()}`
+      : null;
   const isPresale = kind === "PUMP_MAX";
   const A = isPresale ? PRESALE_ACCENT : FAIR_ACCENT;
   const inputFocus = `focus:ring-2 ${A.ring} ${A.border}`;
@@ -1333,7 +1349,9 @@ export function LaunchCreateInline({
             <span className="text-[12px] text-ink-200 leading-snug">
               I understand the{" "}
               <span className="font-extrabold text-white">
-                3 SOL fee is non-refundable
+                creation fee
+                {createFeeUsd != null ? ` (~${createFeeUsd})` : ""} is
+                non-refundable
               </span>
               .
             </span>
@@ -1409,7 +1427,9 @@ export function LaunchCreateInline({
                 {isPresale
                   ? whitelistCurve
                     ? `No creation fee · gated curve · earn from ${TRADE_FEE_LABEL} trade fee`
-                    : "3 SOL fee · graduates at 1000 SOL · 10 / 21 / 69 split"
+                    : createFeeUsd != null && gradTargetUsd != null
+                      ? `~${createFeeUsd} creation fee · graduates at ~${gradTargetUsd} · 10 / 21 / 69 split`
+                      : "Creation fee · fixed graduation target · 10 / 21 / 69 split"
                   : `No creation fee · ${TRADE_FEE_LABEL} trade fee · graduates at ~$69K MC`}
               </span>
             </span>

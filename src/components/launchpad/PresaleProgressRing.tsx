@@ -28,6 +28,7 @@
 // (and re-sweeps whenever the raise moves) instead of snapping.
 
 import { cn } from "@/lib/utils";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 export function PresaleProgressRing({
   pct,
@@ -48,7 +49,8 @@ export function PresaleProgressRing({
 }: {
   /** 0–100. Callers clamp; this component does not invent a range. */
   pct: number;
-  /** Raise target in SOL — only used by the default caption. */
+  /** Raise target in SOL — only used by the default caption, which
+   *  states it in DOLLARS at the live rate (withheld while down). */
   target: number;
   size?: number;
   strokeWidth?: number;
@@ -59,6 +61,8 @@ export function PresaleProgressRing({
   caption?: React.ReactNode | null;
   className?: string;
 }) {
+  // Live rate for the default USD caption; withheld ("—") while down.
+  const { price: solUsd } = useSolUsd();
   const r = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * r;
   const dashOffset = circumference * (1 - pct / 100);
@@ -115,7 +119,9 @@ export function PresaleProgressRing({
       </div>
       {caption !== null && (
         <span className="text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
-          {caption ?? <>of {target} SOL</>}
+          {caption ?? (
+            <>of {solUsd != null ? `$${Math.round(target * solUsd).toLocaleString()}` : "—"}</>
+          )}
         </span>
       )}
     </div>

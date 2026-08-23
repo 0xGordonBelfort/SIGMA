@@ -19,7 +19,6 @@ import {
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Fallback SOL price for the ~$ estimate while the live oracle loads.
-const SOL_USD = 171.41;
 
 const LEVELS: { id: PriorityLevel; label: string }[] = [
   { id: "fast", label: "Fast" },
@@ -58,12 +57,19 @@ export function PriorityFeeModal({
 
   const isMaxCap = cfg.mode === "maxCap";
   const amount = isMaxCap ? cfg.maxCapSol : cfg.exactFeeSol;
-  const usd = (Number.isFinite(amount) ? amount : 0) * (liveSolUsd ?? SOL_USD);
+  // USD-first (founder 2026-08-23): the fee is EDITED in dollars; the
+  // config keeps storing SOL (the execution budget). No live rate ⇒ the
+  // field waits ("—") — never the old hardcoded 171.41.
+  const usdShown =
+    liveSolUsd == null || !Number.isFinite(amount) ? null : amount * liveSolUsd;
 
-  const setAmount = (v: number) =>
+  const setAmountUsd = (v: number) => {
+    if (liveSolUsd == null || liveSolUsd <= 0) return;
+    const sol = v / liveSolUsd;
     setCfg((c) =>
-      c.mode === "maxCap" ? { ...c, maxCapSol: v } : { ...c, exactFeeSol: v }
+      c.mode === "maxCap" ? { ...c, maxCapSol: sol } : { ...c, exactFeeSol: sol }
     );
+  };
 
   const save = () => {
     setPriorityFee(cfg);
@@ -165,7 +171,7 @@ export function PriorityFeeModal({
             {isMaxCap ? "Set Max Cap" : "Exact Fee"}
           </span>
           <span className="text-[12px] font-semibold text-ink-500">
-            ~${usd.toFixed(2)}
+            {usdShown == null ? "live price pending" : ""}
           </span>
         </div>
         <div className="mb-5 flex items-center gap-2 rounded-xl border border-ink-700 bg-ink-900 px-3.5 py-3 focus-within:border-[#4ade80]/55">
@@ -173,14 +179,15 @@ export function PriorityFeeModal({
             type="number"
             inputMode="decimal"
             min={0}
-            step={0.001}
-            value={Number.isFinite(amount) ? amount : ""}
-            onChange={(e) => setAmount(parseFloat(e.target.value) || 0)}
-            className="min-w-0 flex-1 bg-transparent text-[15px] font-bold text-white focus:outline-none"
-            placeholder="0.00"
+            step={0.01}
+            value={usdShown == null ? "" : Number(usdShown.toFixed(2))}
+            onChange={(e) => setAmountUsd(parseFloat(e.target.value) || 0)}
+            disabled={usdShown == null}
+            className="min-w-0 flex-1 bg-transparent text-[15px] font-bold text-white focus:outline-none disabled:opacity-50"
+            placeholder={usdShown == null ? "—" : "0.00"}
           />
           <span className="shrink-0 text-[12px] font-bold uppercase tracking-wide text-ink-500">
-            SOL
+            USD
           </span>
         </div>
 

@@ -1447,15 +1447,22 @@ function LiquidityActionDrawer({
   const estAprPct = lpAprPct(pool.volume24hUsd, pool.tvlUsd, lpFeeBps);
   // Live pool share from the entered deposit (USDC 1:1; SOL via the oracle
   // price, mock constant as the pre-load fallback).
-  const depositQuote = Number(amount) || 0;
-  const depositUsd =
-    depositQuote * (pool.quote === "SOL" ? solUsd : 1);
+  // USD-first (founder 2026-08-23): the deposit is TYPED in dollars;
+  // the quote-asset leg is derived at the live rate (fail closed for
+  // SOL pools when the oracle is down — never the mock rate on-chain).
+  const depositUsd = Number(amount) || 0;
+  const depositQuote =
+    pool.quote === "SOL"
+      ? liveSolUsd != null && liveSolUsd > 0
+        ? depositUsd / liveSolUsd
+        : null
+      : depositUsd;
   const poolSharePct =
     depositUsd > 0 ? (depositUsd / (pool.tvlUsd + depositUsd)) * 100 : 0;
   // Mock wallet balance + quick-amount presets (matches the SwapPanel mocks).
   const quoteBalance = pool.quote === "SOL" ? 4.218 : 820.5;
   const balanceUsd = quoteBalance * (pool.quote === "SOL" ? solUsd : 1);
-  const presets = pool.quote === "SOL" ? [1, 5, 10] : [25, 100, 250];
+  const presets = [25, 100, 250];
   const usd2 = (n: number) =>
     `$${n.toLocaleString(undefined, {
       minimumFractionDigits: 2,
@@ -1493,7 +1500,11 @@ function LiquidityActionDrawer({
           setError("On-chain liquidity on the Sigma DEX is SOL-paired only.");
           return;
         }
-        const sol = Number(amount);
+        if (depositQuote == null) {
+          setError("Live price unavailable — try again in a moment.");
+          return;
+        }
+        const sol = depositQuote;
         if (!Number.isFinite(sol) || sol <= 0) {
           setError("Enter a deposit amount.");
           return;
@@ -1631,11 +1642,13 @@ function LiquidityActionDrawer({
                   className="min-w-0 flex-1 bg-transparent text-center text-[44px] font-extrabold leading-none tabular-nums text-white placeholder:text-ink-700 focus:outline-none"
                 />
                 <span className="shrink-0 text-[16px] font-bold text-ink-400">
-                  {pool.quote}
+                  USD
                 </span>
               </div>
               <div className="mt-2 text-center text-[12px] font-semibold text-ink-500">
-                ≈ {usd2(depositUsd)}
+                {pool.quote === "SOL" && depositQuote == null
+                  ? "Live price pending — deposits paused"
+                  : `Deposits as ${pool.quote}`}
               </div>
 
               {/* Quick-amount presets */}
@@ -1647,7 +1660,7 @@ function LiquidityActionDrawer({
                     onClick={() => setAmount(String(p))}
                     className="rounded-xl bg-white/[0.04] py-2 text-[13px] font-bold text-ink-200 transition hover:bg-white/[0.09] hover:text-white active:scale-95"
                   >
-                    {pool.quote === "USDC" ? `$${p}` : `${p} ◎`}
+                    {`$${p}`}
                   </button>
                 ))}
               </div>
@@ -1656,17 +1669,11 @@ function LiquidityActionDrawer({
               <div className="mt-3 flex items-center justify-between text-[11px]">
                 <span className="text-ink-500">
                   Balance{" "}
-                  <span className="font-bold text-ink-300">
-                    {quoteBalance.toLocaleString(undefined, {
-                      maximumFractionDigits: 3,
-                    })}{" "}
-                    {pool.quote}
-                  </span>{" "}
-                  <span className="text-ink-600">({usd2(balanceUsd)})</span>
+                  <span className="font-bold text-ink-300">{usd2(balanceUsd)}</span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => setAmount(String(quoteBalance))}
+                  onClick={() => setAmount(String(Math.floor(balanceUsd * 100) / 100))}
                   className="font-extrabold text-[#86efac] transition hover:text-[#4ade80] active:scale-95"
                 >
                   MAX

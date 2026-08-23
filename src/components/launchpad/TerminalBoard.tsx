@@ -395,7 +395,7 @@ function ColumnToolbar({
     <div ref={barRef} className="relative flex shrink-0 items-center gap-1">
       {/* Quick buy amount */}
       <ToolButton
-        label={`Quick buy ${quickBuy} SOL`}
+        label={`Quick buy $${quickBuy}`}
         active={open === "buy"}
         onClick={() => toggle("buy")}
       >

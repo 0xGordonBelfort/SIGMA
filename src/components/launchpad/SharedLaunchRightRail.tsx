@@ -41,6 +41,7 @@ import { PresaleProgressRing } from "./PresaleProgressRing";
 import { TRADE_FEE_LABEL } from "@/lib/launchpad/fees";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Code-split the two heaviest pieces of the rail out of the Creator
 // Tokens page's INITIAL bundle so the page (and this right rail) paint
@@ -473,6 +474,8 @@ function ChangeChip({
  *  + meta row. Right side: graduation percent + thin blue progress
  *  bar (matches the cue card / Create button blue accent). */
 function PresaleFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
+  // USD-first: the raise is stated in dollars at the live rate.
+  const { price: solUsd } = useSolUsd();
   const raised = launch.raisedSol ?? 0;
   const target = launch.graduationSol;
   const pct = Math.min(100, Math.max(0, (raised / target) * 100));
@@ -485,10 +488,12 @@ function PresaleFinancialBlock({ launch }: { launch: FakeSigmaLaunch }) {
               className="text-[26px] font-extrabold tabular-nums text-white leading-none"
               style={{ textShadow: "0 0 14px rgba(59,130,246,0.35)" }}
             >
-              {raised.toFixed(0)}
+              {solUsd != null
+                ? `$${Math.round(raised * solUsd).toLocaleString()}`
+                : "—"}
             </span>
             <span className="text-[10px] uppercase font-extrabold tracking-wider text-blue-300">
-              SOL raised
+              raised
             </span>
           </div>
           <div className="mt-1.5 flex items-center gap-1.5 text-[11px] tabular-nums">
@@ -601,8 +606,8 @@ function DefaultContent({ context }: { context: SharedLaunchRailContext }) {
         <ComparisonCard
           icon={<Flame size={14} className="text-green-300" />}
           title="Sigma Presale"
-          chips={["3 SOL creation fee", "1000 SOL graduation", "10 / 21 / 69 split"]}
-          blurb="Project-grade raise. Curve fills at 1000 SOL → 10% platform, 21% creator, 69% locked LP."
+          chips={["Creation fee applies", "Fixed graduation target", "10 / 21 / 69 split"]}
+          blurb="Project-grade raise. Curve fills at its graduation target → 10% platform, 21% creator, 69% locked LP."
         />
       </div>
       <HowItWorks />

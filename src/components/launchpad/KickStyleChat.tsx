@@ -103,7 +103,7 @@ const KICK_MESSAGES = [
   "delete this",
   "scam",
   "early early early",
-  "5 SOL in",
+  "$500 in",
   "wen moon",
   "fud is loud, smart money quiet",
   "bonding curve almost full",

@@ -141,6 +141,7 @@ import {
 import { AgentDashboardModal } from "./AgentDashboardModal";
 import { PresaleProgressRing } from "./PresaleProgressRing";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 // Clip editor — the V2 Clip Studio (drop-in prop superset of the legacy
 // CreateClipModal; large module, only fetched when the clip flow opens).
@@ -1964,6 +1965,8 @@ function LiveHeroBlock({
 }
 
 function PresaleHeroBlock({ launch }: { launch: FakeSigmaLaunch }) {
+  // USD-first: the raise is stated in dollars at the live rate.
+  const { price: heroSolUsd } = useSolUsd();
   const raised = launch.raisedSol ?? 0;
   const target = launch.graduationSol;
   const pct = Math.min(100, Math.max(0, (raised / target) * 100));
@@ -1975,10 +1978,12 @@ function PresaleHeroBlock({ launch }: { launch: FakeSigmaLaunch }) {
             className="text-[30px] font-extrabold tabular-nums text-white leading-none"
             style={{ textShadow: "0 0 18px rgba(59,130,246,0.4)" }}
           >
-            {raised.toFixed(0)}
+            {heroSolUsd != null
+              ? `$${Math.round(raised * heroSolUsd).toLocaleString()}`
+              : "—"}
           </span>
           <span className="text-[11px] uppercase font-extrabold tracking-wider text-blue-300">
-            SOL raised
+            raised
           </span>
         </div>
         <div className="mt-1.5 flex items-center gap-1.5 text-[13px] tabular-nums">
@@ -2030,6 +2035,8 @@ function CompactFinancialReadout({
   isPresale: boolean;
   up: boolean;
 }) {
+  // USD-first: presale raise/goal stated in dollars at the live rate.
+  const { price: cfrSolUsd } = useSolUsd();
   if (isPresale) {
     const raised = launch.raisedSol ?? 0;
     const target = launch.graduationSol;
@@ -2037,7 +2044,11 @@ function CompactFinancialReadout({
     return (
       <>
         <span className="text-[11px] font-extrabold tabular-nums text-white">
-          {raised.toFixed(0)}/{target} SOL
+          {cfrSolUsd != null
+            ? `$${Math.round(raised * cfrSolUsd).toLocaleString()} / $${Math.round(
+                target * cfrSolUsd
+              ).toLocaleString()}`
+            : "— / —"}
         </span>
         <span
           className="text-[11px] font-extrabold tabular-nums text-blue-300"
@@ -2375,6 +2386,8 @@ function CompactDetailHeader({
   isPresale: boolean;
   up: boolean;
 }) {
+  // USD-first: presale raise stated in dollars at the live rate.
+  const { price: cdhSolUsd } = useSolUsd();
   // ── PRESALE branch ────────────────────────────────────────
   if (isPresale) {
     const raised = launch.raisedSol ?? 0;
@@ -2417,10 +2430,12 @@ function CompactDetailHeader({
                 className="text-[28px] font-extrabold tabular-nums text-white"
                 style={{ textShadow: "0 0 14px rgba(59,130,246,0.35)" }}
               >
-                {raised.toFixed(0)}
+                {cdhSolUsd != null
+                  ? `$${Math.round(raised * cdhSolUsd).toLocaleString()}`
+                  : "—"}
               </span>
               <span className="text-[10px] uppercase font-extrabold tracking-wider text-blue-300">
-                SOL
+                raised
               </span>
             </div>
             <div className="flex items-center justify-end gap-1.5 text-[10px] tabular-nums mt-1">

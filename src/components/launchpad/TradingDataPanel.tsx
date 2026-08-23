@@ -276,10 +276,7 @@ export function RecentTradesBody({
                   {buy ? "Buy" : "Sell"}
                 </span>
                 <span className="font-bold text-white">
-                  {t.sol.toFixed(2)} SOL
-                </span>
-                <span className="text-ink-400">
-                  (${t.usd.toLocaleString()})
+                  ${t.usd.toLocaleString()}
                 </span>
                 <span
                   className={cn(
@@ -328,16 +325,16 @@ export function RecentTradesBody({
                 pin({
                   id: `trade:${t.id}`,
                   kind: "trade",
-                  label: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)}`,
+                  label: `${buy ? "Buy" : "Sell"} $${t.usd.toLocaleString()}`,
                   sublabel: `@${t.username}`,
                   data: t,
                 });
               const onSendDM = () =>
                 shareViaDM({
                   title: `@${t.username}`,
-                  subtitle: `${buy ? "Buy" : "Sell"} ◎${t.sol.toFixed(2)} · $${t.usd.toLocaleString()}`,
+                  subtitle: `${buy ? "Buy" : "Sell"} $${t.usd.toLocaleString()}`,
                   avatarUrl: pravatarFor(t.username, 80),
-                  message: `@${t.username} ${buy ? "bought" : "sold"} ◎${t.sol.toFixed(2)} ($${t.usd.toLocaleString()}) of $${launch.ticker}`,
+                  message: `@${t.username} ${buy ? "bought" : "sold"} $${t.usd.toLocaleString()} of $${launch.ticker}`,
                 });
               return repostInMenu ? (
                 <ItemActionsMenu

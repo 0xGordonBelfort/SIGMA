@@ -33,6 +33,7 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 // Lazy-load the chart to keep the heavy TradingView lightweight-
 // charts bundle out of the initial modal mount. Trading View mode
@@ -701,7 +702,7 @@ const KICK_MESSAGES = [
   "delete this",
   "scam",
   "early early early",
-  "5 SOL in",
+  "$500 in",
   "wen moon",
   "fud is loud, smart money quiet",
   "bonding curve almost full",
@@ -1047,6 +1048,9 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
   const raised = launch.raisedSol ?? 0;
   const goal = launch.graduationSol ?? 1;
   const pct = Math.min(100, (raised / goal) * 100);
+  // USD-first (founder 2026-08-23): the typed contribution is DOLLARS;
+  // the on-chain SOL leg is sized at submit via the live oracle.
+  const { price: solUsd } = useSolUsd();
   const numeric = Number(amount) || 0;
   const valid = Number.isFinite(numeric) && numeric > 0;
 
@@ -1089,9 +1093,14 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
           return;
         }
       }
+      // Dollars → SOL at the LIVE rate; no rate ⇒ no contribution.
+      if (solUsd == null || solUsd <= 0) {
+        setError("Live price unavailable — try again in a moment.");
+        return;
+      }
       // A PRESALE_FIXED contribution has no tokens-out leg → no slippage
       // guard (minTokensOut: 0n), same as every sibling presale surface.
-      const result = await trade.buy(numeric, getActivePreset().slippagePct, {
+      const result = await trade.buy(numeric / solUsd, getActivePreset().slippagePct, {
         minTokensOut: 0n,
       });
       setSuccess(result.signature);
@@ -1115,12 +1124,12 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
       ? "Sending tx…"
       : "Contribute";
   const ctaDisabled = trade.ready && (!valid || submitting);
-  const max = 5; // 5 SOL ceiling per contribution — matches presale UX
+  const max = 750; // \$750 ceiling per contribution (≈ the old 5 SOL cap)
   const sliderPct = Math.max(0, Math.min(100, (numeric / max) * 100));
   const presets: Array<{ label: string; value: number }> = [
-    { label: "0.1", value: 0.1 },
-    { label: "0.5", value: 0.5 },
-    { label: "1", value: 1 },
+    { label: "$25", value: 25 },
+    { label: "$100", value: 100 },
+    { label: "$250", value: 250 },
     { label: "Max", value: max },
   ];
   const creatorAvatar =
@@ -1180,7 +1189,7 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
             {numeric.toFixed(numeric === Math.floor(numeric) ? 1 : 2)}
           </span>
           <span className="text-[16px] leading-none font-extrabold uppercase tracking-wider text-blue-300">
-            SOL
+            USD
           </span>
         </div>
         <input
@@ -1191,7 +1200,7 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
           max={max}
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
-          aria-label="Contribution amount in SOL"
+          aria-label="Contribution amount in USD"
           className="absolute inset-0 opacity-0 cursor-text"
         />
       </label>
@@ -1222,7 +1231,7 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
           type="range"
           min={0}
           max={max}
-          step={0.01}
+          step={1}
           value={Math.min(max, Math.max(0, numeric))}
           onChange={(e) => setAmount(e.target.value)}
           aria-label="Contribution amount slider"
@@ -1250,7 +1259,12 @@ function PresaleContributeBody({ launch }: { launch: FakeSigmaLaunch }) {
             Raised
           </span>
           <span className="text-blue-300 font-extrabold">
-            {raised.toFixed(2)} / {goal.toFixed(0)} SOL · {pct.toFixed(0)}%
+            {solUsd != null
+              ? `$${Math.round(raised * solUsd).toLocaleString()} / $${Math.round(
+                  goal * solUsd
+                ).toLocaleString()}`
+              : "— / —"}{" "}
+            · {pct.toFixed(0)}%
           </span>
         </div>
         <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70">

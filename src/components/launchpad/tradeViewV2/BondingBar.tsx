@@ -12,6 +12,7 @@
 // (via the tv2:diamond-credit event the HeaderActionRow listens for).
 
 import { useEffect, useRef, useState } from "react";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { createPortal } from "react-dom";
 import {
   BondingCurveBar,
@@ -96,6 +97,9 @@ export function BondingBar({
    *  header (the live room's metrics panel) pass false. */
   fliers?: boolean;
 }) {
+  // USD-first: curve figures are REAL on-chain SOL, stated in dollars at
+  // the live rate — withheld ("—") while the oracle is down.
+  const { price: solUsd } = useSolUsd();
   const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
   const flyIdRef = useRef(0);
 
@@ -203,15 +207,21 @@ export function BondingBar({
           {isAth
             ? "Bonded — trading on the DEX"
             : raisedSol != null
-              ? `${raisedSol.toLocaleString(undefined, { maximumFractionDigits: 3 })} SOL in bonding curve`
+              ? `${
+                  solUsd != null
+                    ? `$${Math.round(raisedSol * solUsd).toLocaleString()}`
+                    : "—"
+                } in bonding curve`
               : "Curve progress unavailable"}
         </span>
         {!isAth && raisedSol != null && graduationSol != null && (
           <span>
-            {Math.max(0, graduationSol - raisedSol).toLocaleString(undefined, {
-              maximumFractionDigits: 2,
-            })}{" "}
-            SOL to graduate
+            {solUsd != null
+              ? `$${Math.round(
+                  Math.max(0, graduationSol - raisedSol) * solUsd
+                ).toLocaleString()}`
+              : "—"}{" "}
+            to graduate
           </span>
         )}
       </div>

@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 interface LaunchActionPanelProps {
@@ -41,6 +42,9 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
   const sigma = useSigma();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const [amount, setAmount] = useState("");
+  // USD-first (founder 2026-08-23): the typed amount is DOLLARS; the
+  // on-chain SOL leg is sized at submit via the live oracle (fail closed).
+  const { price: solUsd } = useSolUsd();
   const numeric = Number(amount);
   const valid = amount !== "" && Number.isFinite(numeric) && numeric > 0;
 
@@ -127,21 +131,26 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
       if (claimable) {
         const result = await sigma.claimPresale(mintPubkey);
         setSuccess({ signature: result.signature, kind: "claim" });
+      } else if (solUsd == null || solUsd <= 0) {
+        // Dollars can't be sized without the live rate — fail closed,
+        // never convert at a guessed price.
+        setError("Live price unavailable — try again in a moment.");
       } else {
         // Presale contributions are fixed-price, so the program ignores
         // min_tokens_out; a live bonding-curve buy does not, and without a
         // guard sigma.buy() sends 0n — accepting ANY tokens out, i.e. a
         // fully sandwichable trade. Quote first and floor at the active
         // preset's slippage tolerance.
+        const solIn = numeric / solUsd;
         const opts = isPresale
           ? undefined
           : {
               minTokensOut: applySlippage(
-                await sigma.quoteBuy(mintPubkey, numeric),
+                await sigma.quoteBuy(mintPubkey, solIn),
                 getActivePreset().slippagePct
               ),
             };
-        const result = await sigma.buy(mintPubkey, numeric, opts);
+        const result = await sigma.buy(mintPubkey, solIn, opts);
         setSuccess({ signature: result.signature, kind: "trade" });
         setAmount("");
       }
@@ -176,7 +185,7 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
             which surface they're acting on. */}
         <div className="flex items-center justify-between">
           <h3 className="text-[11px] uppercase font-extrabold tracking-wider text-white">
-            {isPresale ? "Contribute SOL" : `Trade ${launch.ticker}`}
+            {isPresale ? "Contribute" : `Trade ${launch.ticker}`}
           </h3>
           {isPresale ? (
             <span
@@ -225,8 +234,8 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
                 className="w-full min-w-0 bg-transparent text-[22px] font-extrabold tabular-nums text-white focus:outline-none placeholder:text-ink-600"
               />
               <span className="inline-flex items-center gap-1.5 shrink-0 px-2 h-7 rounded-md bg-ink-800 border border-white/10 text-[11px] font-bold text-white">
-                <span className="text-[13px] leading-none">◎</span>
-                SOL
+                <span className="text-[13px] leading-none">$</span>
+                USD
               </span>
             </div>
           </div>
@@ -236,7 +245,7 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
               square-ish regardless of the column height the
               YOU PAY block dictates. */}
           <div className="grid grid-cols-2 grid-rows-2 gap-1.5">
-            {(isPresale ? [0.5, 1, 5, 10] : [0.1, 0.5, 1, 2]).map((amt) => {
+            {(isPresale ? [50, 100, 500, 1000] : [20, 50, 100, 250]).map((amt) => {
               const selected = amount === String(amt);
               return (
                 <button
@@ -260,17 +269,17 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
         </div>
 
         {/* Range slider — sits BELOW the 2×2 preset grid. Picks
-            any value 0..maxSol (presales cap at 10, live trade
+            any value 0..maxUsd (presales cap at \$1.5K, live trade
             at 200). Syncs bidirectionally with the YOU PAY
             input + preset buttons above; track fills in left of
             the thumb via the inline linear-gradient (browsers
             don't fill range tracks by default). */}
         {(() => {
-          const maxSol = isPresale ? 10 : 200;
-          const step = isPresale ? 0.05 : 0.01;
+          const maxUsd = isPresale ? 1500 : 20000;
+          const step = isPresale ? 5 : 1;
           const sliderPct = Math.max(
             0,
-            Math.min(100, ((numeric || 0) / maxSol) * 100)
+            Math.min(100, ((numeric || 0) / maxUsd) * 100)
           );
           const fillColor = isPresale
             ? "rgb(59,130,246)"
@@ -281,11 +290,11 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
               <input
                 type="range"
                 min={0}
-                max={maxSol}
+                max={maxUsd}
                 step={step}
-                value={Math.min(maxSol, Math.max(0, numeric || 0))}
+                value={Math.min(maxUsd, Math.max(0, numeric || 0))}
                 onChange={(e) => setAmount(e.target.value)}
-                aria-label="Amount in SOL"
+                aria-label="Amount in USD"
                 className={cn(
                   "w-full h-1.5 rounded-full appearance-none cursor-pointer",
                   "[&::-webkit-slider-thumb]:appearance-none",
@@ -307,8 +316,8 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
                 }}
               />
               <div className="flex items-center justify-between text-[9px] uppercase font-extrabold tracking-wider text-ink-500 tabular-nums">
-                <span>0 SOL</span>
-                <span>{maxSol} SOL</span>
+                <span>$0</span>
+                <span>${maxUsd.toLocaleString()}</span>
               </div>
             </div>
           );
@@ -373,7 +382,7 @@ export function LaunchActionPanel({ launch, compact = false }: LaunchActionPanel
             )
           ) : !valid ? (
             <>
-              {isPresale ? "Enter SOL to contribute" : "Enter SOL amount"}
+              {isPresale ? "Enter an amount to contribute" : "Enter an amount"}
             </>
           ) : !sigma.ready ? (
             <>

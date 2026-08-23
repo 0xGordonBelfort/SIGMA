@@ -28,11 +28,13 @@ import { PriorityFeeModal } from "./PriorityFeeModal";
 import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
-type SwapCurrency = "USD" | "USDC" | "SOL";
+// USD-first (founder 2026-08-23): the SOL input unit is GONE — users
+// type dollars (USD or USDC), and the SOL leg is sized at submit via the
+// live oracle (toSol fails closed).
+type SwapCurrency = "USD" | "USDC";
 const CURRENCY_CYCLE: Record<SwapCurrency, SwapCurrency> = {
   USD: "USDC",
-  USDC: "SOL",
-  SOL: "USD",
+  USDC: "USD",
 };
 
 // Brighter "active" green used when the swap is following a DEX
@@ -101,28 +103,15 @@ export function SimpleSwapPanel({
   // calls. USD/USDC both divide by the live SOL→USD rate; null when
   // the oracle hasn't loaded (callers surface an inline error).
   function toSol(value: number): number | null {
-    if (currency === "SOL") return value;
     if (solUsd === null || solUsd <= 0) return null;
     return value / solUsd;
   }
 
-  // Slider max + preset chips swap by currency. Presale caps
-  // are tighter than live ones. USD/USDC caps at $20K so the
-  // drag bar tops out at a "normal" buy; switching to SOL
-  // opens the lane up to 1000 SOL (~$150K) for users who want
-  // to go bigger via the drag bar.
-  const maxSol = isPresale ? 10 : 1000;
-  const maxUsd = isPresale ? 1500 : 20000;
-  const max = currency === "SOL" ? maxSol : maxUsd;
-  const sliderStep = currency === "SOL" ? 0.05 : 1;
-  const presets: number[] =
-    currency === "SOL"
-      ? isPresale
-        ? [0.5, 1, 5]
-        : [0.1, 0.5, 1]
-      : isPresale
-        ? [50, 250, 1000]
-        : [25, 100, 250];
+  // Slider max + preset chips — dollars only. Presale caps are
+  // tighter than live ones; the drag bar tops out at a "normal" buy.
+  const max = isPresale ? 1500 : 20000;
+  const sliderStep = 1;
+  const presets: number[] = isPresale ? [50, 250, 1000] : [25, 100, 250];
 
   // Cycle: USD → USDC → SOL → USD. Clears the typed amount so
   // we don't accidentally interpret a USD figure as SOL.
@@ -170,9 +159,7 @@ export function SimpleSwapPanel({
       // when USD/USDC is selected and the oracle hasn't loaded.
       const solValue = toSol(numeric);
       if (solValue === null) {
-        setError(
-          "SOL/USD price unavailable — try again in a moment or switch the input to SOL."
-        );
+        setError("Live price unavailable — try again in a moment.");
         return;
       }
       const slippagePct = getActivePreset().slippagePct;
@@ -222,8 +209,8 @@ export function SimpleSwapPanel({
         : `Sell ${launch.ticker}`;
   const ctaDisabled = trade.ready && (!valid || submitting);
 
-  // Prefix glyph for the big display: $ for USD/USDC, ◎ for SOL.
-  const prefix = currency === "SOL" ? "◎" : "$";
+  // Prefix glyph for the big display — always dollars.
+  const prefix = "$";
   // Display value — "0" placeholder when empty, otherwise the
   // user's typed amount. Always rendered as a span (no input
   // chrome) since the input field sits invisibly behind it.
@@ -350,8 +337,7 @@ export function SimpleSwapPanel({
         <div className="flex items-center gap-3">
           {presets.map((amt) => {
             const selected = amount === String(amt);
-            const label =
-              currency === "SOL" ? `${amt}` : `$${amt}`;
+            const label = `$${amt}`;
             return (
               <button
                 key={amt}

@@ -72,7 +72,6 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { buildDexRows } from "./dexScreenerData";
 
 // Fallback SOL price for the ~$ estimate while the live oracle loads.
-const SOL_USD = 171.41;
 const QTY_PRESETS = [10, 50, 100, 500];
 
 export function PurchaseDexBoostsModal({
@@ -274,7 +273,7 @@ export function PurchaseDexBoostsModal({
               : msg === "VERIFICATION_UNAVAILABLE"
                 ? "Your payment went through, but we couldn't reach Solana to confirm it. Try again — you won't be charged twice."
                 : /insufficient|0x1\b/i.test(msg)
-                  ? "Not enough SOL in your wallet for this purchase plus the network fee."
+                  ? "Not enough funds in your wallet for this purchase plus the network fee."
                   : "That didn't go through. No boosts were credited."
       );
     } finally {
@@ -661,10 +660,9 @@ export function PurchaseDexBoostsModal({
             >
               <span className="font-semibold text-ink-400">Cost</span>
               <span className="font-extrabold tabular-nums text-white">
-                {costSol.toFixed(2)} SOL{" "}
-                <span className="font-semibold text-ink-500">
-                  (~${(costSol * (liveSolUsd ?? SOL_USD)).toFixed(2)})
-                </span>
+                {liveSolUsd != null
+                  ? `$${(costSol * liveSolUsd).toFixed(2)}`
+                  : "—"}
               </span>
             </div>
 

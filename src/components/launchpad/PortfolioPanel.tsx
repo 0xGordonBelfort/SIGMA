@@ -172,14 +172,12 @@ export function PortfolioPanel({
   const shownAddress =
     address && SOLANA_ADDRESS_RE.test(address) ? address : wallet.address;
   const solBalance = wallet.solBalance;
+  // USD-first: the hero figure is dollars. Withheld ("—") until BOTH the
+  // balance and the live rate exist — never valued at a guessed price.
   const usdValue =
-    solBalance != null
-      ? solBalance * (solUsd ?? 0) + (wallet.usdcBalance ?? 0)
+    solBalance != null && solUsd != null
+      ? solBalance * solUsd + (wallet.usdcBalance ?? 0)
       : null;
-  const solLabel =
-    solBalance == null
-      ? "—"
-      : `${solBalance.toLocaleString(undefined, { maximumFractionDigits: 4 })} SOL`;
   const usdLabel =
     usdValue == null
       ? "—"
@@ -277,10 +275,10 @@ export function PortfolioPanel({
         </div>
       </div>
       <div className="mt-1 text-[30px] font-black leading-none text-white tabular-nums">
-        {hidden ? "••••" : solLabel}
+        {hidden ? "••••" : usdLabel}
       </div>
       <div className="mt-1.5 text-[12px] text-ink-400">
-        {hidden ? "••••" : usdLabel} <span className="text-ink-500">Available</span>
+        <span className="text-ink-500">Available</span>
       </div>
 
       {/* Bubble eyeline row — wallet address (left) on the SAME
@@ -346,7 +344,7 @@ export function PortfolioPanel({
         <PortfolioAction
           icon={<ArrowUpRight size={16} />}
           title="Withdraw"
-          sub="SOL / USDC"
+          sub="To external wallet"
           onClick={() => setWithdrawOpen(true)}
           disabled={
             !wallet.ready ||
