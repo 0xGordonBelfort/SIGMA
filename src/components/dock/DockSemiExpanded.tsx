@@ -5533,28 +5533,9 @@ function DockTokenSemiRedesign({
             ) : (
               <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
             )}
-            {/* LIVE pill — top-left of the banner (founder round 16):
-                borderless black-gradient rectangle, pulsating green dot;
-                one click flips the docking station to the creator's live
-                room instantly. */}
-            {creatorIsLive && (
-              <div className="absolute left-2 top-2">
-                <button
-                  type="button"
-                  onClick={joinCreatorSpace}
-                  data-testid="dock-semi-live-pill"
-                  aria-label={`@${c.handle} is live — open their space`}
-                  title={`@${c.handle} is live — open their space`}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-gradient-to-r from-black/90 to-black/55 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-white transition hover:from-black hover:to-black/70 active:scale-95"
-                >
-                  <span className="relative flex h-2 w-2" aria-hidden>
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
-                  </span>
-                  LIVE
-                </button>
-              </div>
-            )}
+            {/* LIVE pill moved (round 36): it now sits above the title, right
+                of the avatar, straddling the banner's bottom edge — see the
+                name column below. Same button, same click (→ live room). */}
             {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
                 chrome ExpandButton ships so the pair reads as one control
                 set (founder: "put a thin border around the X button so it
@@ -5581,7 +5562,22 @@ function DockTokenSemiRedesign({
           <div className="flex items-end justify-between gap-3">
             <div className="flex min-w-0 items-end gap-3">
               <div className="relative -mt-12 ml-2 shrink-0">
-                <div className="rounded-2xl border border-white/10">
+                <div className="relative rounded-2xl border border-white/10">
+                  {/* Round 36: while the creator / a community member is live
+                      with this token, the token avatar wears a green glowing,
+                      pulsating rounded-square ring (a separate overlay so the
+                      art itself never fades). */}
+                  {creatorIsLive && (
+                    <span
+                      aria-hidden
+                      data-testid="dock-semi-avatar-live-ring"
+                      className="pointer-events-none absolute -inset-[3px] z-10 animate-pulse rounded-[19px] border-2 border-green-400"
+                      style={{
+                        boxShadow:
+                          "0 0 16px rgba(74,222,128,0.8), 0 0 4px rgba(74,222,128,0.9), inset 0 0 8px rgba(74,222,128,0.35)",
+                      }}
+                    />
+                  )}
                   {l.imageUrl ? (
                     <Avatar
                       src={l.imageUrl}
@@ -5599,7 +5595,35 @@ function DockTokenSemiRedesign({
                   )}
                 </div>
               </div>
-              <div className="min-w-0 pb-0.5">
+              <div
+                // relative = the LIVE pill's anchor (round 36); the title
+                // itself never moves, live or not.
+                className="relative min-w-0 pb-0.5"
+              >
+                {/* LIVE pill (founder round 16 → moved round 36, +12px up
+                    36b): above the title, right of the avatar, just inside
+                    the banner's bottom edge (bottom ≈5px above it).
+                    Borderless black-gradient rectangle, pulsating green dot;
+                    one click still flips the docking station to the live
+                    room. */}
+                {creatorIsLive && (
+                  <div className="absolute left-0 -top-[33px] z-10">
+                    <button
+                      type="button"
+                      onClick={joinCreatorSpace}
+                      data-testid="dock-semi-live-pill"
+                      aria-label={`@${c.handle} is live — open their space`}
+                      title={`@${c.handle} is live — open their space`}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-gradient-to-r from-black/90 to-black/55 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-white transition hover:from-black hover:to-black/70 active:scale-95"
+                    >
+                      <span className="relative flex h-2 w-2" aria-hidden>
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-green-400" />
+                      </span>
+                      LIVE
+                    </button>
+                  </div>
+                )}
                 <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold leading-tight">
                   <span className="truncate">{l.name}</span>
                   {/* Creation metric — directly right of the title
