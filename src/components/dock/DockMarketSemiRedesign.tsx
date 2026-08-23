@@ -208,16 +208,34 @@ function useCountdown(closesAt: string) {
  *  168. The demo cohort's fixture close dates sit months out, so a demo
  *  market's clock is seeded inside the 7-day window (review realism —
  *  nothing real is clamped). "Closed" when the market has ended. */
-function MarketCountdown({ closesAt, demoSeed }: { closesAt: string; demoSeed?: string | null }) {
-  const demoCloses = useMemo(() => {
-    if (!demoSeed) return null;
+/** The close the modal counts to: the market's own, except demo fixtures
+ *  (whose closesAt sits months out) get a seeded close inside the 7-day
+ *  cap — nothing real is clamped. ONE value, shared by the countdown and
+ *  the bet surface's "Ends" readout so they can never disagree. */
+function useEffectiveClose(closesAt: string, demoSeed: string | null): string {
+  return useMemo(() => {
+    if (!demoSeed) return closesAt;
     let h = 0;
     for (const ch of demoSeed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    const hoursLeft = 4 + (h % 160); // 4h … 164h, inside the 7-day cap
+    const hoursLeft = 4 + (h % 160); // 4h … 164h
     return new Date(Date.now() + hoursLeft * 3_600_000).toISOString();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [demoSeed]);
-  const { hours, clock, closed } = useCountdown(demoCloses ?? closesAt);
+  }, [closesAt, demoSeed]);
+}
+
+/** "2d 4h" · "18h 59m" · "42m" — the room's DeckMarket closesIn grammar. */
+function fmtEndsIn(closesAt: string): string {
+  const ms = new Date(closesAt).getTime() - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return "closed";
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ${mins % 60}m`;
+  return `${Math.floor(hrs / 24)}d ${hrs % 24}h`;
+}
+
+function MarketCountdown({ closesAt }: { closesAt: string }) {
+  const { hours, clock, closed } = useCountdown(closesAt);
   return (
     <div
       className="flex shrink-0 items-center gap-1.5"
@@ -457,6 +475,7 @@ export function DockMarketSemiRedesign({
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
   const isDemo = isLocalOnlyMarket(market);
+  const effectiveCloses = useEffectiveClose(market.closesAt, isDemo ? market.id : null);
 
   // The ad slot's rotation — AdCarousel's own cadence (images dwell 5.5s,
   // videos advance at 22s as the fallback to "ended").
@@ -483,8 +502,13 @@ export function DockMarketSemiRedesign({
   // The room's DeckMarket view of this market (re-derived as prices move) +
   // the bolt's bets as the surface's marks.
   const deckMarket = useMemo(
-    () => marketToDeckMarket(market, localOutcomes),
-    [market, localOutcomes]
+    () => ({
+      ...marketToDeckMarket(market, localOutcomes),
+      // The bet surface's bottom-right "Ends" — the SAME close the countdown
+      // runs to, in the room's grammar (founder: adjust the days readout).
+      closesIn: fmtEndsIn(effectiveCloses),
+    }),
+    [market, localOutcomes, effectiveCloses]
   );
   const [betMarks, setBetMarks] = useState<DeckBetMark[]>([]);
   useEffect(() => setBetMarks([]), [market.id]);
@@ -1233,10 +1257,7 @@ export function DockMarketSemiRedesign({
           // Far left: the countdown (big green bold, borderless 7-seg LCD)
           // until the market closes. No bar — market metrics don't apply.
           <div className="ml-5 flex min-w-0 flex-1 items-center">
-            <MarketCountdown
-              closesAt={market.closesAt}
-              demoSeed={isDemo ? market.id : null}
-            />
+            <MarketCountdown closesAt={effectiveCloses} />
           </div>
         }
         right={
