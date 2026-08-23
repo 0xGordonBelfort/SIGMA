@@ -860,9 +860,10 @@ export function DockMarketSemiRedesign({
           // (founder: "place the creator info below"): the token meta line's
           // grammar, 15px art · @handle · badges.
           c.handle ? (
-            // ×1.6 (founder): 24px art · 19px handle · 22px badges.
+            // Founder: the avatar is the Follow button's height (32px) on
+            // its exact eye-line; the handle sized to sit with it (20px).
             <span
-              className="flex min-w-0 items-center gap-2 text-[19px] font-extrabold leading-tight"
+              className="flex min-w-0 items-center gap-2 text-[20px] font-extrabold leading-tight"
               data-testid="dock-semi-market-creator"
               data-fx-creator
             >
@@ -874,7 +875,7 @@ export function DockMarketSemiRedesign({
                   aria-hidden
                   loading="lazy"
                   decoding="async"
-                  className="h-[24px] w-[24px] shrink-0 rounded-[6px] bg-ink-900 object-cover"
+                  className="h-[32px] w-[32px] shrink-0 rounded-[8px] bg-ink-900 object-cover"
                 />
               ) : null}
               <span className="truncate text-amber-300" title={`@${c.handle} created this market`}>
@@ -893,7 +894,10 @@ export function DockMarketSemiRedesign({
         // invisible placeholder keeps the meta line's height so the title
         // sits exactly where the token's does (top of the 50px band, level
         // with Follow) instead of sliding to the band's bottom.
-        meta={<span className="invisible select-none">·</span>}
+        // 4px spacer (not the 15px meta line): with the 32px creator row the
+        // column's bottom-aligned geometry then puts that row EXACTLY on the
+        // Follow button's top/bottom (8px under the banner edge).
+        meta={<span className="block h-1 select-none" aria-hidden />}
         right={
           <>
             {c.handle && (
