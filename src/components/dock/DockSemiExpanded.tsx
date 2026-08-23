@@ -4403,7 +4403,8 @@ function DockFollowSubscribeButton({
 }
 
 
-/** Round 31 — the bubble's AUDIT tab (first, before Trades): the fully
+/** Round 31 — the bubble's AUDIT tab (last, after Holders; Trades stays the
+ *  default — founder r31b): the fully
  *  expanded modal's Stats + Audit cards (TradeViewV2 `StatsCard` /
  *  `AuditCard`) folded into the fixed 151px box, same reads and the same
  *  provenance rules:
@@ -5405,10 +5406,10 @@ function DockTokenSemiRedesign({
             <div className="flex items-center gap-1">
             {(
               [
-                ["audit", "Audit"],
                 ["trades", "Trades"],
                 ["callouts", "Callouts"],
                 ["holders", "Holders"],
+                ["audit", "Audit"],
               ] as const
             ).map(([key, label]) => (
               <button
