@@ -22,6 +22,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -44,10 +45,6 @@ interface ReferralsSummary {
     launchVolumeSol: number;
     dexVolumeSol: number;
   }[];
-}
-
-function fmtSol(n: number): string {
-  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 /** Strip the scheme and truncate a referral URL for compact display —
@@ -85,6 +82,7 @@ function StatTile({
 }
 
 export function PanelReferralsTab() {
+  const usd = useUsdDisplay();
   const [data, setData] = useState<ReferralsSummary | null>(null);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -170,15 +168,15 @@ export function PanelReferralsTab() {
         />
         <StatTile
           label="Launch vol"
-          value={`${fmtSol(data.totals.launchVolumeSol)} SOL`}
+          value={usd.compact(data.totals.launchVolumeSol)}
         />
         <StatTile
           label="DEX vol"
-          value={`${fmtSol(data.totals.dexVolumeSol)} SOL`}
+          value={usd.compact(data.totals.dexVolumeSol)}
         />
         <StatTile
           label="Earned"
-          value={`${fmtSol(data.totals.dexEarningsSol)} SOL`}
+          value={usd.compact(data.totals.dexEarningsSol)}
           accent
         />
       </div>
@@ -243,9 +241,9 @@ export function PanelReferralsTab() {
                 </div>
                 <span
                   className="shrink-0 text-[11px] font-bold text-white tabular-nums"
-                  title={`Launch ${fmtSol(r.launchVolumeSol)} SOL · DEX ${fmtSol(r.dexVolumeSol)} SOL`}
+                  title={`Launch ${usd.compact(r.launchVolumeSol)} · DEX ${usd.compact(r.dexVolumeSol)}`}
                 >
-                  {fmtSol(totalVol)} SOL
+                  {usd.compact(totalVol)}
                 </span>
               </div>
             );

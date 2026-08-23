@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST_BY_TIER, VAULT_COST_MAX } from "@/lib/diamonds/vault";
-import { formatSol } from "@/lib/diamonds/format";
+import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
   PortfolioData,
@@ -311,7 +311,7 @@ export function LpRow({
     <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
       <PairAvatars colorRgb={pos.colorRgb} />
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-bold text-white">{pos.ticker} / SOL</div>
+        <div className="text-[13px] font-bold text-white">{pos.ticker} pool</div>
         <div className="text-[11px] text-ink-500">
           Share {pos.sharePct.toFixed(2)}% · {formatUsd(pos.feesEarnedUsd)} fees
         </div>
@@ -715,6 +715,7 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
 }
 
 export function CollectiblesPanel({ data }: { data: PortfolioData }) {
+  const usd = useUsdDisplay();
   const [filter, setFilter] = useState<DiamondTier | "all">("all");
   const visible = useMemo(
     () =>
@@ -737,7 +738,7 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
         title="Your collectibles"
         action={
           <span className="text-sm font-semibold text-ink-400">
-            {data.collectibles.length} owned · floor {formatSol(data.collectiblesFloorSol)} ◎
+            {data.collectibles.length} owned · floor {usd.compact(data.collectiblesFloorSol)}
           </span>
         }
       />
@@ -826,7 +827,7 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
           />
           <PnlCell
             label="Largest pool"
-            value={`$${largest?.ticker ?? "—"} / SOL`}
+            value={`$${largest?.ticker ?? "—"}`}
             sub={formatUsd(largest?.valueUsd ?? 0)}
           />
         </div>

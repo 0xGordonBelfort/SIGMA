@@ -27,7 +27,6 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
-import { formatSol } from "@/lib/diamonds/format";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
   PortfolioData,
@@ -81,7 +80,6 @@ export function PortfolioView({
   const walletFunded =
     walletReady && (wallet.solBalance! > 0 || (wallet.usdcBalance ?? 0) > 0);
   const live = DEMO_MODE ? walletFunded : walletReady;
-  const liquidSol = live ? wallet.solBalance! : data.liquid.solAmount;
   // A REAL balance is always priced at the live oracle. The SAMPLE balance is
   // priced at the sample's own reference under DEMO_MODE — every other figure on
   // the page (token positions, presale contributions, the collectible bag) was
@@ -223,7 +221,7 @@ export function PortfolioView({
   // Allocation segments (percent of net worth), legend order.
   const segments = [
     { key: "tokens" as const, label: "Tokens", usd: tokensUsd },
-    { key: "liquid" as const, label: "SOL/USDC", usd: liquidUsd },
+    { key: "liquid" as const, label: "Liquid", usd: liquidUsd },
     { key: "lp" as const, label: "LP", usd: lpUsd },
     { key: "diamonds" as const, label: "Diamonds", usd: diamondsUsd },
   ].map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
@@ -395,9 +393,9 @@ export function PortfolioView({
       {/* ── KPI tiles ── */}
       <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
-          label="Liquid · SOL+USDC"
+          label="Liquid balance"
           value={formatUsd(liquidUsd)}
-          sub={`${formatSol(liquidSol)} SOL`}
+          sub="spendable now"
           subClass="text-green-400"
         />
         <KpiTile
@@ -423,7 +421,7 @@ export function PortfolioView({
         <KpiTile
           label="Collectibles"
           value={`${viewData.collectibles.length} NFTs`}
-          sub={`floor ${formatSol(viewData.collectiblesFloorSol)} ◎`}
+          sub={`floor ${formatUsd(viewData.collectiblesFloorSol * solUsd)}`}
           subClass="text-amber-400"
         />
       </div>

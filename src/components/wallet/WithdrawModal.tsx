@@ -30,6 +30,14 @@
 // USDC withdrawals move the same devnet/mainnet mint balances.ts reads,
 // and idempotently create the recipient's ATA (payer = sender) when it
 // doesn't exist yet — sending USDC to a fresh wallet Just Works.
+//
+// USD-FIRST ENTRY (founder 2026-08-23): the amount field is DOLLARS for
+// both assets. USDC is 1:1; SOL converts through the live useSolUsd
+// oracle. The SOL amount is FROZEN when the user clicks "Review" —
+// what the review screen approves is byte-for-byte what send()
+// transfers, so an oracle tick between review and confirm can never
+// change the on-chain amount. Oracle down → SOL entry is disabled with
+// a plain notice (never a stale or guessed rate on a money path).
 
 import { useCallback, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -56,6 +64,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { usdPrecise } from "@/lib/launchpad/usdDisplay";
 import { readWindowSigner } from "@/lib/solana/useSigma";
 import {
   EXPLORER_CLUSTER_PARAM,
@@ -112,6 +122,7 @@ function floorTo(n: number, dp: number): number {
 
 export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const wallet = useSigmaWallet();
+  const { price: solUsd } = useSolUsd();
 
   // Same connection recipe as useSigma's trade path — one per mount,
   // memoized, "confirmed" commitment, centralized RPC URL.
@@ -124,6 +135,10 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
   const [step, setStep] = useState<Step>("form");
+  // Frozen at form→review: the USD figure shown AND the exact asset
+  // amount send() will move (SOL resolved at freeze time).
+  const [reviewUsd, setReviewUsd] = useState(0);
+  const [reviewAssetAmount, setReviewAssetAmount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [signature, setSignature] = useState<string | null>(null);
 
@@ -137,6 +152,17 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       return Math.max(0, (wallet.solBalance ?? 0) - SOL_FEE_BUFFER);
     return wallet.usdcBalance ?? 0;
   }, [token, wallet.solBalance, wallet.usdcBalance]);
+
+  // The same ceiling in dollars — what the user actually types against.
+  // Null while the oracle hasn't answered (SOL only): entry is gated,
+  // never converted at a guessed rate.
+  const maxUsd = useMemo(() => {
+    if (token === "USDC") return maxAmount;
+    return solUsd != null ? maxAmount * solUsd : null;
+  }, [token, maxAmount, solUsd]);
+
+  /** SOL entry needs the live price; USDC is 1:1 dollars. */
+  const usdEntryReady = token === "USDC" || solUsd != null;
 
   // Live recipient validation — base58 decode via new PublicKey, a
   // self-send guard (sending to yourself only burns the fee), and an
@@ -165,36 +191,41 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
 
   const recipientValid = recipient.trim().length > 0 && !recipientError;
 
-  const parsedAmount = useMemo(() => {
+  const parsedUsd = useMemo(() => {
     const n = Number(amount);
     return Number.isFinite(n) ? n : NaN;
   }, [amount]);
 
+  // The on-chain asset amount the typed dollars resolve to right now.
+  const assetAmount = useMemo(() => {
+    if (!Number.isFinite(parsedUsd)) return NaN;
+    if (token === "USDC") return parsedUsd;
+    return solUsd != null ? parsedUsd / solUsd : NaN;
+  }, [parsedUsd, token, solUsd]);
+
   const amountError = useMemo((): string | null => {
     if (!amount.trim()) return null; // untouched
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0)
+    if (!Number.isFinite(parsedUsd) || parsedUsd <= 0)
       return "Enter an amount greater than zero.";
+    if (!usdEntryReady) return null; // oracle notice + CTA gate handle it
     // Validate the CONVERTED base-unit amount with the exact rounding
-    // the send path uses — "0.0000000001" SOL is > 0 in UI units but
-    // rounds to 0 lamports, which would "succeed" on-chain moving
-    // nothing while still charging the network fee.
+    // the send path uses — a dust dollar figure can round to 0 lamports,
+    // which would "succeed" on-chain moving nothing while still charging
+    // the network fee.
     const baseUnits = Math.round(
-      parsedAmount * (token === "SOL" ? LAMPORTS_PER_SOL : 10 ** USDC_DECIMALS)
+      assetAmount * (token === "SOL" ? LAMPORTS_PER_SOL : 10 ** USDC_DECIMALS)
     );
     if (baseUnits < 1)
       return "Amount is below the smallest transferable unit.";
     // Tiny epsilon so "Max" (a float round-trip through the input)
     // never fails its own validation. Displayed ceiling is floored so
     // typing the shown figure always passes too.
-    if (parsedAmount > maxAmount + 1e-9)
-      return `Exceeds the available ${floorTo(
-        maxAmount,
-        token === "SOL" ? 6 : 2
-      ).toLocaleString(undefined, {
-        maximumFractionDigits: token === "SOL" ? 6 : 2,
-      })} ${token}.`;
+    if (assetAmount > maxAmount + 1e-9)
+      return `Exceeds the available ${usdPrecise(
+        floorTo(maxUsd ?? 0, 2)
+      )}.`;
     return null;
-  }, [amount, parsedAmount, maxAmount, token]);
+  }, [amount, parsedUsd, assetAmount, usdEntryReady, maxAmount, maxUsd, token]);
 
   const amountValid = amount.trim().length > 0 && !amountError;
 
@@ -216,14 +247,26 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
     signerReady &&
     recipientValid &&
     amountValid &&
+    usdEntryReady &&
     !usdcFeeShort;
 
   const fillMax = () => {
-    // FLOOR-truncate (never toFixed — it rounds to nearest, which can
-    // push a 9-decimal balance UP past maxAmount by up to 5e-7 and
-    // fail the <= max validation the click was meant to satisfy).
-    const dp = token === "SOL" ? 6 : USDC_DECIMALS;
-    setAmount(String(floorTo(maxAmount, dp)));
+    // FLOOR-truncate in DOLLARS (never toFixed — rounding to nearest
+    // could push the figure past the spendable ceiling and fail the
+    // validation the click was meant to satisfy). Flooring USD then
+    // dividing by the same live price always lands ≤ maxAmount.
+    if (maxUsd == null) return;
+    setAmount(String(floorTo(maxUsd, 2)));
+  };
+
+  /** Freeze the dollars AND the exact asset amount, then review. */
+  const goReview = () => {
+    if (!Number.isFinite(assetAmount)) return;
+    setReviewUsd(parsedUsd);
+    // Belt-and-suspenders clamp: dust float noise can never overdraw.
+    setReviewAssetAmount(Math.min(assetAmount, maxAmount));
+    setError(null);
+    setStep("review");
   };
 
   /** Build + sign + send + confirm the withdrawal. Runs only from the
@@ -258,7 +301,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
           SystemProgram.transfer({
             fromPubkey: senderPk,
             toPubkey: recipientPk,
-            lamports: Math.round(parsedAmount * LAMPORTS_PER_SOL),
+            lamports: Math.round(reviewAssetAmount * LAMPORTS_PER_SOL),
           })
         );
       } else {
@@ -293,7 +336,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
             (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL
           ) {
             throw new Error(
-              "The recipient doesn't hold USDC yet, so this withdrawal must also create their USDC account (~0.002 SOL rent, paid by you). You need at least 0.0021 SOL in this wallet to cover it."
+              "The recipient doesn't hold USDC yet, so this withdrawal must also create their USDC account (a small network rent deposit, paid by you). Add a little more SOL to this wallet to cover it."
             );
           }
           tx.add(
@@ -310,7 +353,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
             senderAta,
             recipientAta,
             senderPk,
-            BigInt(Math.round(parsedAmount * 10 ** USDC_DECIMALS))
+            BigInt(Math.round(reviewAssetAmount * 10 ** USDC_DECIMALS))
           )
         );
       }
@@ -425,7 +468,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
       setError(message);
       setStep("unknown");
     }
-  }, [step, wallet, recipient, token, parsedAmount, connection]);
+  }, [step, wallet, recipient, token, reviewAssetAmount, connection]);
 
   // Client-only modal — nothing to portal during SSR.
   if (typeof document === "undefined") return null;
@@ -466,8 +509,9 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
             </h3>
           </div>
           <p className="text-[13px] text-ink-300 leading-relaxed mt-2.5 max-w-[36ch]">
-            Send SOL or USDC from your Sigma Wallet to any Solana address.
-            Withdrawals are on-chain and can&apos;t be reversed.
+            Send funds from your Sigma Wallet to any Solana address —
+            amounts are in dollars. Withdrawals are on-chain and
+            can&apos;t be reversed.
           </p>
         </div>
 
@@ -485,11 +529,8 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                     Withdrawal sent
                   </div>
                   <p className="text-[12px] text-emerald-100/80 leading-relaxed mt-0.5 tabular-nums">
-                    {parsedAmount.toLocaleString(undefined, {
-                      maximumFractionDigits: token === "SOL" ? 6 : 2,
-                    })}{" "}
-                    {token} → {recipient.trim().slice(0, 4)}…
-                    {recipient.trim().slice(-4)}
+                    {usdPrecise(reviewUsd)} in {token} →{" "}
+                    {recipient.trim().slice(0, 4)}…{recipient.trim().slice(-4)}
                   </p>
                 </div>
               </div>
@@ -571,10 +612,10 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                     Amount
                   </div>
                   <div className="text-[16px] font-extrabold text-white tabular-nums">
-                    {parsedAmount.toLocaleString(undefined, {
-                      maximumFractionDigits: token === "SOL" ? 6 : 2,
-                    })}{" "}
-                    {token}
+                    {usdPrecise(reviewUsd)}{" "}
+                    <span className="text-[12px] font-bold text-ink-400">
+                      in {token}
+                    </span>
                   </div>
                 </div>
                 <div className="px-4 py-3">
@@ -698,14 +739,13 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                     {/* Floor-truncated so typing the displayed figure
                         always passes the <= max validation. */}
                     Available:{" "}
-                    {floorTo(maxAmount, token === "SOL" ? 4 : 2).toLocaleString(
-                      undefined,
-                      { maximumFractionDigits: token === "SOL" ? 4 : 2 }
-                    )}{" "}
-                    {token}
+                    {maxUsd == null ? "—" : usdPrecise(floorTo(maxUsd, 2))}
                   </div>
                 </div>
                 <div className="relative">
+                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[14px] font-bold text-ink-400">
+                    $
+                  </span>
                   <input
                     type="text"
                     inputMode="decimal"
@@ -714,7 +754,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                     placeholder="0.00"
                     autoComplete="off"
                     className={cn(
-                      "w-full h-11 rounded-xl border bg-ink-900/60 pl-3.5 pr-16 text-[14px] font-bold text-white tabular-nums placeholder:text-ink-600 outline-none transition",
+                      "w-full h-11 rounded-xl border bg-ink-900/60 pl-7 pr-16 text-[14px] font-bold text-white tabular-nums placeholder:text-ink-600 outline-none transition",
                       amountError
                         ? "border-red-500/50 focus:border-red-400"
                         : "border-ink-700 focus:border-green-400/50"
@@ -723,7 +763,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                   <button
                     type="button"
                     onClick={fillMax}
-                    disabled={maxAmount <= 0}
+                    disabled={maxUsd == null || maxUsd <= 0}
                     className="absolute right-2 top-1/2 -translate-y-1/2 h-7 px-2.5 rounded-lg bg-green-400/10 border border-green-400/30 text-[11px] font-bold text-green-300 hover:bg-green-400/20 transition disabled:opacity-40"
                   >
                     Max
@@ -731,24 +771,26 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                 </div>
                 {amountError ? (
                   <p className="text-[11px] text-red-400 mt-1.5">{amountError}</p>
+                ) : token === "SOL" && !usdEntryReady ? (
+                  <p className="text-[11px] text-yellow-400 mt-1.5">
+                    Live price unavailable right now — dollar entry needs
+                    it. Try again in a moment.
+                  </p>
                 ) : token === "SOL" ? (
                   <p className="text-[11px] text-ink-500 mt-1.5">
-                    {SOL_FEE_BUFFER} SOL is reserved for network fees.
+                    A small amount is reserved for network fees.
                   </p>
                 ) : usdcFeeShort ? (
                   <p className="text-[11px] text-red-400 mt-1.5">
-                    You need a small amount of SOL in this wallet to pay
-                    the network fee.
+                    You need a small network-fee balance in this wallet
+                    before USDC can be sent.
                   </p>
                 ) : null}
               </div>
 
               <button
                 type="button"
-                onClick={() => {
-                  setError(null);
-                  setStep("review");
-                }}
+                onClick={goReview}
                 disabled={!canReview}
                 className={cn(
                   "w-full h-11 rounded-xl bg-green-500 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out",
@@ -762,8 +804,10 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
                   : !signerReady
                     ? "Wallet signer not ready"
                     : usdcFeeShort
-                      ? "Need SOL for network fees"
-                      : "Review withdrawal"}
+                      ? "Need funds for network fees"
+                      : !usdEntryReady
+                        ? "Waiting for live price"
+                        : "Review withdrawal"}
               </button>
             </div>
           )}

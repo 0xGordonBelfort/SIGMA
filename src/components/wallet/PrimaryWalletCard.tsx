@@ -33,6 +33,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { Button } from "@/components/ui/Button";
 
 export interface PrimaryWalletCardProps {
@@ -54,6 +55,7 @@ export function PrimaryWalletCard({
   readOnly = false,
 }: PrimaryWalletCardProps) {
   const wallet = useSigmaWallet();
+  const { price: solUsd } = useSolUsd();
   const address = addressOverride ?? wallet.address;
   const [copied, setCopied] = useState(false);
 
@@ -151,12 +153,18 @@ export function PrimaryWalletCard({
             label="USDC"
             value={wallet.usdcBalance}
             precision={2}
+            usd
             accent="emerald"
           />
           <BalanceTile
             label="SOL"
-            value={wallet.solBalance}
-            precision={4}
+            value={
+              wallet.solBalance != null && solUsd != null
+                ? wallet.solBalance * solUsd
+                : null
+            }
+            precision={2}
+            usd
             accent="violet"
           />
         </div>
@@ -204,19 +212,24 @@ function BalanceTile({
   label,
   value,
   precision,
+  usd,
   accent,
 }: {
   label: string;
   value: number | null;
   precision: number;
+  /** Denominate in USD ($ prefix). Null value still renders "—" — a down
+   *  oracle withholds the figure rather than showing SOL or guessing. */
+  usd?: boolean;
   accent: "emerald" | "violet";
 }) {
   const accentClass =
     accent === "emerald"
       ? "text-emerald-300"
       : "text-violet-300";
-  const display =
-    value == null ? "—" : value.toFixed(precision).replace(/\.?0+$/, "") || "0";
+  const raw =
+    value == null ? null : value.toFixed(precision).replace(/\.?0+$/, "") || "0";
+  const display = raw == null ? "—" : usd ? `$${raw}` : raw;
   return (
     <div className="rounded-xl border border-ink-700 bg-ink-800 px-3 py-2.5">
       <div

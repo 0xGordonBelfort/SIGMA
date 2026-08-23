@@ -37,7 +37,7 @@ import {
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatSol } from "@/lib/diamonds/format";
+import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import type {
   DashboardData,
@@ -356,6 +356,7 @@ export function BigRedPanel({
   /** True when the figures (e.g. accrued pot) are demo rather than real. */
   preview?: boolean;
 }) {
+  const usd = useUsdDisplay();
   // Interactive local state — reflects the captured intent, but nothing here
   // persists or fires on-chain yet (program unwired; see "Wiring pending").
   const [enabled, setEnabled] = useState(launch.bigRed.enabled);
@@ -454,7 +455,7 @@ export function BigRedPanel({
             <div className="rounded-xl bg-ink-900/70 p-3">
               <div className="text-[11px] text-ink-500">Accrued pot</div>
               <div className="mt-0.5 text-[14px] font-bold tabular-nums text-white">
-                {formatSol(launch.bigRed.potSol)} ◎
+                {usd.compact(launch.bigRed.potSol)}
               </div>
             </div>
           </div>
@@ -607,6 +608,7 @@ export function LiquidityPanel({
   /** True when pool / curve figures are demo rather than real. */
   preview?: boolean;
 }) {
+  const usd = useUsdDisplay();
   if (launch.phase !== "graduated") {
     // Pre-graduation: no AMM pool yet — show curve progress.
     const pct = launch.graduationPct ?? 0;
@@ -629,7 +631,7 @@ export function LiquidityPanel({
             <div className="h-full rounded-full bg-green-400" style={{ width: `${pct}%` }} />
           </div>
           <div className="mt-1.5 text-[11px] tabular-nums text-ink-500">
-            {formatSol(launch.raisedSol)} / {formatSol(launch.graduationSol)} ◎ raised
+            {usd.compact(launch.raisedSol)} / {usd.compact(launch.graduationSol)} raised
           </div>
         </div>
       </div>
@@ -661,7 +663,7 @@ export function LiquidityPanel({
           <div>
             <div className="text-[14px] font-bold text-white">Manage liquidity · ${launch.ticker}</div>
             <div className="mt-0.5 text-[12px] text-ink-400">
-              Add or withdraw your own LP. SOL-paired, two-sided.
+              Add or withdraw your own LP. Two-sided liquidity.
             </div>
           </div>
           <div className="flex gap-2">

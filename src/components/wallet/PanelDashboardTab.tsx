@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Check, Loader2, Share2 } from "lucide-react";
+import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -48,10 +49,6 @@ interface LpPosition {
   colorRgb: string; // "r,g,b" tint for the initial dot
   valueUsd: number;
   sharePct: number;
-}
-
-function fmtSol(n: number): string {
-  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 function fmtUsd(n: number): string {
@@ -218,6 +215,7 @@ export function PanelDashboardTab({
    *  we fall back to creator-summary's viewerWallet before reading LPs. */
   walletAddress: string | null;
 }) {
+  const usd = useUsdDisplay();
   const [loading, setLoading] = useState(true);
   const [tokens, setTokens] = useState<CreatorToken[] | null>(null);
   const [tokensError, setTokensError] = useState(false);
@@ -348,7 +346,7 @@ export function PanelDashboardTab({
                   <StatusChip status={t.status} />
                 </div>
                 <div className="truncate text-[10px] text-ink-500 tabular-nums">
-                  ${t.ticker} · {fmtSol(t.tradeVolumeSol)} SOL vol
+                  ${t.ticker} · {usd.compact(t.tradeVolumeSol)} vol
                 </div>
               </div>
               <ShareButton state={shares[t.mint]} onShare={() => void share(t.mint)} />
@@ -385,7 +383,7 @@ export function PanelDashboardTab({
               </span>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[12px] font-bold text-white">
-                  ${p.ticker} / SOL
+                  ${p.ticker} pool
                 </div>
                 <div className="truncate text-[10px] text-ink-500 tabular-nums">
                   {fmtUsd(p.valueUsd)} ·{" "}
