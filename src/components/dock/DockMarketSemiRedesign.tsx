@@ -849,55 +849,12 @@ export function DockMarketSemiRedesign({
             {market.question}
           </span>
         }
-        meta={
-          <>
-            <span className="shrink-0 text-ink-200">
-              {market.displayNumber ?? market.category}
-            </span>
-            {ageLabel && (
-              <>
-                <span className="shrink-0 text-ink-600">·</span>
-                <span
-                  className="shrink-0 text-ink-400"
-                  title={new Date(market.createdAt!).toLocaleString()}
-                >
-                  {ageLabel}
-                </span>
-              </>
-            )}
-            {c.handle && (
-              <>
-                <span className="shrink-0 text-ink-600">·</span>
-                {c.avatarUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={c.avatarUrl}
-                    alt=""
-                    aria-hidden
-                    loading="lazy"
-                    decoding="async"
-                    className="h-[15px] w-[15px] shrink-0 rounded-[4px] bg-ink-900 object-cover"
-                  />
-                ) : null}
-                <span className="truncate text-amber-300" title="Market creator">
-                  @{c.handle}
-                </span>
-              </>
-            )}
-            {creatorBadges != null && creatorBadges.badges.length > 0 && (
-              <BadgeRow badges={creatorBadges.badges} size={14} />
-            )}
-            {/* Closes-in — the market's chip (the token's curve-chip slot). */}
-            <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#232723] bg-ink-900/70 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-300"
-              title={`Closes ${new Date(market.closesAt).toLocaleString()}`}
-              data-testid="dock-semi-market-chip"
-            >
-              <Flame size={11} className="text-green-400" />
-              {closesIn ? `closes ${closesIn}` : "closed"}
-            </span>
-          </>
-        }
+        // Founder (clean-up): no #number · age, no closes chip, and the
+        // creator moved down to the band — the title stands alone up here. An
+        // invisible placeholder keeps the meta line's height so the title
+        // sits exactly where the token's does (top of the 50px band, level
+        // with Follow) instead of sliding to the band's bottom.
+        meta={<span className="invisible select-none">·</span>}
         right={
           <>
             {c.handle && (
@@ -997,10 +954,44 @@ export function DockMarketSemiRedesign({
       {/* ── The band (shared block): YES-probability bar · ⇄ · YES / NO. */}
       <SemiBand
         left={
-          // No bonding / probability bar here (founder: market metrics don't
-          // apply) — the slot stays so the ⇄ + YES/NO cluster keeps the
-          // token band's right-aligned geometry.
-          <div className="ml-5 min-w-0 flex-1" aria-hidden />
+          // The CREATOR lives here (founder: "to the left of the repost
+          // button, in the middle section between the two main bubbles"):
+          // avatar + @handle + badges, in the bonding bar's slot. No
+          // probability bar (market metrics don't apply).
+          <div
+            className="ml-5 flex min-w-0 flex-1 items-center gap-2"
+            data-testid="dock-semi-market-creator"
+            data-fx-creator
+          >
+            {c.handle ? (
+              <>
+                {c.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={c.avatarUrl}
+                    alt=""
+                    aria-hidden
+                    loading="lazy"
+                    decoding="async"
+                    className="h-[26px] w-[26px] shrink-0 rounded-[7px] bg-ink-900 object-cover ring-1 ring-ink-700"
+                  />
+                ) : (
+                  <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px] bg-ink-900 text-[11px] font-extrabold text-ink-300 ring-1 ring-ink-700">
+                    {c.handle[0]?.toUpperCase()}
+                  </span>
+                )}
+                <span
+                  className="truncate text-[13px] font-extrabold text-amber-300"
+                  title={`@${c.handle} created this market`}
+                >
+                  @{c.handle}
+                </span>
+                {creatorBadges != null && creatorBadges.badges.length > 0 && (
+                  <BadgeRow badges={creatorBadges.badges} size={14} />
+                )}
+              </>
+            ) : null}
+          </div>
         }
         right={
           <>
@@ -1079,6 +1070,8 @@ export function DockMarketSemiRedesign({
             market={deckMarket}
             marks={betMarks}
             onBack={() => {}}
+            // The creator sits in the band above (founder) — once, not twice.
+            showCreator={false}
           />
         </div>
 

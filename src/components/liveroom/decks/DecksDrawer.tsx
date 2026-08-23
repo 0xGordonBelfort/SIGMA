@@ -4506,10 +4506,14 @@ export function MarketBetView({
   market,
   marks,
   onBack,
+  showCreator = true,
 }: {
   market: DeckMarket;
   marks: DeckBetMark[];
   onBack: () => void;
+  /** Additive (dock semi Predictions variant): the host shows the creator
+   *  elsewhere (its band) — hide the strip's creator chip. Default on. */
+  showCreator?: boolean;
 }) {
   void onBack; // exits ride the tab icons, the token chart's own way out
   const hue = hueFor(market.id, 220);
@@ -4747,15 +4751,19 @@ export function MarketBetView({
         data-testid="market-bet-strip"
       >
         {/* data-fx-creator: the purchase reward's creator-diamond target. */}
-        <span
-          className="inline-flex min-w-0 items-center gap-1.5"
-          data-fx-creator
-        >
-          <CueAvatar name={market.creator} hue={hue} sizePx={18} />
-          <span className="truncate text-[12px] font-extrabold text-green-300">
-            @{market.creator}
+        {showCreator ? (
+          <span
+            className="inline-flex min-w-0 items-center gap-1.5"
+            data-fx-creator
+          >
+            <CueAvatar name={market.creator} hue={hue} sizePx={18} />
+            <span className="truncate text-[12px] font-extrabold text-green-300">
+              @{market.creator}
+            </span>
           </span>
-        </span>
+        ) : (
+          <span aria-hidden />
+        )}
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
           Yes{" "}
           <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-sky-300">
