@@ -578,7 +578,7 @@ export function DockMarketSemiRedesign({
   }, [closeAll]);
 
   /* ── Tabs: Bets | Traders | Audit ──────────────────────────────────── */
-  const [tab, setTab] = useState<"bets" | "traders" | "audit">("bets");
+  const [tab, setTab] = useState<"positions" | "thesis">("positions");
   const activity = useMarketActivity(market);
   const tradersApi = useTraders(
     isDemo ? null : `/api/prediction-markets/${encodeURIComponent(market.slug)}/traders`
@@ -877,9 +877,8 @@ export function DockMarketSemiRedesign({
       <SemiTabStrip
         tabs={
           [
-            ["bets", "Bets"],
-            ["traders", "Traders"],
-            ["audit", "Audit"],
+            ["positions", "Positions"],
+            ["thesis", "Thesis"],
           ] as const
         }
         active={tab}
@@ -915,30 +914,13 @@ export function DockMarketSemiRedesign({
           </>
         }
       >
-        {tab === "audit" ? (
-          <DockMarketAuditTab
-            market={market}
-            outcomes={localOutcomes}
-            traders={traders.rows}
-            tradersSample={traders.sample}
-          />
-        ) : tab === "traders" ? (
-          <div className="h-full overflow-y-auto px-1.5 py-1" data-testid="dock-semi-market-traders-tab">
-            {traders.rows.length === 0 ? (
-              <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-ink-400">
-                {tradersApi.loading ? "Loading traders…" : "No bets on this market yet."}
-              </div>
-            ) : (
-              traders.rows.slice(0, 24).map((t, i) => (
-                <TraderRowComponent key={t.userId} rank={i + 1} trader={t} />
-              ))
-            )}
-          </div>
+        {tab === "thesis" ? (
+          <DockMarketThesisTab market={market} />
         ) : (
-          <div className="h-full overflow-y-auto px-2 py-1" data-testid="dock-semi-market-bets-tab">
+          <div className="h-full overflow-y-auto px-2 py-1" data-testid="dock-semi-market-positions-tab">
             {activity.length === 0 ? (
               <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-ink-400">
-                No bets on this market yet.
+                No positions on this market yet.
               </div>
             ) : (
               <div className="flex flex-col divide-y divide-white/[0.05]">
@@ -1038,15 +1020,18 @@ export function DockMarketSemiRedesign({
                       aria-pressed={active}
                       data-testid={`dock-semi-market-side-${m.toLowerCase()}`}
                       title={m === "YES" ? "Lightning bolt bets Yes" : "Lightning bolt bets No"}
+                      // The bet surface's EXACT binary colours: YES = its
+                      // #38bdf8 line, NO = its #fb923c line. Armed = the
+                      // colour solid with black type; at rest = the wash.
                       className={cn(
                         SEMI_PAIR_BTN,
                         m === "YES"
                           ? active
-                            ? "bg-green-500/[0.22] text-green-200 ring-1 ring-green-400/50"
-                            : "bg-green-500/[0.09] text-green-300/80 hover:bg-green-500/[0.16] hover:text-green-200"
+                            ? "bg-[#38bdf8] text-black shadow-[0_0_12px_rgba(56,189,248,0.45)]"
+                            : "bg-[#38bdf8]/[0.14] text-[#7dd3fc] hover:bg-[#38bdf8]/[0.24]"
                           : active
-                            ? "bg-orange-500/[0.22] text-orange-200 ring-1 ring-orange-400/50"
-                            : "bg-orange-500/[0.09] text-orange-300/80 hover:bg-orange-500/[0.16] hover:text-orange-200"
+                            ? "bg-[#fb923c] text-black shadow-[0_0_12px_rgba(251,146,60,0.45)]"
+                            : "bg-[#fb923c]/[0.14] text-[#fdba74] hover:bg-[#fb923c]/[0.24]"
                       )}
                     >
                       {m}
@@ -1252,7 +1237,45 @@ export function DockMarketSemiRedesign({
   );
 }
 
-/* ── Audit tab — the binary market's figures ─────────────────────────── */
+/* ── Thesis tab — the creator's case for the market ──────────────────── */
+
+function DockMarketThesisTab({ market }: { market: LivePredictionCardData }) {
+  const demo = isLocalOnlyMarket(market);
+  // REAL: PredictionMarket.description (passed through by /open). Demo
+  // markets carry none — a clearly-labelled sample stands in so the tab is
+  // reviewable; it never prints as the author's words.
+  const thesis = market.description?.trim()
+    ? market.description.trim()
+    : demo
+      ? `${market.question.replace(/\?$/, "")} — the set-up is there: flows, narrative and timing are lining up, and the current ${Math.round(
+          (Number.parseFloat(yesNo(market.outcomes).yes?.currentPrice ?? "0.5") || 0.5) * 100
+        )}¢ Yes price underrates it. Sizing in early, adding on dips.`
+      : null;
+  const closes = new Date(market.closesAt);
+  return (
+    <div
+      className="flex h-full min-h-0 flex-col px-3 py-2"
+      data-testid="dock-semi-market-thesis-tab"
+    >
+      <div className="flex shrink-0 items-center justify-between">
+        <span className="text-[10px] font-extrabold uppercase tracking-wide text-ink-400">
+          {market.createdBy?.username ? `@${market.createdBy.username}'s thesis` : "Thesis"}
+          {demo && thesis ? " · sample" : ""}
+        </span>
+        <span className="text-[10px] font-bold text-ink-500">{market.category}</span>
+      </div>
+      <div className="mt-1 min-h-0 flex-1 overflow-y-auto text-[12.5px] font-semibold leading-snug text-ink-100">
+        {thesis ?? <span className="text-ink-500">No thesis posted yet.</span>}
+      </div>
+      <div className="mt-1 shrink-0 text-[10px] font-bold text-ink-500">
+        Closes {closes.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
+        {market.displayNumber ? ` · ${market.displayNumber}` : ""}
+      </div>
+    </div>
+  );
+}
+
+/* ── Audit tab — the binary market's figures (kept for the σ/review use) ─ */
 
 function DockMarketAuditTab({
   market,

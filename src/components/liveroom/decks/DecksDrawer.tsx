@@ -4747,7 +4747,12 @@ export function MarketBetView({
           terms: the CREATOR leads (founder: "use that area to display the
           creator of the market and prediction metrics"). */}
       <div
-        className="shrink-0 flex items-center justify-between border-t border-white/5 px-3 py-2 tabular-nums"
+        className={cn(
+          "shrink-0 flex items-center border-t border-white/5 py-2 tabular-nums",
+          // Creator hidden (dock semi): the four metrics spread edge to edge
+          // instead of huddling right of an empty slot.
+          showCreator ? "justify-between px-3" : "justify-between px-5"
+        )}
         data-testid="market-bet-strip"
       >
         {/* data-fx-creator: the purchase reward's creator-diamond target. */}
@@ -4761,9 +4766,7 @@ export function MarketBetView({
               @{market.creator}
             </span>
           </span>
-        ) : (
-          <span aria-hidden />
-        )}
+        ) : null}
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
           Yes{" "}
           <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-sky-300">
