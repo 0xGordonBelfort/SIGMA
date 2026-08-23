@@ -5850,6 +5850,8 @@ function DockTokenSemiRedesign({
                 onQuote={() => openRepostQuote(l)}
                 onReact={() => openRepostReact(l)}
                 active={reposted}
+                // Founder r33c: bigger glyph inside the SAME 38px border.
+                iconSize={21}
                 triggerTitle={
                   reposted ? `Reposted $${l.ticker} to your timeline` : "Repost"
                 }

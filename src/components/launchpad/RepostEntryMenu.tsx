@@ -25,6 +25,7 @@ export function RepostEntryMenu({
   triggerClassName,
   active,
   triggerTitle,
+  iconSize = 15,
 }: {
   /** Describes the entry for a11y, e.g. "@nightshade" or "holder #3". */
   label: string;
@@ -41,6 +42,8 @@ export function RepostEntryMenu({
    *  the host's active classes); omit → no pressed semantics. */
   active?: boolean;
   triggerTitle?: string;
+  /** Trigger glyph size; default 15 = the shipped rows. */
+  iconSize?: number;
 }) {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -76,7 +79,7 @@ export function RepostEntryMenu({
           "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 hover:text-emerald-300 hover:bg-white/5 transition"
         }
       >
-        <Repeat2 size={15} />
+        <Repeat2 size={iconSize} />
       </button>
       {mounted &&
         open &&
