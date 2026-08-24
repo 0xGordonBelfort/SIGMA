@@ -1750,7 +1750,7 @@ function DexRowItem({
                   "pointer-events-none absolute inset-0 m-auto rounded-md object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
                   // Founder 2026-08-24: bright tiles −7%; dark tiles full slot.
                   row.chain === "base" || row.chain === "robinhood"
-                    ? "h-[30px] w-[30px]"
+                    ? "h-[28px] w-[28px]"
                     : "h-full w-full"
                 )}
               />
@@ -1836,7 +1836,7 @@ function DexRowItem({
                   // (their luminance reads larger at equal pixels); the dark
                   // tiles keep the full slot.
                   row.chain === "base" || row.chain === "robinhood"
-                    ? "h-[43px] w-[43px]"
+                    ? "h-[41px] w-[41px]"
                     : "h-full w-full"
                 )}
               />
