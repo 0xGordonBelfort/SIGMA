@@ -890,14 +890,24 @@ export function LaunchpadPageLayout({
     setPageDock(isCueDockTab && !fullTakeover && !predictionsV2Open);
     return () => setPageDock(false);
   }, [setPageDock, isCueDockTab, fullTakeover, predictionsV2Open]);
-  // Founder 2026-08-24: while the Predictions TAB fills the page, the
-  // dock must hide its own Predictions module — the same markets twice,
-  // side by side, read as a glitch. Render-time suppression only (the
-  // saved stack is untouched); any other tab restores it.
+  // Founder 2026-08-24 (rule of thumb): the dock never mirrors the tab
+  // the user is already on — the same content twice, side by side,
+  // reads as a glitch. Predictions tab hides the Predictions module,
+  // Creators hides Creator Tokens ("tokens"), Pre-Sales hides
+  // Pre-Sales ("presales"). Render-time suppression only (the saved
+  // stack is untouched); any other tab restores the module.
   useEffect(() => {
-    setHiddenDockModules(isPredictionsTab ? ["predictions"] : []);
+    setHiddenDockModules(
+      isPredictionsTab
+        ? ["predictions"]
+        : activeTab === "creator"
+          ? ["tokens"]
+          : activeTab === "presale"
+            ? ["presales"]
+            : []
+    );
     return () => setHiddenDockModules([]);
-  }, [setHiddenDockModules, isPredictionsTab]);
+  }, [setHiddenDockModules, isPredictionsTab, activeTab]);
 
   // Round 35 (item 4): Spaces from the top-right Live Spaces drawer dock
   // the v2 live room (the id convention LiveSpaceCard uses — streamId
