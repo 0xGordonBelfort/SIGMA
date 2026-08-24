@@ -199,6 +199,7 @@ export const TV2_DEMO_TOKEN: Tv2TokenData = {
     socials: { twitter: "Vibez__Crypto", website: "instagram.com" },
     degen: false,
     degenUntil: null,
+    presaleEndsAt: null,
   },
   creator: {
     wallet: "Bz3f7hK9pQvXw2mSigmaCreatorWa11etXXXXXXXXXXX",

@@ -45,7 +45,25 @@ export const PUMP_MAX = {
    *  mint before the server validates. */
   MIN_TICKER_LENGTH: 3,
   MAX_TICKER_LENGTH: 6,
+
+  /**
+   * Default pre-sale duration (founder 2026-08-24): every raise runs 10
+   * days from its on-chain create — a ~100 SOL/day pace against the
+   * 1,000 SOL graduation target. The indexer stamps
+   * `presaleEndsAt = liveAt + this` when it observes the create; the
+   * semi modal's RAISE ENDS clock counts down to it. The on-chain
+   * deadline + refund-all enforcement is a separate (pre-mainnet)
+   * program change — until it ships this is display + app-layer policy.
+   */
+  PRESALE_DURATION_DAYS: 10,
 } as const;
+
+/** `liveAt + 10 days` — the one place the presale deadline is derived. */
+export function presaleDeadlineFrom(liveAt: Date): Date {
+  return new Date(
+    liveAt.getTime() + PUMP_MAX.PRESALE_DURATION_DAYS * 24 * 60 * 60 * 1000
+  );
+}
 
 export type PumpMaxRevenueMode = "SOL" | "TOKENS";
 

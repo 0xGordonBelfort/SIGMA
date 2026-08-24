@@ -71,6 +71,7 @@ import { DEX_PROGRAM_ID, deriveDexPool } from "../src/lib/solana/dexPrograms";
 import { decodeMarketAccount } from "../src/lib/solana/marketDecode";
 import { runAggregateSweep } from "../src/lib/launchpad/aggregateSweep";
 import { runJanitor } from "../src/lib/launchpad/janitor";
+import { presaleDeadlineFrom } from "../src/lib/pump-max";
 
 const prisma = new PrismaClient();
 
@@ -239,13 +240,20 @@ async function handleMarketCreated(
   // the /api/launchpad/metadata write. We don't want to overwrite
   // the off-chain metadata fields (name, ticker, etc), just patch
   // the on-chain ones.
+  // Pre-sale raises get their 10-day deadline stamped at the SAME
+  // instant the raise opens (founder 2026-08-24) — the RAISE ENDS clock
+  // and the (pending) on-chain refund window both count from here.
+  const now = new Date();
+  const presaleEndsAt =
+    ev.launchType === "pump_max" ? presaleDeadlineFrom(now) : null;
   await prisma.tokenLaunch.upsert({
     where: { mint: ev.mint },
     update: {
       creatorAddress: ev.creator,
       kind: ev.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
       status: "LIVE",
-      liveAt: new Date(),
+      liveAt: now,
+      presaleEndsAt,
       createTxHash: txHash,
     },
     create: {
@@ -253,7 +261,8 @@ async function handleMarketCreated(
       creatorAddress: ev.creator,
       kind: ev.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
       status: "LIVE",
-      liveAt: new Date(),
+      liveAt: now,
+      presaleEndsAt,
       createTxHash: txHash,
       // Default metadata when an on-chain create lands without a
       // prior metadata POST (shouldn't happen in our flow, but the
@@ -302,13 +311,21 @@ async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
       );
       return;
     }
+    // Crash-recovery bootstrap: the create event was missed, so "now" is
+    // the best liveAt we have — the deadline anchors to it the same way
+    // (only for a still-raising pump_max; a finalized one has no window).
+    const bootNow = new Date();
     await prisma.tokenLaunch.create({
       data: {
         mint: ev.mint,
         creatorAddress: snapshot.creator,
         kind: snapshot.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
         status: snapshot.finalized ? "GRADUATED" : "LIVE",
-        liveAt: new Date(),
+        presaleEndsAt:
+          snapshot.launchType === "pump_max" && !snapshot.finalized
+            ? presaleDeadlineFrom(bootNow)
+            : null,
+        liveAt: bootNow,
         name: `Token ${ev.mint.slice(0, 8)}`,
         ticker: "TOKEN",
         tagline: "Bootstrapped from chain",

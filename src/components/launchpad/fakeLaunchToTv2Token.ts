@@ -91,6 +91,7 @@ export function fakeLaunchToTv2Token(l: FakeSigmaLaunch): Tv2TokenData {
     socials: l.socials,
     degen: false,
     degenUntil: null,
+    presaleEndsAt: null,
   };
 
   return {

@@ -57,6 +57,10 @@ export interface LaunchCardData {
    *  Degen launch / not yet armed. The card shows the Degen badge while
    *  `degen` is true and `now < degenUntil`. */
   degenUntil: string | null;
+  /** Pre-sale raise deadline (liveAt + 10 days, stamped by the indexer)
+   *  as an ISO string. null = fair launch, or a presale row from before
+   *  the policy — readers show NO clock rather than inventing one. */
+  presaleEndsAt: string | null;
 }
 
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
@@ -103,6 +107,7 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     socials: socialsObject(row),
     degen: row.degenMode,
     degenUntil: row.degenUntil ? row.degenUntil.toISOString() : null,
+    presaleEndsAt: row.presaleEndsAt ? row.presaleEndsAt.toISOString() : null,
   };
 }
 

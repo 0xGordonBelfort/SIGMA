@@ -65,6 +65,7 @@ function toQuotedLaunch(c: CommunityCardVM): LaunchCardData {
     launchedAt: new Date(Date.now() - c.ageDays * 86_400_000).toISOString(),
     degen: false,
     degenUntil: null,
+    presaleEndsAt: null,
   };
 }
 

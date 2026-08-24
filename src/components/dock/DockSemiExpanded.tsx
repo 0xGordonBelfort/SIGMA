@@ -5272,20 +5272,24 @@ function DockTokenSemiRedesign({
   // (presalePct died with the band's raise bar, r48: the clock lives
   // there now and the wheel computes its own pct.)
   const presaleRaised = token.raisedSol ?? l.raisedSol ?? 0;
-  // Founder 2026-08-24: the band's pre-sale clock. ⚠️ NO deadline exists
-  // in the backend today — the programs enforce none (no Clock read, no
-  // refund path) and TokenLaunch carries no time field — so a REAL
-  // pre-sale gets NO clock until a real presaleEndsAt lands (flagged as
-  // the contract/backend follow-up). Fixtures seed a review window, the
-  // market modal's own pattern (nothing real is clamped or invented).
+  // Founder 2026-08-24: the band's pre-sale clock. REAL pre-sales carry
+  // `presaleEndsAt` now — liveAt + 10 days, stamped by the indexer on
+  // the LIVE transition (PUMP_MAX.PRESALE_DURATION_DAYS) — and the clock
+  // counts to exactly that instant. A real row WITHOUT the field (a
+  // pre-policy raise) still gets NO clock: nothing is invented. Fixtures
+  // seed a review window inside the 10-day policy, the market modal's
+  // own pattern. On-chain deadline + refund-all enforcement remains the
+  // pre-mainnet program follow-up.
   const presaleCloses = useMemo(() => {
-    if (!presale || !fixtureLaunch) return null;
+    if (!presale) return null;
+    if (l.presaleEndsAt) return l.presaleEndsAt;
+    if (!fixtureLaunch) return null;
     let h = 0;
     for (const ch of l.mint) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    const hoursLeft = 6 + (h % 330); // 6h … 336h (≤ 14 days)
+    const hoursLeft = 6 + (h % 234); // 6h … 240h (≤ the 10-day policy)
     return new Date(Date.now() + hoursLeft * 3_600_000).toISOString();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presale, fixtureLaunch, l.mint]);
+  }, [presale, l.presaleEndsAt, fixtureLaunch, l.mint]);
   const creatorIsLive =
     c.handle != null &&
     liveRoomCtl != null &&

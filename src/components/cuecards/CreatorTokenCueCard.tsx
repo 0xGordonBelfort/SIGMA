@@ -103,6 +103,7 @@ export function toQuotedLaunch(
     launchedAt: vm.launchedAt ?? new Date().toISOString(),
     degen: false,
     degenUntil: null,
+    presaleEndsAt: null,
   };
 }
 

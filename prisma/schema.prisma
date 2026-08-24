@@ -2405,6 +2405,13 @@ model TokenLaunch {
   // Timestamp when the create tx confirmed on chain. Null until the
   // indexer flips status → LIVE.
   liveAt         DateTime?
+  // Pre-sale raise deadline — liveAt + PUMP_MAX.PRESALE_DURATION_DAYS
+  // (10 days, founder 2026-08-24). Stamped by the indexer on the LIVE
+  // transition for PUMP_MAX launches only; null for fair launches and
+  // for presale rows that predate the policy (readers treat null as
+  // "no deadline known" and show no clock). Display + app-layer policy
+  // until the program's deadline/refund enforcement ships.
+  presaleEndsAt  DateTime?
   // Auto-finalization timestamp. Null until graduation.
   graduatedAt    DateTime?
   // Signature of the create_pump_max / create_fair_launch tx.

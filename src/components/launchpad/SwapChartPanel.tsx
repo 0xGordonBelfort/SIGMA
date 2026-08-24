@@ -268,6 +268,7 @@ export function SwapChartPanel({
         launchedAt: new Date(0).toISOString(),
         degen: false,
         degenUntil: null,
+        presaleEndsAt: null,
       },
       creator: {
         wallet: pair.seed,
