@@ -1710,13 +1710,14 @@ function MarketBetTicket({
           </div>
         </div>
 
-        {/* BET meta — the token ticket's $TICKER slot. */}
+        {/* POSITION meta — the token ticket's $TICKER slot (founder
+            2026-08-24: "Position", not "Bet"). */}
         <div className="flex items-end justify-between">
           <span
             className="text-[26px] font-black uppercase leading-none tracking-tight text-ink-200"
             data-testid="dock-semi-market-ticket-title"
           >
-            Bet
+            Position
           </span>
           <span className="text-[11px] font-bold text-ink-400">
             Yes {outcomePct(yes)} · No {outcomePct(no)}
@@ -1755,7 +1756,9 @@ function MarketBetTicket({
               : cn(solidOn, isYes ? "hover:bg-[#7dd3fc]" : "hover:bg-[#fdba74]")
           )}
         >
-          {busy ? "Placing bet…" : parimutuel ? `Bet ${side} on-chain` : `Bet ${side}`}
+          {/* Founder 2026-08-24: the buy bar carries the SIDE alone —
+              no "Bet" prefix (the ticket header says POSITION). */}
+          {busy ? "Placing…" : parimutuel ? `${side} on-chain` : side}
         </button>
 
         {/* Stake slider — $0–$15,000, tracked in the side's color. */}
