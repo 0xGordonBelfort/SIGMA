@@ -5965,22 +5965,12 @@ function DockTokenSemiRedesign({
               >
                 {tv2Ago(l.launchedAt).replace(" ago", "")}
               </span>
-              {presale ? (
-                <span
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-400/40 bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-blue-200"
-                  title={
-                    solUsd != null
-                      ? `${presaleUsd(presaleRaised)} of ${presaleUsd(l.graduationSol)} committed to this pre-sale — it graduates to a live curve at 100%.`
-                      : `${presalePct.toFixed(0)}% of the goal committed — it graduates to a live curve at 100%.`
-                  }
-                  data-testid="dock-semi-header-presale"
-                >
-                  <Flame size={11} className="text-blue-300" />
-                  Pre-Sale · {presalePct.toFixed(0)}%
-                </span>
-              ) : (
-                <DockTokenCurveChip token={token} />
-              )}
+              {/* Founder 2026-08-23: the pre-sale flame badge is GONE — the
+                  title area matches the token variant exactly. The curve
+                  chip self-nulls for a presale phase, so this one line IS
+                  the clean shared header. Raise facts live in the wheel,
+                  the raise chart and the bonding band, where they belong. */}
+              <DockTokenCurveChip token={token} />
             </>
           }
           meta={
