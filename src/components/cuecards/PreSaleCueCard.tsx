@@ -3,7 +3,8 @@
 // PreSaleCueCard — the LOCKED grid cue card for a PUMP_MAX pre-sale
 // (V15 grammar): same skeleton as CreatorTokenCueCard with blue accents —
 // PRESALE pill (blue dot) top-right, NO spark (nothing trades yet), and
-// the hero line reads "$N / $M RAISED" (USD-first) instead of MC with the blue
+// the hero line reads "$N RAISED" (USD-first; the /max half dropped —
+// founder 2026-08-24, the % LCD carries fill) instead of MC with the blue
 // 7-seg fill-% LCD right-aligned on that same eyeline (user review
 // 2026-07-16 — moved off the art). Raise figures are REAL
 // (raisedLamports / target); the % is fill progress, round(raised /
@@ -172,8 +173,8 @@ export function PreSaleCueCard({
             <div className="mt-[7px] flex items-center justify-between gap-2">
               <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
                 {cueSolUsd != null
-                  ? `$${Math.round(vm.raisedSol * cueSolUsd).toLocaleString()} / $${Math.round(vm.targetSol * cueSolUsd).toLocaleString()}`
-                  : "— / —"}
+                  ? `$${Math.round(vm.raisedSol * cueSolUsd).toLocaleString()}`
+                  : "—"}
                 <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
                   RAISED
                 </span>
@@ -299,8 +300,8 @@ export function PreSaleCueCard({
       <div className="mt-[7px] flex items-center justify-between gap-2 px-0.5">
         <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
           {cueSolUsd != null
-                  ? `$${Math.round(vm.raisedSol * cueSolUsd).toLocaleString()} / $${Math.round(vm.targetSol * cueSolUsd).toLocaleString()}`
-                  : "— / —"}
+                  ? `$${Math.round(vm.raisedSol * cueSolUsd).toLocaleString()}`
+                  : "—"}
           <span className="ml-1 text-[10px] font-semibold tracking-[0.04em] text-ink-500">
             RAISED
           </span>

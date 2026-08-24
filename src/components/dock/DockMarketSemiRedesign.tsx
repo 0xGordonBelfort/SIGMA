@@ -709,26 +709,48 @@ export function DockMarketSemiRedesign({
     setQuoteOpen(false);
     setCalloutOpen(false);
   }, []);
+  // ⚠️ Close the PEERS directly and functional-toggle ONLY the own state
+  // (the token view's exact discipline). The old `closeAll(); setX(v=>!v)`
+  // batched closeAll's setX(false) FIRST, so the flip always computed
+  // !false=true — the same footer button could open its drawer but never
+  // close it (founder 2026-08-24: tap the button again OR click outside
+  // must always exit).
   const toggleChat = useCallback(() => {
-    closeAll();
+    setSwapOpen(false);
+    setAuditOpen(false);
+    setTradersOpen(false);
+    setQuoteOpen(false);
+    setCalloutOpen(false);
     setChatOpen((v) => !v);
     setChatEverOpen(true);
-  }, [closeAll]);
+  }, []);
   const toggleSwap = useCallback(() => {
-    closeAll();
+    setChatOpen(false);
+    setAuditOpen(false);
+    setTradersOpen(false);
+    setQuoteOpen(false);
+    setCalloutOpen(false);
     setSwapOpen((v) => !v);
     setSwapEverOpen(true);
-  }, [closeAll]);
+  }, []);
   const toggleAudit = useCallback(() => {
-    closeAll();
+    setChatOpen(false);
+    setSwapOpen(false);
+    setTradersOpen(false);
+    setQuoteOpen(false);
+    setCalloutOpen(false);
     setAuditOpen((v) => !v);
     setAuditEverOpen(true);
-  }, [closeAll]);
+  }, []);
   const toggleTraders = useCallback(() => {
-    closeAll();
+    setChatOpen(false);
+    setSwapOpen(false);
+    setAuditOpen(false);
+    setQuoteOpen(false);
+    setCalloutOpen(false);
     setTradersOpen((v) => !v);
     setTradersEverOpen(true);
-  }, [closeAll]);
+  }, []);
 
   /* ── Tabs: Positions | Callouts | Thesis ───────────────────────────── */
   const [tab, setTab] = useState<"positions" | "callouts" | "thesis">("positions");
@@ -961,7 +983,10 @@ export function DockMarketSemiRedesign({
     if (boltBusy) return;
     setArmKey(null);
     if (market.engine === "PARIMUTUEL") {
-      // On-chain market: the wallet-signed sheet owns the bet.
+      // On-chain market: the wallet-signed sheet owns the bet. closeAll
+      // FIRST — without it the ticket slid in over an already-open
+      // drawer (the audit's exclusivity leak).
+      closeAll();
       setSwapOpen(true);
       setSwapEverOpen(true);
       sayBolt("On-chain market — confirm the bet in the ticket.");
