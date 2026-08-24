@@ -4525,6 +4525,7 @@ export function MarketBetView({
   marks,
   onBack,
   showCreator = true,
+  hideEnds = false,
 }: {
   market: DeckMarket;
   marks: DeckBetMark[];
@@ -4532,6 +4533,11 @@ export function MarketBetView({
   /** Additive (dock semi Predictions variant): the host shows the creator
    *  elsewhere (its band) — hide the strip's creator chip. Default on. */
   showCreator?: boolean;
+  /** Additive (founder 2026-08-24, dock semi Predictions variant): the
+   *  band's 7-seg clock + MARKET ENDS tag already state the close — drop
+   *  the strip's redundant bottom-right "Ends" cell. Default off: the
+   *  live-room DEX drawer (no band clock) keeps its cell untouched. */
+  hideEnds?: boolean;
 }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: markSolUsd } = useSolUsd();
@@ -4807,12 +4813,14 @@ export function MarketBetView({
             {fmtCompactUsd(market.volumeUsd)}
           </span>
         </span>
-        <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
-          Ends{" "}
-          <span className="ml-0.5 text-[12.5px] font-extrabold normal-case tracking-normal text-ink-200">
-            {market.closesIn}
+        {!hideEnds && (
+          <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
+            Ends{" "}
+            <span className="ml-0.5 text-[12.5px] font-extrabold normal-case tracking-normal text-ink-200">
+              {market.closesIn}
+            </span>
           </span>
-        </span>
+        )}
       </div>
     </div>
   );

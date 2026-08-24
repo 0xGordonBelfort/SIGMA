@@ -222,6 +222,15 @@ function MarketCountdown({ closesAt }: { closesAt: string }) {
     <BandCountdown
       closesAt={closesAt}
       ariaSubject="market"
+      // Founder 2026-08-24: the pre-sale's tag grammar, in the green.
+      suffix={
+        <span
+          className="ml-1.5 self-center text-[9px] font-extrabold uppercase tracking-[0.14em] text-green-300"
+          data-testid="dock-semi-market-ends-tag"
+        >
+          Market ends
+        </span>
+      }
       testid="dock-semi-market-countdown"
     />
   );
@@ -1342,6 +1351,9 @@ export function DockMarketSemiRedesign({
             onBack={() => {}}
             // The creator sits in the band above (founder) — once, not twice.
             showCreator={false}
+            // The band clock + MARKET ENDS tag state the close (founder
+            // 2026-08-24) — the strip's bottom-right Ends cell is redundant.
+            hideEnds
           />
         </div>
 
