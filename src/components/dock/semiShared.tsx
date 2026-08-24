@@ -682,7 +682,7 @@ export function SemiActionBar({
         onOpenDecks={onDollar}
         // Founder 2026-08-24: the Holo-style hollow money glyph — all
         // three semi modals; live rooms keep their own icons untouched.
-        decksIcon={<HollowDollarIcon size={17} />}
+        decksIcon={<HollowDollarIcon size={22} />}
         decksLabel={dollarLabel}
         // Round 24: the PLUS slot is the creator-audit drawer — a lowercase
         // sigma face (the house Σ glyph treatment, no glow).
