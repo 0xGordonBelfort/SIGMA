@@ -1746,7 +1746,13 @@ function DexRowItem({
                 title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
                 data-testid="dex-row-chain"
                 data-chain={row.chain}
-                className="pointer-events-none absolute inset-0 h-full w-full rounded-md object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0"
+                className={cn(
+                  "pointer-events-none absolute inset-0 m-auto rounded-md object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
+                  // Founder 2026-08-24: bright tiles −7%; dark tiles full slot.
+                  row.chain === "base" || row.chain === "robinhood"
+                    ? "h-[30px] w-[30px]"
+                    : "h-full w-full"
+                )}
               />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
                 <button
@@ -1824,7 +1830,15 @@ function DexRowItem({
                 title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
                 data-testid="dex-row-chain"
                 data-chain={row.chain}
-                className="pointer-events-none absolute inset-0 h-full w-full rounded-lg object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0"
+                className={cn(
+                  "pointer-events-none absolute inset-0 m-auto rounded-lg object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
+                  // Founder 2026-08-24: the two BRIGHT tiles sit 7% smaller
+                  // (their luminance reads larger at equal pixels); the dark
+                  // tiles keep the full slot.
+                  row.chain === "base" || row.chain === "robinhood"
+                    ? "h-[43px] w-[43px]"
+                    : "h-full w-full"
+                )}
               />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
                 <RankStar rank={rank} starred={starred} onActivate={onStar} />
