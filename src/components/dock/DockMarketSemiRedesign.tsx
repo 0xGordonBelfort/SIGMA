@@ -1724,7 +1724,9 @@ function MarketBetTicket({
               setAmount(Math.min(15000, Math.floor(spendable * solUsd)));
               setAmountText(null);
             }}
-            className="text-[16px] font-bold text-[#c9d1c9] transition hover:text-white"
+            // Founder 2026-08-24: a hair lower, and POSITION's black
+            // weight instead of bold.
+            className="translate-y-[2px] text-[16px] font-black text-[#c9d1c9] transition hover:text-white"
           >
             MAX
           </button>
