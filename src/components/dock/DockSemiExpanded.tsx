@@ -5122,15 +5122,20 @@ function DockPresaleRaiseChart({
         className="mt-4 grid shrink-0 grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] px-1"
         data-testid="dock-semi-presale-strip"
       >
+        {/* size="lg" — the SAME twice-as-tall cells every other modal's
+            chart strip draws (ChartSurface passes lg; founder 2026-08-24:
+            "same size as any bottom chart metrics on the other modals"). */}
         <StripStat
           label="Raised"
           value={fmtY(toY(raisedSol))}
           title={usdMode ? `${fmtY(toY(raisedSol))} raised so far` : undefined}
+          size="lg"
         />
         <StripStat
           label="24h Vol"
           value={fmtY(toY(inflow24Sol))}
           title="Contributions over the last day, read off the raise line"
+          size="lg"
         />
         <StripStat
           label="24h"
@@ -5141,6 +5146,7 @@ function DockPresaleRaiseChart({
           }
           tone={change24Pct != null && change24Pct > 0 ? "up" : undefined}
           title="Raise growth over the last day, read off the raise line"
+          size="lg"
         />
       </div>
     </div>
@@ -5183,8 +5189,10 @@ function DockTokenSemiRedesign({
   const c = token.creator;
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
+  // Founder 2026-08-24: pre-sale opens on AUDIT — the raise metrics are
+  // the default read; the tab order follows (Audit · Backers · Callouts).
   const [tab, setTab] = useState<"audit" | "callouts" | "trades" | "backers">(
-    presale ? "backers" : "trades"
+    presale ? "audit" : "trades"
   );
   // The live room's ChartSurface identity row — the launch's OWN figures,
   // nothing fabricated (ChartToken's documented contract).
@@ -6125,10 +6133,11 @@ function DockTokenSemiRedesign({
         <SemiTabStrip
           tabs={
             presale
-              ? ([
+              ? // Founder 2026-08-24: Audit leads (and is the default tab).
+                ([
+                  ["audit", "Audit"],
                   ["backers", "Backers"],
                   ["callouts", "Callouts"],
-                  ["audit", "Audit"],
                 ] as const)
               : ([
                   ["trades", "Trades"],
