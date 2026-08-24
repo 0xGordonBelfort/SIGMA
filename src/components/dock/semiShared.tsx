@@ -20,7 +20,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import {
   Bell,
-  DollarSign,
   Maximize2,
   Megaphone,
   SquareArrowOutUpRight,
@@ -391,6 +390,33 @@ export function SemiDrawer({
   );
 }
 
+/* ── The hollow money glyph (founder 2026-08-24) ─────────────────────── */
+
+/** The footer's money icon, redesigned after X's Holo money mark: a HEAVY
+ *  dollar glyph drawn as OUTLINE ONLY — hollow through the middle. SVG
+ *  text stroked with no fill gives the true letterform contour at any
+ *  size; currentColor so the seat's own idle/hover tones drive it. */
+export function HollowDollarIcon({ size = 17 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden focusable="false">
+      <text
+        x="12"
+        y="12.5"
+        textAnchor="middle"
+        dominantBaseline="central"
+        fontFamily="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+        fontSize="23"
+        fontWeight="900"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.35"
+      >
+        $
+      </text>
+    </svg>
+  );
+}
+
 /* ── The band countdown (shared 7-seg clock) ────────────────────────── */
 
 /** Ticking countdown state — TOTAL hours (founder: "just hours", no day
@@ -654,7 +680,9 @@ export function SemiActionBar({
         onOpenPresale={SEMI_NOOP}
         // Round 19: the far-right slot is the ticket drawer — $ face.
         onOpenDecks={onDollar}
-        decksIcon={<DollarSign size={16} />}
+        // Founder 2026-08-24: the Holo-style hollow money glyph — all
+        // three semi modals; live rooms keep their own icons untouched.
+        decksIcon={<HollowDollarIcon size={17} />}
         decksLabel={dollarLabel}
         // Round 24: the PLUS slot is the creator-audit drawer — a lowercase
         // sigma face (the house Σ glyph treatment, no glow).
