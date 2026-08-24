@@ -718,9 +718,11 @@ export function SigmaTopBar({
               Live Spaces
             </span>
           </button>
+          {/* Founder 2026-08-24: the pulsing halo is GONE from the
+              trigger — the static count badge alone. (The LIVE pills on
+              the bubbles inside the menu keep their pulse.) */}
           {liveSpacesCount > 0 && (
             <span className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex h-[22px] min-w-[22px] items-center justify-center">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-60" aria-hidden />
               <span className="relative inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full bg-green-400 px-1.5 text-[11px] font-extrabold tabular-nums text-black ring-2 ring-ink-900">
                 {liveSpacesCount > 999 ? "999+" : liveSpacesCount}
               </span>
