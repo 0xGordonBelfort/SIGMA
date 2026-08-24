@@ -115,10 +115,9 @@ export function roomToBubble(room: LiveSpaceRoom): LiveSpaceBubbleData {
  *
  *  NOT a control. It renders inside the row's `pointer-events-none` text
  *  column, so it is unclickable by construction — a STATUS chip, in the
- *  same class as the listener count. The "actionable controls go green
- *  rectangle" pass deliberately left it on the neutral white/6 + white/15
- *  ring treatment: turning a label into a button costume would be a lie
- *  about what the user can click. */
+ *  same class as the listener count. BORDERLESS (founder 2026-08-24: the
+ *  bubbles carried too many borders) — a plain tinted wash, no ring;
+ *  still deliberately NOT a button costume. */
 function MetaChip({
   children,
   tone = "neutral",
@@ -129,10 +128,10 @@ function MetaChip({
   return (
     <span
       className={cn(
-        "shrink-0 rounded-full px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide ring-1 ring-inset",
+        "shrink-0 rounded-full px-1.5 py-px text-[9px] font-extrabold uppercase tracking-wide",
         tone === "green"
-          ? "bg-green-400/12 text-green-300 ring-green-400/40"
-          : "bg-white/[0.06] text-ink-200 ring-white/15"
+          ? "bg-green-400/15 text-green-300"
+          : "bg-white/[0.08] text-ink-200"
       )}
     >
       {children}
@@ -170,12 +169,15 @@ export function LiveSpaceBubble({
     // trap in this repo). Both fire the same onJoin.
     <div
       className={cn(
-        "group relative flex w-full items-center rounded-xl border text-left transition",
-        // Charcoal: an ink-950 well on the ink-800 panel surface, lifting to
-        // the ink-700 structural tone on hover.
-        data.featured
-          ? "border-green-400/35 bg-ink-950 hover:border-green-400/60 hover:bg-ink-700/60"
-          : "border-white/10 bg-ink-950 hover:border-ink-600 hover:bg-ink-700/60",
+        "group relative flex w-full items-center rounded-xl text-left transition",
+        // Founder 2026-08-24: BORDERLESS two-tone — the audit tiles' exact
+        // black→charcoal gradient (the drawer's ink-800 shows through the
+        // lighter end) with the hairline inset highlight standing in for
+        // the deleted border. Hover lifts the gradient a step; featured
+        // rows are told apart by the green halo + Creator chip alone, not
+        // a border tint.
+        "bg-gradient-to-b from-black/90 to-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]",
+        "hover:from-black/70 hover:to-black/35",
         dock ? "gap-3 px-3 py-2.5" : "gap-2.5 px-2.5 py-2",
         className
       )}
@@ -247,43 +249,53 @@ export function LiveSpaceBubble({
         </span>
       </span>
 
-      {/* ── HOW MANY — listeners. One word, no media split. ── */}
+      {/* ── RIGHT CLUSTER — listeners + LIVE on one centerline with one
+          fixed gap (founder 2026-08-24: the indicator and the count
+          weren't lining up cleanly as loose siblings). ── */}
       <span
         className={cn(
-          "pointer-events-none relative z-10 inline-flex shrink-0 items-center gap-1 font-bold tabular-nums text-white",
-          dock ? "text-[12px]" : "text-[11.5px]"
+          "relative z-10 flex shrink-0 items-center",
+          dock ? "gap-2.5" : "gap-2"
         )}
       >
-        <Users size={dock ? 12 : 11} className="text-ink-400" />
-        {listeners}
-        <span className="sr-only"> listeners</span>
-      </span>
+        {/* HOW MANY — listeners. One word, no media split. */}
+        <span
+          className={cn(
+            "pointer-events-none inline-flex items-center gap-1 font-bold leading-none tabular-nums text-white",
+            dock ? "text-[12px]" : "text-[11.5px]"
+          )}
+        >
+          <Users size={dock ? 12 : 11} className="text-ink-400" />
+          {listeners}
+          <span className="sr-only"> listeners</span>
+        </span>
 
-      {/* ── THE LIVE BUBBLE — this REPLACED the Join button, so it carries
-          the join: real <button>, own accessible name, own focus ring,
-          keyboard-operable. Not a decorative badge. ── */}
-      <button
-        type="button"
-        onClick={join}
-        aria-label={`Live now — join ${title}, hosted by @${data.hostHandle}`}
-        title={`Join @${data.hostHandle}'s live space`}
-        className={cn(
-          // rounded-md, not rounded-full: it has to trace LivePill's own
-          // corners or the focus ring floats off the control.
-          "relative z-10 shrink-0 rounded-md transition",
-          "hover:scale-[1.06] active:scale-95",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950"
-        )}
-        data-testid="live-space-join"
-      >
-        {/* LivePill, NOT LiveBadge. LivePill is the app's LIVE indicator —
-            black semi-translucent + backdrop-blur, pulsing green dot,
-            "Live" — and its own header calls it the single source of truth
-            so the hero, cards and thumbnail strip all match (7 call sites).
-            LiveBadge is the older hollow green-bordered glowing variant;
-            using it here made this dropdown the odd one out. */}
-        <LivePill size={dock ? "md" : "sm"} />
-      </button>
+        {/* THE LIVE BUBBLE — this REPLACED the Join button, so it carries
+            the join: real <button>, own accessible name, own focus ring,
+            keyboard-operable. Not a decorative badge. */}
+        <button
+          type="button"
+          onClick={join}
+          aria-label={`Live now — join ${title}, hosted by @${data.hostHandle}`}
+          title={`Join @${data.hostHandle}'s live space`}
+          className={cn(
+            // rounded-md, not rounded-full: it has to trace LivePill's own
+            // corners or the focus ring floats off the control.
+            "shrink-0 rounded-md transition",
+            "hover:scale-[1.06] active:scale-95",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950"
+          )}
+          data-testid="live-space-join"
+        >
+          {/* LivePill, NOT LiveBadge. LivePill is the app's LIVE indicator —
+              black semi-translucent + backdrop-blur, pulsing green dot,
+              "Live" — and its own header calls it the single source of truth
+              so the hero, cards and thumbnail strip all match (7 call sites).
+              LiveBadge is the older hollow green-bordered glowing variant;
+              using it here made this dropdown the odd one out. */}
+          <LivePill size={dock ? "md" : "sm"} />
+        </button>
+      </span>
     </div>
   );
 }
