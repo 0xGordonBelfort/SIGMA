@@ -1710,21 +1710,8 @@ function MarketBetTicket({
           </div>
         </div>
 
-        {/* POSITION meta — the token ticket's $TICKER slot (founder
-            2026-08-24: "Position", not "Bet"). */}
-        <div className="flex items-end justify-between">
-          <span
-            className="text-[26px] font-black uppercase leading-none tracking-tight text-ink-200"
-            data-testid="dock-semi-market-ticket-title"
-          >
-            Position
-          </span>
-          <span className="text-[11px] font-bold text-ink-400">
-            Yes {outcomePct(yes)} · No {outcomePct(no)}
-          </span>
-        </div>
-
-        {/* Balance row. */}
+        {/* Balance row — ABOVE the Position line (founder 2026-08-24:
+            the two rows swapped places). */}
         <div className="flex items-center justify-between text-[14px]">
           <span className="text-[#a8b2a8]">
             Balance <span className="font-semibold text-white">{usdLabel}</span>
@@ -1741,6 +1728,20 @@ function MarketBetTicket({
           >
             MAX
           </button>
+        </div>
+
+        {/* POSITION meta — the token ticket's $TICKER slot (founder
+            2026-08-24: "Position", not "Bet"). */}
+        <div className="flex items-end justify-between">
+          <span
+            className="text-[26px] font-black uppercase leading-none tracking-tight text-ink-200"
+            data-testid="dock-semi-market-ticket-title"
+          >
+            Position
+          </span>
+          <span className="text-[11px] font-bold text-ink-400">
+            Yes {outcomePct(yes)} · No {outcomePct(no)}
+          </span>
         </div>
 
         {/* CTA — the token ticket's side-solid button, in the pair. */}
