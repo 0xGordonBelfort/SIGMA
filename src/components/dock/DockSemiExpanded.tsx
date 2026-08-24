@@ -4638,8 +4638,17 @@ function DockAuditTab({
                   and the USD goal floats with the market. Current value
                   rides beside it at the live rate; omitted (not guessed)
                   while the oracle is down. */}
+              {/* Top-left fine print (founder 2026-08-24): where the raise
+                  GOES — the liquidity commitment, said plainly. */}
               <span
-                className="pointer-events-none absolute bottom-0 left-0 text-[8.5px] font-semibold tabular-nums text-ink-600"
+                className="pointer-events-none absolute left-0 top-0 max-w-[240px] text-[9.5px] font-semibold leading-tight text-ink-400"
+                data-testid="dock-semi-audit-liquidity-note"
+              >
+                69% of the raise is locked into Sigma DEX liquidity — LP
+                burned
+              </span>
+              <span
+                className="pointer-events-none absolute bottom-0 left-0 text-[9.5px] font-semibold tabular-nums text-ink-400"
                 data-testid="dock-semi-audit-maxraise"
               >
                 Max raise {goal != null ? goal.toLocaleString("en-US") : "—"} Solana
