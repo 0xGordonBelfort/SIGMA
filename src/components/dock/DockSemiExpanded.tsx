@@ -191,11 +191,8 @@ import {
   // Round 22 — the settings sub-drawer's Back affordance.
   ChevronLeft,
   Clock,
-  DollarSign,
   Droplet,
   Flame,
-  // Round 24 — the creator-audit drawer's diamond listing rows.
-  Gem,
   Globe,
   // Round 42: the creator-token row carries HeaderActionRow's full tile
   // set, which includes Creator Rewards — the one icon the pre-sale row
@@ -204,7 +201,6 @@ import {
   Info,
   HandCoins,
   Link2,
-  Maximize2,
   // 2026-08-06 — the launch bar mirrors the Predictions row slot for slot,
   // which means it carries a 📣 Call.
   Megaphone,
@@ -212,7 +208,6 @@ import {
   MessageCircle,
   Repeat2,
   Send,
-  SquareArrowOutUpRight,
   Star,
   TrendingUp,
   Lock,
@@ -243,8 +238,6 @@ import { cn } from "@/lib/utils";
 import {
   useTradePresets,
   updatePreset,
-  setActivePreset,
-  PRESET_IDS,
 } from "@/lib/launchpad/tradePresets";
 import {
   Tv2TokenProvider,
@@ -397,7 +390,6 @@ import {
   dasAssetToDiamond,
 } from "@/lib/diamonds/onchain/dasClient";
 import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
-import { formatSol } from "@/lib/diamonds/format";
 import type { ChartToken } from "@/components/liveroom/content/ContentSlot";
 // ── Round 12: the live room's Quick Buy bolt, re-instantiated here. The
 // trade stack is imported VERBATIM — "the bolt is a second entry point into
@@ -2066,8 +2058,10 @@ export function StripStat({
    *  live ROOM's overlay strip. Both were measured unchanged after the prop
    *  landed; neither passes it.
    *
-   *  "lg": the DEX (Decks) drawer's IN-FLOW strip under the GREEN LINE chart,
-   *  and nothing else (founder 2026-08-15: "Make the price, 24h volume, and
+   *  "lg": the DEX (Decks) drawer's IN-FLOW strip under the GREEN LINE
+   *  chart, and the pre-sale raise chart's strip (founder 2026-08-24:
+   *  "same size as any bottom chart metrics")
+   *  (founder 2026-08-15: "Make the price, 24h volume, and
    *  holders strip at the bottom of the green chart twice as tall and with
    *  bolder text"). 43.0px against 21.5 — exactly double, measured — with the
    *  label at 10px/800 and the value at 14px/900.
@@ -2704,8 +2698,6 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
  * Pre-Sales and Predictions keep their shipped layouts untouched:
  * DockTokenSemiView delegates here only when the row is NOT a pre-sale.
  * ──────────────────────────────────────────────────────────────────── */
-const SEMI_NOOP = () => {};
-
 /* Quick Buy bolt arm key — the live room's exact mechanism (armKeyFor,
  * NewLiveRoomPreview): the arm is a KEY describing THE TRADE THE NEXT TAP
  * WOULD MAKE, never a boolean. armed is DERIVED by comparing the stored key
@@ -2716,11 +2708,11 @@ const semiArmKeyFor = (
   mint: string | null,
   isAmm: boolean,
   on: boolean,
-  amountSol: number,
+  amountUsd: number,
   mode: "buy" | "sell"
 ): string | null =>
   mint
-    ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountSol}|${mode}`
+    ? `${mint}|${isAmm ? "amm" : "curve"}|${on ? "on" : "off"}|${amountUsd}|${mode}`
     : null;
 
 /* Compact trade-settings view, authored FOR the drawer (founder round 23:
@@ -4531,10 +4523,14 @@ function DockAuditTab({
   presale?: boolean;
   raisedSol?: number | null;
 }) {
-  const { rows, top10Pct, loading: holdersLoading } = useTv2Holders(l.mint);
+  // Pre-sale renders no tiles/split rows — skip both table reads (the
+  // hooks no-op on an empty mint) instead of fetching and discarding.
+  const { rows, top10Pct, loading: holdersLoading } = useTv2Holders(
+    presale ? "" : l.mint
+  );
   const dev = rows.find((r) => r.isDev);
   const { price: auditSolUsd } = useSolUsd();
-  const { stats, loading } = useTv2Trades(l.mint, "24h", 1);
+  const { stats, loading } = useTv2Trades(presale ? "" : l.mint, "24h", 1);
   const totalTrades = stats ? stats.buys + stats.sells : 0;
   const buysPct =
     stats && totalTrades > 0 ? (stats.buys / totalTrades) * 100 : null;
@@ -4554,7 +4550,7 @@ function DockAuditTab({
       label: "Liquidity",
       value: 69,
       tone: "text-green-300",
-      hint: "69% of the supply is locked into the Sigma DEX pool at graduation, together with the full raise.",
+      hint: "69% of the raise is locked into Sigma DEX liquidity at graduation — LP burned. The founder's stated split; matches the fine print above.",
     },
     {
       key: "team",
@@ -4576,7 +4572,7 @@ function DockAuditTab({
     : [
     {
       key: "holders",
-      label: presale ? "Backers" : "Holders",
+      label: "Holders",
       value: l.holders > 0 ? fmtCount(l.holders) : holdersLoading ? "…" : "—",
       hint: "Distinct wallets holding a non-zero balance, counted on-chain.",
     },
@@ -4633,12 +4629,6 @@ function DockAuditTab({
           const pct = goal ? Math.max(0, Math.min(100, (raised / goal) * 100)) : null;
           return (
             <div className="relative flex h-full min-h-0 items-center gap-3">
-              {/* Bottom-left fine print (founder 2026-08-24): the ON-CHAIN
-                  max raise — the one place the SOL figure is deliberately
-                  disclosed, because the program's target IS fixed in SOL
-                  and the USD goal floats with the market. Current value
-                  rides beside it at the live rate; omitted (not guessed)
-                  while the oracle is down. */}
               {/* Top-left fine print (founder 2026-08-24): where the raise
                   GOES — the liquidity commitment, said plainly. */}
               <span
@@ -4648,6 +4638,12 @@ function DockAuditTab({
                 69% of the raise is locked into Sigma DEX liquidity — LP
                 burned
               </span>
+              {/* Bottom-left fine print (founder 2026-08-24): the ON-CHAIN
+                  max raise — the one place the SOL figure is deliberately
+                  disclosed, because the program's target IS fixed in SOL
+                  and the USD goal floats with the market. Current value
+                  rides beside it at the live rate; omitted (not guessed)
+                  while the oracle is down. */}
               <span
                 className="pointer-events-none absolute bottom-0 left-0 text-[9.5px] font-semibold tabular-nums text-ink-400"
                 data-testid="dock-semi-audit-maxraise"
@@ -5052,11 +5048,11 @@ function DockPresaleRaiseChart({
           style={{ textShadow: "0 0 8px rgba(96,165,250,0.5)" }}
           title={
             usdMode
-              ? `${fmtY(maxY)} raised so far`
+              ? `${fmtY(toY(raisedSol))} raised so far`
               : "USD pricing unavailable right now — figures return with the price feed."
           }
         >
-          {usdMode ? `${fmtY(maxY)} raised` : "— raised"}
+          {usdMode ? `${fmtY(toY(raisedSol))} raised` : "— raised"}
         </span>
       </div>
       {/* Plot — SVG stretches to the box; labels are HTML so nothing skews. */}
@@ -5188,12 +5184,14 @@ function DockTokenSemiRedesign({
   token: Tv2TokenData;
   onExpand: () => void;
   onClose?: () => void;
-  /** PRE-SALE variant (founder 2026-08-22): the SAME locked layout with the
-   *  pre-sale's own metrics and actions — Backers | Callouts | Audit tabs,
-   *  the raise bar (blue) in the band, CONTRIBUTE as the bolt's only
-   *  direction, the raise card in the chart slot, "backers" on the board.
-   *  Everything else — banner, avatar, LIVE, bell, Follow, share, chat,
-   *  ticket (TradePanel's Contribute), σ audit, footer — is identical. */
+  /** PRE-SALE variant (founder 2026-08-22, evolved through r48): the SAME
+   *  locked layout with the pre-sale's own metrics and actions — Audit ·
+   *  Backers · Callouts tabs (Audit default), the blue RAISE-ENDS clock in
+   *  the band (the raise bar died in r48), CONTRIBUTE armed off the bolt,
+   *  the raise chart in the chart slot, "backers" on the board. Everything
+   *  else — banner, avatar, LIVE, bell, Follow, share, chat (frat/comments
+   *  branching), ticket (TradePanel's Contribute), σ audit, footer — is
+   *  identical. */
   presale?: boolean;
 }) {
   const l = token.launch;
@@ -5854,6 +5852,7 @@ function DockTokenSemiRedesign({
     setTradeSettingsOpen(false);
     setAuditOpen(false);
     setHoldersOpen(false);
+    setCallOpen(false);
     setChatOpen((v) => !v);
     setChatEverOpen(true);
   }, []);
@@ -5865,6 +5864,7 @@ function DockTokenSemiRedesign({
     setChatOpen(false);
     setAuditOpen(false);
     setHoldersOpen(false);
+    setCallOpen(false);
     setSwapOpen((v) => !v);
     setTradeSettingsOpen(false);
     setSwapEverOpen(true);
@@ -5878,6 +5878,7 @@ function DockTokenSemiRedesign({
     setSwapOpen(false);
     setTradeSettingsOpen(false);
     setHoldersOpen(false);
+    setCallOpen(false);
     setAuditOpen((v) => !v);
     setAuditEverOpen(true);
   }, []);
@@ -5894,14 +5895,13 @@ function DockTokenSemiRedesign({
     setSwapOpen(false);
     setTradeSettingsOpen(false);
     setAuditOpen(false);
+    setCallOpen(false);
     setHoldersOpen((v) => !v);
     setHoldersEverOpen(true);
   }, []);
   // Quick-populate row (founder round 20): 50/100/250/500 — ADDITIVE
   // stacking via TradePanel's populate seam (500, 500 again → \$1000…).
   const tradeFillKey = useRef(0);
-  // The ticket's display unit, reported by TradePanel's toggle — flips the
-  // quick-populate row between USD (50/100/250/500) and SOL (0.5/1/2/5).
   const [tradeFill, setTradeFill] = useState<{
     add: number;
     key: number;
@@ -6020,7 +6020,9 @@ function DockTokenSemiRedesign({
     : realGateBlocked;
   const [chatHeldRaw, setChatHeldRaw] = useState<bigint | null>(null);
   useEffect(() => {
-    if (!chatEverOpen || chatIsFixture) return;
+    // Pre-sale chat is the frat/comments branching — no hold gate, so
+    // never spend the RPC read on it.
+    if (!chatEverOpen || chatIsFixture || presale) return;
     let cancelled = false;
     (async () => {
       try {
@@ -6038,11 +6040,11 @@ function DockTokenSemiRedesign({
     return () => {
       cancelled = true;
     };
-  }, [chatEverOpen, chatIsFixture, l.mint]);
+  }, [chatEverOpen, chatIsFixture, presale, l.mint]);
   const chatHoldsOk = chatIsFixture
     ? tradeMarks.some((m) => m.side === "buy")
     : (chatHeldRaw ?? 0n) > 0n;
-  const chatWall = chatGated && !(chatHoldsOk && following);
+  const chatWall = !presale && chatGated && !(chatHoldsOk && following);
 
   return (
     <Tv2TokenProvider value={token}>
@@ -6329,21 +6331,17 @@ function DockTokenSemiRedesign({
                 }
                 barClassName="rounded-full h-[11px] border-transparent bg-[#242824]"
                 fillStyle={
-                  presale
+                  // Token branch only — the presale arm of the band mounts
+                  // the clock (r48), never this bar.
+                  l.phase === "graduated"
                     ? {
-                        // The pre-sale's blue (PresaleProgressRing's tone).
                         background:
-                          "linear-gradient(90deg, #1d4ed8 0%, #3b82f6 60%, #93c5fd 100%)",
+                          "linear-gradient(90deg, #a16207 0%, #eab308 55%, #fde047 100%)",
                       }
-                    : l.phase === "graduated"
-                      ? {
-                          background:
-                            "linear-gradient(90deg, #a16207 0%, #eab308 55%, #fde047 100%)",
-                        }
-                      : {
-                          background:
-                            "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
-                        }
+                    : {
+                        background:
+                          "linear-gradient(90deg, #255a3b 0%, #46c179 60%, #86efac 100%)",
+                      }
                 }
               />
             </div>
@@ -6369,6 +6367,12 @@ function DockTokenSemiRedesign({
                 type="button"
                 onClick={() => {
                   if (callCooldown > 0) return;
+                  // Drawer exclusivity — the callout composer is a peer.
+                  setChatOpen(false);
+                  setSwapOpen(false);
+                  setAuditOpen(false);
+                  setHoldersOpen(false);
+                  setTradeSettingsOpen(false);
                   setCallOpen(true);
                 }}
                 disabled={callCooldown > 0}
@@ -6503,10 +6507,6 @@ function DockTokenSemiRedesign({
               tradeMarks={tradeMarks.length ? tradeMarks : undefined}
             />
           )}
-          {/* ── Trade-settings sub-drawer (founder round 22) — the gear's
-                 Transaction Priority / Slippage form as a SECOND drawer over
-                 the trade drawer: same shell, same 320ms slide. ← Back
-                 returns to the ticket (the trade drawer stays beneath). */}
           {/* 📣 Call — THE shared callout drawer (founder 2026-08-23):
                  a bottom slide-up like every drawer, never a modal; the
                  same component the prediction modal mounts. */}
@@ -6518,6 +6518,10 @@ function DockTokenSemiRedesign({
             busy={callBusy}
             onSubmit={submitBandCall}
           />
+          {/* ── Trade-settings sub-drawer (founder round 22) — the gear's
+                 Transaction Priority / Slippage form as a SECOND drawer over
+                 the trade drawer: same shell, same 320ms slide. ← Back
+                 returns to the ticket (the trade drawer stays beneath). */}
           <SemiDrawer open={tradeSettingsOpen} testid="dock-semi-trade-settings" z={35}>
               <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
                 <button
@@ -6597,7 +6601,9 @@ function DockTokenSemiRedesign({
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
                 <div className="min-w-0 flex-1 leading-tight">
                   <div className="truncate text-[13px] font-extrabold text-white">
-                    {l.name}
+                    {/* A frat-founding creator's pre-sale chat IS the frat
+                        room — title it so (the market drawer's rule). */}
+                    {presale && presaleFrat ? presaleFrat.name : l.name}
                   </div>
                   <div className="truncate text-[10.5px] font-bold text-ink-400">
                     {presale
@@ -6878,6 +6884,12 @@ export function DockTokenSemiView({
   if (!isPresale || redesignPresale) {
     return (
       <DockTokenSemiRedesign
+        // Keyed by MINT: the host mounts this view un-keyed at a fixed
+        // slot, so a token switch would otherwise RECONCILE and carry
+        // per-token state (session marks, following, reposted, remind,
+        // open drawers) from token A into token B. A remount per mint
+        // resets all of it — the review's cross-token-leak fix.
+        key={token.launch.mint}
         token={token}
         onExpand={onExpand}
         onClose={onClose}

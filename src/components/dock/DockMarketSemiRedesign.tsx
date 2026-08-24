@@ -38,7 +38,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Flame, Heart, Megaphone, PictureInPicture2, Quote, Repeat2, X } from "lucide-react";
+import { Heart, Megaphone, PictureInPicture2, Quote, Repeat2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -60,7 +60,6 @@ import {
 } from "@/components/launchpad/tradeViewV2/tokenContext";
 import { RepostEntryMenu } from "@/components/launchpad/RepostEntryMenu";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
-import { SplitRow } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import {
   RoomLeaderboardPanel,
   type RoomLeaderRow,
@@ -75,7 +74,6 @@ import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { CalloutsList, type CalloutRow } from "@/components/launchpad/CalloutsList";
 import {
   InlineTrade,
-  TraderRowComponent,
   useTraders,
   type TraderRow,
 } from "@/components/prediction-markets/PredictionPageRightRail";
@@ -111,7 +109,6 @@ import {
   DockFollowSubscribeButton,
   auditCompact,
   auditRng,
-  fmtUntil,
   outcomePct,
   useCreatorBadgesProbe,
   HandleBadges,
@@ -179,8 +176,6 @@ function marketToDeckMarket(m: LivePredictionCardData, outcomes: LivePredictionC
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
 
-
-/** Time left until the market closes, ticking — "117d" + HH:MM:SS. */
 
 /** The band's countdown — big, green, bold, borderless: the cue cards' own
  *  7-seg LCD (SevenSegLCD, lit green + glow), HHH:MM:SS in TOTAL hours.
@@ -479,11 +474,13 @@ export function DockMarketSemiRedesign({
   const [localOutcomes, setLocalOutcomes] = useState(market.outcomes);
   useEffect(() => {
     setLocalOutcomes(market.outcomes);
+    // Optimistic calls are THIS market's — never carried to the next
+    // (the localOutcomes reset's own rule).
+    setPostedCalls([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [market.id]);
   const { yes, no } = yesNo(localOutcomes);
   const yesPrice = priceOf(yes);
-  const closesIn = fmtUntil(market.closesAt);
   // The room's DeckMarket view of this market (re-derived as prices move) +
   // the bolt's bets as the surface's marks.
   const deckMarket = useMemo(
@@ -725,7 +722,7 @@ export function DockMarketSemiRedesign({
     setTradersEverOpen(true);
   }, [closeAll]);
 
-  /* ── Tabs: Bets | Traders | Audit ──────────────────────────────────── */
+  /* ── Tabs: Positions | Callouts | Thesis ───────────────────────────── */
   const [tab, setTab] = useState<"positions" | "callouts" | "thesis">("positions");
   const activity = useMarketActivity(market);
   const tradersApi = useTraders(
@@ -951,8 +948,6 @@ export function DockMarketSemiRedesign({
       setBoltBusy(false);
     }
   };
-
-  const ageLabel = market.createdAt ? tv2Ago(market.createdAt).replace(" ago", "") : null;
 
   return (
     <div
@@ -1541,7 +1536,9 @@ export function DockMarketSemiRedesign({
         boltRef={boltRef}
       />
       <SemiOutsideCatcher
-        open={swapOpen || chatOpen || auditOpen || tradersOpen || quoteOpen}
+        open={
+          swapOpen || chatOpen || auditOpen || tradersOpen || quoteOpen || calloutOpen
+        }
         onClose={closeAll}
       />
       <SemiBoltNotice notice={boltNotice} />
@@ -1784,115 +1781,6 @@ function DockMarketThesisTab({ market }: { market: LivePredictionCardData }) {
 }
 
 /* ── Audit tab — the binary market's figures (kept for the σ/review use) ─ */
-
-function DockMarketAuditTab({
-  market,
-  outcomes,
-  traders,
-  tradersSample,
-}: {
-  market: LivePredictionCardData;
-  outcomes: LivePredictionCardOutcome[];
-  traders: TraderRow[];
-  tradersSample: boolean;
-}) {
-  const { yes, no } = yesNo(outcomes);
-  const yesP = priceOf(yes);
-  const noP = priceOf(no);
-  const closesIn = fmtUntil(market.closesAt);
-  const vol = Number.parseFloat(market.volumeUsdc);
-  // Liquidity: the AMM pool figure when the payload carries it, else the
-  // on-chain pools (parimutuel, base units); "—" otherwise.
-  const poolYes = market.poolYesRaw != null ? Number(market.poolYesRaw) : null;
-  const poolNo = market.poolNoRaw != null ? Number(market.poolNoRaw) : null;
-  const unit = market.currency === "SOL" ? 1e9 : 1e6;
-  const liquidity =
-    market.liquidityUsdc != null
-      ? usd(market.liquidityUsdc)
-      : poolYes != null && poolNo != null && poolYes + poolNo > 0
-        ? `${auditCompact((poolYes + poolNo) / unit)} ${market.currency ?? ""}`.trim()
-        : "—";
-  // YES / NO stake + bettor splits from the per-market leaderboard
-  // (REAL rows aggregate real stake; sample rows are labelled).
-  const yesStake = traders.filter((t) => t.side === "YES").reduce((a, t) => a + (Number.parseFloat(t.stakeUsdc) || 0), 0);
-  const noStake = traders.filter((t) => t.side === "NO").reduce((a, t) => a + (Number.parseFloat(t.stakeUsdc) || 0), 0);
-  const yesN = traders.filter((t) => t.side === "YES").length;
-  const noN = traders.filter((t) => t.side === "NO").length;
-  const haveTraders = traders.length > 0;
-  const tiles = [
-    {
-      key: "volume",
-      label: "Volume",
-      value: usd(Number.isFinite(vol) ? vol : null),
-      hint: "Total stake traded on this market.",
-    },
-    {
-      key: "liquidity",
-      label: "Liquidity",
-      value: liquidity,
-      hint: "Pool depth backing the odds.",
-    },
-    {
-      key: "closes",
-      label: "Closes",
-      value: closesIn ?? "closed",
-      hint: `Closes ${new Date(market.closesAt).toLocaleString()}`,
-    },
-  ];
-  return (
-    <div
-      className="flex h-full min-h-0 flex-col justify-between px-2.5 py-2"
-      data-testid="dock-semi-market-audit-tab"
-    >
-      <div className="grid shrink-0 grid-cols-3 gap-1.5">
-        {tiles.map((a) => (
-          <div
-            key={a.key}
-            title={a.hint}
-            className="flex h-[38px] flex-col items-center justify-center rounded-lg bg-gradient-to-b from-black/90 to-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
-            data-testid={`dock-semi-market-tile-${a.key}`}
-          >
-            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide leading-none text-ink-400">
-              {a.label}
-            </div>
-            <div className="mt-1 text-[13px] font-extrabold leading-none tabular-nums text-white">
-              {a.value}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="space-y-1.5" title={tradersSample ? "Sample figures (demo market)" : "Live figures"}>
-        <SplitRow
-          compact
-          leftVal={outcomePct(yes)}
-          leftLabel="yes"
-          rightVal={outcomePct(no)}
-          rightLabel="no"
-          leftPct={yesP != null ? yesP * 100 : 0}
-          unknown={yesP == null || noP == null}
-        />
-        <SplitRow
-          compact
-          leftVal={haveTraders ? usd(yesStake) : "—"}
-          leftLabel="yes stake"
-          rightVal={haveTraders ? usd(noStake) : "—"}
-          rightLabel="no stake"
-          leftPct={yesStake + noStake > 0 ? (yesStake / (yesStake + noStake)) * 100 : 0}
-          unknown={!haveTraders || yesStake + noStake === 0}
-        />
-        <SplitRow
-          compact
-          leftVal={haveTraders ? String(yesN) : "—"}
-          leftLabel="yes bettors"
-          rightVal={haveTraders ? String(noN) : "—"}
-          rightLabel="no bettors"
-          leftPct={yesN + noN > 0 ? (yesN / (yesN + noN)) * 100 : 0}
-          unknown={!haveTraders}
-        />
-      </div>
-    </div>
-  );
-}
 
 /* ── Traders drawer — the Frats leaderboard of this market's bettors ──── */
 

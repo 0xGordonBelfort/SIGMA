@@ -12,7 +12,9 @@
 // closely as possible" is enforced rather than approximated.
 //
 // Rules:
-//   • No data hooks in here — blocks take ReactNodes / handlers only.
+//   • No DATA hooks in here — blocks take ReactNodes / handlers only.
+//     (Local UI state is fine and present: the callout drawer's draft
+//     text and the band countdown's ticking clock. Fetching is not.)
 //   • Changing a block changes all three variants: that is the point.
 //   • Variant-specific chrome (chart, lists, tickets, bolt logic) stays in
 //     the variant files.
@@ -354,7 +356,8 @@ export function SemiChartBox({ children }: { children: ReactNode }) {
 
 /** A bottom drawer over the chart: the room ChatDrawer's slide, verbatim
  *  (320ms cubic-bezier, inert + pointer-events gating). z 30 = the four
- *  peers; z 35 = a sub-drawer over one of them (trade settings). */
+ *  peers; z 35 = a layer over them (trade settings, the quote composer,
+ *  and the shared callout drawer). */
 export function SemiDrawer({
   open,
   testid,
@@ -396,7 +399,7 @@ export function SemiDrawer({
  *  dollar glyph drawn as OUTLINE ONLY — hollow through the middle. SVG
  *  text stroked with no fill gives the true letterform contour at any
  *  size; currentColor so the seat's own idle/hover tones drive it. */
-export function HollowDollarIcon({ size = 17 }: { size?: number }) {
+export function HollowDollarIcon({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden focusable="false">
       <text
@@ -462,7 +465,8 @@ export function BandCountdown({
   /** "market" / "pre-sale" — the accessible sentence's subject. */
   ariaSubject?: string;
   /** Rendered right AFTER the digits (founder 2026-08-24: the pre-sale's
-   *  small blue "RAISE ENDS" tag). Absent → the clock alone, unchanged. */
+   *  blue "RAISE ENDS" / the market's green "MARKET ENDS" caps tag).
+   *  Absent → the clock alone, unchanged. */
   suffix?: ReactNode;
   testid?: string;
 }) {

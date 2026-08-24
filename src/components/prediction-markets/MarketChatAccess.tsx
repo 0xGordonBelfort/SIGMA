@@ -11,10 +11,11 @@
 //                         the same room /sq mounts) behind a JOIN wall —
 //                         and behind the founder's SUBSCRIBE paywall first
 //                         when the frat is subscriberGated.
-//   creator has NO Frat → the market's plain COMMENT section — the same
-//                         ChatRoom engine on roomKey `m-<marketId>`, so the
-//                         timeline bubble and the modal read/write ONE room
-//                         and stay in sync.
+//   creator has NO Frat → the subject's plain COMMENT section — the same
+//                         ChatRoom engine on the subject's comments key
+//                         (`m-<marketId>` for markets, `c-<mint>` for a
+//                         pre-sale), so the timeline and the modal
+//                         read/write ONE room and stay in sync.
 //
 // Honesty: frat membership + the subscriber grant are demo/local today
 // (localStorage, the community-join key pattern) — no frats API exists yet;
@@ -207,6 +208,11 @@ const marketChatSubject = (m: LivePredictionCardData): CreatorChatSubject => ({
 /* ── The comment branch: ONE room per subject, every surface in sync ───── */
 
 function CommentsRoom({ subject }: { subject: CreatorChatSubject }) {
+  // DELIBERATE: no joinGate — comments are open (the prediction grammar,
+  // founder-approved). A pre-sale's c-<mint> key shares the community
+  // room, whose OTHER mounts keep their join ritual; the comments door
+  // is simply the ungated one. Server-side rules land with the real
+  // room API.
   const creator = subject.creatorHandle;
   // The community chat's cast recipe: creator voice first, then personas.
   const cast = useMemo<ChatAuthorVM[]>(() => {
