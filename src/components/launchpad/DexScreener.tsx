@@ -2670,8 +2670,8 @@ export function DexScreener({
             className={cn(
               "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline-none",
               liqHidden
-                ? "border border-ink-700 bg-ink-800 text-ink-200 hover:-translate-y-0.5 hover:border-green-400/50 hover:bg-green-400/10 hover:text-green-300 active:scale-[0.96] focus-visible:border-green-400/50"
-                : "pointer-events-none border border-transparent text-ink-200 opacity-0 focus-visible:border-green-400/50 focus-visible:bg-green-400/10 focus-visible:text-green-300 focus-visible:opacity-100"
+                ? "border border-sky-400/40 bg-sky-500/15 text-sky-300 hover:-translate-y-0.5 hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:border-sky-400/70"
+                : "pointer-events-none border border-transparent text-sky-300 opacity-0 focus-visible:border-sky-400/70 focus-visible:bg-sky-500/15 focus-visible:text-sky-200 focus-visible:opacity-100"
             )}
           >
             <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
@@ -2747,7 +2747,7 @@ export function DexScreener({
                 // button in the far-left cluster's reserved 40px slot.
                 tabIndex={-1}
                 style={liqHidden ? { visibility: "hidden" } : undefined}
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-ink-200 transition hover:-translate-y-0.5 hover:border-green-400/50 hover:bg-green-400/10 hover:text-green-300 active:scale-[0.96]"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96]"
               >
                 <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
               </button>
