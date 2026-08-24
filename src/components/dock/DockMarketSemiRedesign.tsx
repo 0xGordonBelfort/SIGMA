@@ -73,7 +73,6 @@ import {
 import { TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
 import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { CalloutsList, type CalloutRow } from "@/components/launchpad/CalloutsList";
-import { SevenSegLCD } from "@/components/cuecards/SevenSegLCD";
 import {
   InlineTrade,
   TraderRowComponent,
@@ -129,6 +128,7 @@ import {
   SemiBannerHeader,
   SemiBoltNotice,
   SemiChartBox,
+  BandCountdown,
   SemiCalloutDrawer,
   SemiDrawer,
   SemiOutsideCatcher,
@@ -181,21 +181,6 @@ function marketToDeckMarket(m: LivePredictionCardData, outcomes: LivePredictionC
 
 
 /** Time left until the market closes, ticking — "117d" + HH:MM:SS. */
-function useCountdown(closesAt: string) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, []);
-  const ms = Math.max(0, new Date(closesAt).getTime() - now);
-  // Founder: "just hours" — the hour field runs as TOTAL hours (no day
-  // roll-over): 117 days reads 2831:59:45, not 117d 23:59:45.
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.floor((ms % 3_600_000) / 60_000);
-  const sec = Math.floor((ms % 60_000) / 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return { ms, hours: h, clock: `${pad(h)}:${pad(m)}:${pad(sec)}`, closed: ms <= 0 };
-}
 
 /** The band's countdown — big, green, bold, borderless: the cue cards' own
  *  7-seg LCD (SevenSegLCD, lit green + glow), HHH:MM:SS in TOTAL hours.
@@ -230,21 +215,15 @@ function fmtEndsIn(closesAt: string): string {
 }
 
 function MarketCountdown({ closesAt }: { closesAt: string }) {
-  const { hours, clock, closed } = useCountdown(closesAt);
+  // Now the SHARED BandCountdown (semiShared) — extracted so the pre-sale
+  // band ticks the exact same clock (blue there, founder 2026-08-24).
+  // Defaults reproduce this green render byte-for-byte.
   return (
-    <div
-      className="flex shrink-0 items-center gap-1.5"
-      title={closed ? "This market has closed" : `Closes ${new Date(closesAt).toLocaleString()}`}
-      data-testid="dock-semi-market-countdown"
-      aria-label={closed ? "Market closed" : `${hours} hours ${clock.slice(clock.indexOf(":") + 1)} until this market closes`}
-      style={{ filter: "drop-shadow(0 0 8px rgba(74,222,128,.45)) drop-shadow(0 1px 3px rgba(0,0,0,.8))" }}
-    >
-      {closed ? (
-        <span className="text-[14px] font-black uppercase tracking-wider text-green-300">Closed</span>
-      ) : (
-        <SevenSegLCD value={clock} color="rgba(74,222,128,.95)" height={22} />
-      )}
-    </div>
+    <BandCountdown
+      closesAt={closesAt}
+      ariaSubject="market"
+      testid="dock-semi-market-countdown"
+    />
   );
 }
 

@@ -325,6 +325,7 @@ import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import {
   ExpandButton,
   SemiActionBar,
+  BandCountdown,
   SemiBand,
   SemiBannerHeader,
   SemiBoltNotice,
@@ -5286,6 +5287,20 @@ function DockTokenSemiRedesign({
     l.graduationSol > 0
       ? Math.max(0, Math.min(100, (presaleRaised / l.graduationSol) * 100))
       : 0;
+  // Founder 2026-08-24: the band's pre-sale clock. ⚠️ NO deadline exists
+  // in the backend today — the programs enforce none (no Clock read, no
+  // refund path) and TokenLaunch carries no time field — so a REAL
+  // pre-sale gets NO clock until a real presaleEndsAt lands (flagged as
+  // the contract/backend follow-up). Fixtures seed a review window, the
+  // market modal's own pattern (nothing real is clamped or invented).
+  const presaleCloses = useMemo(() => {
+    if (!presale || !fixtureLaunch) return null;
+    let h = 0;
+    for (const ch of l.mint) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const hoursLeft = 6 + (h % 330); // 6h … 336h (≤ 14 days)
+    return new Date(Date.now() + hoursLeft * 3_600_000).toISOString();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presale, fixtureLaunch, l.mint]);
   const creatorIsLive =
     c.handle != null &&
     liveRoomCtl != null &&
@@ -6254,6 +6269,31 @@ function DockTokenSemiRedesign({
                   (round 17). Skins are BondingBar's verbatim: green curve
                   fill with the live %, gold full bar + real ATH value once
                   graduated (never a fabricated high). */}
+          {presale ? (
+            /* Founder 2026-08-24: the raise bar is GONE from the band —
+               the prediction modal's 7-seg clock ticks here instead, in
+               the pre-sale BLUE. Fixture windows are seeded (review
+               realism); a real pre-sale has NO backend deadline yet, so
+               the slot stays empty rather than counting to an invented
+               close. Raise progress still lives in the Audit wheel + the
+               raise chart. */
+            <div
+              className="ml-[25px] flex min-w-0 flex-1 items-center"
+              data-testid="dock-semi-presale-clock-slot"
+            >
+              {presaleCloses && (
+                <BandCountdown
+                  closesAt={presaleCloses}
+                  color="rgba(96,165,250,.95)"
+                  glow="rgba(59,130,246,.45)"
+                  ariaSubject="pre-sale"
+                  closedClassName="text-[14px] font-black uppercase tracking-wider text-blue-300"
+                  title={`Pre-sale window ends ${new Date(presaleCloses).toLocaleString()}`}
+                  testid="dock-semi-presale-countdown"
+                />
+              )}
+            </div>
+          ) : (
           <div
             // 25px off the band's left edge (round 17's 20px + the founder's
             // +5, 2026-08-23).
@@ -6265,9 +6305,7 @@ function DockTokenSemiRedesign({
                 seed={l.mint}
                 metrics={null}
                 progress={
-                  presale
-                    ? presalePct
-                    : l.phase === "graduated"
+                  l.phase === "graduated"
                       ? 100
                       : bondingPctOf(l)
                 }
@@ -6311,6 +6349,7 @@ function DockTokenSemiRedesign({
               </span>
             )}
           </div>
+          )}
             </>
           }
           right={

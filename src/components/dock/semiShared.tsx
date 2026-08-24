@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { LiveActionBar } from "@/components/liveroom/chrome/LiveActionBar";
+import { SevenSegLCD } from "@/components/cuecards/SevenSegLCD";
 
 /* ── Shared chrome tokens ───────────────────────────────────────────── */
 
@@ -386,6 +387,79 @@ export function SemiDrawer({
       >
         {children}
       </div>
+    </div>
+  );
+}
+
+/* ── The band countdown (shared 7-seg clock) ────────────────────────── */
+
+/** Ticking countdown state — TOTAL hours (founder: "just hours", no day
+ *  roll-over): 117 days reads 2831:59:45. Extracted verbatim from the
+ *  prediction modal so the pre-sale band ticks the exact same clock. */
+export function useBandCountdown(closesAt: string) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const ms = Math.max(0, new Date(closesAt).getTime() - now);
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const sec = Math.floor((ms % 60_000) / 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return { ms, hours: h, clock: `${pad(h)}:${pad(m)}:${pad(sec)}`, closed: ms <= 0 };
+}
+
+/** The band's big borderless 7-seg countdown — the prediction modal's
+ *  clock, now shared: the pre-sale band mounts it in the pre-sale BLUE
+ *  (founder 2026-08-24 "stay on brand"); the market keeps its green. */
+export function BandCountdown({
+  closesAt,
+  color = "rgba(74,222,128,.95)",
+  glow = "rgba(74,222,128,.45)",
+  closedLabel = "Closed",
+  closedClassName = "text-[14px] font-black uppercase tracking-wider text-green-300",
+  title,
+  ariaSubject,
+  testid = "dock-semi-band-countdown",
+}: {
+  closesAt: string;
+  /** SevenSegLCD lit color. */
+  color?: string;
+  /** Drop-shadow glow color behind the digits. */
+  glow?: string;
+  closedLabel?: string;
+  closedClassName?: string;
+  /** Hover title when running; the closed state titles itself. */
+  title?: string;
+  /** "market" / "pre-sale" — the accessible sentence's subject. */
+  ariaSubject?: string;
+  testid?: string;
+}) {
+  const { hours, clock, closed } = useBandCountdown(closesAt);
+  return (
+    <div
+      className="flex shrink-0 items-center gap-1.5"
+      title={
+        closed
+          ? `This ${ariaSubject ?? "market"} has closed`
+          : title ?? `Closes ${new Date(closesAt).toLocaleString()}`
+      }
+      data-testid={testid}
+      aria-label={
+        closed
+          ? `${ariaSubject ?? "market"} closed`
+          : `${hours} hours ${clock.slice(clock.indexOf(":") + 1)} until this ${ariaSubject ?? "market"} closes`
+      }
+      style={{
+        filter: `drop-shadow(0 0 8px ${glow}) drop-shadow(0 1px 3px rgba(0,0,0,.8))`,
+      }}
+    >
+      {closed ? (
+        <span className={closedClassName}>{closedLabel}</span>
+      ) : (
+        <SevenSegLCD value={clock} color={color} height={22} />
+      )}
     </div>
   );
 }
