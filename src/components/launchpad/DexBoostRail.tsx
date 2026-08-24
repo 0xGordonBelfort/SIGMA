@@ -103,8 +103,8 @@ export function DexBoostRail({
 
       <div className="flex items-center gap-2 mb-1.5 px-1 text-[13px] font-black uppercase tracking-wider text-amber-300">
         {/* Gold Sigma-E logo — single ring, never a wrapping bordered tile. */}
-        <SigmaBadge gold size={20} title="Dex Boost" />
-        Dex Boost
+        <SigmaBadge gold size={20} title="DEX Trending" />
+        DEX Trending
       </div>
 
       {/* Marquee viewport — clips X, leaves Y visible so the hover modal can

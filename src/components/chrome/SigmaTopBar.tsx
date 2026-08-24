@@ -635,14 +635,14 @@ export function SigmaTopBar({
           <button
             type="button"
             onClick={onBoost}
-            aria-label="Purchase Dex Boosts"
-            title="Purchase Dex Boosts"
+            aria-label="Purchase DEX Trending"
+            title="Purchase DEX Trending"
             className="inline-flex h-full w-10 shrink-0 items-center justify-center rounded-lg transition-transform hover:scale-105 active:scale-95"
           >
             <SigmaBadge
               gold
               size={36}
-              title="Purchase Dex Boosts"
+              title="Purchase DEX Trending"
               className="shadow-[0_0_16px_-1px_rgba(250,204,21,0.75)]"
             />
           </button>

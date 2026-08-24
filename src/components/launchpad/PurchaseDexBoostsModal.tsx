@@ -317,7 +317,7 @@ export function PurchaseDexBoostsModal({
                 inline ? "text-[15px]" : "text-[18px]"
               )}
             >
-              Purchase Dex Boosts
+              Purchase DEX Trending
             </h2>
           </div>
           {/* DockTakeoverFrame already puts a ✕ in the strip directly above
