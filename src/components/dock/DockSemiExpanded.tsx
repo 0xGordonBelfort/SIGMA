@@ -6748,16 +6748,7 @@ function DockTokenSemiRedesign({
               {/* No header (founder round 20): the ticket owns the whole
                   drawer. Close = tap anywhere outside (the root catcher
                   below) or the $ footer button again. */}
-              <div
-                className={cn(
-                  "flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 pb-2 pt-2",
-                  // Founder 2026-08-24: the PRE-SALE ticket drawer wears the
-                  // blue — a quiet wash over the ink vessel (blue = the
-                  // pre-sale accent, same law as green on tokens).
-                  presale &&
-                    "bg-gradient-to-b from-blue-500/[0.10] via-blue-500/[0.03] to-transparent"
-                )}
-              >
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 pb-2 pt-2">
                 {swapEverOpen && (
                   <DockFitScale>
                     <TradePanel
@@ -6791,12 +6782,7 @@ function DockTokenSemiRedesign({
                           onClick={() => fillTrade(v)}
                           data-testid={`dock-semi-trade-fill-${v}`}
                           title={`Add $${v}`}
-                          className={cn(
-                            "h-9 min-w-0 flex-1 rounded-lg text-[13px] font-extrabold tabular-nums transition active:scale-[0.97]",
-                            presale
-                              ? "bg-blue-500/[0.16] text-blue-300 hover:bg-blue-500/[0.24] hover:text-blue-200"
-                              : "bg-green-500/[0.16] text-green-300 hover:bg-green-500/[0.24] hover:text-green-200"
-                          )}
+                          className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
                         >
                           {v}
                         </button>

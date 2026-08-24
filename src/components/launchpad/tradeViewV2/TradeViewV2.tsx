@@ -2755,9 +2755,7 @@ export function TradePanel({
             controlsSize === "lg" ? "h-[50px]" : "h-11",
             "rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
             side === "buy"
-              ? isPresale
-                ? "bg-[#60a5fa] text-[#172554]"
-                : "bg-[#4ade80] text-[#052e16]"
+              ? "bg-[#4ade80] text-[#052e16]"
               : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
           )}
         >
@@ -2818,8 +2816,7 @@ export function TradePanel({
               )}ch`,
             }}
             className={cx(
-              "bg-transparent text-[64px] font-semibold leading-none tabular-nums focus:outline-none",
-              isPresale ? "caret-[#60a5fa]" : "caret-[#4ade80]",
+              "bg-transparent text-[64px] font-semibold leading-none tabular-nums caret-[#4ade80] focus:outline-none",
               amount === 0 && amountText == null
                 ? "text-[#646c64] placeholder-[#646c64]"
                 : "text-white"
@@ -2911,9 +2908,7 @@ export function TradePanel({
             ? "cursor-wait bg-[#232723] text-[#8b938b]"
             : side === "sell"
               ? "bg-[#fb7185] text-[#450a12] hover:bg-[#fda4af]"
-              : isPresale
-                ? "bg-[#60a5fa] text-[#172554] hover:bg-[#93c5fd]"
-                : "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
+              : "bg-[#4ade80] text-[#052e16] hover:bg-[#86efac]"
         )}
       >
         {submitting
@@ -2936,14 +2931,7 @@ export function TradePanel({
         </div>
       )}
       {success && (
-        <div
-          className={cx(
-            "mt-2 break-all rounded-lg border px-2.5 py-1.5 font-mono text-[10px] font-bold",
-            isPresale
-              ? "border-blue-400/55 bg-blue-500/15 text-blue-200"
-              : "border-green-400/55 bg-green-500/15 text-green-200"
-          )}
-        >
+        <div className="mt-2 break-all rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 font-mono text-[10px] font-bold text-green-200">
           tx: {success.slice(0, 24)}…
         </div>
       )}
@@ -2960,14 +2948,9 @@ export function TradePanel({
           value={amount}
           onChange={(e) => setAmount(Number(e.target.value))}
           aria-label="Amount in USD"
-          className={cx(
-            "h-2 w-full cursor-pointer appearance-none rounded-full outline-none [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:transition",
-            isPresale
-              ? "[&::-moz-range-thumb]:border-[#172554] [&::-moz-range-thumb]:bg-[#60a5fa] [&::-webkit-slider-thumb]:border-[#172554] [&::-webkit-slider-thumb]:bg-[#60a5fa] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(96,165,250,0.25)]"
-              : "[&::-moz-range-thumb]:border-[#052e16] [&::-moz-range-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:border-[#052e16] [&::-webkit-slider-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(74,222,128,0.25)]"
-          )}
+          className="h-2 w-full cursor-pointer appearance-none rounded-full outline-none [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-[#052e16] [&::-moz-range-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-[#052e16] [&::-webkit-slider-thumb]:bg-[#4ade80] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(74,222,128,0.25)] [&::-webkit-slider-thumb]:transition"
           style={{
-            background: `linear-gradient(to right, ${isPresale ? "#60a5fa" : "#4ade80"} ${(amount / 15000) * 100}%, #232723 ${(amount / 15000) * 100}%)`,
+            background: `linear-gradient(to right, #4ade80 ${(amount / 15000) * 100}%, #232723 ${(amount / 15000) * 100}%)`,
           }}
         />
         <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold tabular-nums text-[#8b938b]">
