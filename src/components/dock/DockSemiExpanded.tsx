@@ -4650,8 +4650,34 @@ function DockAuditTab({
                   </div>
                 ))}
               </div>
-              {/* Right: the raise wheel — the pre-sale's own ring, the raise
-                  figures in its centre/caption. */}
+              {/* Centre: the raise so far — BIG BOLD dollars (founder
+                  2026-08-24), between the allocation stack and the wheel.
+                  Real figure at the live rate; withheld ("—") when the
+                  oracle is down — never fabricated. */}
+              <div
+                className="flex shrink-0 flex-col items-center justify-center px-1"
+                data-testid="dock-semi-audit-raised"
+              >
+                <span
+                  className="text-[26px] font-black leading-none tabular-nums text-white"
+                  style={{ textShadow: "0 0 14px rgba(96,165,250,0.45)" }}
+                  title={
+                    auditSolUsd != null
+                      ? "Raised so far, at the live rate"
+                      : "USD pricing unavailable right now — the figure returns with the price feed."
+                  }
+                >
+                  {auditSolUsd != null
+                    ? `$${auditCompact(raised * auditSolUsd)}`
+                    : "—"}
+                </span>
+                <span className="mt-1 text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-500">
+                  Raised
+                </span>
+              </div>
+              {/* Right: the raise wheel — the pre-sale's own ring. Caption
+                  is GOAL-only now: the big figure beside it already says
+                  what's raised (one figure, once, per surface). */}
               {pct != null && goal != null && (
                 <div className="shrink-0 pr-1" data-testid="dock-semi-audit-ring">
                   <PresaleProgressRing
@@ -4666,7 +4692,7 @@ function DockAuditTab({
                     // USD-only flow: never SOL. No oracle → no figures.
                     caption={
                       auditSolUsd != null
-                        ? `$${auditCompact(raised * auditSolUsd)} / $${auditCompact(goal * auditSolUsd)}`
+                        ? `of $${auditCompact(goal * auditSolUsd)} goal`
                         : "of the goal"
                     }
                   />
