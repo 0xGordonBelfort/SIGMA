@@ -13,6 +13,10 @@ import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
+  MIN_DURATION_SEC,
+  MAX_DURATION_SEC,
+} from "@/lib/predictions/duration";
+import {
   deriveMarket,
   decodeMarket,
   fetchConfig,
@@ -130,8 +134,8 @@ export async function POST(req: Request) {
   const closesAt = new Date(Number(m.closesAt) * 1000);
   const resolvesAt = new Date(Number(m.resolvesAt) * 1000);
   const durationSeconds =
-    Number.isFinite(durationFromClient) && durationFromClient >= 300
-      ? Math.min(86_400, Math.round(durationFromClient))
+    Number.isFinite(durationFromClient) && durationFromClient >= MIN_DURATION_SEC
+      ? Math.min(MAX_DURATION_SEC, Math.round(durationFromClient))
       : Number(m.resolvesAt) - Number(m.closesAt) + 5;
 
   // The slug base is deterministic (question-derived), so two markets with

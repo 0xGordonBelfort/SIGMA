@@ -5,9 +5,14 @@ pub const CONFIG_SEED: &[u8] = b"config";
 pub const MARKET_SEED: &[u8] = b"market";
 pub const POSITION_SEED: &[u8] = b"position";
 
-/// Market duration bounds (the create slider): 5 min .. 24 h.
+/// Market duration bounds (the create slider): 5 min .. 7 days.
+/// Max extended 24h → 7 days (founder 2026-08-24). ⚠️ NOT YET DEPLOYED:
+/// the on-chain build still enforces 24h until this program is
+/// redeployed — the app's src/lib/predictions/duration.ts keeps its
+/// DEPLOYED_MAX_DURATION_SEC at 86_400 until then so the composer never
+/// offers a duration the chain would refuse.
 pub const MIN_DURATION_SECS: i64 = 300;
-pub const MAX_DURATION_SECS: i64 = 86_400;
+pub const MAX_DURATION_SECS: i64 = 604_800;
 
 /// Buffer between bet-close and resolve so nobody snipes a near-certain
 /// outcome at the buzzer. `closes_at` must be <= `resolves_at - this`.

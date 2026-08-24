@@ -38,13 +38,20 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  MIN_DURATION_SEC,
+  MAX_DURATION_SEC,
+} from "@/lib/predictions/duration";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 /* ── Domain constants (mirror the V3 spec + escrow program) ───────────────── */
 
-const MIN_SEC = 300; // 5 minutes
-const MAX_SEC = 86_400; // 24 hours
+// Duration bounds come from the shared policy module: 7-day product max
+// (founder 2026-08-24), clamped to what the DEPLOYED escrow program
+// accepts — see src/lib/predictions/duration.ts for the redeploy flip.
+const MIN_SEC = MIN_DURATION_SEC;
+const MAX_SEC = MAX_DURATION_SEC;
 const PLATFORM_FEE_BPS = 400;
 const CREATOR_FEE_BPS = 100;
 const TOTAL_FEE_PCT = (PLATFORM_FEE_BPS + CREATOR_FEE_BPS) / 100; // 5
@@ -109,24 +116,33 @@ function snapSec(s: number): number {
   let snapped: number;
   if (s <= 3600) snapped = Math.round(s / 300) * 300; // ≤1h → 5m grid
   else if (s <= 6 * 3600) snapped = Math.round(s / 900) * 900; // ≤6h → 15m grid
-  else snapped = Math.round(s / 3600) * 3600; // >6h → 1h grid
+  else if (s <= 48 * 3600) snapped = Math.round(s / 3600) * 3600; // ≤2d → 1h grid
+  else snapped = Math.round(s / (6 * 3600)) * (6 * 3600); // >2d → 6h grid
   return Math.min(MAX_SEC, Math.max(MIN_SEC, snapped));
 }
 function fmtDuration(s: number): string {
-  const h = Math.floor(s / 3600);
+  const d = Math.floor(s / 86_400);
+  const h = Math.floor((s % 86_400) / 3600);
   const m = Math.round((s % 3600) / 60);
+  if (d && h) return `${d}d ${h}h`;
+  if (d) return `${d}d`;
   if (h && m) return `${h}h ${m}m`;
   if (h) return `${h}h`;
   return `${m}m`;
 }
 
+// Presets past the active ceiling are dropped, so the row stays honest
+// while the deployed program still caps at 24h and grows to the 7-day
+// policy the moment the redeploy flip lands (duration.ts).
 const PRESETS = [
   { label: "5m", sec: 300 },
   { label: "15m", sec: 900 },
   { label: "1h", sec: 3600 },
   { label: "6h", sec: 21_600 },
   { label: "24h", sec: 86_400 },
-];
+  { label: "3d", sec: 3 * 86_400 },
+  { label: "7d", sec: 7 * 86_400 },
+].filter((p) => p.sec <= MAX_SEC);
 
 /* ── Payload type (what a wired backend / wallet-sign step would consume) ──── */
 
