@@ -40,6 +40,12 @@ import type { LaunchCardData } from "@/lib/launchpad/serialize";
 const TRIGGER_CLASS =
   "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-white/10 hover:text-white hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)] active:scale-90";
 
+/** The same trigger with NO inset ring (founder 2026-08-24: the
+ *  prediction cue card's ⋮ drops its border; token/presale cards keep
+ *  the ringed face). */
+const TRIGGER_CLASS_BORDERLESS =
+  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 transition hover:-translate-y-px hover:bg-white/10 hover:text-white active:scale-90";
+
 export interface CueCardShare {
   title: string;
   subtitle: string;
@@ -54,6 +60,7 @@ export function CueCardMenu({
   quotedLaunch,
   share,
   onToast,
+  borderless = false,
 }: {
   label: string;
   displayName: string;
@@ -62,8 +69,12 @@ export function CueCardMenu({
   quotedLaunch: LaunchCardData | null;
   share: CueCardShare;
   onToast: (msg: ReactNode) => void;
+  /** Drop the trigger's inset ring (founder 2026-08-24 — the prediction
+   *  cue card). Default false keeps every other card byte-identical. */
+  borderless?: boolean;
 }) {
   const [armed, setArmed] = useState(false);
+  const triggerClass = borderless ? TRIGGER_CLASS_BORDERLESS : TRIGGER_CLASS;
 
   if (!armed) {
     return (
@@ -76,7 +87,7 @@ export function CueCardMenu({
         }}
         aria-label={`More options for ${label}`}
         title="More options"
-        className={TRIGGER_CLASS}
+        className={triggerClass}
       >
         <MoreVertical size={14} />
       </button>
@@ -89,6 +100,7 @@ export function CueCardMenu({
       quotedLaunch={quotedLaunch}
       share={share}
       onToast={onToast}
+      triggerClass={triggerClass}
     />
   );
 }
@@ -99,12 +111,14 @@ function CueCardMenuActive({
   quotedLaunch,
   share,
   onToast,
+  triggerClass = TRIGGER_CLASS,
 }: {
   label: string;
   displayName: string;
   quotedLaunch: LaunchCardData | null;
   share: CueCardShare;
   onToast: (msg: ReactNode) => void;
+  triggerClass?: string;
 }) {
   const { shareViaDM, dmModal } = useShareDM();
   // Pin target — present only inside a pinned area (e.g. the token modal).
@@ -189,7 +203,7 @@ function CueCardMenuActive({
           label={label}
           actions={actions}
           dense
-          triggerClassName={TRIGGER_CLASS}
+          triggerClassName={triggerClass}
           triggerIconSize={14}
         />
       </span>

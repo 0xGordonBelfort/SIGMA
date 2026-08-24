@@ -317,6 +317,8 @@ export function PredictionMarketCueCard({
           label={vm.question}
           displayName="this market"
           quotedLaunch={null}
+          // Founder 2026-08-24: the prediction card's ⋮ drops its ring.
+          borderless
           share={{
             title: vm.question,
             subtitle: `${vm.category} prediction market`,
