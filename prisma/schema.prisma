@@ -2873,6 +2873,15 @@ model Callout {
   // call is recorded (the quote-first flow — the timer starts at POST).
   quote String?
 
+  // MARKET calls only (2026-08-24): the side the caller took and the
+  // SIDE's price (cents, 1–99) when they called — a market call without
+  // its side is meaningless, and the return-since-call is measured from
+  // this price the way a token call measures from its market cap. Null
+  // for TOKEN calls and for MARKET rows that predate the columns
+  // (readers render those without a side chip rather than guessing).
+  marketSide       String?
+  marketPriceCents Int?
+
   // Market cap (USD) at call time — the 1× baseline for the multiple.
   calledAtMarketCapUsd Float @default(0)
 

@@ -34,6 +34,10 @@ export interface PostCalloutInput {
   /** The caller's thesis, written BEFORE the call is recorded. Empty/blank
    *  is omitted from the body — the route stores `quote || null`. */
   quote?: string;
+  /** MARKET calls: the side taken + the side's price (¢, 1–99) at call
+   *  time — persisted so by-market reads render real YES/NO rows. */
+  side?: "YES" | "NO";
+  priceCents?: number;
 }
 
 export type PostCalloutResult =
@@ -44,11 +48,24 @@ export type PostCalloutResult =
  *  surface can log/inspect the payload without sending it. */
 export function calloutRequestBody(input: PostCalloutInput) {
   const quote = input.quote?.trim();
+  const priceCents =
+    input.priceCents != null &&
+    Number.isInteger(input.priceCents) &&
+    input.priceCents >= 1 &&
+    input.priceCents <= 99
+      ? input.priceCents
+      : undefined;
   return {
     subjectKind: input.subjectKind,
     subjectId: input.subjectId,
     ...(input.subjectName ? { subjectName: input.subjectName } : {}),
     ...(quote ? { quote } : {}),
+    ...(input.subjectKind === "MARKET" && input.side
+      ? { side: input.side }
+      : {}),
+    ...(input.subjectKind === "MARKET" && priceCents != null
+      ? { priceCents }
+      : {}),
   };
 }
 

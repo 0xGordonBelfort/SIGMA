@@ -637,6 +637,10 @@ export function DockMarketSemiRedesign({
         subjectId: market.id,
         subjectName: market.question,
         quote: caption,
+        // Persist the side + its price so by-market reads render this
+        // call with the same YES/NO + return-since grammar (2026-08-24).
+        side,
+        priceCents: row.priceCents >= 1 && row.priceCents <= 99 ? row.priceCents : undefined,
       });
       if (!res.ok) {
         const mins = Math.ceil(res.remainingMs / 60_000);
@@ -1557,18 +1561,21 @@ export interface MarketCallRow {
   id: string;
   username: string;
   avatarUrl: string | null;
-  side: "YES" | "NO";
+  /** null = a persisted call from before side was recorded (2026-08-24) —
+   *  rendered without a side chip or return, never guessed. */
+  side: "YES" | "NO" | null;
+  /** 0 = unknown (legacy row) — no return-since is computed from it. */
   priceCents: number;
   stakeUsd: number | null;
   quote: string | null;
   at: string;
 }
 
-/** Honesty: POST /api/callouts accepts MARKET subjects (the real write path
- *  used here), but no route READS a market's callouts back yet — so the list
- *  shows this session's own calls plus, for demo markets, a labelled sample
- *  cohort (with sample USD stakes); a real market with no session calls says
- *  so. The bubbles are CalloutsList's own — nothing redesigned. */
+/** Real markets read their callers back via GET /api/callouts/by-market
+ *  (side + price-at-call persisted with the POST since 2026-08-24; older
+ *  rows render side-less). This session's own optimistic rows prepend;
+ *  demo markets keep the labelled sample cohort. The bubbles are
+ *  CalloutsList's own — nothing redesigned. */
 function DockMarketCalloutsTab({
   market,
   outcomes,
@@ -1587,6 +1594,53 @@ function DockMarketCalloutsTab({
   const demo = isLocalOnlyMarket(market);
   const { yes } = yesNo(outcomes);
   const yesP = priceOf(yes) ?? 0.5;
+  // Real markets: the persisted callers, fetched once per market. The
+  // session's own optimistic rows (posted) prepend — they were created
+  // AFTER this read, so the two never duplicate within a mount, and a
+  // remount re-reads the server copy (postedCalls resets with it).
+  const [fetched, setFetched] = useState<MarketCallRow[]>([]);
+  useEffect(() => {
+    setFetched([]);
+    if (demo) return;
+    let dead = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/callouts/by-market?market=${encodeURIComponent(market.id)}`
+        );
+        if (!res.ok) return; // honest empty — the tab says "no calls yet"
+        const data = (await res.json()) as {
+          callouts?: Array<{
+            id: string;
+            handle: string | null;
+            avatarUrl: string | null;
+            side: "YES" | "NO" | null;
+            priceCents: number | null;
+            quote: string | null;
+            calledAt: string;
+          }>;
+        };
+        if (dead || !Array.isArray(data.callouts)) return;
+        setFetched(
+          data.callouts.map((c) => ({
+            id: c.id,
+            username: c.handle ?? "anon",
+            avatarUrl: c.avatarUrl,
+            side: c.side,
+            priceCents: c.priceCents ?? 0,
+            stakeUsd: null, // a call is not a bet — no wager is recorded
+            quote: c.quote,
+            at: c.calledAt,
+          }))
+        );
+      } catch {
+        // Network hiccup → the tab keeps its honest empty/session view.
+      }
+    })();
+    return () => {
+      dead = true;
+    };
+  }, [demo, market.id]);
   const sample = useMemo<MarketCallRow[]>(() => {
     if (!demo) return [];
     const rng = auditRng(`${market.id}:callouts`);
@@ -1629,10 +1683,11 @@ function DockMarketCalloutsTab({
   const noNow = Math.round((priceOf(no) ?? 1 - yesP) * 100);
   const rows = useMemo<CalloutRow[]>(
     () =>
-      [...posted, ...sample].map((r) => {
-        const now = r.side === "YES" ? yesNow : noNow;
-        const at = r.priceCents;
-        const ret = at > 0 ? ((now - at) / at) * 100 : null;
+      [...posted, ...fetched, ...sample].map((r) => {
+        // A side-less legacy row gets NO now/return — nothing is guessed.
+        const now = r.side == null ? null : r.side === "YES" ? yesNow : noNow;
+        const at = r.priceCents > 0 ? r.priceCents : null;
+        const ret = now != null && at != null ? ((now - at) / at) * 100 : null;
         return {
           id: r.id,
           username: r.username,
@@ -1648,7 +1703,7 @@ function DockMarketCalloutsTab({
           returnPct: ret,
         };
       }),
-    [posted, sample, yesNow, noNow]
+    [posted, fetched, sample, yesNow, noNow]
   );
   return (
     <div className="h-full" data-testid="dock-semi-market-callouts-tab">

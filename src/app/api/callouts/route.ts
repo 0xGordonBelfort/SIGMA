@@ -25,6 +25,12 @@ const Schema = z.object({
   // The caller's thesis, written BEFORE the call is recorded (quote-first
   // flow). Optional server-side so legacy clients keep working.
   quote: z.string().trim().max(280).optional(),
+  // MARKET calls: the side taken + the side's price (¢) at call time —
+  // persisted so /api/callouts/by-market can render real rows with the
+  // same YES/NO + return-since grammar the modal's samples use. Ignored
+  // for TOKEN subjects; optional so legacy clients keep working.
+  side: z.enum(["YES", "NO"]).optional(),
+  priceCents: z.number().int().min(1).max(99).optional(),
 });
 
 // GET /api/callouts — RECENT CALLS ACROSS EVERY TOKEN.
@@ -225,6 +231,11 @@ export async function POST(req: Request) {
         subjectId: body.subjectId,
         subjectName: body.subjectName ?? null,
         quote: body.quote || null,
+        // Side/price only mean anything on a MARKET call — a TOKEN body
+        // carrying them (a confused client) is stored clean, not dirty.
+        marketSide: body.subjectKind === "MARKET" ? body.side ?? null : null,
+        marketPriceCents:
+          body.subjectKind === "MARKET" ? body.priceCents ?? null : null,
         calledAtMarketCapUsd,
         lastMultipleAwarded: 1,
         rewards: {
