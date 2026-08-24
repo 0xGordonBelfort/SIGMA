@@ -1735,27 +1735,43 @@ function DexRowItem({
             <span className="w-3.5 shrink-0 text-right text-[10px] font-black leading-none tabular-nums text-ink-500">
               {rank}
             </span>
-            <button
-              type="button"
-              onClick={onStar}
-              onMouseDown={(e) => e.stopPropagation()}
-              aria-pressed={starred}
-              aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
-              title={starred ? "In your watchlist" : "Star + earn a diamond"}
-              className="shrink-0 transition active:scale-90"
-            >
-              <Star
-                size={15}
-                strokeWidth={1.75}
-                fill={starred ? "currentColor" : "none"}
-                className={cn(
-                  "transition-colors",
-                  starred
-                    ? "text-yellow-300"
-                    : "text-ink-600 hover:text-yellow-300/70"
-                )}
+            {/* ── FAR-LEFT SQUARE (founder 2026-08-24): chain icon at rest,
+                avatar-sized, so the row leads with two squares (chain ·
+                token); the watchlist ☆ swaps in on row hover — same
+                toggle, same diamond earn. ── */}
+            <span className="relative h-[32px] w-[32px] shrink-0">
+              <img
+                src={DEX_CHAIN_META[row.chain].src}
+                alt={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
+                title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
+                data-testid="dex-row-chain"
+                data-chain={row.chain}
+                className="pointer-events-none absolute inset-0 h-full w-full rounded-md object-cover transition-opacity duration-150 group-hover/row:opacity-0"
               />
-            </button>
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/row:pointer-events-auto group-hover/row:opacity-100">
+                <button
+                  type="button"
+                  onClick={onStar}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  aria-pressed={starred}
+                  aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
+                  title={starred ? "In your watchlist" : "Star + earn a diamond"}
+                  className="shrink-0 transition active:scale-90"
+                >
+                  <Star
+                    size={18}
+                    strokeWidth={1.75}
+                    fill={starred ? "currentColor" : "none"}
+                    className={cn(
+                      "transition-colors",
+                      starred
+                        ? "text-yellow-300"
+                        : "text-ink-600 hover:text-yellow-300/70"
+                    )}
+                  />
+                </button>
+              </span>
+            </span>
             <DexAvatar row={row} compact avatarRef={avatarRef} />
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               {/* When boosted, ALL the identity text (ticker · name · tagline)
