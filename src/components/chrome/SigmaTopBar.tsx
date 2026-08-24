@@ -20,6 +20,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
+import { FratsChatDropdown } from "@/components/chrome/FratsChatDropdown";
 import {
   WalletIdentityHeader,
   useWalletMe,
@@ -613,6 +614,11 @@ export function SigmaTopBar({
           (round-15 user ask; the Terminal hosts its TopRailCategoryDropdown
           here, moved up from row 2). Divergence from e4d3cfc. */}
       {trendingSlot && <div className="shrink-0">{trendingSlot}</div>}
+
+      {/* Frat chats — the green-bubble dropdown of every frat the user
+          has joined, immediately RIGHT of the trending dropdown
+          (founder 2026-08-24). Rows land in /sq/<id>. */}
+      <FratsChatDropdown />
 
       {/* Quick Buy + Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
