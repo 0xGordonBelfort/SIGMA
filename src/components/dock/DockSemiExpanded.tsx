@@ -1155,6 +1155,10 @@ function DockProvenance({
           <span className="truncate text-amber-300" title={handleTitle}>
             @{handle}
           </span>
+          {/* Affiliate/Δ marks right of the handle (founder 2026-08-23) —
+              covers BOTH legacy heroes (shipped pre-sale + prediction
+              views) in one place; cached probe, renders nothing bare. */}
+          <HandleBadges handle={handle} size={10} />
         </>
       )}
       {when && (
@@ -4429,8 +4433,15 @@ export function DockFollowSubscribeButton({
                 </span>
               )}
               <div className="min-w-0 flex-1 leading-tight">
-                <div className="truncate text-[13.5px] font-extrabold text-white">
-                  {creator.displayName ?? `@${handle}`}
+                <div className="flex min-w-0 items-center gap-1">
+                  <span className="truncate text-[13.5px] font-extrabold text-white">
+                    {creator.displayName ?? `@${handle}`}
+                  </span>
+                  {/* Affiliate/Δ marks right of the name (founder
+                      2026-08-23) — the probe this button already holds. */}
+                  {probe != null && probe.badges.length > 0 && (
+                    <BadgeRow badges={probe.badges} size={12} />
+                  )}
                 </div>
                 <div className="truncate text-[11px] font-bold text-amber-300">
                   @{handle}
@@ -4780,6 +4791,10 @@ export function DockHoldersBoard({
       return {
         handle: handle ?? id,
         displayName: displayName ?? (handle ? `@${handle}` : h.wallet),
+        // Affiliate/Δ marks right of the name (founder 2026-08-23) — the
+        // market Traders drawer's exact recipe; wallet-only rows have no
+        // handle to probe and render nothing.
+        nameSuffix: handle ? <HandleBadges handle={handle} size={11} /> : undefined,
         avatarUrl,
         // The rare wallet with no Sigma identity prints the address here
         // instead of an "@" nobody owns.
@@ -5026,70 +5041,15 @@ function DockPresaleRaiseChart({
  *  (badges seed per handle: even charCode sum → matrix, %3 → a Δ seat,
  *  %5 → a gold-check org) so the marks are reviewable on fixtures; a real
  *  user's answer is always exactly what /badges returns. */
-export function useCreatorBadgesProbe(handleIn: string | null | undefined) {
-  const [creatorBadges, setCreatorBadges] = useState<{
-    badges: UserBadge[];
-    fixture: boolean;
-  } | null>(null);
-  useEffect(() => {
-    const handle = handleIn ?? null;
-    if (!handle) {
-      setCreatorBadges(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch(
-          `/api/users/${encodeURIComponent(handle)}/badges`
-        );
-        if (res.ok) {
-          const { badges } = (await res.json()) as { badges?: UserBadge[] };
-          if (!cancelled)
-            setCreatorBadges({ badges: badges ?? [], fixture: false });
-          return;
-        }
-        if (res.status === 404 && DEMO_MODE) {
-          const seed = [...handle].reduce((a, ch) => a + ch.charCodeAt(0), 0);
-          const badges: UserBadge[] = [];
-          if (seed % 5 === 0)
-            badges.push({
-              kind: "ORG",
-              orgSlug: "_demo_org",
-              orgName: "Sigma Labs",
-              badgeUrl: null,
-              goldCheck: true,
-            });
-          if (seed % 2 === 0)
-            badges.push({
-              kind: "GREEN_MATRIX",
-              orgSlug: "_matrix",
-              orgName: "Matrix subscriber",
-              badgeUrl: null,
-            });
-          // Δ always AFTER the check badges (founder 2026-08-19) — BadgeRow
-          // canonicalizes anyway, but the seed shouldn't contradict it.
-          if (seed % 3 === 0)
-            badges.push({
-              kind: "DELTA",
-              orgSlug: "_demo_org",
-              orgName: "Sigma Labs",
-              badgeUrl: null,
-            });
-          if (!cancelled) setCreatorBadges({ badges, fixture: true });
-          return;
-        }
-        if (!cancelled) setCreatorBadges({ badges: [], fixture: false });
-      } catch {
-        if (!cancelled) setCreatorBadges(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [handleIn]);
-  return creatorBadges;
-}
+/* Badge probe + HandleBadges moved to the NEUTRAL org module (founder
+   2026-08-23 badge round): the subscribe modal (mounted FROM this file)
+   and other shared surfaces need it without importing this dock file
+   back — that would be a cycle. Re-exported here so existing importers
+   keep working unchanged. */
+export { useCreatorBadgesProbe, HandleBadges } from "@/components/org/HandleBadges";
+// eslint-disable-next-line no-duplicate-imports — the re-export above is
+// for existing consumers; this import is for THIS file's own render sites.
+import { useCreatorBadgesProbe, HandleBadges } from "@/components/org/HandleBadges";
 
 function DockTokenSemiRedesign({
   token,
@@ -6091,14 +6051,31 @@ function DockTokenSemiRedesign({
               // Pre-sale rows (founder 2026-08-23): no multiples/PnL before a
               // market exists — raised-since-the-call + the position's worth.
               rows={presale ? presaleCalloutRows : undefined}
+              // Affiliate/Δ marks right of every @handle (founder
+              // 2026-08-23) — the market tab's exact recipe.
+              renderHandleSuffix={(u) => <HandleBadges handle={u} />}
             />
           ) : tab === "backers" ? (
             // Pre-sale: the escrowed contributors (the holders directory,
             // compact — the same three-eyeline density as Trades). The ⇄
             // folds into the ⋮ (founder 2026-08-23).
-            <HoldersList launch={l} compact repostInMenu hideWallets />
+            <HoldersList
+              launch={l}
+              compact
+              repostInMenu
+              hideWallets
+              // Affiliate/Δ marks right of every backer @handle (founder
+              // 2026-08-23).
+              renderHandleSuffix={(u) => <HandleBadges handle={u} />}
+            />
           ) : (
-            <RecentTradesBody launch={l} repostInMenu />
+            <RecentTradesBody
+              launch={l}
+              repostInMenu
+              // Affiliate/Δ marks right of every trader @handle (founder
+              // 2026-08-23).
+              renderHandleSuffix={(u) => <HandleBadges handle={u} />}
+            />
           )}
         </SemiTabStrip>
 
@@ -6381,7 +6358,10 @@ function DockTokenSemiRedesign({
                     {c.handle ? (
                       <>
                         {" · "}
-                        <span className="text-amber-300">@{c.handle}</span>
+                        <span className="text-amber-300">@{c.handle}</span>{" "}
+                        {/* Affiliate/Δ marks right of the handle (founder
+                            2026-08-23) — cached probe, zero extra fetch. */}
+                        <HandleBadges handle={c.handle} size={10} />
                       </>
                     ) : null}
                   </div>

@@ -115,6 +115,7 @@ import {
   fmtUntil,
   outcomePct,
   useCreatorBadgesProbe,
+  HandleBadges,
   useCreatorReminder,
   useDockFrameHeight,
 } from "./DockSemiExpanded";
@@ -177,14 +178,6 @@ function marketToDeckMarket(m: LivePredictionCardData, outcomes: LivePredictionC
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
 
-/** A user's affiliate / Δ badges right after their @handle — the same
- *  /api/users/[handle]/badges probe the banner's creator uses (demo 404 →
- *  the demo cohort's seeded marks). Renders nothing when there are none. */
-function HandleBadges({ handle, size = 12 }: { handle: string | null | undefined; size?: number }) {
-  const probe = useCreatorBadgesProbe(handle ?? null);
-  if (!probe || probe.badges.length === 0) return null;
-  return <BadgeRow badges={probe.badges} size={size} />;
-}
 
 /** Time left until the market closes, ticking — "117d" + HH:MM:SS. */
 function useCountdown(closesAt: string) {
@@ -1455,7 +1448,11 @@ export function DockMarketSemiRedesign({
                 {c.handle ? (
                   <>
                     {" · "}
-                    <span className="text-amber-300">@{c.handle}</span>
+                    <span className="text-amber-300">@{c.handle}</span>{" "}
+                    {/* Affiliate/Δ marks right of the handle (founder
+                        2026-08-23) — BadgeRow is inline-flex/align-middle,
+                        so it rides the truncating caption cleanly. */}
+                    <HandleBadges handle={c.handle} size={10} />
                   </>
                 ) : null}
               </div>

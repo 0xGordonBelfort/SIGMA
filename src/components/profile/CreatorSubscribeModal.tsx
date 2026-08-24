@@ -29,6 +29,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Loader2, Lock, Radio, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { HandleBadges } from "@/components/org/HandleBadges";
 import { CreatorSubscribeModal as CreatorSubCheckoutModal } from "@/components/creator-subs/CreatorSubscribeModal";
 
 interface SubStatus {
@@ -259,9 +260,14 @@ export function CreatorSubscribeModal({
             )}
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-[16px] font-extrabold text-white tracking-tight truncate">
-              {name}
-            </h2>
+            <div className="flex min-w-0 items-center gap-1">
+              <h2 className="text-[16px] font-extrabold text-white tracking-tight truncate">
+                {name}
+              </h2>
+              {/* Affiliate/Δ marks right of the name (founder 2026-08-23) —
+                  the shared cached probe (org/HandleBadges). */}
+              <HandleBadges handle={username} size={13} />
+            </div>
             <p className="text-[12px] text-ink-400 truncate">@{username}</p>
           </div>
           <button

@@ -201,6 +201,7 @@ export function RecentTradesBody({
   launch,
   variant = "flat",
   repostInMenu = false,
+  renderHandleSuffix,
 }: {
   launch: FakeSigmaLaunch;
   /** "flat" = bordered rows (the live-room default used in the modal +
@@ -211,6 +212,10 @@ export function RecentTradesBody({
    *  drop the separate repost icon — the dock semi-modal's bubble rows
    *  (founder round 34). Default off: shipped rows byte-identical. */
   repostInMenu?: boolean;
+  /** Rendered immediately RIGHT of a row's @handle (founder 2026-08-23:
+   *  affiliate/Δ badges beside every handle — the CalloutsList seam,
+   *  verbatim). Default absent: shipped rows byte-identical. */
+  renderHandleSuffix?: (username: string) => React.ReactNode;
 }) {
   const { price: liveSolUsd } = useSolUsd();
   const solUsd = liveSolUsd ?? TRADE_SOL_USD;
@@ -263,9 +268,18 @@ export function RecentTradesBody({
                 Buy/Sell · amount SOL · (USD) · age — the age trails the value
                 and is tinted green for buys / red for sells. */}
             <div className="min-w-0 flex-1 flex flex-col leading-tight">
-              <span className="truncate text-[13px] font-extrabold text-white">
-                @{t.username}
-              </span>
+              {renderHandleSuffix ? (
+                <span className="flex min-w-0 items-center gap-1">
+                  <span className="truncate text-[13px] font-extrabold text-white">
+                    @{t.username}
+                  </span>
+                  {renderHandleSuffix(t.username)}
+                </span>
+              ) : (
+                <span className="truncate text-[13px] font-extrabold text-white">
+                  @{t.username}
+                </span>
+              )}
               <div className="mt-0.5 flex items-baseline gap-1.5 whitespace-nowrap text-[12px] tabular-nums">
                 <span
                   className={cn(

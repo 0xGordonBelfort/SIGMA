@@ -44,6 +44,7 @@ export function HoldersList({
   compact = false,
   repostInMenu = false,
   hideWallets = false,
+  renderHandleSuffix,
 }: {
   launch: FakeSigmaLaunch;
   /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
@@ -60,6 +61,11 @@ export function HoldersList({
    *  @handle; a walletless demo row borrows a cast handle (deterministic)
    *  instead of printing an address. Default off. */
   hideWallets?: boolean;
+  /** Rendered immediately RIGHT of a row's @handle (founder 2026-08-23:
+   *  affiliate/Δ badges beside every handle — the CalloutsList seam,
+   *  verbatim). Wallet-only rows have no handle to key, so they render
+   *  nothing. Default absent: every shipped mount is byte-identical. */
+  renderHandleSuffix?: (username: string) => React.ReactNode;
 }) {
   // The holder cohort is fabricated (fake @handles / wallets). Generate it
   // only in demo mode; a real beta renders an honest placeholder (below)
@@ -141,6 +147,7 @@ export function HoldersList({
                       <span className="text-[13px] font-extrabold text-white truncate">
                         {handle}
                       </span>
+                      {renderHandleSuffix?.(handle.replace(/^@/, ""))}
                       {!hideWallets && (
                         <span className="text-[11px] font-mono text-ink-500 shrink-0">
                           {shortWallet}
