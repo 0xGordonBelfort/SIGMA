@@ -1724,9 +1724,9 @@ function MarketBetTicket({
               setAmount(Math.min(15000, Math.floor(spendable * solUsd)));
               setAmountText(null);
             }}
-            // Founder 2026-08-24: a hair lower, and POSITION's black
-            // weight instead of bold.
-            className="translate-y-[2px] text-[16px] font-black text-[#c9d1c9] transition hover:text-white"
+            // Founder 2026-08-24: POSITION's black weight; then 4px
+            // further down + ~12% larger (16→18px) on review.
+            className="translate-y-[6px] text-[18px] font-black text-[#c9d1c9] transition hover:text-white"
           >
             MAX
           </button>
@@ -1741,7 +1741,9 @@ function MarketBetTicket({
           >
             Position
           </span>
-          <span className="text-[11px] font-bold text-ink-400">
+          {/* Founder 2026-08-24: more legible — a step larger and a
+              shade brighter than the old 11px ink-400. */}
+          <span className="text-[12.5px] font-extrabold tabular-nums text-ink-300">
             Yes {outcomePct(yes)} · No {outcomePct(no)}
           </span>
         </div>
