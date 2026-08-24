@@ -176,8 +176,12 @@ export function LiveSpaceBubble({
         // the deleted border. Hover lifts the gradient a step; featured
         // rows are told apart by the green halo + Creator chip alone, not
         // a border tint.
-        "bg-gradient-to-b from-black/90 to-black/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]",
-        "hover:from-black/70 hover:to-black/35",
+        // Founder 2026-08-24 (follow-up): LIGHTER charcoal, not dark
+        // black — the two-tone gradient now runs ink-900 → ink-800 so
+        // the bubbles read a step lighter while the drawer background
+        // behind them stays untouched.
+        "bg-gradient-to-b from-ink-900/95 to-ink-800/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]",
+        "hover:from-ink-800/95 hover:to-ink-700/60",
         dock ? "gap-3 px-3 py-2.5" : "gap-2.5 px-2.5 py-2",
         className
       )}
