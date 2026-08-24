@@ -37,6 +37,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Coins,
   Flame,
   Gauge,
   Layers,
@@ -55,6 +56,7 @@ import {
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
@@ -909,6 +911,16 @@ export function LaunchpadPageLayout({
     [openRoom]
   );
 
+  // ── SUB-1440 SEMI TICKET, IN A MODAL ──
+  // Founder 2026-08-24: the semi-expanded ticket is THE experience on
+  // ALL desktop widths — no dock column below 1440px used to mean the
+  // cue-tab click fell through to the full in-page V2 trade view. It
+  // now mounts the SAME DockTokenSemiView in TakeoverModalShell (the
+  // useOpenTokenSemi fallback: shell clamps to 90dvh/560px, the ticket
+  // sizes itself inside — the 13-inch behavior).
+  const [semiModalLaunch, setSemiModalLaunch] =
+    useState<FakeSigmaLaunch | null>(null);
+
   // The token/presale semi-view rides the Q-tab selection (empty until
   // the first card click; selecting another card swaps the content).
   const semiLaunch =
@@ -1714,16 +1726,21 @@ export function LaunchpadPageLayout({
                 // effect above renders it from this selection). The full
                 // view is the semi-view's ⤢ Expand.
                 onOpenLaunch={(l) => {
-                  // No dock column below 1440px — the in-dock ticket has
-                  // nowhere to render, so open the IN-PAGE ?v2= trade view
-                  // instead of silently setting dock state. openTokenV2 (not
-                  // openToken): the in-page view resolves fixture AND live
-                  // entries, while the /trade-view-v2/[mint] route 404s on
-                  // fixture-only mints.
-                  if (!wideDesktop) {
-                    openTokenV2(terminalEntryFromLaunch(l));
+                  // Founder 2026-08-24: the semi ticket on EVERY desktop
+                  // width. No dock column below 1440px → the SAME ticket
+                  // mounts in the TakeoverModalShell instead (never the
+                  // full V2 — that stays the ticket's own ⤢ Expand).
+                  // matchMedia read synchronously: useWideDesktop() seeds
+                  // false and settles post-mount, so the hook value would
+                  // misroute a first-paint click on a wide screen.
+                  const dockable =
+                    typeof window !== "undefined" &&
+                    window.matchMedia("(min-width: 1440px)").matches;
+                  if (!dockable) {
+                    setSemiModalLaunch(l);
                     return;
                   }
+                  setSemiModalLaunch(null);
                   setSelectedByTab((prev) => ({ ...prev, [railKey]: l.mint }));
                   setDockExtendedUx(true);
                 }}
@@ -1732,6 +1749,37 @@ export function LaunchpadPageLayout({
           </div>
         </div>
       )}
+
+      {/* Sub-1440 semi ticket — the SAME DockTokenSemiView the dock
+          override mounts, in the token flow's TakeoverModalShell
+          (founder 2026-08-24: the semi is the experience on all desktop
+          widths). ⤢ Expand remains the one road to the full V2. */}
+      {semiModalLaunch &&
+        (() => {
+          const entry = terminalEntryFromLaunch(semiModalLaunch);
+          const modalPresale =
+            isPresaleTab || semiModalLaunch.phase === "presale";
+          return (
+            <TakeoverModalShell
+              icon={<Coins size={14} />}
+              title={modalPresale ? "Pre-sale" : "Creator token"}
+              ariaLabel={
+                modalPresale ? "Pre-sale ticket" : "Creator token ticket"
+              }
+              onClose={() => setSemiModalLaunch(null)}
+            >
+              <DockTokenSemiView
+                token={entryToTv2Token(entry)}
+                presale={modalPresale}
+                onClose={() => setSemiModalLaunch(null)}
+                onExpand={() => {
+                  setSemiModalLaunch(null);
+                  openTokenV2(entry);
+                }}
+              />
+            </TakeoverModalShell>
+          );
+        })()}
 
       {/* Thin bottom utility bar — `fixed`, so it sits in the empty 24px
           (pb-6) gap BENEATH the board and never reduces the Q-card scroll

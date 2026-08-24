@@ -25,7 +25,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, X } from "lucide-react";
+import { Plus, Search, TrendingUp, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import {
   useDockGridFourCol,
@@ -36,7 +36,10 @@ import {
   DockMarketSemiRedesign,
   isLocalOnlyMarket,
 } from "@/components/dock/DockMarketSemiRedesign";
-import { DockTakeoverFrame } from "@/components/dock/useDockOrModal";
+import {
+  DockTakeoverFrame,
+  TakeoverModalShell,
+} from "@/components/dock/useDockOrModal";
 import { TV2_DEMO_ADS } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
@@ -267,29 +270,52 @@ export function PredictionMarketsPageLayout({
   // Pre-Sales grids — the founder asked for the tiers on the cue card
   // grids plural, and this embed is one of them.
   const dockFourCol = useDockGridFourCol();
+  // ── SUB-1440 FALLBACK IS THE SAME SEMI TICKET, IN A MODAL ──
+  // Founder 2026-08-24: the semi-expanded modal is THE prediction
+  // experience on ALL desktop widths — never a switch to the full
+  // MarketViewV2 just because the dock column has nowhere to render.
+  // Below the dock breakpoint the ticket mounts in TakeoverModalShell
+  // instead (the exact fallback useOpenTokenSemi ships for tokens: the
+  // shell clamps to 90dvh / 560px and the semi's useDockFrameHeight
+  // sizes it to fit — the "slightly narrower on a 13-inch" behavior).
+  const [modalSemiId, setModalSemiId] = useState<string | null>(null);
+  const modalSemiMarket =
+    wide && modalSemiId
+      ? markets.find((m) => m.id === modalSemiId) ?? null
+      : null;
+  /** Where a market opens RIGHT NOW: the dock column when the viewport
+   *  can show one, the takeover modal below that. matchMedia is read
+   *  SYNCHRONOUSLY: useWideDesktop() seeds false and settles in a
+   *  post-mount effect, so trusting the hook here would route a wide
+   *  screen's first-paint click/deep-link into the modal. */
+  const openMarketSemi = useCallback(
+    (id: string) => {
+      const dockable =
+        typeof window !== "undefined" &&
+        window.matchMedia("(min-width: 1440px)").matches;
+      if (dockable) {
+        setModalSemiId(null);
+        setDockSemiId(id);
+        setDockExtendedUx(true);
+      } else {
+        setDockSemiId(null);
+        setModalSemiId(id);
+      }
+    },
+    [setDockExtendedUx]
+  );
   // Deep-link IN, Terminal-embed edition — the /prediction-markets →
   // /launchpad?tab=predictions redirect forwards ?market=<id> as the
   // autoOpenMarketId prop. Lands exactly where a cue-card tap lands.
-  // matchMedia is read SYNCHRONOUSLY at apply time: useWideDesktop()
-  // seeds false and settles in a post-mount effect, so trusting the
-  // hook value here would route a wide screen's deep link into the
-  // full-page V2 on first paint. Applied once per mount, same contract
-  // as the standalone deepLinkApplied ref above.
+  // Applied once per mount, same contract as the standalone
+  // deepLinkApplied ref above.
   const autoOpenApplied = useRef(false);
   useEffect(() => {
     if (!wide || !autoOpenMarketId || autoOpenApplied.current) return;
     if (!markets.some((m) => m.id === autoOpenMarketId)) return;
     autoOpenApplied.current = true;
-    const dockable =
-      typeof window !== "undefined" &&
-      window.matchMedia("(min-width: 1440px)").matches;
-    if (dockable) {
-      setDockSemiId(autoOpenMarketId);
-      setDockExtendedUx(true);
-    } else {
-      setV2MarketId(autoOpenMarketId);
-    }
-  }, [wide, autoOpenMarketId, markets, setDockExtendedUx]);
+    openMarketSemi(autoOpenMarketId);
+  }, [wide, autoOpenMarketId, markets, openMarketSemi]);
   const dockSemiMarket =
     wide && dockSemiId
       ? markets.find((m) => m.id === dockSemiId) ?? null
@@ -551,13 +577,14 @@ export function PredictionMarketsPageLayout({
           // semi-view's ⤢ Expand. Standalone keeps the direct V2 landing.
           const select = () => {
             setSelectedId(m.id);
-            // `wide` is the Terminal-embed PROP; the dock COLUMN itself
-            // only exists at >=1440px. Below that a dock-semi selection
-            // renders nowhere — fall through to the full V2 market view
-            // (the same fallback the token cue grids use).
-            if (wide && wideDesktop) {
-              setDockSemiId(m.id);
-              setDockExtendedUx(true);
+            // Founder 2026-08-24: the semi ticket on EVERY desktop width —
+            // openMarketSemi puts it in the dock column when one can
+            // render, in the TakeoverModalShell below that. Never the
+            // full MarketViewV2 (predictions are semi-only; the old
+            // sub-1440 V2 fallback is gone). Standalone (!wide, the dev
+            // preview mount) keeps its direct V2 landing.
+            if (wide) {
+              openMarketSemi(m.id);
             } else {
               setV2MarketId(m.id);
             }
@@ -689,6 +716,27 @@ export function PredictionMarketsPageLayout({
           // practice market" explainer line.
           hidePaper={wide}
         />
+      )}
+      {/* Sub-1440 semi ticket — the SAME redesigned modal the dock
+          mounts, in the token flow's TakeoverModalShell (founder
+          2026-08-24: the semi is the experience on all desktop widths;
+          the shell clamps to the viewport and the ticket scales inside). */}
+      {modalSemiMarket && (
+        <TakeoverModalShell
+          icon={<TrendingUp size={14} />}
+          title="Prediction market"
+          ariaLabel="Prediction market ticket"
+          onClose={() => setModalSemiId(null)}
+        >
+          <DockMarketSemiRedesign
+            key={`modal-market-${modalSemiMarket.id}`}
+            market={modalSemiMarket}
+            // Same ad-slot rule as the dock mount: demo creatives on demo
+            // markets only, plain plate on real ones.
+            ads={isLocalOnlyMarket(modalSemiMarket) ? TV2_DEMO_ADS : []}
+            onClose={() => setModalSemiId(null)}
+          />
+        </TakeoverModalShell>
       )}
       {engagement.toastPortal}
     </>
