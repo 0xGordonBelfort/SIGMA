@@ -238,26 +238,36 @@ export function LiveSpaceBubble({
             dock ? "text-[11.5px]" : "text-[11px]"
           )}
         >
-          <span className="truncate font-semibold text-ink-400">
+          {/* Founder 2026-08-24: NEVER truncated — the handle owns its
+              width (the Creator chip moved to the row's top-right, which
+              freed the room). */}
+          <span className="shrink-0 whitespace-nowrap font-semibold text-ink-400">
             @{data.hostHandle}
           </span>
           {data.badges && data.badges.length > 0 && (
             <BadgeRow badges={data.badges} size={dock ? 12 : 11} max={2} />
           )}
           {data.ticker && <MetaChip>${data.ticker}</MetaChip>}
-          {data.featured && <MetaChip tone="green">Creator</MetaChip>}
         </span>
       </span>
 
-      {/* ── RIGHT CLUSTER — listeners + LIVE on one centerline with one
-          fixed gap (founder 2026-08-24: the indicator and the count
-          weren't lining up cleanly as loose siblings). ── */}
+      {/* ── RIGHT COLUMN (founder 2026-08-24): Creator badge TOP-right,
+          listeners + LIVE as one bottom-right cluster on a single
+          centerline. The column stretches the row's height so the two
+          levels pin to its corners. ── */}
       <span
         className={cn(
-          "relative z-10 flex shrink-0 items-center",
-          dock ? "gap-2.5" : "gap-2"
+          "relative z-10 flex shrink-0 flex-col items-end self-stretch",
+          data.featured ? "justify-between" : "justify-end"
         )}
       >
+        {data.featured && <MetaChip tone="green">Creator</MetaChip>}
+        <span
+          className={cn(
+            "flex shrink-0 items-center",
+            dock ? "gap-2.5" : "gap-2"
+          )}
+        >
         {/* HOW MANY — listeners. One word, no media split. */}
         <span
           className={cn(
@@ -294,7 +304,8 @@ export function LiveSpaceBubble({
               LiveBadge is the older hollow green-bordered glowing variant;
               using it here made this dropdown the odd one out. */}
           <LivePill size={dock ? "md" : "sm"} />
-        </button>
+          </button>
+        </span>
       </span>
     </div>
   );
