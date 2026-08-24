@@ -421,6 +421,7 @@ export function BandCountdown({
   closedClassName = "text-[14px] font-black uppercase tracking-wider text-green-300",
   title,
   ariaSubject,
+  suffix,
   testid = "dock-semi-band-countdown",
 }: {
   closesAt: string;
@@ -434,6 +435,9 @@ export function BandCountdown({
   title?: string;
   /** "market" / "pre-sale" — the accessible sentence's subject. */
   ariaSubject?: string;
+  /** Rendered right AFTER the digits (founder 2026-08-24: the pre-sale's
+   *  small blue "RAISE ENDS" tag). Absent → the clock alone, unchanged. */
+  suffix?: ReactNode;
   testid?: string;
 }) {
   const { hours, clock, closed } = useBandCountdown(closesAt);
@@ -458,7 +462,10 @@ export function BandCountdown({
       {closed ? (
         <span className={closedClassName}>{closedLabel}</span>
       ) : (
-        <SevenSegLCD value={clock} color={color} height={22} />
+        <>
+          <SevenSegLCD value={clock} color={color} height={22} />
+          {suffix}
+        </>
       )}
     </div>
   );

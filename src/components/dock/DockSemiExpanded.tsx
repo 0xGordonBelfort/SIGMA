@@ -6288,7 +6288,18 @@ function DockTokenSemiRedesign({
                   glow="rgba(59,130,246,.45)"
                   ariaSubject="pre-sale"
                   closedClassName="text-[14px] font-black uppercase tracking-wider text-blue-300"
-                  title={`Pre-sale window ends ${new Date(presaleCloses).toLocaleString()}`}
+                  // The escrow's refund deadline (founder 2026-08-24): if
+                  // the goal isn't met by this time, ALL contributions are
+                  // returned to the contributors.
+                  title={`Raise ends ${new Date(presaleCloses).toLocaleString()} — if the goal isn't met, all contributions are refunded`}
+                  suffix={
+                    <span
+                      className="ml-1.5 self-center text-[9px] font-extrabold uppercase tracking-[0.14em] text-blue-300"
+                      data-testid="dock-semi-presale-raise-ends"
+                    >
+                      Raise ends
+                    </span>
+                  }
                   testid="dock-semi-presale-countdown"
                 />
               )}
