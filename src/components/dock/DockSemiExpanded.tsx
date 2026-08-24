@@ -5281,12 +5281,10 @@ function DockTokenSemiRedesign({
     l.marketCapUsd > 0
       ? bondingAthUsd * (l.marketCapUsd / l.priceUsd)
       : null;
-  // Pre-sale raise (the band's bar + the Audit tab's rows).
+  // Pre-sale raise — the Audit tab's rows/wheel + the Backers figures.
+  // (presalePct died with the band's raise bar, r48: the clock lives
+  // there now and the wheel computes its own pct.)
   const presaleRaised = token.raisedSol ?? l.raisedSol ?? 0;
-  const presalePct =
-    l.graduationSol > 0
-      ? Math.max(0, Math.min(100, (presaleRaised / l.graduationSol) * 100))
-      : 0;
   // Founder 2026-08-24: the band's pre-sale clock. ⚠️ NO deadline exists
   // in the backend today — the programs enforce none (no Clock read, no
   // refund path) and TokenLaunch carries no time field — so a REAL

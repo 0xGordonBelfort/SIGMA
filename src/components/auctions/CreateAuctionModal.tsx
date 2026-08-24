@@ -251,10 +251,6 @@ export function CreateAuctionModal({
   const step1Valid = title.trim().length >= 3 && oddsValid;
   const step2Valid = startValid && incValid && reserveValid;
 
-  const usdEstimate = useMemo(() => {
-    if (!startValid || currency !== "SOL" || !solUsd) return null;
-    return startNum * solUsd;
-  }, [startValid, startNum, currency, solUsd]);
 
   const glyphOf = currency === "SOL" ? "$" : auctionCurrencyGlyph(currency);
 
