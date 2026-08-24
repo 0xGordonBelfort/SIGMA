@@ -27,6 +27,11 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
+import { usePositions } from "@/lib/execution/usePositions";
 import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/format";
 import type {
   PortfolioData,
@@ -47,12 +52,15 @@ import {
   ActivityPanel,
 } from "./PortfolioPanels";
 
-/** The four allocation buckets, in legend order, with their accent colours. */
+/** The allocation buckets, in legend order, with their accent colours.
+ *  "positions" is holdings on Base / BNB / Robinhood — teal keeps it clearly
+ *  distinct from the green Sigma-token slice it sits next to. */
 const ALLOC_COLORS = {
   tokens: "74,222,128",
   liquid: "96,165,250",
   lp: "167,139,250",
   diamonds: "251,191,36",
+  positions: "45,212,191",
 } as const;
 
 export function PortfolioView({
@@ -76,9 +84,34 @@ export function PortfolioView({
   // Under DEMO_MODE it would zero out the Liquid KPI and a fifth of the hero on
   // a page whose every other figure is a sample, so the sample balances stand in
   // instead — and `demo` stays true, so the "Preview data" chip stays up.
+  // ── THE USDC LEG COMES FROM THE LEDGER, NOT THE CHAIN ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET (NEXT_PUBLIC_SOLANA_NETWORK=devnet,
+  // NEXT_PUBLIC_USDC_MINT = the devnet mint) while the USD ledger is MAINNET.
+  // So this page reported $0 to a user holding real money — it was reading a
+  // devnet wallet that has never held anything.
+  //
+  // It is also the wrong question: a unified USD balance is not one chain's
+  // token balance. Reading the ledger makes this figure chain-agnostic, so a
+  // Base deposit lands here the moment it promotes. SOL stays a wallet read —
+  // SOL is not a ledger asset.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : 0;
+
+  // ── CROSS-CHAIN POSITIONS: A SIBLING TERM, NEVER PART OF `ledgerUsd` ──
+  // `ledgerUsd` is the SPENDABLE figure. WithdrawModal derives its Max from the
+  // very same expression, so folding an estimate into it would let someone try
+  // to withdraw the market value of a token they still hold. This stays a
+  // separate summand that reaches `total` and nothing else.
+  const positions = usePositions();
+  const positionsUsd = positions.totals
+    ? Number(positions.totals.valuedMicroUsd) / 1e6
+    : 0;
+  const unvaluedPositions = positions.totals?.unvaluedCount ?? 0;
+
   const walletReady = wallet.ready && wallet.solBalance != null;
   const walletFunded =
-    walletReady && (wallet.solBalance! > 0 || (wallet.usdcBalance ?? 0) > 0);
+    walletReady && (wallet.solBalance! > 0 || ledgerUsd > 0);
   const live = DEMO_MODE ? walletFunded : walletReady;
   // A REAL balance is always priced at the live oracle. The SAMPLE balance is
   // priced at the sample's own reference under DEMO_MODE — every other figure on
@@ -88,7 +121,7 @@ export function PortfolioView({
   // sample keeps using the live price exactly as before.
   const sampleSolUsd = DEMO_MODE ? data.solUsd : solUsd;
   const liquidUsd = live
-    ? wallet.solBalance! * solUsd + (wallet.usdcBalance ?? 0)
+    ? wallet.solBalance! * solUsd + ledgerUsd
     : data.liquid.solAmount * sampleSolUsd + data.liquid.usdcUsd;
 
   // Real read layers for the connected wallet (null = not loaded yet → demo
@@ -112,7 +145,9 @@ export function PortfolioView({
     let cancelled = false;
     const owner = wallet.address;
     const get = (p: string) =>
-      fetch(`/api/portfolio/${p}?owner=${owner}`)
+      // No ?owner= — these are session-scoped now, covering every wallet on
+      // the account so the on-chain legs and the ledger describe one subject.
+      fetch(`/api/portfolio/${p}`)
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
     void Promise.all([
@@ -163,6 +198,22 @@ export function PortfolioView({
   // the user's real positions. With the flag off the swap is unchanged: real
   // wins outright, empty included.
   const viewData: PortfolioData = useMemo(() => {
+    // ── FIXTURE MONEY MUST NEVER RENDER WITHOUT ITS LABEL ──
+    // `liquidUsd` falls back to sample dollars whenever `live` is false, and
+    // `live` is false whenever the DEVNET SOL read returns null — which happens
+    // on a transient RPC failure just as readily as before the first read
+    // lands. The "Preview data" chip, meanwhile, was derived only from the four
+    // /api/portfolio/* reads, which are independent server-side fetches.
+    //
+    // So the two disagreed: those reads could succeed (chip off, demo:false)
+    // while the SOL read failed (fixture liquid on). A signed-in user then saw
+    // 128.4 SOL + $12,840 of money belonging to nobody, presented as theirs,
+    // with no indication whatsoever — and, with DEMO_MODE off, that is exactly
+    // $32,356.80 of fiction in a figure the share menu posts to the timeline.
+    //
+    // Tying the chip to the SAME predicate as the fallback makes that state
+    // unrepresentable: if the liquid leg is sample, the page says so.
+    const liquidIsSample = !live;
     if (!real) return data;
     const allReal: PortfolioData = {
       ...data,
@@ -175,7 +226,8 @@ export function PortfolioView({
       // No cost-basis or earnings source behind the real read layers.
       pnl: undefined,
       rewards: undefined,
-      demo: false,
+      // NOT a flat false any more — the liquid leg can still be sample here.
+      demo: liquidIsSample,
     };
     if (!DEMO_MODE) return allReal;
 
@@ -198,9 +250,9 @@ export function PortfolioView({
       // a real balance.
       pnl: tokensReal ? undefined : data.pnl,
       rewards: tokensReal ? undefined : data.rewards,
-      demo: anySample,
+      demo: anySample || liquidIsSample,
     };
-  }, [real, data]);
+  }, [real, data, live]);
   const tokens = viewData.tokens;
 
   const tokensUsd = useMemo(
@@ -216,15 +268,55 @@ export function PortfolioView({
     [viewData.lpPositions]
   );
   const diamondsUsd = viewData.collectiblesValueUsd;
-  const total = liquidUsd + tokensUsd + lpUsd + diamondsUsd;
+  // Positions are REAL mainnet holdings. They join the total only on the live
+  // path — adding real money to the sample figures would produce a number that
+  // is neither, and the sample path is also what a failed devnet SOL read falls
+  // back to.
+  const positionsTerm = live ? positionsUsd : 0;
+  const total = liquidUsd + tokensUsd + lpUsd + diamondsUsd + positionsTerm;
+
+  // ── WHAT THIS NUMBER IS NOT ──
+  // The headline claims to be net worth, so anything it silently omits has to be
+  // said out loud. Two things can be missing:
+  //   1. positions we could not value (no pool, no exchange, RPC down), and
+  //   2. the ledger balance itself while it is still loading or has failed —
+  //      `ledgerUsd` coerces null to 0, so the hero would otherwise print a
+  //      confident figure with the entire USD balance missing from it. The KPI
+  //      tile below already renders "—" for exactly that case; the hero did not.
+  const incomplete: string[] = [];
+  if (live && (ledger.loading || ledger.error)) {
+    incomplete.push(
+      ledger.error
+        ? "your USD balance, which couldn't be loaded"
+        : "your USD balance, which is still loading"
+    );
+  } else if (live && !ledger.balance) {
+    // ── THE 401 HOLE ──
+    // useLedgerBalance treats a 401 as "signed out, not an error worth
+    // showing": it returns null with error === null and loading === false. The
+    // check above therefore stays silent while `ledgerUsd` is a coerced 0, so a
+    // user whose session went stale lost their ENTIRE USD balance out of the
+    // headline without a word. It is the most likely real failure of the three.
+    incomplete.push("your USD balance — your session may have expired");
+  }
+  if (live && unvaluedPositions > 0) {
+    incomplete.push(
+      `${unvaluedPositions} position${unvaluedPositions === 1 ? "" : "s"} we couldn't value`
+    );
+  }
 
   // Allocation segments (percent of net worth), legend order.
   const segments = [
     { key: "tokens" as const, label: "Tokens", usd: tokensUsd },
-    { key: "liquid" as const, label: "Liquid", usd: liquidUsd },
+    { key: "liquid" as const, label: "USD + SOL", usd: liquidUsd },
     { key: "lp" as const, label: "LP", usd: lpUsd },
     { key: "diamonds" as const, label: "Diamonds", usd: diamondsUsd },
-  ].map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
+    { key: "positions" as const, label: "Other chains", usd: positionsTerm },
+  ]
+    // A slice worth nothing is noise in a four-colour ring; drop it rather than
+    // render a 0% legend entry for users who hold nothing off Solana.
+    .filter((s) => s.usd > 0 || s.key !== "positions")
+    .map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
 
   const address = wallet.address;
   const shortAddr = address
@@ -337,6 +429,11 @@ export function PortfolioView({
                 </span>
               )}
             </div>
+            {incomplete.length > 0 && (
+              <div className="mt-1.5 text-[11px] leading-tight text-amber-300/80">
+                Excludes {incomplete.join(" and ")}.
+              </div>
+            )}
           </div>
 
           {/* Allocation + quick actions */}
@@ -393,9 +490,21 @@ export function PortfolioView({
       {/* ── KPI tiles ── */}
       <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
-          label="Liquid balance"
-          value={formatUsd(liquidUsd)}
-          sub="spendable now"
+          label="Liquid · USD + SOL"
+          // NEVER render a confident $0 over a read that failed or has not
+          // landed. A zero and an unknown look identical to a user, and the
+          // conclusion they draw from a zero is "my money is gone" — which is
+          // exactly what happened when this tile read a devnet token balance.
+          value={
+            ledger.error
+              ? "—"
+              : ledger.loading
+                ? "…"
+                : formatUsd(liquidUsd)
+          }
+          sub={
+            ledger.error ? "balance unavailable — retrying" : "spendable now"
+          }
           subClass="text-green-400"
         />
         <KpiTile

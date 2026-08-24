@@ -68,7 +68,8 @@ import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
-import { formatRelative, cn } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { RelativeTime } from "@/components/ui/RelativeTime";
 // LIVE timeline shares open the v2 room through the SAME controller the
 // canonical LiveSpaceCard uses — the overlay card below is a Link for
 // new-tab semantics only; a plain click is intercepted into openRoom().
@@ -568,7 +569,7 @@ export const PostCard = memo(function PostCard({
           </span>
           <span className="text-ink-400 truncate">@{post.author.username}</span>
           <span className="text-ink-500">·</span>
-          <span className="text-ink-400">{formatRelative(post.createdAt)}</span>
+          <RelativeTime date={post.createdAt} className="text-ink-400" />
         </div>
         {/* Gated embed — compact lock note (the quoted content was
             redacted server-side; the full lock wall lives on the
@@ -658,9 +659,7 @@ export const PostCard = memo(function PostCard({
                 @{post.author.username}
               </span>
               <span className="text-ink-400">·</span>
-              <span className="text-ink-400">
-                {formatRelative(post.createdAt)}
-              </span>
+              <RelativeTime date={post.createdAt} className="text-ink-400" />
               {post.editedAt && (
                 <span
                   className="text-ink-500 italic"

@@ -13,6 +13,14 @@
 #                 inject the root .env into it (server/.env is its source of
 #                 truth: PORT / LIVEKIT / SUPABASE / ELEVENLABS live there).
 #   3. ENCODER  — `npm run encode:clips -- --watch` (tsx scripts/encode-clips.ts).
+#   4. DEPOSITS — `npm run watch:deposits` (scripts/usdc-deposit-watcher.ts).
+#                 Credits stablecoin deposits into the USD ledger. MONEY PATH:
+#                 while this is down, deposits that have already landed on
+#                 chain are simply not credited, with no error anywhere.
+#   5. INTENTS  — `npm run watch:intents` (scripts/intent-watcher.ts). Drives
+#                 cross-chain intents AND withdrawals to settlement, and
+#                 releases locks nobody signed. MONEY PATH: while this is down,
+#                 locked balances are never returned.
 #                 Renders Clip Studio posts (renderStatus=PENDING) to final
 #                 MP4s. Loads .env itself via PrismaClient, so no import-time
 #                 env injection needed; needs ffmpeg/ffprobe on PATH (launchd
@@ -37,6 +45,8 @@ LOG_DIR="$ROOT_DIR/logs"
 ROOT_ENV="$ROOT_DIR/.env"
 
 INDEXER_LOG="$LOG_DIR/indexer.log"
+DEPOSITS_LOG="$LOG_DIR/deposit-watcher.log"
+INTENTS_LOG="$LOG_DIR/intent-watcher.log"
 REALTIME_LOG="$LOG_DIR/realtime.log"
 ENCODER_LOG="$LOG_DIR/encode-clips.log"
 
@@ -155,9 +165,25 @@ supervise() {
 }
 
 # ---- double-start guards ---------------------------------------------------
+# ── THE MONEY WATCHERS NEED MAINNET; .env PINS DEVNET ──────────────────────
+# SOLANA_RPC_URL in .env points at DEVNET for the app's own DEX, while the USD
+# ledger and the USDC mint in src/lib/ledger/assets.ts are MAINNET. Handing the
+# watchers the inherited value would have them scan a chain where that mint does
+# not exist — no error, no deposits, perfect-looking health. Both watchers now
+# assert the cluster at boot and refuse to start, so the failure is loud rather
+# than silent; this supplies the right endpoint so they do not have to.
+WATCHER_SOLANA_RPC="${SOLANA_MAINNET_RPC_URL:-${NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL:-}}"
+if [[ -z "$WATCHER_SOLANA_RPC" ]]; then
+  warn "SOLANA_MAINNET_RPC_URL is unset — the deposit/intent watchers will refuse"
+  warn "to start (they verify the cluster genesis at boot). Set it to a MAINNET"
+  warn "endpoint, e.g. SOLANA_MAINNET_RPC_URL=https://api.mainnet-beta.solana.com"
+fi
+
 INDEXER_RUNNING=0
 REALTIME_RUNNING=0
 ENCODER_RUNNING=0
+DEPOSITS_RUNNING=0
+INTENTS_RUNNING=0
 
 if pgrep -f "scripts/sigma-indexer.ts" >/dev/null 2>&1; then
   INDEXER_RUNNING=1
@@ -171,6 +197,16 @@ fi
 
 # The encoder's PENDING→RENDERING claims are atomic, so doubles are safe for
 # data — but one machine only needs one ffmpeg queue.
+if pgrep -f "scripts/usdc-deposit-watcher.ts" >/dev/null 2>&1; then
+  DEPOSITS_RUNNING=1
+  warn "a deposit watcher is already running — SKIPPING it (single writer)."
+fi
+
+if pgrep -f "scripts/intent-watcher.ts" >/dev/null 2>&1; then
+  INTENTS_RUNNING=1
+  warn "an intent watcher is already running — SKIPPING it (single writer)."
+fi
+
 if pgrep -f "scripts/encode-clips.ts" >/dev/null 2>&1; then
   ENCODER_RUNNING=1
   warn "an encoder (scripts/encode-clips.ts) is already running — SKIPPING it (one render queue per machine)."
@@ -192,7 +228,7 @@ cat <<BANNER
 
 BANNER
 
-if (( INDEXER_RUNNING && REALTIME_RUNNING && ENCODER_RUNNING )); then
+if (( INDEXER_RUNNING && REALTIME_RUNNING && ENCODER_RUNNING && DEPOSITS_RUNNING && INTENTS_RUNNING )); then
   warn "all sidecars already running — nothing to supervise. Exiting."
   exit 0
 fi
@@ -221,6 +257,27 @@ if (( ! ENCODER_RUNNING )); then
   _pid=$!
   CHILD_PIDS+=("$_pid")
   info "encoder supervisor pid=$_pid → $ENCODER_LOG"
+fi
+
+# ── MONEY PATH ─────────────────────────────────────────────────────────────
+# These two were absent from this script entirely: they ran only when someone
+# started them by hand, and died on reboot. A deposit watcher that is not
+# running does not fail — it just silently stops crediting money that has
+# already arrived on chain.
+if (( ! DEPOSITS_RUNNING )); then
+  supervise "deposits" "$DEPOSITS_LOG" "$ROOT_DIR" \
+    env SOLANA_RPC_URL="$WATCHER_SOLANA_RPC" npm run --silent watch:deposits &
+  _pid=$!
+  CHILD_PIDS+=("$_pid")
+  info "deposit-watcher supervisor pid=$_pid → $DEPOSITS_LOG"
+fi
+
+if (( ! INTENTS_RUNNING )); then
+  supervise "intents" "$INTENTS_LOG" "$ROOT_DIR" \
+    env SOLANA_RPC_URL="$WATCHER_SOLANA_RPC" npm run --silent watch:intents &
+  _pid=$!
+  CHILD_PIDS+=("$_pid")
+  info "intent-watcher supervisor pid=$_pid → $INTENTS_LOG"
 fi
 
 info "supervising ${#CHILD_PIDS[@]} sidecar(s). Ctrl-C to stop."

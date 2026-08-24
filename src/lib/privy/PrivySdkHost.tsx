@@ -28,8 +28,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import * as PrivySdkModule from "@privy-io/react-auth";
+// Smart wallets power the EVM signing path (Base / BNB / Robinhood): the
+// embedded EOA owns a smart account whose paymaster sponsors gas, so those
+// chains stay gasless without the backend holding any key.
+import {
+  SmartWalletsProvider,
+  useSmartWallets,
+} from "@privy-io/react-auth/smart-wallets";
+// Solana wallets live ONLY behind this subpath — the root useWallets() is
+// EVM-only. Requires @solana-program/memo, which the subpath imports statically.
+//
+// The two signing hooks are imported here, and ONLY here, on purpose: they
+// read the Privy context, and this file is the only place in the codebase
+// that renders inside PrivyProvider. Calling them from an app page throws.
+import {
+  useWallets as useSolanaWalletsHook,
+  useSignTransaction as useSolanaSignTransactionHook,
+  useSignAndSendTransaction as useSolanaSignAndSendTransactionHook,
+} from "@privy-io/react-auth/solana";
+// @solana/kit builds the Rpc objects PrivyClientConfig.solana.rpcs requires.
+//
+// NOT declared in our package.json on purpose: it is @privy-io/react-auth's
+// own dependency (">=3.0.3"), npm hoists it, and the objects created here are
+// handed straight back to Privy — declaring our own range risks resolving a
+// SECOND copy whose types Privy would not recognise. The cost is that this
+// import is undeclared, so `npm i @solana/kit` is the right follow-up if Privy
+// ever drops it.
+import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
+import { paymasterContext } from "@/lib/gas/policy";
+// npm i viem — not previously a dependency of this repo.
+import { base, bsc } from "viem/chains";
 import { createClient } from "@/lib/supabase/client";
-import type { PrivySnapshot, PrivyWalletEntry } from "./PrivyAppProvider";
+import type {
+  EvmEoaSendArgs,
+  EvmSmartWalletSendArgs,
+  PrivyLinkedWallet,
+  PrivySnapshot,
+  PrivyWalletEntry,
+  SolanaSignArgs,
+} from "./PrivyAppProvider";
 
 // Same loose structural typing the old module-scope `require()` casts
 // used — we deliberately don't lean on the SDK's own types so config
@@ -43,18 +80,72 @@ type PrivySdk = {
   usePrivy?: () => {
     ready: boolean;
     authenticated: boolean;
-    user: { wallet?: { address: string } } | null;
+    user: {
+      wallet?: { address: string };
+      // Loosely typed on purpose, matching this stub's convention: the entries
+      // are a discriminated union in the SDK, and we narrow on `type ===
+      // "wallet"` at the use site rather than importing the union here.
+      linkedAccounts?: Array<Record<string, unknown>>;
+    } | null;
   };
   useWallets?: () => { wallets: PrivyWalletEntry[] };
   useFundWallet?: () => { fundWallet: (addr?: string) => Promise<void> };
   useConnectWallet?: () => { connectWallet: () => Promise<void> };
   useImportWallet?: () => { importWallet: () => Promise<void> };
+  /** EVM send from the embedded EOA. Loose on purpose — see the note above. */
+  useSendTransaction?: () => {
+    sendTransaction: (
+      req: {
+        to?: string;
+        data?: string;
+        value?: string | number | bigint;
+        chainId?: number;
+      },
+      opts?: { sponsor?: boolean; address?: string }
+    ) => Promise<{ hash: `0x${string}` }>;
+  };
 };
 
 const sdk = PrivySdkModule as unknown as PrivySdk;
 
 const RealPrivyProvider =
   typeof sdk.PrivyProvider === "function" ? sdk.PrivyProvider : null;
+
+// ── MAINNET, AND NOT NEXT_PUBLIC_SOLANA_RPC_URL ──
+// That variable points at DEVNET for the app's own DEX, while the USD ledger,
+// the USDC mint in src/lib/ledger/assets.ts and every deBridge route are
+// MAINNET. Handing Privy the devnet endpoint would sign mainnet transactions
+// against a devnet RPC config — the same silent cross-network mistake that
+// already bit the deposit watcher and the submit route.
+const SOLANA_MAINNET_RPC =
+  process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
+  "https://api.mainnet-beta.solana.com";
+const SOLANA_MAINNET_WS =
+  process.env.NEXT_PUBLIC_SOLANA_MAINNET_WS_URL ??
+  "wss://api.mainnet-beta.solana.com";
+
+/**
+ * The provisioning contract, enforced instead of merely described.
+ *
+ * ── WHY THIS TYPE EXISTS ──
+ * `embeddedWallets.ethereum` and `.solana` are SIBLING keys and each DEFAULTS
+ * TO 'off'. The compiler catches a MIS-NESTED key (TS2353) but cannot catch an
+ * OMITTED one, because every key in PrivyClientConfig is optional — so quietly
+ * deleting `solana:` would type-check and silently stop provisioning Solana
+ * wallets for every new user, with nothing failing anywhere.
+ *
+ * The comment below has claimed for some time that "SigmaPrivyConfig makes
+ * both chains required, and PrivyProvisioningAssert checks at runtime".
+ * Neither existed. This is that type; assertProvisioningConfig() below it is
+ * that check.
+ */
+type CreateOnLogin = "all-users" | "users-without-wallets" | "off";
+type SigmaPrivyConfig = {
+  embeddedWallets: {
+    ethereum: { createOnLogin: CreateOnLogin };
+    solana: { createOnLogin: CreateOnLogin };
+  };
+};
 
 const PRIVY_CONFIG = {
   // Auth surface — email-only matches our existing Supabase flow.
@@ -68,40 +159,126 @@ const PRIVY_CONFIG = {
     // They're available later via the Settings → Wallet tab.
     walletList: [],
   },
-  // The magic: every user who completes signup without an
-  // existing wallet gets one provisioned silently. The user
-  // never sees a recovery phrase or signs anything during
-  // onboarding.
+  // EMBEDDED WALLET PROVISIONING — BOTH CHAINS.
   //
-  // SOLANA ONLY. Sigma settles in SOL and USDC end to end: the launchpad
-  // curve, the DEX, super chats, bounty escrow and the diamond vault are
-  // all Solana programs, and User.embeddedWalletAddress is validated as
-  // Solana base58 server-side (isValidSolana, src/lib/wallets.ts).
+  // `ethereum` and `solana` are SIBLING nested keys under `embeddedWallets`,
+  // and each DEFAULTS TO 'off'. Verified against the installed 3.25.0 typings
+  // (node_modules/@privy-io/react-auth/dist/dts/types-j5ABA33q.d.ts, the
+  // `embeddedWallets` member of PrivyClientConfig). Both must be written
+  // explicitly; omitting `ethereum` is what left every account Solana-only.
   //
-  // The bare `createOnLogin` that used to sit here was the EVM one, and it
-  // was the ONLY one Privy honoured: the Solana config was written as a
-  // TOP-LEVEL `solana` key behind an `as unknown as object` cast, which put
-  // it somewhere Privy never reads and hid the mismatch from tsc. So every
-  // account got an Ethereum wallet and no Solana wallet. The linker then
-  // posted that 0x… address into embeddedWalletAddress and every write died
-  // as 400 INVALID_BODY, silently, because the backfill swallowed non-OK
-  // responses — which is why accounts sat walletless with nothing in any log
-  // to explain it. The Solana RPC balance calls failed the same way
-  // ("Non-base58 character").
+  // ── ABOUT THE COMMENT THAT USED TO BE HERE ──
+  // The previous note blamed the historical EVM-only provisioning on a
+  // top-level `solana` key smuggled past tsc with an `as unknown as object`
+  // cast. That cast no longer exists in code (`grep -rn "as unknown as object"
+  // src/lib/privy/` finds only prose), and the `solana` key below has been
+  // correctly nested for some time. The note described an ALREADY-FIXED bug;
+  // it was removed so nobody debugs a ghost.
   //
-  // Re-adding EVM later is deliberately NOT just restoring `createOnLogin`
-  // here: embeddedWalletAddress can only hold one address, so multi-chain
-  // needs a per-chain column (or a wallets table) first, plus a chain-aware
-  // picker in usePrivyWallet — which currently, and correctly, refuses any
-  // non-Solana address.
+  // Worth knowing, because it constrains how you may edit this object: a
+  // MIS-NESTED `solana: { createOnLogin }` at the top level IS caught by the
+  // compiler (TS2353) — PrivyClientConfig does have a top-level `solana?:` key,
+  // but it is `{ rpcs?: … }`, the @solana/kit RPC config, with no
+  // `createOnLogin` member. What the compiler CANNOT catch is an OMITTED key,
+  // since every key is optional. That is why `SigmaPrivyConfig` below makes
+  // both chains required, and why PrivyProvisioningAssert checks at runtime.
+  //
+  // 'all-users' on both chains, deliberately, rather than
+  // 'users-without-wallets': that setting is satisfied by ANY linked wallet of
+  // that chain type, so a user who connected Phantom would be starved of an
+  // embedded Solana wallet — and a user with any wallet at all would never get
+  // the EVM one they now need to receive tokens on Base/BNB.
   embeddedWallets: {
-    requireUserPasswordOnCreate: false,
-    noPromptOnSignature: true,
+    ethereum: {
+      createOnLogin: "all-users",
+    },
     solana: {
-      createOnLogin: "users-without-wallets",
+      createOnLogin: "all-users",
     },
   },
-};
+  // Base + BNB Chain. Privy needs these declared to sign/send on them.
+  // NOTE: this does NOT enable the card on-ramp for BNB — Privy's on-ramp does
+  // not support chain 56 and silently falls back to Ethereum mainnet, so
+  // `fundWallet({ chain: bsc })` must never be called. See docs/multichain-architecture.md §0.2.
+  supportedChains: [base, bsc],
+  defaultChain: base,
+
+  // ── SOLANA RPC — REQUIRED BEFORE ANYTHING CAN BE SIGNED ──
+  //
+  // This is the TOP-LEVEL `solana` key the comment above warns is `{ rpcs?: … }`
+  // and not the provisioning config — the two are easy to confuse and the
+  // compiler only catches the wrong one.
+  //
+  // useSignTransaction / useSignAndSendTransaction resolve an RPC for the chain
+  // they are asked to act on, and throw
+  //
+  //     No RPC configuration found for chain solana:mainnet
+  //
+  // during RENDER when it is missing — taking PrivySdkHost, PrivyAppProvider
+  // and the whole RootLayout down with them. useWallets() does NOT need it,
+  // which is exactly why every screen in the app worked and this surfaced only
+  // the first time the cross-chain path actually tried to sign.
+  //
+  // `rpcSubscriptions` is REQUIRED by the type, not optional, even though the
+  // user-pays signing path never opens a socket.
+  solana: {
+    rpcs: {
+      "solana:mainnet": {
+        rpc: createSolanaRpc(SOLANA_MAINNET_RPC),
+        rpcSubscriptions: createSolanaRpcSubscriptions(SOLANA_MAINNET_WS),
+        blockExplorerUrl: "https://explorer.solana.com",
+      },
+    },
+  },
+  // `satisfies`, not `:` — the constraint is enforced while the literal types
+  // are preserved for everything else in this object.
+} satisfies SigmaPrivyConfig & Record<string, unknown>;
+
+/**
+ * Shout if provisioning is switched off for a chain.
+ *
+ * ── WHY A RUNTIME CHECK ON TOP OF THE TYPE ──
+ * The type guarantees the keys are PRESENT. It cannot guarantee they are set
+ * to something useful: `createOnLogin: "off"` type-checks perfectly and means
+ * new users silently get no wallet on that chain — which surfaces much later
+ * as "this account cannot receive anything" rather than as an error.
+ *
+ * ── AND WHY IT DOES NOT THROW ──
+ * The Privy DASHBOARD reports create_on_login "off" for both chains
+ * (GET auth.privy.io/api/v1/apps/<id>) while this client config says
+ * "all-users", and the client config is what actually wins — verified against
+ * real data: a user who signed up on 2026-08-20 received three EVM wallet rows
+ * sharing one Privy wallet id, which CANNOT come from the legacy backfill
+ * because that column holds a Solana address. So a mismatch here is not
+ * necessarily broken, and throwing would take the app down over a difference
+ * that is working as intended. It warns, loudly, once.
+ */
+/**
+ * Compared inside a function ON PURPOSE.
+ *
+ * `satisfies` preserves the literal "all-users", and TypeScript narrows on
+ * assignment even through a wider annotation — so comparing it to "off" at the
+ * call site is a compile error (TS2367). A parameter is not narrowed by the
+ * caller's literal, which is what lets this runtime check exist at all. The
+ * error was the type doing its job; this keeps the guard for a FUTURE edit
+ * that sets "off", which would type-check fine and break silently.
+ */
+function isOff(mode: CreateOnLogin): boolean {
+  return mode === "off";
+}
+
+function assertProvisioningConfig(): void {
+  const ew = PRIVY_CONFIG.embeddedWallets;
+  const off = (["ethereum", "solana"] as const).filter((c) => isOff(ew[c].createOnLogin));
+  if (off.length === 0) return;
+  console.error(
+    `[sigma-wallet] PROVISIONING IS OFF for: ${off.join(", ")}. New users will ` +
+      `receive no embedded wallet on ${off.length > 1 ? "those chains" : "that chain"}, ` +
+      `and nothing else will report it — the failure shows up later as an ` +
+      `account that cannot receive funds. Set createOnLogin in PrivySdkHost.`
+  );
+}
+assertProvisioningConfig();
 
 /**
  * Invisible component inside the real PrivyProvider. Reads the SDK
@@ -132,6 +309,66 @@ function SnapshotPublisher({
   const { importWallet } = useImportWalletHook();
   const { connectWallet } = useConnectWalletHook();
 
+  // ── WHERE THE WALLETS ACTUALLY ARE ──
+  //
+  // An earlier version read these from `user.linkedAccounts`. That was wrong,
+  // and it failed SILENTLY: with customAuth the array contained two non-wallet
+  // accounts (the email and the custom-JWT account), so the filter matched
+  // nothing, `linkedWallets` was always empty, and the linker returned early
+  // without ever calling the server. Nothing errored anywhere.
+  //
+  // Meanwhile Privy HAD created both wallets — the dashboard showed an SVM and
+  // an EVM wallet provisioned one second apart. They are exposed through the
+  // hooks, not through linkedAccounts:
+  //
+  //   root  useWallets()  -> EVM only (ConnectedWallet extends
+  //                          BaseConnectedEthereumWallet)
+  //   /solana useWallets() -> Solana only (ConnectedStandardSolanaWallet)
+  //
+  // So read BOTH and tag each side explicitly. Never infer chain from the
+  // address shape.
+  const { wallets: solanaWallets } = useSolanaWalletsHook();
+
+  const linkedWallets: PrivyLinkedWallet[] = useMemo(() => {
+    const evm: PrivyLinkedWallet[] = wallets.map((w) => ({
+      address: w.address,
+      chainType: "ethereum" as const,
+      privyWalletId: null,
+      walletClientType: w.walletClientType,
+      imported: (w as { imported?: boolean }).imported,
+      delegated: (w as { delegated?: boolean }).delegated,
+    }));
+
+    // ConnectedStandardSolanaWallet exposes `address` and signing methods only
+    // — no chainType and no walletClientType. The hook returns Solana wallets
+    // exclusively, so the chain is implied rather than read.
+    const sol: PrivyLinkedWallet[] = (solanaWallets ?? []).map((w) => ({
+      address: w.address,
+      chainType: "solana" as const,
+      privyWalletId: null,
+    }));
+
+    const all = [...sol, ...evm];
+
+    if (typeof window !== "undefined") {
+      const sig = `${authenticated}:${sol.length}:${evm.length}`;
+      const g = window as unknown as Record<string, unknown>;
+      if (g.__sigmaLinkedSig__ !== sig) {
+        g.__sigmaLinkedSig__ = sig;
+        console.info(
+          "[sigma-wallet] wallets :: " +
+            JSON.stringify({
+              authenticated,
+              solana: sol.length,
+              evm: evm.length,
+              addrs: all.map((w) => `${w.chainType}:${w.address.slice(0, 8)}`),
+            })
+        );
+      }
+    }
+    return all;
+  }, [wallets, solanaWallets, authenticated]);
+
   // Privy doesn't guarantee stable identities for the action callbacks
   // across renders, so route them through stable wrappers — otherwise
   // every render would look like "new data" below and republishing
@@ -148,6 +385,151 @@ function SnapshotPublisher({
     await actionsRef.current.connectWallet();
   }, []);
 
+  // ── THE SIGNING BRIDGE ──────────────────────────────────────────────────
+  // These hooks only work here, inside PrivyProvider. The app tree is a
+  // SIBLING of this subtree, so it cannot call them — it calls the stable
+  // wrappers below through the snapshot instead. See PrivySnapshot.
+  const { signTransaction: solSign } = useSolanaSignTransactionHook();
+  const { signAndSendTransaction: solSignAndSend } =
+    useSolanaSignAndSendTransactionHook();
+  const { client: smartWalletClient, getClientForChain } = useSmartWallets();
+  // EVM sends from the EMBEDDED EOA. Stubbed if this SDK version lacks it,
+  // matching how the other optional hooks above are handled.
+  const useSendTx =
+    sdk.useSendTransaction ??
+    (() => ({
+      sendTransaction: async () => {
+        throw new Error("EVM_SEND_UNAVAILABLE — SDK has no useSendTransaction");
+      },
+    }));
+  const { sendTransaction: sendEvmTx } = useSendTx();
+
+  const signRef = useRef({
+    solSign,
+    solSignAndSend,
+    smartWalletClient,
+    getClientForChain,
+    solanaWallets,
+    sendEvmTx,
+  });
+  signRef.current = {
+    solSign,
+    solSignAndSend,
+    smartWalletClient,
+    getClientForChain,
+    solanaWallets,
+    sendEvmTx,
+  };
+
+  /** Resolve the caller's named wallet, or refuse. Never fall back to [0]:
+   *  signing with the wrong wallet of several is precisely the bug this
+   *  argument exists to prevent. */
+  const walletFor = (address: string) => {
+    const list = signRef.current.solanaWallets ?? [];
+    const w = list.find((x) => x.address === address);
+    if (!w) {
+      throw new Error(
+        `SOLANA_WALLET_NOT_FOUND:${address} — Privy has ${list.length} ` +
+          `linked Solana wallet(s): ${list.map((x) => x.address).join(", ") || "none"}`
+      );
+    }
+    return w;
+  };
+
+  const stableSignSolanaTransaction = useCallback(
+    async ({ transaction, address }: SolanaSignArgs): Promise<Uint8Array> => {
+      const { signedTransaction } = await signRef.current.solSign({
+        transaction,
+        wallet: walletFor(address),
+      });
+      return signedTransaction as Uint8Array;
+    },
+    []
+  );
+
+  const stableSignAndSendSolanaTransaction = useCallback(
+    async ({ transaction, address }: SolanaSignArgs): Promise<Uint8Array> => {
+      const { signature } = await signRef.current.solSignAndSend({
+        transaction,
+        wallet: walletFor(address),
+        options: {
+          // `sponsor` belongs INSIDE options on the React hook; at the top
+          // level it silently does nothing. See useSignAndSubmit.
+          sponsor: true,
+          commitment: "confirmed",
+          skipPreflight: false,
+        },
+      });
+      return signature as Uint8Array;
+    },
+    []
+  );
+
+  const stableSendEvmEoaTransaction = useCallback(
+    async ({
+      evmChainId,
+      address,
+      to,
+      data,
+      value,
+      sponsor,
+    }: EvmEoaSendArgs): Promise<`0x${string}`> => {
+      // Privy BROADCASTS here and returns only a hash — it never hands back
+      // signed bytes. So the pre-broadcast message binding used on the
+      // user-pays Solana path is impossible, and verification has to happen
+      // after the fact against the landed transaction. The withdrawal watcher
+      // re-fetches this hash and refuses to settle anything whose to/data/value
+      // are not what the server built.
+      const { hash } = await signRef.current.sendEvmTx(
+        {
+          to,
+          data,
+          value: `0x${value.toString(16)}`,
+          chainId: evmChainId,
+        },
+        { address, sponsor }
+      );
+      return hash;
+    },
+    []
+  );
+
+  const stableSendEvmSmartWalletTransaction = useCallback(
+    async ({
+      evmChainId,
+      to,
+      data,
+      value,
+    }: EvmSmartWalletSendArgs): Promise<`0x${string}`> => {
+      if (!signRef.current.smartWalletClient) {
+        throw new Error(
+          "SMART_WALLET_UNAVAILABLE — no smart wallet is provisioned for " +
+            "this user yet"
+        );
+      }
+      // The client is CHAIN-SCOPED. `client` is bound to whatever chain it
+      // defaulted to, so sending a BNB or Robinhood operation through it
+      // would submit on the wrong chain. getClientForChain also selects the
+      // right per-chain paymaster.
+      const chainClient = await signRef.current.getClientForChain({
+        id: evmChainId,
+      });
+      if (!chainClient) {
+        throw new Error(
+          `NO_SMART_WALLET_FOR_CHAIN:${evmChainId} — the Privy dashboard has ` +
+            `no bundler/paymaster configured for this chain, so gas cannot ` +
+            `be sponsored on it`
+        );
+      }
+      return (await chainClient.sendTransaction({
+        to,
+        data,
+        value,
+      })) as `0x${string}`;
+    },
+    []
+  );
+
   // Publish on data change only (value comparison, not identity) so a
   // hook returning a fresh-but-equal array can't trigger a publish →
   // re-render → publish loop.
@@ -157,6 +539,7 @@ function SnapshotPublisher({
       ready,
       authenticated,
       user?.wallet?.address ?? null,
+      linkedWallets.map((w) => [w.address, w.chainType, w.privyWalletId ?? null]),
       wallets.map((w) => [
         w.address,
         w.walletClientType ?? null,
@@ -164,6 +547,9 @@ function SnapshotPublisher({
         w.type ?? null,
         typeof w.signTransaction === "function",
       ]),
+      // Republish when the smart wallet appears, or the EVM path would keep
+      // reading a stale `smartWalletReady: false` for the rest of the session.
+      !!smartWalletClient,
     ]);
     if (key === lastKeyRef.current) return;
     lastKeyRef.current = key;
@@ -171,10 +557,18 @@ function SnapshotPublisher({
       ready,
       authenticated,
       user: user ?? null,
-      wallets,
+      // Root useWallets() is EVM-only, so tag every entry accordingly rather
+      // than letting a consumer guess from the address shape.
+      wallets: wallets.map((w) => ({ ...w, chainType: "ethereum" as const })),
+      linkedWallets,
       fundWallet: stableFundWallet,
       importWallet: stableImportWallet,
       connectWallet: stableConnectWallet,
+      signSolanaTransaction: stableSignSolanaTransaction,
+      signAndSendSolanaTransaction: stableSignAndSendSolanaTransaction,
+      sendEvmSmartWalletTransaction: stableSendEvmSmartWalletTransaction,
+      sendEvmEoaTransaction: stableSendEvmEoaTransaction,
+      smartWalletReady: !!smartWalletClient,
     });
   });
 
@@ -246,7 +640,21 @@ export default function PrivySdkHost({
   if (!RealPrivyProvider) return null;
   return (
     <RealPrivyProvider appId={appId} config={config}>
-      <SnapshotPublisher onSnapshot={onSnapshot} />
+      {/* Must sit INSIDE PrivyProvider: useSmartWallets() reads the Privy
+          context. Without this mounted, the EVM branch of useSignAndSubmit
+          fails at runtime with SMART_WALLET_UNAVAILABLE — tsc cannot catch a
+          missing provider. */}
+      {/* paymasterContext carries the provider's sponsorship POLICY id, which
+          is what decides whether a given UserOperation actually gets paid for.
+          Its shape is provider-specific (Pimlico: sponsorshipPolicyId,
+          Alchemy: policyId) — see src/lib/gas/policy.ts. The bundler and
+          paymaster URLs themselves are configured PER CHAIN in the Privy
+          dashboard; a chain missing them yields no client from
+          getClientForChain, which useSignAndSubmit surfaces rather than
+          silently charging the user. */}
+      <SmartWalletsProvider config={{ paymasterContext: paymasterContext() }}>
+        <SnapshotPublisher onSnapshot={onSnapshot} />
+      </SmartWalletsProvider>
     </RealPrivyProvider>
   );
 }

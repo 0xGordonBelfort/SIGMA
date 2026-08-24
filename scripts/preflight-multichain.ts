@@ -1,0 +1,299 @@
+#!/usr/bin/env tsx
+// preflight-multichain — is the multi-chain stack actually configured?
+//
+//   npm run preflight:multichain
+//
+// Every blocker in this stack fails at RUNTIME. `tsc` is clean and CI is green
+// whether or not any of it is set up, so "it builds" tells you nothing. This
+// checks the things that actually decide whether a user can trade, and where
+// possible it PROVES them with a live call rather than checking that a string
+// is non-empty.
+//
+// Exit code is the number of hard blockers, so it works in a CI gate.
+
+import { PrismaClient } from "@prisma/client";
+import { CHAINS, EVM_CHAINS } from "../src/lib/wallets/chains";
+import { assetFor } from "../src/lib/ledger/assets";
+import { DeBridgeProvider, assertChainIds } from "../src/lib/execution/debridge";
+
+type Level = "BLOCKER" | "DEGRADED" | "OK" | "UNKNOWN";
+const results: Array<{ level: Level; name: string; detail: string }> = [];
+const add = (level: Level, name: string, detail = "") =>
+  results.push({ level, name, detail });
+
+/* ── 1. Privy server credentials ────────────────────────────────────────── */
+
+async function checkPrivy() {
+  const appId = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
+  const secret = process.env.PRIVY_APP_SECRET;
+
+  // Identity tokens are reported UNCONDITIONALLY. An earlier version returned
+  // early when the secret was missing, which hid this row entirely — so the
+  // checklist looked one item shorter than it is, and the second half of the
+  // Privy setup could be forgotten precisely when the first half was too.
+  add(
+    "UNKNOWN",
+    "Identity tokens enabled",
+    "not probeable server-side — confirm useIdentityToken() returns a value in the browser"
+  );
+
+  if (!appId) return add("BLOCKER", "NEXT_PUBLIC_PRIVY_APP_ID", "unset");
+  if (!secret) {
+    return add(
+      "BLOCKER",
+      "PRIVY_APP_SECRET",
+      "unset — /api/wallets/link 401s for EVERY user, so no Wallet row is ever written"
+    );
+  }
+
+  // PROVE it, don't just check the string is present. A wrong or rotated
+  // secret is indistinguishable from a correct one until a real request fails,
+  // and that failure would surface as "users have no wallets" — a symptom
+  // several steps removed from the cause.
+  try {
+    const res = await fetch("https://auth.privy.io/api/v1/apps/" + appId, {
+      headers: {
+        Authorization:
+          "Basic " + Buffer.from(`${appId}:${secret}`).toString("base64"),
+        "privy-app-id": appId,
+      },
+    });
+    if (res.ok) {
+      add("OK", "PRIVY_APP_SECRET", "authenticated against Privy");
+    } else if (res.status === 401 || res.status === 403) {
+      add(
+        "BLOCKER",
+        "PRIVY_APP_SECRET",
+        `set but REJECTED by Privy (${res.status}) — wrong app, or rotated`
+      );
+    } else {
+      add("UNKNOWN", "PRIVY_APP_SECRET", `Privy returned ${res.status}`);
+    }
+  } catch (e) {
+    add("UNKNOWN", "PRIVY_APP_SECRET", `could not reach Privy: ${String(e).slice(0, 60)}`);
+  }
+
+}
+
+/* ── 2. Gas abstraction ─────────────────────────────────────────────────── */
+
+function checkGas() {
+  if (process.env.NEXT_PUBLIC_SOLANA_SPONSOR === "1") {
+    add("OK", "Solana sponsorship", "attempted (confirm the sponsor is FUNDED)");
+  } else {
+    add(
+      "DEGRADED",
+      "Solana sponsorship",
+      "unset — users pay their own SOL; a 0-SOL account CANNOT trade"
+    );
+  }
+
+  const policy = process.env.NEXT_PUBLIC_PAYMASTER_POLICY_ID;
+  if (policy) {
+    add("OK", "EVM paymaster policy", process.env.NEXT_PUBLIC_PAYMASTER_PROVIDER ?? "pimlico shape");
+  } else {
+    add(
+      "DEGRADED",
+      "EVM paymaster policy",
+      "unset — no sponsorship policy sent with UserOperations"
+    );
+  }
+
+  // Per-chain bundler/paymaster URLs live in the Privy dashboard and are not
+  // visible from here at all. Never report these as OK.
+  for (const chain of EVM_CHAINS) {
+    add(
+      "UNKNOWN",
+      `Paymaster: ${chain} (${CHAINS[chain].evmChainId})`,
+      chain === "robinhood"
+        ? "chain 4663 is new — confirm coverage with Pimlico/Alchemy explicitly"
+        : "confirm a bundler + paymaster URL is set for this chain"
+    );
+  }
+}
+
+/* ── 3. Database + migrations ───────────────────────────────────────────── */
+
+async function checkDb() {
+  const prisma = new PrismaClient();
+  try {
+    await prisma.$queryRaw`SELECT 1;`;
+  } catch (e) {
+    add("BLOCKER", "Database reachable", String(e).slice(0, 70));
+    await prisma.$disconnect();
+    return;
+  }
+
+  const need = [
+    ["Wallet table", `SELECT to_regclass('public."Wallet"') IS NOT NULL AS ok`],
+    ["Ledger tables", `SELECT to_regclass('public."LedgerTransfer"') IS NOT NULL AS ok`],
+    ["Intent table", `SELECT to_regclass('public."CrossChainIntent"') IS NOT NULL AS ok`],
+    [
+      "001 partial unique index",
+      `SELECT count(*)>0 AS ok FROM pg_indexes WHERE indexname='Wallet_one_primary_per_user_chain'`,
+    ],
+    [
+      "003 balance trigger",
+      `SELECT count(*)>0 AS ok FROM pg_trigger WHERE tgname='LedgerEntry_balanced'`,
+    ],
+    [
+      "003 append-only trigger",
+      `SELECT count(*)>0 AS ok FROM pg_trigger WHERE tgname='LedgerEntry_no_update'`,
+    ],
+  ] as const;
+
+  for (const [name, sql] of need) {
+    try {
+      const [row] = await prisma.$queryRawUnsafe<Array<{ ok: boolean }>>(sql);
+      add(row?.ok ? "OK" : "BLOCKER", name, row?.ok ? "" : "MISSING — run the migration");
+    } catch {
+      add("BLOCKER", name, "check failed");
+    }
+  }
+
+  // ── Wallet provisioning coverage ──
+  // `prisma db execute` runs SQL but never PRINTS a SELECT, so the obvious
+  // "did the backfill work" one-liner silently returns nothing useful. This is
+  // the place that can actually report numbers, so it lives here.
+  try {
+    const [w] = await prisma.$queryRaw<
+      Array<{ users: bigint; rows: bigint; missed: bigint }>
+    >`
+      SELECT
+        (SELECT count(*) FROM "User")   AS users,
+        (SELECT count(*) FROM "Wallet") AS rows,
+        (SELECT count(*) FROM (
+           SELECT u."id" FROM "User" u
+            WHERE COALESCE(NULLIF(u."embeddedWalletAddress",''),
+                           NULLIF(u."walletAddress",'')) IS NOT NULL
+           EXCEPT
+           SELECT x."userId" FROM "Wallet" x) y) AS missed;`;
+
+    if (w.missed > 0n) {
+      add(
+        "BLOCKER",
+        "Wallet backfill",
+        `${w.missed} user(s) have a legacy address with NO Wallet row — they will ` +
+          `drop out of every wallet-keyed lookup (diamonds, payouts, referrals)`
+      );
+    } else if (w.rows === 0n) {
+      // Zero missed is only meaningful if there was something TO miss.
+      add(
+        "UNKNOWN",
+        "Wallet backfill",
+        `${w.users} user(s), 0 wallet rows — nothing to backfill, so this proves ` +
+          `nothing yet. Provisioning is untested until a login creates rows.`
+      );
+    } else {
+      add("OK", "Wallet backfill", `${w.rows} row(s) across ${w.users} user(s), 0 missed`);
+    }
+
+    // Per-chain coverage — the direct answer to "did BOTH chains provision?"
+    const perChain = await prisma.$queryRaw<Array<{ caip2: string; n: bigint }>>`
+      SELECT "caip2", count(*) AS n FROM "Wallet" GROUP BY "caip2" ORDER BY "caip2";`;
+    if (perChain.length > 0) {
+      add(
+        perChain.length >= 4 ? "OK" : "DEGRADED",
+        "Wallet chains covered",
+        perChain.map((r) => `${r.caip2}=${r.n}`).join("  ") +
+          (perChain.length < 4 ? "  <- expected 4 chains per user" : "")
+      );
+    }
+  } catch {
+    add("UNKNOWN", "Wallet backfill", "Wallet table not present yet");
+  }
+
+  // Invariants, if the ledger exists and has data.
+  try {
+    const [tb] = await prisma.$queryRaw<Array<{ net_micro_usd: bigint }>>`
+      SELECT * FROM "LedgerTrialBalance";`;
+    add(
+      tb.net_micro_usd === 0n ? "OK" : "BLOCKER",
+      "Trial balance",
+      tb.net_micro_usd === 0n ? "0" : `${tb.net_micro_usd} — LEDGER IS OUT OF BALANCE`
+    );
+    const drift = await prisma.$queryRaw<unknown[]>`SELECT * FROM "LedgerBalanceDrift";`;
+    add(
+      drift.length === 0 ? "OK" : "BLOCKER",
+      "Cached-balance drift",
+      drift.length === 0 ? "none" : `${drift.length} account(s) disagree with the journal`
+    );
+  } catch {
+    add("UNKNOWN", "Ledger invariants", "views not present yet");
+  }
+
+  await prisma.$disconnect();
+}
+
+/* ── 4. The rail ────────────────────────────────────────────────────────── */
+
+async function checkRail() {
+  try {
+    await assertChainIds();
+    add("OK", "deBridge chain ids", "all four present in supported-chains-info");
+  } catch (e) {
+    add("BLOCKER", "deBridge chain ids", String(e).slice(0, 70));
+    return;
+  }
+
+  // A live quote for an ARBITRARY token proves the thing that actually matters:
+  // that a real cross-chain buy can be priced, not just that stables can.
+  const a = assetFor("solana");
+  const p = new DeBridgeProvider();
+  try {
+    const q = await p.quote({
+      userId: "preflight",
+      sell: { chain: "solana", token: a.address, decimals: a.decimals, amountRaw: 10_000_000n },
+      buy: { chain: "base", token: "0x4200000000000000000000000000000000000006", decimals: 18 },
+      slippageBps: 50,
+      recipient: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+      sender: "3NPxXHw3SDxMQseZXkjJ5wLpYnDSuTJMZ5Ju4CoUcbgF",
+    });
+    add(
+      q ? "OK" : "BLOCKER",
+      "Live quote (arbitrary token)",
+      q ? `Solana USDC 10 -> WETH on Base, cost ${q.costBps}bps` : "NO QUOTE"
+    );
+  } catch (e) {
+    add("BLOCKER", "Live quote (arbitrary token)", String(e).slice(0, 70));
+  }
+}
+
+/* ── report ─────────────────────────────────────────────────────────────── */
+
+async function main() {
+  await checkPrivy();
+  checkGas();
+  await checkDb();
+  await checkRail();
+
+  const icon: Record<Level, string> = {
+    OK: "  ok  ",
+    DEGRADED: " warn ",
+    BLOCKER: "BLOCK ",
+    UNKNOWN: "  ??  ",
+  };
+  console.log("\n  multi-chain preflight\n  " + "─".repeat(74));
+  for (const r of results) {
+    console.log(`  [${icon[r.level]}] ${r.name.padEnd(34)} ${r.detail}`);
+  }
+
+  const blockers = results.filter((r) => r.level === "BLOCKER").length;
+  const unknown = results.filter((r) => r.level === "UNKNOWN").length;
+  console.log("  " + "─".repeat(74));
+  console.log(
+    `  ${blockers} blocker(s), ${results.filter((r) => r.level === "DEGRADED").length} degraded, ${unknown} unverifiable from here\n`
+  );
+  if (unknown) {
+    console.log(
+      "  ?? means NOT CHECKED, which is not the same as working. Those live in the\n" +
+        "  Privy dashboard or in a browser session and must be confirmed by hand.\n"
+    );
+  }
+  process.exit(blockers);
+}
+
+main().catch((e) => {
+  console.error("preflight failed:", e);
+  process.exit(1);
+});

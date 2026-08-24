@@ -23,8 +23,20 @@
  * at 6 (below a lamport of a lamport nothing meaningful is lost) with trailing
  * zeros trimmed back to the usual 2dp minimum.
  */
-export function formatSol(n: number): string {
-  if (!Number.isFinite(n)) return "0.00";
+export function formatSol(n: number | null | undefined): string {
+  // ── AN UNKNOWN AMOUNT IS NOT ZERO ──
+  // This used to return "0.00" here, which is the single most dangerous string
+  // this function could produce: it is a PLAUSIBLE number, so a balance nobody
+  // managed to read rendered as a confident "0.00 SOL" and the user concluded
+  // their money was gone. That is the exact failure the Portfolio's KPI tile
+  // documents at PortfolioView.tsx and that this codebase has paid for more
+  // than once.
+  //
+  // The parameter accepts null/undefined on purpose. It used to be `number`,
+  // so every caller holding a nullable balance reached for a `!` assertion —
+  // which silences the compiler and passes null through at runtime anyway. Now
+  // the honest value is representable and the honest output is "—".
+  if (n == null || !Number.isFinite(n)) return "—";
   if (n >= 100) return n.toFixed(1);
   const two = n.toFixed(2);
   // 2dp represents this amount exactly → the historical string, unchanged.

@@ -51,6 +51,10 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
+import {
   WalletIdentityHeader,
   type WalletMe,
 } from "@/components/wallet/WalletIdentityHeader";
@@ -171,12 +175,29 @@ export function PortfolioPanel({
   // said which chain it was. So a non-Solana address never reaches the chip.
   const shownAddress =
     address && SOLANA_ADDRESS_RE.test(address) ? address : wallet.address;
+  // ── THE USD LEG COMES FROM THE LEDGER ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET while the USD ledger is MAINNET. It
+  // reports 0 for a user holding real money. A unified USD balance is not one
+  // chain's token balance — read the ledger. SOL stays a wallet read; SOL is
+  // not a ledger asset.
+  //
+  // NOTE this is a DISPLAY/withdraw surface. BadgesModal and
+  // CreatorSubscribeModal deliberately keep the on-chain read, because they
+  // SPEND on-chain USDC directly via createTransferInstruction — gating those
+  // on a ledger figure would offer purchases the chain cannot fund.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : 0;
+
   const solBalance = wallet.solBalance;
   // USD-first: the hero figure is dollars. Withheld ("—") until BOTH the
   // balance and the live rate exist — never valued at a guessed price.
   const usdValue =
+    // Ledger USD (multichain) + SOL priced at the LIVE rate only —
+    // `solUsd ?? 0` would value real SOL at $0 while the oracle is
+    // down, so the whole figure is withheld until the rate exists.
     solBalance != null && solUsd != null
-      ? solBalance * solUsd + (wallet.usdcBalance ?? 0)
+      ? solBalance * solUsd + ledgerUsd
       : null;
   const usdLabel =
     usdValue == null
@@ -344,16 +365,16 @@ export function PortfolioPanel({
         <PortfolioAction
           icon={<ArrowUpRight size={16} />}
           title="Withdraw"
-          sub="To external wallet"
+          sub="USD or SOL"
           onClick={() => setWithdrawOpen(true)}
           disabled={
             !wallet.ready ||
-            ((wallet.solBalance ?? 0) <= 0 && (wallet.usdcBalance ?? 0) <= 0)
+            ((wallet.solBalance ?? 0) <= 0 && ledgerUsd <= 0)
           }
           hint={
             !wallet.ready
               ? "Sign in to withdraw."
-              : (wallet.solBalance ?? 0) <= 0 && (wallet.usdcBalance ?? 0) <= 0
+              : (wallet.solBalance ?? 0) <= 0 && ledgerUsd <= 0
                 ? "Nothing to withdraw yet — fund your wallet first."
                 : undefined
           }

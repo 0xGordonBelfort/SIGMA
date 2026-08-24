@@ -78,10 +78,22 @@ export interface FeeSplitBps {
 }
 
 /** Where a token sits, which determines its fee schedule. */
-export type FeeStage = "bonding" | "dex";
+export type FeeStage = "bonding" | "dex" | "cross_chain";
 
 /** Stable identifier for each fee tier. */
-export type FeeTierId = "bonding" | "dex_standard" | "dex_large";
+export type FeeTierId = "bonding" | "dex_standard" | "dex_large" | "cross_chain";
+
+/** One band of a size-banded schedule. Exactly one of `flatMicroUsd` / `bps`.
+ *
+ *  `upToMicroUsd` is an EXCLUSIVE upper bound; null means unbounded. Whether a
+ *  boundary belongs to the band below or above is immaterial here because the
+ *  schedule is continuous at every breakpoint by construction — see
+ *  CROSS_CHAIN_BANDS. */
+export interface FeeBand {
+  upToMicroUsd: bigint | null;
+  flatMicroUsd?: bigint;
+  bps?: number;
+}
 
 /** A complete fee tier: its total and the per-recipient split (both in bps).
  *  `split` always sums to `totalBps`. */
@@ -100,7 +112,43 @@ export interface FeeTier {
   /** Exclusive upper market-cap bound (USD) for DEX tiers; undefined means
    *  unbounded. */
   maxMarketCapUsd?: number;
+  /** A size-banded schedule, for tiers that are not a single percentage.
+   *  Only the cross-chain tier has one; the Solana tiers are flat rates. */
+  bands?: readonly FeeBand[];
+  /** Percentage discount a referral code gives the TRADER (not a payout to the
+   *  referrer). Cross-chain only; the Solana tiers instead pay a referrer out
+   *  of `split.referral`. */
+  referralDiscountPct?: number;
 }
+
+/**
+ * The cross-chain schedule, banded by order size.
+ *
+ * WHY BANDS AND NOT ONE RATE. The rail cost is nearly flat — measured on Relay,
+ * ~$0.021 at $5 and ~$0.043 at $100 — so a single percentage either loses money
+ * on small orders or overcharges large ones. Bands let the fee track the cost.
+ *
+ * CONTINUITY IS THE WHOLE DESIGN. Every breakpoint joins exactly:
+ *
+ *     2% of $5.00   = $0.10   (meets the flat band below)
+ *     2% of $47.50  = $0.95   (meets the flat band above)
+ *     0.5% of $190  = $0.95   (meets the flat band below)
+ *
+ * That matters for more than tidiness. A schedule whose rate DROPS at a
+ * boundary without a flat bridge creates a cliff — at one point in design this
+ * had 1% up to $100 then 0.5% above, which meant a $100 trade cost $1.00 and a
+ * $101 trade cost $0.505. Users find that and trade $101. A flat bridge between
+ * two rates is the fix, and it is why this shape has one.
+ *
+ * These breakpoints deliberately mirror a competitor's published schedule, so
+ * the two are directly comparable at every size.
+ */
+export const CROSS_CHAIN_BANDS: readonly FeeBand[] = [
+  { upToMicroUsd: 5_000_000n, flatMicroUsd: 100_000n }, // < $5      -> $0.10
+  { upToMicroUsd: 47_500_000n, bps: 200 }, //              $5-47.50  -> 2%
+  { upToMicroUsd: 190_000_000n, flatMicroUsd: 950_000n }, // $47.50-190 -> $0.95
+  { upToMicroUsd: null, bps: 50 }, //                       > $190    -> 0.50%
+] as const;
 
 /** THE source-of-truth tier table. Everything else is derived from this. */
 export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
@@ -127,6 +175,25 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     totalBps: 30, // 0.30%
     split: { creator: 5, referral: 0, house: 5, lp: 20 },
     minMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,
+  },
+
+  // ── CROSS-CHAIN: A SEPARATE BUSINESS WITH SEPARATE COSTS ──
+  // Buying a token on another chain is not a Sigma launch. There is no creator
+  // to pay and no pool of ours to reward, so the split is house-only — which is
+  // also why this can be priced independently of the Solana tiers without
+  // touching them. `stage: "cross_chain"` keeps it outside resolveFeeTier's
+  // reach, so it can never price a Solana trade (asserted by verify:fees).
+  //
+  // The schedule is BANDED, not a single rate — see CROSS_CHAIN_BANDS.
+  // `totalBps` is the headline rate (the top band), which is what we advertise.
+  cross_chain: {
+    id: "cross_chain",
+    stage: "cross_chain",
+    label: "Cross-chain",
+    totalBps: 50, // 0.50% — the rate above $190, and the headline number
+    split: { creator: 0, referral: 0, house: 50, lp: 0 },
+    bands: CROSS_CHAIN_BANDS,
+    referralDiscountPct: 10,
   },
 } as const;
 
@@ -409,4 +476,53 @@ export function computeTradeFeeAmounts(
   };
   const total = applyBps(notional, breakdown.totalBps);
   return { total, net: total - recipients.cashback, recipients };
+}
+
+
+/* ── CROSS-CHAIN ─────────────────────────────────────────────────────────── */
+
+/** What a cross-chain order costs the trader, in micro-USD.
+ *
+ *  Walks CROSS_CHAIN_BANDS. The referral is a DISCOUNT TO THE TRADER, not a
+ *  payout to a referrer — the opposite of how the Solana tiers treat
+ *  `split.referral`. Deliberate: it is how a referral code is presented
+ *  competitively, and it keeps cross-chain revenue a single line rather than a
+ *  split to reconcile.
+ *
+ *  The discount applies to EVERY band, including the flat ones, so a referred
+ *  user is better off at every size rather than only above $190. */
+export function computeCrossChainFeeMicroUsd(
+  notionalMicroUsd: bigint,
+  opts?: { referred?: boolean }
+): bigint {
+  const bands = FEE_TIERS.cross_chain.bands ?? [];
+  let fee = 0n;
+  for (const band of bands) {
+    const within =
+      band.upToMicroUsd === null || notionalMicroUsd < band.upToMicroUsd;
+    if (!within) continue;
+    fee =
+      band.flatMicroUsd !== undefined
+        ? band.flatMicroUsd
+        : (notionalMicroUsd * BigInt(band.bps ?? 0)) / BigInt(BPS_DENOMINATOR);
+    break;
+  }
+  if (opts?.referred) {
+    const pct = FEE_TIERS.cross_chain.referralDiscountPct ?? 0;
+    fee = (fee * BigInt(100 - pct)) / 100n;
+  }
+  return fee;
+}
+
+/** How the fee reads for THIS order — a rate in the percentage bands, a dollar
+ *  amount in the flat ones. A single headline rate would be wrong for most
+ *  sizes on a banded schedule. */
+export function crossChainFeeLabel(
+  notionalMicroUsd: bigint,
+  referred?: boolean
+): string {
+  const fee = computeCrossChainFeeMicroUsd(notionalMicroUsd, { referred });
+  if (notionalMicroUsd <= 0n) return "—";
+  const pct = (Number(fee) / Number(notionalMicroUsd)) * 100;
+  return `${pct.toFixed(2)}%`;
 }

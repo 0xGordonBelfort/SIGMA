@@ -69,6 +69,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Transaction } from "@solana/web3.js";
+import type { PrivyChainType } from "@/lib/wallets/chains";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 
@@ -91,7 +92,30 @@ export type PrivyWalletEntry = {
   walletClientType?: string;
   chainId?: string;
   type?: string;
+  /** Tagged by PrivySdkHost. The SDK's root `useWallets()` is EVM-ONLY
+   *  (`ConnectedWallet extends BaseConnectedEthereumWallet`), so entries from
+   *  it are always "ethereum". Never infer this from the address shape. */
+  chainType?: PrivyChainType;
   signTransaction?: (tx: Transaction) => Promise<Transaction>;
+};
+
+/** One wallet as reported by Privy on `user.linkedAccounts`.
+ *
+ *  THIS IS THE SOURCE OF TRUTH FOR ADDRESSES, and it is the only one that
+ *  covers both chains. The root `useWallets()` hook returns EVM wallets only;
+ *  Solana wallets are behind the `@privy-io/react-auth/solana` subpath, which
+ *  statically imports `@solana-program/memo` — a package this repo does not
+ *  have installed, so importing it type-checks and then throws at runtime.
+ *  `linkedAccounts` needs no extra dependency and carries `chainType`
+ *  directly, which is why the wallet layer reads addresses from here. */
+export type PrivyLinkedWallet = {
+  address: string;
+  chainType: PrivyChainType;
+  /** Privy's server wallet id. Null/undefined for non-custodied wallets. */
+  privyWalletId?: string | null;
+  walletClientType?: string;
+  imported?: boolean;
+  delegated?: boolean;
 };
 
 /**
@@ -101,24 +125,116 @@ export type PrivyWalletEntry = {
  * consumers see this module's stub: ready false, no wallets, no-op
  * actions.
  */
+/** Arguments for the Solana signing bridge below. */
+export type SolanaSignArgs = {
+  /** Serialized unsigned transaction bytes. */
+  transaction: Uint8Array;
+  /**
+   * WHICH linked Solana wallet must sign. Deliberately REQUIRED.
+   *
+   * The caller previously reached for `useWallets()[0]`, but an account can
+   * have several linked Solana wallets and the server builds each transaction
+   * for ONE specific sender (resolveWallet sorts isPrimary first). Signing
+   * with any other one yields a transaction whose required signer never
+   * signed, which mainnet rejects at preflight — after the ledger has already
+   * locked the funds. Naming the signer removes the guess.
+   */
+  address: string;
+};
+
+/** Arguments for the EVM smart-wallet bridge below. */
+export type EvmSmartWalletSendArgs = {
+  evmChainId: number;
+  to: `0x${string}`;
+  data: `0x${string}`;
+  value: bigint;
+};
+
+/**
+ * Arguments for sending from the EMBEDDED EOA — not the smart account.
+ *
+ * These are different wallets with different addresses. Deposits land on the
+ * EOA (it is what resolveWallet returns for an EVM chain), so the EOA is what
+ * holds the tokens and the only account that can move them. A smart-wallet
+ * send would be correctly sponsored and would transfer nothing, because the
+ * balance is not there.
+ */
+export type EvmEoaSendArgs = {
+  evmChainId: number;
+  /** WHICH embedded wallet. Required for the same reason SolanaSignArgs.address
+   *  is: an account can have several, and the server built for exactly one. */
+  address: string;
+  to: `0x${string}`;
+  data: `0x${string}`;
+  value: bigint;
+  /** Ask Privy to sponsor gas. Falls back to the user paying if unconfigured;
+   *  on Base that is ~$0.001, so a failure here is not worth blocking on. */
+  sponsor?: boolean;
+};
+
 export type PrivySnapshot = {
   ready: boolean;
   authenticated: boolean;
   user: { wallet?: { address: string } } | null;
   wallets: PrivyWalletEntry[];
+  /** Every wallet Privy has linked to this user, both chains. See the type. */
+  linkedWallets: PrivyLinkedWallet[];
   fundWallet: (address?: string) => Promise<void>;
   importWallet: () => Promise<void>;
   connectWallet: () => Promise<void>;
+
+  // ── THE SIGNING BRIDGE ─────────────────────────────────────────────────
+  // `PrivySdkHost` mounts the real PrivyProvider as a SIBLING of `{children}`
+  // (see the render at the bottom of this file), so NO page in the app is
+  // ever inside it. Privy's own React hooks read that context and therefore
+  // throw `Cannot read properties of null (reading 'connectors')` anywhere in
+  // the app tree — which is exactly how the cross-chain buy path failed on
+  // its first execution.
+  //
+  // So capability, not just state, has to cross the boundary. These are the
+  // same stable-callable pattern as fundWallet/importWallet/connectWallet
+  // above; they are closed over the SDK hooks INSIDE the provider.
+  //
+  // The stubs REJECT rather than resolve. A signing call that silently
+  // succeeded while signing nothing is the one failure mode this must never
+  // have.
+  signSolanaTransaction: (args: SolanaSignArgs) => Promise<Uint8Array>;
+  signAndSendSolanaTransaction: (args: SolanaSignArgs) => Promise<Uint8Array>;
+  sendEvmSmartWalletTransaction: (
+    args: EvmSmartWalletSendArgs
+  ) => Promise<`0x${string}`>;
+  /** Send from the embedded EOA. Broadcasts and returns the hash — Privy does
+   *  not hand back signed bytes here, so the pre-broadcast message binding is
+   *  impossible on this path and verification moves AFTER the fact, in the
+   *  watcher, exactly as it does for sponsored Solana. */
+  sendEvmEoaTransaction: (args: EvmEoaSendArgs) => Promise<`0x${string}`>;
+  /** False when no smart wallet is provisioned; the EVM path checks this. */
+  smartWalletReady: boolean;
 };
+
+/** Every bridged callable fails loudly before the SDK chunk is live. */
+const SDK_NOT_MOUNTED = () =>
+  Promise.reject(
+    new Error(
+      "PRIVY_SDK_NOT_MOUNTED — the SDK chunk has not finished loading, so " +
+        "nothing can be signed yet"
+    )
+  );
 
 const SNAPSHOT_STUB: PrivySnapshot = {
   ready: false,
   authenticated: false,
   user: null,
   wallets: [],
+  linkedWallets: [],
   fundWallet: async () => {},
   importWallet: async () => {},
   connectWallet: async () => {},
+  signSolanaTransaction: SDK_NOT_MOUNTED,
+  signAndSendSolanaTransaction: SDK_NOT_MOUNTED,
+  sendEvmSmartWalletTransaction: SDK_NOT_MOUNTED,
+  sendEvmEoaTransaction: SDK_NOT_MOUNTED,
+  smartWalletReady: false,
 };
 
 const PrivySnapshotContext = createContext<PrivySnapshot>(SNAPSHOT_STUB);

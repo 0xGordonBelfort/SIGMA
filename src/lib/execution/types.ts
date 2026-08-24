@@ -1,0 +1,155 @@
+// Execution layer — the chain-agnostic intent vocabulary.
+//
+// ── ALL FOUR CHAINS ARE PEERS ──
+// Solana, Base, BNB Chain and Robinhood Chain are equal destinations. Nothing
+// in these types privileges one, and no provider may hardcode a chain list —
+// support is asked for per (from, to) pair via RouteProvider.supports().
+//
+// The ONE asymmetry is deliberate and lives outside these types: a same-chain
+// Solana trade is dispatched to the EXISTING Sigma DEX and never becomes a
+// cross-chain intent at all. See router.ts's dispatch note.
+//
+// Money: raw token units are BigInt in the token's own decimals. USD values are
+// integer micro-USD BigInt. The two are never mixed, and neither is ever a
+// JS number.
+
+import type { SigmaChain } from "@/lib/wallets/chains";
+
+/** One side of a trade. */
+export type Asset = {
+  chain: SigmaChain;
+  /** EVM contract address (lowercase) or Solana mint. */
+  token: string;
+  decimals: number;
+};
+
+export type TradeIntent = {
+  userId: string;
+  /** What the user is spending. Today always the chain's stablecoin. */
+  sell: Asset & { amountRaw: bigint };
+  /** What they want. Any token on any supported chain. */
+  buy: Asset;
+  /** Server-side slippage budget. The client may request, never dictate. */
+  slippageBps: number;
+  /** Destination recipient — the user's own wallet on `buy.chain`. */
+  recipient: string;
+  /** Sender on the source chain — the user's own wallet on `sell.chain`. */
+  sender: string;
+};
+
+export type ProviderId = "DEBRIDGE_DLN" | "RELAY" | "LIFI" | "SIGMA_SOLANA";
+
+/** A priced route. Amounts are comparable ACROSS providers — see `netMicroUsd`. */
+export type RouteQuote = {
+  provider: ProviderId;
+  /** Raw units of `buy` the route expects to deliver. */
+  estimatedOutRaw: bigint;
+  /**
+   * The comparable score, in micro-USD: value delivered MINUS every cost the
+   * user bears, including any the provider folded into the input rather than
+   * the output.
+   *
+   * ── WHY THIS IS NOT JUST estimatedOut ──
+   * Providers disagree about where fees land. deBridge with
+   * `prependOperatingExpenses=true` INCREASES the input amount to cover
+   * expenses (verified live: asking to sell 100.000000 USDC produced a quote
+   * whose srcChainTokenIn.amount was 101.016892), while others deduct from the
+   * output. Comparing raw outputs across those two conventions silently favours
+   * whichever provider hides its fee on the input side. `netMicroUsd` is always
+   * (value out) − (total actually spent), so the comparison is honest.
+   */
+  netMicroUsd: bigint;
+  /** Total cost the user bears, micro-USD. For display, not for scoring. */
+  feesMicroUsd: bigint;
+  /** What the user must actually part with, raw units of `sell`. */
+  requiredInRaw: bigint;
+  /**
+   * The destination token's TRUE decimals, as reported by the rail.
+   *
+   * Never trust a client-supplied value here: min-out is computed from it, and
+   * a wrong decimals figure is a power-of-ten error in the on-chain floor —
+   * i.e. an unprotected swap that looks protected.
+   */
+  buyDecimals: number;
+  /** USD value of what is delivered, micro-USD. Rail-priced. */
+  outUsdMicro: bigint;
+  /** USD value of what is spent, micro-USD. Rail-priced. */
+  inUsdMicro: bigint;
+  /**
+   * How much value the round trip costs, in basis points of the input.
+   *
+   * For a stablecoin destination this is just fees. For a volatile or thin
+   * token it also contains price impact, which is the number that actually
+   * hurts — surfaced so the UI can warn before the user commits.
+   */
+  costBps: number;
+  estLatencyMs: number;
+  expiresAt: Date;
+  /** Opaque provider payload carried to build(). Never interpreted elsewhere. */
+  payload: unknown;
+};
+
+/** A built, ready-to-sign transaction for the source chain. */
+export type BuiltRoute = {
+  provider: ProviderId;
+  /** Base64 serialized VersionedTransaction (Solana) or an EVM tx request. */
+  kind: "solana-tx" | "evm-tx";
+  payload: string;
+  providerOrderId: string | null;
+  /** Floor enforced ON CHAIN, not merely advertised. */
+  minReceiveRaw: bigint;
+  /**
+   * What the BUILT transaction actually spends, raw units of `sell`.
+   *
+   * NOT the same as RouteQuote.requiredInRaw. That came from an earlier,
+   * separate `quote` call; this comes from the `create-tx` response that
+   * produced the bytes the user will sign. With deBridge's
+   * `prependOperatingExpenses=true` the two can differ if gas moves between
+   * the calls — and the ledger must lock and settle what is actually SPENT,
+   * or custody drifts by the delta on every trade.
+   */
+  actualInRaw: bigint;
+  /**
+   * Solana: the last block height at which these bytes can still land.
+   * Gates releasing the lock — see CrossChainIntent.lastValidBlockHeight.
+   */
+  lastValidBlockHeight: bigint | null;
+};
+
+export type IntentStatus = {
+  state:
+    | "BRIDGE_PENDING"
+    | "DEST_PENDING"
+    | "FILLED"
+    | "PARTIAL"
+    | "REFUNDED"
+    | "FAILED";
+  destTxId?: string | null;
+  filledRaw?: bigint | null;
+  /** Set when PARTIAL: what the user holds and where. */
+  stranded?: { chain: SigmaChain; token: string; raw: bigint } | null;
+  raw?: unknown;
+};
+
+/**
+ * A cross-chain rail.
+ *
+ * Providers are asked what they support rather than declaring a chain list, so
+ * adding a chain is a data change. `supports` must be cheap and synchronous —
+ * the router calls it before spending a network round trip on a quote.
+ */
+export interface RouteProvider {
+  readonly id: ProviderId;
+  supports(from: SigmaChain, to: SigmaChain): boolean;
+  quote(intent: TradeIntent): Promise<RouteQuote | null>;
+  build(intent: TradeIntent, quote: RouteQuote): Promise<BuiltRoute>;
+  status(providerOrderId: string, sourceTxId: string): Promise<IntentStatus>;
+}
+
+/** Thrown when a provider hands back something we will not sign. */
+export class UnsafeRouteError extends Error {
+  constructor(message: string) {
+    super(`unsafe route: ${message}`);
+    this.name = "UnsafeRouteError";
+  }
+}

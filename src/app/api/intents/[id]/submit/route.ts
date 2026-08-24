@@ -1,0 +1,290 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { createHash } from "node:crypto";
+import { Connection, VersionedTransaction } from "@solana/web3.js";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { abandonIntent } from "@/lib/execution/settlement";
+import { chainForCaip2 } from "@/lib/wallets/chains";
+
+// POST /api/intents/[id]/submit — BROADCAST ONLY. This route never signs.
+//
+// ══════════════════════════════════════════════════════════════════════════
+//  THERE IS NO SIGNING KEY IN THIS FILE, AND THERE MUST NEVER BE ONE.
+//  If a future change needs the server to sign, that is a design change to
+//  argue for explicitly — not a helper to quietly import here.
+// ══════════════════════════════════════════════════════════════════════════
+//
+// ── "SUBMIT ONLY" IS NOT THE SAME AS "RELAY ANYTHING" ──
+// Not signing removes the drain vector on OUR keys. It does not remove the
+// need to verify, because accepting a submission MOVES THE LEDGER: it locks
+// the user's USD balance against this intent. A route that broadcast whatever
+// it was handed would happily lock a balance against a transaction that has
+// nothing to do with the quoted trade.
+//
+// So the binding check is: re-derive the message hash from the submitted bytes
+// and require it to equal the hash recorded when the server BUILT the route.
+// The message excludes signatures, so it is stable across signing — the client
+// can add a signature, and cannot change a single lamport, account or
+// instruction without the hash diverging.
+//
+// Four things are checked before anything is broadcast or the ledger moves:
+//   1. the intent belongs to the caller
+//   2. the intent is in a state where a submission is meaningful
+//   3. the quote has not expired
+//   4. the signed bytes carry the SAME message the server built, and carry a
+//      real signature from the user's own recorded wallet
+
+const BodySchema = z.union([
+  /** User-pays path: we broadcast, so we verify the bytes first. */
+  z.object({ signedTx: z.string().min(2).max(400_000) }),
+  /** Sponsored path: Privy already broadcast. Base58 signature. */
+  z.object({ solanaSignature: z.string().min(64).max(96) }),
+  /** EVM: the bundler already broadcast. */
+  z.object({ evmTxHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/) }),
+]);
+
+function hexToBytes(hex: string): Uint8Array {
+  const h = hex.startsWith("0x") ? hex.slice(2) : hex;
+  if (h.length % 2 !== 0 || /[^0-9a-fA-F]/.test(h)) {
+    throw new Error("MALFORMED_HEX");
+  }
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+}
+
+export async function POST(
+  req: Request,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "UNAUTHENTICATED",
+        detail:
+          "You need to be signed in to trade." }, { status: 401 });
+  }
+  const { id } = await ctx.params;
+
+  let parsed: z.infer<typeof BodySchema>;
+  try {
+    parsed = BodySchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY",
+        detail:
+          "That order was malformed and wasn't placed. Nothing was charged." }, { status: 400 });
+  }
+
+  const intent = await prisma.crossChainIntent.findUnique({ where: { id } });
+  if (!intent || intent.userId !== user.id) {
+    // Same answer for "does not exist" and "not yours" — never confirm the
+    // existence of another user's intent.
+    return NextResponse.json({ error: "NOT_FOUND",
+        detail:
+          "That order doesn't exist, or isn't yours." }, { status: 404 });
+  }
+  if (intent.state !== "SIGNING") {
+    return NextResponse.json({ error: "WRONG_STATE",
+        detail:
+          "That order isn't waiting to be submitted — it may already have been sent, cancelled, or expired.", state: intent.state },
+      { status: 409 }
+    );
+  }
+  if (intent.quoteExpiresAt.getTime() < Date.now()) {
+    // MUST release the lock. An earlier version wrote EXPIRED directly, which
+    // moved the row out of SIGNING — the only state the sweeper selects — so
+    // the user's funds stayed committed with no code path able to return them.
+    await abandonIntent(intent, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
+    return NextResponse.json({ error: "QUOTE_EXPIRED",
+        detail:
+          "The price expired before this was submitted, so your balance was released. Get a new price to try again." }, { status: 409 });
+  }
+
+  // ── Branch on the INTENT'S SELL CHAIN, never on the request body's shape ──
+  // An earlier version chose the EVM path with `if ("evmTxHash" in parsed)`,
+  // so a caller could POST {evmTxHash:"0x00…"} against a Solana intent and skip
+  // the message-hash binding, the signature check and the signer-ownership
+  // check entirely — moving the row out of SIGNING (stranding the lock) and
+  // poisoning the watcher, which would then feed a non-base58 string to
+  // getSignatureStatuses on every tick forever.
+  const sellChain = chainForCaip2(intent.sellCaip2);
+  const wantsEvm = "evmTxHash" in parsed;
+  if (wantsEvm !== (sellChain !== "solana")) {
+    return NextResponse.json({ error: "SUBMIT_KIND_MISMATCH",
+        detail:
+          "That signature is for a different chain than this order. Nothing was broadcast.", sellChain },
+      { status: 400 }
+    );
+  }
+
+  // ── SPONSORED SOLANA: Privy broadcast it; we only record the signature ──
+  //
+  // ⚠︎ THE PRE-BROADCAST BINDING DOES NOT EXIST ON THIS PATH. We never see the
+  // signed bytes, so a client could report a signature belonging to any
+  // transaction at all — including someone else's.
+  //
+  // What makes that safe is that recording a signature settles NOTHING. The
+  // watcher re-fetches the landed transaction and compares ITS message hash to
+  // `builtMessageHash` before advancing the intent; a mismatch goes to
+  // NEEDS_REVIEW rather than FILLED. So the binding is enforced after the
+  // fact instead of before, and the lock stays held until it passes.
+  if ("solanaSignature" in parsed) {
+    const claimed = await prisma.crossChainIntent.updateMany({
+      where: { id, state: "SIGNING" },
+      data: {
+        state: "SOURCE_SUBMITTED",
+        sourceTxId: parsed.solanaSignature,
+        failureCode: null,
+      },
+    });
+    if (claimed.count === 0) {
+      return NextResponse.json({ error: "WRONG_STATE",
+        detail:
+          "That order isn't waiting to be submitted — it may already have been sent, cancelled, or expired." }, { status: 409 });
+    }
+    return NextResponse.json({ txId: parsed.solanaSignature });
+  }
+
+  // ── EVM: the bundler already broadcast it. Record the hash. ──
+  // There is nothing to verify cryptographically here — the smart wallet and
+  // its paymaster submitted the UserOperation, and we were never in that path.
+  // The status watcher confirms the operation on chain before any settlement,
+  // so a wrong or invented hash cannot settle anything; it only fails to
+  // resolve and the intent times out.
+  if ("evmTxHash" in parsed) {
+    const claimed = await prisma.crossChainIntent.updateMany({
+      where: { id, state: "SIGNING" },
+      data: { state: "SOURCE_SUBMITTED", sourceTxId: parsed.evmTxHash },
+    });
+    if (claimed.count === 0) {
+      return NextResponse.json({ error: "WRONG_STATE",
+        detail:
+          "That order isn't waiting to be submitted — it may already have been sent, cancelled, or expired." }, { status: 409 });
+    }
+    return NextResponse.json({ txId: parsed.evmTxHash });
+  }
+
+  // ── SOLANA: verify, then broadcast. Never sign. ──
+  let tx: VersionedTransaction;
+  try {
+    tx = VersionedTransaction.deserialize(hexToBytes(parsed.signedTx));
+  } catch {
+    return NextResponse.json({ error: "UNPARSEABLE_TX",
+        detail:
+          "The signed transaction couldn't be read. Nothing was broadcast." }, { status: 400 });
+  }
+
+  // (4a) The message must be byte-identical to what we built. `message.serialize()`
+  // excludes signatures, so signing does not perturb it.
+  const submittedHash = sha256Hex(tx.message.serialize());
+  if (!intent.builtMessageHash || submittedHash !== intent.builtMessageHash) {
+    console.warn(
+      `[intents] ${id}: submitted message hash ${submittedHash.slice(0, 16)} ` +
+        `does not match built ${String(intent.builtMessageHash).slice(0, 16)} — refusing`
+    );
+    return NextResponse.json({ error: "TX_DOES_NOT_MATCH_INTENT",
+        detail:
+          "The signed transaction doesn't match the order it was quoted for. Nothing was broadcast." }, { status: 400 });
+  }
+
+  // (4b) A real signature must be present, from the account the transaction
+  // itself designates as the required signer. deBridge builds these with
+  // numRequiredSignatures = 1 and the user as both signer and fee payer, so
+  // this is the user's own signature over their own funds.
+  const required = tx.message.header.numRequiredSignatures;
+  const signerKeys = tx.message.staticAccountKeys.slice(0, required);
+  const signed = tx.signatures
+    .slice(0, required)
+    .every((sig) => sig.some((b) => b !== 0));
+  if (!signed) {
+    return NextResponse.json({ error: "TX_NOT_SIGNED",
+        detail:
+          "That transaction wasn't signed, so there was nothing to broadcast." }, { status: 400 });
+  }
+
+  // (4c) The signer must be a wallet WE know belongs to this user. Without
+  // this a caller could submit a validly-signed transaction from someone
+  // else's wallet and have it settle against their own ledger balance.
+  const signerAddresses = signerKeys.map((k) => k.toBase58());
+  const owned = await prisma.wallet.findFirst({
+    where: {
+      userId: user.id,
+      caip2: intent.sellCaip2,
+      address: { in: signerAddresses },
+    },
+    select: { id: true },
+  });
+  if (!owned) {
+    return NextResponse.json({ error: "SIGNER_NOT_A_LINKED_WALLET",
+        detail:
+          "That transaction was signed by a wallet that isn't linked to your account." },
+      { status: 403 }
+    );
+  }
+
+  // Broadcast. `skipPreflight: false` so an obviously-doomed transaction fails
+  // here with a useful error instead of silently never landing.
+  const rpc =
+    process.env.SOLANA_RPC_URL ??
+    process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
+    "https://api.mainnet-beta.solana.com";
+  const connection = new Connection(rpc, "confirmed");
+
+  let signature: string;
+  try {
+    signature = await connection.sendRawTransaction(tx.serialize(), {
+      skipPreflight: false,
+      maxRetries: 3,
+    });
+  } catch (e) {
+    // LOG IT. The detail goes back in the response body, but a 502 in the
+    // browser console shows only the status — so the one string that says WHY
+    // the chain refused ("Blockhash not found", an InstructionError, a
+    // preflight failure) was visible nowhere on the server. Diagnosing the
+    // first real broadcast failure meant re-simulating the stored payload by
+    // hand; this makes the next one readable straight from the log.
+    console.error(`[intents] ${id} broadcast rejected:`, e);
+    // MUST release the lock. This is the NORMAL failure for a new user: their
+    // Privy wallet holds no SOL, deBridge makes them the fee payer, preflight
+    // rejects, and without this their balance stayed committed forever — and
+    // every retry committed more of it until the account was unusable.
+    await abandonIntent(intent, ["SIGNING"], "FAILED", "BROADCAST_REJECTED");
+    return NextResponse.json(
+      { error: "BROADCAST_REJECTED", detail: String(e).slice(0, 300) },
+      { status: 502 }
+    );
+  }
+
+  // Guarded: the sweeper may have expired this row during the seconds the
+  // broadcast took. Overwriting EXPIRED with SOURCE_SUBMITTED would resurrect
+  // an intent whose lock had already been released — a live on-chain trade
+  // backed by nothing.
+  const claimed = await prisma.crossChainIntent.updateMany({
+    where: { id, state: "SIGNING" },
+    data: { state: "SOURCE_SUBMITTED", sourceTxId: signature },
+  });
+  if (claimed.count === 0) {
+    console.error(
+      `[intents] ${id} was broadcast as ${signature} but the row is no longer ` +
+        `SIGNING — it was resolved concurrently. The trade IS live on chain ` +
+        `with no lock held. Needs operator reconciliation.`
+    );
+    await prisma.crossChainIntent.updateMany({
+      where: { id },
+      data: { sourceTxId: signature, failureCode: "BROADCAST_AFTER_RESOLVE" },
+    });
+    return NextResponse.json({ error: "RESOLVED_CONCURRENTLY",
+        detail:
+          "That order was already resolved. Nothing further was charged.", txId: signature },
+      { status: 409 }
+    );
+  }
+
+  return NextResponse.json({ txId: signature });
+}

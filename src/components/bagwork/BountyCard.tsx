@@ -36,6 +36,7 @@ import {
   type StatusTone,
 } from "@/lib/bagwork/state";
 import type { BountyVM } from "@/lib/bagwork/types";
+import { RelativeTime } from "@/components/ui/RelativeTime";
 import { DigitalClock } from "./DigitalClock";
 import { BountyShareMenu } from "./BountyShareMenu";
 
@@ -78,8 +79,10 @@ function Spinner() {
   return <span aria-hidden className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />;
 }
 
-function timeAgo(iso: string): string {
-  const s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+// Takes a Date because it is handed to <RelativeTime format=...>, which owns
+// the mount gate that keeps this clock-dependent string out of the SSR pass.
+function timeAgo(d: Date): string {
+  const s = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
   if (s < 60) return "just now";
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ago`;
@@ -344,7 +347,7 @@ export function BountyCard({
           </span>
           <span className="min-w-0 truncate text-[12px] font-semibold text-ink-300">@{bounty.poster.username}</span>
           <BadgeRow badges={displayBadges} size={14} max={2} />
-          <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-500">{timeAgo(bounty.createdAt)}</span>
+          <RelativeTime date={bounty.createdAt} format={timeAgo} className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-500" />
           {/* Vertical three-dot menu — Post · Quote Post · React · Send via DM · Share to Live Room */}
           <span className="-mr-1 shrink-0">
             <BountyShareMenu bounty={bounty} />

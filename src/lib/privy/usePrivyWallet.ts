@@ -51,6 +51,8 @@ import {
 } from "@/lib/privy/PrivyAppProvider";
 import type { SigmaWallet } from "@/lib/privy/types";
 import { isValidSolana } from "@/lib/wallets";
+import type { PrivyChainType, SigmaChain } from "@/lib/wallets/chains";
+import { isValidAddressFor } from "@/lib/wallets/chains";
 
 const NOT_READY: SigmaWallet = {
   ready: false,
@@ -73,7 +75,19 @@ const NOT_READY: SigmaWallet = {
  *   - the user isn't signed in yet
  *   - Privy is still bootstrapping (or its lazy chunk is still loading)
  */
-export function useSigmaWallet(): SigmaWallet {
+/**
+ * The signed-in user's Sigma wallet for a given chain.
+ *
+ * The `chain` argument is OPTIONAL and defaults to "solana", so every existing
+ * call site — ~127 references across 58 files — keeps compiling and keeps its
+ * exact previous behaviour. Only new multi-chain code passes an argument.
+ *
+ * The balance fields (`usdcBalance`, `solBalance`) and the /api/me fallback are
+ * Solana-only and stay that way: they read Solana RPC directly. For a non-Solana
+ * chain they are null, and `addressSource` is "privy" or null but never
+ * "profile". Widening them is the balance layer's job, not this hook's.
+ */
+export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
   const mounted = usePrivyMounted();
   const sdkStatus = usePrivySdkStatus();
   const session = useSigmaSessionWallet();
@@ -81,40 +95,66 @@ export function useSigmaWallet(): SigmaWallet {
     ready: privyReady,
     user,
     wallets,
+    linkedWallets,
     fundWallet: privyFundWallet,
     importWallet: privyImportWallet,
     connectWallet: privyConnectWallet,
   } = usePrivySnapshot();
 
-  // Resolve the live Privy wallet — Privy may return multiple wallets
-  // (embedded + imported + connected). We prefer:
-  //   1. an embedded Solana wallet (`walletClientType === "privy"`)
-  //   2. anything Solana-y on `user.wallet`
-  //   3. any other wallet the SDK is holding
+  // Resolve the live Privy wallet for THIS chain.
   //
-  // Note: this deliberately does NOT require `authenticated`. A wallet
-  // object handed to us by `useWallets()` is a real wallet regardless of
-  // the auth flag — the old `!authenticated → null` guard meant a
-  // connected wallet still read as "not connected".
+  // ── WHY THIS IS CHAIN-SCOPED NOW ──
+  // The previous predicate was:
+  //     wallets.find(w => w.walletClientType === "privy" && (w.type === "solana" || !w.type))
+  // against the root `useWallets()` list. That list is EVM-ONLY in v3, and
+  // `ConnectedWallet` has no `type` field at all — so `!w.type` was always
+  // true. It was harmless only because EVM provisioning was switched off and
+  // the list was permanently empty. The moment `embeddedWallets.ethereum` is
+  // enabled (it now is), that predicate selects the 0x wallet as "the embedded
+  // Solana wallet". The isValidSolana guard downstream stops it corrupting the
+  // column, but the user's real Solana address would never be linked at all.
+  //
+  // So: addresses come from `linkedWallets`, which carries an explicit
+  // chainType per wallet, and we filter on it. Embedded wins over connected,
+  // matching the old precedence.
   const privyWallet = useMemo<PrivyWalletEntry | null>(() => {
     if (!mounted || !privyReady) return null;
-    const embedded = wallets.find(
-      (w) => w.walletClientType === "privy" && (w.type === "solana" || !w.type)
+
+    const wantSolana = chain === "solana";
+    const wantChainType: PrivyChainType = wantSolana ? "solana" : "ethereum";
+    const onChain = linkedWallets.filter((w) => w.chainType === wantChainType);
+    // "privy-v2" is the newer embedded client type; both are Privy-custodied.
+    const embedded =
+      onChain.find(
+        (w) =>
+          w.walletClientType === "privy" || w.walletClientType === "privy-v2"
+      ) ?? onChain[0];
+    if (!embedded) return null;
+
+    // Attach a signer object if the SDK is holding one for this address.
+    // Today `wallets` is EVM-only, so this resolves for EVM and is null for
+    // Solana — Solana signing arrives with the execution layer, which needs
+    // the `/solana` subpath and therefore `npm i @solana-program/memo`.
+    const signer = wallets.find(
+      (w) => w.address.toLowerCase() === embedded.address.toLowerCase()
     );
-    if (embedded) return embedded;
-    if (user?.wallet?.address) {
-      const matched = wallets.find((w) => w.address === user.wallet?.address);
-      if (matched) return matched;
-      return { address: user.wallet.address };
-    }
-    return wallets[0] ?? null;
-  }, [mounted, privyReady, wallets, user]);
+    return {
+      ...(signer ?? {}),
+      address: embedded.address,
+      walletClientType: embedded.walletClientType,
+      chainType: embedded.chainType,
+    };
+  }, [mounted, privyReady, linkedWallets, wallets, chain]);
 
   const privyAddress = privyWallet?.address ?? null;
-  const address = privyAddress ?? session.address;
+  // The /api/me fallback mirrors User.embeddedWalletAddress, which is a SOLANA
+  // column. Never let it answer for an EVM chain — that would hand a Base
+  // caller a base58 address.
+  const sessionAddress = chain === "solana" ? session.address : null;
+  const address = privyAddress ?? sessionAddress;
   const addressSource: "privy" | "profile" | null = privyAddress
     ? "privy"
-    : session.address
+    : sessionAddress
       ? "profile"
       : null;
   const canSign =
@@ -177,6 +217,9 @@ export function useSigmaWallet(): SigmaWallet {
   // not once per render, and never blocks a later valid one.
   const rejectedAddrRef = useRef<string | null>(null);
   useEffect(() => {
+    // Solana only: this PATCH writes User.embeddedWalletAddress. Multi-chain
+    // addresses are persisted by POST /api/wallets/link instead.
+    if (chain !== "solana") return;
     if (!privyAddress) return;
     if (session.status !== "resolved" || session.address) return;
     if (backfilledRef.current === privyAddress) return;
@@ -232,7 +275,7 @@ export function useSigmaWallet(): SigmaWallet {
     return () => {
       cancelled = true;
     };
-  }, [privyAddress, session.status, session.address]);
+  }, [chain, privyAddress, session.status, session.address]);
 
   // Privy not configured at all. The stored profile address is still the
   // user's wallet, so keep serving it (display-only, no actions) rather

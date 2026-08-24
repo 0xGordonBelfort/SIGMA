@@ -39,6 +39,10 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { Button } from "@/components/ui/Button";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import {
+  useLedgerBalance,
+  microUsdToDisplay,
+} from "@/lib/ledger/useLedgerBalance";
 
 export function WelcomeScreen({
   /** The handle already on the row, so the card is right even when the
@@ -56,6 +60,21 @@ export function WelcomeScreen({
   // could swap copy here for a returning-user scenario but for now
   // the screen reads well in both contexts.
   const wallet = useSigmaWallet();
+  // ── THE USDC FIGURE IS A LEDGER BALANCE ──
+  // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
+  // network-aware and DEFAULTS TO DEVNET while the USD ledger is MAINNET, so it
+  // rendered 0 for a user holding real money. It is also the wrong question:
+  // the balance is backed by stablecoins across four chains, not by one
+  // wallet's token account, so a Base deposit belongs in this figure too.
+  //
+  // null while loading, NOT 0 — these tiles render "—" for null, and a
+  // confident zero over an unread balance is how a user concludes their money
+  // is gone. SOL beside it stays a wallet read: SOL is not a ledger asset.
+  const ledger = useLedgerBalance();
+  const ledgerUsd = ledger.balance
+    ? microUsdToDisplay(ledger.balance.available)
+    : null;
+
 
   const [copied, setCopied] = useState(false);
   async function copyAddress() {
@@ -159,8 +178,8 @@ export function WelcomeScreen({
               is the default state for a brand-new wallet. */}
           <div className="flex items-center gap-2">
             <BalancePill
-              label="USDC"
-              value={wallet.usdcBalance}
+              label="USD Balance"
+              value={ledgerUsd}
               precision={2}
               usd
             />

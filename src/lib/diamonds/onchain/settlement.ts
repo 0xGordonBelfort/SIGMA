@@ -13,6 +13,7 @@ import {
   SystemProgram,
   TransactionInstruction,
 } from "@solana/web3.js";
+import { pickProgramId } from "@/lib/solana/programIds";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Program ids
@@ -23,7 +24,7 @@ const DEFAULT_SETTLEMENT_PROGRAM_ID =
   "6Af1mEmPca8H9btArdYHhqsnaQSpbLVkLSX37h9g5xRT";
 
 function parseProgramId(): { id: PublicKey; fromEnv: boolean } {
-  const raw = process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID;
+  const raw = pickProgramId("NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID", process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID, process.env.NEXT_PUBLIC_DIAMONDS_SETTLEMENT_PROGRAM_ID_MAINNET) ?? undefined;
   if (raw && raw.length > 0) {
     try {
       return { id: new PublicKey(raw), fromEnv: true };

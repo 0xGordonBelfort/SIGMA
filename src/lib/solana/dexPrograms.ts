@@ -24,6 +24,7 @@ import {
   encodeU8,
   concatBytes,
 } from "./programs";
+import { pickProgramId } from "@/lib/solana/programIds";
 
 /* ── Program ID ──────────────────────────────────────────────── */
 //
@@ -56,7 +57,7 @@ function tryParseDexPubkey(raw: string | undefined): PublicKey | null {
   }
 }
 
-const PARSED_DEX = tryParseDexPubkey(process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID);
+const PARSED_DEX = tryParseDexPubkey(pickProgramId("NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID", process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID, process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID_MAINNET) ?? undefined);
 
 /** sigma-dex program ID. Sentinel (PublicKey.default) when unconfigured —
  *  check isDexConfigured() before building/sending DEX instructions. */

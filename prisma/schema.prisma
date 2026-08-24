@@ -105,63 +105,63 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  subscriptions           Subscription[]
-  payments                Payment[]
-  hostedStreams           StreamHost[]
-  streamBans              StreamBan[]
-  calloutHearts           CalloutHeart[]    @relation("UserCalloutHearts")
-  dexBoostPurchases       DexBoostPurchase[]
-  ownedStreams            Stream[]                  @relation("StreamCreator")
-  messages                ChatMessage[]
+  subscriptions            Subscription[]
+  payments                 Payment[]
+  hostedStreams            StreamHost[]
+  streamBans               StreamBan[]
+  calloutHearts            CalloutHeart[]            @relation("UserCalloutHearts")
+  dexBoostPurchases        DexBoostPurchase[]
+  ownedStreams             Stream[]                  @relation("StreamCreator")
+  messages                 ChatMessage[]
   // Users this person referred
-  referrals               Affiliate[]               @relation("AffiliateReferrer")
+  referrals                Affiliate[]               @relation("AffiliateReferrer")
   // Affiliate record where this user is the referred party
-  asReferred              Affiliate?                @relation("AffiliateReferred")
-  payouts                 AffiliatePayout[]
-  posts                   Post[]
-  postDrafts              PostDraft[]
-  cueHearts               CueHeart[]
-  bookmarks               Bookmark[]
-  likes                   Like[]
-  reposts                 Repost[]
-  dmParticipations        ConversationParticipant[]
-  sentMessages            DirectMessage[]
-  ownedOrgs               Organization[]            @relation("OrgOwner")
-  orgMemberships          OrganizationMember[]
+  asReferred               Affiliate?                @relation("AffiliateReferred")
+  payouts                  AffiliatePayout[]
+  posts                    Post[]
+  postDrafts               PostDraft[]
+  cueHearts                CueHeart[]
+  bookmarks                Bookmark[]
+  likes                    Like[]
+  reposts                  Repost[]
+  dmParticipations         ConversationParticipant[]
+  sentMessages             DirectMessage[]
+  ownedOrgs                Organization[]            @relation("OrgOwner")
+  orgMemberships           OrganizationMember[]
   // Users I follow
-  following               Follow[]                  @relation("Follower")
+  following                Follow[]                  @relation("Follower")
   // Users who follow me
-  followers               Follow[]                  @relation("Following")
+  followers                Follow[]                  @relation("Following")
   // Users I have blocked
-  blocking                Block[]                   @relation("Blocker")
+  blocking                 Block[]                   @relation("Blocker")
   // Users who have blocked me
-  blockedBy               Block[]                   @relation("Blocked")
+  blockedBy                Block[]                   @relation("Blocked")
   // Desktop Docking Station configuration (right column modules)
-  dockConfig              UserDockConfig?
-  coHostInvitesSent       CoHostInvite[]            @relation("CoHostInviteSent")
-  coHostInvitesReceived   CoHostInvite[]            @relation("CoHostInviteReceived")
-  addedHandleBlacklist    BlacklistedHandle[]       @relation("BlacklistAddedBy")
-  speakRequests           SpeakRequest[]
-  superChatsSent          SuperChat[]
-  heartsSent              StreamHeart[]
-  diamondsSent            StreamDiamond[]
-  clips                   Clip[]
-  streamReminders         StreamReminder[]
+  dockConfig               UserDockConfig?
+  coHostInvitesSent        CoHostInvite[]            @relation("CoHostInviteSent")
+  coHostInvitesReceived    CoHostInvite[]            @relation("CoHostInviteReceived")
+  addedHandleBlacklist     BlacklistedHandle[]       @relation("BlacklistAddedBy")
+  speakRequests            SpeakRequest[]
+  superChatsSent           SuperChat[]
+  heartsSent               StreamHeart[]
+  diamondsSent             StreamDiamond[]
+  clips                    Clip[]
+  streamReminders          StreamReminder[]
   // Multi-account support — accounts THIS user has linked + accounts
   // that link to THIS user. Drives the mobile drawer's account switcher
   // (Sigma + ⋯ row at the bottom of the drawer).
-  linkedAccountsOwned     LinkedAccount[]           @relation("LinkedAccountOwner")
-  linkedAccountsAsTarget  LinkedAccount[]           @relation("LinkedAccountTarget")
+  linkedAccountsOwned      LinkedAccount[]           @relation("LinkedAccountOwner")
+  linkedAccountsAsTarget   LinkedAccount[]           @relation("LinkedAccountTarget")
   // Org badge program admin surfaces
-  orgWhitelistEntry       OrgWhitelistEntry?        @relation("OrgWhitelisted")
-  orgWhitelistAdded       OrgWhitelistEntry[]       @relation("OrgWhitelistAdder")
-  orgDiscountCodesCreated OrgDiscountCode[]
-  discountRedemptions     DiscountRedemption[]      @relation("DiscountRedeemer")
+  orgWhitelistEntry        OrgWhitelistEntry?        @relation("OrgWhitelisted")
+  orgWhitelistAdded        OrgWhitelistEntry[]       @relation("OrgWhitelistAdder")
+  orgDiscountCodesCreated  OrgDiscountCode[]
+  discountRedemptions      DiscountRedemption[]      @relation("DiscountRedeemer")
   // Up-to-two communities featured under this user's bio (item 9).
   profilePinnedCommunities ProfilePinnedCommunity[]  @relation("ProfilePinnedCommunities")
   // Founder-assigned Δ badges — no org, no payment. See PlatformDeltaBadge.
-  platformDeltaGrants     PlatformDeltaGrant[]      @relation("PlatformDeltaHolder")
-  platformDeltaGranted    PlatformDeltaGrant[]      @relation("PlatformDeltaGranter")
+  platformDeltaGrants      PlatformDeltaGrant[]      @relation("PlatformDeltaHolder")
+  platformDeltaGranted     PlatformDeltaGrant[]      @relation("PlatformDeltaGranter")
 
   // Per-type notification preferences. Defaults are friendly but quiet —
   // mentions / replies / reposts / live-from-follows on; raw likes off so
@@ -198,14 +198,14 @@ model User {
   // Sigma launchpad — back-relations for the two new tables at
   // the bottom of the schema. See TokenLaunch + GrindedMint
   // models for the full lifecycle (PENDING → LIVE → GRADUATED).
-  launchesCreated      TokenLaunch[]          @relation("LaunchesCreated")
-  claimedGrindedMints  GrindedMint[]          @relation("ClaimedGrindedMints")
+  launchesCreated     TokenLaunch[] @relation("LaunchesCreated")
+  claimedGrindedMints GrindedMint[] @relation("ClaimedGrindedMints")
 
   // ── Tester programme back-relations ──
-  testerWhitelistEntry TesterWhitelist[] @relation("TesterWhitelistUser")
-  testerWhitelistAdded TesterWhitelist[] @relation("TesterWhitelistAddedBy")
-  testerFundingsSent   TesterFunding[]   @relation("TesterFundingSentBy")
-  testerReports        TesterReport[]    @relation("TesterReportReporter")
+  testerWhitelistEntry TesterWhitelist[]      @relation("TesterWhitelistUser")
+  testerWhitelistAdded TesterWhitelist[]      @relation("TesterWhitelistAddedBy")
+  testerFundingsSent   TesterFunding[]        @relation("TesterFundingSentBy")
+  testerReports        TesterReport[]         @relation("TesterReportReporter")
   // Launches whose Whitelist-Only Bonding Curve this user is allowed to
   // buy on. Resolved from the creator's @handle list at creation time.
   whitelistedLaunches  LaunchWhitelistEntry[] @relation("WhitelistedLaunches")
@@ -219,12 +219,18 @@ model User {
   calloutRewards CalloutReward[] @relation("UserCalloutRewards")
 
   // 💼 Bag Work — bounty marketplace
-  bountiesPosted Bounty[]      @relation("BountyPoster")
-  bountyClaims   BountyClaim[] @relation("BountyClaimant")
-  bountyHearts   BountyHeart[] @relation("UserBountyHearts")
-  auctionsSelling Auction[]    @relation("AuctionSeller")
-  auctionBids     AuctionBid[] @relation("AuctionBidder")
-  auctionsWon     Auction[]    @relation("AuctionWinner")
+  bountiesPosted  Bounty[]      @relation("BountyPoster")
+  bountyClaims    BountyClaim[] @relation("BountyClaimant")
+  bountyHearts    BountyHeart[] @relation("UserBountyHearts")
+  auctionsSelling Auction[]     @relation("AuctionSeller")
+  auctionBids     AuctionBid[]  @relation("AuctionBidder")
+  auctionsWon     Auction[]     @relation("AuctionWinner")
+
+  // Multi-chain wallets (Solana + EVM). THE source of truth for addresses.
+  // `embeddedWalletAddress` / `walletAddress` above are retained as deprecated
+  // read-only mirrors of the primary Solana row — see prisma/sql/001-wallet.sql
+  // and src/lib/wallets/resolve.ts.
+  wallets Wallet[] @relation("UserWallets")
 
   @@index([username])
   @@index([walletAddress])
@@ -421,8 +427,8 @@ model Conversation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  participants ConversationParticipant[]
-  messages     DirectMessage[]
+  participants  ConversationParticipant[]
+  messages      DirectMessage[]
   notifications Notification[]
 
   @@index([updatedAt])
@@ -533,7 +539,7 @@ model Post {
   author    User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
   media     PostMedia[]
   // Set when this Post is the backing post of a Clip (Clip.postId).
-  clip      Clip?      @relation("ClipPost")
+  clip      Clip?       @relation("ClipPost")
   bookmarks Bookmark[]
   likes     Like[]
   reposts   Repost[]
@@ -950,15 +956,15 @@ model RedeemedSignature {
 // gold rows, the carousel and the purchase modal, so a mint key would not line
 // up between them.
 model DexBoostPurchase {
-  id       String @id @default(cuid())
+  id          String   @id @default(cuid())
   // Uppercased, trimmed. Normalized by the route, never by the client.
-  ticker   String
-  userId   String
-  quantity Int
+  ticker      String
+  userId      String
+  quantity    Int
   // What was ACTUALLY paid, in lamports, as verified on-chain. BigInt because
   // Int tops out around 2.1e9 lamports (~2.1 SOL) and a large purchase passes
   // that; never send it to a client without .toString().
-  lamports BigInt
+  lamports    BigInt
   // The payer, recorded so a purchase can be traced back to the wallet that
   // signed it rather than only to the app account.
   payerWallet String
@@ -988,9 +994,9 @@ model DexBoostPurchase {
 // with different escalation rules; `Block` (user↔user) is a third thing again
 // and is not consulted here.
 model StreamBan {
-  id       String @id @default(cuid())
-  streamId String
-  userId   String
+  id         String   @id @default(cuid())
+  streamId   String
+  userId     String
   // Moderator who issued it. A PLAIN COLUMN, not a relation: adding a second
   // User relation here would force another back-relation onto the User model
   // for an id this app only ever reads back for display/audit.
@@ -1159,13 +1165,13 @@ model StreamDiamond {
 // links to the source stream when clipped from one. Clip CREATION (recording from a
 // live stream) is gated on the video pipeline; this is the model + read layer.
 model Clip {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   title        String
   description  String?
   videoUrl     String
   thumbnailUrl String?
   durationSec  Int?
-  views        Int      @default(0)
+  views        Int       @default(0)
   authorId     String
   // Source stream when the clip was cut from one; null for standalone uploads.
   streamId     String?
@@ -1181,8 +1187,8 @@ model Clip {
   renderStatus String?
   renderError  String?
   renderedAt   DateTime?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 
   // Backing timeline Post — the ENGAGEMENT target for this clip. Quote,
   // repost, reply and like all run through the normal Post routes against
@@ -1284,26 +1290,26 @@ enum NotificationType {
 }
 
 model Notification {
-  id          String           @id @default(cuid())
-  recipientId String
-  actorId     String
-  type        NotificationType
-  postId      String?
-  streamId    String?
+  id             String           @id @default(cuid())
+  recipientId    String
+  actorId        String
+  type           NotificationType
+  postId         String?
+  streamId       String?
   // Set for CALLOUT notifications — links to the call so the feed can
   // render "<actor> just called <subjectName>".
-  calloutId   String?
+  calloutId      String?
   // Set for MESSAGE notifications — links to the DM thread (/messages/[id]).
   conversationId String?
-  read        Boolean          @default(false)
-  createdAt   DateTime         @default(now())
+  read           Boolean          @default(false)
+  createdAt      DateTime         @default(now())
 
-  recipient User     @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  actor     User     @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
-  post      Post?    @relation(fields: [postId], references: [id], onDelete: Cascade)
-  stream    Stream?  @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  recipient    User          @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor        User          @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  post         Post?         @relation(fields: [postId], references: [id], onDelete: Cascade)
+  stream       Stream?       @relation(fields: [streamId], references: [id], onDelete: Cascade)
   conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  callout   Callout? @relation(fields: [calloutId], references: [id], onDelete: Cascade)
+  callout      Callout?      @relation(fields: [calloutId], references: [id], onDelete: Cascade)
 
   @@index([recipientId, createdAt])
   @@index([recipientId, read])
@@ -1350,10 +1356,10 @@ enum PlatformDeltaSlot {
 }
 
 model PlatformDeltaBadge {
-  id   String            @id @default(cuid())
-  slot PlatformDeltaSlot @unique
+  id       String            @id @default(cuid())
+  slot     PlatformDeltaSlot @unique
   /// Display name — the badge's tooltip / accessible name.
-  label String
+  label    String
   /// Custom badge graphic. NULL means render the built-in green Σ mark
   /// (components/ui/SigmaBadge) instead of an image tile — that is what
   /// makes the PLATFORM_SIGMA slot the green rounded-square Δ.
@@ -1366,11 +1372,11 @@ model PlatformDeltaBadge {
 }
 
 model PlatformDeltaGrant {
-  id      String @id @default(cuid())
-  badgeId String
-  userId  String
+  id          String   @id @default(cuid())
+  badgeId     String
+  userId      String
   /// @handle denormalized for the admin list, mirroring OrgWhitelistEntry.
-  username String
+  username    String
   /// Founder who granted it, for audit. SetNull rather than Cascade so
   /// deleting an admin account never silently revokes live badges.
   grantedById String?
@@ -1394,14 +1400,14 @@ enum DiscountKind {
 }
 
 model OrgDiscountCode {
-  id              String    @id @default(cuid())
+  id              String       @id @default(cuid())
   // Stored as written but compared case-insensitively at lookup time.
-  code            String    @unique
+  code            String       @unique
   // 1..100. Caps to 100 (free) so a discount can fully zero out a bill.
   // Default 0 added so a FIXED code can omit it WITHOUT making the column
   // nullable — every existing row already has a value, so this is a
   // SET DEFAULT only, never a rewrite.
-  percentOff      Int       @default(0)
+  percentOff      Int          @default(0)
   kind            DiscountKind @default(PERCENT)
   /// Flat amount off in CENTS (USD), used when kind = FIXED. Cents, not
   /// dollars, to match Stripe's amount_off and avoid float money.
@@ -1409,18 +1415,18 @@ model OrgDiscountCode {
   /// Founder-only internal label. Distinct from `note`: the label names the
   /// campaign in list/filter UI, the note is free-form context.
   label           String?
-  active          Boolean   @default(true)
+  active          Boolean      @default(true)
   // Optional usage cap. null = unlimited. 1 = a one-time code.
   maxRedemptions  Int?
   /// Optional per-user cap. null = no per-user limit.
   maxPerUser      Int?
-  redemptionCount Int       @default(0)
+  redemptionCount Int          @default(0)
   // Optional expiry. null = never expires.
   expiresAt       DateTime?
   note            String?
   createdById     String
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
 
   createdBy   User                 @relation(fields: [createdById], references: [id], onDelete: Cascade)
   redemptions DiscountRedemption[]
@@ -1435,19 +1441,19 @@ model OrgDiscountCode {
 /// fast counter on the code) because the counter is bumped optimistically
 /// at checkout INIT and cannot answer "who, when, how much, which rail".
 model DiscountRedemption {
-  id     String @id @default(cuid())
-  codeId String
+  id             String   @id @default(cuid())
+  codeId         String
   /// Nullable so a deleted user never erases the revenue record.
-  userId String?
+  userId         String?
   /// The org this code was spent on, denormalized for reporting.
-  orgSlug String?
+  orgSlug        String?
   /// Realized discount in cents at redemption time — stored rather than
   /// recomputed, because the code's percentOff/amountOffCents may change
   /// after the fact.
   amountOffCents Int
   /// Which payment rail consumed it: "stripe" | "usdc".
-  channel   String
-  createdAt DateTime @default(now())
+  channel        String
+  createdAt      DateTime @default(now())
 
   code OrgDiscountCode @relation(fields: [codeId], references: [id], onDelete: Cascade)
   user User?           @relation("DiscountRedeemer", fields: [userId], references: [id], onDelete: SetNull)
@@ -2618,7 +2624,7 @@ model Community {
   // Cached member count, kept in sync with `members` via an ATOMIC +1/-1 inside
   // the join/leave transaction — applied only when a row is actually inserted/
   // deleted, so it composes under concurrency (row lock) and can't drift.
-  memberCount Int                   @default(0)
+  memberCount Int                      @default(0)
   // Profiles featuring this community under their bio (item 9).
   pinnedBy    ProfilePinnedCommunity[]
 
@@ -2646,7 +2652,7 @@ model Community {
 // the single writer and already caps, dedupes and checks membership.
 // ──────────────────────────────────────────────────────────
 model ProfilePinnedCommunity {
-  id          String @id @default(cuid())
+  id          String   @id @default(cuid())
   userId      String
   communityId String
   /// 0-based slot in the profile row. Stored rather than derived so a
@@ -2654,8 +2660,8 @@ model ProfilePinnedCommunity {
   /// writer replaces the whole selection in one transaction, and a unique
   /// index would collide mid-swap (Postgres checks per statement, not
   /// deferred). Read with `orderBy: [{ position: "asc" }, { createdAt: "asc" }]`.
-  position  Int      @default(0)
-  createdAt DateTime @default(now())
+  position    Int      @default(0)
+  createdAt   DateTime @default(now())
 
   user      User      @relation("ProfilePinnedCommunities", fields: [userId], references: [id], onDelete: Cascade)
   community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
@@ -3049,11 +3055,11 @@ model Auction {
   description  String?
   /// Duration in seconds — endsAt is stamped when the auction goes LIVE, so a
   /// draft that sits before listing doesn't eat its own clock.
-  durationSecs Int      @default(86400)
+  durationSecs Int           @default(86400)
   endsAt       DateTime
   status       AuctionStatus @default(DRAFT)
   /// NFT auctions: the wallet-signed listing attestation (proof-of-wallet).
-  listTxSig    String?  @unique
+  listTxSig    String?       @unique
 
   sellerUserId String
   seller       User   @relation("AuctionSeller", fields: [sellerUserId], references: [id])
@@ -3062,7 +3068,7 @@ model Auction {
   topBidId String? @unique
 
   /// Loot boxes only: platform-authored odds table [{label, rgb}].
-  odds Json?
+  odds    Json?
   /// cNFT asset id (custody wiring — phase 2).
   assetId String?
 
@@ -3092,7 +3098,7 @@ model AuctionBid {
   auction   Auction @relation(fields: [auctionId], references: [id])
 
   bidderUserId String
-  bidder       User   @relation("AuctionBidder", fields: [bidderUserId], references: [id])
+  bidder       User    @relation("AuctionBidder", fields: [bidderUserId], references: [id])
   bidderWallet String?
 
   amount BigInt
@@ -3105,7 +3111,6 @@ model AuctionBid {
   @@index([auctionId, createdAt])
   @@index([bidderUserId, createdAt])
 }
-
 
 model Bounty {
   id String @id @default(cuid())
@@ -3127,31 +3132,31 @@ model Bounty {
   // currency is the discriminator: SOL (native), USDC, or TOKEN (any SPL).
   // For TOKEN, rewardMint/rewardSymbol/rewardDecimals describe the token;
   // rewardRaw is always base units of that token (10^rewardDecimals).
-  currency          BountyCurrency
-  rewardRaw         BigInt // base units (10^rewardDecimals of the reward token)
-  rewardDecimals    Int      @default(9) // 9=SOL, 6=USDC, 6=platform tokens
-  rewardMint        String? // null for native SOL; mint address otherwise
-  rewardSymbol      String   @default("SOL")
-  rewardTokenName   String?
-  rewardTokenImage  String?
-  rewardUsd         Decimal? @db.Decimal(20, 6) // optional USD mirror if known
+  currency         BountyCurrency
+  rewardRaw        BigInt // base units (10^rewardDecimals of the reward token)
+  rewardDecimals   Int            @default(9) // 9=SOL, 6=USDC, 6=platform tokens
+  rewardMint       String? // null for native SOL; mint address otherwise
+  rewardSymbol     String         @default("SOL")
+  rewardTokenName  String?
+  rewardTokenImage String?
+  rewardUsd        Decimal?       @db.Decimal(20, 6) // optional USD mirror if known
 
   status       BountyStatus       @default(OPEN)
   escrowStatus BountyEscrowStatus @default(UNFUNDED)
 
   // How long each worker gets to deliver once THEY claim (seconds) — every
   // claimer runs their own independent work window.
-  claimWindowSecs Int       @default(86400)
+  claimWindowSecs  Int       @default(86400)
   // Escrow deadline chosen at create (days): refund_after = funded-at + this.
   // After it, on-chain refund turns permissionless. Persisted so "Fund now"
   // on an unfunded bounty rebuilds the exact same deal.
-  refundDays      Int       @default(90)
+  refundDays       Int       @default(90)
   // Optional overall listing close (independent of any single claim).
   listingExpiresAt DateTime?
   // Bumped each time a claim is abandoned or expires (engagement stat).
-  reopenCount     Int       @default(0)
+  reopenCount      Int       @default(0)
   // Hearts received (1 heart = 1 green diamond minted to the poster).
-  heartCount      Int       @default(0)
+  heartCount       Int       @default(0)
 
   // ── Multi-winner slot accounting ──
   // `winners` (above) is the slot count set at creation. Approvals consume
@@ -3171,7 +3176,7 @@ model Bounty {
   // Set when the last winner slot is paid (or the bounty is closed).
   completedAt DateTime?
 
-  claims BountyClaim[] @relation("BountyClaims")
+  claims    BountyClaim[] @relation("BountyClaims")
   heartsRel BountyHeart[] @relation("BountyHearts")
 
   createdAt DateTime @default(now())
@@ -3190,15 +3195,15 @@ model BountyClaim {
   claimerUserId String
   claimer       User   @relation("BountyClaimant", fields: [claimerUserId], references: [id], onDelete: Cascade)
 
-  status   BountyClaimStatus @default(ACTIVE)
-  currency BountyCurrency
+  status         BountyClaimStatus @default(ACTIVE)
+  currency       BountyCurrency
   rewardRaw      BigInt
-  rewardDecimals Int      @default(9)
+  rewardDecimals Int               @default(9)
   rewardMint     String?
-  rewardSymbol   String   @default("SOL")
-  rewardUsd      Decimal? @db.Decimal(20, 6)
+  rewardSymbol   String            @default("SOL")
+  rewardUsd      Decimal?          @db.Decimal(20, 6)
 
-  claimedAt DateTime  @default(now())
+  claimedAt DateTime @default(now())
   expiresAt DateTime
 
   submittedAt    DateTime?
@@ -3287,7 +3292,7 @@ model TesterFunding {
   whitelist   TesterWhitelist @relation(fields: [whitelistId], references: [id], onDelete: Cascade)
 
   /// Denominated in lamports to avoid float drift on an on-chain amount.
-  lamports BigInt
+  lamports  BigInt
   /// Confirmed transaction signature. Unique so a retry cannot double-record
   /// the same send.
   signature String @unique
@@ -3338,4 +3343,505 @@ model TesterReport {
 
   @@index([status, createdAt])
   @@index([reporterId])
+}
+
+// ──────────────────────────────────────────────────────────
+// MULTI-CHAIN WALLETS
+// ──────────────────────────────────────────────────────────
+
+enum WalletChainType {
+  SOLANA
+  EVM
+}
+
+enum WalletProvider {
+  // Provisioned and custodied by Privy for this user.
+  PRIVY_EMBEDDED
+  // User-connected (Phantom, MetaMask, ...) or manually declared.
+  EXTERNAL
+  // ERC-4337 smart account. `ownerWalletId` points at the EOA that owns it.
+  // Only populated if the gas layer lands on 4337 rather than EIP-7702.
+  SMART_ACCOUNT
+}
+
+/// One row per (user, chain, address). Replaces User.embeddedWalletAddress as
+/// the source of truth for "where does this user hold funds on chain X".
+///
+/// KEY DESIGN POINTS
+/// - Uniqueness is (caip2, address), NOT address alone. The same Privy EVM EOA
+///   is a legitimate, separate row on Base (eip155:8453) and BNB (eip155:56),
+///   because isPrimary, provider and smart-account ownership are per-chain facts.
+///   Mirrors the composite-natural-key idiom of DexSwap.@@unique([txSig, eventIndex]).
+/// - "One primary per (userId, caip2)" is a PARTIAL unique index and lives in
+///   prisma/sql/001-wallet.sql. Prisma cannot express it: the naive
+///   @@unique([userId, caip2, isPrimary]) expresses the exact INVERSE — it would
+///   cap a user at one NON-primary wallet per chain.
+/// - EVM addresses are stored lowercase, enforced by a CHECK constraint in the
+///   same SQL file so a writer bypassing the API cannot defeat the unique index.
+model Wallet {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation("UserWallets", fields: [userId], references: [id], onDelete: Cascade)
+
+  /// CAIP-2 chain id. See src/lib/wallets/chains.ts for the registry.
+  caip2     String
+  chainType WalletChainType
+  /// Canonical form: lowercase for EVM, verbatim base58 for Solana.
+  address   String
+
+  provider WalletProvider @default(PRIVY_EMBEDDED)
+
+  /// The wallet Sigma spends from on this chain. At most one per (userId, caip2).
+  isPrimary Boolean @default(false)
+
+  /// Privy's server wallet id (`Wallet.id` in the SDK), when Privy custodies it.
+  /// Null for EXTERNAL wallets. Not unique: one Privy EVM wallet backs both EVM rows.
+  privyWalletId String?
+
+  /// Set when provider = SMART_ACCOUNT: the Wallet row for the owning EOA.
+  ownerWalletId String?
+  ownerWallet   Wallet?  @relation("SmartAccountOwner", fields: [ownerWalletId], references: [id], onDelete: SetNull)
+  ownedAccounts Wallet[] @relation("SmartAccountOwner")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([caip2, address])
+  @@index([userId])
+  @@index([userId, caip2])
+  @@index([address])
+}
+
+// ──────────────────────────────────────────────────────────
+// VIRTUAL USD LEDGER  (double-entry)
+// ──────────────────────────────────────────────────────────
+// UNIT OF ACCOUNT: integer micro-USD. 1_000_000 == $1.00. BigInt everywhere —
+// never Float, never Decimal, never a JS number. Range at 2^63 is ±$9.2e12.
+//
+// INVARIANTS, in order of importance:
+//   1. Every LedgerTransfer's entries sum to zero (debits == credits).
+//   2. The sum of ALL LedgerAccount.balanceMicroUsd is zero, globally.
+//   3. Entries are append-only. A mistake is corrected by a REVERSING transfer,
+//      never by UPDATE or DELETE.
+// (1) and (2) are enforced by triggers in prisma/sql/003-ledger.sql, not by
+// application code, because application code is exactly what we are guarding against.
+
+enum LedgerOwnerType {
+  USER
+  PLATFORM
+  EXTERNAL
+}
+
+enum LedgerAccountKind {
+  /// Spendable. This is "the USD Balance" the user sees.
+  USER_AVAILABLE
+  /// Deposited but not yet final (below the chain's confirmation threshold).
+  USER_PENDING
+  /// Committed to an in-flight trade; not spendable, not yet spent.
+  USER_LOCKED
+  /// Platform revenue. Sharded — see ownerId.
+  PLATFORM_FEE
+  /// Gas the platform has paid on users' behalf.
+  PLATFORM_GAS
+  /// Contra-account representing everything outside this ledger. Deposits
+  /// credit it, withdrawals debit it. It is expected to be deeply NEGATIVE;
+  /// its magnitude is the total custody the ledger believes it holds.
+  EXTERNAL_WORLD
+}
+
+enum LedgerDirection {
+  DEBIT
+  CREDIT
+}
+
+enum LedgerTransferStatus {
+  POSTED
+  /// Superseded by a reversing transfer. The entries remain; nothing is deleted.
+  REVERSED
+}
+
+/// One account per (ownerType, ownerId, kind, currency).
+///
+/// `balanceMicroUsd` is a CACHE of SUM(debits) - SUM(credits) over this
+/// account's entries. It is only ever moved by the atomic guarded UPDATE in
+/// src/lib/ledger/postTransfer.ts — never by a read-then-write.
+model LedgerAccount {
+  id        String            @id @default(cuid())
+  ownerType LedgerOwnerType
+  /// User.id for USER accounts. For PLATFORM_FEE this is the SHARD INDEX
+  /// ("0".."15"): every trade credits fees, and a single row would serialize
+  /// the whole platform behind one row lock. For EXTERNAL_WORLD it is the caip2.
+  ownerId   String
+  kind      LedgerAccountKind
+  /// ISO-4217-ish. "USD" only, for now; present so a second unit of account
+  /// cannot be introduced by accident without a schema change.
+  currency  String            @default("USD")
+  /// Chain scope, or "" for accounts that are deliberately chain-agnostic.
+  ///
+  /// NOT nullable, and that is load-bearing: Postgres treats NULLs as DISTINCT
+  /// in a unique index, so a nullable caip2 in the key below would let the same
+  /// (owner, kind) be created without limit. "" is the explicit "not scoped"
+  /// sentinel.
+  ///
+  /// USER_AVAILABLE and USER_LOCKED are "" — a unified spendable balance is the
+  /// whole point. USER_PENDING and EXTERNAL_WORLD are per-chain, so that value
+  /// held against one chain can never be consumed to settle another's reorg.
+  caip2     String            @default("")
+
+  /// Signed, micro-USD. Debit-normal: positive for the USER and PLATFORM
+  /// account kinds, deeply negative for EXTERNAL_WORLD.
+  /// (Do not write a star followed by a slash in a /// comment here — Prisma
+  /// emits these as JSDoc and that sequence closes the block, producing a
+  /// generated client that does not parse.)
+  balanceMicroUsd BigInt @default(0)
+
+  /// True for accounts that may never go negative (all the asset accounts).
+  /// EXTERNAL_WORLD is the only account with this false.
+  hasFloor Boolean @default(true)
+
+  entries   LedgerEntry[]
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@unique([ownerType, ownerId, kind, currency, caip2])
+  @@index([kind])
+  @@index([ownerType, ownerId])
+}
+
+/// A balanced set of entries applied atomically. This is the unit of change.
+model LedgerTransfer {
+  id   String @id @default(cuid())
+  kind String
+
+  /// The real-world event, WITHOUT any retry counter:
+  ///   dep:eip155:8453:0xabc…:3      (chain, tx hash, log index)
+  ///   dep:solana:5eyk…:5xY…:2       (chain, signature, instruction index)
+  /// Deliberately NOT unique — a deposit reversed by a reorg and then
+  /// re-observed legitimately produces a SECOND transfer for the same event.
+  naturalKey String?
+  /// Increments per re-post of the same naturalKey. 0 for the first.
+  attempt    Int     @default(0)
+
+  /// `<naturalKey>#<attempt>` for natural-keyed transfers. THE dedup guarantee:
+  /// a unique index, so a concurrent double-credit is a database error rather
+  /// than a race the application has to win.
+  idempotencyKey String @unique
+
+  status LedgerTransferStatus @default(POSTED)
+
+  /// Set on a reversing transfer; points at the transfer being undone.
+  reversalOfId String?
+  reversalOf   LedgerTransfer?  @relation("TransferReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy   LedgerTransfer[] @relation("TransferReversal")
+
+  entries  LedgerEntry[]
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([naturalKey])
+  @@index([kind, createdAt])
+  @@index([status])
+}
+
+/// Append-only. Never updated, never deleted.
+model LedgerEntry {
+  id         String         @id @default(cuid())
+  transferId String
+  transfer   LedgerTransfer @relation(fields: [transferId], references: [id], onDelete: Restrict)
+  accountId  String
+  account    LedgerAccount  @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  direction      LedgerDirection
+  /// ALWAYS POSITIVE. Sign lives in `direction`, never in the amount.
+  amountMicroUsd BigInt
+
+  createdAt DateTime @default(now())
+
+  @@index([transferId])
+  @@index([accountId, createdAt])
+}
+
+/// Watcher checkpoint, one row per chain.
+///
+/// In Postgres, NOT in /tmp. The existing sigma-indexer keeps its slot cursor
+/// at /tmp/sigma-indexer.slot, which is fine for chart data and is not fine for
+/// a money path: this machine's temp cleaner has wiped working state overnight,
+/// and a lost cursor means re-scanning from zero or silently skipping deposits.
+model ChainCursor {
+  /// CAIP-2. Matches src/lib/wallets/chains.ts.
+  caip2 String @id
+
+  /// EVM: last fully-processed block number. Solana: last processed slot.
+  lastBlock     BigInt  @default(0)
+  /// EVM: hash of lastBlock, used to DETECT reorgs (hash mismatch on re-read).
+  /// Solana: last processed signature.
+  lastBlockHash String?
+
+  /// EVM only. A rolling window of recently-committed {block, hash} pairs,
+  /// newest first, as JSON: [{"b":"1000","h":"0x.."}, ...].
+  ///
+  /// WHY THIS EXISTS: with only `lastBlockHash` we can detect that the tip
+  /// moved, but not HOW DEEP the fork goes. The old code rewound a fixed
+  /// distance and then nulled the hash — which disabled the next round of
+  /// detection entirely. A fork deeper than that fixed distance left deposits
+  /// credited on the orphaned branch that were never reversed and never
+  /// re-scanned; they then cleared the finality gate and became spendable
+  /// money that exists on no chain.
+  ///
+  /// With a window we can walk back to the deepest block whose recorded hash
+  /// still matches the canonical chain and rewind to exactly there.
+  recentHashes Json?
+
+  updatedAt DateTime @updatedAt
+}
+
+// ──────────────────────────────────────────────────────────
+// CROSS-CHAIN EXECUTION
+// ──────────────────────────────────────────────────────────
+
+enum IntentState {
+  /// Priced, not yet authorised by the user. Nothing is locked.
+  QUOTED
+  /// Funds locked in the ledger; awaiting the user's signature.
+  SIGNING
+  /// Source transaction broadcast.
+  SOURCE_SUBMITTED
+  /// Source transaction confirmed; the order is live on the rail.
+  SOURCE_CONFIRMED
+  /// Rail has the order; waiting for a taker to fill on the destination.
+  BRIDGE_PENDING
+  /// Destination execution in flight.
+  DEST_PENDING
+  /// Bought asset delivered. Terminal, happy.
+  FILLED
+  /// Bridged, but the destination swap did not execute — the user holds the
+  /// intermediate asset on the DESTINATION chain. Terminal only after
+  /// remediation; see the execution layer's docs.
+  PARTIAL
+  /// Rail returned the funds to the source chain. Terminal.
+  REFUNDED
+  /// Quote expired before signing. Terminal, nothing moved.
+  EXPIRED
+  /// Unrecoverable. Terminal, needs an operator.
+  FAILED
+  /// The rail reported failure but WHERE the money ended up is unknown.
+  /// Deliberately NOT auto-refunded (the source escrow may be consumed) and
+  /// deliberately OUT of the watcher's poll set, so it stops re-hitting the
+  /// provider every tick. An operator resolves it to FILLED or REFUNDED.
+  NEEDS_REVIEW
+}
+
+enum IntentProvider {
+  DEBRIDGE_DLN
+  /// Relay Protocol (Uneven Labs). Escrow + solver; no fixed per-order protocol
+  /// fee, which is why it is ~40x cheaper than DLN on a $5 order.
+  RELAY
+  LIFI
+  /// Same-chain Solana, executed by the EXISTING Sigma DEX. Never bridged.
+  SIGMA_SOLANA
+}
+
+/// One user intent to spend value on one chain and receive a token on another.
+///
+/// All four chains are equal peers here: sell/buy are (caip2, token) pairs and
+/// nothing in this model privileges Solana. The only asymmetry is that a
+/// same-chain Solana trade never enters the cross-chain path at all — it is
+/// dispatched to the existing DEX before an intent row is ever created.
+model CrossChainIntent {
+  id     String @id @default(cuid())
+  userId String
+
+  state    IntentState    @default(QUOTED)
+  provider IntentProvider
+
+  /// Sell side — always a stablecoin from the user's USD balance today.
+  sellCaip2        String
+  sellToken        String
+  sellDecimals     Int
+  /// Raw token units on the sell chain.
+  sellRaw          BigInt
+  /// The same amount in the ledger's unit, so settlement never re-derives it.
+  notionalMicroUsd BigInt
+
+  /// Buy side — an arbitrary token on any supported chain.
+  buyCaip2     String
+  buyToken     String
+  buyDecimals  Int
+  /// Server-computed floor, enforced on-chain. Never trust a client value.
+  buyMinRaw    BigInt
+  /// What the rail actually delivered. Null until DEST confirms.
+  buyFilledRaw BigInt?
+
+  /// Provider's own order identifier, for status polling and support.
+  providerOrderId String?
+  /// Verbatim quote snapshot, so a dispute can be reconstructed.
+  quote           Json
+  /// Expiry of the quote that authorised this intent. A UI/product deadline.
+  quoteExpiresAt  DateTime
+
+  /// The last Solana block height at which the BUILT transaction can still
+  /// land (from the blockhash deBridge signed it against).
+  ///
+  /// THIS, NOT `quoteExpiresAt`, GATES RELEASING THE LOCK. A wall-clock TTL is
+  /// a guess about the chain: a 30s quote expiry against a ~60-90s blockhash
+  /// lifetime meant the sweeper could return a user's funds to spendable while
+  /// their signed transaction was still perfectly landable — they submit it to
+  /// any public RPC, the trade executes, and the ledger has already given the
+  /// money back. Releasing only once `getBlockHeight() > this` makes the
+  /// release provably safe.
+  lastValidBlockHeight BigInt?
+
+  /// SHA-256 of the exact unsigned message bytes the server built and handed
+  /// to the client.
+  ///
+  /// THIS IS WHAT MAKES "SUBMIT ONLY" SAFE. The backend never signs, but it
+  /// DOES move the ledger when a submission is accepted — so it must prove the
+  /// bytes the user signed are the bytes it quoted. Without this, a client
+  /// could sign an unrelated transaction, hand it in, and have the server
+  /// broadcast it AND lock/settle the ledger against a trade that never
+  /// happened. Comparing the message hash (not the signed blob, which differs
+  /// by the signature) is the check.
+  builtMessageHash String?
+
+  /// Leg transaction hashes.
+  sourceTxId String?
+  destTxId   String?
+
+  /// Ledger transfers this intent produced, in order.
+  lockTransferId   String?
+  settleTransferId String?
+
+  /// Sigma's cross-chain platform fee for THIS order, micro-USD. Locked with
+  /// the notional and split out to PLATFORM_FEE only on settle, so an abandoned
+  /// or refunded order returns it to the user untouched.
+  feeMicroUsd   BigInt  @default(0)
+
+  /// When PARTIAL: what the user is actually holding and where.
+  strandedCaip2 String?
+  strandedToken String?
+  strandedRaw   BigInt?
+
+  /// Caller-supplied dedup key. A retried submit must not create a second order.
+  idempotencyKey String @unique
+
+  failureCode String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  terminalAt  DateTime?
+
+  @@index([userId, createdAt])
+  @@index([state])
+  @@index([providerOrderId])
+}
+
+/// Single-writer lease for the sidecar watchers.
+///
+/// REPLACES a session-level pg advisory lock. Advisory locks die with their
+/// SESSION, and Prisma pools connections — even at connection_limit=1 it
+/// reconnects on an idle timeout or a network blip, and Supabase's direct
+/// endpoint recycles idle connections routinely. The lock then silently
+/// vanishes while the process keeps running, so the watcher had to treat a
+/// changed backend pid as fatal and exit. That made it unrunnable as a
+/// long-lived sidecar: it died within a tick or two, every time.
+///
+/// A lease row is state, not session state. It survives reconnects, and a
+/// crashed holder is reclaimed by expiry rather than by a human noticing.
+model WatcherLease {
+  /// Logical name of the worker, e.g. "usdc-deposit-watcher".
+  name      String   @id
+  /// Random per-process id. Only the current holder may renew or release.
+  holder    String
+  /// Renewed each tick. Another process may take over once this passes.
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+}
+
+// ──────────────────────────────────────────────────────────
+// WITHDRAWALS — THE EXIT
+// ──────────────────────────────────────────────────────────
+
+/// Deliberately smaller than IntentState: a withdrawal has no counterparty and
+/// no destination execution. It either lands on the chain it was built for, or
+/// it does not.
+enum WithdrawalState {
+  /// Funds locked in the ledger; awaiting the user's signature.
+  SIGNING
+  /// Broadcast; awaiting confirmation.
+  SUBMITTED
+  /// Landed on chain and settled to EXTERNAL_WORLD. Terminal, happy.
+  CONFIRMED
+  /// Never signed; lock released. Terminal, nothing moved.
+  EXPIRED
+  /// Rejected at broadcast or reverted on chain; lock released. Terminal.
+  FAILED
+}
+
+/// Value leaving the USD ledger for an address the user controls.
+///
+/// ── WHY THIS EXISTS AT ALL ──
+/// Custody is the user's OWN embedded wallet, so they can already move funds
+/// with any wallet UI. What they cannot do that way is keep the LEDGER honest:
+/// the deposit watcher observes only INBOUND transfers, so an outbound one
+/// leaves the ledger claiming dollars custody no longer holds, surfacing later
+/// as an unattributable reconciler shortfall. Routing the exit through here is
+/// what makes the outflow observable.
+model Withdrawal {
+  id     String          @id @default(cuid())
+  userId String
+  state  WithdrawalState @default(SIGNING)
+
+  /// Which chain the value leaves on, and as what. Solana USDC today; these
+  /// are columns rather than constants so an EVM exit is a row value, not a
+  /// schema change.
+  caip2    String
+  asset    String
+  decimals Int
+
+  /// Raw token units transferred, and the same amount in the ledger's unit.
+  /// BOTH stored: settlement must never re-derive one from the other, because
+  /// that conversion is exactly where a 10^12 error on an 18-decimal chain
+  /// would enter.
+  amountRaw      BigInt
+  amountMicroUsd BigInt
+
+  /// The OWNER address the user typed, and the token account derived from it.
+  /// Storing both means "where did my money go" is answered from the row,
+  /// rather than by re-deriving and hoping it matches what was signed.
+  destination    String
+  destinationAta String?
+
+  /// The exact unsigned bytes handed to the client, hex. Stored so a replay of
+  /// the same idempotency key returns BYTE-IDENTICAL bytes — rebuilding would
+  /// pick a new blockhash, so the rebuilt message would not match
+  /// builtMessageHash and /submit would reject the user's own signature.
+  payload String?
+
+  /// SHA-256 of the exact unsigned message bytes handed to the client. The
+  /// submit route re-derives this and refuses a mismatch — the same binding
+  /// CrossChainIntent uses, and what makes "the backend only broadcasts" safe.
+  builtMessageHash String?
+
+  /// The chain's own deadline. THIS, not quoteExpiresAt, gates releasing the
+  /// lock: a wall-clock TTL shorter than the blockhash lifetime would return
+  /// the money while the signed transaction was still landable.
+  lastValidBlockHeight BigInt?
+  quoteExpiresAt       DateTime
+
+  txId             String?
+  lockTransferId   String?
+  settleTransferId String?
+
+  /// Caller-supplied dedup key. A retried submit must not open a second
+  /// withdrawal. Scoped to the user server-side before it is stored.
+  idempotencyKey String @unique
+
+  failureCode String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  terminalAt  DateTime?
+
+  @@index([userId, createdAt])
+  @@index([state])
+  @@index([txId])
 }

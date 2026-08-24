@@ -43,11 +43,12 @@ import {
 import bs58 from "bs58";
 import { USDC_MINT, SOLANA_RPC_URL, getConnection } from "@/lib/solanaConfig";
 import { getComputeUnitPriceMicroLamports } from "@/lib/priorityFee";
+import { pickProgramId } from "@/lib/solana/programIds";
 
 /* ── Program id + config ─────────────────────────────────────────────── */
 
 export const BAGWORK_ESCROW_PROGRAM_ID = new PublicKey(
-  process.env.NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID ??
+  pickProgramId("NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID", process.env.NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID, process.env.NEXT_PUBLIC_BAGWORK_ESCROW_PROGRAM_ID_MAINNET) ?? undefined ??
     PublicKey.default.toBase58()
 );
 

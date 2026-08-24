@@ -1,0 +1,160 @@
+// Chain registry — the single vocabulary for "which chain" across the app.
+//
+// WHY CAIP-2 AND NOT A BARE ENUM
+// ------------------------------
+// Wallet rows are keyed by a CAIP-2 chain id ("solana:5eyk…", "eip155:8453")
+// rather than a Prisma enum, so adding a chain is a data change instead of a
+// schema migration. That matters here specifically because the same EVM address
+// is a legitimate, separate row on Base AND on BNB — uniqueness has to be
+// (caip2, address), and the caip2 half has to be a real value, not a label.
+//
+// WHY chainType IS SEPARATE FROM caip2
+// ------------------------------------
+// Privy reports `chainType: 'ethereum' | 'solana'` per wallet (see the `Wallet`
+// interface in @privy-io/react-auth's types). One Privy EVM wallet address maps
+// to N of our EVM chains. So chainType is what Privy gives us; caip2 is what we
+// store. Never conflate them.
+
+/** The chains Sigma trades on. `solana` is the home chain and the funding base. */
+export const SIGMA_CHAINS = ["solana", "base", "bsc", "robinhood"] as const;
+export type SigmaChain = (typeof SIGMA_CHAINS)[number];
+
+/** Privy's own per-wallet chain discriminator. */
+export type PrivyChainType = "ethereum" | "solana";
+
+type ChainMeta = {
+  readonly caip2: string;
+  /** Matches the Prisma `WalletChainType` enum. */
+  readonly chainType: "SOLANA" | "EVM";
+  /** Privy's `chainType` for wallets that live on this chain. */
+  readonly privyChainType: PrivyChainType;
+  /** EVM chain id; null on Solana. */
+  readonly evmChainId: number | null;
+  readonly label: string;
+  /** The gas token's ticker. See EVM_NATIVE_TOKENS below for why this matters. */
+  readonly nativeSymbol: string;
+};
+
+// ⚠︎ UNVERIFIED: the Solana mainnet genesis hash below is transcribed, not
+// derived. A wrong value fails SILENTLY — rows land under a caip2 nothing else
+// queries and every resolver returns null. Settle it with:
+//   solana genesis-hash --url mainnet-beta
+// (CAIP-2 truncates the genesis hash to 32 chars.)
+export const SOLANA_MAINNET_CAIP2 = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+
+export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
+  solana: {
+    caip2: SOLANA_MAINNET_CAIP2,
+    chainType: "SOLANA",
+    privyChainType: "solana",
+    evmChainId: null,
+    label: "Solana",
+    nativeSymbol: "SOL",
+  },
+  base: {
+    caip2: "eip155:8453",
+    chainType: "EVM",
+    privyChainType: "ethereum",
+    evmChainId: 8453,
+    label: "Base",
+    nativeSymbol: "ETH",
+  },
+  bsc: {
+    caip2: "eip155:56",
+    chainType: "EVM",
+    privyChainType: "ethereum",
+    evmChainId: 56,
+    label: "BNB Chain",
+    nativeSymbol: "BNB",
+  },
+  // Robinhood Chain — Arbitrum Orbit L2, mainnet since 2026-07-01.
+  // VERIFIED against the chain itself, not a docs page:
+  //   curl -s -X POST https://rpc.mainnet.chain.robinhood.com \
+  //     -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
+  //   -> 0x1237 == 4663
+  // Gas is ETH, not a native token. Withdrawals to L1 carry Arbitrum's 7-day
+  // fraud-proof challenge period — see the note in src/lib/ledger/assets.ts,
+  // because that has real consequences for a "unified spendable balance".
+  robinhood: {
+    caip2: "eip155:4663",
+    chainType: "EVM",
+    privyChainType: "ethereum",
+    evmChainId: 4663,
+    label: "Robinhood Chain",
+    nativeSymbol: "ETH",
+  },
+} as const;
+
+// ── THE NATIVE TOKEN IS NOT AN ERC20, AND IT IS NOT A ZERO BALANCE ──
+// Intent rails denote "the chain's own coin" with a sentinel address, and a
+// real FILLED row in this database carries 0x0000…0000 on Base — the ETH
+// bought to pay gas. Calling balanceOf() on that sentinel does not revert
+// cleanly; it returns empty calldata ("0x"), which viem raises as a decode
+// failure. Any caller that treats a failed read as "no balance" therefore
+// erases a genuine holding, and any caller that reports it as an error tells
+// the user their money is unreadable when it is sitting right there.
+//
+// Both sentinels are accepted because the two conventions coexist in the wild
+// and the cost of missing one is silently mis-reporting somebody's funds.
+export const EVM_NATIVE_TOKENS: readonly string[] = [
+  "0x0000000000000000000000000000000000000000",
+  "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+];
+
+export function isNativeEvmToken(address: string): boolean {
+  return EVM_NATIVE_TOKENS.includes(address.toLowerCase());
+}
+
+/** Every EVM chain we provision an address on. */
+export const EVM_CHAINS: readonly SigmaChain[] = ["base", "bsc", "robinhood"];
+
+export function caip2For(chain: SigmaChain): string {
+  return CHAINS[chain].caip2;
+}
+
+// Explicit return annotation rather than `as const` — a const assertion cannot
+// be applied to a conditional expression (TS1355), and without the annotation
+// the inferred type widens to `string`, which defeats the point.
+export function chainTypeFor(chain: SigmaChain): "SOLANA" | "EVM" {
+  return CHAINS[chain].chainType;
+}
+
+/** Reverse lookup. Returns null for a caip2 we do not support. */
+export function chainForCaip2(caip2: string): SigmaChain | null {
+  const hit = SIGMA_CHAINS.find((c) => CHAINS[c].caip2 === caip2);
+  return hit ?? null;
+}
+
+/** The Sigma chains a given Privy wallet can serve. One EVM wallet serves both. */
+export function chainsForPrivyChainType(t: PrivyChainType): SigmaChain[] {
+  return t === "solana" ? ["solana"] : [...EVM_CHAINS];
+}
+
+/* ──────────────────────────── address handling ─────────────────────────── */
+
+// Reuses the repo's existing validators (src/lib/wallets.ts) rather than
+// re-deriving them, so there is exactly one definition of "valid Solana
+// address" in the codebase.
+import { isValidEthereum, isValidSolana } from "@/lib/wallets";
+
+/**
+ * Canonical storage form.
+ *
+ * EVM addresses are stored LOWERCASE. This is load-bearing, not cosmetic: the
+ * unique index on (caip2, address) is case-sensitive in Postgres, so storing a
+ * checksummed `0xAbC…` for the same wallet a lowercase row already holds would
+ * insert a DUPLICATE rather than conflict. EIP-55 casing is a display concern
+ * only — see `displayEvmAddress`. Solana base58 is case-SIGNIFICANT and must
+ * never be folded.
+ */
+export function canonicalAddress(chain: SigmaChain, address: string): string {
+  const trimmed = address.trim();
+  return chainTypeFor(chain) === "EVM" ? trimmed.toLowerCase() : trimmed;
+}
+
+/** Format check only — not an on-chain or curve check. */
+export function isValidAddressFor(chain: SigmaChain, address: string): boolean {
+  return chainTypeFor(chain) === "EVM"
+    ? isValidEthereum(address)
+    : isValidSolana(address);
+}

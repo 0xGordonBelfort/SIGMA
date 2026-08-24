@@ -31,7 +31,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ReactionButton } from "@/components/post/ReactionButton";
 import type { PostCardData } from "@/components/post/PostCard";
-import { formatRelative, cn } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { RelativeTime } from "@/components/ui/RelativeTime";
 
 export function MobileFeedCard({ post }: { post: PostCardData }) {
   const initial = post.viewer ?? {
@@ -281,7 +282,7 @@ function CaptionStrip({ post }: { post: PostCardData }) {
         >
           @{post.author.username}
         </Link>{" "}
-        · {formatRelative(post.createdAt)}
+        · <RelativeTime date={post.createdAt} />
       </div>
     );
   }
@@ -295,7 +296,7 @@ function CaptionStrip({ post }: { post: PostCardData }) {
       </Link>
       <span className="break-words">{post.body}</span>
       <span className="block mt-1 text-[11px] text-ink-400">
-        {formatRelative(post.createdAt)}
+        <RelativeTime date={post.createdAt} />
       </span>
     </div>
   );
@@ -326,7 +327,7 @@ function TextBlock({ post }: { post: PostCardData }) {
               <BadgeRow badges={post.author.badges} size={12} />
             )}
             <span className="text-ink-400 font-normal">
-              · {formatRelative(post.createdAt)}
+              · <RelativeTime date={post.createdAt} />
             </span>
           </span>
         </Link>

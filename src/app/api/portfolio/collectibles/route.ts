@@ -3,22 +3,22 @@
 // when the on-chain diamonds feature isn't configured (isDiamondsOnchain) or
 // the wallet owns none — never the demo sample.
 import { NextResponse } from "next/server";
-import { PublicKey } from "@solana/web3.js";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import { getAssetsByOwner, collectDiamonds } from "@/lib/diamonds/onchain/dasClient";
 import type { CollectibleVM } from "@/lib/portfolio/types";
+import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
-  const owner = new URL(req.url).searchParams.get("owner");
-  if (!owner) {
-    return NextResponse.json({ error: "MISSING_OWNER" }, { status: 400 });
+  // Subject = the signed-in ACCOUNT. See src/lib/portfolio/owners.ts.
+  const res_ = await resolvePortfolioOwners(req);
+  if (!res_.ok) {
+    return NextResponse.json({ error: res_.error }, { status: res_.status });
   }
-  try {
-    new PublicKey(owner);
-  } catch {
-    return NextResponse.json({ error: "INVALID_OWNER" }, { status: 400 });
+  const owners = res_.owners;
+  if (owners.length === 0) {
+    return NextResponse.json({ collectibles: [], onchain: false });
   }
 
   // Ops-gated: no on-chain DAS configured → honestly empty, not demo.
@@ -27,7 +27,13 @@ export async function GET(req: Request) {
   }
 
   try {
-    const diamonds = await collectDiamonds((page) => getAssetsByOwner(owner, page, 1000));
+    const diamonds = (
+      await Promise.all(
+        owners.map((owner) =>
+          collectDiamonds((page) => getAssetsByOwner(owner, page, 1000))
+        )
+      )
+    ).flat();
     const collectibles: CollectibleVM[] = diamonds.map((d) => ({
       id: d.assetId,
       tier: d.tier,
