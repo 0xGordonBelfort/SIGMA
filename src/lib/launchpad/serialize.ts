@@ -61,7 +61,16 @@ export interface LaunchCardData {
    *  as an ISO string. null = fair launch, or a presale row from before
    *  the policy — readers show NO clock rather than inventing one. */
   presaleEndsAt: string | null;
+  /** The blockchain this token lives on (founder 2026-08-24 — drives
+   *  the DEX rows' chain icon). Stamped SERVER-side; every TokenLaunch
+   *  row is a Solana mint today, so the serializer states "solana" as a
+   *  fact — when Base/BNB/Robinhood listings become real rows, this is
+   *  the ONE field they stamp and every surface follows. */
+  chain: LaunchChain;
 }
+
+/** The rails a listed token can live on. */
+export type LaunchChain = "solana" | "base" | "bnb" | "robinhood";
 
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
  *  uses, so the UI components don't need a separate adapter. */
@@ -108,6 +117,9 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     degen: row.degenMode,
     degenUntil: row.degenUntil ? row.degenUntil.toISOString() : null,
     presaleEndsAt: row.presaleEndsAt ? row.presaleEndsAt.toISOString() : null,
+    // Every TokenLaunch is a Solana mint (Sigma's programs live there) —
+    // a fact, not a default. Real multichain listings will stamp theirs.
+    chain: "solana",
   };
 }
 

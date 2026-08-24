@@ -92,6 +92,8 @@ export function fakeLaunchToTv2Token(l: FakeSigmaLaunch): Tv2TokenData {
     degen: false,
     degenUntil: null,
     presaleEndsAt: null,
+    // Propagate the fixture's chain; chainless fixtures are Sigma → Solana.
+    chain: l.chain ?? "solana",
   };
 
   return {

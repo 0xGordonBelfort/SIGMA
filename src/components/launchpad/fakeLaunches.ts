@@ -29,6 +29,11 @@ export type LaunchPhase = "presale" | "live" | "graduated";
 export interface FakeSigmaLaunch {
   /** Mint pubkey (always ends with "sigma" in production). */
   mint: string;
+  /** The blockchain the token lives on. Optional on fixtures — absent
+   *  means "solana" for Sigma-launched rows; the DEX screener seeds
+   *  variety for its invented external pairs. Real rows carry the
+   *  server-stamped LaunchCardData.chain. */
+  chain?: "solana" | "base" | "bnb" | "robinhood";
   /** Ticker symbol — uppercase, 3–6 chars. */
   ticker: string;
   /** Long-form token name. */

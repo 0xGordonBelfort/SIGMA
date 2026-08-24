@@ -314,6 +314,10 @@ const ROW_BY_TICKER = new Map(DEMO_MARKET_ROWS.map((r) => [r.ticker, r]));
  * run inside a demo-gated path may read it directly.
  */
 export interface CanonicalMarket {
+  /** The chain this canonical pair trades on (founder 2026-08-24).
+   *  Optional — absent lets the screener derive (Sigma → solana,
+   *  external → seeded). A canonical row that states one wins. */
+  chain?: "solana" | "base" | "bnb" | "robinhood";
   mint: string;
   ticker: string;
   name: string;

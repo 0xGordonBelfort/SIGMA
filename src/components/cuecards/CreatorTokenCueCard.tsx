@@ -104,6 +104,8 @@ export function toQuotedLaunch(
     degen: false,
     degenUntil: null,
     presaleEndsAt: null,
+    // Sigma-launched cue tokens live on Solana.
+    chain: "solana",
   };
 }
 

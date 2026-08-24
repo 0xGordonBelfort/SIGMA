@@ -245,10 +245,14 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
         : "mid");
   // ~60% Sigma-launched, deterministic.
   const isSigma = hash(t + ":sig") % 5 < 3;
-  // Sigma pools live on Solana; external pairs spread across the rails.
-  const chain: DexChain = isSigma
-    ? "solana"
-    : DEX_CHAINS[hash(t + ":chain") % DEX_CHAINS.length];
+  // THE token's chain (founder 2026-08-24): a launch that STATES its
+  // chain wins outright — that is the real-data path (server-stamped
+  // LaunchCardData.chain / a fixture that declares one). Only chainless
+  // fixtures derive: Sigma pools live on Solana by construction;
+  // invented external pairs seed across the rails for the demo board.
+  const chain: DexChain =
+    canon?.chain ??
+    (isSigma ? "solana" : DEX_CHAINS[hash(t + ":chain") % DEX_CHAINS.length]);
   // One headline contract perk per token (~50% of Sigma pools carry one);
   // pairing currency is independent (~25% pair with USDC).
   const cRoll = hash(t + ":contract") % 6;
@@ -277,6 +281,9 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     // screener opens the SAME entry the board opens (getTerminalEntryByMint
     // resolves it) rather than a screener-only twin of the token.
     mint: canon?.mint ?? `${t.toLowerCase()}sigmadex`,
+    // The row's chain rides the launch too, so every downstream surface
+    // reads the same fact the icon renders.
+    chain,
     ticker: t,
     name: canon?.name ?? spec.name,
     emoji: canon?.emoji ?? spec.emoji,

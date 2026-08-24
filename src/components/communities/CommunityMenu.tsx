@@ -66,6 +66,7 @@ function toQuotedLaunch(c: CommunityCardVM): LaunchCardData {
     degen: false,
     degenUntil: null,
     presaleEndsAt: null,
+    chain: "solana",
   };
 }
 

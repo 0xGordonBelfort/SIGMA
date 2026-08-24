@@ -269,6 +269,7 @@ export function SwapChartPanel({
         degen: false,
         degenUntil: null,
         presaleEndsAt: null,
+        chain: "solana",
       },
       creator: {
         wallet: pair.seed,
