@@ -4655,7 +4655,8 @@ function DockAuditTab({
                   Real figure at the live rate; withheld ("—") when the
                   oracle is down — never fabricated. */}
               <div
-                className="flex shrink-0 flex-col items-center justify-center px-1"
+                // Founder 2026-08-24: 20px left of its natural flex slot.
+                className="flex shrink-0 -translate-x-5 flex-col items-center justify-center px-1"
                 data-testid="dock-semi-audit-raised"
               >
                 <span
