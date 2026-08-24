@@ -172,6 +172,18 @@ export type LaunchpadTab =
 
 const BOARD_TABS: readonly LaunchpadTab[] = ["trending", "dex", "multidex"];
 
+/** Every tab the ?tab= URL→state resync effect will honor — the same
+ *  allowlist the server page applies to initialTab. */
+const RESYNCABLE_TABS: readonly LaunchpadTab[] = [
+  "trending",
+  "dex",
+  "multidex",
+  "creator",
+  "presale",
+  "predictions",
+  "perps",
+];
+
 /** BACK-COMPAT RE-EXPORT. `entryToTv2Token` now lives in its own module
  *  (./entryToTv2Token) so callers outside the Terminal — the For You feed's
  *  Creators grid, which docks the semi-expanded trade ticket — can use the
@@ -234,6 +246,33 @@ export function LaunchpadPageLayout({
     initialTab === "trending" ? "dex" : initialTab
   );
   const [searchQuery, setSearchQuery] = useState("");
+  // ── ?tab= URL→STATE RESYNC ──
+  // activeTab is seeded ONCE from the server's initialTab, so a
+  // CLIENT-side push to this same route with a new ?tab= (the
+  // /prediction-markets → tab=predictions redirect landing while the
+  // Terminal is already mounted, a dock module's tab=dex&v2= push, the
+  // watchlist drawer) used to leave the page on the old tab while the
+  // URL claimed the new one — the same bug class the ?create= effect
+  // below already solves for its own param. One-way URL→state:
+  // handleTabChange writes state→URL and this no-ops on the echo.
+  const urlTabParam = searchParams.get("tab");
+  useEffect(() => {
+    if (!urlTabParam) return;
+    const next = (
+      urlTabParam === "trending" ? "dex" : urlTabParam
+    ) as LaunchpadTab;
+    if (!RESYNCABLE_TABS.includes(next)) return;
+    setActiveTab((cur) => {
+      if (cur === next) return cur;
+      // Mirror handleTabChange's reset — a genuinely new tab starts
+      // with a clean search, same as a clicked switch.
+      setSearchQuery("");
+      return next;
+    });
+    // activeTab deliberately NOT a dep: resync fires on URL change only,
+    // never re-asserts the URL over a fresher user click.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlTabParam]);
   // Which signal the top "what's hot" carousel surfaces. Round 32 (item
   // 7): the state moved into the app-wide trending-category store — the
   // shell bar's DEFAULT dropdown (every non-registering page) writes the
@@ -1581,6 +1620,10 @@ export function LaunchpadPageLayout({
                 autoSuggest={suggestPrediction}
                 onSuggestConsumed={() => setSuggestPrediction(false)}
                 wide
+                // Deep-link IN: the /prediction-markets redirect forwards
+                // ?market=<id> here — the embed opens that market's dock
+                // semi (or in-page V2 below the dock breakpoint) once.
+                autoOpenMarketId={searchParams.get("market")}
                 // Round 35/36: the embed reports the OPEN MarketViewV2
                 // market so the dock bows out beside it and the Live
                 // Spaces drawer scopes to it.

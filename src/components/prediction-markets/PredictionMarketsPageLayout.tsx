@@ -65,6 +65,7 @@ export function PredictionMarketsPageLayout({
   autoSuggest = false,
   onSuggestConsumed,
   wide = false,
+  autoOpenMarketId = null,
   onV2MarketChange,
 }: {
   markets: LivePredictionCardData[];
@@ -82,6 +83,13 @@ export function PredictionMarketsPageLayout({
    *  exactly 5 per row instead of auto-filling ~7 across the wide
    *  column. The standalone /prediction-markets page is unchanged. */
   wide?: boolean;
+  /** Terminal-embed deep link (the /prediction-markets redirect forwards
+   *  its ?market=<id> through the Terminal): open this market once on
+   *  mount, exactly where a cue-card tap lands — the dock semi ticket on
+   *  a dock-bearing viewport, the in-page MarketViewV2 below it. The
+   *  standalone (!wide) mount keeps its own window.location ?market=
+   *  read instead. */
+  autoOpenMarketId?: string | null;
   /** Round 35/36 (Terminal embed): reports the in-page MarketViewV2
    *  takeover's OPEN MARKET (null when closed) so the parent can drop
    *  the dock column beside it + scope the Live Spaces drawer to it. */
@@ -259,6 +267,29 @@ export function PredictionMarketsPageLayout({
   // Pre-Sales grids — the founder asked for the tiers on the cue card
   // grids plural, and this embed is one of them.
   const dockFourCol = useDockGridFourCol();
+  // Deep-link IN, Terminal-embed edition — the /prediction-markets →
+  // /launchpad?tab=predictions redirect forwards ?market=<id> as the
+  // autoOpenMarketId prop. Lands exactly where a cue-card tap lands.
+  // matchMedia is read SYNCHRONOUSLY at apply time: useWideDesktop()
+  // seeds false and settles in a post-mount effect, so trusting the
+  // hook value here would route a wide screen's deep link into the
+  // full-page V2 on first paint. Applied once per mount, same contract
+  // as the standalone deepLinkApplied ref above.
+  const autoOpenApplied = useRef(false);
+  useEffect(() => {
+    if (!wide || !autoOpenMarketId || autoOpenApplied.current) return;
+    if (!markets.some((m) => m.id === autoOpenMarketId)) return;
+    autoOpenApplied.current = true;
+    const dockable =
+      typeof window !== "undefined" &&
+      window.matchMedia("(min-width: 1440px)").matches;
+    if (dockable) {
+      setDockSemiId(autoOpenMarketId);
+      setDockExtendedUx(true);
+    } else {
+      setV2MarketId(autoOpenMarketId);
+    }
+  }, [wide, autoOpenMarketId, markets, setDockExtendedUx]);
   const dockSemiMarket =
     wide && dockSemiId
       ? markets.find((m) => m.id === dockSemiId) ?? null
