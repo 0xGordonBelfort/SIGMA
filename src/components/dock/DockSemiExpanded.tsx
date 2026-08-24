@@ -231,6 +231,11 @@ import {
 } from "@/components/prediction-markets/MarketEngagementRow";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
+import {
+  CreatorChatBody,
+  useCreatorFrat,
+  type CreatorChatSubject,
+} from "@/components/prediction-markets/MarketChatAccess";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
 import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
 import { postCallout } from "@/lib/launchpad/postCallout";
@@ -324,6 +329,7 @@ import {
   SemiBannerHeader,
   SemiBoltNotice,
   SemiChartBox,
+  SemiCalloutDrawer,
   SemiDrawer,
   SemiOutsideCatcher,
   SemiReminderBell,
@@ -5632,23 +5638,35 @@ function DockTokenSemiRedesign({
   // the call only on submit (postCallout, TOKEN subject).
   const callCooldown = useCalloutCooldownRemaining();
   const [callOpen, setCallOpen] = useState(false);
+  const [callBusy, setCallBusy] = useState(false);
   const submitBandCall = useCallback(
     async (quote: string) => {
-      const result = await postCallout({
-        subjectKind: "TOKEN",
-        subjectId: l.mint,
-        subjectName: l.name,
-        quote,
-      });
-      if (!result.ok) {
+      setCallBusy(true);
+      try {
+        const result = await postCallout({
+          subjectKind: "TOKEN",
+          subjectId: l.mint,
+          subjectName: l.name,
+          quote,
+        });
+        if (!result.ok) {
+          showToast(
+            <span>
+              On cooldown — you can call again in{" "}
+              <b>{formatCalloutCooldown(result.remainingMs)}</b>.
+            </span>
+          );
+        }
+        setCallOpen(false);
+      } catch (e) {
+        // The old composer kept the thesis on a failed submit — same rule
+        // here: toast the reason, leave the drawer (and draft) open.
         showToast(
-          <span>
-            On cooldown — you can call again in{" "}
-            <b>{formatCalloutCooldown(result.remainingMs)}</b>.
-          </span>
+          <span>{e instanceof Error ? e.message : "Couldn't record that call — try again."}</span>
         );
+      } finally {
+        setCallBusy(false);
       }
-      setCallOpen(false);
     },
     [l.mint, l.name, showToast]
   );
@@ -5757,6 +5775,22 @@ function DockTokenSemiRedesign({
     setTradeFill({ add, key: tradeFillKey.current });
   }, []);
   const chatRoomKey = `c-${l.mint}`;
+  // PRE-SALE chat follows the PREDICTION branching (founder 2026-08-23):
+  // creator founds a Frat → the frat wall/live chat; no frat → the plain
+  // comments room. Comments key = the launch's ONE community room
+  // (c-<mint>) so the modal, /c/[mint] and any timeline sheet mounting
+  // the same key genuinely read one room (the chat store keys on it).
+  const presaleFrat = useCreatorFrat(presale ? c.handle : null);
+  const presaleChatSubject = useMemo<CreatorChatSubject>(
+    () => ({
+      creatorHandle: c.handle ?? null,
+      creatorAvatarUrl: c.avatarUrl ?? null,
+      commentsRoomKey: chatRoomKey,
+      commentsRoomName: "Comments",
+      sheetTitle: l.name,
+    }),
+    [c.handle, c.avatarUrl, chatRoomKey, l.name]
+  );
   // Cast parity with /c/[mint] (CommunityPage's exact recipe): creator
   // voice first — persona avatar, NOT the token art Tv2 carries — then
   // five personas.
@@ -6281,6 +6315,17 @@ function DockTokenSemiRedesign({
                  Transaction Priority / Slippage form as a SECOND drawer over
                  the trade drawer: same shell, same 320ms slide. ← Back
                  returns to the ticket (the trade drawer stays beneath). */}
+          {/* 📣 Call — THE shared callout drawer (founder 2026-08-23):
+                 a bottom slide-up like every drawer, never a modal; the
+                 same component the prediction modal mounts. */}
+          <SemiCalloutDrawer
+            open={callOpen}
+            onClose={() => setCallOpen(false)}
+            title={`Call $${l.ticker}`}
+            subject={l.name}
+            busy={callBusy}
+            onSubmit={submitBandCall}
+          />
           <SemiDrawer open={tradeSettingsOpen} testid="dock-semi-trade-settings" z={35}>
               <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
                 <button
@@ -6354,7 +6399,11 @@ function DockTokenSemiRedesign({
                     {l.name}
                   </div>
                   <div className="truncate text-[10.5px] font-bold text-ink-400">
-                    Community chat
+                    {presale
+                      ? presaleFrat
+                        ? "Frat chat"
+                        : "Comments"
+                      : "Community chat"}
                     {c.handle ? (
                       <>
                         {" · "}
@@ -6387,20 +6436,26 @@ function DockTokenSemiRedesign({
                   so the header's Follow button stays reachable — following
                   is half of unlocking a gated chat. */}
               <div className="relative flex min-h-0 flex-1 flex-col">
-                {chatEverOpen && (
-                  <ChatRoom
-                    key={chatRoomKey}
-                    roomKey={chatRoomKey}
-                    roomName={l.name}
-                    cast={chatCast}
-                    joinGate={{
-                      joined: chatJoined,
-                      busy: joinBusy,
-                      onJoin: joinCommunity,
-                    }}
-                  />
-                )}
-                {chatWall && (
+                {chatEverOpen &&
+                  (presale ? (
+                    // PRE-SALE: the prediction modal's exact branching
+                    // (MarketChatAccess) — frat wall/live chat, else the
+                    // open comments room on the launch's community key.
+                    <CreatorChatBody subject={presaleChatSubject} />
+                  ) : (
+                    <ChatRoom
+                      key={chatRoomKey}
+                      roomKey={chatRoomKey}
+                      roomName={l.name}
+                      cast={chatCast}
+                      joinGate={{
+                        joined: chatJoined,
+                        busy: joinBusy,
+                        onJoin: joinCommunity,
+                      }}
+                    />
+                  ))}
+                {!presale && chatWall && (
                   <div
                     className="absolute inset-0 z-40 overflow-hidden"
                     data-testid="dock-semi-chat-gate"
@@ -6566,13 +6621,14 @@ function DockTokenSemiRedesign({
             and the action bar (both z-30), above everything else, so any
             tap outside the drawer or the footer dismisses. */}
         <SemiOutsideCatcher
-          open={swapOpen || chatOpen || auditOpen || holdersOpen}
+          open={swapOpen || chatOpen || auditOpen || holdersOpen || callOpen}
           onClose={() => {
             setSwapOpen(false);
             setChatOpen(false);
             setAuditOpen(false);
             setHoldersOpen(false);
             setTradeSettingsOpen(false);
+            setCallOpen(false);
           }}
         />
         {/* The bolt's report pill — the room's notice, frame-scoped, above
@@ -6583,22 +6639,7 @@ function DockTokenSemiRedesign({
         <FastBuyCelebration fill={fastBuyFill} />
         {toastPortal}
         {repostComposer}
-        {/* The band 📣's quote-first composer — the feed rows' exact mount. */}
-        {callOpen && (
-          <MarketQuoteComposer
-            open
-            onClose={() => setCallOpen(false)}
-            market={launchToPredictionShape(l)}
-            onSubmit={submitBandCall}
-            calloutMode
-            title="Make your call"
-            ctaLabel="📣 Call it"
-            ctaBusyLabel="Calling…"
-            placeholder="Add your thesis (optional)…"
-            dialogLabel="Make your call"
-            icon={<Megaphone size={14} className="text-green-300" />}
-          />
-        )}
+
       </div>
     </Tv2TokenProvider>
   );

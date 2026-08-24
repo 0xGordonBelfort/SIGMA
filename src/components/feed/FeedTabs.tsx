@@ -66,7 +66,10 @@ import {
   type LivePredictionCardData,
 } from "@/components/prediction-markets/LivePredictionCard";
 import { MarketEngagementRow } from "@/components/prediction-markets/MarketEngagementRow";
-import { MarketChatSheet } from "@/components/prediction-markets/MarketChatAccess";
+import {
+  CreatorChatSheet,
+  MarketChatSheet,
+} from "@/components/prediction-markets/MarketChatAccess";
 // ── THE DISCOVER CARDS' REPLY SURFACES ───────────────────────────────
 // A Discover card is NOT a post — there is no /posts/[id] thread behind it,
 // which is why its comment used to be hidden (token / market) or dead
@@ -1002,13 +1005,30 @@ export function DiscoveryCard({
               onReply={() => setChatOpen(true)}
             />
           </div>
-          {chatOpen && (
-            <LaunchDetailModal
-              open
-              launch={item.launch}
-              onClose={() => setChatOpen(false)}
-            />
-          )}
+          {chatOpen &&
+            (item.launch.phase === "presale" ? (
+              // PRE-SALE (founder 2026-08-23): pre-sales have NO fully
+              // expanded modal — the 💬 opens the SAME branched sheet the
+              // pre-sale semi modal's chat drawer mounts (frat wall / the
+              // c-<mint> comments room), so timeline and modal genuinely
+              // read one room.
+              <CreatorChatSheet
+                subject={{
+                  creatorHandle: item.launch.creator ?? null,
+                  creatorAvatarUrl: item.launch.mockHost?.avatarUrl ?? null,
+                  commentsRoomKey: `c-${item.launch.mint}`,
+                  commentsRoomName: "Comments",
+                  sheetTitle: item.launch.name,
+                }}
+                onClose={() => setChatOpen(false)}
+              />
+            ) : (
+              <LaunchDetailModal
+                open
+                launch={item.launch}
+                onClose={() => setChatOpen(false)}
+              />
+            ))}
         </>
       ) : item.kind === "market" ? (
         <>

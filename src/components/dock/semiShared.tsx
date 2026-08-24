@@ -17,11 +17,12 @@
 //   • Variant-specific chrome (chart, lists, tickets, bolt logic) stays in
 //     the variant files.
 
-import { type ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   Bell,
   DollarSign,
   Maximize2,
+  Megaphone,
   SquareArrowOutUpRight,
   Users,
   X,
@@ -386,6 +387,102 @@ export function SemiDrawer({
         {children}
       </div>
     </div>
+  );
+}
+
+/* ── The shared CALLOUT drawer (founder 2026-08-23) ─────────────────── */
+
+/** THE callout composer for ALL THREE semi modals — token, pre-sale and
+ *  prediction mount this exact drawer (the founder's rule: one shared
+ *  component, a bottom slide-up like every other drawer, never a modal).
+ *
+ *  Layout: header (📣 + title + ✕) · subject line · a labeled THESIS
+ *  field · a SMALL rounded-rect Call button, right-aligned — deliberately
+ *  not the full-width bar the old composers used.
+ *
+ *  The draft text is LOCAL UI state (allowed here — it is input chrome,
+ *  not data; the no-data-hooks rule above is about fetching). The thesis
+ *  is optional: a call stands on its own, commentary is a bonus. Each
+ *  variant supplies its own submit path (token/market callout POST). */
+export function SemiCalloutDrawer({
+  open,
+  onClose,
+  title,
+  subject,
+  busy = false,
+  onSubmit,
+  ctaLabel = "Call",
+  z = 35,
+  testid = "dock-semi-callout-drawer",
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** Header line — `Call $GOAT` / `Call YES on this market`. */
+  title: string;
+  /** Context line above the field — the token name or market question. */
+  subject: string;
+  busy?: boolean;
+  /** Receives the trimmed thesis; "" is a valid bare call. */
+  onSubmit: (thesis: string) => void | Promise<void>;
+  ctaLabel?: string;
+  z?: 30 | 35;
+  testid?: string;
+}) {
+  const [text, setText] = useState("");
+  // A closed drawer drops its draft — reopening starts clean, and a
+  // submitted call can never resurface as a stale draft.
+  useEffect(() => {
+    if (!open) setText("");
+  }, [open]);
+  return (
+    <SemiDrawer open={open} testid={testid} z={z}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
+        <Megaphone size={14} className="shrink-0 text-green-300" />
+        <div className="min-w-0 flex-1 truncate text-[13px] font-extrabold text-white">
+          {title}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close callout"
+          title="Close"
+          className={SEMI_CTRL}
+        >
+          <X size={14} />
+        </button>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
+        <div className="truncate text-[11.5px] font-bold text-ink-400">
+          {subject}
+        </div>
+        <label
+          htmlFor="semi-callout-thesis"
+          className="text-[10px] font-bold uppercase tracking-[0.14em] text-ink-500"
+        >
+          Thesis
+        </label>
+        <textarea
+          id="semi-callout-thesis"
+          value={text}
+          onChange={(e) => setText(e.target.value.slice(0, 280))}
+          rows={4}
+          placeholder="Why this call…"
+          className="w-full flex-1 resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-2 text-[12.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none"
+        />
+        <div className="flex shrink-0 items-center justify-end">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onSubmit(text.trim())}
+            data-testid="semi-callout-submit"
+            className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-green-500 px-4 text-[12px] font-bold text-black transition hover:bg-green-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
+          >
+            <Megaphone size={13} />
+            {busy ? "Calling…" : ctaLabel}
+          </button>
+        </div>
+      </div>
+    </SemiDrawer>
   );
 }
 

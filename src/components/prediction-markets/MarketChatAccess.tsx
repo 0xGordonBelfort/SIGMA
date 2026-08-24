@@ -1,8 +1,11 @@
 "use client";
 
-// MarketChatAccess — ONE truth for "what does the chat icon open on a
-// prediction market?" (founder 2026-08-23), shared by the semi-expanded
-// market modal's chat drawer AND the timeline/For You/profile bubbles:
+// MarketChatAccess — ONE truth for "what does the chat icon open?" for
+// CREATOR-FRONTED subjects (founder 2026-08-23) — prediction markets AND
+// pre-sales share the exact branching, via the subject-generic
+// CreatorChatBody/CreatorChatSheet (the market-typed wrappers below
+// delegate to them; the pre-sale modal + Discover cards mount them with
+// the launch's own subject):
 //
 //   creator HAS a Frat  → that Frat's LIVE chat (the real ChatRoom engine,
 //                         the same room /sq mounts) behind a JOIN wall —
@@ -174,10 +177,37 @@ function FratChatGate({ frat }: { frat: FratVM }) {
   );
 }
 
-/* ── The comment branch: ONE room per market, every surface in sync ────── */
+/* ── The generic subject: everything the branching needs ──────────────── */
 
-function MarketCommentsRoom({ market }: { market: LivePredictionCardData }) {
-  const creator = market.createdBy?.username ?? null;
+/** What CreatorChatBody/Sheet need to know about ANY creator-fronted
+ *  subject (market, pre-sale, …). The chat store keys rooms by
+ *  commentsRoomKey, so two surfaces passing the same key genuinely sync. */
+export interface CreatorChatSubject {
+  /** The FRAT branch key — the founder's handle (null → comments). */
+  creatorHandle: string | null;
+  creatorAvatarUrl?: string | null;
+  /** Comments room key — `m-<marketId>` for markets, `c-<mint>` for a
+   *  pre-sale (the launch's ONE community room, shared with /c/[mint]
+   *  and the token modal, so the timeline and modal read one room). */
+  commentsRoomKey: string;
+  /** Room name shown by ChatRoom's chrome. Default "Comments". */
+  commentsRoomName?: string;
+  /** The sheet's fallback title when the creator has no frat — the
+   *  market question / the launch name. */
+  sheetTitle: string;
+}
+
+const marketChatSubject = (m: LivePredictionCardData): CreatorChatSubject => ({
+  creatorHandle: m.createdBy?.username ?? null,
+  creatorAvatarUrl: m.createdBy?.avatarUrl ?? null,
+  commentsRoomKey: `m-${m.id}`,
+  sheetTitle: m.question,
+});
+
+/* ── The comment branch: ONE room per subject, every surface in sync ───── */
+
+function CommentsRoom({ subject }: { subject: CreatorChatSubject }) {
+  const creator = subject.creatorHandle;
   // The community chat's cast recipe: creator voice first, then personas.
   const cast = useMemo<ChatAuthorVM[]>(() => {
     const persona = creator ? getPersonaByHandle(creator) : null;
@@ -185,7 +215,7 @@ function MarketCommentsRoom({ market }: { market: LivePredictionCardData }) {
       {
         handle: creator ?? "creator",
         displayName: creator ? `@${creator}` : "Creator",
-        avatarUrl: persona?.avatarUrl ?? market.createdBy?.avatarUrl ?? null,
+        avatarUrl: persona?.avatarUrl ?? subject.creatorAvatarUrl ?? null,
       },
       ...PERSONAS.filter((p) => p.username !== creator)
         .slice(0, 5)
@@ -195,13 +225,13 @@ function MarketCommentsRoom({ market }: { market: LivePredictionCardData }) {
           avatarUrl: p.avatarUrl,
         })),
     ];
-  }, [creator, market.createdBy?.avatarUrl]);
+  }, [creator, subject.creatorAvatarUrl]);
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="market-chat-comments">
       <ChatRoom
-        key={`m-${market.id}`}
-        roomKey={`m-${market.id}`}
-        roomName="Comments"
+        key={subject.commentsRoomKey}
+        roomKey={subject.commentsRoomKey}
+        roomName={subject.commentsRoomName ?? "Comments"}
         cast={cast}
       />
     </div>
@@ -210,24 +240,31 @@ function MarketCommentsRoom({ market }: { market: LivePredictionCardData }) {
 
 /* ── The branched body + the timeline's sheet ──────────────────────────── */
 
-/** What the chat icon opens for this market — the branching in one place. */
+/** What the chat icon opens for ANY creator-fronted subject — the
+ *  branching in one place: frat wall/live chat, else the comments room. */
+export function CreatorChatBody({ subject }: { subject: CreatorChatSubject }) {
+  const frat = useCreatorFrat(subject.creatorHandle);
+  return frat ? <FratChatGate frat={frat} /> : <CommentsRoom subject={subject} />;
+}
+
+/** Market-typed wrapper — the original API, byte-identical behavior. */
 export function MarketChatBody({ market }: { market: LivePredictionCardData }) {
-  const frat = useCreatorFrat(market.createdBy?.username);
-  return frat ? <FratChatGate frat={frat} /> : <MarketCommentsRoom market={market} />;
+  return <CreatorChatBody subject={marketChatSubject(market)} />;
 }
 
 /** The timeline / For You / profile bubbles' 💬 target: a centered sheet
  *  hosting the SAME branched body the semi-expanded modal's drawer mounts
  *  (it replaced the ExpandedMarketModal open — markets have no fully
- *  expanded view under the 2026-08-23 modal rules). */
-export function MarketChatSheet({
-  market,
+ *  expanded view under the 2026-08-23 modal rules; pre-sale Discover
+ *  cards mount it too — pre-sales have no full modal either). */
+export function CreatorChatSheet({
+  subject,
   onClose,
 }: {
-  market: LivePredictionCardData;
+  subject: CreatorChatSubject;
   onClose: () => void;
 }) {
-  const frat = useCreatorFrat(market.createdBy?.username);
+  const frat = useCreatorFrat(subject.creatorHandle);
   const founder = frat?.members.find((m) => m.founder);
   if (typeof document === "undefined") return null;
   return createPortal(
@@ -243,7 +280,7 @@ export function MarketChatSheet({
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
           <div className="min-w-0 flex-1 leading-tight">
             <div className="truncate text-[13px] font-extrabold text-white">
-              {frat ? frat.name : market.question}
+              {frat ? frat.name : subject.sheetTitle}
             </div>
             <div className="truncate text-[10.5px] font-bold text-ink-400">
               {frat ? (
@@ -271,9 +308,20 @@ export function MarketChatSheet({
             <X size={14} />
           </button>
         </div>
-        <MarketChatBody market={market} />
+        <CreatorChatBody subject={subject} />
       </div>
     </div>,
     document.body
   );
+}
+
+/** Market-typed wrapper — the original API, byte-identical behavior. */
+export function MarketChatSheet({
+  market,
+  onClose,
+}: {
+  market: LivePredictionCardData;
+  onClose: () => void;
+}) {
+  return <CreatorChatSheet subject={marketChatSubject(market)} onClose={onClose} />;
 }

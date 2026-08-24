@@ -129,6 +129,7 @@ import {
   SemiBannerHeader,
   SemiBoltNotice,
   SemiChartBox,
+  SemiCalloutDrawer,
   SemiDrawer,
   SemiOutsideCatcher,
   SemiReminderBell,
@@ -612,58 +613,60 @@ export function DockMarketSemiRedesign({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");
   const [quoteBusy, setQuoteBusy] = useState(false);
-  // The same sub-drawer composer serves Quote Post (QUOTE engagement) and
-  // 📣 Call (POST /api/callouts, subjectKind MARKET — the real write path
-  // MarketEngagementRow uses, 6h cooldown store included).
-  const [composerMode, setComposerMode] = useState<"quote" | "callout">("quote");
+  // Quote Post keeps its own sub-drawer (QUOTE engagement); 📣 Call now
+  // opens the SHARED SemiCalloutDrawer (founder 2026-08-23: one callout
+  // drawer across all three semi modals) — POST /api/callouts subjectKind
+  // MARKET, the real write path MarketEngagementRow uses, 6h cooldown
+  // store included.
+  const [calloutOpen, setCalloutOpen] = useState(false);
+  const [callBusy, setCallBusy] = useState(false);
   const [postedCalls, setPostedCalls] = useState<MarketCallRow[]>([]);
   const [reactSource, setReactSource] = useState<ReactionSource | null>(null);
+  // 📣 Call on this MARKET — optimistic row, real POST unless demo. The
+  // thesis is optional (a bare call stands); fired by the shared drawer.
+  const submitCall = async (caption: string) => {
+    if (callBusy) return;
+    const row: MarketCallRow = {
+      id: `posted-${Date.now().toString(36)}`,
+      username: "you",
+      avatarUrl: null,
+      side,
+      priceCents: Math.round((priceOf(side === "YES" ? yes : no) ?? 0.5) * 100),
+      stakeUsd: null,
+      quote: caption,
+      at: new Date().toISOString(),
+    };
+    if (isDemo) {
+      setPostedCalls((prev) => [row, ...prev]);
+      flashItemToast(`Called ${side} on this market (demo — nothing written).`);
+      setCalloutOpen(false);
+      return;
+    }
+    setCallBusy(true);
+    try {
+      const res = await postCallout({
+        subjectKind: "MARKET",
+        subjectId: market.id,
+        subjectName: market.question,
+        quote: caption,
+      });
+      if (!res.ok) {
+        const mins = Math.ceil(res.remainingMs / 60_000);
+        flashItemToast(`On cooldown — call again in ${mins >= 60 ? `${Math.ceil(mins / 60)}h` : `${mins}m`}.`);
+        return;
+      }
+      setPostedCalls((prev) => [row, ...prev]);
+      flashItemToast(res.reward > 0 ? `Called ${side} · +${res.reward} ◆` : `Called ${side}`);
+      setCalloutOpen(false);
+    } catch {
+      flashItemToast("Couldn't record that call — try again.");
+    } finally {
+      setCallBusy(false);
+    }
+  };
   const postQuote = async () => {
     const caption = quoteText.trim();
     if (!caption || quoteBusy) return;
-    if (composerMode === "callout") {
-      // 📣 Call on this MARKET — optimistic row, real POST unless demo.
-      const row: MarketCallRow = {
-        id: `posted-${Date.now().toString(36)}`,
-        username: "you",
-        avatarUrl: null,
-        side,
-        priceCents: Math.round((priceOf(side === "YES" ? yes : no) ?? 0.5) * 100),
-        stakeUsd: null,
-        quote: caption,
-        at: new Date().toISOString(),
-      };
-      if (isDemo) {
-        setPostedCalls((prev) => [row, ...prev]);
-        flashItemToast(`Called ${side} on this market (demo — nothing written).`);
-        setQuoteText("");
-        setQuoteOpen(false);
-        return;
-      }
-      setQuoteBusy(true);
-      try {
-        const res = await postCallout({
-          subjectKind: "MARKET",
-          subjectId: market.id,
-          subjectName: market.question,
-          quote: caption,
-        });
-        if (!res.ok) {
-          const mins = Math.ceil(res.remainingMs / 60_000);
-          flashItemToast(`On cooldown — call again in ${mins >= 60 ? `${Math.ceil(mins / 60)}h` : `${mins}m`}.`);
-          return;
-        }
-        setPostedCalls((prev) => [row, ...prev]);
-        flashItemToast(res.reward > 0 ? `Called ${side} · +${res.reward} ◆` : `Called ${side}`);
-        setQuoteText("");
-        setQuoteOpen(false);
-      } catch {
-        flashItemToast("Couldn't record that call — try again.");
-      } finally {
-        setQuoteBusy(false);
-      }
-      return;
-    }
     if (isDemo) {
       flashItemToast("Quote posted (demo market — nothing written).");
       setQuoteText("");
@@ -711,6 +714,7 @@ export function DockMarketSemiRedesign({
     setAuditOpen(false);
     setTradersOpen(false);
     setQuoteOpen(false);
+    setCalloutOpen(false);
   }, []);
   const toggleChat = useCallback(() => {
     closeAll();
@@ -1197,7 +1201,6 @@ export function DockMarketSemiRedesign({
               onRepost: () => void repost.toggle(),
               onQuote: () => {
                 closeAll();
-                setComposerMode("quote");
                 setQuoteOpen(true);
               },
               onReact: () =>
@@ -1213,8 +1216,7 @@ export function DockMarketSemiRedesign({
             }}
             onCall={() => {
               closeAll();
-              setComposerMode("callout");
-              setQuoteOpen(true);
+              setCalloutOpen(true);
             }}
           />
         ) : (
@@ -1231,7 +1233,6 @@ export function DockMarketSemiRedesign({
                   onRepost={() => void repost.toggle()}
                   onQuote={() => {
                     closeAll();
-                    setComposerMode("quote");
                     setQuoteOpen(true);
                   }}
                   onReact={() =>
@@ -1269,8 +1270,7 @@ export function DockMarketSemiRedesign({
               type="button"
               onClick={() => {
                 closeAll();
-                setComposerMode("callout");
-                setQuoteOpen(true);
+                setCalloutOpen(true);
               }}
               aria-label="Call out on this market"
               title="Call it"
@@ -1288,7 +1288,6 @@ export function DockMarketSemiRedesign({
                 onRepost={() => void repost.toggle()}
                 onQuote={() => {
                   closeAll();
-                  setComposerMode("quote");
                   setQuoteOpen(true);
                 }}
                 onReact={() =>
@@ -1371,7 +1370,7 @@ export function DockMarketSemiRedesign({
         <SemiDrawer open={quoteOpen} testid="dock-semi-market-quote" z={35}>
           <div className="flex shrink-0 items-center gap-2 border-b border-ink-800/60 px-3 py-2">
             <div className="min-w-0 flex-1 truncate text-[13px] font-extrabold text-white">
-              {composerMode === "callout" ? `Call ${side} on this market` : "Quote this market"}
+              Quote this market
             </div>
             <button
               type="button"
@@ -1391,8 +1390,8 @@ export function DockMarketSemiRedesign({
               value={quoteText}
               onChange={(e) => setQuoteText(e.target.value.slice(0, 280))}
               rows={3}
-              placeholder={composerMode === "callout" ? `Your thesis for ${side}…` : "Your take…"}
-              aria-label={composerMode === "callout" ? "Call thesis" : "Quote caption"}
+              placeholder="Your take…"
+              aria-label="Quote caption"
               className="w-full resize-none rounded-lg border border-ink-700 bg-ink-800 px-2.5 py-2 text-[12.5px] text-white placeholder:text-ink-500 transition-colors focus:border-green-400/55 focus:outline-none"
             />
             <button
@@ -1401,10 +1400,21 @@ export function DockMarketSemiRedesign({
               onClick={() => void postQuote()}
               className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-green-500 text-[12px] font-bold text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:bg-ink-700 disabled:text-ink-500"
             >
-              <Megaphone size={13} /> {composerMode === "callout" ? `Post call · ${side}` : "Post quote"}
+              <Megaphone size={13} /> Post quote
             </button>
           </div>
         </SemiDrawer>
+
+        {/* 📣 Call — THE shared callout drawer (founder 2026-08-23): the
+               same component the token/pre-sale modal mounts. */}
+        <SemiCalloutDrawer
+          open={calloutOpen}
+          onClose={() => setCalloutOpen(false)}
+          title={`Call ${side} on this market`}
+          subject={market.question}
+          busy={callBusy}
+          onSubmit={submitCall}
+        />
 
         {/* Traders leaderboard — the Users seat (the token's Holders). */}
         <SemiDrawer open={tradersOpen} testid="dock-semi-traders-drawer">
