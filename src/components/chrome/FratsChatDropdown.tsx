@@ -16,12 +16,12 @@
  * Roster overlays (Manage Members) override the seeded member count.
  *
  * Chrome mirrors TopRailCategoryDropdown: h-10 ink-800 trigger with an
- * icon tile + chevron, absolute right-anchored z-50 menu, outside-click
+ * icon tile (icon-only — no chevron), right-anchored z-50 menu, outside-click
  * and Escape close. The bar is fixed, so no clip-portal is needed. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, MessageCircle, Users } from "lucide-react";
+import { MessageCircle, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import {
@@ -120,16 +120,11 @@ export function FratsChatDropdown() {
             : "border-ink-700 text-green-300 hover:border-ink-600"
         )}
       >
-        <span className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-green-400/30 bg-green-500/10 text-green-300">
-          <MessageCircle size={12} />
+        {/* Founder 2026-08-24: ICON ONLY — no ▾ chevron in the header
+            dropdowns; the bubble tile grew a step to carry the trigger. */}
+        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-green-400/30 bg-green-500/10 text-green-300">
+          <MessageCircle size={14} />
         </span>
-        <ChevronDown
-          size={14}
-          className={cn(
-            "text-ink-400 transition-transform duration-200",
-            open && "rotate-180"
-          )}
-        />
       </button>
 
       {open && (

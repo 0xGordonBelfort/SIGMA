@@ -13,7 +13,7 @@
  * LaunchpadPageLayout re-exports it, so existing imports keep working. */
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import {
@@ -66,10 +66,10 @@ export function TopRailCategoryDropdown({
         aria-label={current.label}
         title={current.label}
         className={cn(
-          // Icon-only closed state (round 16, in its top-header home): just
-          // the selected category's glyph tile + the ▼ — no text label. The
-          // open list keeps icon + name per row. h-10 matches the kit bar's
-          // control height.
+          // Icon-only closed state (round 16; founder 2026-08-24 dropped
+          // the ▼ too): just the selected category's glyph tile — no text,
+          // no chevron. The open list keeps icon + name per row. h-10
+          // matches the kit bar's control height.
           "flex items-center gap-1.5 px-2.5 h-10 rounded-lg bg-ink-800 border transition-all duration-200 ease-out",
           open
             ? cn(current.accent.border, current.accent.text)
@@ -79,27 +79,23 @@ export function TopRailCategoryDropdown({
               )
         )}
       >
+        {/* Founder 2026-08-24: ICON ONLY — the ▾ chevron is gone from
+            the header dropdowns; the tile grew a step so the glyph
+            carries the trigger alone. */}
         {current.id === "sigma" ? (
-          <SigmaBadge size={20} title={current.label} />
+          <SigmaBadge size={24} title={current.label} />
         ) : (
           <span
             className={cn(
-              "inline-flex h-5 w-5 items-center justify-center rounded-md border",
+              "inline-flex h-6 w-6 items-center justify-center rounded-md border",
               current.accent.border,
               current.accent.bg,
               current.accent.text
             )}
           >
-            <CurrentIcon size={12} />
+            <CurrentIcon size={14} />
           </span>
         )}
-        <ChevronDown
-          size={14}
-          className={cn(
-            "text-ink-400 transition-transform duration-200",
-            open && "rotate-180"
-          )}
-        />
       </button>
 
       {open && (
