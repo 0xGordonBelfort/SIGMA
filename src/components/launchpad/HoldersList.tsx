@@ -45,6 +45,7 @@ export function HoldersList({
   repostInMenu = false,
   hideWallets = false,
   renderHandleSuffix,
+  contributionUsdTotal,
 }: {
   launch: FakeSigmaLaunch;
   /** Denser rows (smaller art, tighter padding) for fixed-height hosts —
@@ -66,6 +67,15 @@ export function HoldersList({
    *  verbatim). Wallet-only rows have no handle to key, so they render
    *  nothing. Default absent: every shipped mount is byte-identical. */
   renderHandleSuffix?: (username: string) => React.ReactNode;
+  /** PRE-SALE BACKERS MODE (founder 2026-08-24): pass the raise total in
+   *  USD and every row's figure becomes the ACTUAL DOLLARS CONTRIBUTED —
+   *  the backer's share of the real raise — replacing the price-derived
+   *  position value (pre-market price is 0, so that printed a false
+   *  \$0.00) and the seeded PnL line (meaningless before a market
+   *  exists; it also left some rows with no metric at all). null = the
+   *  oracle hasn't priced the raise → figures are WITHHELD ("—"), never
+   *  fabricated. Undefined (every shipped mount): byte-identical rows. */
+  contributionUsdTotal?: number | null;
 }) {
   // The holder cohort is fabricated (fake @handles / wallets). Generate it
   // only in demo mode; a real beta renders an honest placeholder (below)
@@ -161,15 +171,26 @@ export function HoldersList({
                   )}
                 </div>
                 <span className="text-[10px] text-ink-400 tabular-nums mt-0.5">
-                  {h.pct.toFixed(2)}% held
+                  {h.pct.toFixed(2)}%{" "}
+                  {contributionUsdTotal !== undefined ? "of raise" : "held"}
                 </span>
               </div>
-              {/* Position value + recent move, right-aligned. */}
+              {/* Right column: position value + recent move — or, in
+                  pre-sale backers mode, the ACTUAL dollars contributed
+                  (share of the real raise; no PnL — nothing trades yet). */}
               <div className="shrink-0 text-right leading-tight">
                 <div className="text-[13px] font-extrabold tabular-nums text-white">
-                  ${formatCompact(h.usdValue)}
+                  {contributionUsdTotal !== undefined
+                    ? contributionUsdTotal != null
+                      ? `$${formatCompact((h.pct / 100) * contributionUsdTotal)}`
+                      : "—"
+                    : `$${formatCompact(h.usdValue)}`}
                 </div>
-                {h.recentDeltaUsd !== null ? (
+                {contributionUsdTotal !== undefined ? (
+                  <div className="text-[10px] font-semibold text-ink-500 mt-0.5">
+                    contributed
+                  </div>
+                ) : h.recentDeltaUsd !== null ? (
                   <div
                     className={cn(
                       "text-[11px] font-extrabold tabular-nums mt-0.5",
@@ -200,20 +221,33 @@ export function HoldersList({
                 />
               )}
               {(() => {
+                const contribLabel =
+                  contributionUsdTotal != null
+                    ? `$${formatCompact((h.pct / 100) * contributionUsdTotal)}`
+                    : "—";
                 const onPin = () =>
                   pin({
                     id: `holder:${h.wallet}`,
                     kind: "holder",
                     label: handle ?? shortWallet,
-                    sublabel: `${h.pct.toFixed(2)}% held`,
+                    sublabel:
+                      contributionUsdTotal !== undefined
+                        ? `${h.pct.toFixed(2)}% of raise`
+                        : `${h.pct.toFixed(2)}% held`,
                     data: h,
                   });
                 const onSendDM = () =>
                   shareViaDM({
                     title: handle ?? shortWallet,
-                    subtitle: `${h.pct.toFixed(2)}% held · $${formatCompact(h.usdValue)}`,
+                    subtitle:
+                      contributionUsdTotal !== undefined
+                        ? `${contribLabel} contributed · ${h.pct.toFixed(2)}% of raise`
+                        : `${h.pct.toFixed(2)}% held · $${formatCompact(h.usdValue)}`,
                     avatarUrl: pravatarFor(h.username ?? h.wallet, 80),
-                    message: `${handle ?? shortWallet} holds ${h.pct.toFixed(2)}% of $${launch.ticker} ($${formatCompact(h.usdValue)})`,
+                    message:
+                      contributionUsdTotal !== undefined
+                        ? `${handle ?? shortWallet} contributed ${contribLabel} to the $${launch.ticker} pre-sale (${h.pct.toFixed(2)}% of the raise)`
+                        : `${handle ?? shortWallet} holds ${h.pct.toFixed(2)}% of $${launch.ticker} ($${formatCompact(h.usdValue)})`,
                   });
                 return repostInMenu ? (
                   <ItemActionsMenu

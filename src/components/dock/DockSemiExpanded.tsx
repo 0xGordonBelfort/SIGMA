@@ -4741,6 +4741,7 @@ export function DockHoldersBoard({
   creator,
   onClose,
   noun = "holders",
+  contributionUsdTotal,
 }: {
   launch: FakeSigmaLaunch;
   creator: {
@@ -4751,6 +4752,12 @@ export function DockHoldersBoard({
   onClose: () => void;
   /** Pre-sale: the same board reads "backers" (escrowed contributors). */
   noun?: "holders" | "backers";
+  /** PRE-SALE BACKERS MODE (founder 2026-08-24): the raise total in USD —
+   *  each row's sub-line becomes the ACTUAL dollars contributed (share of
+   *  the real raise) instead of balance + PnL (pre-market both are
+   *  fictions: price is 0 and nothing trades). null = oracle down →
+   *  withheld ("—"); undefined (token mounts) = byte-identical rows. */
+  contributionUsdTotal?: number | null;
 }) {
   const { rows, loading, error } = useTv2Holders(l.mint);
   const leaderRows = useMemo<RoomLeaderRow[]>(() => {
@@ -4808,26 +4815,42 @@ export function DockHoldersBoard({
         // The Frats linked-token grammar: % held (one decimal) over the
         // amount held — PnL rides the end of the sub-line, tinted.
         value: `${h.supplyPct.toFixed(1)}%`,
-        valueSub: pnl ? (
-          <>
-            {h.balance}
-            {" · "}
-            <span
-              className={pnl.up ? "text-green-300" : "text-rose-300"}
-              title={DEMO_MODE && h.pnlUsd == null ? "Sample PnL (demo)" : "PnL"}
-            >
-              {pnl.text}
-            </span>
-          </>
-        ) : (
-          h.balance
-        ),
+        valueSub:
+          contributionUsdTotal !== undefined ? (
+            // PRE-SALE: the actual dollars this backer contributed —
+            // their share of the real raise; no balance, no PnL (nothing
+            // is held or traded before graduation).
+            <>
+              {contributionUsdTotal != null
+                ? `$${auditCompact((h.supplyPct / 100) * contributionUsdTotal)}`
+                : "—"}{" "}
+              contributed
+            </>
+          ) : pnl ? (
+            <>
+              {h.balance}
+              {" · "}
+              <span
+                className={pnl.up ? "text-green-300" : "text-rose-300"}
+                title={DEMO_MODE && h.pnlUsd == null ? "Sample PnL (demo)" : "PnL"}
+              >
+                {pnl.text}
+              </span>
+            </>
+          ) : (
+            h.balance
+          ),
       };
     });
-  }, [rows, l.mint, l.marketCapUsd, creator.handle, creator.displayName, creator.avatarUrl]);
+  }, [rows, l.mint, l.marketCapUsd, creator.handle, creator.displayName, creator.avatarUrl, contributionUsdTotal]);
   const dev = rows.find((r) => r.isDev);
   const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
-  const samplePnl = DEMO_MODE && rows.some((r) => r.pnlUsd == null);
+  // No PnL renders in contribution (backers) mode — the sample note
+  // would describe a figure that isn't on screen.
+  const samplePnl =
+    contributionUsdTotal === undefined &&
+    DEMO_MODE &&
+    rows.some((r) => r.pnlUsd == null);
 
   return (
     <div
@@ -6141,6 +6164,12 @@ function DockTokenSemiRedesign({
               // Affiliate/Δ marks right of every backer @handle (founder
               // 2026-08-23).
               renderHandleSuffix={(u) => <HandleBadges handle={u} />}
+              // Founder 2026-08-24: every backer row shows the ACTUAL
+              // dollars contributed — their share of the REAL raise at
+              // the live rate; "—" while the oracle is down.
+              contributionUsdTotal={
+                solUsd != null ? presaleRaised * solUsd : null
+              }
             />
           ) : (
             <RecentTradesBody
@@ -6421,6 +6450,15 @@ function DockTokenSemiRedesign({
                   creator={token.creator}
                   onClose={() => setHoldersOpen(false)}
                   noun={presale ? "backers" : "holders"}
+                  // Founder 2026-08-24: backer rows carry the ACTUAL
+                  // dollars contributed (share of the real raise).
+                  contributionUsdTotal={
+                    presale
+                      ? solUsd != null
+                        ? presaleRaised * solUsd
+                        : null
+                      : undefined
+                  }
                 />
               )}
           </SemiDrawer>
