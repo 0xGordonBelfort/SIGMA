@@ -1746,7 +1746,7 @@ function DexRowItem({
                 title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
                 data-testid="dex-row-chain"
                 data-chain={row.chain}
-                className="pointer-events-none absolute inset-0 m-auto h-[26px] w-[26px] rounded-md object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/row:opacity-0"
+                className="pointer-events-none absolute inset-0 h-full w-full rounded-md object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/row:opacity-0"
               />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/row:pointer-events-auto group-hover/row:opacity-100">
                 <button
@@ -1824,7 +1824,7 @@ function DexRowItem({
                 title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
                 data-testid="dex-row-chain"
                 data-chain={row.chain}
-                className="pointer-events-none absolute inset-0 m-auto h-[38px] w-[38px] rounded-lg object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/row:opacity-0"
+                className="pointer-events-none absolute inset-0 h-full w-full rounded-lg object-cover ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/row:opacity-0"
               />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/row:pointer-events-auto group-hover/row:opacity-100">
                 <RankStar rank={rank} starred={starred} onActivate={onStar} />
