@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { DOCK_MODULES } from "@/components/dock/modules";
 import type { DockModuleId } from "@/components/dock/modules";
 import { DockDensityContext } from "@/components/dock/modules/DockCueBands";
+import { useDockUx } from "@/components/dock/DockUxContext";
 // Re-exported from the registry as a next/dynamic wrapper — see the note
 // there. Importing the real module here instead would have pulled the whole
 // clip reel (105 KB) back into every dock page's bundle for a takeover that
@@ -102,9 +103,18 @@ export function DockStation() {
     apply(next);
   }
 
+  // Page-requested suppression (founder 2026-08-24): the Terminal's
+  // Predictions tab hides the dock's own Predictions module so the same
+  // content never shows twice side-by-side. Render-time only — the
+  // saved stack (and the PUT below) never see this filter, so leaving
+  // the page brings the module straight back.
+  const { hiddenDockModules } = useDockUx();
+
   // Resolve ids → defs, dropping anything the modules registry no
-  // longer exports (stale stored id).
+  // longer exports (stale stored id) and anything the current page
+  // asked to hide.
   const docked = modules.flatMap((id) => {
+    if (hiddenDockModules.includes(id)) return [];
     const def = DOCK_MODULES.find((m) => m.id === id);
     return def ? [def] : [];
   });

@@ -619,6 +619,41 @@ function PinnedDetailSection({
 
 /* ── Inline trade — Buy YES / Buy NO buttons swap for the form ─ */
 
+/** The parimutuel escrow bet CEREMONY, extracted whole (2026-08-24) so
+ *  the dock semi modal's bet ticket can reuse it byte-for-byte: on-chain
+ *  placeBet, then the DB mirror. mirrorEscrowBet retries transient
+ *  failures and otherwise throws a "bet IS placed, don't re-submit"
+ *  error the caller surfaces (never a silent divergence). Returns the
+ *  confirmed signature for the success receipt. */
+export function useParimutuelPlaceBet(market?: LivePredictionCardData | null) {
+  const escrow = useEscrow();
+  return useCallback(
+    async (intent: {
+      side: "YES" | "NO";
+      currency: "SOL" | "USDC";
+      stakeRaw: string;
+    }) => {
+      const escrowAddress = market?.escrowAddress;
+      if (!escrowAddress) throw new Error("This market isn't on-chain yet.");
+      const res = await escrow.placeBet({
+        marketPda: escrowAddress,
+        side: intent.side,
+        amount: BigInt(intent.stakeRaw),
+        currency: intent.currency,
+      });
+      await mirrorEscrowBet({
+        escrowAddress,
+        side: intent.side,
+        stakeRaw: intent.stakeRaw,
+        signature: res.signature,
+        userWallet: escrow.walletAddress,
+      });
+      return { signature: res.signature };
+    },
+    [market?.escrowAddress, escrow]
+  );
+}
+
 export function InlineTrade({
   marketId,
   outcomes,
@@ -652,37 +687,7 @@ export function InlineTrade({
   const pmResolved = isParimutuel && (!!market?.winningSide || !!market?.voided);
   const [pmSide, setPmSide] = useState<"YES" | "NO" | null>(null);
 
-  const escrow = useEscrow();
-  const handlePlaceBet = useCallback(
-    async (intent: {
-      side: "YES" | "NO";
-      currency: "SOL" | "USDC";
-      stakeRaw: string;
-    }) => {
-      const escrowAddress = market?.escrowAddress;
-      if (!escrowAddress) throw new Error("This market isn't on-chain yet.");
-      const res = await escrow.placeBet({
-        marketPda: escrowAddress,
-        side: intent.side,
-        amount: BigInt(intent.stakeRaw),
-        currency: intent.currency,
-      });
-      // The on-chain leg has already executed — mirrorEscrowBet retries
-      // transient failures and otherwise throws a "bet IS placed, don't
-      // re-submit" error the sheet surfaces (never a silent divergence).
-      await mirrorEscrowBet({
-        escrowAddress,
-        side: intent.side,
-        stakeRaw: intent.stakeRaw,
-        signature: res.signature,
-        userWallet: escrow.walletAddress,
-      });
-      // Hand the confirmed signature back so the sheet's success state can
-      // show the on-chain receipt (tx + explorer link).
-      return { signature: res.signature };
-    },
-    [market?.escrowAddress, escrow]
-  );
+  const handlePlaceBet = useParimutuelPlaceBet(market);
 
   if (isParimutuel && market) {
     return (

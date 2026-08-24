@@ -866,6 +866,7 @@ export function LaunchpadPageLayout({
     setPageDock,
     setDockOverride,
     setDockExtended: setDockExtendedUx,
+    setHiddenDockModules,
   } = useDockUx();
   // The dock column only mounts at >=1440px — below that a cue-card click
   // must fall back to the V2 trade view instead of populating a column
@@ -889,6 +890,14 @@ export function LaunchpadPageLayout({
     setPageDock(isCueDockTab && !fullTakeover && !predictionsV2Open);
     return () => setPageDock(false);
   }, [setPageDock, isCueDockTab, fullTakeover, predictionsV2Open]);
+  // Founder 2026-08-24: while the Predictions TAB fills the page, the
+  // dock must hide its own Predictions module — the same markets twice,
+  // side by side, read as a glitch. Render-time suppression only (the
+  // saved stack is untouched); any other tab restores it.
+  useEffect(() => {
+    setHiddenDockModules(isPredictionsTab ? ["predictions"] : []);
+    return () => setHiddenDockModules([]);
+  }, [setHiddenDockModules, isPredictionsTab]);
 
   // Round 35 (item 4): Spaces from the top-right Live Spaces drawer dock
   // the v2 live room (the id convention LiveSpaceCard uses — streamId

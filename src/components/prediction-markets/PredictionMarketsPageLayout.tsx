@@ -41,6 +41,7 @@ import {
   TakeoverModalShell,
 } from "@/components/dock/useDockOrModal";
 import { TV2_DEMO_ADS } from "@/components/launchpad/tradeViewV2/TradeViewV2";
+import { readQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
 import {
@@ -632,11 +633,18 @@ export function PredictionMarketsPageLayout({
                 onDemoProfile={engagement.onDemoProfile}
                 onToast={engagement.showToast}
                 hoverLift={false}
-                onBet={() => {
-                  // Round 29 (ws2): YES/NO also lands the V2 market page —
-                  // its right column IS the real bet ticket (InlineTrade).
-                  // Round 35: in the embed both routes go through the dock
-                  // semi-view (its ticket is the same InlineTrade).
+                onBet={(betSide) => {
+                  // Founder 2026-08-24: a YES/NO tap opens the semi with
+                  // THAT side already highlighted. The semi's side is the
+                  // shared quickBuy store's mode (buy=YES / sell=NO) — the
+                  // exact write its own band buttons perform — so seeding
+                  // it here lights the band pair, the bolt and the ticket
+                  // tabs at once; from there the user double-taps the ⚡
+                  // bolt or opens the $ ticket to execute.
+                  writeQuickBuy({
+                    ...readQuickBuy(),
+                    mode: betSide === "YES" ? "buy" : "sell",
+                  });
                   select();
                 }}
               />

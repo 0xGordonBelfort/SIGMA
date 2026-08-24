@@ -73,11 +73,12 @@ import { TRADER_NAMES } from "@/components/launchpad/TradingDataPanel";
 import { HOLDER_NAMES } from "@/components/launchpad/HoldersList";
 import { CalloutsList, type CalloutRow } from "@/components/launchpad/CalloutsList";
 import {
-  InlineTrade,
+  useParimutuelPlaceBet,
   useTraders,
   type TraderRow,
 } from "@/components/prediction-markets/PredictionPageRightRail";
-import type { BuyFormSuccessPayload } from "@/components/prediction-markets/PredictionBuyForm";
+import { ParimutuelBetSheet } from "@/components/prediction-markets/ParimutuelBetSheet";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import {
   MotifArt,
   hueFor,
@@ -850,29 +851,20 @@ export function DockMarketSemiRedesign({
       ),
     []
   );
-  const handleBolt = async () => {
-    if (!boltArmed) {
-      armBolt();
-      return;
-    }
-    if (boltBusy) return;
-    setArmKey(null);
+  /** THE bet execution (demo sample + real AMM POST), shared by the ⚡
+   *  bolt and the $ ticket's CTA (founder 2026-08-24: the ticket is the
+   *  TradePanel-mirror layout and must fire the exact same path the
+   *  bolt does — one submit ceremony, two triggers). Parimutuel markets
+   *  never reach this: both triggers route them to the wallet-signed
+   *  sheet instead. Reads `side` off the shared quickBuy store — the
+   *  band pair, the ticket tabs and the bolt all write the same mode. */
+  const executeBet = async (stakeUsd: number) => {
     const outcome = side === "YES" ? yes : no;
     if (!outcome) {
       sayBolt("No price on that side yet.");
       return;
     }
-    // USD-first: the stake IS the stored dollar figure — no oracle needed
-    // to state it. SOL appears only in the celebration/mark plumbing.
-    const stakeUsd = quickBuy.amountUsd;
     const stakeSol = solUsd != null ? stakeUsd / solUsd : null;
-    if (market.engine === "PARIMUTUEL") {
-      // On-chain market: the wallet-signed sheet owns the bet.
-      setSwapOpen(true);
-      setSwapEverOpen(true);
-      sayBolt("On-chain market — confirm the bet in the ticket.");
-      return;
-    }
     if (isDemo) {
       // SAMPLE fill — demo market, nothing charged, nothing earned.
       const p = priceOf(outcome) ?? 0.5;
@@ -954,6 +946,30 @@ export function DockMarketSemiRedesign({
     } finally {
       setBoltBusy(false);
     }
+  };
+
+  // Parimutuel: the wallet-signed sheet owns the bet — opened by the
+  // ticket's CTA (and the bolt routes the user into the ticket).
+  const placeParimutuelBet = useParimutuelPlaceBet(market);
+  const [pmSheetSide, setPmSheetSide] = useState<"YES" | "NO" | null>(null);
+
+  const handleBolt = async () => {
+    if (!boltArmed) {
+      armBolt();
+      return;
+    }
+    if (boltBusy) return;
+    setArmKey(null);
+    if (market.engine === "PARIMUTUEL") {
+      // On-chain market: the wallet-signed sheet owns the bet.
+      setSwapOpen(true);
+      setSwapEverOpen(true);
+      sayBolt("On-chain market — confirm the bet in the ticket.");
+      return;
+    }
+    // USD-first: the stake IS the stored dollar figure — no oracle needed
+    // to state it. SOL appears only in the celebration/mark plumbing.
+    await executeBet(quickBuy.amountUsd);
   };
 
   return (
@@ -1485,31 +1501,29 @@ export function DockMarketSemiRedesign({
         </SemiDrawer>
 
         {/* Bet ticket — $: InlineTrade, the real YES/NO ticket. */}
+        {/* Founder 2026-08-24: the ticket wears the token drawer's EXACT
+            TradePanel layout — the only differences are the YES/NO pair
+            in sky/orange where the token wears Buy/Sell green/rose. The
+            submit path is the bolt's own executeBet (AMM/demo) or the
+            wallet-signed parimutuel sheet — nothing new touches money. */}
         <SemiDrawer open={swapOpen} testid="dock-semi-swap-drawer">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 pb-2 pt-2">
             {swapEverOpen && (
               <DockFitScale>
-                <div className="mb-2 flex items-end justify-between">
-                  <span
-                    className="text-[26px] font-black uppercase leading-none tracking-tight text-ink-200"
-                    data-testid="dock-semi-market-ticket-title"
-                  >
-                    Bet
-                  </span>
-                  <span className="text-[11px] font-bold text-ink-400">
-                    Yes {outcomePct(yes)} · No {outcomePct(no)}
-                  </span>
-                </div>
-                <InlineTrade
-                  marketId={market.id}
-                  outcomes={localOutcomes}
-                  market={market}
-                  onSuccess={(result: BuyFormSuccessPayload) => {
-                    mergeOutcomes(result.market.outcomes);
-                    flashItemToast(
-                      `Bet $${result.stakeUsdc} @ ${Math.round(result.priceAtBet * 100)}¢`
-                    );
-                  }}
+                <MarketBetTicket
+                  side={side}
+                  onSide={(s) =>
+                    writeQuickBuy({
+                      ...quickBuy,
+                      mode: s === "YES" ? "buy" : "sell",
+                    })
+                  }
+                  yes={yes}
+                  no={no}
+                  busy={boltBusy}
+                  parimutuel={market.engine === "PARIMUTUEL"}
+                  onExecute={(stakeUsd) => void executeBet(stakeUsd)}
+                  onParimutuel={(s) => setPmSheetSide(s)}
                 />
               </DockFitScale>
             )}
@@ -1551,7 +1565,258 @@ export function DockMarketSemiRedesign({
       <SemiBoltNotice notice={boltNotice} />
       <FastBuyCelebration fill={fastBuyFill} />
       <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
+      {/* Wallet-signed confirm for on-chain (parimutuel) markets — the
+          same sheet + placeBet→mirror ceremony InlineTrade runs on the
+          rail; the ticket's CTA opens it with the chosen side. */}
+      <ParimutuelBetSheet
+        open={pmSheetSide !== null}
+        onClose={() => setPmSheetSide(null)}
+        marketId={market.id}
+        question={market.question}
+        side={pmSheetSide ?? "YES"}
+        currency={market.currency ?? "SOL"}
+        poolYesRaw={market.poolYesRaw}
+        poolNoRaw={market.poolNoRaw}
+        totalFeeBps={(market.platformFeeBps ?? 400) + (market.creatorFeeBps ?? 100)}
+        onPlaced={placeParimutuelBet}
+      />
     </div>
+  );
+}
+
+/* ── $ ticket — the token drawer's TradePanel layout, YES/NO edition ──
+ * Founder 2026-08-24: "exactly like the token modal's ticket — the only
+ * differences are the buttons: sky/orange YES/NO instead of green/rose
+ * Buy/Sell." Structure, sizes and classes mirror TradePanel
+ * (controlsSize="lg") + the dock drawer's quick-fill chips row: side
+ * tabs → big $ figure → BET meta row → balance/MAX → CTA → slider →
+ * chips. No settings gear (bets carry no priority-fee/slippage knobs)
+ * and no sell-% presets (no position to size against) — mechanics that
+ * do not exist here, not layout choices. */
+function MarketBetTicket({
+  side,
+  onSide,
+  yes,
+  no,
+  busy,
+  parimutuel,
+  onExecute,
+  onParimutuel,
+}: {
+  side: "YES" | "NO";
+  onSide: (s: "YES" | "NO") => void;
+  yes: LivePredictionCardOutcome | undefined;
+  no: LivePredictionCardOutcome | undefined;
+  busy: boolean;
+  parimutuel: boolean;
+  onExecute: (stakeUsd: number) => void;
+  onParimutuel: (s: "YES" | "NO") => void;
+}) {
+  const wallet = useSigmaWallet();
+  const { price: solUsd } = useSolUsd();
+  const [amount, setAmount] = useState(0);
+  const [amountText, setAmountText] = useState<string | null>(null);
+  const solBalance = wallet.solBalance;
+  const usdLabel =
+    solBalance == null || solUsd == null
+      ? "—"
+      : `$${(solBalance * solUsd).toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`;
+  const isYes = side === "YES";
+  // The prediction pair's solid faces — the exact grammar of the token
+  // ticket's Buy green / Sell rose, in the app's YES sky / NO orange.
+  const solidOn = isYes
+    ? "bg-[#38bdf8] text-[#082f49]"
+    : "bg-[#fb923c] text-[#431407]";
+  const submit = () => {
+    if (busy) return;
+    if (parimutuel) {
+      onParimutuel(side);
+      return;
+    }
+    onExecute(Math.max(1, Math.round(amount)));
+  };
+  return (
+    <>
+      {/* CARD face, verbatim from TradeViewV2's ticket. */}
+      <div className="rounded-2xl border border-[#232723] bg-[#151815] p-4">
+        {/* YES / NO tabs — the Buy/Sell pair's geometry. */}
+        <div className="grid grid-cols-2 gap-2">
+          {(["YES", "NO"] as const).map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => onSide(s)}
+              aria-pressed={side === s}
+              data-testid={`dock-semi-market-ticket-${s.toLowerCase()}`}
+              className={cn(
+                "h-[50px] rounded-xl text-[13px] font-extrabold uppercase tracking-wide transition",
+                side === s
+                  ? s === "YES"
+                    ? "bg-[#38bdf8] text-[#082f49]"
+                    : "bg-[#fb923c] text-[#431407]"
+                  : "border border-[#232723] bg-[#161916] text-[#8b938b] hover:border-white/20 hover:text-white"
+              )}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+
+        {/* Amount — the big direct-typing dollar figure. */}
+        <div className="relative flex items-center justify-center py-8">
+          <div className="flex items-start gap-1">
+            <span className="pt-2 text-[28px] font-semibold text-[#646c64]">
+              $
+            </span>
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Stake in USD"
+              value={amountText ?? (amount === 0 ? "" : amount.toLocaleString())}
+              placeholder="0"
+              onFocus={() => setAmountText(amount === 0 ? "" : String(amount))}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^0-9.]/g, "");
+                const firstDot = raw.indexOf(".");
+                const clean =
+                  firstDot === -1
+                    ? raw
+                    : raw.slice(0, firstDot + 1) +
+                      raw.slice(firstDot + 1).replace(/\./g, "");
+                const n = Math.min(15000, parseFloat(clean) || 0);
+                setAmountText(clean);
+                setAmount(n);
+              }}
+              onBlur={() => setAmountText(null)}
+              size={1}
+              style={{
+                width: `${Math.max(
+                  1,
+                  (amountText ?? (amount === 0 ? "0" : amount.toLocaleString()))
+                    .length
+                )}ch`,
+              }}
+              className={cn(
+                "bg-transparent text-[64px] font-semibold leading-none tabular-nums focus:outline-none",
+                isYes ? "caret-[#38bdf8]" : "caret-[#fb923c]",
+                amount === 0 && amountText == null
+                  ? "text-[#646c64] placeholder-[#646c64]"
+                  : "text-white"
+              )}
+            />
+          </div>
+        </div>
+
+        {/* BET meta — the token ticket's $TICKER slot. */}
+        <div className="flex items-end justify-between">
+          <span
+            className="text-[26px] font-black uppercase leading-none tracking-tight text-ink-200"
+            data-testid="dock-semi-market-ticket-title"
+          >
+            Bet
+          </span>
+          <span className="text-[11px] font-bold text-ink-400">
+            Yes {outcomePct(yes)} · No {outcomePct(no)}
+          </span>
+        </div>
+
+        {/* Balance row. */}
+        <div className="flex items-center justify-between text-[14px]">
+          <span className="text-[#a8b2a8]">
+            Balance <span className="font-semibold text-white">{usdLabel}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (solBalance == null || solUsd == null) return;
+              const spendable = Math.max(0, solBalance - 0.01);
+              setAmount(Math.min(15000, Math.floor(spendable * solUsd)));
+              setAmountText(null);
+            }}
+            className="text-[16px] font-bold text-[#c9d1c9] transition hover:text-white"
+          >
+            MAX
+          </button>
+        </div>
+
+        {/* CTA — the token ticket's side-solid button, in the pair. */}
+        <button
+          type="button"
+          onClick={submit}
+          disabled={busy}
+          data-testid="dock-semi-market-ticket-cta"
+          className={cn(
+            "mt-3 h-[54px] w-full rounded-xl text-[15px] font-bold transition",
+            busy
+              ? "cursor-wait bg-[#232723] text-[#8b938b]"
+              : cn(solidOn, isYes ? "hover:bg-[#7dd3fc]" : "hover:bg-[#fdba74]")
+          )}
+        >
+          {busy ? "Placing bet…" : parimutuel ? `Bet ${side} on-chain` : `Bet ${side}`}
+        </button>
+
+        {/* Stake slider — $0–$15,000, tracked in the side's color. */}
+        <div className="mt-4">
+          <input
+            type="range"
+            min={0}
+            max={15000}
+            step={25}
+            value={amount}
+            onChange={(e) => {
+              setAmount(Number(e.target.value));
+              setAmountText(null);
+            }}
+            aria-label="Stake in USD"
+            className={cn(
+              "h-2 w-full cursor-pointer appearance-none rounded-full outline-none",
+              "[&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2",
+              "[&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:transition",
+              isYes
+                ? "[&::-moz-range-thumb]:border-[#082f49] [&::-moz-range-thumb]:bg-[#38bdf8] [&::-webkit-slider-thumb]:border-[#082f49] [&::-webkit-slider-thumb]:bg-[#38bdf8] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(56,189,248,0.25)]"
+                : "[&::-moz-range-thumb]:border-[#431407] [&::-moz-range-thumb]:bg-[#fb923c] [&::-webkit-slider-thumb]:border-[#431407] [&::-webkit-slider-thumb]:bg-[#fb923c] [&::-webkit-slider-thumb]:shadow-[0_0_0_4px_rgba(251,146,60,0.25)]"
+            )}
+            style={{
+              background: `linear-gradient(to right, ${
+                isYes ? "#38bdf8" : "#fb923c"
+              } ${(amount / 15000) * 100}%, #232723 ${(amount / 15000) * 100}%)`,
+            }}
+          />
+          <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold tabular-nums text-[#8b938b]">
+            <span>$0</span>
+            <span>$15,000</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Quick-populate row — the token drawer's chips, in the pair's
+          wash. Additive, founder r20: 500 once → $500, again → $1000. */}
+      <div className="flex shrink-0 items-center gap-1.5 pt-2">
+        {[50, 100, 250, 500].map((v) => (
+          <button
+            key={v}
+            type="button"
+            onClick={() => {
+              setAmount((a) => Math.min(15000, a + v));
+              setAmountText(null);
+            }}
+            data-testid={`dock-semi-market-ticket-fill-${v}`}
+            title={`Add $${v}`}
+            className={cn(
+              "h-9 min-w-0 flex-1 rounded-lg text-[13px] font-extrabold tabular-nums transition active:scale-[0.97]",
+              isYes
+                ? "bg-sky-500/[0.16] text-sky-300 hover:bg-sky-500/[0.24] hover:text-sky-200"
+                : "bg-orange-500/[0.16] text-orange-300 hover:bg-orange-500/[0.24] hover:text-orange-200"
+            )}
+          >
+            {v}
+          </button>
+        ))}
+      </div>
+    </>
   );
 }
 

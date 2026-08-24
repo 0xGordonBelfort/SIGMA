@@ -58,6 +58,14 @@ interface DockUxValue {
    *  unmount. */
   dockOverride: ReactNode | null;
   setDockOverride: (node: ReactNode | null) => void;
+  /** Module ids the CURRENT PAGE asks the dock to hide from its stack
+   *  (founder 2026-08-24: the Terminal's Predictions tab must not show
+   *  the dock's own Predictions module beside itself — the same content
+   *  twice). RENDER-time filter only: the user's saved stack is never
+   *  edited and no PUT fires; leaving the page restores the module.
+   *  Cleared by the owning page on unmount. */
+  hiddenDockModules: readonly string[];
+  setHiddenDockModules: (ids: readonly string[]) => void;
 }
 
 const DockUxCtx = createContext<DockUxValue | null>(null);
@@ -79,6 +87,9 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
   }, []);
   const [pageDock, setPageDock] = useState(false);
   const [dockOverride, setDockOverride] = useState<ReactNode | null>(null);
+  const [hiddenDockModules, setHiddenDockModules] = useState<readonly string[]>(
+    []
+  );
 
   const value = useMemo(
     () => ({
@@ -90,8 +101,10 @@ export function DockUxProvider({ children }: { children: ReactNode }) {
       setPageDock,
       dockOverride,
       setDockOverride,
+      hiddenDockModules,
+      setHiddenDockModules,
     }),
-    [dockExtended, setDockExtended, pageDock, dockOverride]
+    [dockExtended, setDockExtended, pageDock, dockOverride, hiddenDockModules]
   );
   return <DockUxCtx.Provider value={value}>{children}</DockUxCtx.Provider>;
 }
@@ -105,6 +118,8 @@ const NO_PROVIDER_FALLBACK: DockUxValue = {
   setPageDock: () => {},
   dockOverride: null,
   setDockOverride: () => {},
+  hiddenDockModules: [],
+  setHiddenDockModules: () => {},
 };
 
 /** Safe without a provider (the standalone preview shells mount the orb
