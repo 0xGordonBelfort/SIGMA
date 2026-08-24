@@ -4641,7 +4641,7 @@ function DockAuditTab({
               {/* Top-left fine print (founder 2026-08-24): where the raise
                   GOES — the liquidity commitment, said plainly. */}
               <span
-                className="pointer-events-none absolute left-0 top-0 max-w-[240px] text-[9.5px] font-semibold leading-tight text-ink-400"
+                className="pointer-events-none absolute left-0 top-0 whitespace-nowrap text-[9.5px] font-semibold leading-tight text-ink-400"
                 data-testid="dock-semi-audit-liquidity-note"
               >
                 69% of the raise is locked into Sigma DEX liquidity — LP
@@ -4710,10 +4710,11 @@ function DockAuditTab({
                     target={goal}
                     size={118}
                     strokeWidth={12}
-                    glowBlur={10}
+                    // Founder 2026-08-24: no glow on the audit wheel.
+                    glowBlur={0}
                     valueSize={30}
-                    valueGlowBlur={12}
-                    valueGlowAlpha={0.7}
+                    valueGlowBlur={0}
+                    valueGlowAlpha={0}
                     // USD-only flow: never SOL. No oracle → no figures.
                     caption={
                       auditSolUsd != null

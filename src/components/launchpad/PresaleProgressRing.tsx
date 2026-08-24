@@ -101,7 +101,12 @@ export function PresaleProgressRing({
             strokeDashoffset={dashOffset}
             style={{
               transition: "stroke-dashoffset 500ms ease-out",
-              filter: `drop-shadow(0 0 ${glowBlur}px rgba(59,130,246,0.55))`,
+              // 0 = NO glow at all (founder 2026-08-24, the audit
+              // wheel) — a 0px drop-shadow can still paint a hard edge.
+              filter:
+                glowBlur > 0
+                  ? `drop-shadow(0 0 ${glowBlur}px rgba(59,130,246,0.55))`
+                  : undefined,
             }}
           />
         </svg>
@@ -110,7 +115,10 @@ export function PresaleProgressRing({
             className="font-extrabold tabular-nums text-white leading-none"
             style={{
               fontSize: valueSize,
-              textShadow: `0 0 ${valueGlowBlur}px rgba(59,130,246,${valueGlowAlpha})`,
+              textShadow:
+                valueGlowBlur > 0
+                  ? `0 0 ${valueGlowBlur}px rgba(59,130,246,${valueGlowAlpha})`
+                  : undefined,
             }}
           >
             {pct.toFixed(0)}%
