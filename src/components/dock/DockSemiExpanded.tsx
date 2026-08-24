@@ -4631,7 +4631,22 @@ function DockAuditTab({
           const goal = l.graduationSol > 0 ? l.graduationSol : null;
           const pct = goal ? Math.max(0, Math.min(100, (raised / goal) * 100)) : null;
           return (
-            <div className="flex h-full min-h-0 items-center gap-3">
+            <div className="relative flex h-full min-h-0 items-center gap-3">
+              {/* Bottom-left fine print (founder 2026-08-24): the ON-CHAIN
+                  max raise — the one place the SOL figure is deliberately
+                  disclosed, because the program's target IS fixed in SOL
+                  and the USD goal floats with the market. Current value
+                  rides beside it at the live rate; omitted (not guessed)
+                  while the oracle is down. */}
+              <span
+                className="pointer-events-none absolute bottom-0 left-0 text-[8.5px] font-semibold tabular-nums text-ink-600"
+                data-testid="dock-semi-audit-maxraise"
+              >
+                Max raise {goal != null ? goal.toLocaleString("en-US") : "—"} Solana
+                {goal != null && auditSolUsd != null
+                  ? ` · ≈ $${auditCompact(goal * auditSolUsd)} at current value`
+                  : ""}
+              </span>
               {/* Left: the allocation, stacked (founder 2026-08-23). */}
               <div className="flex min-w-0 flex-1 flex-col justify-center gap-2">
                 {PRESALE_ALLOCATIONS.map((a) => (
