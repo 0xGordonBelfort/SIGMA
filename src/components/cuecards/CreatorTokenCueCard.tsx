@@ -809,6 +809,9 @@ export function CreatorTokenCueCard({
           label={vm.name}
           displayName={`$${vm.ticker}`}
           quotedLaunch={toQuotedLaunch(vm)}
+          // Founder 2026-08-24: the ⋮ drops its ring — all three cue
+          // card families are borderless now.
+          borderless
           share={{
             title: vm.name,
             subtitle: `$${vm.ticker} creator token`,
