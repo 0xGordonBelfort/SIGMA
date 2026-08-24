@@ -32,7 +32,12 @@ import {
   useDockUx,
   useWideDesktop,
 } from "@/components/dock/DockUxContext";
-import { DockMarketSemiView } from "@/components/dock/DockSemiExpanded";
+import {
+  DockMarketSemiRedesign,
+  isLocalOnlyMarket,
+} from "@/components/dock/DockMarketSemiRedesign";
+import { DockTakeoverFrame } from "@/components/dock/useDockOrModal";
+import { TV2_DEMO_ADS } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
 import {
@@ -265,14 +270,31 @@ export function PredictionMarketsPageLayout({
       return;
     }
     setDockOverride(
-      <DockMarketSemiView
-        market={dockSemiMarket}
-        hidePaper
-        onExpand={() => setV2MarketId(dockSemiMarket.id)}
-        // ✕ hands the dock back to the module stack — without it the
-        // override stayed for the rest of the tab visit.
+      // Flipped live 2026-08-24: the redesigned prediction modal (the one
+      // the founder locked on /dock-semi-preview) replaces the legacy
+      // DockMarketSemiView here. Same full-bleed seamless frame recipe as
+      // the preview and useOpenTokenSemi; keyed by market id so a card
+      // swap remounts with fresh per-market state (the lockdown's
+      // cross-subject-leak rule).
+      <DockTakeoverFrame
+        key={`market-${dockSemiMarket.id}`}
+        label="Prediction market"
+        bare
+        seamless
         onClose={() => setDockSemiId(null)}
-      />
+      >
+        <DockMarketSemiRedesign
+          market={dockSemiMarket}
+          // The banner is an AD SLOT — demo markets rotate the demo
+          // creatives, real markets keep the plain plate (TradeViewV2's
+          // own TV2_DEMO_ADS discipline).
+          ads={isLocalOnlyMarket(dockSemiMarket) ? TV2_DEMO_ADS : []}
+          onExpand={() => setV2MarketId(dockSemiMarket.id)}
+          // ✕ hands the dock back to the module stack — without it the
+          // override stayed for the rest of the tab visit.
+          onClose={() => setDockSemiId(null)}
+        />
+      </DockTakeoverFrame>
     );
     return () => setDockOverride(null);
   }, [wide, dockSemiMarket, v2Active, setDockOverride]);

@@ -238,8 +238,11 @@ const toastNode = (node: React.ReactNode) => {
 };
 
 /** MarketEngagementRow's rule: demo / synthetic subjects never hit the
- *  engagement or bet routes — they toggle locally. */
-const isLocalOnlyMarket = (m: LivePredictionCardData) =>
+ *  engagement or bet routes — they toggle locally. Exported so hosts can
+ *  apply the SAME rule to the banner ad slot (demo markets rotate the
+ *  demo creatives; real markets get the plain plate — TradeViewV2's own
+ *  discipline for TV2_DEMO_ADS). */
+export const isLocalOnlyMarket = (m: LivePredictionCardData) =>
   m.id.startsWith("demo-market-") ||
   m.slug.startsWith("t-") ||
   m.slug.startsWith("sp-");

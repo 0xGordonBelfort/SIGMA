@@ -883,10 +883,10 @@ export function LaunchpadPageLayout({
     }
     const entry = terminalEntryFromLaunch(semiLaunch);
     setDockOverride(
-      // The redesigned token layout is full-bleed: escape the dock shell's
-      // px-3 the same way the seamless DockTakeoverFrame does. Pre-sales
-      // keep the shipped inset layout, so no escape there.
-      <div className={cn("h-full min-h-0", !isPresaleTab && "-mx-3")}>
+      // The redesigned layout is full-bleed: escape the dock shell's px-3
+      // the same way the seamless DockTakeoverFrame does. Pre-sales flipped
+      // to the redesign 2026-08-24, so they escape too.
+      <div className="h-full min-h-0 -mx-3">
         <DockTokenSemiView
           token={entryToTv2Token(entry)}
           presale={isPresaleTab}

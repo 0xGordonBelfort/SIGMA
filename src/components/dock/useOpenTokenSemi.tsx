@@ -92,8 +92,10 @@ export function useOpenTokenSemi(): {
           // Release first: openInDock no-ops while the override is already
           // ours, so card B's tap would otherwise keep card A's ticket.
           close();
+          // Always seamless now — pre-sales flipped to the redesigned
+          // full-bleed variant 2026-08-24, same frame recipe as tokens.
           openInDock(
-            <DockTakeoverFrame label="Creator token" bare seamless={!presale} onClose={dismiss}>
+            <DockTakeoverFrame label="Creator token" bare seamless onClose={dismiss}>
               <Semi
                 token={token}
                 presale={presale}

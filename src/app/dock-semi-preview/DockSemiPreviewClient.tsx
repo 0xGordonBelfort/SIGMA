@@ -6,7 +6,7 @@
 // mount, not a lookalike. Three variants (founder 2026-08-22), one toggle:
 //   Token       — DockTokenSemiView → DockTokenSemiRedesign (🔒 locked)
 //   Prediction  — DockMarketSemiRedesign (the same shared blocks)
-//   Pre-sale    — DockTokenSemiView with redesignPresale (the same component
+//   Pre-sale    — DockTokenSemiView with presale (the same component
 //                 in its pre-sale mode)
 //
 // ⚠️ Judge FINAL behavior in the real dock: preview routes have disagreed
@@ -217,7 +217,6 @@ export function DockSemiPreviewClient() {
                   <DockTokenSemiView
                     token={token}
                     presale={kind === "presale"}
-                    redesignPresale={kind === "presale"}
                     onExpand={() => {}}
                     onClose={() => {}}
                   />
