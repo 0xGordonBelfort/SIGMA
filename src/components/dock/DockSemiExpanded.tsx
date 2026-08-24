@@ -4948,6 +4948,18 @@ function DockPresaleRaiseChart({
     const d = Math.round(((series.length - 1 - i) / (series.length - 1)) * days);
     return d === 0 ? "today" : `${d}d ago`;
   };
+  // Bottom stat strip (founder 2026-08-23 — "like the token semi modal"):
+  // Raised is the REAL figure; the 24h inflow + % are read off the DRAWN
+  // line (one day back along the walk), so the strip describes exactly
+  // the chart above it — the same honesty level as the line itself.
+  const last = series[series.length - 1];
+  const idx24 = Math.max(
+    0,
+    Math.round(series.length - 1 - (series.length - 1) / days)
+  );
+  const dayAgo = series[idx24];
+  const inflow24Sol = Math.max(0, last - dayAgo);
+  const change24Pct = dayAgo > 0 ? (inflow24Sol / dayAgo) * 100 : null;
   const xTicks = [0, Math.floor((series.length - 1) / 2), series.length - 1];
   return (
     <div
@@ -5037,6 +5049,34 @@ function DockPresaleRaiseChart({
             {dayLabel(i)}
           </span>
         ))}
+      </div>
+      {/* STAT STRIP — the token chart card's exact hairline grammar
+          (three StripStat cells, the tinted % last). mt-4 clears the
+          absolutely-hung day labels above. */}
+      <div
+        className="mt-4 grid shrink-0 grid-cols-3 divide-x divide-white/[0.05] border-t border-white/[0.05] px-1"
+        data-testid="dock-semi-presale-strip"
+      >
+        <StripStat
+          label="Raised"
+          value={fmtY(toY(raisedSol))}
+          title={usdMode ? `${fmtY(toY(raisedSol))} raised so far` : undefined}
+        />
+        <StripStat
+          label="24h Vol"
+          value={fmtY(toY(inflow24Sol))}
+          title="Contributions over the last day, read off the raise line"
+        />
+        <StripStat
+          label="24h"
+          value={
+            change24Pct != null
+              ? `+${change24Pct.toFixed(1)}%`
+              : "—"
+          }
+          tone={change24Pct != null && change24Pct > 0 ? "up" : undefined}
+          title="Raise growth over the last day, read off the raise line"
+        />
       </div>
     </div>
   );
@@ -6244,17 +6284,31 @@ function DockTokenSemiRedesign({
           {!swapOpen && (
           <div className="flex shrink-0 items-center gap-1.5">
           {(presale ? (["buy"] as const) : (["buy", "sell"] as const)).map((m) => {
-            const active = quickBuy.mode === m;
+            // PRE-SALE (founder 2026-08-23): one direction means the old
+            // mode-derived style was ALWAYS lit. Contribute now reads off
+            // the bolt's ARM state instead — grey until tapped; tapping
+            // arms the Σ bolt (the same tap-1 the Σ button performs), so
+            // the lit button always means "the next ⚡ tap contributes".
+            const active = presale ? boltArmed : quickBuy.mode === m;
             return (
               <button
                 key={m}
                 type="button"
-                onClick={() => writeQuickBuy({ ...quickBuy, mode: m })}
+                onClick={() => {
+                  if (!presale) {
+                    writeQuickBuy({ ...quickBuy, mode: m });
+                    return;
+                  }
+                  if (boltArmed) setBoltArmKey(null);
+                  else armBolt();
+                }}
                 aria-pressed={active}
                 data-testid={`dock-semi-trade-mode-${m}`}
                 title={
                   presale
-                    ? "Lightning bolt contributes"
+                    ? boltArmed
+                      ? "Armed — tap the ⚡ bolt to contribute"
+                      : "Tap to arm the contribute bolt"
                     : m === "buy"
                       ? "Lightning bolt buys"
                       : "Lightning bolt sells"
