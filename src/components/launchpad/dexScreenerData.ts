@@ -25,10 +25,29 @@ export const DEX_SUBTABS: { key: DexSubTab; label: string }[] = [
   { key: "watchlist", label: "Watchlist" },
 ];
 
+/** The chain a screener pair trades on (founder 2026-08-24: the row's
+ *  far-left square is the chain's icon). Sigma launches are Solana by
+ *  construction; external pairs seed across the four supported rails. */
+export type DexChain = "solana" | "base" | "bnb" | "robinhood";
+
+/** Chain icon assets — the founder-uploaded graphics under public/chains. */
+export const DEX_CHAIN_META: Record<DexChain, { label: string; src: string }> = {
+  solana: { label: "Solana", src: "/chains/solana.jpg" },
+  base: { label: "Base", src: "/chains/base.png" },
+  bnb: { label: "BNB Chain", src: "/chains/bnb.jpg" },
+  robinhood: { label: "Robinhood Chain", src: "/chains/robinhood.jpg" },
+};
+
+const DEX_CHAINS: readonly DexChain[] = ["solana", "base", "bnb", "robinhood"];
+
 export interface DexRow {
   /** Synthesized launch — drives the social hooks + the token-view opener. */
   launch: FakeSigmaLaunch;
   isSigma: boolean;
+  /** Where this pair trades. Sigma-launched rows are ALWAYS "solana"
+   *  (Sigma's programs live there); non-Sigma external pairs seed a
+   *  deterministic pick, the same grammar as isSigma/contract. */
+  chain: DexChain;
   bucket: "new" | "mid" | "graduated";
   priceUsd: number;
   /** Performance windows (percent), DexScreener-style. */
@@ -226,6 +245,10 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
         : "mid");
   // ~60% Sigma-launched, deterministic.
   const isSigma = hash(t + ":sig") % 5 < 3;
+  // Sigma pools live on Solana; external pairs spread across the rails.
+  const chain: DexChain = isSigma
+    ? "solana"
+    : DEX_CHAINS[hash(t + ":chain") % DEX_CHAINS.length];
   // One headline contract perk per token (~50% of Sigma pools carry one);
   // pairing currency is independent (~25% pair with USDC).
   const cRoll = hash(t + ":contract") % 6;
@@ -287,6 +310,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   return {
     launch,
     isSigma,
+    chain,
     bucket,
     priceUsd,
     change5m,

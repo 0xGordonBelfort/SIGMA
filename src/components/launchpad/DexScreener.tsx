@@ -84,6 +84,7 @@ import {
   buildDexRows,
   rowsForSubTab,
   DEX_SUBTABS,
+  DEX_CHAIN_META,
   type DexRow,
   type DexSubTab,
 } from "./dexScreenerData";
@@ -1795,7 +1796,24 @@ function DexRowItem({
           </div>
         ) : (
           <div className="flex min-w-0 items-center gap-2">
-            <RankStar rank={rank} starred={starred} onActivate={onStar} />
+            {/* ── FAR-LEFT SQUARE (founder 2026-08-24): at rest the CHAIN
+                icon, avatar-sized, so the row leads with two square
+                graphics side-by-side (chain · token). Hovering the row
+                swaps in the watchlist RankStar — same component, same
+                rank digit, same diamond flight — in the same square. ── */}
+            <span className="relative h-[46px] w-[46px] shrink-0">
+              <img
+                src={DEX_CHAIN_META[row.chain].src}
+                alt={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
+                title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
+                data-testid="dex-row-chain"
+                data-chain={row.chain}
+                className="pointer-events-none absolute inset-0 h-full w-full rounded-lg object-cover transition-opacity duration-150 group-hover/row:opacity-0"
+              />
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/row:pointer-events-auto group-hover/row:opacity-100">
+                <RankStar rank={rank} starred={starred} onActivate={onStar} />
+              </span>
+            </span>
             <DexAvatar row={row} avatarRef={avatarRef} />
             <div className="min-w-0 overflow-hidden">
               <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
