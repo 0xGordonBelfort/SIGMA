@@ -268,10 +268,12 @@ export function LiveSpaceBubble({
             dock ? "gap-2.5" : "gap-2"
           )}
         >
-        {/* HOW MANY — listeners. One word, no media split. */}
+        {/* HOW MANY — listeners. One word, no media split. Founder
+            2026-08-24: nudged 4px down — optically centers the count
+            against the LIVE pill's box. */}
         <span
           className={cn(
-            "pointer-events-none inline-flex items-center gap-1 font-bold leading-none tabular-nums text-white",
+            "pointer-events-none inline-flex translate-y-[4px] items-center gap-1 font-bold leading-none tabular-nums text-white",
             dock ? "text-[12px]" : "text-[11.5px]"
           )}
         >
