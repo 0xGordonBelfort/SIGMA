@@ -135,6 +135,39 @@ export function PurchaseDexBoostsModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  // ── Purchase-flow state — ABOVE the open gate (hooks rule) ─────────
+  // These lived below `if (!open) return null`, which is a conditional
+  // hook call: the panel mounts closed (the persistent header mount),
+  // the first open then renders MORE hooks than the closed render and
+  // React throws — the takeover boundary turned that into the
+  // "something went wrong" panel on every FIRST click (the second click
+  // remounted the crashed tree already-open, so it worked). Every hook
+  // now runs on every render; only JSX is gated on `open`.
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pendingSig, setPendingSig] = useState<string | null>(null);
+
+  const recordPurchase = useCallback(
+    async (signature: string, tk: string, qty: number) => {
+      const res = await fetch("/api/dex/boosts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ticker: tk, quantity: qty, txSignature: signature }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        const code = json?.error ?? `HTTP ${res.status}`;
+        // 409 = this payment was already redeemed. From the user's side that
+        // is a SUCCESS (a double-submit, or a retry that already landed), so
+        // it must not read as a failure.
+        if (res.status === 409) return true;
+        throw new Error(code);
+      }
+      return true;
+    },
+    []
+  );
+
   if (!open) return null;
 
   // ── Live board math (recomputes on every store event) ────────────
@@ -176,32 +209,10 @@ export function PurchaseDexBoostsModal({
      and kept in state, because the recording call is idempotent on that
      signature (unique index) and can safely be retried with it. Telling
      someone "something went wrong" while holding their transaction id would
-     be the same dishonesty this change exists to remove. */
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [pendingSig, setPendingSig] = useState<string | null>(null);
+     be the same dishonesty this change exists to remove.
 
-  const recordPurchase = useCallback(
-    async (signature: string, tk: string, qty: number) => {
-      const res = await fetch("/api/dex/boosts", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ticker: tk, quantity: qty, txSignature: signature }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok) {
-        const code = json?.error ?? `HTTP ${res.status}`;
-        // 409 = this payment was already redeemed. From the user's side that
-        // is a SUCCESS (a double-submit, or a retry that already landed), so
-        // it must not read as a failure.
-        if (res.status === 409) return true;
-        throw new Error(code);
-      }
-      return true;
-    },
-    []
-  );
-
+     (The busy/error/pendingSig state + recordPurchase moved ABOVE the
+     open gate — see the hooks-rule note there.) */
   const purchase = async () => {
     if (!ticker || safeQty <= 0 || busy) return;
     setBusy(true);
