@@ -222,6 +222,7 @@ export function CueBondLCD({
   testId,
   inline = false,
   height,
+  scrim = false,
 }: {
   value: string;
   color: string;
@@ -229,6 +230,11 @@ export function CueBondLCD({
   testId?: string;
   inline?: boolean;
   height?: number;
+  /** Low-opacity black radial behind the digits (founder 2026-08-24 —
+   *  the prediction card's odds LCD): keeps the metric legible over
+   *  light/white art. Soft-edged, slightly larger than the digits, no
+   *  hard box. Default off — every other mount is byte-identical. */
+  scrim?: boolean;
 }) {
   return (
     <span
@@ -242,6 +248,20 @@ export function CueBondLCD({
       }
       style={{ filter: glow }}
     >
+      {scrim && !inline && (
+        // Painted FIRST (the digits are a later sibling, so they render
+        // above without z-index games — a negative z here could slip
+        // behind the art span).
+        <span
+          aria-hidden
+          data-testid="bond-lcd-scrim"
+          className="absolute -inset-x-4 -inset-y-3 rounded-full"
+          style={{
+            background:
+              "radial-gradient(closest-side, rgba(0,0,0,0.5), rgba(0,0,0,0.26) 55%, rgba(0,0,0,0) 100%)",
+          }}
+        />
+      )}
       <SevenSegLCD
         value={value}
         height={height ?? (inline ? 15 : 30)}

@@ -287,6 +287,9 @@ export function PredictionMarketCueCard({
           color={yesWinning ? LCD_YES_BLUE : LCD_NO_ORANGE}
           glow={yesWinning ? GLOW_YES : GLOW_NO}
           testId={yesWinning ? "odds-lcd-yes" : "odds-lcd-no"}
+          // Founder 2026-08-24: soft black radial under the digits so a
+          // light/white graphic can't wash the odds out.
+          scrim
         />
         {/* Round 25: the r23 on-art creator pfp is GONE (the @handle +
             badges stay in the creator row below) and the green "+$N"
