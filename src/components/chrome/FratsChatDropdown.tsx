@@ -114,17 +114,15 @@ export function FratsChatDropdown() {
         title="Your frat chats"
         data-testid="topbar-frats-dropdown"
         className={cn(
-          "flex h-10 items-center gap-1.5 rounded-lg border bg-ink-800 px-2.5 transition-all duration-200 ease-out",
+          // ONE bordered square tab, bare larger glyph (founder
+          // 2026-08-24: the border belongs to the tab, not the icon).
+          "flex h-10 w-10 items-center justify-center rounded-lg border bg-ink-800 transition-all duration-200 ease-out",
           open
             ? "border-green-400/50 text-green-300"
             : "border-ink-700 text-green-300 hover:border-ink-600"
         )}
       >
-        {/* Founder 2026-08-24: ICON ONLY — no ▾ chevron in the header
-            dropdowns; the bubble tile grew a step to carry the trigger. */}
-        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-green-400/30 bg-green-500/10 text-green-300">
-          <MessageCircle size={14} />
-        </span>
+        <MessageCircle size={18} />
       </button>
 
       {open && (

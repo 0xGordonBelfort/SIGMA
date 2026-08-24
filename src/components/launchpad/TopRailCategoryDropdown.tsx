@@ -67,10 +67,11 @@ export function TopRailCategoryDropdown({
         title={current.label}
         className={cn(
           // Icon-only closed state (round 16; founder 2026-08-24 dropped
-          // the ▼ too): just the selected category's glyph tile — no text,
-          // no chevron. The open list keeps icon + name per row. h-10
-          // matches the kit bar's control height.
-          "flex items-center gap-1.5 px-2.5 h-10 rounded-lg bg-ink-800 border transition-all duration-200 ease-out",
+          // the ▼, then the INNER tile border too): ONE bordered square
+          // tab with a bare, larger glyph inside — the border lives on
+          // the tab, never on the icon. h-10/w-10 matches the kit bar's
+          // control height.
+          "flex h-10 w-10 items-center justify-center rounded-lg bg-ink-800 border transition-all duration-200 ease-out",
           open
             ? cn(current.accent.border, current.accent.text)
             : cn(
@@ -79,22 +80,10 @@ export function TopRailCategoryDropdown({
               )
         )}
       >
-        {/* Founder 2026-08-24: ICON ONLY — the ▾ chevron is gone from
-            the header dropdowns; the tile grew a step so the glyph
-            carries the trigger alone. */}
         {current.id === "sigma" ? (
-          <SigmaBadge size={24} title={current.label} />
+          <SigmaBadge size={26} title={current.label} />
         ) : (
-          <span
-            className={cn(
-              "inline-flex h-6 w-6 items-center justify-center rounded-md border",
-              current.accent.border,
-              current.accent.bg,
-              current.accent.text
-            )}
-          >
-            <CurrentIcon size={14} />
-          </span>
+          <CurrentIcon size={18} className={current.accent.text} />
         )}
       </button>
 
