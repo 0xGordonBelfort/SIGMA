@@ -20,7 +20,7 @@
 //   • far-right social cluster, column-aligned: Heart · Diamond · Buy⚡ · 3-dot
 // Heart taps flutter a heart + fly a diamond to the global counters.
 
-import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -1563,6 +1563,33 @@ function DexRowItem({
   const [heartCount, setHeartCount] = useState(row.hearts);
   const [diamondCount, setDiamondCount] = useState(row.diamonds);
   const [pulse, setPulse] = useState(0);
+  // ── TWO-TAP QUICK BUY (founder 2026-08-24, the live rooms' bolt
+  // discipline): tap 1 ARMS this row — the Buy chip goes yellow with
+  // the bolt + the armed glow; tap 2 fires the real buy. Auto-disarms
+  // after 5s so a scrolled-past row can never fire by accident. ──
+  const [buyArmed, setBuyArmed] = useState(false);
+  const buyArmTimer = useRef<number | null>(null);
+  const disarmBuy = useCallback(() => {
+    setBuyArmed(false);
+    if (buyArmTimer.current != null) {
+      window.clearTimeout(buyArmTimer.current);
+      buyArmTimer.current = null;
+    }
+  }, []);
+  const armBuy = useCallback(() => {
+    setBuyArmed(true);
+    if (buyArmTimer.current != null) window.clearTimeout(buyArmTimer.current);
+    buyArmTimer.current = window.setTimeout(() => {
+      setBuyArmed(false);
+      buyArmTimer.current = null;
+    }, 5000);
+  }, []);
+  useEffect(
+    () => () => {
+      if (buyArmTimer.current != null) window.clearTimeout(buyArmTimer.current);
+    },
+    []
+  );
   const starred = h.favorites.has(launch.mint);
   const starKey = `sigma:star:${launch.mint}`;
   // Dex Boost — a boosted project gets a golden glow around its whole row and
@@ -1623,9 +1650,17 @@ function DexRowItem({
   const onBuy = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (h.instantBuy) {
-      // Instant Buy ON → quick buy at the selected preset size. The buy earns
-      // Diamonds, DOUBLED while this token's Dex Boost 2× window is live; the
-      // reward flies from the Buy button to the diamond chip + footer counter.
+      // TAP 1 arms; only an ARMED tap spends (the live rooms' bolt
+      // contract — founder 2026-08-24).
+      if (!buyArmed) {
+        armBuy();
+        return;
+      }
+      disarmBuy();
+      // Quick buy at the selected preset size. The buy earns Diamonds,
+      // DOUBLED while this token's Dex Boost 2× window is live; the
+      // reward explodes from the Buy button and flies to the row's ◆
+      // chip, the creator, and the footer counter.
       const amount = h.boosts.multiplierActive(launch.ticker) ? 2 : 1;
       const heartRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
@@ -1636,8 +1671,14 @@ function DexRowItem({
           diamondRect,
           creatorRect,
           amount,
-          glyph: "star",
+          // "none": a PURCHASE — the provider's own contract (a ♥/★
+          // over a buy would claim an action the user didn't take).
+          glyph: "none",
         });
+        // The row's own ◆ figure joins the flight (the star path's
+        // exact bump) — the creator's count visibly gains the reward.
+        setDiamondCount((c) => c + amount);
+        setPulse((p) => p + 1);
         // eslint-disable-next-line no-console
         console.info(
           "[Sigma DEX] Quick buy:",
@@ -2034,14 +2075,35 @@ function DexRowItem({
             <button
               type="button"
               onClick={onBuy}
+              aria-pressed={buyArmed}
+              data-armed={buyArmed ? "true" : "false"}
               title={
                 h.instantBuy
-                  ? `Quick buy $${h.buyAmountUsd} of $${launch.ticker}`
+                  ? buyArmed
+                    ? `Confirm — the next tap spends $${h.buyAmountUsd} on $${launch.ticker}`
+                    : `Quick buy $${h.buyAmountUsd} of $${launch.ticker} — the first tap arms`
                   : `Open $${launch.ticker}`
               }
-              className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-green-500 px-1 py-1 text-[11px] font-extrabold text-black transition hover:bg-green-400 active:scale-95"
+              className={cn(
+                // Idle: the plain green Buy chip, NO bolt (founder
+                // 2026-08-24). Armed: same shape, quick-buy yellow +
+                // the live rooms' armed glow, bolt shown.
+                "inline-flex w-full items-center justify-center gap-1 rounded-md px-1 py-1 text-[11px] font-extrabold text-black transition active:scale-95",
+                buyArmed
+                  ? "bg-yellow-400 hover:bg-yellow-300"
+                  : "bg-green-500 hover:bg-green-400"
+              )}
+              style={
+                buyArmed
+                  ? {
+                      // The live-room bolt's exact armed-yellow glow.
+                      boxShadow:
+                        "0 0 18px rgba(250, 204, 21, 0.95), 0 0 40px rgba(250, 204, 21, 0.6)",
+                    }
+                  : undefined
+              }
             >
-              <Zap size={12} fill="currentColor" strokeWidth={0} />
+              {buyArmed && <Zap size={12} fill="currentColor" strokeWidth={0} />}
               Buy
             </button>
           </FeeHoverPopover>
