@@ -1649,9 +1649,13 @@ function DexRowItem({
 
   const onBuy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (h.instantBuy) {
+    {
       // TAP 1 arms; only an ARMED tap spends (the live rooms' bolt
-      // contract — founder 2026-08-24).
+      // contract — founder 2026-08-24). UNCONDITIONAL: the two-tap arm
+      // IS the confirmation step, so the header Instant-Buy gate no
+      // longer applies to this button (it used to fall through to
+      // opening the token view, which read as "the button is broken");
+      // opening the token stays on the ROW click.
       if (!buyArmed) {
         armBuy();
         return;
@@ -1748,9 +1752,6 @@ function DexRowItem({
       } else {
         fireReward();
       }
-    } else {
-      // OFF → open the expanded token modal to trade from there.
-      h.onOpen(terminalEntryFromLaunch(launch, row.bucket));
     }
   };
 
@@ -2078,11 +2079,9 @@ function DexRowItem({
               aria-pressed={buyArmed}
               data-armed={buyArmed ? "true" : "false"}
               title={
-                h.instantBuy
-                  ? buyArmed
-                    ? `Confirm — the next tap spends $${h.buyAmountUsd} on $${launch.ticker}`
-                    : `Quick buy $${h.buyAmountUsd} of $${launch.ticker} — the first tap arms`
-                  : `Open $${launch.ticker}`
+                buyArmed
+                  ? `Confirm — the next tap spends $${h.buyAmountUsd} on $${launch.ticker}`
+                  : `Quick buy $${h.buyAmountUsd} of $${launch.ticker} — the first tap arms`
               }
               className={cn(
                 // Idle: the plain green Buy chip, NO bolt (founder
