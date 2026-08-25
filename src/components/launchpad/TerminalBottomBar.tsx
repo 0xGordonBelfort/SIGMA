@@ -171,6 +171,16 @@ export function TerminalBottomBar({
   // Live SOL price for the right-hand market stat — withheld ("—")
   // while the oracle is down, never the old hardcoded figure.
   const { price: bottomSolUsd } = useSolUsd();
+  // ── HYDRATION MOUNT GATE (the RelativeTime lesson) ──
+  // The server renders "—" (no oracle server-side), but useSolUsd can
+  // answer SYNCHRONOUSLY on the client's first render from its module
+  // cache — so hydration painted "$100.96" against the server's "—",
+  // React threw the recoverable hydration-mismatch error and regenerated
+  // the tree client-side (a visible repaint + the dev overlay pill).
+  // First client render now matches the server exactly; the price fills
+  // in one effect-tick later.
+  const [statsMounted, setStatsMounted] = useState(false);
+  useEffect(() => setStatsMounted(true), []);
   // Two layers of "open":
   //   • hovered — a transient PREVIEW shown while the cursor is over an icon
   //     (or over the open drawer). Clears shortly after the cursor leaves.
@@ -314,7 +324,7 @@ export function TerminalBottomBar({
           <BottomStat
             label="SOL"
             value={
-              bottomSolUsd != null
+              statsMounted && bottomSolUsd != null
                 ? `$${bottomSolUsd.toLocaleString(undefined, {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
