@@ -2036,7 +2036,10 @@ function synthesizeSimMarket(
     ...base,
     id: `sim-mkt-${n}`,
     slug: `sim-${n}-${base.slug}`,
-    question: `[LIVE ${n + 1}] ${base.question}`,
+    // Founder 2026-08-24: titles stay the clean binary question — no
+    // "[LIVE n]" marker. The sim's unique id/slug still distinguish
+    // synthesized inserts for anyone debugging.
+    question: base.question,
     outcomes: base.outcomes.map((o) => ({
       ...o,
       id: `sim-o-${n}-${o.id}`,
