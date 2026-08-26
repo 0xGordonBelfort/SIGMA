@@ -132,6 +132,19 @@ export function marketToCueVM(
     yesPriceUsd: yesPrice,
     noPriceUsd: noPrice,
     winningSide: yesPrice >= noPrice ? "YES" : "NO",
+    // Thesis (founder 2026-08-24): the REAL description first; demo
+    // markets get the SAME clearly-sample stand-in the semi modal's
+    // Thesis tab renders (never printed as the author's words); real
+    // markets without one hide the magnifier. Demo predicate mirrors
+    // isLocalOnlyMarket (DockMarketSemiRedesign) without importing the
+    // whole modal into this light adapter module.
+    thesis: m.description?.trim()
+      ? m.description.trim()
+      : m.id.startsWith("demo-market-") ||
+          m.slug.startsWith("t-") ||
+          m.slug.startsWith("sp-")
+        ? `${m.question.replace(/\?$/, "")} — the set-up is there: flows, narrative and timing are lining up, and the current ${Math.round(yesPrice * 100)}¢ Yes price underrates it. Sizing in early, adding on dips.`
+        : null,
     // REAL author when the feed carries one (/open now serves createdBy).
     // Otherwise: seeded demo identity in DEMO_MODE only — outside demo an
     // authorless market hides its creator row (MarketCueCardVM contract)

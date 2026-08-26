@@ -25,6 +25,19 @@ import { CueCardStar } from "./CueCardStar";
 import { CueAgeStamp } from "./CueAgeStamp";
 import { CreatorProfileHoverBubble } from "./CreatorProfileHoverBubble";
 import { CreatorRow } from "./CreatorRow";
+import dynamic from "next/dynamic";
+
+/** The live room's green thesis magnifier (ContentSlot.ThesisPeek) —
+ *  hover/tap pops the "Thesis" bubble (founder 2026-08-24: quick read
+ *  of why the creator made the market, no modal). Dynamic ssr:false,
+ *  the CalloutsList recipe. */
+const CueThesisPeek = dynamic(
+  () =>
+    import("@/components/liveroom/content/ContentSlot").then((m) => ({
+      default: m.ThesisPeek,
+    })),
+  { ssr: false, loading: () => null }
+);
 import { BuyTicker } from "./BuyTicker";
 import { CueBondLCD } from "./CreatorTokenCueCard";
 
@@ -385,13 +398,20 @@ export function PredictionMarketCueCard({
           styling as the other cue cards, r22's 10-char handle cap, and
           the affiliation BadgeRow rides the handle (data-driven). */}
       {vm.creator && (
-        <CreatorRow
-          ref={pfpRef}
-          creator={vm.creator}
-          onDemoProfile={onDemoProfile}
-          className="mt-[9px]"
-          truncateHandle={10}
-        />
+        <div className="mt-[9px] flex items-center gap-1.5">
+          <CreatorRow
+            ref={pfpRef}
+            creator={vm.creator}
+            onDemoProfile={onDemoProfile}
+            className="min-w-0 flex-1"
+            truncateHandle={10}
+          />
+          {/* Founder 2026-08-24: the green magnifier — hover/tap pops
+              the Thesis bubble. align="left": the bubble's right edge
+              sits on the icon (this row's right end). Only when a
+              thesis exists. */}
+          {vm.thesis && <CueThesisPeek text={vm.thesis} align="left" />}
+        </div>
       )}
 
       {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right

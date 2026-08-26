@@ -106,6 +106,12 @@ export interface MarketCueCardVM {
   /** Round 24 (optional): created time for the age stamp — the feed
    *  carries no createdAt, so builders seed it deterministically. */
   createdAt?: string;
+  /** The creator's case for the market (founder 2026-08-24: the green
+   *  magnifier Thesis peek on the creator line). REAL
+   *  PredictionMarket.description when the feed carries one; demo
+   *  markets get the same clearly-sample text the semi modal's Thesis
+   *  tab shows; null hides the magnifier. */
+  thesis?: string | null;
   motif: string;
   hue: number;
 }
