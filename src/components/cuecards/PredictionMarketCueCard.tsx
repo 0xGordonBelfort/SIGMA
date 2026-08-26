@@ -153,6 +153,11 @@ export function PredictionMarketCueCard({
             <span className="absolute left-1.5 top-1.5 inline-flex items-center rounded-md bg-black/65 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white backdrop-blur-md ring-1 ring-white/20">
               Prediction
             </span>
+            {/* Founder 2026-08-24: category badge bottom-left (see the
+                grid card) — un-cramps the meta line here too. */}
+            <span className="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center rounded-md bg-black/65 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white/90 backdrop-blur-md">
+              {vm.category}
+            </span>
           </div>
 
           {/* content column */}
@@ -177,8 +182,7 @@ export function PredictionMarketCueCard({
             </div>
             <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] font-medium tabular-nums text-ink-400">
               <span className="min-w-0 truncate">
-                {vm.category} · {formatUsdCompact(vm.volumeUsd)} vol · ends{" "}
-                {vm.endsLabel}
+                {formatUsdCompact(vm.volumeUsd)} vol · ends {vm.endsLabel}
               </span>
               <CueAgeStamp createdAt={vm.createdAt} />
             </div>
@@ -299,6 +303,13 @@ export function PredictionMarketCueCard({
             randomized scheduleBuys() cycle, here reading as recent BET
             sizes on the market. */}
         <BuyTicker />
+        {/* Founder 2026-08-24: the CATEGORY rides the art's bottom-left
+            as a badge — freeing the meta line below the title (it was
+            truncating "Crypto · $604K vol · ends…"). Same black-blur
+            pill grammar as the PRESALE tag; odds LCD keeps bottom-right. */}
+        <span className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 inline-flex items-center rounded-md bg-black/65 px-1.5 py-[3px] text-[9px] font-extrabold uppercase tracking-[0.08em] text-white/90 backdrop-blur-md">
+          {vm.category}
+        </span>
         <CueCardStar
           id={vm.id}
           label={`the "${vm.question.slice(0, 40)}" market`}
@@ -336,8 +347,7 @@ export function PredictionMarketCueCard({
           (green < 1h), same convention as the token/presale ticker line. */}
       <div className="mt-1 flex items-center justify-between gap-2 px-0.5 text-[12px] font-medium tabular-nums text-ink-400">
         <span className="min-w-0 truncate">
-          {vm.category} · {formatUsdCompact(vm.volumeUsd)} vol · ends{" "}
-          {vm.endsLabel}
+          {formatUsdCompact(vm.volumeUsd)} vol · ends {vm.endsLabel}
         </span>
         <CueAgeStamp createdAt={vm.createdAt} />
       </div>
