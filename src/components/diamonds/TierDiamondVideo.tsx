@@ -14,11 +14,17 @@ export function TierDiamondVideo({
   tier,
   gemSize,
   className,
+  gemOnly = false,
 }: {
   tier: TierMeta;
   /** Fallback Gem size (px) — match the placeholder it replaces. */
   gemSize: number;
   className?: string;
+  /** Skip the NFT clip entirely and show the house breathing-gem
+   *  animation (founder 2026-08-24 — the semi modals' diamond drawer:
+   *  the clips are placeholder footage there). Default false keeps
+   *  every other mount playing the video. */
+  gemOnly?: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState(false);
@@ -33,7 +39,7 @@ export function TierDiamondVideo({
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const showVideo = !reducedMotion && !failed;
+  const showVideo = !gemOnly && !reducedMotion && !failed;
 
   // Reveal the clip once it actually plays: play() resolving means frames are rendering,
   // which is the reliable signal (a cached clip can fire `canplay` before React attaches

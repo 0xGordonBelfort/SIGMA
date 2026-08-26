@@ -1474,6 +1474,7 @@ export function DockMarketSemiRedesign({
               remind={remind}
               toggleRemind={toggleRemind}
               marketSubject={market}
+              onCloseDrawer={() => setAuditOpen(false)}
             />
           )}
         </SemiDrawer>

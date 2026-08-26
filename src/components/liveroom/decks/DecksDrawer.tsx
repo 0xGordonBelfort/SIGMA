@@ -5895,6 +5895,7 @@ export function DiamondChartView({
   onBack,
   fireNonce,
   onPurchased,
+  hideSeller = false,
 }: {
   bundle: DiamondBundleVM;
   spend: {
@@ -5908,6 +5909,12 @@ export function DiamondChartView({
   /** Room bolt tap counter — each increment executes THIS diamond's buy. */
   fireNonce?: number;
   onPurchased?: () => void;
+  /** Founder 2026-08-24 (the semi modals' diamond drawer): its NEW header
+   *  already carries the seller identity, so the chart's own top-left
+   *  avatar+@handle overlay ducks out. The purchase reward's creator
+   *  flight simply skips when the overlay is hidden. Default false —
+   *  the live room keeps the overlay (it has no header). */
+  hideSeller?: boolean;
 }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: dcSolUsd } = useSolUsd();
@@ -5943,7 +5950,11 @@ export function DiamondChartView({
         rewards?.rewardFromHeart({
           heartRect,
           diamondRect: null,
-          creatorRect: sellerRef.current?.getBoundingClientRect() ?? null,
+          // A hidden overlay measures 0×0 at the origin — skip the leg
+          // rather than fly a diamond to the viewport corner.
+          creatorRect: hideSeller
+            ? null
+            : sellerRef.current?.getBoundingClientRect() ?? null,
           amount: 1,
           glyph: "none",
         });
@@ -6058,7 +6069,10 @@ export function DiamondChartView({
             image. */}
         <div
           ref={sellerRef}
-          className="pointer-events-none absolute left-2 top-2 right-28 flex items-center gap-2"
+          className={cn(
+            "pointer-events-none absolute left-2 top-2 right-28 flex items-center gap-2",
+            hideSeller && "hidden"
+          )}
           data-fx-creator
         >
           {seller.avatarUrl ? (
@@ -6378,12 +6392,17 @@ export function NftCard({
   owned,
   onBuy,
   onMenu,
+  gemOnly = false,
 }: {
   bundle: DiamondBundleVM;
   owned: boolean;
   onBuy: () => void;
   /** Opens the ⋮ actions menu (Post / Quote Post / Send via DM / Pin / Overlay). */
   onMenu: (rect: DOMRect) => void;
+  /** Founder 2026-08-24 (the semi modals' diamond drawer): render the
+   *  house breathing-gem animation instead of the placeholder NFT clip.
+   *  Default false — the live-room drawer keeps its videos. */
+  gemOnly?: boolean;
 }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: cardSolUsd } = useSolUsd();
@@ -6396,7 +6415,7 @@ export function NftCard({
     >
       {/* The collectible's REAL tier NFT video fills the card (the animated
           gem is the fallback under reduced motion / decode failure). */}
-      <TierDiamondVideo tier={t} gemSize={46} />
+      <TierDiamondVideo tier={t} gemSize={46} gemOnly={gemOnly} />
 
       {/* Always-on minimal chrome — tier badge + owned. Clean by default. */}
       <span

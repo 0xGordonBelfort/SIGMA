@@ -3003,6 +3003,7 @@ export function DockDevAudit({
   remind,
   toggleRemind,
   marketSubject,
+  onCloseDrawer,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
@@ -3015,6 +3016,10 @@ export function DockDevAudit({
    *  token-specific facts (holds X% of $T, this-token-first) switch off,
    *  the market itself heads the Markets section. */
   marketSubject?: LivePredictionCardData;
+  /** Founder 2026-08-24: the diamond chart header's ✕ closes the WHOLE
+   *  σ drawer (the Back button is gone). Optional — hosts that don't
+   *  pass it just get no ✕. */
+  onCloseDrawer?: () => void;
 }) {
   // The DEX drawer's exact provider recipe: demo ledger, local settles.
   return (
@@ -3029,6 +3034,7 @@ export function DockDevAudit({
         remind={remind}
         toggleRemind={toggleRemind}
         marketSubject={marketSubject}
+        onCloseDrawer={onCloseDrawer}
       />
     </DiamondAccountProvider>
   );
@@ -3041,6 +3047,7 @@ function DockDevAuditBody({
   remind,
   toggleRemind,
   marketSubject,
+  onCloseDrawer,
 }: {
   token: Tv2TokenData;
   probe: { badges: UserBadge[]; fixture: boolean } | null;
@@ -3048,6 +3055,7 @@ function DockDevAuditBody({
   remind: boolean;
   toggleRemind: () => void | Promise<void>;
   marketSubject?: LivePredictionCardData;
+  onCloseDrawer?: () => void;
 }) {
   const l = token.launch;
   const c = token.creator;
@@ -3656,18 +3664,63 @@ function DockDevAuditBody({
     const tm = TIERS[b.tier];
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-audit-diamond-detail">
-        <BackHeader
-          title={`${tm.label} ${serialTag(b.serial)}`}
-          sub={`listed by ${creatorName}${
-            solUsd != null ? ` · $${(b.priceSol * solUsd).toFixed(2)}` : ""
-          }`}
-        />
+        {/* Founder 2026-08-24 — the clean diamond header. NO Back button:
+            creator identity (square rounded avatar + @handle) top-LEFT,
+            the diamond's metrics (tier + serial, live-dollar price)
+            top-RIGHT beside a small ✕ that closes the whole drawer.
+            Outside clicks already close via the SemiOutsideCatcher. */}
+        <div className="flex shrink-0 items-center gap-2.5 px-3.5 pb-2 pt-3">
+          <span className="relative block h-[30px] w-[30px] shrink-0 overflow-hidden rounded-md bg-black ring-1 ring-ink-700">
+            {avatar ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={avatar} alt="" aria-hidden className="h-full w-full object-cover" />
+            ) : (
+              <span className="flex h-full w-full items-center justify-center text-[13px] font-black text-ink-300">
+                {(handle?.[0] ?? "?").toUpperCase()}
+              </span>
+            )}
+          </span>
+          <span className="min-w-0 truncate text-[13.5px] font-extrabold text-white">
+            {handle ? `@${handle}` : creatorName}
+          </span>
+          <div className="ml-auto min-w-0 shrink-0 text-right leading-tight">
+            <div
+              className="text-[12.5px] font-extrabold"
+              style={{ color: `rgb(${tm.rgb})` }}
+            >
+              {tm.label} {serialTag(b.serial)}
+            </div>
+            {/* USD-first: the live-dollar ask, withheld when the oracle
+                is down — never a SOL figure, never a guess. */}
+            <div className="text-[11px] font-bold tabular-nums text-ink-400">
+              {solUsd != null ? `$${(b.priceSol * solUsd).toFixed(2)}` : "—"}
+            </div>
+          </div>
+          {onCloseDrawer && (
+            <button
+              type="button"
+              onClick={() => {
+                // Reset to the overview so the NEXT σ open starts clean.
+                setDetail(null);
+                onCloseDrawer();
+              }}
+              aria-label="Close"
+              title="Close"
+              data-testid="dock-semi-diamond-close"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition hover:bg-white/10 hover:text-white"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
         <div className="flex min-h-0 flex-1 flex-col">
           <DockDiamondChartView
             bundle={b}
             spend={account.spendFor(b)}
             onConfirm={() => account.buy(b)}
             onBack={() => setDetail(null)}
+            // The new header above owns the seller identity here.
+            hideSeller
           />
         </div>
       </div>
@@ -4092,6 +4145,7 @@ function DockDevAuditBody({
                   }}
                 >
                   <DockNftCard
+                    gemOnly
                     bundle={b}
                     owned={account.isOwned(b.id)}
                     onBuy={() => setDetail({ kind: "diamond", b })}
@@ -6579,6 +6633,7 @@ function DockTokenSemiRedesign({
                   following={following}
                   remind={remind}
                   toggleRemind={toggleRemind}
+                  onCloseDrawer={() => setAuditOpen(false)}
                 />
               )}
           </SemiDrawer>
