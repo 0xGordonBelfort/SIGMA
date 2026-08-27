@@ -15,8 +15,9 @@ import type { LaunchCardData } from "./launchpad/serialize";
 /* ── Constants ─────────────────────────────────────────────────── */
 
 export const PUMP_MAX = {
-  /** Flat fee paid by the creator to spin up a launch. */
-  CREATION_FEE_SOL: 0.1,
+  // (No creation fee — the deployed program's create_launch charges
+  // nothing. The retired /pump-max CreateForm used to quote a
+  // CREATION_FEE_SOL from here; don't reintroduce one.)
 
   /** Hard cap on how much SOL a single launch can raise. */
   MAX_RAISE_SOL: 60,
@@ -65,12 +66,10 @@ export function presaleDeadlineFrom(liveAt: Date): Date {
   );
 }
 
-export type PumpMaxRevenueMode = "SOL" | "TOKENS";
-
 /* ── Feed entry shape + adapter ────────────────────────────────── */
 
 /**
- * What the Pump.Max card surfaces (MaxFeed, PumpMaxCard, the action
+ * What the Pump.Max card surfaces (PumpMaxCard, the action
  * modal, the live-room Presale drawer) render. Same shape as the
  * DEMO_MODE fixtures, extended with the fields only real DB-backed
  * launches carry.

@@ -145,7 +145,7 @@ import { demoDiamondMarket } from "@/lib/diamonds/demo";
 // ── Newly catalogued variants (Launchpad / Streams / LiveRoom / Portfolio / Other) ──
 import { CreatorTokenCard } from "@/components/launchpad/CreatorTokenCard";
 import { LiquidityRepostCard } from "@/components/launchpad/LiquidityRepostCard";
-import { PumpMaxCard } from "@/app/(app)/pump-max/PumpMaxCard";
+import { PumpMaxCard } from "@/components/pump-max/PumpMaxCard";
 import { Tv2ProfileHoverCard, type Tv2Profile } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import { MobileFeedCard } from "@/components/feed/MobileFeedCard";
 import { LiveCard } from "@/components/streams/LiveCard";

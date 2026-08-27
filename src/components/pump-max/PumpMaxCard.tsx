@@ -54,18 +54,11 @@ interface Props {
    *  toggle, not a one-shot. */
   onToggleOverlay?: () => void;
   isOverlaid?: boolean;
-  /** Override for the Rocket FAB's tap behavior. When provided, the
-   *  Rocket FAB calls this callback instead of navigating to
-   *  `/pump-max?tab=create` — used by the live-room Presale drawer
-   *  to open `CreatePresaleModal` over the room rather than nav
-   *  the user out of the live session. The main `/pump-max` feed
-   *  doesn't pass this, so its Rocket FAB still navigates as before. */
-  onCreatePresale?: () => void;
-  /** Internal context — when `true`, hides the Rocket FAB entirely.
-   *  Kept as an optional escape hatch for surfaces that want neither
-   *  the navigation NOR the modal flow. Defaults to `false` so the
-   *  main feed AND the live-room drawer (which now passes
-   *  `onCreatePresale`) both render the FAB. */
+  /** When `true`, hides the Rocket FAB entirely — used by surfaces
+   *  (e.g. the live-room Presale drawer) that must not navigate the
+   *  user away mid-session. When `false`/omitted the FAB deep-links
+   *  to the launchpad's inline PUMP_MAX composer, the one canonical
+   *  create flow (the legacy /pump-max create surface is retired). */
   hideRocketCta?: boolean;
 }
 
@@ -75,7 +68,6 @@ export function PumpMaxCard({
   isPinned,
   onToggleOverlay,
   isOverlaid,
-  onCreatePresale,
   hideRocketCta,
 }: Props) {
   // USD-first: figures at the live rate; withheld when down.
@@ -357,48 +349,23 @@ export function PumpMaxCard({
 
           {/* Rocket FAB — same chrome and sizing as the original
               top-right placement (h-14 w-14 rounded-2xl green).
-              Branches on whether the parent passed a callback:
-                • `onCreatePresale` provided (live-room Presale
-                  drawer) → render a <button> that fires the
-                  callback. Stops propagation so the card body's
-                  onClick (when wrapped) doesn't also fire.
-                • No callback (main /pump-max feed) → render a
-                  <Link> to /pump-max?tab=create, preserving the
-                  legacy navigation behavior so nothing on the
-                  main feed regresses.
-              `hideRocketCta` short-circuits both paths for any
-              surface that wants the FAB suppressed entirely. */}
-          {!hideRocketCta &&
-            (onCreatePresale ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onCreatePresale();
-                }}
-                aria-label="Create a Pump.Max launch"
-                className="h-14 w-14 rounded-2xl bg-green-500 hover:bg-green-400 active:bg-green-600 text-white inline-flex items-center justify-center transition"
-                style={{
-                  boxShadow:
-                    "0 0 20px rgba(34, 197, 94, 0.6), 0 0 40px rgba(34, 197, 94, 0.28)",
-                }}
-              >
-                <Rocket size={26} strokeWidth={2.5} aria-hidden />
-              </button>
-            ) : (
-              <Link
-                href="/pump-max?tab=create"
-                aria-label="Create a Pump.Max launch"
-                className="h-14 w-14 rounded-2xl bg-green-500 hover:bg-green-400 active:bg-green-600 text-white inline-flex items-center justify-center transition"
-                style={{
-                  boxShadow:
-                    "0 0 20px rgba(34, 197, 94, 0.6), 0 0 40px rgba(34, 197, 94, 0.28)",
-                }}
-              >
-                <Rocket size={26} strokeWidth={2.5} aria-hidden />
-              </Link>
-            ))}
+              Deep-links to the launchpad's inline PUMP_MAX composer
+              (the legacy /pump-max create surface is retired).
+              `hideRocketCta` suppresses the FAB for surfaces that
+              must not navigate away (the live-room drawer). */}
+          {!hideRocketCta && (
+            <Link
+              href="/launchpad?create=presale"
+              aria-label="Create a Pump.Max launch"
+              className="h-14 w-14 rounded-2xl bg-green-500 hover:bg-green-400 active:bg-green-600 text-white inline-flex items-center justify-center transition"
+              style={{
+                boxShadow:
+                  "0 0 20px rgba(34, 197, 94, 0.6), 0 0 40px rgba(34, 197, 94, 0.28)",
+              }}
+            >
+              <Rocket size={26} strokeWidth={2.5} aria-hidden />
+            </Link>
+          )}
         </div>
 
         {/* ─── Bottom block — title, creator, progress, CTA ──────── */}

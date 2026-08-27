@@ -17,8 +17,8 @@
 // other tabs use (StageViewTab grammar). Two tabs only — Presale
 // and Predictions.
 // Tab bodies are the REAL cue cards from the main pages:
-//   • Presale → <PumpMaxCard /> in a TikTok-style snap-scroll feed,
-//     same component the /pump-max page renders.
+//   • Presale → <PumpMaxCard /> in a TikTok-style snap-scroll feed
+//     (the canonical Pump.Max card, from components/pump-max).
 //   • Predictions → <PredictionsTabContent />, exported from the
 //     prediction-markets card module so the prediction feed in the
 //     drawer is identical to the one the live room uses (and the

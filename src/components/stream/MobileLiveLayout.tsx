@@ -98,10 +98,10 @@ import { ViewModeSelector, type ViewMode } from "./ViewModeSelector";
 import { CandlestickChart } from "./TradeViewLayout";
 import { generateCandles } from "@/lib/charts/generateCandles";
 import { SuperChatComposer } from "./SuperChatComposer";
-import { PumpMaxCard } from "@/app/(app)/pump-max/PumpMaxCard";
+import { PumpMaxCard } from "@/components/pump-max/PumpMaxCard";
 // Lazy-loaded modals — these are gated by state flags inside the
 // live room (clipPhase, postComposerOpen, presaleModalLaunch,
-// createPresaleOpen, etc.) and only mount when the host opens them.
+// etc.) and only mount when the host opens them.
 // Static imports parsed every modal's bundle on initial mount of
 // MobileLiveLayout; React.lazy fetches each chunk on first use
 // instead. Total saved on initial parse: ~150KB across these four.
@@ -122,13 +122,8 @@ const CreateClipModal = lazy(() =>
     default: m.CreateClipStudio,
   }))
 );
-const CreatePresaleModal = lazy(() =>
-  import("@/app/(app)/pump-max/CreatePresaleModal").then((m) => ({
-    default: m.CreatePresaleModal,
-  }))
-);
 const PumpMaxActionModal = lazy(() =>
-  import("@/app/(app)/pump-max/PumpMaxActionModal").then((m) => ({
+  import("@/components/pump-max/PumpMaxActionModal").then((m) => ({
     default: m.PumpMaxActionModal,
   }))
 );
@@ -888,9 +883,9 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
   // When the host taps a pinned-presale card in the drawer or the
   // on-video presale overlay bubble, we open `PumpMaxActionModal`
   // for that launch. Lifting the modal state here (vs each
-  // PumpMaxCard owning its own) lets multiple surfaces — the main
-  // /pump-max feed, the drawer, the on-video bubble — all open
-  // the same modal type without duplicating render trees.
+  // PumpMaxCard owning its own) lets multiple surfaces — the
+  // drawer, the on-video bubble — all open the same modal type
+  // without duplicating render trees.
   const [presaleModalLaunch, setPresaleModalLaunch] =
     useState<FakePumpMaxLaunch | null>(null);
 
@@ -2124,9 +2119,9 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
       )}
 
       {/* Presale contribute modal — opened from on-video presale
-          overlay bubble taps. Same `PumpMaxActionModal` the main
-          /pump-max feed uses; renders at the live-room root so
-          it portals over the room without unmounting anything. */}
+          overlay bubble taps. Same `PumpMaxActionModal` the drawer
+          cards use; renders at the live-room root so it portals
+          over the room without unmounting anything. */}
       {presaleModalLaunch && (
         <Suspense fallback={null}>
           <PumpMaxActionModal
@@ -3852,12 +3847,6 @@ export function PresalePanel({
 }) {
   const [tab, setTab] = useState<"presale" | "predictions">("presale");
 
-  // CreatePresaleModal mount state — opened when any card's Rocket
-  // FAB is tapped. Lives at the drawer level (not per-card) so only
-  // ONE modal can be open at a time and dismissing it returns the
-  // user to the same drawer scroll position they left.
-  const [createPresaleOpen, setCreatePresaleOpen] = useState(false);
-
   // Search query for the Pump.Max Feed tab. Filters the feed by
   // ticker, name, or description (case-insensitive substring match).
   // Empty string = show everything. Trimmed before matching so a
@@ -4008,9 +3997,9 @@ export function PresalePanel({
         </button>
       </div>
       {/* Content — branched by tab.
-          • Pump.Max Feed tab renders the SAME card design used on
-            the main /pump-max page (we import the real PumpMaxCard
-            so visuals stay byte-identical) inside a VERTICAL scroll
+          • Pump.Max Feed tab renders the real PumpMaxCard (the one
+            canonical card component, shared with the cue-card
+            review catalog) inside a VERTICAL scroll
             list. Each card takes the full drawer width minus a
             comfortable gutter. A search input sits above the list
             and filters by ticker / name / description live as the
@@ -4100,12 +4089,12 @@ export function PresalePanel({
                 >
                   <PumpMaxCard
                     launch={launch}
-                    // Rocket FAB now SHOWS in the drawer — but
-                    // routed through onCreatePresale so it opens
-                    // the modal instead of navigating away from
-                    // the live room. CreatePresaleModal mounts
-                    // below at the PresalePanel root.
-                    onCreatePresale={() => setCreatePresaleOpen(true)}
+                    // No Rocket FAB in the drawer — the in-room
+                    // create-presale flow was retired with the
+                    // legacy /pump-max surface, and the FAB's
+                    // launchpad deep link would navigate the user
+                    // out of the live room.
+                    hideRocketCta
                     onTogglePin={
                       canPin ? () => togglePin(launch) : undefined
                     }
@@ -4172,22 +4161,6 @@ export function PresalePanel({
               : undefined
           }
         />
-      )}
-      {/* Create Presale modal — single instance shared by every
-          card's Rocket FAB. Lives at the PresalePanel root so
-          opening / closing doesn't reflow the underlying drawer
-          scroll position. Portals over the live room (z-[210])
-          via the modal's own portal target.
-          Gated on `createPresaleOpen` so the lazy chunk is only
-          fetched once the host actually taps a Rocket FAB; the
-          PresalePanel itself doesn't carry the modal's bundle. */}
-      {createPresaleOpen && (
-        <Suspense fallback={null}>
-          <CreatePresaleModal
-            open
-            onClose={() => setCreatePresaleOpen(false)}
-          />
-        </Suspense>
       )}
     </div>
   );

@@ -48,17 +48,10 @@ export function BottomMobileNav({ username, onCompose }: Props) {
   const inLiveRoom =
     pathname.startsWith("/streams/") && pathname !== "/streams";
 
-  // Pump.Max feed — the marquee snap-scroll surface needs the entire
-  // viewport (TikTok-style cards), so we drop the bottom nav here too.
-  // The page itself surfaces a floating "+ Create" button so users can
-  // still get into the launch flow without the bottom strip.
-  const inPumpMaxFeed = pathname === "/pump-max";
-
   // Bail early so the nav doesn't render at all inside live rooms.
   // MobileLiveLayout's ActionBar provides the chat / mic / Σ super
   // chat / emoji / heart row in this region instead.
   if (inLiveRoom) return null;
-  if (inPumpMaxFeed) return null;
 
   // Two nav items on each side of the center button.
   const left: NavItem[] = [
