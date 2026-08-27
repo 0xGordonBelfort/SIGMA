@@ -56,7 +56,11 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-export function sha256Hex(bytes: Uint8Array): string {
+// Module-local on purpose: Next 15's typed-routes check rejects any VALUE
+// export from a route.ts that isn't a handler/config field — an exported
+// helper here failed every Vercel build with "sha256Hex is not a valid
+// Route export field". Type-only exports are fine; value exports are not.
+function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(Buffer.from(bytes)).digest("hex");
 }
 
