@@ -233,6 +233,20 @@ export function appendRoomMessage(roomKey: string, msg: ChatMessageVM) {
   save(roomKey, state);
 }
 
+/** A sent message got its canonical server row — rewrite the stored copy's
+ *  id so the next reload's server merge dedupes instead of doubling it. */
+export function replaceRoomMessageId(
+  roomKey: string,
+  oldId: string,
+  newId: string
+) {
+  const state = loadRoomState(roomKey);
+  state.messages = state.messages.map((m) =>
+    m.id === oldId ? { ...m, id: newId } : m
+  );
+  save(roomKey, state);
+}
+
 export function setRoomPin(roomKey: string, id: string, pinned: boolean) {
   const state = loadRoomState(roomKey);
   state.pins[id] = pinned;

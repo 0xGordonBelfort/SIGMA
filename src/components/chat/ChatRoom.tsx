@@ -42,6 +42,7 @@ import {
   PinOff,
   Send,
   Trash2,
+  User,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -56,6 +57,7 @@ import {
   recordRoomHeart,
   recordRoomReaction,
   removeRoomMessage,
+  replaceRoomMessageId,
   seededHeartsFor,
   seedRoomHistory,
   setRoomLivePinHidden,
@@ -64,6 +66,14 @@ import {
   type ChatAuthorVM,
   type ChatMessageVM,
 } from "@/lib/chat/store";
+import {
+  fetchRoomMessages,
+  isServerMessageId,
+  moderateRoomMessage,
+  sendRoomMessage,
+  vmFromServerMessage,
+  type ServerRoomMessage,
+} from "@/lib/chat/serverSync";
 import { seedFrom } from "@/lib/communities/demo";
 import { REACTION_EMOJIS } from "@/components/post/ReactionButton";
 import { Radio } from "lucide-react";
@@ -570,6 +580,7 @@ export function ChatRoom({
   livePin,
   tokenPin,
   onLinkToken,
+  onViewProfile,
   announceRef,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
@@ -622,6 +633,9 @@ export function ChatRoom({
   };
   /** Adds "Link a Token" to the + menu (Frat rooms). */
   onLinkToken?: () => void;
+  /** Adds "View profile" to the + menu — routes to the room's profile
+   *  page (community /c/<mint>/profile, frat /sq/<id>/profile). */
+  onViewProfile?: () => void;
   /** Imperative system-announcement hook — the host writes
    *  announceRef.current?.("@you linked $TICK") after out-of-chat actions
    *  (token linking). Wired to the same post_system the join gate uses. */
@@ -663,6 +677,100 @@ export function ChatRoom({
     // The cast is stable per room; roomKey identifies the room.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomKey]);
+
+  // ── Server sync (founder vision 2026-08-27: real chat backend) ──
+  // Rooms the backend knows (real communities, server frats, market
+  // comments) fetch + poll /api/rooms/[roomKey]/messages and merge under
+  // the seeded/local layer; rooms it doesn't (demo cohort, benches) get
+  // one 4xx and stay purely local. Server rows are just more
+  // ChatMessageVMs — the room's visual grammar never changes.
+  const serverOkRef = useRef<boolean | null>(null);
+  const lastServerIdRef = useRef<string | null>(null);
+  const seenServerIdsRef = useRef<Set<string>>(new Set());
+
+  const mergeServerBatch = useCallback(
+    (batch: ServerRoomMessage[]) => {
+      if (batch.length === 0) return;
+      const local = loadRoomState(roomKey);
+      const newest = batch[batch.length - 1];
+      if (newest) lastServerIdRef.current = newest.id;
+      setMessages((prev) => {
+        const cur = prev ?? [];
+        const byId = new Map(cur.map((m) => [m.id, m] as const));
+        const fresh: ChatMessageVM[] = [];
+        for (const raw of batch) {
+          const dupe = seenServerIdsRef.current.has(raw.id) || byId.has(raw.id);
+          seenServerIdsRef.current.add(raw.id);
+          if (raw.deleted || dupe || local.removed[raw.id]) continue;
+          const vm = vmFromServerMessage(raw, viewerHandle);
+          if (local.banned.includes(vm.handle)) continue;
+          // Local pin overrides (this viewer un/re-pinned it) win over the
+          // server flag, matching the hydrate merge above.
+          if (local.pins[raw.id] !== undefined) vm.pinned = local.pins[raw.id];
+          fresh.push(vm);
+          byId.set(vm.id, vm);
+        }
+        if (fresh.length === 0) return cur;
+        // Resolve reply quotes now that the map holds both halves.
+        const resolved = fresh.map((vm) => {
+          const raw = batch.find((r) => r.id === vm.id);
+          const target = raw?.replyToId ? byId.get(raw.replyToId) : null;
+          return target
+            ? {
+                ...vm,
+                replyTo: {
+                  handle: target.handle,
+                  displayName: target.displayName,
+                  text: target.text,
+                },
+              }
+            : vm;
+        });
+        return [...cur, ...resolved].sort((a, b) => a.ts - b.ts);
+      });
+      // Server pins join the recency stack with their server timestamps.
+      setPinTimes((prev) => {
+        const out = { ...prev };
+        for (const raw of batch) {
+          if (raw.pinnedAt && local.pins[raw.id] === undefined) {
+            out[raw.id] = Date.parse(raw.pinnedAt) || Date.now();
+          }
+        }
+        return out;
+      });
+    },
+    // Setters are stable; local state is re-read per batch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [roomKey, viewerHandle]
+  );
+
+  useEffect(() => {
+    serverOkRef.current = null;
+    lastServerIdRef.current = null;
+    seenServerIdsRef.current = new Set();
+    let stop = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    (async () => {
+      const first = await fetchRoomMessages(roomKey);
+      if (stop) return;
+      if (!first) {
+        serverOkRef.current = false;
+        return;
+      }
+      serverOkRef.current = true;
+      mergeServerBatch(first.messages);
+      timer = setInterval(async () => {
+        // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
+        if (document.visibilityState !== "visible") return;
+        const inc = await fetchRoomMessages(roomKey, lastServerIdRef.current);
+        if (!stop && inc) mergeServerBatch(inc.messages);
+      }, 6000);
+    })();
+    return () => {
+      stop = true;
+      if (timer) clearInterval(timer);
+    };
+  }, [roomKey, mergeServerBatch]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
@@ -801,7 +909,8 @@ export function ChatRoom({
     (
       text: string,
       imageUrl?: string,
-      replyTo?: ChatMessageVM["replyTo"]
+      replyTo?: ChatMessageVM["replyTo"],
+      replyToId?: string | null
     ) => {
       const body = text.trim();
       if (body === "" && !imageUrl) return;
@@ -818,6 +927,30 @@ export function ChatRoom({
       };
       appendRoomMessage(roomKey, msg);
       setMessages((prev) => [...(prev ?? []), msg]);
+      // Server-backed rooms persist the send; the optimistic row swaps to
+      // the canonical server id so reloads and other devices dedupe. A
+      // failed send keeps the local row — parity with the offline layer.
+      if (serverOkRef.current) {
+        // blob: object URLs are page-lifetime (signed-out fallback) — the
+        // server copy would 404 for everyone; send text-only in that case.
+        const shippableImage =
+          imageUrl && !imageUrl.startsWith("blob:") ? imageUrl : null;
+        void sendRoomMessage(roomKey, {
+          body,
+          imageUrl: shippableImage,
+          replyToId:
+            replyToId && isServerMessageId(replyToId) ? replyToId : null,
+        }).then((sent) => {
+          if (!sent) return;
+          seenServerIdsRef.current.add(sent.id);
+          replaceRoomMessageId(roomKey, msg.id, sent.id);
+          setMessages((prev) =>
+            (prev ?? []).map((x) =>
+              x.id === msg.id ? { ...x, id: sent.id } : x
+            )
+          );
+        });
+      }
     },
     [roomKey]
   );
@@ -825,6 +958,11 @@ export function ChatRoom({
   const togglePin = useCallback(
     (m: ChatMessageVM) => {
       const next = !m.pinned;
+      // Admin pins on server rows persist for every viewer; local overlay
+      // stays the optimistic layer either way.
+      if (isAdmin && serverOkRef.current && isServerMessageId(m.id)) {
+        void moderateRoomMessage(roomKey, m.id, next ? "pin" : "unpin");
+      }
       setRoomPin(roomKey, m.id, next);
       setPinTimes((prev) => {
         const out = { ...prev };
@@ -838,7 +976,7 @@ export function ChatRoom({
       // A fresh pin becomes the bar's default (index 0 after the sort).
       if (next) setPinnedIdx(0);
     },
-    [roomKey]
+    [roomKey, isAdmin]
   );
 
   async function attachMeme(file: File) {
@@ -940,6 +1078,9 @@ export function ChatRoom({
   );
 
   const deleteMessage = (m: ChatMessageVM) => {
+    if (isAdmin && serverOkRef.current && isServerMessageId(m.id)) {
+      void moderateRoomMessage(roomKey, m.id, "delete");
+    }
     removeRoomMessage(roomKey, m.id);
     setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
     setOpenMenu(null);
@@ -1528,6 +1669,20 @@ export function ChatRoom({
                         Token
                       </button>
                     )}
+                    {onViewProfile && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          onViewProfile();
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        <User size={14} className="text-green-300" /> View
+                        Profile
+                      </button>
+                    )}
                   </div>
                 </>
               )}
@@ -1669,7 +1824,8 @@ export function ChatRoom({
                     displayName: replyTarget.displayName,
                     text: replyTarget.text || "📷 Image",
                   }
-                : undefined
+                : undefined,
+              replyTarget?.id ?? null
             );
             setDraft("");
             setReplyTarget(null);
