@@ -461,7 +461,7 @@ export function ShellTopBar({
   // added to remove, just relocated to the narrow layout. Both halves now go
   // through useDockOrModal, the platform primitive Badges, the Diamond
   // Leaderboard, Dex Boosts and Quick Buy already use: it owns the gate
-  // expression (>=1440px AND a dock route — AppShell's own condition, not a
+  // expression (>=1200px AND a dock route — AppShell's own condition, not a
   // looser lookalike), extend-before-override, identity-guarded release,
   // pathname cleanup and unmount cleanup, and it exposes `modalOpen` so the
   // fallback needs no second piece of state next to the first.

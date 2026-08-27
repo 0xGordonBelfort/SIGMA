@@ -17,7 +17,7 @@
 // DOCK_MODULE_IDS staying in lockstep.
 //
 // The conditional lives at the CALL SITE (LeftSidebar), not here:
-// the dock column only exists at >=1440px on a dock route, so
+// the dock column only exists at >=1200px (DOCK_MIN_WIDTH_PX) on a dock route, so
 // everywhere else the same click still opens <MaxAIModal />. This
 // component is only ever mounted where a dock column exists.
 //

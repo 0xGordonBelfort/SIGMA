@@ -864,7 +864,7 @@ export function NewStreamPage() {
    *
    *  Surface choice is the same rule those call sites use, read from the one
    *  source of truth: `dockSlotEl` is non-null exactly when AppShell has a dock
-   *  column mounted (≥1440px on a dock route), so "dock when a dock column
+   *  column mounted (≥1200px on a dock route), so "dock when a dock column
    *  exists, modal otherwise". The controller re-checks it anyway — a "dock"
    *  home with no slot degrades to the modal rather than stranding the room
    *  over a column that isn't there.

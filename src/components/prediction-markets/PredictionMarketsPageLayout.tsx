@@ -28,6 +28,7 @@ import { useRouter } from "next/navigation";
 import { Plus, Search, TrendingUp, X } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import {
+  DOCK_MIN_WIDTH_PX,
   useDockGridFourCol,
   useDockUx,
   useWideDesktop,
@@ -271,7 +272,7 @@ export function PredictionMarketsPageLayout({
   // Pre-Sales grids — the founder asked for the tiers on the cue card
   // grids plural, and this embed is one of them.
   const dockFourCol = useDockGridFourCol();
-  // ── SUB-1440 FALLBACK IS THE SAME SEMI TICKET, IN A MODAL ──
+  // ── SUB-1200 (NO-DOCK) FALLBACK IS THE SAME SEMI TICKET, IN A MODAL ──
   // Founder 2026-08-24: the semi-expanded modal is THE prediction
   // experience on ALL desktop widths — never a switch to the full
   // MarketViewV2 just because the dock column has nowhere to render.
@@ -293,7 +294,7 @@ export function PredictionMarketsPageLayout({
     (id: string) => {
       const dockable =
         typeof window !== "undefined" &&
-        window.matchMedia("(min-width: 1440px)").matches;
+        window.matchMedia(`(min-width: ${DOCK_MIN_WIDTH_PX}px)`).matches;
       if (dockable) {
         setModalSemiId(null);
         setDockSemiId(id);
@@ -582,7 +583,7 @@ export function PredictionMarketsPageLayout({
             // openMarketSemi puts it in the dock column when one can
             // render, in the TakeoverModalShell below that. Never the
             // full MarketViewV2 (predictions are semi-only; the old
-            // sub-1440 V2 fallback is gone). Standalone (!wide, the dev
+            // sub-1200 V2 fallback is gone). Standalone (!wide, the dev
             // preview mount) keeps its direct V2 landing.
             if (wide) {
               openMarketSemi(m.id);
@@ -725,7 +726,7 @@ export function PredictionMarketsPageLayout({
           hidePaper={wide}
         />
       )}
-      {/* Sub-1440 semi ticket — the SAME redesigned modal the dock
+      {/* Sub-1200 semi ticket — the SAME redesigned modal the dock
           mounts, in the token flow's TakeoverModalShell (founder
           2026-08-24: the semi is the experience on all desktop widths;
           the shell clamps to the viewport and the ticket scales inside). */}

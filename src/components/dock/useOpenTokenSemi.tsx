@@ -7,7 +7,7 @@
 // One hook, both branches of the platform rule:
 //   • dock column available → the in-dock semi-expanded ticket
 //     (DockTakeoverFrame + DockTokenSemiView — the Terminal/feed-grid flow)
-//   • no dock (below 1440px, off-dock routes) → the SAME ticket inside
+//   • no dock (below 1200px, off-dock routes) → the SAME ticket inside
 //     TakeoverModalShell, portalled to <body>
 // Expand from either branch routes to /trade-view-v2/[mint], which since
 // the 2026-08-10 resolver change never 404s a plausible mint.

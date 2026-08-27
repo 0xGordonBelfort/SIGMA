@@ -55,7 +55,11 @@ import {
   Users,
 } from "lucide-react";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
-import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
+import {
+  DOCK_MIN_WIDTH_PX,
+  useDockUx,
+  useWideDesktop,
+} from "@/components/dock/DockUxContext";
 import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
@@ -868,7 +872,7 @@ export function LaunchpadPageLayout({
     setDockExtended: setDockExtendedUx,
     setHiddenDockModules,
   } = useDockUx();
-  // The dock column only mounts at >=1440px — below that a cue-card click
+  // The dock column only mounts at >=1200px (DOCK_MIN_WIDTH_PX) — below that a cue-card click
   // must fall back to the V2 trade view instead of populating a column
   // that isn't there (useDockOrModal's principle: never do nothing).
   const wideDesktop = useWideDesktop();
@@ -930,9 +934,9 @@ export function LaunchpadPageLayout({
     [openRoom]
   );
 
-  // ── SUB-1440 SEMI TICKET, IN A MODAL ──
+  // ── SUB-1200 SEMI TICKET, IN A MODAL ──
   // Founder 2026-08-24: the semi-expanded ticket is THE experience on
-  // ALL desktop widths — no dock column below 1440px used to mean the
+  // ALL desktop widths — no dock column below the dock gate used to mean the
   // cue-tab click fell through to the full in-page V2 trade view. It
   // now mounts the SAME DockTokenSemiView in TakeoverModalShell (the
   // useOpenTokenSemi fallback: shell clamps to 90dvh/560px, the ticket
@@ -1479,7 +1483,7 @@ export function LaunchpadPageLayout({
           // semantics (LiveRoomHost overlays the dock column; the module
           // stack hides behind it; the controller falls back to the
           // modal surface when no dock column is visible, e.g. board
-          // tabs or sub-1440px). Was: router.push to the legacy
+          // tabs or sub-1200px). Was: router.push to the legacy
           // /streams/<id> page.
           onJoin={(room) => {
             setSpacesOpen(false);
@@ -1746,7 +1750,7 @@ export function LaunchpadPageLayout({
                 // view is the semi-view's ⤢ Expand.
                 onOpenLaunch={(l) => {
                   // Founder 2026-08-24: the semi ticket on EVERY desktop
-                  // width. No dock column below 1440px → the SAME ticket
+                  // width. No dock column below 1200px → the SAME ticket
                   // mounts in the TakeoverModalShell instead (never the
                   // full V2 — that stays the ticket's own ⤢ Expand).
                   // matchMedia read synchronously: useWideDesktop() seeds
@@ -1754,7 +1758,7 @@ export function LaunchpadPageLayout({
                   // misroute a first-paint click on a wide screen.
                   const dockable =
                     typeof window !== "undefined" &&
-                    window.matchMedia("(min-width: 1440px)").matches;
+                    window.matchMedia(`(min-width: ${DOCK_MIN_WIDTH_PX}px)`).matches;
                   if (!dockable) {
                     setSemiModalLaunch(l);
                     return;
@@ -1769,7 +1773,7 @@ export function LaunchpadPageLayout({
         </div>
       )}
 
-      {/* Sub-1440 semi ticket — the SAME DockTokenSemiView the dock
+      {/* Sub-1200 semi ticket — the SAME DockTokenSemiView the dock
           override mounts, in the token flow's TakeoverModalShell
           (founder 2026-08-24: the semi is the experience on all desktop
           widths). ⤢ Expand remains the one road to the full V2. */}

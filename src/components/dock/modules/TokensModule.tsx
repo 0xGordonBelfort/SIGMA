@@ -76,7 +76,7 @@ export function TokensModule() {
       ? `/launchpad?tab=dex&v2=${launch.mint}`
       : tokenHref(launch.mint);
     if (!dockAvailable) {
-      // No dock column (below 1440 / undocked page) — never do nothing.
+      // No dock column (below 1200 / undocked page) — never do nothing.
       router.push(expandHref, { scroll: false });
       return;
     }

@@ -198,7 +198,7 @@ export function LeftSidebar({
   // Founder direction: "Clicking Max AI in the left navigation should
   // populate the docking station for review and iteration." That is
   // CONDITIONAL, exactly like item 12's Go Live rule: the dock column
-  // only exists at >=1440px on a dock route (or a page that registered
+  // only exists at >=1200px on a dock route (or a page that registered
   // pageDock) — the same gate AppShell uses to mount the column at all.
   // Anywhere else there is nothing to populate, so the click still opens
   // the overlay it always did. The one thing it must never do is
@@ -225,8 +225,9 @@ export function LeftSidebar({
       return false; // private mode — session-only default
     }
   });
-  // Collapse at <=1440 INCLUSIVE (own query, not useWideDesktop's
-  // min-width:1440): a fullscreen 13" MacBook viewport is exactly 1440,
+  // Collapse at <=1440 INCLUSIVE (own query — useWideDesktop moved to
+  // min-width:1200 for the dock, but this collapse threshold stays at
+  // 1441 by founder order): a fullscreen 13" MacBook viewport is exactly 1440,
   // and that's the device this exists for — at 1440 with the 288px rail
   // the DEX row can't fit, with the 76px rail it does.
   // useSyncExternalStore, not useState+mount-effect: the snapshot is read
@@ -1022,7 +1023,7 @@ function CreateMenu() {
  *  [Authorized frozen-nav exception — this tile's Link→button swap only.] */
 function OrganizationsIconButton({ pathname }: { pathname: string }) {
   // ORB-TO-DOCK, the platform rule: the storefront takes over the Docking
-  // Station where one exists (>=1440px on a dock route) and falls back to
+  // Station where one exists (>=1200px on a dock route) and falls back to
   // the floating modal everywhere else. Same hook the Callout board in this
   // very file already uses, so calling it from this subtree is proven safe.
   const badges = useBadgesLauncher();

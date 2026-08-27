@@ -11,11 +11,11 @@
 //
 // Click behavior splits on whether a Docking Station can actually be
 // on screen:
-//   • Dock-capable (a dock page viewed ≥1440px, where DockColumn
+//   • Dock-capable (a dock page viewed ≥1200px, where DockColumn
 //     renders) — the orb TOGGLES the dock: retracts the column toward
 //     itself, extends it back (DockUxContext).
 //   • Everywhere else — dock-less pages, or a dock page on a viewport
-//     under 1440px where the column is CSS-hidden — the orb falls back
+//     under 1200px where the column is CSS-hidden — the orb falls back
 //     to its native job and opens the Max AI modal.
 
 import { useState } from "react";
@@ -49,7 +49,7 @@ export function MaxShellOrb({
   const { dockExtended, toggleDock, pageDock } = useDockUx();
   const [maxOpen, setMaxOpen] = useState(false);
 
-  // Same ≥1440px gate as DockColumn — the dock column only exists there;
+  // Same ≥1200px gate as DockColumn — the dock column only exists there;
   // below it the orb reverts to opening Max.
   const wideDesktop = useWideDesktop();
   const togglesDock = (dockCapable || pageDock) && wideDesktop;

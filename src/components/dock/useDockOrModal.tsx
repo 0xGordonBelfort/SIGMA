@@ -14,7 +14,7 @@
 //
 // 1. THE GATE. `dockAvailable = wideDesktop && (isDockPath || pageDock)` is
 //    the EXACT expression AppShell's DockColumn uses to decide whether to
-//    mount the column at all (AppShell.tsx: `hidden min-[1440px]:block` +
+//    mount the column at all (AppShell.tsx: `hidden min-[1200px]:block` +
 //    `routeDock || pageDock`). Any looser test and the button sets an
 //    override into a column that does not exist — a dead click. The orb IS
 //    that column's toggle, so "the orb is present" and "the dock column can
@@ -43,7 +43,7 @@
 //    close callback only touches context setters), but nothing else would
 //    ever clear it. Identity-guarded, so it can't evict a successor.
 //
-// 6. THE MODAL FALLBACK. Below 1440px, or off a dock route, there is no
+// 6. THE MODAL FALLBACK. Below 1200px, or off a dock route, there is no
 //    column to populate — so the same click opens the surface's modal. The
 //    one thing it must never do is nothing. `modalOpen` lives here so call
 //    sites don't hand-roll a second piece of state next to the first.
@@ -82,7 +82,7 @@ import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 
 export interface DockOrModalSurface {
   /** True when a Docking Station column can exist here (the orb is
-   *  present): ≥1440px AND a dock route (or a page that registered
+   *  present): ≥1200px AND a dock route (or a page that registered
    *  pageDock). The same expression AppShell gates the column on. */
   dockAvailable: boolean;
   /** True while the dock is showing OUR takeover (not another surface's). */
@@ -362,7 +362,7 @@ export function TakeoverModalShell({
   // NOT a live bug today, and the comment should not pretend otherwise:
   // below 1024px none of these triggers is reachable either (the rail is
   // gone, and the drawer's AccountSwitcherFooter renders its search row
-  // instead of the diamond bar), so the fallback's real range is 1024–1440.
+  // instead of the diamond bar), so the fallback's real range is 1024–1200.
   // The portal is here so that stays true by construction — the moment any
   // trigger appears in the mobile drawer, or a caller mounts this shell from
   // another conditionally-hidden container, the fallback keeps working

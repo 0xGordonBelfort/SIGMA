@@ -74,7 +74,7 @@ export function TerminalQCardGrid({
   const registerFlip = useGridFlip(vms.map((v) => v.mint));
   // Round 35 (item 4): the DOCK drives the column drop (the r29 slide-out
   // rail is gone from these tabs) — the narrower grid while the dock
-  // column is present (pageDock, ≥1440px) AND extended; 5/row when
+  // column is present (pageDock, ≥1200px) AND extended; 5/row when
   // retracted.
   const { dockExtended, pageDock } = useDockUx();
   const wideDesktop = useWideDesktop();

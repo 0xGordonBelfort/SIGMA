@@ -36,7 +36,7 @@
 //     MINIMIZES the room to its floating bubble (never closes it — the space
 //     keeps running) and routes straight to the full expanded trading view.
 // Both halves of that condition are answered by useHandOffLiveRoom(), which
-// returns true only when it actually had a room to hand off. Below 1440px
+// returns true only when it actually had a room to hand off. Below 1200px
 // (no dock column exists at all) the tap routes, same as it always did.
 //
 // WHAT IT REUSES (nothing here is a re-implementation):
@@ -486,7 +486,7 @@ export function CreatorTokenTimelineList({
   //   1. onOpenToken — a caller that states where a tap goes owns it wholly.
   //   2. the FULL trading view — because a live room was occupying the dock
   //      (we just handed it off to the bubble) or because there is no dock
-  //      column here at all (< 1440px, or an off-dock route).
+  //      column here at all (< 1200px, or an off-dock route).
   //   3. the SEMI-EXPANDED ticket in the Docking Station — the default on
   //      the Creators grid, and the only branch that does NOT navigate.
   // Timeline rows always take (1)/(2): the wide row predates the dock rule

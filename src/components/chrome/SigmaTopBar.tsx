@@ -511,7 +511,7 @@ export function SigmaTopBar({
   // ── ⚡ Trade Settings: the orb rule ──────────────────────────────────
   // Same rule as Go Live (item 12), Max AI (item 14), the Diamond
   // Leaderboard and the gold-Σ Dex Boosts: POPULATE THE DOCKING STATION
-  // when the orb is present (>=1440px AND a dock route / pageDock), fall
+  // when the orb is present (>=1200px AND a dock route / pageDock), fall
   // back to a MODAL when it is not. The gate, extend-before-override
   // ordering, identity-guarded release, pathname + unmount cleanup and the
   // modal state all live in useDockOrModal — do not hand-roll them here.

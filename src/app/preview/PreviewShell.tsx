@@ -58,7 +58,7 @@ function parseView(raw: string | null): PreviewView {
  *
  * Go Live follows the platform rule: populate the Docking Station when the
  * orb is there, fall back to its OWN MODAL when it is not. Reviewing the
- * second half used to mean dragging the window under 1440px — at which point
+ * second half used to mean dragging the window under the dock breakpoint (now 1200px) — at which point
  * the dock, the carousel and the fixed-pane layout all change too, so you
  * were never comparing like with like.
  *
@@ -626,7 +626,7 @@ function SpacesPreview() {
 
           <BenchPanel
             title="B · Docking Station module — 520px, density “dock”"
-            subtitle="The REAL LiveSpacesBubbleList inside the dock's panel chrome (the column only mounts at ≥1440px). Six rooms fit where the old two-up card grid showed two. Badges here show the grammar for when /api/streams/live starts returning them."
+            subtitle="The REAL LiveSpacesBubbleList inside the dock's panel chrome (the column only mounts at ≥1200px). Six rooms fit where the old two-up card grid showed two. Badges here show the grammar for when /api/streams/live starts returning them."
             footer={reviewBar("dock")}
           >
             <div className="w-[520px] overflow-hidden rounded-2xl border border-ink-700 bg-ink-900/60 backdrop-blur-sm">

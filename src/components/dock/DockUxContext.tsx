@@ -128,12 +128,22 @@ export function useDockUx(): DockUxValue {
   return useContext(DockUxCtx) ?? NO_PROVIDER_FALLBACK;
 }
 
-/** Shared ≥1440px gate — the breakpoint where the dock column exists.
+/** The breakpoint where the dock column exists. Founder 2026-08-27: the
+ *  Docking Station must be reachable on ANY desktop/laptop down to a
+ *  13" MacBook Pro (1280 logical) — layout shrinks (nav collapses to
+ *  76px, main column narrows) rather than dropping the dock; only
+ *  mobile (designed last) goes dockless. Fit math: 76 nav + 544 dock
+ *  leaves ≥580px for the main column at this floor.
+ *  ⚠️ CSS twins live in AppShell (`min-[1200px]:` on the dock column +
+ *  main-column cap) — change them in lockstep with this constant. */
+export const DOCK_MIN_WIDTH_PX = 1200;
+
+/** Shared dock-breakpoint gate (≥1200px — see DOCK_MIN_WIDTH_PX).
  *  Used by DockColumn, the orb, and the cue grids' 4/5-per-row budget. */
 export function useWideDesktop(): boolean {
   const [wide, setWide] = useState(false);
   useEffect(() => {
-    const mql = window.matchMedia("(min-width: 1440px)");
+    const mql = window.matchMedia(`(min-width: ${DOCK_MIN_WIDTH_PX}px)`);
     setWide(mql.matches);
     const onChange = (e: MediaQueryListEvent) => setWide(e.matches);
     mql.addEventListener("change", onChange);
@@ -167,7 +177,8 @@ export function useWideDesktop(): boolean {
  *  still legal-size). Below it three cards are always the wider tile:
  *  137px @1440, 217px @1680, 254px @1792, 273px @1849 — and from ~1584
  *  up they clear 184.6px, which is what the ALREADY-SHIPPED dock-closed
- *  5-col layout yields at the dock's own minimum viewport (1440), i.e.
+ *  5-col layout yields at 1440 (the dock minimum when this was measured;
+ *  the gate is DOCK_MIN_WIDTH_PX = 1200 now), i.e.
  *  the narrowest card width already accepted in production.
  *
  *  ⚠️ This number is duplicated as the literal `min-[1850px]:` inside

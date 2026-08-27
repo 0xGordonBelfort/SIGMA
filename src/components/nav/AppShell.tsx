@@ -351,9 +351,9 @@ export function AppShell({
             EXACTLY 520px (w-[544px] minus p-4/pl-2) so a docked
             live-room surface matches the phone-frame width used
             everywhere else. Sticky + self-scrolling, independent of
-            the main column. Hidden below 1440px — at that width the
+            the main column. Hidden below 1200px (DOCK_MIN_WIDTH_PX) — below that the
             page renders exactly as today (no mobile work here).
-            1440 = 288px nav + ≥576px main content + this column.
+            1200 ≈ 76px collapsed nav + ≥580px main content + this column (the nav rides collapsed through the 1200–1440 band).
             Round 35 (item 4): always mounted — it renders null unless
             the ROUTE is a dock page OR the current PAGE requested the
             column via DockUxContext (the Terminal's cue tabs). */}
@@ -442,7 +442,7 @@ export function AppShell({
         />
 
         {/* Round 33 (items 3-6): Max's orb floats top-right in the
-            header gap band on EVERY page. On dock pages (≥1440px) it
+            header gap band on EVERY page. On dock pages (≥1200px) it
             toggles the Docking Station; everywhere else it opens the
             Max AI modal — its native job. */}
         <MaxShellOrb dockCapable={isDockPage} />
@@ -473,7 +473,7 @@ function MainColumn({
   suppressMobileTopBar: boolean;
   showFollowFounderPrompt?: boolean;
   /** Dock pages cap the content at an X-like reading width once the
-   *  520px Docking Station column is visible (≥1440px) — the full-
+   *  520px Docking Station column is visible (≥1200px) — the full-
    *  width feed read as too stretched next to the dock. Non-dock
    *  pages render exactly as before. */
   isDockPage?: boolean;
@@ -528,7 +528,7 @@ function MainColumn({
           instead of stopping at the dock border. */}
       {isDockPage ? (
         // Neutral wrapper: full width below the dock breakpoint (so
-        // sub-1440px rendering is unchanged), centered reading column
+        // sub-1200px rendering is unchanged), centered reading column
         // beside the dock above it. Keep the breakpoint in sync with
         // the dock <aside> in AppShell. On fixed-panes pages it joins
         // the height chain so the page content can flex against it.
@@ -540,7 +540,7 @@ function MainColumn({
             // founder 2026-08-18) keeps the whole band — dock closed means
             // truly full width, dock open just slides them left.
             !isFullWidthDockPath(bannerPathname ?? "") &&
-              "min-[1440px]:max-w-[680px] min-[1440px]:mx-auto",
+              "min-[1200px]:max-w-[680px] min-[1200px]:mx-auto",
             fixedPanes && "lg:flex-1 lg:min-h-0 lg:flex lg:flex-col"
           )}
         >
@@ -554,9 +554,9 @@ function MainColumn({
 }
 
 /** The Docking Station column. The <aside> always renders on dock
- *  pages (CSS-hidden below 1440px) so the three-column layout is
+ *  pages (CSS-hidden below 1200px) so the three-column layout is
  *  stable from first paint, but DockStation itself only mounts once
- *  the viewport is actually wide enough — sub-1440px visitors never
+ *  the viewport is actually wide enough — sub-1200px visitors never
  *  download the dock module chunk or fetch /api/me/dock. */
 export function DockColumn({
   routeDock = false,
@@ -566,14 +566,15 @@ export function DockColumn({
    *  35 — the Terminal's cue tabs); either flag mounts it. */
   routeDock?: boolean;
 }) {
-  // Shared ≥1440px gate (was a local matchMedia — round 35 DRY).
+  // Shared dock-breakpoint gate (was a local matchMedia — round 35 DRY;
+  // ≥1200px since founder 2026-08-27, see DOCK_MIN_WIDTH_PX).
   const wideDesktop = useWideDesktop();
   const asideRef = useRef<HTMLElement | null>(null);
   const { registerDockSlot, roomId, surface } = useLiveRoom();
   const { dockExtended, pageDock, dockOverride } = useDockUx();
   const showColumn = routeDock || pageDock;
   // Register this column as the "open-in-dock" surface target — but only while
-  // the dock is actually visible (≥1440px + mounted). When it isn't, the
+  // the dock is actually visible (≥1200px + mounted). When it isn't, the
   // controller falls back to the modal surface so a docked room is never
   // stranded.
   useEffect(() => {
@@ -615,7 +616,7 @@ export function DockColumn({
       // the whole feed reflow on join. It stays the full 544px and
       // LiveRoomHost centers the height-scaled room inside it.
       className={cn(
-        "hidden min-[1440px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-hidden",
+        "hidden min-[1200px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-hidden",
         "transition-[width] duration-300 ease-out",
         showExtended ? "w-[544px]" : "w-0"
       )}

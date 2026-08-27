@@ -19,7 +19,7 @@
 //
 // ── Round 40 (item 15) — partial-view redesign ────────────────────────
 // The dock shell is a fixed 520px (p-3 → ~496px of content) and only
-// mounts at ≥1440px, so this view is a NARROW COLUMN, not a page. The
+// mounts at ≥1200px (DOCK_MIN_WIDTH_PX), so this view is a NARROW COLUMN, not a page. The
 // v2 stack (identity bubble + 3 bordered stat boxes + control-less
 // chart + panel) spent ~140px on chrome before the chart even started
 // and gave the user no way to change the window. This pass:
@@ -113,7 +113,7 @@
 // THE NUMBER THAT MATTERS, and the one rounds 41/42 were sized against
 // wrongly: the shell is `min(910px, 100vh - 92px)`, so the usable inner
 // box is 876px on a 1680×1000 screen but only 776px on a 1440×900 one —
-// and 1440px is the width at which the dock first mounts at all. Measured
+// — 1440×900 was the smallest dock screen when these were measured (the gate is 1200 now). Measured
 // at HEAD (172663c), against 776px:
 //     Predictions  939  (+163)   Creators  931  (+155)   Pre-Sales  874 (+98)
 // All three scrolled on the smaller of the two real dock sizes; two of
@@ -486,8 +486,8 @@ const DockThesisPeek = dynamic(
  *  ── Round 43 (the no-scroll pass) ───────────────────────────────────
  *  This was 200px, which was sized against the 910px shell — i.e. against
  *  a 1002px-tall viewport. The dock's real height is
- *  `min(910px, 100vh - 92px)`, so on a 1440×900 Mac (the SMALLEST screen
- *  the dock mounts on at all, since it is gated at ≥1440px) the shell is
+ *  `min(910px, 100vh - 92px)`, so on a 1440×900 Mac (the smallest DOCK screen at measurement time —
+ *  the gate has since dropped to ≥1200px, where 100vh−92 clamps harder) the shell is
  *  800px and the usable inner box is 776px, not 884px. Measured at HEAD,
  *  the Creators view was 931px tall there — 155px of overflow, i.e. the
  *  parallax scroll the founder is complaining about.

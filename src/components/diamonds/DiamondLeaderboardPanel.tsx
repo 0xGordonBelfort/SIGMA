@@ -301,7 +301,7 @@ export function DiamondLeaderboardPanel() {
 /* ─── The modal presentation ──────────────────────────────────────────── */
 
 /** Fallback shell for every surface WITHOUT a Docking Station column
- *  (< 1440px, or a non-dock route): the same panel in the app's desktop
+ *  (< 1200px, or a non-dock route): the same panel in the app's desktop
  *  modal recipe. Renders nothing while closed, so the panel's fetch only
  *  fires when it is actually shown.
  *
