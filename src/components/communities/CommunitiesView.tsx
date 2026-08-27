@@ -17,7 +17,6 @@ import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { LivePill } from "@/components/streams/LivePill";
-import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 import { CreatorRow } from "@/components/cuecards/CreatorRow";
@@ -33,26 +32,33 @@ import {
   demoFrats,
   type FratVM,
 } from "@/lib/frats/demo";
-import { loadFratMembersMap, loadLocalFrats } from "@/lib/frats/store";
+import {
+  fetchServerFrats,
+  loadFratMembersMap,
+  loadLocalFrats,
+} from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
-import { CommunityReactions, type HeartTapRects } from "./CommunityReactions";
-import styles from "./CommunitiesView.module.css";
+import type { HeartTapRects } from "./CommunityReactions";
 
-// Communities discovery (/communities) — the locked v9 redesign (rev 3):
-// the app's token-page top bar (CommunitiesTopBar: back · global search
-// (⌘K) · clipboard · Live Spaces cluster), TRENDING NOW auto-rotating
-// marquee of 200px art tiles with hover reveal, gate-pill/filter/sort
-// controls (the grid filter lives HERE, not in the top bar), the borderless
-// auto-fill grid (1:1 art + spark overlay + identity rows + ◆/members/♥
-// metrics), and the right-rail "Top Communities" leaderboard (all-real
-// market-cap data) that morphs into a horizontal snap carousel above the
-// grid under 1080px. Heart taps ride the shared useCardEngagement store —
-// the app-wide DiamondRewards bus, the CueHeart ledger and the standard
-// once-per-hour per-community cooldown. Every community surface routes to
-// the community PROFILE (/c/[mint]) — never a chart or trading view; only
-// creator avatars/@handles route to /profile.
+// Communities discovery (/communities) — the current unified-hub layout:
+// segmented Communities | Frats page tabs + the always-visible Create CTA
+// (chrome comes from the shell-level SigmaTopBar, not a page top bar), the
+// platform-standard PageRailAlternator Trending ⇄ Dex Boost carousel above
+// both tabs, then per-tab bodies — Frats mounts SyndicatesBoard; Communities
+// renders the ALL COMMUNITIES head, gate-pill/search/sort controls (the grid
+// filter lives HERE, the top bar's search is app-wide), a fixed-ceiling
+// 1/2/3/4-column grid of CommunityGridCards (the exact Creator Token cue-card
+// grammar: 1:1 art + spark overlay + identity rows + ♥/◆ metrics), and the
+// right-rail "Top Communities" leaderboard (all-real market-cap data) that
+// morphs into a horizontal snap carousel above the grid under 1080px — or
+// moves into the Docking Station while the dock is open. Heart taps ride the
+// shared useCardEngagement store — the app-wide DiamondRewards bus, the
+// CueHeart ledger and the standard once-per-hour per-community cooldown.
+// Every community surface routes to the community PROFILE (/c/[mint]) —
+// never a chart or trading view; only creator avatars/@handles route to
+// /profile.
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
@@ -219,7 +225,7 @@ export function CommunitiesView({
 
   const peekGatedChart = (c: CommunityCardVM, e: React.MouseEvent) => {
     if (!c.gated) return; // open community → the room docks its own chart
-    if (!wideDesktop) return; // no dock below 1440 — fall through to the gate wall
+    if (!wideDesktop) return; // no dock below 1200 — fall through to the gate wall
     // Second click on the card whose chart is ALREADY docked → enter (the
     // founder's post-buy path: the server gate decides at /c/[mint]).
     if (dockChartMint === c.mint) return;
@@ -248,6 +254,19 @@ export function CommunitiesView({
     setLocalFrats(loadLocalFrats());
     setRosterOverlay(loadFratMembersMap());
   }, []);
+  // Server frats (POST /api/frats era) — fetched once after hydration,
+  // non-blocking: the board paints local/demo rows immediately and the
+  // server rows merge in when they land ([] on any failure).
+  const [serverFrats, setServerFrats] = useState<FratVM[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void fetchServerFrats().then((rows) => {
+      if (alive && rows.length > 0) setServerFrats(rows);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
   // ── The unified board list (founder 2026-08-18: Frats are THE
   //    category — ALL frats board and accumulate P&L). Sources merge in
   //    precedence order: local creations (both eras' stores) over the
@@ -255,6 +274,9 @@ export function CommunitiesView({
   //    Syndicates-era design, so rows travel in its shape.
   const allBoardFrats = useMemo(() => {
     const rows: SyndicateVM[] = [
+      // Server rows FIRST — the authoritative /api/frats copy wins the
+      // first-id-wins dedupe over its own localStorage mirror.
+      ...serverFrats.map(boardRowFromFrat),
       ...localSyndicates,
       ...localFrats.map(boardRowFromFrat),
       ...(syndicates ?? demoSyndicates()),
@@ -280,7 +302,7 @@ export function CommunitiesView({
             }
           : r
       );
-  }, [syndicates, localSyndicates, localFrats, rosterOverlay]);
+  }, [syndicates, serverFrats, localSyndicates, localFrats, rosterOverlay]);
 
   const handleFratCreated = (s: FratVM) => {
     setLocalFrats((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);
@@ -415,14 +437,13 @@ export function CommunitiesView({
       />
 
       <div className="relative">
-        {/* ── Round 24 SUPERSESSION: the locked CommunitiesTopBar is GONE
-               from this page — the platform-standard SigmaTopBar now mounts
-               ONCE at the shell (AppShell / the preview shells) for every
-               route, per the header-rollout directive. Its behaviors map:
-               search → /search (base bar Enter), clipboard → the ⭐
+        {/* ── Round 24 SUPERSESSION: this page renders no top bar of its
+               own — the platform-standard SigmaTopBar mounts ONCE at the
+               shell (AppShell / the preview shells) for every route, per
+               the header-rollout directive. The old page bar's behaviors
+               map: search → /search (base bar Enter), clipboard → the ⭐
                dropdown reads the same store, Live Spaces/Go Live → base
-               wiring. CommunitiesTopBar itself still exists for the
-               ?token= trading view. ──────────────────────────────────── */}
+               wiring. ────────────────────────────────────────────────── */}
 
         {/* ── Page tabs — Communities | Syndicates — + the Create CTA.
                Segmented pill per the hub standard (DiamondMarketTabs
@@ -657,7 +678,7 @@ export function CommunitiesView({
         )}
       </div>
 
-      {/* Create — the dock hosts the flow on wide screens; below 1440px
+      {/* Create — the dock hosts the flow on wide screens; below 1200px
           (or without a dock provider) the SAME panel renders as a
           centered sheet so the flow is identical everywhere. */}
       {createOpen && !canDock && (
@@ -772,115 +793,6 @@ function TopCommunitiesPanel({
         })}
       </ol>
     </section>
-  );
-}
-
-// ── Trending tile ──────────────────────────────────────────────────────
-function TrendingTile({
-  c,
-  hearts,
-  diamonds,
-  hearted,
-  onHeart,
-  ghost = false,
-}: {
-  c: CommunityCardVM;
-  hearts: number;
-  diamonds: number;
-  hearted: boolean;
-  onHeart: (mint: string, rects: HeartTapRects) => void;
-  /** Marquee duplicate copy: out of the tab order (its parent is
-   *  aria-hidden) but still hoverable/clickable mid-loop. */
-  ghost?: boolean;
-}) {
-  return (
-    <div
-      className={cn(
-        "group relative h-[200px] w-[200px] shrink-0 overflow-hidden rounded-xl border border-ink-700 bg-black transition-all duration-200 ease-out will-change-transform max-[720px]:h-[170px] max-[720px]:w-[170px]",
-        "hover:-translate-y-[5px] hover:border-green-400/50 hover:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85),0_0_22px_-6px_rgba(74,222,128,0.25)]",
-        "focus-within:-translate-y-[5px] focus-within:border-green-400/50",
-        styles.sweepHost
-      )}
-    >
-      {/* Art (zooms on hover) */}
-      <div className="absolute inset-0 transition-transform duration-300 ease-out group-hover:scale-[1.06]">
-        <CommunityArt
-          ticker={c.ticker}
-          motif={c.motif}
-          hue={c.hue}
-          imageUrl={c.imageUrl}
-          tag="tile"
-        />
-      </div>
-      <div className={styles.sweep} aria-hidden />
-
-      {/* Whole-tile navigation → the community PROFILE /c/[mint] (gate wall
-          renders server-side). */}
-      <Link
-        href={`/c/${c.mint}`}
-        aria-label={`${c.name} community`}
-        tabIndex={ghost ? -1 : undefined}
-        className="absolute inset-0 z-[1] focus-visible:outline-none"
-      />
-
-      {/* Resting overlays: rank chip + LIVE pill ONLY (fade out on hover). */}
-      <span
-        className="pointer-events-none absolute left-2 top-2 z-[2] font-mono text-[11px] font-bold tracking-widest text-green-300 transition-opacity duration-200 group-hover:opacity-0"
-        style={{ textShadow: "0 0 8px rgba(74,222,128,0.6)" }}
-      >
-        #{c.rank}
-      </span>
-      {c.live && (
-        <LivePill className="pointer-events-none absolute right-2 top-2 z-[2] transition-opacity duration-200 group-hover:opacity-0" />
-      )}
-
-      {/* Hover / focus-within reveal */}
-      <div
-        className="pointer-events-none absolute inset-0 z-[2] flex flex-col justify-between p-2.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:opacity-100"
-        style={{
-          background:
-            "linear-gradient(to bottom,rgba(0,0,0,.78),rgba(0,0,0,.15) 34%,rgba(0,0,0,.2) 60%,rgba(0,0,0,.86))",
-        }}
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            className="min-w-0 truncate text-[13px] font-extrabold leading-tight tracking-tight text-white"
-            style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
-          >
-            {c.name}
-          </span>
-          {c.badges.length > 0 && <BadgeRow badges={c.badges} size={13} max={2} />}
-          <span className="flex-1" />
-          <span
-            className="shrink-0 text-[11px] font-extrabold text-ink-300"
-            style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
-          >
-            ${c.ticker}
-          </span>
-        </div>
-        <div>
-          <div className="text-[11.5px] font-bold tabular-nums text-ink-300">
-            <span className="text-green-300" style={MC_GLOW}>
-              {formatUsdCompact(c.marketCapUsd)}
-            </span>{" "}
-            <span className="font-semibold text-ink-400">MC · </span>
-            {formatCount(c.memberCount)}{" "}
-            <span className="font-semibold text-ink-400">members</span>
-          </div>
-          <CommunityReactions
-            mint={c.mint}
-            hearts={hearts}
-            diamonds={diamonds}
-            members={null}
-            hearted={hearted}
-            onHeart={onHeart}
-            variant="tile"
-            ghost={ghost}
-            className="mt-1.5"
-          />
-        </div>
-      </div>
-    </div>
   );
 }
 

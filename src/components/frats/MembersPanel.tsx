@@ -3,7 +3,7 @@
 // MembersPanel — the admin's in-chat roster manager (founder 2026-08-18):
 // "a menu inside the Frat chat where the admin can add or manage
 // registered verified members later." Dock-hosted (sheet fallback below
-// 1440px), same shell grammar as the token picker. The verified banner
+// 1200px), same shell grammar as the token picker. The verified banner
 // tracks the payout rule live: every frat boards, payouts unlock at
 // PAYOUT_MIN_VERIFIED members with the Verified Matrix Badge or higher.
 //
@@ -43,12 +43,16 @@ export function MembersPanel({
   isAdmin,
   onChange,
   onClose,
+  errorText,
 }: {
   fratName: string;
   members: FratMemberVM[];
   isAdmin: boolean;
   onChange: (next: FratMemberVM[]) => void;
   onClose: () => void;
+  /** Server-sync failure (PATCH /api/frats/[id]/members rejected — the
+   *  host already reverted the roster); null/absent → no strip. */
+  errorText?: string | null;
 }) {
   const [q, setQ] = useState("");
   const verified = verifiedMemberCount(members);
@@ -127,6 +131,14 @@ export function MembersPanel({
           </span>
         </div>
       </div>
+
+      {errorText && (
+        <div className="shrink-0 px-3.5 pt-2">
+          <p className="rounded-xl border border-rose-400/30 bg-rose-500/[0.07] px-3.5 py-2 text-[11.5px] font-bold text-rose-300">
+            {errorText}
+          </p>
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
         {/* Roster */}

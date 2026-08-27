@@ -54,6 +54,12 @@ export interface FratVM {
    *  paywall — joining (and reading the chat) requires subscribing to the
    *  founder first. Absent/false → a plain join wall. */
   subscriberGated?: boolean;
+  /** Wide profile banner (server frats; 3:1 recommended). */
+  bannerUrl?: string | null;
+  /** Founder opted into the P&L/payouts pipeline (server frats). */
+  payoutsEnabled?: boolean;
+  /** The founder's @handle (server frats — admin = viewer matches). */
+  creatorHandle?: string;
 }
 
 // A group chat needs you + at least one other; the cap is generous —

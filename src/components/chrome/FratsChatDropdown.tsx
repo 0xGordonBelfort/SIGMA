@@ -29,7 +29,11 @@ import {
   fratFromSyndicate,
   type FratVM,
 } from "@/lib/frats/demo";
-import { loadFratMembers, loadLocalFrats } from "@/lib/frats/store";
+import {
+  fetchServerFrats,
+  loadFratMembers,
+  loadLocalFrats,
+} from "@/lib/frats/store";
 import { demoSyndicates } from "@/lib/syndicates/demo";
 import { loadLocalSyndicates } from "@/lib/syndicates/store";
 
@@ -77,10 +81,22 @@ export function FratsChatDropdown() {
   const wrapRef = useRef<HTMLDivElement>(null);
 
   // Re-read on every open — joins/creates elsewhere in the session must
-  // show up without a reload.
+  // show up without a reload. The server list (/api/frats?mine=1) merges
+  // in when it lands: locals paint instantly, server rows dedupe by id
+  // behind them (the local mirror carries any optimistic roster overlay),
+  // and a failed/signed-out fetch changes nothing.
   const toggle = useCallback(() => {
     setOpen((v) => {
-      if (!v) setFrats(readJoinedFrats());
+      if (!v) {
+        setFrats(readJoinedFrats());
+        void fetchServerFrats({ mine: true }).then((rows) => {
+          if (rows.length === 0) return;
+          setFrats((cur) => {
+            const seen = new Set(cur.map((f) => f.id));
+            return [...cur, ...rows.filter((f) => !seen.has(f.id))];
+          });
+        });
+      }
       return !v;
     });
   }, []);

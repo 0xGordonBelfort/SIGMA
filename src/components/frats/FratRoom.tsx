@@ -47,6 +47,7 @@ import { demoSyndicates } from "@/lib/syndicates/demo";
 import { loadLocalSyndicates } from "@/lib/syndicates/store";
 import { MembersPanel } from "@/components/frats/MembersPanel";
 import {
+  fetchServerFrat,
   loadFratLink,
   loadFratMembers,
   loadLocalFrats,
@@ -81,6 +82,7 @@ function useFratDock(
   membersUx: {
     open: boolean;
     isAdmin: boolean;
+    error: string | null;
     onChange: (next: FratMemberVM[]) => void;
     onClose: () => void;
   }
@@ -116,6 +118,7 @@ function useFratDock(
           isAdmin={membersUx.isAdmin}
           onChange={membersUx.onChange}
           onClose={membersUx.onClose}
+          errorText={membersUx.error}
         />
       );
       return () => setDockOverride(null);
@@ -219,7 +222,7 @@ function useFratDock(
     );
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s?.id, s?.members, canDock, panelMode, linkedMint, pickerOpen, membersUx.open]);
+  }, [s?.id, s?.members, canDock, panelMode, linkedMint, pickerOpen, membersUx.open, membersUx.error]);
   return { panelMode, setPanelMode, canDock };
 }
 
@@ -240,45 +243,115 @@ export function FratRoom({
         status: "ready";
         s: FratVM;
         member: boolean;
+        admin: boolean;
+        /** Resolved from GET /api/frats/[id] — roster edits and token
+         *  links must ALSO sync through the PATCH endpoints. */
+        server: boolean;
         /** The roster as SEEDED (pre-overlay) — chat history seeds from
          *  this so a Manage-Members edit never re-rolls who said what. */
         seedCast: FratVM["members"];
+        /** The signed-in viewer's @handle (server path only) — threaded
+         *  into ChatRoom so the viewer's own persisted messages read as
+         *  `mine` on reload/other devices. */
+        viewerHandle?: string | null;
       }
   >({ status: "loading" });
   const [linkedMint, setLinkedMint] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [membersError, setMembersError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Unified category (founder 2026-08-18): the room resolves BOTH eras —
-    // frat stores + the former Syndicates cohort/localStorage, adapted.
-    const locals = [
-      ...loadLocalFrats(),
-      ...loadLocalSyndicates().map(fratFromSyndicate),
-    ];
-    const all = [
-      ...locals,
-      ...(fixture ?? [
-        ...demoFrats(),
-        ...demoSyndicates().map(fratFromSyndicate),
-      ]),
-    ];
-    let s = all.find((x) => x.id === id);
-    if (!s) {
-      setState({ status: "missing" });
-      return;
-    }
-    // Admin roster edits overlay the seeded members (Manage Members) —
-    // but chat history keeps seeding from the ORIGINAL roster.
-    const seedCast = s.members;
-    const overlay = loadFratMembers(s.id);
-    if (overlay) s = { ...s, members: overlay };
-    const member =
-      s.isLocal === true || DEMO_MODE || process.env.NODE_ENV === "development";
-    setState({ status: "ready", s, member, seedCast });
-    // Link overlay: the store beats the seeded value (demo frats can
-    // link/unlink in-browser too).
-    setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
+    let alive = true;
+
+    // Client-side fallback — the pre-API resolution, unchanged: frat
+    // stores + the former Syndicates cohort/localStorage, adapted
+    // (unified category, founder 2026-08-18). Cohort frats keep their
+    // DEMO_MODE/dev membership exactly as before.
+    const resolveClient = () => {
+      const locals = [
+        ...loadLocalFrats(),
+        ...loadLocalSyndicates().map(fratFromSyndicate),
+      ];
+      const all = [
+        ...locals,
+        ...(fixture ?? [
+          ...demoFrats(),
+          ...demoSyndicates().map(fratFromSyndicate),
+        ]),
+      ];
+      let s = all.find((x) => x.id === id);
+      if (!s) {
+        setState({ status: "missing" });
+        return;
+      }
+      // Admin roster edits overlay the seeded members (Manage Members) —
+      // but chat history keeps seeding from the ORIGINAL roster.
+      const seedCast = s.members;
+      const overlay = loadFratMembers(s.id);
+      if (overlay) s = { ...s, members: overlay };
+      const member =
+        s.isLocal === true ||
+        DEMO_MODE ||
+        process.env.NODE_ENV === "development";
+      setState({ status: "ready", s, member, admin: member, server: false, seedCast });
+      // Link overlay: the store beats the seeded value (demo frats can
+      // link/unlink in-browser too).
+      setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
+    };
+
+    // Server-first (founder vision 2026-08-27): /api/frats/[id] is the
+    // source of truth; demo-cohort and local-only ids 404 there and fall
+    // through to the client resolution above.
+    void fetchServerFrat(id).then(async (server) => {
+      if (!alive) return;
+      if (!server) {
+        resolveClient();
+        return;
+      }
+      // Viewer identity the way client components already read it
+      // (NewMessageModal's /api/me recipe); signed-out/offline → null.
+      let viewerHandle: string | null = null;
+      try {
+        const res = await fetch("/api/me", { cache: "no-store" });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            user?: { username?: unknown };
+          } | null;
+          const u = data?.user?.username;
+          viewerHandle = typeof u === "string" ? u.toLowerCase() : null;
+        }
+      } catch {
+        /* membership falls back to the demo/dev grants below. */
+      }
+      if (!alive) return;
+      const seedCast = server.members;
+      const overlay = loadFratMembers(server.id);
+      const s = overlay ? { ...server, members: overlay } : server;
+      const isCreator =
+        viewerHandle !== null &&
+        viewerHandle === (server.creatorHandle ?? "").toLowerCase();
+      const inRoster =
+        viewerHandle !== null &&
+        s.members.some((m) => m.handle.toLowerCase() === viewerHandle);
+      // DEMO_MODE/dev keep the benches walkable, same grant as ever.
+      const devGrant =
+        DEMO_MODE || process.env.NODE_ENV === "development";
+      setState({
+        status: "ready",
+        s,
+        member: isCreator || inRoster || devGrant,
+        admin: isCreator || devGrant,
+        server: true,
+        seedCast,
+        viewerHandle,
+      });
+      setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
+    });
+
+    return () => {
+      alive = false;
+    };
   }, [id, fixture]);
 
   // Former-syndicate crews shipped to beta with chat under `s-<id>` —
@@ -286,7 +359,23 @@ export function FratRoom({
   const roomKey = id.startsWith("syn-") ? `s-${id}` : `sq-${id}`;
   const announceRef = useRef<((text: string) => void) | null>(null);
 
+  // Lightweight action toast — ChatRoom's in-room strip recipe.
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (text: string) => {
+    setToast(text);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2400);
+  };
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    []
+  );
+
   const onPick = (t: PickedToken) => {
+    const prevMint = linkedMint;
     saveFratLink(id, t.mint);
     // Fresh stamp + unhide so the just-linked token heads the pin stack.
     ensureRoomTokenPin(roomKey, true);
@@ -294,23 +383,68 @@ export function FratRoom({
     setPickerOpen(false);
     setPanelMode("chart");
     announceRef.current?.(`@you linked $${t.ticker} to the frat`);
+    // Server frats ALSO sync the link — the localStorage write above is
+    // the optimistic layer; a refused PATCH reverts it honestly.
+    if (state.status === "ready" && state.server) {
+      void fetch(`/api/frats/${encodeURIComponent(id)}/link`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mint: t.mint }),
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error(String(res.status));
+        })
+        .catch(() => {
+          saveFratLink(id, prevMint);
+          setLinkedMint(prevMint);
+          setPanelMode("chat");
+          showToast(`$${t.ticker} didn't link — try again`);
+        });
+    }
   };
 
   // Admin roster edits persist to the overlay and update the live room
-  // (header count + panel) in place.
+  // (header count + panel) in place. Server frats sync through PATCH
+  // /api/frats/[id]/members on top — overlay stays as the optimistic
+  // layer and reverts (with an inline error) when the server refuses.
   const onMembersChange = (next: FratMemberVM[]) => {
+    const prev = state.status === "ready" ? state.s.members : null;
     saveFratMembers(id, next);
-    setState((prev) =>
-      prev.status === "ready"
-        ? { ...prev, s: { ...prev.s, members: next } }
-        : prev
+    setState((p) =>
+      p.status === "ready" ? { ...p, s: { ...p.s, members: next } } : p
     );
+    if (state.status !== "ready" || !state.server) return;
+    setMembersError(null);
+    void fetch(`/api/frats/${encodeURIComponent(id)}/members`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ members: next.map((m) => m.handle) }),
+    })
+      .then(async (res) => {
+        if (res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(data?.error ?? "SYNC_FAILED");
+      })
+      .catch((e: Error) => {
+        if (prev) {
+          saveFratMembers(id, prev);
+          setState((p) =>
+            p.status === "ready" ? { ...p, s: { ...p.s, members: prev } } : p
+          );
+        }
+        setMembersError(
+          e.message === "PAYOUTS_NEEDS_3_VERIFIED"
+            ? "Payouts are on — the roster must keep 3+ Verified members."
+            : e.message === "NOT_ADMIN"
+              ? "Only the frat's founder can edit the roster."
+              : "Roster change didn't save — try again."
+        );
+      });
   };
 
-  const roomIsAdmin =
-    (state.status === "ready" && state.s.isLocal === true) ||
-    DEMO_MODE ||
-    process.env.NODE_ENV === "development";
+  const roomIsAdmin = state.status === "ready" && state.admin;
 
   const { panelMode, setPanelMode, canDock } = useFratDock(
     state.status === "ready" && state.member ? state.s : null,
@@ -321,6 +455,7 @@ export function FratRoom({
     {
       open: membersOpen,
       isAdmin: roomIsAdmin,
+      error: membersError,
       onChange: onMembersChange,
       onClose: () => setMembersOpen(false),
     }
@@ -437,7 +572,10 @@ export function FratRoom({
           {isAdmin ? (
             <button
               type="button"
-              onClick={() => setMembersOpen(true)}
+              onClick={() => {
+                setMembersError(null);
+                setMembersOpen(true);
+              }}
               aria-label="Manage registered members"
               className="mt-px flex items-center gap-1 text-[11.5px] tabular-nums text-ink-400 transition hover:text-green-300"
             >
@@ -468,6 +606,7 @@ export function FratRoom({
         roomKey={roomKey}
         roomName={s.name}
         cast={cast}
+        viewerHandle={state.status === "ready" ? (state.viewerHandle ?? null) : null}
         isAdmin={isAdmin}
         panelTabs={{
           // Chart/Leaderboard only exist once a token is linked; the +
@@ -477,6 +616,7 @@ export function FratRoom({
           onSelect: setPanelMode,
         }}
         onLinkToken={() => setPickerOpen(true)}
+        onViewProfile={() => roomRouter.push(`/sq/${id}/profile`)}
         tokenPin={tokenPin}
         announceRef={announceRef}
         livePin={
@@ -519,6 +659,7 @@ export function FratRoom({
               isAdmin={isAdmin}
               onChange={onMembersChange}
               onClose={() => setMembersOpen(false)}
+              errorText={membersError}
             />
           </div>
         </div>
@@ -540,6 +681,16 @@ export function FratRoom({
               onClose={() => setPickerOpen(false)}
             />
           </div>
+        </div>
+      )}
+
+      {/* Action toast — ChatRoom's strip recipe, floated over the room
+          (link-sync reverts announce here so a failure is never silent). */}
+      {toast && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[130] flex justify-center">
+          <span className="animate-sigma-pop-in rounded-xl border border-ink-600 bg-ink-800 px-4 py-2 text-[12.5px] font-semibold text-white shadow-2xl">
+            {toast}
+          </span>
         </div>
       )}
     </div>

@@ -1,13 +1,81 @@
-// Local Frat store — persists frats created through the Create flow in
-// THIS browser plus per-frat token links (the + → Link a Token action,
-// which must also work on the demo cohort). Same storage discipline as
+// Frat data layer — the /api/frats adapter (server-first since the model
+// landed) plus the localStorage store that persists frats created in THIS
+// browser and per-frat token links (the + → Link a Token action, which
+// must also work on the demo cohort). Same storage discipline as
 // lib/syndicates/store.ts: hydrate AFTER mount, tolerate corrupt/absent
-// data, never throw in private mode.
-//
-// TODO: replace with POST/GET /api/frats (+ PATCH link) once the model
-// lands — the link endpoint must re-check the caller is a frat admin.
+// data, never throw in private mode. localStorage stays as the offline
+// mirror + the optimistic overlay layer for server frats.
 
+import { demoExtrasFor } from "@/lib/communities/demo";
+import type { SerializedFrat } from "./serialize";
 import type { FratMemberVM, FratVM } from "./demo";
+
+/** Wire → view-model adapter. The API deliberately ships no art fields
+ *  (serialize.ts keeps paint out of route handlers), so the seed/motif/hue
+ *  derive here EXACTLY the way the create flow derives its own — same name
+ *  in, same art out, on every device. */
+export function fratFromServer(sf: SerializedFrat): FratVM {
+  const artSeed = (sf.name.trim() || "FRAT").toUpperCase();
+  const extras = demoExtrasFor(artSeed);
+  return {
+    id: sf.id,
+    name: sf.name,
+    tagline: sf.tagline,
+    imageUrl: sf.imageUrl,
+    artSeed,
+    motif: extras.motif,
+    hue: extras.hue,
+    members: sf.members.map((m) => ({
+      handle: m.handle,
+      displayName: m.displayName,
+      avatarUrl: m.avatarUrl,
+      ...(m.founder ? { founder: true } : {}),
+    })),
+    ageDays: sf.ageDays,
+    linkedMint: sf.linkedMint,
+    ...(sf.subscriberGated ? { subscriberGated: true } : {}),
+    ...(sf.payoutsEnabled ? { payoutsEnabled: true } : {}),
+    bannerUrl: sf.bannerUrl,
+    creatorHandle: sf.creatorHandle,
+  };
+}
+
+/** GET /api/frats (?mine=1 → the caller's own). [] on ANY failure —
+ *  offline/signed-out surfaces degrade to the local stores, never throw. */
+export async function fetchServerFrats(opts?: {
+  mine?: boolean;
+}): Promise<FratVM[]> {
+  try {
+    const res = await fetch(opts?.mine ? "/api/frats?mine=1" : "/api/frats", {
+      cache: "no-store",
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      ok?: boolean;
+      frats?: SerializedFrat[];
+    };
+    if (!data.ok || !Array.isArray(data.frats)) return [];
+    return data.frats.map(fratFromServer);
+  } catch {
+    return [];
+  }
+}
+
+/** GET /api/frats/[id] — null on 404/any failure (demo-cohort and
+ *  local-only ids fall through to the client-side resolution). */
+export async function fetchServerFrat(id: string): Promise<FratVM | null> {
+  try {
+    const res = await fetch(`/api/frats/${encodeURIComponent(id)}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; frat?: SerializedFrat };
+    if (!data.ok || !data.frat) return null;
+    return fratFromServer(data.frat);
+  } catch {
+    return null;
+  }
+}
 
 const KEY = "sigma:squads:v1";
 const LINKS_KEY = "sigma:squad-links:v1";

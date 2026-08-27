@@ -10,7 +10,7 @@
 // enforced, re-checked server-side when the real POST /api/frats lands).
 //
 // The panel renders in the dock on wide screens; CommunitiesView hosts
-// the SAME component in a centered sheet below 1440px / without a dock
+// the SAME component in a centered sheet below 1200px / without a dock
 // provider, so the flow is identical everywhere.
 
 import { useMemo, useState } from "react";
@@ -38,7 +38,8 @@ import {
   type FratPickVM,
   type FratVM,
 } from "@/lib/frats/demo";
-import { saveLocalFrat } from "@/lib/frats/store";
+import { fratFromServer, saveLocalFrat } from "@/lib/frats/store";
+import type { SerializedFrat } from "@/lib/frats/serialize";
 
 const FIELD =
   "h-11 w-full rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-sm text-white placeholder:text-ink-500 transition-colors focus:border-green-400/50 focus:outline-none";
@@ -90,18 +91,13 @@ export function FratCreateForm({
   const [name, setName] = useState("");
   const [tagline, setTagline] = useState("");
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  const [subscriberGated, setSubscriberGated] = useState(false);
+  const [payoutsEnabled, setPayoutsEnabled] = useState(false);
   const [q, setQ] = useState("");
   const [selected, setSelected] = useState<FratPickVM[]>([]);
-
-  const MAX_OTHERS = FRAT_MAX_MEMBERS - 1;
-  const nameOk = name.trim().length >= 3;
-  const crewOk = selected.length >= 1 && selected.length <= MAX_OTHERS;
-  const valid = nameOk && crewOk;
-  const hint = !nameOk
-    ? "Name needs at least 3 characters."
-    : !crewOk
-      ? "Register at least 1 team member."
-      : null;
+  const [busy, setBusy] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   // The payout meter: registered Verified members (you count when the
   // viewer's own badge is knowable — demo/dev).
@@ -109,6 +105,22 @@ export function FratCreateForm({
     selected.filter((u) => isSyndicateEligible(u.badges)).length +
     (isVerifiedHandle("you") ? 1 : 0);
   const payoutsUnlocked = verifiedRegistered >= PAYOUT_MIN_VERIFIED;
+
+  const MAX_OTHERS = FRAT_MAX_MEMBERS - 1;
+  const nameOk = name.trim().length >= 3;
+  const crewOk = selected.length >= 1 && selected.length <= MAX_OTHERS;
+  // Payouts ON turns the informational meter into a HARD gate — the
+  // server re-derives the same rule and would 422 anyway; blocking here
+  // keeps the meter honest instead of round-tripping to fail.
+  const payoutsBlocked = payoutsEnabled && !payoutsUnlocked;
+  const valid = nameOk && crewOk && !payoutsBlocked;
+  const hint = !nameOk
+    ? "Name needs at least 3 characters."
+    : !crewOk
+      ? "Register at least 1 team member."
+      : payoutsBlocked
+        ? `Payouts need ${PAYOUT_MIN_VERIFIED} Verified members registered.`
+        : null;
 
   // Demo-layer honesty: the canonical cast only surfaces under demo/dev;
   // flag-off create shows an honestly-empty picker until a real
@@ -138,7 +150,9 @@ export function FratCreateForm({
     });
   };
 
-  const create = () => {
+  // Pure-local create — the pre-API path, kept VERBATIM as the 401
+  // fallback so the signed-out /preview benches still complete the flow.
+  const createLocal = () => {
     const artSeed = (name.trim() || "FRAT").toUpperCase();
     const extras = demoExtrasFor(artSeed);
     const id = `sq-local-${artSeed.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString(36)}`;
@@ -147,6 +161,7 @@ export function FratCreateForm({
       name: name.trim(),
       tagline: tagline.trim(),
       imageUrl,
+      bannerUrl,
       artSeed,
       motif: extras.motif,
       hue: extras.hue,
@@ -161,12 +176,66 @@ export function FratCreateForm({
       ageDays: 0,
       isLocal: true,
       linkedMint: null,
+      ...(subscriberGated ? { subscriberGated: true } : {}),
+      ...(payoutsEnabled ? { payoutsEnabled: true } : {}),
       // A brand-new frat starts honest at $0 and earns its board rank.
       pnl7dUsd: 0,
       pnl7dPct: 0,
     };
     saveLocalFrat(vm);
     onCreated(vm);
+  };
+
+  // Server-first create (founder vision 2026-08-27): POST /api/frats is
+  // the source of truth; the localStorage row becomes an offline MIRROR of
+  // the server frat (isLocal deliberately absent — /sq/[id] re-resolves it
+  // from the server). 401 falls back to the pure-local path above.
+  const create = async () => {
+    if (busy) return;
+    setBusy(true);
+    setSubmitError(null);
+    try {
+      const res = await fetch("/api/frats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          tagline: tagline.trim() || undefined,
+          imageUrl: imageUrl ?? undefined,
+          bannerUrl: bannerUrl ?? undefined,
+          subscriberGated,
+          payoutsEnabled,
+          members: selected.map((u) => u.handle),
+        }),
+      });
+      if (res.status === 401) {
+        createLocal();
+        return;
+      }
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        frat?: SerializedFrat;
+      } | null;
+      if (res.ok && data?.ok && data.frat) {
+        const vm = fratFromServer(data.frat);
+        // Keep the fresh art + $0 board seed the local path establishes.
+        const mirror: FratVM = { ...vm, pnl7dUsd: 0, pnl7dPct: 0 };
+        saveLocalFrat(mirror);
+        onCreated(mirror);
+        return;
+      }
+      // Honest inline failure — never a fake success.
+      setSubmitError(
+        data?.error === "PAYOUTS_NEEDS_3_VERIFIED"
+          ? `Payouts need ${PAYOUT_MIN_VERIFIED} Verified members registered.`
+          : "Couldn't create the frat — try again."
+      );
+    } catch {
+      setSubmitError("Couldn't create the frat — check your connection.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -216,6 +285,20 @@ export function FratCreateForm({
           onChange={setImageUrl}
           endpoint="/api/upload/syndicate-graphic"
           label="Upload your frat's graphic"
+        />
+      </div>
+      <div>
+        <span className={LABEL}>
+          Banner
+          <span className="ml-auto font-semibold normal-case tracking-normal text-ink-500">
+            optional · wide, 3:1 recommended
+          </span>
+        </span>
+        <ImageDropzone
+          value={bannerUrl}
+          onChange={setBannerUrl}
+          endpoint="/api/upload/syndicate-graphic"
+          label="Upload a wide banner"
         />
       </div>
 
@@ -338,18 +421,99 @@ export function FratCreateForm({
         </p>
       </div>
 
+      {/* ── Access + payouts (founder vision 2026-08-27) ── */}
+      <div className="space-y-2.5">
+        <ToggleRow
+          label="Subscribers only"
+          sub="Members must subscribe to you to join the chat."
+          checked={subscriberGated}
+          onChange={setSubscriberGated}
+        />
+        <ToggleRow
+          label="Enable P&L + payouts"
+          sub={`Boards with payouts on — needs ${PAYOUT_MIN_VERIFIED}+ Verified registered members.`}
+          checked={payoutsEnabled}
+          onChange={setPayoutsEnabled}
+        >
+          {payoutsBlocked && (
+            <p className="mt-2 border-t border-ink-700/70 pt-2 text-[11px] font-semibold leading-snug text-ink-400">
+              <span className="text-rose-300">
+                {verifiedRegistered}/{PAYOUT_MIN_VERIFIED} Verified registered
+              </span>{" "}
+              — register {PAYOUT_MIN_VERIFIED - verifiedRegistered} more
+              Verified {PAYOUT_MIN_VERIFIED - verifiedRegistered === 1 ? "member" : "members"}{" "}
+              to create with payouts on.
+            </p>
+          )}
+        </ToggleRow>
+      </div>
+
       <div className="flex items-center justify-between gap-3 border-t border-ink-800 pt-3.5">
-        {hint ? <p className="text-[11px] text-ink-500">{hint}</p> : <span />}
+        {submitError ? (
+          <p className="text-[11px] font-semibold text-rose-300">
+            {submitError}
+          </p>
+        ) : hint ? (
+          <p className="text-[11px] text-ink-500">{hint}</p>
+        ) : (
+          <span />
+        )}
         <button
           type="button"
-          onClick={create}
-          disabled={!valid}
+          onClick={() => void create()}
+          disabled={!valid || busy}
           className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-green-500 px-5 text-sm font-bold text-black transition-all duration-150 will-change-transform hover:-translate-y-px hover:bg-green-400 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50"
         >
           <MessageCircle size={15} />
-          Create Frat
+          {busy ? "Creating…" : "Create Frat"}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Field-grammar toggle row — the ads-field switch recipe on the form's
+ *  recessed surface; `children` hosts an inline hint under the hairline. */
+function ToggleRow({
+  label,
+  sub,
+  checked,
+  onChange,
+  children,
+}: {
+  label: string;
+  sub: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-ink-700 bg-ink-900/60 px-3.5 py-2.5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[13px] font-semibold text-white">{label}</div>
+          <div className="text-[11px] leading-snug text-ink-400">{sub}</div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          aria-label={label}
+          onClick={() => onChange(!checked)}
+          className={cn(
+            "relative h-6 w-11 shrink-0 rounded-full transition",
+            checked ? "bg-green-500" : "bg-ink-700"
+          )}
+        >
+          <span
+            className={cn(
+              "absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all",
+              checked ? "left-[22px]" : "left-0.5"
+            )}
+          />
+        </button>
+      </div>
+      {children}
     </div>
   );
 }
