@@ -72,34 +72,46 @@ export function useCardEngagement(items: EngagementBaseline[]) {
 
   // Hydrate the REAL ledger: totals + the caller's server-side cooldown
   // stamps (folded into heartedAt so the 1h window holds across devices).
+  // Chunked to the route's MAX_BATCH (120): discovery can serve up to 200
+  // rows, and a single over-cap request silently left cards 121+ without
+  // ledger counts OR their cross-device cooldown.
   useEffect(() => {
     const ids = items.map((i) => i.id).filter(Boolean);
     if (!ids.length) return;
     let cancelled = false;
-    fetch(`/api/cue-hearts?ids=${encodeURIComponent(ids.join(","))}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (data: {
-          counts?: Record<string, number>;
-          heartedRecently?: { id: string; at: string }[];
-        } | null) => {
-          if (cancelled || !data) return;
-          if (data.counts) setLedger(data.counts);
-          if (Array.isArray(data.heartedRecently)) {
-            setHeartedAt((prev) => {
-              const next = { ...prev };
-              for (const e of data.heartedRecently!) {
-                const t = new Date(e.at).getTime();
-                if (Number.isFinite(t) && (next[e.id] == null || t > next[e.id])) {
-                  next[e.id] = t;
+    const BATCH = 120; // mirror MAX_BATCH in /api/cue-hearts
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += BATCH) {
+      chunks.push(ids.slice(i, i + BATCH));
+    }
+    for (const chunk of chunks) {
+      fetch(`/api/cue-hearts?ids=${encodeURIComponent(chunk.join(","))}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (data: {
+            counts?: Record<string, number>;
+            heartedRecently?: { id: string; at: string }[];
+          } | null) => {
+            if (cancelled || !data) return;
+            if (data.counts) {
+              setLedger((prev) => ({ ...prev, ...data.counts }));
+            }
+            if (Array.isArray(data.heartedRecently)) {
+              setHeartedAt((prev) => {
+                const next = { ...prev };
+                for (const e of data.heartedRecently!) {
+                  const t = new Date(e.at).getTime();
+                  if (Number.isFinite(t) && (next[e.id] == null || t > next[e.id])) {
+                    next[e.id] = t;
+                  }
                 }
-              }
-              return next;
-            });
+                return next;
+              });
+            }
           }
-        }
-      )
-      .catch(() => {});
+        )
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
