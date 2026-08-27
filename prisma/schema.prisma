@@ -211,6 +211,11 @@ model User {
   whitelistedLaunches  LaunchWhitelistEntry[] @relation("WhitelistedLaunches")
   // Token-gated communities this user has joined.
   communityMemberships CommunityMembership[]
+  // Frats (creator-owned team spaces) this user founded / belongs to,
+  // plus their server-persisted room-chat messages. Vision 2026-08-27.
+  fratsFounded         Frat[]                 @relation("FratsFounded")
+  fratMemberships      FratMember[]           @relation("FratMemberships")
+  roomMessages         RoomMessage[]          @relation("RoomMessages")
 
   // 📣 Callouts — calls this user made + the Diamond-Point rewards
   // they earned (base + multiplier bonuses). See Callout +
@@ -2412,6 +2417,13 @@ model TokenLaunch {
   // "no deadline known" and show no clock). Display + app-layer policy
   // until the program's deadline/refund enforcement ships.
   presaleEndsAt  DateTime?
+  // Optional launch timer (founder vision 2026-08-27): trading opens at
+  // this instant, at most 24h after creation. Chosen by the creator in
+  // the composer; null = opens immediately. APP-LAYER policy exactly like
+  // the whitelist gate — the program has no time logic, so swap surfaces
+  // + the pre-buy check API refuse before this instant and honest copy
+  // says direct on-chain buys aren't blocked.
+  launchOpensAt  DateTime?
   // Auto-finalization timestamp. Null until graduation.
   graduatedAt    DateTime?
   // Signature of the create_pump_max / create_fair_launch tx.
@@ -3731,7 +3743,7 @@ model CrossChainIntent {
   /// Sigma's cross-chain platform fee for THIS order, micro-USD. Locked with
   /// the notional and split out to PLATFORM_FEE only on settle, so an abandoned
   /// or refunded order returns it to the user untouched.
-  feeMicroUsd   BigInt  @default(0)
+  feeMicroUsd BigInt @default(0)
 
   /// When PARTIAL: what the user is actually holding and where.
   strandedCaip2 String?
@@ -3860,4 +3872,105 @@ model Withdrawal {
   @@index([userId, createdAt])
   @@index([state])
   @@index([txId])
+}
+
+// ──────────────────────────────────────────────────────────
+// FRATS — creator-owned team spaces (founder vision 2026-08-27).
+// The real persistence behind /sq/[id], the Frats board tab, and the
+// Create Frat flow — replacing the localStorage stores
+// (sigma:squads:v1 / sigma:squad-links:v1 / sigma:frat-members:v1),
+// which client code still merges in read-only for pre-backend crews.
+// ──────────────────────────────────────────────────────────
+enum FratRole {
+  FOUNDER
+  MEMBER
+}
+
+model Frat {
+  // Slug id in the historical "sq-<slug>-<suffix>" grammar so /sq/[id]
+  // routes, sq-* chat keys and the FratsChatDropdown keep working
+  // unchanged. Server-generated at create; NOT a cuid on purpose.
+  id        String  @id
+  name      String
+  tagline   String?
+  // Square graphic + wide banner (both optional, S3 publicUrls). The
+  // banner exists for the Frat Profile page — the room header stays on
+  // the square graphic per the locked room design.
+  imageUrl  String?
+  bannerUrl String?
+
+  creatorId String
+  creator   User   @relation("FratsFounded", fields: [creatorId], references: [id], onDelete: Cascade)
+
+  // Subscription-gated chat (creator option at creation). Enforced by the
+  // room membership check + MarketChatAccess wall.
+  subscriberGated Boolean @default(false)
+  // Opt-in P&L + payouts. When true the creator must have registered at
+  // least PAYOUT_MIN_VERIFIED (3) teammates who pass the Matrix-or-higher
+  // verification predicate — re-derived SERVER-SIDE from badges at create
+  // and on every roster PATCH, never trusted from the client.
+  payoutsEnabled  Boolean @default(false)
+
+  // Linked launch mint (the "+ → Link a Token" flow). Plain string, not a
+  // relation — mirrors Post.quotedLaunchMint: demo-cohort mints have no
+  // TokenLaunch row, and links must survive either way.
+  linkedMint String?
+
+  members FratMember[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([creatorId])
+}
+
+model FratMember {
+  id     String   @id @default(cuid())
+  fratId String
+  frat   Frat     @relation(fields: [fratId], references: [id], onDelete: Cascade)
+  // Registered teammate. userId resolves a real Sigma account when the
+  // @handle matched one at registration; null keeps demo-cast /
+  // not-yet-registered handles renderable without a User row.
+  userId String?
+  user   User?    @relation("FratMemberships", fields: [userId], references: [id], onDelete: Cascade)
+  handle String
+  role   FratRole @default(MEMBER)
+
+  createdAt DateTime @default(now())
+
+  // One row per handle per frat — re-adding is an idempotent upsert.
+  @@unique([fratId, handle])
+  @@index([userId])
+}
+
+// ──────────────────────────────────────────────────────────
+// ROOM CHAT — server persistence for the shared ChatRoom engine
+// (community c-<mint>, frat sq-<id>/s-<id>, market m-<id> rooms).
+// Message transport follows the DM pattern (fetch + poll); the client
+// chat store keeps its interface and merges these under the seeded
+// demo layer, so the locked room UI is untouched.
+// ──────────────────────────────────────────────────────────
+model RoomMessage {
+  id       String @id @default(cuid())
+  // Chat-key grammar exactly as the client computes it (roomKey in
+  // lib/chat/store.ts): c-<mint> | sq-<fratId> | s-<syn-id> | m-<marketId>.
+  roomKey  String
+  senderId String
+  sender   User   @relation("RoomMessages", fields: [senderId], references: [id], onDelete: Cascade)
+
+  body      String
+  // Optional uploaded image (chat-media S3 publicUrl).
+  imageUrl  String?
+  // Reply threading — parent message id; not an FK so a deleted parent
+  // degrades to "message unavailable" instead of cascading the thread.
+  replyToId String?
+
+  // Moderation + pins (admin-only writes, checked server-side).
+  pinnedAt  DateTime?
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([roomKey, createdAt])
+  @@index([roomKey, pinnedAt])
 }
