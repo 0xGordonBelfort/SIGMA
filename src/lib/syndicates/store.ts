@@ -1,11 +1,12 @@
-// Local Syndicate store — persists syndicates created through the Create
-// Syndicate flow in THIS browser (localStorage) until a real Syndicate
-// model + API exist. Same storage discipline as the Spaces review bench:
+// Local Syndicate store — READ-ONLY since the Syndicates→Frats unification:
+// creation now goes through CreateDockPanel into the frats store, so this
+// module only loads syndicates the retired Create Syndicate flow persisted
+// in THIS browser (localStorage). CommunitiesView / FratRoom /
+// FratsChatDropdown still read them so those legacy rows keep appearing on
+// the unified board. Same storage discipline as the Spaces review bench:
 // hydrate AFTER mount (reading localStorage in a useState initializer
 // would diverge SSR vs client), tolerate corrupt/absent data, and never
 // throw in private mode.
-//
-// TODO: replace with POST/GET /api/syndicates once the model lands.
 
 import type { SyndicateVM } from "./demo";
 
@@ -42,14 +43,5 @@ export function loadLocalSyndicates(): SyndicateVM[] {
     });
   } catch {
     return [];
-  }
-}
-
-export function saveLocalSyndicate(s: SyndicateVM): void {
-  try {
-    const all = [s, ...loadLocalSyndicates().filter((x) => x.id !== s.id)];
-    window.localStorage.setItem(KEY, JSON.stringify(all));
-  } catch {
-    /* private mode / quota — in-memory state still shows it this session. */
   }
 }
