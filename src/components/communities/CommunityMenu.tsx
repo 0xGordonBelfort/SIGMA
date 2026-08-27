@@ -1,7 +1,9 @@
 "use client";
 
 // CommunityMenu — the ⋮ overflow menu on every community card/row (locked
-// v9 options: Post / Quote Post / Send via DM / Pin to Live Room). Reuses
+// v9 options: Post / Quote Post / Send via DM / Pin to Live Room, plus
+// View profile — the /c/[mint]/profile entry point, founder 2026-08-27:
+// every launch gets a Community Profile page). Reuses
 // the shared portal dropdown (ItemActionsMenu — position:fixed, portaled to
 // document.body, viewport-clamped + flip-up, closes on scroll/resize/Escape/
 // outside) so it can never re-anchor under the cards' hover transforms.
@@ -20,7 +22,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MoreVertical, Pencil, Pin, Quote, Send } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { MoreVertical, Pencil, Pin, Quote, Send, User } from "lucide-react";
 import { ItemActionsMenu } from "@/components/launchpad/ItemActionsMenu";
 import { useShareDM } from "@/components/launchpad/useShareDM";
 import { CreatePostModal } from "@/components/post/CreatePostModal";
@@ -107,6 +110,7 @@ function CommunityMenuActive({
   onToast: (msg: React.ReactNode) => void;
 }) {
   const { shareViaDM, dmModal } = useShareDM();
+  const router = useRouter();
   const [composer, setComposer] = useState<"post" | "quote" | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
 
@@ -131,6 +135,11 @@ function CommunityMenuActive({
   }
 
   const actions = [
+    {
+      label: "View profile",
+      icon: User,
+      onClick: () => router.push(`/c/${community.mint}/profile`),
+    },
     { label: "Post", icon: Pencil, onClick: () => setComposer("post") },
     { label: "Quote Post", icon: Quote, onClick: () => setComposer("quote") },
     { label: "Send via DM", icon: Send, onClick: sendDM },
