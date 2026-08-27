@@ -43,6 +43,10 @@
     {
       "path": "/api/creator-subs/cron/renewals",
       "schedule": "15 * * * *"
+    },
+    {
+      "path": "/api/alerts/cron/evaluate",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

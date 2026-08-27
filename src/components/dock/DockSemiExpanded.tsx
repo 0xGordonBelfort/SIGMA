@@ -263,6 +263,7 @@ import type { Tv2CalloutRow } from "@/components/launchpad/tradeViewV2/useTv2Tab
 // already in this file's module graph via TradeViewV2, so pulling
 // Popover/XLogo from it costs the bundle nothing new.
 import { HeaderGridIcon } from "@/components/launchpad/tradeViewV2/HeaderActionRow";
+import { AlertAnchor } from "@/components/alerts/AlertBellButton";
 // The same two primitives HeaderActionRow's Alerts/Watchlist tiles ride: the
 // house bottom-center toast and the REAL localStorage favorites store.
 import { flashItemToast, standardItemActions } from "@/components/launchpad/standardItemActions";
@@ -1593,20 +1594,35 @@ function DockLaunchEngagementRow({
  *  launch, pre-sale or live, genuinely has. */
 /** Alerts tile — shared by all three dock rows.
  *
- *  There is no per-subject alert engine yet. HeaderGridIcon renders a plain
- *  `<button onClick={undefined}>` when it is handed neither `href` nor
- *  `onClick`, so this tile used to be a toned ring with a hover state and a
- *  tooltip promising behaviour that ate every click in silence. Same house
- *  answer HeaderActionRow's Alerts got on 2026-08-10: say so out loud. */
-function DockAlertsTile({ desc }: { desc: string }) {
+ *  2026-08-27: THE ALERT ENGINE IS REAL, and this tile is wired to it.
+ *  It used to flash "coming soon" because nothing evaluated an alert; the
+ *  Alert model + /api/alerts + the evaluation sweep now exist, so the tile
+ *  opens the shared alert menu instead. Every bell in the app is this same
+ *  AlertAnchor, so an alert armed here shows up in the center dock's
+ *  Alerts panel and in the notification bell without any per-surface
+ *  wiring. The tile fills green while the subject has an armed alert. */
+function DockAlertsTile({
+  desc,
+  mint,
+  label,
+}: {
+  desc: string;
+  mint: string;
+  /** Ticker, for the Alert row's denormalized subjectLabel. */
+  label: string;
+}) {
   return (
-    <HeaderGridIcon
-      tone="neutral"
-      label="Alerts"
-      desc={desc}
-      icon={<Bell size={15} />}
-      onClick={() => flashItemToast("Price & activity alerts — coming soon")}
-    />
+    <AlertAnchor subjectId={mint} subjectLabel={label}>
+      {({ toggle, armed }) => (
+        <HeaderGridIcon
+          tone={armed > 0 ? "green" : "neutral"}
+          label={armed > 0 ? `Alerts (${armed})` : "Alerts"}
+          desc={desc}
+          icon={<Bell size={15} fill={armed > 0 ? "currentColor" : "none"} />}
+          onClick={toggle}
+        />
+      )}
+    </AlertAnchor>
   );
 }
 
@@ -1728,7 +1744,11 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
       data-testid="dock-semi-presale-icons"
     >
-      <DockAlertsTile desc="Get raise & launch alerts for this pre-sale." />
+      <DockAlertsTile
+        desc="Get raise & launch alerts for this pre-sale."
+        mint={l.mint}
+        label={l.ticker}
+      />
       <DockWatchlistTile mint={l.mint} subject="pre-sale" />
       <DockLaunchLinkTiles launch={l} subject="pre-sale" />
       {pct != null && (
@@ -1798,7 +1818,11 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
       data-testid="dock-semi-token-icons"
     >
-      <DockAlertsTile desc="Get price & activity alerts for this token." />
+      <DockAlertsTile
+        desc="Get price & activity alerts for this token."
+        mint={l.mint}
+        label={l.ticker}
+      />
       <DockWatchlistTile mint={l.mint} subject="token" />
       <DockLaunchLinkTiles launch={l} subject="token" />
       <HeaderGridIcon
