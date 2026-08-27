@@ -1,0 +1,251 @@
+// alerts — the price/market-cap alert engine.
+//
+// Founder 2026-08-27: "build the real engine ... this should correlate to
+// any alert bell anywhere in the application, not just the trading modals.
+// Every alert bell across the whole app should feed into and appear in
+// this same Alerts panel."
+//
+// So there is exactly ONE way to arm an alert (POST /api/alerts) and ONE
+// place a tripped alert appears (an Alert row flips status + a PRICE_ALERT
+// Notification is written). Bells call the API; nothing keeps its own
+// private store. The localStorage `sigma:price-alerts` rows the Terminal
+// drawer used to write are NOT migrated — they were never evaluated, so
+// there is no history to preserve, only a shape.
+//
+// ── HONESTY RULES, and they are the whole point of this file ──────────
+//
+// 1. The sweep NEVER prices a token itself. It reads the indexer's cached
+//    TokenLaunch aggregates (lastPriceUsd / marketCapUsd / change24hPct),
+//    which a sidecar refreshes on a ~5-minute tick. An alert therefore
+//    cannot be fresher than the indexer, and if the indexer is DOWN the
+//    sweep must not fire on stale numbers — see MAX_STALENESS_MS.
+// 2. A NULL aggregate is not a zero. A token the indexer has never priced
+//    fails the comparison rather than tripping a "price below $X" alert
+//    at an imaginary $0. This is the same fail-closed rule the USD-first
+//    law puts on every figure in the UI.
+// 3. Firing is idempotent per pass: an alert that trips is either
+//    re-armed (repeat) or moved to TRIGGERED in the same update that
+//    writes the notification, so a crashed sweep cannot double-notify.
+
+import { prisma } from "@/lib/prisma";
+import { broadcastNotification } from "@/lib/notifications";
+import type { Prisma } from "@prisma/client";
+
+export type AlertMetric = "PRICE" | "MARKET_CAP" | "CHANGE_24H";
+export type AlertDirection = "ABOVE" | "BELOW";
+export type AlertStatus = "ARMED" | "TRIGGERED" | "DISABLED";
+export type AlertSubjectKind = "TOKEN" | "MARKET";
+
+/** Hard cap per user. An alert list is a working set, not an archive. */
+export const MAX_ALERTS_PER_USER = 100;
+
+/** If the indexer has not touched a launch in this long, its aggregates
+ *  are treated as UNKNOWN rather than current, and no alert fires off
+ *  them. The sidecar's own tick is ~5 minutes; 30 covers a slow pass
+ *  without covering an outage. */
+export const MAX_STALENESS_MS = 30 * 60 * 1000;
+
+export const ALERT_METRICS: readonly AlertMetric[] = [
+  "PRICE",
+  "MARKET_CAP",
+  "CHANGE_24H",
+];
+export const ALERT_DIRECTIONS: readonly AlertDirection[] = ["ABOVE", "BELOW"];
+
+/** Human summary used by the panel row AND the notification line, so the
+ *  two can never describe the same alert differently. */
+export function describeAlert(a: {
+  subjectLabel: string;
+  metric: AlertMetric;
+  direction: AlertDirection;
+  threshold: string | number;
+}): string {
+  const n = typeof a.threshold === "string" ? Number(a.threshold) : a.threshold;
+  const dir = a.direction === "ABOVE" ? "above" : "below";
+  if (a.metric === "CHANGE_24H") {
+    return `${a.subjectLabel} 24h change ${dir} ${Number.isFinite(n) ? n.toFixed(2) : "—"}%`;
+  }
+  const what = a.metric === "PRICE" ? "price" : "market cap";
+  return `${a.subjectLabel} ${what} ${dir} ${formatThresholdUsd(n)}`;
+}
+
+function formatThresholdUsd(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
+  if (n >= 1) return `$${n.toFixed(2)}`;
+  return `$${n.toPrecision(3)}`;
+}
+
+/** Decimal | null -> number | null, WITHOUT turning null into 0. */
+function toNum(d: Prisma.Decimal | null | undefined): number | null {
+  if (d === null || d === undefined) return null;
+  const n = Number(d);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** The subject's current value for one metric, or null when the indexer
+ *  has nothing usable. Null is a REFUSAL to evaluate, never a zero. */
+export function currentValue(
+  launch: {
+    lastPriceUsd: Prisma.Decimal | null;
+    marketCapUsd: Prisma.Decimal | null;
+    change24hPct: Prisma.Decimal | null;
+  },
+  metric: AlertMetric
+): number | null {
+  switch (metric) {
+    case "PRICE":
+      return toNum(launch.lastPriceUsd);
+    case "MARKET_CAP":
+      return toNum(launch.marketCapUsd);
+    case "CHANGE_24H":
+      return toNum(launch.change24hPct);
+  }
+}
+
+export function crosses(
+  value: number,
+  direction: AlertDirection,
+  threshold: number
+): boolean {
+  return direction === "ABOVE" ? value >= threshold : value <= threshold;
+}
+
+export type SweepResult = {
+  scanned: number;
+  /** Skipped because the subject had no usable value, or was stale. */
+  skipped: number;
+  fired: number;
+  errors: number;
+};
+
+/**
+ * One evaluation pass over every ARMED alert.
+ *
+ * Reads are batched by subject (one findMany for all the mints in play),
+ * so the cost is O(alerts) writes and O(1) reads regardless of how many
+ * users are watching the same token.
+ */
+export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
+  const out: SweepResult = { scanned: 0, skipped: 0, fired: 0, errors: 0 };
+
+  const armed = await prisma.alert.findMany({
+    where: { status: "ARMED", subjectKind: "TOKEN" },
+    select: {
+      id: true,
+      userId: true,
+      subjectId: true,
+      subjectLabel: true,
+      metric: true,
+      direction: true,
+      threshold: true,
+      repeat: true,
+    },
+  });
+  out.scanned = armed.length;
+  if (armed.length === 0) return out;
+
+  const mints = [...new Set(armed.map((a) => a.subjectId))];
+  const launches = await prisma.tokenLaunch.findMany({
+    where: { mint: { in: mints } },
+    select: {
+      mint: true,
+      lastPriceUsd: true,
+      marketCapUsd: true,
+      change24hPct: true,
+      updatedAt: true,
+    },
+  });
+  const byMint = new Map(launches.map((l) => [l.mint, l]));
+
+  // Every armed row gets its lastCheckedAt stamped, INCLUDING the ones we
+  // refuse to evaluate — "checked and had no data" and "never checked"
+  // are different states and the UI distinguishes them.
+  const checkedIds: string[] = [];
+
+  for (const a of armed) {
+    checkedIds.push(a.id);
+    const launch = byMint.get(a.subjectId);
+    if (!launch) {
+      out.skipped++;
+      continue;
+    }
+    // Rule 1: an indexer that has stopped writing must not arm the
+    // trigger on numbers it froze half an hour ago.
+    if (now.getTime() - launch.updatedAt.getTime() > MAX_STALENESS_MS) {
+      out.skipped++;
+      continue;
+    }
+    const value = currentValue(launch, a.metric as AlertMetric);
+    // Rule 2: null is not zero.
+    if (value === null) {
+      out.skipped++;
+      continue;
+    }
+    const threshold = Number(a.threshold);
+    if (!Number.isFinite(threshold)) {
+      out.skipped++;
+      continue;
+    }
+    if (!crosses(value, a.direction as AlertDirection, threshold)) continue;
+
+    try {
+      // Rule 3: the status flip and the notification land together, so a
+      // crash between them cannot produce a second notification on the
+      // next pass.
+      const notification = await prisma.$transaction(async (tx) => {
+        // Re-read under the transaction: another pass (or the owner
+        // disarming it) may have moved this row since the scan.
+        const fresh = await tx.alert.findUnique({
+          where: { id: a.id },
+          select: { status: true },
+        });
+        if (!fresh || fresh.status !== "ARMED") return null;
+
+        await tx.alert.update({
+          where: { id: a.id },
+          data: {
+            status: a.repeat ? "ARMED" : "TRIGGERED",
+            triggeredValue: value,
+            triggeredAt: now,
+            lastCheckedAt: now,
+          },
+        });
+        // recipient == actor: an alert has no other party. Same convention
+        // the SUBSCRIPTION_* notifications use — notifications require a
+        // non-null actor and there is no system user. createNotification()
+        // is deliberately NOT used here: it refuses self-notification.
+        return tx.notification.create({
+          data: {
+            recipientId: a.userId,
+            actorId: a.userId,
+            type: "PRICE_ALERT",
+            alertId: a.id,
+          },
+          select: { id: true, recipientId: true },
+        });
+      });
+
+      if (notification) {
+        out.fired++;
+        // Fire-and-forget badge bump; the bell polls too, so a dropped
+        // broadcast self-heals.
+        void broadcastNotification(notification.recipientId, notification.id);
+      }
+    } catch (e) {
+      out.errors++;
+      console.error("[alerts] fire failed for", a.id, (e as Error).message);
+    }
+  }
+
+  if (checkedIds.length) {
+    await prisma.alert.updateMany({
+      where: { id: { in: checkedIds } },
+      data: { lastCheckedAt: now },
+    });
+  }
+
+  return out;
+}

@@ -37,6 +37,10 @@ const PREF_COLUMN: Record<NotificationType, keyof PrefShape | null> = {
   MENTION: "notifMentions",
   FOLLOW_LIVE: "notifFollowsLive",
   NEW_FOLLOWER: "notifNewFollower",
+  // A user's OWN alert tripping has no global opt-out: they armed it
+  // explicitly, and muting lives on the Alert row (status DISABLED),
+  // not on a notification preference.
+  PRICE_ALERT: null,
   // Direct messages always notify (no global pref) — mirror CALLOUT.
   MESSAGE: null,
   // REMINDER_POST is gated by Follow.notifyOn, not a global pref — always on
@@ -76,7 +80,7 @@ const BROADCAST_CONCURRENCY = 50;
  * the channel MUST be removed after the send or the client accumulates a
  * RealtimeChannel per social write for the life of the process.
  */
-async function broadcastNotification(recipientId: string, notificationId: string) {
+export async function broadcastNotification(recipientId: string, notificationId: string) {
   const ch = supabaseAdmin.channel(`notifications:${recipientId}`);
   try {
     await ch.send({ type: "broadcast", event: "new", payload: { id: notificationId } });

@@ -49,6 +49,7 @@ import {
   type LiveSpaceCardData,
 } from "./LiveSpacesGrid";
 import { CreatorTokenTimelineList } from "./CreatorTokenTimelineList";
+import { CreatorsWorkspace } from "@/components/feed/creators/CreatorsWorkspace";
 import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
@@ -688,7 +689,7 @@ export function FeedTabs({
             active={tab === "creators"}
             onClick={() => setTab("creators")}
             icon={<Coins size={13} />}
-            label="Creators"
+            label="Tokens"
             dense
           />
         </div>
@@ -716,7 +717,7 @@ export function FeedTabs({
           active={tab === "creators"}
           onClick={() => setTab("creators")}
           icon={<Coins size={14} />}
-          label="Creators"
+          label="Live Tokens"
         />
       </div>
 
@@ -769,25 +770,23 @@ export function FeedTabs({
         style={{ scrollbarWidth: "none" }}
       >
       {tab === "creators" ? (
-        // ── CREATORS TAB ──
-        // The newest-first creator-token conveyor, on the SQUARE cue-card
-        // grid (founder 2026-08-05 — it replaced the wide bubble rows).
-        // `layout="grid"` is also the component's default; it is stated
-        // here so the founder's decision is legible at the tab rather than
-        // buried in a default value.
+        // ── LIVE TOKENS TAB — THE CENTER DOCKING STATION ──
+        // Founder 2026-08-27. This tab used to be the square cue-card
+        // grid (<CreatorTokenTimelineList layout="grid" />); it is now a
+        // secondary, panel-based docking station that lives ONLY in this
+        // center column, between the left nav and the right-side Docking
+        // Station. The right dock is untouched by it.
         //
-        // The grid INHERITS this column's px-4 gutter (unlike the timeline
-        // rows, which bled edge-to-edge with their own per-row px-4), so
-        // there is nothing to cancel here either way — do NOT wrap it.
-        // It still owns its fetch/poll, its honest empty state, its
-        // error+Retry and its footer, so no sentinel is rendered on this tab.
+        // Clicking a token row still populates the right-side dock's
+        // semi-expanded trade ticket — deliberately the SAME useDockOrModal
+        // path the grid used, so the two cannot drift (see
+        // creators/useCenterDockOpen.tsx).
         //
-        // TAPPING A CARD DOES NOT ALWAYS NAVIGATE from here: with the
-        // Docking Station free it populates the dock with the semi-expanded
-        // trade ticket; with a live room occupying the dock it minimizes the
-        // room (never closes it) and routes to the full trading view. That
-        // branch lives in the list — see its header note.
-        <CreatorTokenTimelineList layout="grid" />
+        // Like the grid before it, the workspace owns its own fetch/poll,
+        // its honest empty states and its retry, so no sentinel is
+        // rendered on this tab. It also INHERITS this column's px-4
+        // gutter, so there is nothing to cancel here.
+        <CreatorsWorkspace viewerUserId={viewerUserId} />
       ) : (
         // ── FOR YOU + FOLLOWING ──
         // Both tabs render the standard X-style PostCard column on

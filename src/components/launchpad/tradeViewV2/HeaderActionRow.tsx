@@ -21,6 +21,8 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Popover, XLogo } from "@/components/launchpad/TerminalTokenRow";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { AlertAnchor } from "@/components/alerts/AlertBellButton";
+import { useTv2Launch } from "./tokenContext";
 import { cn } from "@/lib/utils";
 
 /* ── number formatting (verbatim from TokenTradingView) ─────────────────────── */
@@ -197,6 +199,7 @@ export function HeaderActionRow({
   telegram: string | null;
   creatorRef?: React.RefObject<HTMLElement | null>;
 }) {
+  const launch = useTv2Launch();
   const rewards = useDiamondRewards();
   const [hearted, setHearted] = useState(false);
   // Real watchlist membership — shared with the DEX star column, cue-card
@@ -228,15 +231,22 @@ export function HeaderActionRow({
 
   return (
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
-      {/* No per-token alert engine exists yet — say so (house grammar)
-          rather than swallowing the click (audit 2026-08-10). */}
-      <HeaderGridIcon
-        tone="neutral"
-        label="Alerts"
-        desc="Get price & activity alerts for this token."
-        icon={<Bell size={15} />}
-        onClick={() => flashItemToast("Price & activity alerts — coming soon")}
-      />
+      {/* 2026-08-27: WIRED TO THE REAL ALERT ENGINE. This used to flash
+          "coming soon" because nothing evaluated an alert. The same
+          AlertAnchor backs every bell in the app, so an alert armed from
+          this tile appears in the center dock's Alerts panel and the
+          notification bell with no per-surface wiring. */}
+      <AlertAnchor subjectId={mint} subjectLabel={launch.ticker}>
+        {({ toggle, armed }) => (
+          <HeaderGridIcon
+            tone={armed > 0 ? "green" : "neutral"}
+            label={armed > 0 ? `Alerts (${armed})` : "Alerts"}
+            desc="Get price & activity alerts for this token."
+            icon={<Bell size={15} fill={armed > 0 ? "currentColor" : "none"} />}
+            onClick={toggle}
+          />
+        )}
+      </AlertAnchor>
       <HeaderGridIcon
         tone={watched ? "yellow" : "neutral"}
         label={watched ? "On your watchlist" : "Watchlist"}

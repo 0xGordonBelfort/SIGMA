@@ -176,6 +176,7 @@ model User {
 
   notificationsReceived Notification[] @relation("NotificationRecipient")
   notificationsSent     Notification[] @relation("NotificationActor")
+  alerts                Alert[]
 
   // Admin-controlled point gifts (see PointGift model below).
   pointGiftsSent     PointGift[] @relation("PointGiftSender")
@@ -1292,6 +1293,10 @@ enum NotificationType {
   // card is still valid (Stripe). If the window passes without payment
   // landing, the freeze cron freezes the account.
   SUBSCRIPTION_RENEWAL_DUE
+  // A user's own price/market-cap Alert tripped. Recipient == actor (the
+  // owner), same convention SUBSCRIPTION_* uses: notifications require a
+  // non-null actor and there is no system user. alertId links the row.
+  PRICE_ALERT
 }
 
 model Notification {
@@ -1306,6 +1311,8 @@ model Notification {
   calloutId      String?
   // Set for MESSAGE notifications — links to the DM thread (/messages/[id]).
   conversationId String?
+  // Set for PRICE_ALERT notifications — links to the Alert that tripped.
+  alertId        String?
   read           Boolean          @default(false)
   createdAt      DateTime         @default(now())
 
@@ -1315,9 +1322,89 @@ model Notification {
   stream       Stream?       @relation(fields: [streamId], references: [id], onDelete: Cascade)
   conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   callout      Callout?      @relation(fields: [calloutId], references: [id], onDelete: Cascade)
+  alert        Alert?        @relation(fields: [alertId], references: [id], onDelete: Cascade)
 
   @@index([recipientId, createdAt])
   @@index([recipientId, read])
+}
+
+// ──────────────────────────────────────────────────────────
+// ALERTS — the price/market-cap alert engine.
+//
+// Founder 2026-08-27: every alert bell in the app writes an Alert row and
+// every tripped Alert shows up in ONE place (the center dock's Alerts
+// panel + the notification bell). Before this, three surfaces flashed
+// "coming soon" and a fourth wrote localStorage rows nothing ever read.
+//
+// Evaluation is a cron sweep (/api/alerts/cron/evaluate) over the
+// indexer's cached TokenLaunch aggregates — it NEVER prices a token
+// itself, so an alert can only be as fresh as the indexer, and the sweep
+// records lastCheckedAt so the UI can be honest about that.
+// ──────────────────────────────────────────────────────────
+enum AlertSubjectKind {
+  TOKEN
+  MARKET
+}
+
+enum AlertMetric {
+  PRICE
+  MARKET_CAP
+  CHANGE_24H
+}
+
+enum AlertDirection {
+  ABOVE
+  BELOW
+}
+
+enum AlertStatus {
+  // Watching. The only status the sweep evaluates.
+  ARMED
+  // Fired at least once and not re-armed (repeat = false).
+  TRIGGERED
+  // Muted by the owner. Kept rather than deleted so the threshold
+  // survives a mute/unmute round trip.
+  DISABLED
+}
+
+model Alert {
+  id     String @id @default(cuid())
+  userId String
+
+  subjectKind  AlertSubjectKind @default(TOKEN)
+  // Mint for TOKEN, market id for MARKET.
+  subjectId    String
+  // Denormalized ticker/name so the Alerts panel can render a row without
+  // joining every subject table, and so a delisted subject still reads.
+  subjectLabel String
+
+  metric    AlertMetric
+  direction AlertDirection
+  // USD for PRICE/MARKET_CAP, percent for CHANGE_24H. Decimal(20,12)
+  // matches TokenLaunch.lastPriceUsd so a sub-cent threshold survives.
+  threshold Decimal          @db.Decimal(20, 12)
+
+  status         AlertStatus @default(ARMED)
+  // The value that actually tripped it — stored so the notification can
+  // say what happened instead of restating the threshold.
+  triggeredValue Decimal?    @db.Decimal(20, 12)
+  triggeredAt    DateTime?
+  // Re-arm after firing instead of going TRIGGERED and stopping.
+  repeat         Boolean     @default(false)
+  // When the sweep last looked at this row. Surfaced in the UI: an alert
+  // that has never been checked must not look like an alert that is
+  // being watched.
+  lastCheckedAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  notifications Notification[]
+
+  @@index([userId, createdAt])
+  // The sweep's access path: armed rows, grouped by subject.
+  @@index([status, subjectKind, subjectId])
 }
 
 // ──────────────────────────────────────────────────────────
