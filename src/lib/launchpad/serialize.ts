@@ -61,6 +61,15 @@ export interface LaunchCardData {
    *  as an ISO string. null = fair launch, or a presale row from before
    *  the policy — readers show NO clock rather than inventing one. */
   presaleEndsAt: string | null;
+  /** Creator-set launch timer: the ISO instant Sigma surfaces allow buys
+   *  from, or null = trading opened immediately. APP-LAYER policy (the
+   *  program has no time logic — see TokenLaunch.launchOpensAt); the
+   *  pre-buy gate /api/launchpad/whitelist/check refuses before it, and
+   *  cards can render an "Opens in …" countdown from this field. Optional
+   *  (not `| null` alone) so legacy adapters that build this shape by
+   *  hand — fixture/community quoters, not real rows — stay valid;
+   *  readers treat undefined exactly like null (no timer). */
+  launchOpensAt?: string | null;
   /** The blockchain this token lives on (founder 2026-08-24 — drives
    *  the DEX rows' chain icon). Stamped SERVER-side; every TokenLaunch
    *  row is a Solana mint today, so the serializer states "solana" as a
@@ -117,6 +126,7 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     degen: row.degenMode,
     degenUntil: row.degenUntil ? row.degenUntil.toISOString() : null,
     presaleEndsAt: row.presaleEndsAt ? row.presaleEndsAt.toISOString() : null,
+    launchOpensAt: row.launchOpensAt ? row.launchOpensAt.toISOString() : null,
     // Every TokenLaunch is a Solana mint (Sigma's programs live there) —
     // a fact, not a default. Real multichain listings will stamp theirs.
     chain: "solana",

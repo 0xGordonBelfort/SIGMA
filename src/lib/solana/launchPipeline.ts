@@ -73,6 +73,14 @@ export interface LaunchPipelineInput {
    *  features.whitelistBondingCurve is true (Presale/PUMP_MAX only).
    *  Persisted so the buy gate + auto-graduate cron can read it. */
   whitelist?: WhitelistConfig;
+  /** Community-chat gate: minimum hold to enter, in RAW base units (the
+   *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
+   *  Undefined = open to any holder (schema default 0). */
+  communityMinHoldRaw?: string;
+  /** Launch timer in hours (0–24). >0 → the server stamps launchOpensAt
+   *  and Sigma surfaces refuse buys until it passes (app-layer policy —
+   *  the program has no time logic). 0/undefined = opens immediately. */
+  launchTimerHours?: number;
 }
 
 export interface LaunchFeatureFlags {
@@ -193,6 +201,8 @@ export async function runFairLaunchPipeline(
     features: input.features,
     bigRed: input.bigRed,
     whitelist: input.whitelist,
+    communityMinHoldRaw: input.communityMinHoldRaw,
+    launchTimerHours: input.launchTimerHours,
   });
 
   // ── Step 4: sign + send on-chain create ───────────────────
@@ -339,6 +349,8 @@ interface MetadataPayload {
   features: LaunchFeatureFlags;
   bigRed?: BigRedConfig;
   whitelist?: WhitelistConfig;
+  communityMinHoldRaw?: string;
+  launchTimerHours?: number;
 }
 
 async function postMetadata(payload: MetadataPayload): Promise<void> {
@@ -372,6 +384,8 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         whitelistBondingCurve: payload.features.whitelistBondingCurve,
         whitelistHandles: payload.whitelist?.handles,
         customGraduationAt: payload.whitelist?.customGraduationAt ?? undefined,
+        communityMinHoldRaw: payload.communityMinHoldRaw,
+        launchTimerHours: payload.launchTimerHours,
       }),
     });
   } catch (e) {

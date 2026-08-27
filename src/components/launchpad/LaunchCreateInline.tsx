@@ -164,6 +164,14 @@ const VIDEO_MAX_BYTES = 30 * 1024 * 1024;
 const PRESALE_CREATE_FEE_SOL = 3;
 const PRESALE_GRADUATION_SOL = 1000;
 
+// Community-gate bounds: the launch mints a fixed 1B supply at 6 decimals,
+// so a min-hold is capped at 1B whole tokens (raw = tokens × 10^6).
+const TOTAL_SUPPLY_TOKENS = 1_000_000_000;
+const TOKEN_RAW_PER_WHOLE = 1_000_000n;
+
+// Launch-timer choices, in hours (0 = none; 24 = hard cap).
+const LAUNCH_TIMER_CHOICES = [0, 1, 3, 6, 12, 24] as const;
+
 export function LaunchCreateInline({
   kind,
   onClose,
@@ -251,6 +259,18 @@ export function LaunchCreateInline({
   const [twitter, setTwitter] = useState("");
   const [telegram, setTelegram] = useState("");
   const [website, setWebsite] = useState("");
+
+  // ── Community gate (collapsible) ─────────────────────────────
+  // Whole tokens required to enter the coin's community chat; "" or "0"
+  // = open to any holder (the server-side Community default).
+  const [communityGateOpen, setCommunityGateOpen] = useState(false);
+  const [communityMinHold, setCommunityMinHold] = useState("");
+
+  // ── Launch timer (collapsible) ───────────────────────────────
+  // Hours until Sigma surfaces allow buys (0 = trading opens
+  // immediately). App-layer policy — the program has no time logic.
+  const [timerOpen, setTimerOpen] = useState(false);
+  const [launchTimerHours, setLaunchTimerHours] = useState(0);
 
   // ── Required presale ack ─────────────────────────────────────
   const [acknowledgeFee, setAcknowledgeFee] = useState(false);
@@ -393,6 +413,15 @@ export function LaunchCreateInline({
       agentSkillsValid &&
       revenuePctValid);
 
+  // Community gate: the input only admits digits, so this just bounds it
+  // at the fixed 1B total supply. Empty = 0 = open to any holder.
+  const communityMinHoldNum =
+    communityMinHold === "" ? 0 : Number(communityMinHold);
+  const communityMinHoldValid =
+    Number.isInteger(communityMinHoldNum) &&
+    communityMinHoldNum >= 0 &&
+    communityMinHoldNum <= TOTAL_SUPPLY_TOKENS;
+
   // Whitelist curve, when on (Presale only), needs at least one handle —
   // either already added or a valid one sitting in the input.
   const whitelistValid =
@@ -408,6 +437,7 @@ export function LaunchCreateInline({
     descriptionValid &&
     agentValid &&
     whitelistValid &&
+    communityMinHoldValid &&
     // Whitelist Only Bonding Curve waives the 3 SOL creation fee (we earn
     // from trading fees instead), so the non-refundable ack only gates a
     // plain fixed presale.
@@ -502,6 +532,14 @@ export function LaunchCreateInline({
         ? { handles: allHandles, customGraduationAt: customGradIso }
         : undefined;
 
+    // Community gate: whole tokens → raw base units (6 decimals) as a
+    // decimal STRING — JSON can't carry BigInt. 0/empty → undefined so
+    // the server keeps its open-to-any-holder default.
+    const communityMinHoldRaw =
+      communityMinHoldValid && communityMinHoldNum > 0
+        ? (BigInt(communityMinHoldNum) * TOKEN_RAW_PER_WHOLE).toString()
+        : undefined;
+
     try {
       const result = await runFairLaunchPipeline(
         {
@@ -529,6 +567,8 @@ export function LaunchCreateInline({
           },
           bigRed: bigRedConfig,
           whitelist: whitelistConfig,
+          communityMinHoldRaw,
+          launchTimerHours: launchTimerHours > 0 ? launchTimerHours : undefined,
         },
         sigma,
         setCurrentStep
@@ -977,6 +1017,73 @@ export function LaunchCreateInline({
                   ariaLabel="Website URL"
                   accent={A}
                 />
+              </div>
+            </Collapsible>
+
+            {/* Community gate — collapsible */}
+            <Collapsible
+              open={communityGateOpen}
+              onToggle={() => setCommunityGateOpen((v) => !v)}
+              label="Community gate"
+              optional
+            >
+              <div className="space-y-2">
+                <FieldGroup
+                  label="Minimum hold to enter the community chat"
+                  hint="whole tokens"
+                >
+                  <ModernInput
+                    value={communityMinHold}
+                    onChange={(v) =>
+                      // Digits only, capped at the 1B supply's 10 digits.
+                      setCommunityMinHold(v.replace(/\D/g, "").slice(0, 10))
+                    }
+                    placeholder="0"
+                    mono
+                    invalid={!!communityMinHold && !communityMinHoldValid}
+                    focus={inputFocus}
+                  />
+                </FieldGroup>
+                <p className="text-[11px] text-ink-500 leading-snug">
+                  Default: hold any amount.
+                </p>
+              </div>
+            </Collapsible>
+
+            {/* Launch timer — collapsible */}
+            <Collapsible
+              open={timerOpen}
+              onToggle={() => setTimerOpen((v) => !v)}
+              label="Launch timer"
+              optional
+            >
+              <div className="space-y-2">
+                <FieldGroup label="Open trading in">
+                  <select
+                    value={launchTimerHours}
+                    onChange={(e) =>
+                      setLaunchTimerHours(Number(e.target.value))
+                    }
+                    aria-label="Open trading in"
+                    className={cn(
+                      "w-full h-12 rounded-2xl bg-ink-800/60 border px-4 text-[14.5px] text-white",
+                      "transition-all duration-150 focus:outline-none focus:bg-ink-800 [color-scheme:dark]",
+                      inputFocus,
+                      "border-ink-700/70 hover:border-ink-600"
+                    )}
+                  >
+                    {LAUNCH_TIMER_CHOICES.map((h) => (
+                      <option key={h} value={h}>
+                        {h === 0 ? "None — opens immediately" : `${h}h`}
+                      </option>
+                    ))}
+                  </select>
+                </FieldGroup>
+                <p className="text-[11px] text-ink-500 leading-snug">
+                  Sigma won&apos;t allow buys until the timer ends. This is
+                  app-layer policy — buys sent directly on-chain aren&apos;t
+                  blocked.
+                </p>
               </div>
             </Collapsible>
           </div>

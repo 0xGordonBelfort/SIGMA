@@ -147,11 +147,42 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
         onQuote?: (q: QuickBuyQuote) => boolean | Promise<boolean>;
       }
     ): Promise<SigmaTxResult> => {
-      // ── SOLANA: the existing path, verbatim ──
-      // No intent row, no bridge, no new fee, no behaviour change. This is the
-      // branch the overwhelming majority of Quick Buys take.
+      // ── SOLANA: the existing path, plus the product pre-buy gate ──
+      // No intent row, no bridge, no new fee. This is the branch the
+      // overwhelming majority of Quick Buys take.
       if (!isCrossChain) {
-        // Verbatim passthrough — same call, same throw behaviour, same result.
+        // The same /api/launchpad/whitelist/check every swap surface
+        // consults pre-buy (launch timer + whitelist allowlist) — the
+        // one-tap bolt must not be the one surface that bypasses a
+        // creator's gate. House pattern: fail OPEN on outage (the check
+        // is product-layer; the program is the final arbiter) but refuse
+        // on an explicit server "no", surfacing its reason via the same
+        // throw path callers already handle.
+        const wallet = solanaTrade.walletAddress;
+        if (wallet) {
+          let refusal: string | null = null;
+          try {
+            const res = await fetch(
+              `/api/launchpad/whitelist/check?mint=${encodeURIComponent(
+                target.address
+              )}&wallet=${encodeURIComponent(wallet)}`
+            );
+            if (res.ok) {
+              const gate = (await res.json()) as {
+                allowed?: boolean;
+                reason?: string;
+              };
+              if (gate.allowed === false) {
+                refusal =
+                  gate.reason || "This launch isn't open for buys yet.";
+              }
+            }
+          } catch {
+            /* gate outage — fail open, matching the other surfaces */
+          }
+          if (refusal) throw new Error(refusal);
+        }
+        // Same call, same throw behaviour, same result as ever.
         return solanaTrade.buy(amountSol, slippagePct, {
           minTokensOut: opts?.minTokensOut,
           referrer: opts?.referrer,

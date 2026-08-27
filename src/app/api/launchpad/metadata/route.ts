@@ -89,7 +89,19 @@ interface MetadataPostBody {
   whitelistBondingCurve?: boolean;
   whitelistHandles?: string[];
   customGraduationAt?: string;
+  /** Community-chat gate: minimum hold to enter, in RAW base units (the
+   *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
+   *  Absent/"0" = any holder (the Community schema default). */
+  communityMinHoldRaw?: string;
+  /** Launch timer in hours (0–24). >0 stamps launchOpensAt = now + h;
+   *  Sigma surfaces refuse buys before that instant (app-layer policy —
+   *  the program has no time logic; see TokenLaunch.launchOpensAt). */
+  launchTimerHours?: number;
 }
+
+/** Fixed total supply in raw base units: 1B tokens × 10^6 decimals.
+ *  Upper bound for the community min-hold gate. */
+const TOTAL_RAW_SUPPLY = 1_000_000_000_000_000n;
 
 export async function POST(req: Request) {
   let user;
@@ -223,6 +235,37 @@ export async function POST(req: Request) {
       } else {
         customGraduationAt = d;
       }
+    }
+  }
+
+  // ── Community gate + launch timer validation ──
+  // minHold rides in as a digits-only string (raw base units); the 16-digit
+  // cap admits every value up to the 1B×10^6 supply, and the BigInt compare
+  // catches 16-digit values past it.
+  let communityMinHoldRaw = 0n;
+  if (body.communityMinHoldRaw != null) {
+    if (
+      typeof body.communityMinHoldRaw !== "string" ||
+      !/^\d{1,16}$/.test(body.communityMinHoldRaw)
+    ) {
+      issues.push(
+        "communityMinHoldRaw must be a digits-only string of raw base units"
+      );
+    } else if (BigInt(body.communityMinHoldRaw) > TOTAL_RAW_SUPPLY) {
+      issues.push(
+        "communityMinHoldRaw must not exceed the 1B-token total supply"
+      );
+    } else {
+      communityMinHoldRaw = BigInt(body.communityMinHoldRaw);
+    }
+  }
+  let launchOpensAt: Date | null = null;
+  if (body.launchTimerHours != null) {
+    const h = body.launchTimerHours;
+    if (typeof h !== "number" || !Number.isFinite(h) || h < 0 || h > 24) {
+      issues.push("launchTimerHours must be a number between 0 and 24");
+    } else if (h > 0) {
+      launchOpensAt = new Date(Date.now() + h * 3_600_000);
     }
   }
 
@@ -374,11 +417,15 @@ export async function POST(req: Request) {
           goldenHour: !!body.goldenHour,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
+          launchOpensAt,
           // Auto-create the launch's token-gated community (1:1) so every new
           // coin has a home at /c/[mint] from creation. Nested create fires
           // only on INSERT (not the PENDING-retry update branch below), so we
-          // never double-create; the gate defaults to holding the coin itself.
-          community: { create: { gateMint: body.mint } },
+          // never double-create; the gate defaults to holding the coin itself,
+          // at the creator's chosen minimum (0 = any holder).
+          community: {
+            create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw },
+          },
         },
         update: {
           kind: body.kind as TokenLaunchKind,
@@ -392,6 +439,10 @@ export async function POST(req: Request) {
           bannerMediaType: normalizeMediaType(body.bannerMediaType),
           twitterUrl: body.twitterUrl || null,
           telegramUrl: body.telegramUrl || null,
+          websiteUrl: body.websiteUrl || null,
+          // Re-anchored to THIS save on a PENDING retry (the timer counts
+          // from the latest accepted metadata write); null clears it.
+          launchOpensAt,
           // Only re-arm while still PENDING (the SELECT above 409s past
           // PENDING), so we never clobber an in-flight Degen lifecycle.
           degenMode: !!body.degenMode,
@@ -407,6 +458,17 @@ export async function POST(req: Request) {
           goldenHour: !!body.goldenHour,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
+          // A PENDING retry is a full resave of creator settings — the
+          // community gate must follow the latest accepted value like
+          // everything else (it previously kept the FIRST save's gate
+          // silently). Upsert covers pre-feature rows missing the
+          // nested-created Community.
+          community: {
+            upsert: {
+              create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw },
+              update: { minHoldRaw: communityMinHoldRaw },
+            },
+          },
         },
       });
 

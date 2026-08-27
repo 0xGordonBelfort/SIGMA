@@ -6,6 +6,11 @@
 //   GET ?mint=<base58>&wallet=<base58>
 //     → { allowed, gated, reason }   (NO username — see below)
 //
+// Also enforces the creator-set launch timer: while launchOpensAt is in
+// the future the route answers { allowed:false, code:"LAUNCH_NOT_OPEN",
+// opensAt } for ANY launch (whitelisted or not), before the whitelist
+// resolution below.
+//
 // Resolution: wallet → User (embeddedWalletAddress or legacy
 // walletAddress) → username → membership in LaunchWhitelistEntry for the
 // mint (matched by username OR resolved userId).
@@ -53,8 +58,30 @@ export async function GET(req: Request) {
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },
-    select: { whitelistBondingCurve: true },
+    select: { whitelistBondingCurve: true, launchOpensAt: true },
   });
+
+  // ── Launch-timer gate ──
+  // A future launchOpensAt refuses the buy regardless of whitelist state
+  // (same app-layer boundary: direct on-chain buys aren't blocked). Checked
+  // BEFORE the not-gated early return so plain launches with a timer are
+  // covered too, and before the per-mint sweep bucket — no membership bit
+  // leaks here (the wallet isn't even consulted). Additive fields: `reason`
+  // stays the human string every swap surface renders verbatim; `code` +
+  // `opensAt` are the machine discriminator for surfaces that want a
+  // countdown instead.
+  if (launch?.launchOpensAt && launch.launchOpensAt.getTime() > Date.now()) {
+    return NextResponse.json({
+      allowed: false,
+      gated: launch.whitelistBondingCurve,
+      reason: `Trading opens in ${opensInLabel(
+        launch.launchOpensAt
+      )} — the creator set a launch timer.`,
+      code: "LAUNCH_NOT_OPEN",
+      opensAt: launch.launchOpensAt.toISOString(),
+      username: null,
+    });
+  }
 
   // Unknown mint or non-gated launch → not gated, always allowed. This
   // keeps the gate a no-op for every normal launch.
@@ -120,4 +147,16 @@ export async function GET(req: Request) {
   return NextResponse.json(
     decideWhitelistGate({ gated: true, buyerUsername, onList: !!entry })
   );
+}
+
+/** "2h 5m" / "45m" until the launch timer ends — the human half of the
+ *  LAUNCH_NOT_OPEN refusal (machine half: `code` + `opensAt`). */
+function opensInLabel(opensAt: Date): string {
+  const totalMin = Math.max(
+    1,
+    Math.ceil((opensAt.getTime() - Date.now()) / 60_000)
+  );
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
 }
