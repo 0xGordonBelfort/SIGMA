@@ -7,7 +7,7 @@
 // grammar verbatim), values in the board's green-300/rose-300 mono
 // glow — plus an ✕ in the top-right to clear the panel from the dock.
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   Copy,
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
+import { formatCompact } from "@/lib/communities/format";
 
 // The SyndicatesBoard tones (local redeclaration per the house pattern).
 const MEDAL_TONES = [
@@ -94,6 +95,7 @@ export function RoomLeaderboardPanel({
   title,
   subtitle,
   rows,
+  holdersMint,
   onClose,
   devWallet,
   activity,
@@ -103,6 +105,11 @@ export function RoomLeaderboardPanel({
   title: string;
   subtitle: string;
   rows: RoomLeaderRow[];
+  /** Founder vision 2026-08-27: when set, the panel fetches the REAL top
+   *  holders (/api/launchpad/[mint]/holders — chain-read, Sigma-identity
+   *  resolved) and swaps them in over the passed rows. Demo-cohort mints
+   *  and failed chain reads keep the passed rows — the honest split. */
+  holdersMint?: string | null;
   /** Additive (dock semi round 32): the host draws its own header (the
    *  dock's bottom drawers carry their own title + ✕); the list and
    *  footer render unchanged. Default off = the shipped panel. */
@@ -125,6 +132,59 @@ export function RoomLeaderboardPanel({
     viewerHandle: string | null;
   };
 }) {
+  // Real top holders override (holdersMint prop): one fetch per mint;
+  // null = keep the passed rows. Amounts print compact under the pct,
+  // wallet-only holders print their wallet via the `sub` slot.
+  const [realRows, setRealRows] = useState<RoomLeaderRow[] | null>(null);
+  useEffect(() => {
+    setRealRows(null);
+    if (!holdersMint) return;
+    let stop = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/launchpad/${encodeURIComponent(holdersMint)}/holders`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          holders?: {
+            owner: string | null;
+            tokenAccount: string;
+            amount: number;
+            pct: number;
+            handle: string | null;
+            displayName: string | null;
+            avatarUrl: string | null;
+          }[];
+          error?: string;
+        };
+        if (stop || data.error || !data.holders || data.holders.length === 0)
+          return;
+        const short = (s: string) =>
+          s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+        setRealRows(
+          data.holders.map((h) => ({
+            handle: h.handle ?? "",
+            displayName:
+              h.displayName ??
+              (h.handle ? `@${h.handle}` : short(h.owner ?? h.tokenAccount)),
+            avatarUrl: h.avatarUrl,
+            value: `${h.pct.toFixed(1)}%`,
+            valueSub: formatCompact(h.amount),
+            sub: h.handle ? undefined : short(h.owner ?? h.tokenAccount),
+          }))
+        );
+      } catch {
+        /* chain read failed — passed rows stay. */
+      }
+    })();
+    return () => {
+      stop = true;
+    };
+  }, [holdersMint]);
+  const listRows = realRows ?? rows;
+
   const [shareFor, setShareFor] = useState<string | null>(null);
   // Rows near the BOTTOM of the list scroller clip a downward menu
   // (overflow clips both axes) — measure at open time and flip UP there.
@@ -179,12 +239,14 @@ export function RoomLeaderboardPanel({
           the panel edges; scrolls independently above the footer. */}
       <div className="mx-2.5 my-2 max-h-[524px] min-h-0 flex-1 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
       <ol className="h-full space-y-1.5 overflow-y-auto p-2">
-        {rows.map((r, i) => {
+        {listRows.map((r, i) => {
           const medal = i < 3 ? MEDAL_TONES[i] : null;
           const down = r.value.startsWith("−") || r.value.startsWith("-");
           return (
             <li
-              key={r.handle}
+              // Wallet-only real holders have handle "" — fall back to the
+              // wallet sub, then the rank slot, so keys stay unique.
+              key={r.handle || r.sub || `row-${i}`}
               // The DEX drawer's callout-bubble charcoal (founder pick).
               className="flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] py-2.5 pl-2.5 pr-3.5 transition-colors hover:border-ink-700 hover:bg-white/[0.05]"
             >

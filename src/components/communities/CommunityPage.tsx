@@ -1,9 +1,9 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Diamond, Loader2, Lock, Plus, Users } from "lucide-react";
+import { ArrowLeft, Diamond, Lock, Users } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
@@ -22,7 +22,11 @@ import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
-import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import {
+  terminalEntryFromLaunch,
+  type TerminalEntry,
+} from "@/components/launchpad/terminalData";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { useEffect } from "react";
 
@@ -105,15 +109,91 @@ export function CommunityPage({
   }, [demo, mint]);
   // Founder 2026-08-18: entering an open community's room auto-opens the
   // Docking Station with the token's semi-expanded chart beside the chat.
-  // Only when the mint resolves through the terminal registry (the beta
-  // cohort); the ✕ hands the dock back to its module stack.
-  const { setDockExtended, setDockOverride } = useDockUx();
+  // Demo-cohort mints resolve through the terminal registry; real launch
+  // mints resolve via /api/launchpad/[mint] (vision 2026-08-27). The ✕
+  // hands the dock back to its module stack.
+  const { setDockExtended, setDockOverride, providerPresent } = useDockUx();
   const wideDesktop = useWideDesktop();
+  // The dock can only HOST content when it's wide enough AND a provider
+  // exists (benches have none) — below that, Chart routes to the token
+  // page and Leaderboard renders the centered sheet (FratRoom's recipe).
+  const canDock = wideDesktop && providerPresent;
   const { openRoom } = useLiveRoom();
   // Chat / Chart / Leaderboard (founder 2026-08-18) — Chart is the room
   // default (the station opens on the token's chart), Leaderboard swaps
   // the dock to the community's holder board, Chat retracts the station.
   const [panelMode, setPanelMode] = useState<RoomPanelMode>("chart");
+  // Demo-cohort mints resolve their chart synchronously from the
+  // terminal registry; anything else needs the API fetch below.
+  const hasDockChart = useMemo(
+    () => demoFairLaunches().some((l) => l.mint === mint),
+    [mint]
+  );
+  // REAL launch mints (founder vision 2026-08-27): entering the room
+  // puts the token IN THE DOCK — the semi-expanded trade view — so the
+  // launch row is resolved through the same /api/launchpad/[mint] →
+  // terminalEntryFromLaunch chain as the launchpad's cold ?v2= resolver.
+  // entry:null records a 404/error so the chart branch degrades to chat
+  // instead of refetching forever.
+  const [realChart, setRealChart] = useState<{
+    mint: string;
+    entry: TerminalEntry | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!allowed || !canDock || hasDockChart) return;
+    if (realChart?.mint === mint) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/launchpad/${encodeURIComponent(mint)}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error(`launch lookup ${res.status}`);
+        const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+        if (cancelled) return;
+        if (!body.launch) {
+          setRealChart({ mint, entry: null });
+          return;
+        }
+        // Bucket from lifecycle phase — mirrors the board's grouping
+        // (LaunchpadPageLayout's cold deep-link resolver).
+        const bucket =
+          body.launch.phase === "graduated"
+            ? ("graduated" as const)
+            : body.launch.phase === "live"
+              ? ("mid" as const)
+              : ("new" as const);
+        setRealChart({
+          mint,
+          entry: terminalEntryFromLaunch(body.launch, bucket),
+        });
+      } catch {
+        if (!cancelled) setRealChart({ mint, entry: null });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [allowed, canDock, hasDockChart, mint, realChart]);
+  // Tab dispatch — the tabs stay live on EVERY surface. With a dock the
+  // Chart tab always docks (demo registry or the fetch above); without
+  // one it goes to the real token page (its cold ?v2= resolver handles
+  // real mints — never a silent no-op) and Leaderboard opens the
+  // centered sheet below.
+  const selectPanel = (mode: RoomPanelMode) => {
+    if (mode === "chart" && !canDock) {
+      router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false });
+      return;
+    }
+    setPanelMode(mode);
+  };
+  // The "chart" default only holds where a dock exists to host it —
+  // narrow viewports and provider-less benches land on plain chat
+  // instead (a mid-session shrink snaps back the same way; the dock
+  // effect's cleanup already clears the override).
+  useEffect(() => {
+    if (panelMode === "chart" && !canDock) setPanelMode("chat");
+  }, [canDock, panelMode]);
   // Admin chrome: the creator moderates their room; demo/dev lets the
   // beta walkthrough exercise the controls.
   // Header ♥/◆ counters + the explosion flight targets (the ◆ counter
@@ -126,110 +206,146 @@ export function CommunityPage({
     (viewerHandle != null && viewerHandle === creator.handle) ||
     process.env.NEXT_PUBLIC_DEMO_MODE === "1" ||
     process.env.NODE_ENV === "development";
+  // Deterministic leaderboard model — ONE build shared by the dock panel
+  // (wide desktop) and the centered-sheet fallback (narrow viewports /
+  // provider-less benches), so both surfaces show the identical board.
+  // holdersMint rides along so the panel swaps in REAL top holders when
+  // the chain read succeeds (vision 2026-08-27); the seeded rows stay
+  // the honest fallback.
+  const leaderboardProps = useMemo(() => {
+    // Deterministic top-holders board: the room cast + hand levels.
+    const rnd = mulberry32(seedFrom(`holders-${mint}`));
+    const rows = [creator.handle ? creator : null]
+      .filter((x): x is typeof creator => x != null)
+      .map((c) => ({
+        handle: c.handle,
+        displayName: `@${c.handle}`,
+        avatarUrl: c.avatarUrl,
+      }))
+      .concat(
+        PERSONAS.filter((per) => per.username !== creator.handle)
+          // ~7 visible, the rest scroll (founder: full list scrollable).
+          .slice(0, 11)
+          .map((per) => ({
+            handle: per.username,
+            displayName: per.displayName,
+            avatarUrl: per.avatarUrl,
+          }))
+      )
+      .map((r, i) => {
+        const pct =
+          i === 0 ? 9 + rnd() * 6 : Math.max(0.4, (9 - i) * (0.6 + rnd() * 0.5));
+        return {
+          ...r,
+          value: `${pct.toFixed(1)}%`,
+          // Founder 2026-08-18: the actual amount held under the %, not
+          // the word "held" (demo 1B-supply convention: pct × 10M).
+          valueSub: formatCompact(pct * 10_000_000),
+        };
+      });
+    // Dev-wallet footer: real creator wallet when the launch has one;
+    // demo mints link Solscan at the token page. Fees-paid shows for the
+    // creator viewing their own room (isAdmin covers the demo unlock).
+    const shortAddr = (s: string) =>
+      s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+    const walletRnd = mulberry32(seedFrom(`devwallet-${mint}`));
+    // Seeded token activity: recent buys/sells + calls from the cast.
+    const actRnd = mulberry32(seedFrom(`activity-${mint}`));
+    const actCast = [creator.handle, ...PERSONAS.map((p) => p.username)]
+      .filter(Boolean)
+      .slice(0, 8);
+    const buysSells: RoomActivityRow[] = Array.from({ length: 7 }, (_, i) => {
+      const buy = actRnd() > 0.4;
+      return {
+        id: `bs-${i}`,
+        kind: buy ? ("buy" as const) : ("sell" as const),
+        handle: actCast[Math.floor(actRnd() * actCast.length)],
+        headline: `${(2 + actRnd() * 60).toFixed(1)}K $${ticker} · $${Math.round(30 + actRnd() * 900)}`,
+        time: `${Math.round(1 + i * 3 + actRnd() * 4)}m ago`,
+      };
+    });
+    const calls: RoomActivityRow[] = Array.from({ length: 5 }, (_, i) => ({
+      id: `call-${i}`,
+      kind: "call" as const,
+      handle: actCast[Math.floor(actRnd() * actCast.length)],
+      headline: `called $${ticker} @ ${formatUsdCompact((marketCapUsd ?? 1_000_000) * (0.5 + actRnd() * 0.6))} MC`,
+      time: `${Math.round(4 + i * 26 + actRnd() * 15)}m ago`,
+    }));
+    return {
+      title: `${name} leaderboard`,
+      subtitle: `top $${ticker} holders`,
+      rows,
+      holdersMint: mint,
+      activity: { buysSells, calls },
+      composeCall: {
+        ticker,
+        name,
+        imageUrl,
+        viewerHandle: viewerHandle ?? null,
+      },
+      devWallet: {
+        contractAddress: mint,
+        address: shortAddr(devWallet ?? mint),
+        href: devWallet
+          ? `https://solscan.io/account/${devWallet}`
+          : `https://solscan.io/token/${mint}`,
+        holds: `holds ${(2 + walletRnd() * 7).toFixed(1)}%`,
+        feesPaid: isAdmin
+          ? `$${Math.round(600 + walletRnd() * 2700)}`
+          : undefined,
+      },
+    };
+  }, [
+    mint,
+    name,
+    ticker,
+    imageUrl,
+    viewerHandle,
+    creator,
+    marketCapUsd,
+    devWallet,
+    isAdmin,
+  ]);
   useEffect(() => {
-    if (!allowed || !wideDesktop) return;
+    if (!allowed || !canDock) return;
     if (panelMode === "chat") {
       // Clear the CONTENT only — the station stays open on its module
       // stack (founder 2026-08-18: ✕ ≠ close the dock).
       setDockOverride(null);
       return;
     }
-    setDockExtended(true);
     if (panelMode === "leaderboard") {
-      // Deterministic top-holders board: the room cast + hand levels.
-      const rnd = mulberry32(seedFrom(`holders-${mint}`));
-      const rows = [creator.handle ? creator : null]
-        .filter((x): x is typeof creator => x != null)
-        .map((c) => ({
-          handle: c.handle,
-          displayName: `@${c.handle}`,
-          avatarUrl: c.avatarUrl,
-        }))
-        .concat(
-          PERSONAS.filter((per) => per.username !== creator.handle)
-            // ~7 visible, the rest scroll (founder: full list scrollable).
-            .slice(0, 11)
-            .map((per) => ({
-              handle: per.username,
-              displayName: per.displayName,
-              avatarUrl: per.avatarUrl,
-            }))
-        )
-        .map((r, i) => {
-          const pct =
-            i === 0 ? 9 + rnd() * 6 : Math.max(0.4, (9 - i) * (0.6 + rnd() * 0.5));
-          return {
-            ...r,
-            value: `${pct.toFixed(1)}%`,
-            // Founder 2026-08-18: the actual amount held under the %, not
-            // the word "held" (demo 1B-supply convention: pct × 10M).
-            valueSub: formatCompact(pct * 10_000_000),
-          };
-        });
-      // Dev-wallet footer: real creator wallet when the launch has one;
-      // demo mints link Solscan at the token page. Fees-paid shows for the
-      // creator viewing their own room (isAdmin covers the demo unlock).
-      const short = (s: string) =>
-        s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
-      const walletRnd = mulberry32(seedFrom(`devwallet-${mint}`));
-      // Seeded token activity: recent buys/sells + calls from the cast.
-      const actRnd = mulberry32(seedFrom(`activity-${mint}`));
-      const actCast = [creator.handle, ...PERSONAS.map((p) => p.username)]
-        .filter(Boolean)
-        .slice(0, 8);
-      const buysSells: RoomActivityRow[] = Array.from({ length: 7 }, (_, i) => {
-        const buy = actRnd() > 0.4;
-        return {
-          id: `bs-${i}`,
-          kind: buy ? ("buy" as const) : ("sell" as const),
-          handle: actCast[Math.floor(actRnd() * actCast.length)],
-          headline: `${(2 + actRnd() * 60).toFixed(1)}K $${ticker} · $${Math.round(30 + actRnd() * 900)}`,
-          time: `${Math.round(1 + i * 3 + actRnd() * 4)}m ago`,
-        };
-      });
-      const calls: RoomActivityRow[] = Array.from({ length: 5 }, (_, i) => ({
-        id: `call-${i}`,
-        kind: "call" as const,
-        handle: actCast[Math.floor(actRnd() * actCast.length)],
-        headline: `called $${ticker} @ ${formatUsdCompact((marketCapUsd ?? 1_000_000) * (0.5 + actRnd() * 0.6))} MC`,
-        time: `${Math.round(4 + i * 26 + actRnd() * 15)}m ago`,
-      }));
+      setDockExtended(true);
       setDockOverride(
         <RoomLeaderboardPanel
           key={`lb-${mint}`}
-          title={`${name} leaderboard`}
-          subtitle={`top $${ticker} holders`}
-          rows={rows}
+          {...leaderboardProps}
           onClose={() => setPanelMode("chat")}
-          activity={{ buysSells, calls }}
-          composeCall={{
-            ticker,
-            name,
-            imageUrl,
-            viewerHandle: viewerHandle ?? null,
-          }}
-          devWallet={{
-            contractAddress: mint,
-            address: short(devWallet ?? mint),
-            href: devWallet
-              ? `https://solscan.io/account/${devWallet}`
-              : `https://solscan.io/token/${mint}`,
-            holds: `holds ${(2 + walletRnd() * 7).toFixed(1)}%`,
-            feesPaid: isAdmin
-              ? `$${Math.round(600 + walletRnd() * 2700)}`
-              : undefined,
-          }}
         />
       );
       return () => setDockOverride(null);
     }
-    // chart
-    const launch = demoFairLaunches().find((l) => l.mint === mint);
-    if (!launch) {
+    // chart — demo-cohort mints resolve locally; REAL launch mints dock
+    // the entry fetched above (vision 2026-08-27: the token belongs IN
+    // the dock, not routed away). Resolve BEFORE extending the station:
+    // while the fetch is in flight nothing is docked, and if it found no
+    // launch, fall back to chat rather than pop the station open empty
+    // (the original bug).
+    const launch = hasDockChart
+      ? demoFairLaunches().find((l) => l.mint === mint)
+      : null;
+    const entry = launch
+      ? terminalEntryFromLaunch(launch, "new")
+      : realChart?.mint === mint
+        ? realChart.entry
+        : undefined;
+    if (entry === undefined) return; // fetch in flight — dock untouched
+    if (entry === null) {
       setDockOverride(null);
+      setPanelMode("chat");
       return;
     }
-    const entry = terminalEntryFromLaunch(launch, "new");
+    setDockExtended(true);
     setDockOverride(
       <DockTokenSemiView
         key={mint}
@@ -242,7 +358,7 @@ export function CommunityPage({
     );
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed, wideDesktop, mint, panelMode]);
+  }, [allowed, canDock, mint, panelMode, leaderboardProps, hasDockChart, realChart]);
   const [members, setMembers] = useState(memberCount);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -581,10 +697,13 @@ export function CommunityPage({
         joinGate={{ joined: isMember, busy, onJoin: join }}
         isAdmin={isAdmin}
         panelTabs={{
+          // Live on every surface — selectPanel decides dock vs the
+          // route-away / centered-sheet fallbacks (dead tabs were the bug).
           options: ["chart", "leaderboard"],
           active: panelMode,
-          onSelect: setPanelMode,
+          onSelect: selectPanel,
         }}
+        onViewProfile={() => router.push(`/c/${mint}/profile`)}
         engagementTargets={{ diamondRef, creatorRef }}
         onEngagement={(h, d) => {
           setRoomHearts(h);
@@ -606,6 +725,33 @@ export function CommunityPage({
             : undefined
         }
       />
+
+      {/* Leaderboard fallback — FratRoom's centered-sheet recipe: when
+          the dock can't host the board (narrow viewport or a
+          provider-less bench), the SAME panel renders centered so the
+          tab is never a silent no-op. RoomLeaderboardPanel brings no
+          card chrome of its own (the station supplies it in the dock),
+          so the wrapper does. */}
+      {panelMode === "leaderboard" && !canDock && (
+        <div className="fixed inset-0 z-[120] grid place-items-center px-4 py-6">
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setPanelMode("chat")}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${name} leaderboard`}
+            className="relative h-[min(88vh,640px)] w-full max-w-md overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-900/85 backdrop-blur-md"
+          >
+            <RoomLeaderboardPanel
+              key={`lb-sheet-${mint}`}
+              {...leaderboardProps}
+              onClose={() => setPanelMode("chat")}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
