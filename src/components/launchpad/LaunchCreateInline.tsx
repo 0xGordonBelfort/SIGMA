@@ -532,6 +532,18 @@ export function LaunchCreateInline({
         ? { handles: allHandles, customGraduationAt: customGradIso }
         : undefined;
 
+    // Agent persona — built once for both the pipeline's metadata write
+    // (the persisted copy; launch metadata is frozen after creation) and
+    // the onSubmit callback payload.
+    const agentConfig = agentEnabled
+      ? {
+          name: agentName.trim(),
+          personality: agentPersonality.trim(),
+          skills: agentSkills.trim(),
+          revenueSharePct: revenuePctNum,
+        }
+      : undefined;
+
     // Community gate: whole tokens → raw base units (6 decimals) as a
     // decimal STRING — JSON can't carry BigInt. 0/empty → undefined so
     // the server keeps its open-to-any-holder default.
@@ -567,6 +579,7 @@ export function LaunchCreateInline({
           },
           bigRed: bigRedConfig,
           whitelist: whitelistConfig,
+          agent: agentConfig,
           communityMinHoldRaw,
           launchTimerHours: launchTimerHours > 0 ? launchTimerHours : undefined,
         },
@@ -604,14 +617,7 @@ export function LaunchCreateInline({
             whitelist: whitelistConfig,
             // Degen is "Coming soon" (disabled), so there's no window yet.
             degenUntil: null,
-            agent: agentEnabled
-              ? {
-                  name: agentName.trim(),
-                  personality: agentPersonality.trim(),
-                  skills: agentSkills.trim(),
-                  revenueSharePct: revenuePctNum,
-                }
-              : undefined,
+            agent: agentConfig,
           });
         } catch (cbErr) {
           // eslint-disable-next-line no-console

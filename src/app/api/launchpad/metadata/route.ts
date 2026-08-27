@@ -30,7 +30,10 @@ import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { degenWindowMs } from "@/lib/launchpad/degen";
 import { parseHandleList } from "@/lib/launchpad/whitelist";
-import { generateAgentDepositAddress } from "@/lib/launchpad/agent";
+import {
+  clampBuybackPct,
+  generateAgentDepositAddress,
+} from "@/lib/launchpad/agent";
 import type { TokenLaunchKind } from "@prisma/client";
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
@@ -97,6 +100,17 @@ interface MetadataPostBody {
    *  Sigma surfaces refuse buys before that instant (app-layer policy —
    *  the program has no time logic; see TokenLaunch.launchOpensAt). */
   launchTimerHours?: number;
+  /** Tokenized Agent persona — only read when tokenizedAgent is true.
+   *  Launch metadata is frozen once the row leaves PENDING, so this
+   *  write is the persona's only chance to be captured. Each field is
+   *  validated when present; clients that predate persona persistence
+   *  send none and the columns stay null. */
+  agentName?: string;
+  agentPersonality?: string;
+  agentSkills?: string;
+  /** Buyback share 0..100 as entered (decimals allowed). Also seeds the
+   *  whole-number agentBuybackPct control field. */
+  agentRevenueSharePct?: number;
 }
 
 /** Fixed total supply in raw base units: 1B tokens × 10^6 decimals.
@@ -269,6 +283,40 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── Tokenized Agent persona validation ──
+  // Only when the agent is on (off → the fields are ignored entirely).
+  // Bounds mirror the create form's own rules (name 2..48, personality
+  // 10..400, skills ≥10 chars / ≤100KB — the form's .md upload cap).
+  // Fields are validated when PRESENT rather than required: the current
+  // client always sends all four, but a stale bundle that predates
+  // persona persistence must still be able to create (its columns just
+  // stay null, which is the pre-fix status quo).
+  if (body.tokenizedAgent) {
+    for (const [field, v, min, max] of [
+      ["agentName", body.agentName, 2, 48],
+      ["agentPersonality", body.agentPersonality, 10, 400],
+      ["agentSkills", body.agentSkills, 10, 100 * 1024],
+    ] as const) {
+      if (v == null) continue;
+      if (
+        typeof v !== "string" ||
+        v.trim().length < min ||
+        v.trim().length > max
+      ) {
+        issues.push(`${field} must be a string of ${min}..${max} chars`);
+      }
+    }
+    if (
+      body.agentRevenueSharePct != null &&
+      (typeof body.agentRevenueSharePct !== "number" ||
+        !Number.isFinite(body.agentRevenueSharePct) ||
+        body.agentRevenueSharePct < 0 ||
+        body.agentRevenueSharePct > 100)
+    ) {
+      issues.push("agentRevenueSharePct must be a number in 0..100");
+    }
+  }
+
   if (issues.length > 0) {
     return NextResponse.json(
       { error: "VALIDATION_FAILED", issues },
@@ -350,6 +398,34 @@ export async function POST(req: Request) {
     ? existing?.agentDepositAddress ?? generateAgentDepositAddress()
     : null;
 
+  // Agent persona — the creation-time capture (validated above when the
+  // agent is on). Written on both upsert branches: a PENDING retry is a
+  // form resubmit and therefore authoritative, same as every other
+  // field. Off → all null.
+  // Shared by both upsert branches (create + PENDING retry) so a draft
+  // resave keeps the persona in sync like every other creator setting.
+  // Off (agentOn false) → all four null, matching legacy rows.
+  const agentPersona = {
+    agentName: (agentOn && body.agentName?.trim()) || null,
+    agentPersonality: (agentOn && body.agentPersonality?.trim()) || null,
+    agentSkills: (agentOn && body.agentSkills?.trim()) || null,
+    agentRevenueSharePct:
+      agentOn && typeof body.agentRevenueSharePct === "number"
+        ? body.agentRevenueSharePct
+        : null,
+  };
+  // The creator's buyback % also SEEDS the live control field the
+  // dashboard edits and the (seam) runner honors — otherwise a creator
+  // who picked 30% at creation would see the schema-default 50%.
+  // Whole-number clamp via the same helper the config route uses; when
+  // the client sent no pct (stale bundle), the field is left untouched
+  // (schema default on create, existing value on retry).
+  const seededBuybackPct = agentOn
+    ? clampBuybackPct(body.agentRevenueSharePct)
+    : null;
+  const seededBuyback =
+    seededBuybackPct != null ? { agentBuybackPct: seededBuybackPct } : {};
+
   // The regex + "ends with sigma" checks above only constrain the SHAPE of
   // the string — any base58-looking value ending in "sigma" passed. Require
   // that the mint was actually claimed from the grinder pool BY THIS USER, so
@@ -409,6 +485,8 @@ export async function POST(req: Request) {
           degenState: body.degenMode ? "PENDING_MINT" : "NONE",
           tokenizedAgent: agentOn,
           agentDepositAddress,
+          ...agentPersona,
+          ...seededBuyback,
           cashback: !!body.cashback,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,
@@ -450,6 +528,8 @@ export async function POST(req: Request) {
           degenState: body.degenMode ? "PENDING_MINT" : "NONE",
           tokenizedAgent: agentOn,
           agentDepositAddress,
+          ...agentPersona,
+          ...seededBuyback,
           cashback: !!body.cashback,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,

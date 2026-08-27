@@ -73,6 +73,11 @@ export interface LaunchPipelineInput {
    *  features.whitelistBondingCurve is true (Presale/PUMP_MAX only).
    *  Persisted so the buy gate + auto-graduate cron can read it. */
   whitelist?: WhitelistConfig;
+  /** Tokenized Agent persona — present only when
+   *  features.tokenizedAgent is true. Persisted on the metadata row at
+   *  creation; launch metadata is frozen once the row leaves PENDING,
+   *  so this write is the persona's only chance to survive. */
+  agent?: AgentPersonaConfig;
   /** Community-chat gate: minimum hold to enter, in RAW base units (the
    *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
    *  Undefined = open to any holder (schema default 0). */
@@ -81,6 +86,15 @@ export interface LaunchPipelineInput {
    *  and Sigma surfaces refuse buys until it passes (app-layer policy —
    *  the program has no time logic). 0/undefined = opens immediately. */
   launchTimerHours?: number;
+}
+
+export interface AgentPersonaConfig {
+  name: string;
+  personality: string;
+  /** Freeform skills / instructions text (typed or .md upload). */
+  skills: string;
+  /** Share of agent revenue routed to buyback+burn, 0..100. */
+  revenueSharePct: number;
 }
 
 export interface LaunchFeatureFlags {
@@ -201,6 +215,7 @@ export async function runFairLaunchPipeline(
     features: input.features,
     bigRed: input.bigRed,
     whitelist: input.whitelist,
+    agent: input.agent,
     communityMinHoldRaw: input.communityMinHoldRaw,
     launchTimerHours: input.launchTimerHours,
   });
@@ -349,6 +364,7 @@ interface MetadataPayload {
   features: LaunchFeatureFlags;
   bigRed?: BigRedConfig;
   whitelist?: WhitelistConfig;
+  agent?: AgentPersonaConfig;
   communityMinHoldRaw?: string;
   launchTimerHours?: number;
 }
@@ -384,6 +400,10 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         whitelistBondingCurve: payload.features.whitelistBondingCurve,
         whitelistHandles: payload.whitelist?.handles,
         customGraduationAt: payload.whitelist?.customGraduationAt ?? undefined,
+        agentName: payload.agent?.name,
+        agentPersonality: payload.agent?.personality,
+        agentSkills: payload.agent?.skills,
+        agentRevenueSharePct: payload.agent?.revenueSharePct,
         communityMinHoldRaw: payload.communityMinHoldRaw,
         launchTimerHours: payload.launchTimerHours,
       }),

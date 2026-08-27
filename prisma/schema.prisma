@@ -2542,6 +2542,20 @@ model TokenLaunch {
   // authority the deployed `sigma` program doesn't expose yet. The
   // pause/buyback% state below IS persisted and authoritative — only
   // the fund-moving actions are stubbed.
+  // Persona, captured from the create form at launch time. Coin config
+  // is immutable after creation (the metadata route 409s past PENDING),
+  // so this is the only write path — a dropped persona is unrecoverable.
+  // Null on rows that predate persona persistence and whenever
+  // tokenizedAgent is false.
+  agentName             String?
+  agentPersonality      String?
+  // Skills / instructions — freeform text or markdown (typed or .md
+  // upload; ≤100KB, enforced by the form and the metadata route).
+  agentSkills           String?
+  // Buyback share (0..100) exactly as entered at creation (decimals
+  // kept). Seeds the whole-number agentBuybackPct control field below;
+  // only that dashboard-editable copy drives the runner.
+  agentRevenueSharePct  Float?
   agentDepositAddress   String?   @unique
   // Creator paused the agent's automated activity. Persisted + honored
   // by the (seam) runner so a paused agent does nothing.
