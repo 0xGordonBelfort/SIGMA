@@ -26,7 +26,11 @@ import {
   ensurePayoutAnchor,
   markSubscriptionKindOrg,
 } from "@/lib/purchaseReferral";
-import { usdcSignatureAlreadyUsed, claimUsdcSignature } from "@/lib/usdcReplay";
+import {
+  usdcSignatureAlreadyUsed,
+  claimUsdcSignature,
+  releaseUsdcSignature,
+} from "@/lib/usdcReplay";
 
 const BASE_USD = 99;
 const SEAT_USD = 9;
@@ -378,112 +382,133 @@ export async function PATCH(
     );
   }
 
-  // Purchase-time referral (per-purchase attribution). Resolved AFTER
-  // on-chain verification — an invalid entry degrades to "no purchase
-  // referrer" (payout falls back per resolvePayoutPayee) instead of
-  // failing a confirm whose USDC already moved; the UI pre-validated
-  // via /api/referrals/validate. The resolved referrer is stored on the
-  // ORG row (rides its renewals until a later payment names someone
-  // else — graceful no-op until the column migration runs).
-  const resolvedRef = referral?.trim()
-    ? await resolveReferrer(referral, user.id)
-    : null;
-  const storedReferrerId = await getOrganizationReferrer(org.id);
-  if (resolvedRef) {
-    await setOrganizationReferrer(org.id, resolvedRef.id);
-  }
+  // ── EVERYTHING PAST THE CLAIM RUNS UNDER A RELEASE GUARD ──
+  // claimUsdcSignature has just COMMITTED a RedeemedSignature row. If any of
+  // the writes below throws, that burn is permanent while nothing was
+  // credited: the user's USDC has irreversibly moved on chain, and any retry
+  // re-POSTs the same signature into the replay guard, which refuses it
+  // forever. They have paid and can never be credited.
+  //
+  // usdcReplay.ts states the ordering verbatim — "3. claimUsdcSignature()
+  // 4. credit the user / and release() if step 4 throws". Only
+  // super-chats/[scid]/confirm honoured it.
+  //
+  // The error is RE-THROWN unchanged, so this route's response and logging
+  // behaviour are exactly as before. release() is best-effort and scoped by
+  // surface, so it can never free a signature another flow owns.
+  try {
 
-  // Activate the org and create / update its subscription row.
-  // EXTEND-NOT-DUPLICATE (this endpoint is also the org's USDC RENEWAL
-  // rail): an early renewal keeps the remainder of the current period —
-  // the new period stacks on top of currentPeriodEnd; a first payment
-  // or a PAST_DUE/expired catch-up rolls from now. Mirrors the Matrix
-  // solana/create extend semantics so both USDC rails behave alike.
-  const now = new Date();
-  const base =
-    org.currentPeriodEnd && org.currentPeriodEnd > now
-      ? new Date(org.currentPeriodEnd)
-      : now;
-  const monthFromNow = addOneMonth(base);
-
-  const subRow = await prisma.subscription.upsert({
-    where: { externalId: txHash },
-    update: {
-      status: "ACTIVE",
-      currentPeriodStart: now,
-      currentPeriodEnd: monthFromNow,
-    },
-    create: {
-      userId: user.id,
-      status: "ACTIVE",
-      method: "SOLANA",
-      externalId: txHash,
-      currentPeriodStart: now,
-      currentPeriodEnd: monthFromNow,
-    },
-  });
-
-  // Explicit ORG kind for the bookkeeping row — the stale client can't
-  // write the new enum label, so the bridge does (no-op pre-migration;
-  // the ACCESS default is harmless, badges key on GREEN_MATRIX only).
-  await markSubscriptionKindOrg(subRow.id);
-
-  await prisma.organization.update({
-    where: { id: org.id },
-    data: { status: "ACTIVE", currentPeriodEnd: monthFromNow },
-  });
-
-  // Record the on-chain payment for ledger + affiliate-payout
-  // purposes. `externalId` is the tx signature so the row is unique
-  // per on-chain transfer (replay-safe via upsert).
-  const payment = await prisma.payment.upsert({
-    where: { externalId: txHash },
-    update: { status: "succeeded" },
-    create: {
-      userId: user.id,
-      subscriptionId: subRow.id,
-      amountUsdCents,
-      method: "SOLANA",
-      externalId: txHash,
-      status: "succeeded",
-    },
-  });
-
-  // Affiliate payout (20% — AFFILIATE_PERCENTAGE_ORG in
-  // src/lib/stripe.ts). Mirrors the Stripe webhook's org branch so both
-  // payment rails treat affiliates identically. PAYEE resolution is
-  // per-purchase: this payment's entered referrer → the org row's
-  // stored referrer → the signup Affiliate row (legacy fallback).
-  const affiliate = await prisma.affiliate.findUnique({
-    where: { referredId: user.id },
-  });
-  // Gated: the 20% cut is payable only while the referrer holds the $18
-  // Matrix subscription or a $9 Delta seat (resolveGatedPayoutPayee).
-  const payee = await resolveGatedPayoutPayee({
-    buyerId: user.id,
-    purchaseReferrerId: resolvedRef?.id,
-    storedReferrerId,
-    signupReferrerId: affiliate?.referrerId,
-  });
-  if (payee) {
-    const anchorId =
-      affiliate?.id ?? (await ensurePayoutAnchor(user.id, payee));
-    if (anchorId) {
-      await prisma.affiliatePayout.upsert({
-        where: { id: `${payment.id}-affiliate` },
-        update: {},
-        create: {
-          id: `${payment.id}-affiliate`,
-          affiliateId: anchorId,
-          paymentId: payment.id,
-          payeeId: payee,
-          amountUsdCents: affiliateCutCents(amountUsdCents, "org"),
-          method: "SOLANA",
-          status: "pending",
-        },
-      });
+    // Purchase-time referral (per-purchase attribution). Resolved AFTER
+    // on-chain verification — an invalid entry degrades to "no purchase
+    // referrer" (payout falls back per resolvePayoutPayee) instead of
+    // failing a confirm whose USDC already moved; the UI pre-validated
+    // via /api/referrals/validate. The resolved referrer is stored on the
+    // ORG row (rides its renewals until a later payment names someone
+    // else — graceful no-op until the column migration runs).
+    const resolvedRef = referral?.trim()
+      ? await resolveReferrer(referral, user.id)
+      : null;
+    const storedReferrerId = await getOrganizationReferrer(org.id);
+    if (resolvedRef) {
+      await setOrganizationReferrer(org.id, resolvedRef.id);
     }
-  }
 
-  return NextResponse.json({ ok: true });
+    // Activate the org and create / update its subscription row.
+    // EXTEND-NOT-DUPLICATE (this endpoint is also the org's USDC RENEWAL
+    // rail): an early renewal keeps the remainder of the current period —
+    // the new period stacks on top of currentPeriodEnd; a first payment
+    // or a PAST_DUE/expired catch-up rolls from now. Mirrors the Matrix
+    // solana/create extend semantics so both USDC rails behave alike.
+    const now = new Date();
+    const base =
+      org.currentPeriodEnd && org.currentPeriodEnd > now
+        ? new Date(org.currentPeriodEnd)
+        : now;
+    const monthFromNow = addOneMonth(base);
+
+    const subRow = await prisma.subscription.upsert({
+      where: { externalId: txHash },
+      update: {
+        status: "ACTIVE",
+        currentPeriodStart: now,
+        currentPeriodEnd: monthFromNow,
+      },
+      create: {
+        userId: user.id,
+        status: "ACTIVE",
+        method: "SOLANA",
+        externalId: txHash,
+        currentPeriodStart: now,
+        currentPeriodEnd: monthFromNow,
+      },
+    });
+
+    // Explicit ORG kind for the bookkeeping row — the stale client can't
+    // write the new enum label, so the bridge does (no-op pre-migration;
+    // the ACCESS default is harmless, badges key on GREEN_MATRIX only).
+    await markSubscriptionKindOrg(subRow.id);
+
+    await prisma.organization.update({
+      where: { id: org.id },
+      data: { status: "ACTIVE", currentPeriodEnd: monthFromNow },
+    });
+
+    // Record the on-chain payment for ledger + affiliate-payout
+    // purposes. `externalId` is the tx signature so the row is unique
+    // per on-chain transfer (replay-safe via upsert).
+    const payment = await prisma.payment.upsert({
+      where: { externalId: txHash },
+      update: { status: "succeeded" },
+      create: {
+        userId: user.id,
+        subscriptionId: subRow.id,
+        amountUsdCents,
+        method: "SOLANA",
+        externalId: txHash,
+        status: "succeeded",
+      },
+    });
+
+    // Affiliate payout (20% — AFFILIATE_PERCENTAGE_ORG in
+    // src/lib/stripe.ts). Mirrors the Stripe webhook's org branch so both
+    // payment rails treat affiliates identically. PAYEE resolution is
+    // per-purchase: this payment's entered referrer → the org row's
+    // stored referrer → the signup Affiliate row (legacy fallback).
+    const affiliate = await prisma.affiliate.findUnique({
+      where: { referredId: user.id },
+    });
+    // Gated: the 20% cut is payable only while the referrer holds the $18
+    // Matrix subscription or a $9 Delta seat (resolveGatedPayoutPayee).
+    const payee = await resolveGatedPayoutPayee({
+      buyerId: user.id,
+      purchaseReferrerId: resolvedRef?.id,
+      storedReferrerId,
+      signupReferrerId: affiliate?.referrerId,
+    });
+    if (payee) {
+      const anchorId =
+        affiliate?.id ?? (await ensurePayoutAnchor(user.id, payee));
+      if (anchorId) {
+        await prisma.affiliatePayout.upsert({
+          where: { id: `${payment.id}-affiliate` },
+          update: {},
+          create: {
+            id: `${payment.id}-affiliate`,
+            affiliateId: anchorId,
+            paymentId: payment.id,
+            payeeId: payee,
+            amountUsdCents: affiliateCutCents(amountUsdCents, "org"),
+            method: "SOLANA",
+            status: "pending",
+          },
+        });
+      }
+    }
+
+    return NextResponse.json({ ok: true });
+
+  } catch (err) {
+    await releaseUsdcSignature(txHash, "org_checkout");
+    throw err;
+  }
 }

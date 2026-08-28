@@ -51,7 +51,11 @@ import {
   getCreatorSub,
   getCreatorSubSettings,
 } from "@/lib/creatorSubs";
-import { usdcSignatureAlreadyUsed, claimUsdcSignature } from "@/lib/usdcReplay";
+import {
+  usdcSignatureAlreadyUsed,
+  claimUsdcSignature,
+  releaseUsdcSignature,
+} from "@/lib/usdcReplay";
 
 const ConfirmSchema = z.object({
   signature: z.string().min(20),
@@ -300,6 +304,24 @@ export async function POST(
   // exist. Contract unchanged: this is the same 503 NOT_MIGRATED the
   // write path has always returned when it could not land.
   if (applied.status === "WRITE_FAILED") {
+    // ── HAND THE SIGNATURE BACK BEFORE FAILING ──
+    // WRITE_FAILED means the transaction rolled back and NOTHING owns this
+    // signature — but claimUsdcSignature already committed a RedeemedSignature
+    // row for it. Without this release the burn is permanent: the user's USDC
+    // has irreversibly moved on chain, and the "Retry verification" this
+    // handler tells them to use re-POSTs the same signature straight into the
+    // replay guard, which refuses it forever. They have paid and can never be
+    // credited.
+    //
+    // usdcReplay.ts states the required ordering verbatim — "3.
+    // claimUsdcSignature() 4. credit the user / and release() if step 4
+    // throws" — and releaseUsdcSignature's own docblock describes exactly this
+    // failure. super-chats/[scid]/confirm honours it; this route, the Matrix
+    // rail and the org rail did not.
+    //
+    // release is best-effort and scoped by surface, so it can never free a
+    // signature another flow legitimately owns.
+    await releaseUsdcSignature(body.signature, "creator_sub");
     return NextResponse.json({ error: "NOT_MIGRATED" }, { status: 503 });
   }
   const sub = applied.subscription;
