@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Template for the CROSS-CHAIN INTENT WATCHER launchd agent.
+
+  The other half of the money path. run-sidecars.sh was its only supervisor
+  too, so it also died on reboot.
+
+  DO NOT put real secrets here. The placeholder tokens are filled by
+  scripts/ops/install-launchd.sh from the untracked repo-root .env; the REAL
+  plist lands in ~/Library/LaunchAgents/ (OUTSIDE the repo).
+
+  ⚠️⚠️ SOLANA_RPC_URL HERE IS **MAINNET**, NOT .env's value — see the long
+  note in com.sigma.deposits.plist.template. This watcher runs the same
+  assertSolanaCluster check at boot and refuses to start on the wrong
+  cluster, so a devnet value would crash-loop under KeepAlive rather than
+  mis-credit. install-launchd.sh refuses to install this agent without
+  SOLANA_MAINNET_RPC_URL.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.sigma.intents</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NPM_BIN__</string>
+    <string>run</string>
+    <string>watch:intents</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__REPO_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+    <key>SOLANA_RPC_URL</key>
+    <string>__WATCHER_SOLANA_RPC_URL__</string>
+    <key>BASE_RPC_URL</key>
+    <string>__BASE_RPC_URL__</string>
+    <key>BSC_RPC_URL</key>
+    <string>__BSC_RPC_URL__</string>
+    <key>ROBINHOOD_RPC_URL</key>
+    <string>__ROBINHOOD_RPC_URL__</string>
+    <key>ETHEREUM_RPC_URL</key>
+    <string>__ETHEREUM_RPC_URL__</string>
+    <key>HYPEREVM_RPC_URL</key>
+    <string>__HYPEREVM_RPC_URL__</string>
+    <key>DATABASE_URL</key>
+    <string>__DATABASE_URL__</string>
+    <key>DIRECT_URL</key>
+    <string>__DIRECT_URL__</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Unconditional, for the reason spelled out in the deposits template:
+       a lost lease election exits 0, and {SuccessfulExit:false} would make
+       the first loss permanent. 90s lease TTL, 60s throttle. -->
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+
+  <key>StandardOutPath</key>
+  <string>__REPO_DIR__/logs/intent-watcher.log</string>
+  <key>StandardErrorPath</key>
+  <string>__REPO_DIR__/logs/intent-watcher.log</string>
+</dict>
+</plist>

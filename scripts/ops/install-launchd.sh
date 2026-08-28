@@ -21,6 +21,13 @@ GUI_DOMAIN="gui/$(id -u)"
 
 INDEXER_LABEL="com.sigma.indexer"
 REALTIME_LABEL="com.sigma.realtime"
+# ── THE MONEY PATH ──
+# These two were absent from launchd entirely: run-sidecars.sh was their only
+# supervisor, so they ran when someone started them by hand and died on
+# reboot. A deposit watcher that is not running does not error — it just
+# stops crediting deposits that have already landed on chain.
+DEPOSITS_LABEL="com.sigma.deposits"
+INTENTS_LABEL="com.sigma.intents"
 
 mkdir -p "$DEST_DIR" "$ROOT_DIR/logs"
 
@@ -62,6 +69,24 @@ DIRECT_URL="$(envval DIRECT_URL)"
 : "${SIGMA_PROGRAM_ID:=3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN}"
 : "${SIGMA_DEX_PROGRAM_ID:=yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb}"
 
+# ---- money-path values ------------------------------------------------------
+# ⚠️ THE WATCHERS NEED A **MAINNET** SOLANA RPC, AND SOLANA_RPC_URL ABOVE IS
+# DEVNET. .env pins devnet for the app's own DEX; the USD ledger and the USDC
+# mint in src/lib/ledger/assets.ts are mainnet. Same override run-sidecars.sh
+# applies, resolved from the same variable so the two supervisors cannot
+# disagree about which chain the money path watches.
+WATCHER_SOLANA_RPC="$(envval SOLANA_MAINNET_RPC_URL)"
+if [[ -z "$WATCHER_SOLANA_RPC" ]]; then
+  WATCHER_SOLANA_RPC="$(envval NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL)"
+fi
+
+BASE_RPC_URL="$(envval BASE_RPC_URL)"
+BSC_RPC_URL="$(envval BSC_RPC_URL)"
+ROBINHOOD_RPC_URL="$(envval ROBINHOOD_RPC_URL)"
+ETHEREUM_RPC_URL="$(envval ETHEREUM_RPC_URL)"
+HYPEREVM_RPC_URL="$(envval HYPEREVM_RPC_URL)"
+DEPOSIT_CHAINS="$(envval DEPOSIT_CHAINS)"
+
 # ---- render a template → real plist with sed (safe delimiter) --------------
 render() {
   local tpl="$1" out="$2"
@@ -74,6 +99,13 @@ render() {
     -e "s|__NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID__|${SIGMA_DEX_PROGRAM_ID}|g" \
     -e "s|__SOLANA_RPC_URL__|${SOLANA_RPC_URL}|g" \
     -e "s|__SOLANA_WS_URL__|${SOLANA_WS_URL}|g" \
+    -e "s|__WATCHER_SOLANA_RPC_URL__|${WATCHER_SOLANA_RPC}|g" \
+    -e "s|__BASE_RPC_URL__|${BASE_RPC_URL}|g" \
+    -e "s|__BSC_RPC_URL__|${BSC_RPC_URL}|g" \
+    -e "s|__ROBINHOOD_RPC_URL__|${ROBINHOOD_RPC_URL}|g" \
+    -e "s|__ETHEREUM_RPC_URL__|${ETHEREUM_RPC_URL}|g" \
+    -e "s|__HYPEREVM_RPC_URL__|${HYPEREVM_RPC_URL}|g" \
+    -e "s|__DEPOSIT_CHAINS__|${DEPOSIT_CHAINS}|g" \
     -e "s|__DATABASE_URL__|${DATABASE_URL}|g" \
     -e "s|__DIRECT_URL__|${DIRECT_URL}|g" \
     "$tpl" > "$out"
@@ -92,6 +124,9 @@ reload_agent() {
 INDEXER_PLIST="$DEST_DIR/$INDEXER_LABEL.plist"
 REALTIME_PLIST="$DEST_DIR/$REALTIME_LABEL.plist"
 
+DEPOSITS_PLIST="$DEST_DIR/$DEPOSITS_LABEL.plist"
+INTENTS_PLIST="$DEST_DIR/$INTENTS_LABEL.plist"
+
 render "$TPL_DIR/$INDEXER_LABEL.plist.template"  "$INDEXER_PLIST"
 render "$TPL_DIR/$REALTIME_LABEL.plist.template" "$REALTIME_PLIST"
 echo "rendered plists → $DEST_DIR (mode 600, outside repo)"
@@ -99,11 +134,48 @@ echo "rendered plists → $DEST_DIR (mode 600, outside repo)"
 reload_agent "$INDEXER_LABEL"  "$INDEXER_PLIST"
 reload_agent "$REALTIME_LABEL" "$REALTIME_PLIST"
 
+# ---- money path: install ONLY with a verified mainnet endpoint --------------
+# ⚠️ REFUSING IS THE FEATURE. Both watchers assert the Solana cluster at boot
+# and exit FATAL on a mismatch — correct behaviour, but combined with
+# KeepAlive it becomes a permanent crash-loop that respawns every 60s forever
+# and fills the log. Installing an agent that can only fail is worse than not
+# installing it, because it LOOKS installed: `launchctl print` shows it
+# loaded, and nobody checks the log of a service they believe is running.
+#
+# So: no mainnet endpoint, no agents, loud message, and the rest of the
+# install still succeeds.
+if [[ -z "$WATCHER_SOLANA_RPC" ]]; then
+  cat >&2 <<'SKIP'
+
+  ⚠️  SKIPPED the deposit + intent watchers (the MONEY PATH).
+
+      SOLANA_MAINNET_RPC_URL is not set in .env, and the watchers must run
+      against MAINNET — .env's SOLANA_RPC_URL is devnet, for the app's own
+      DEX. Installing them with that value would produce agents that boot,
+      fail the cluster assertion, and respawn forever.
+
+      Fix, then re-run this script:
+        SOLANA_MAINNET_RPC_URL=https://<your-mainnet-endpoint>   # in .env
+
+      Until then the watchers still run under `npm run sidecars`, but they
+      will NOT survive a reboot — and while they are down, deposits that
+      have already landed on chain are simply not credited, with no error
+      anywhere.
+
+SKIP
+else
+  render "$TPL_DIR/$DEPOSITS_LABEL.plist.template" "$DEPOSITS_PLIST"
+  render "$TPL_DIR/$INTENTS_LABEL.plist.template"  "$INTENTS_PLIST"
+  reload_agent "$DEPOSITS_LABEL" "$DEPOSITS_PLIST"
+  reload_agent "$INTENTS_LABEL"  "$INTENTS_PLIST"
+  echo "money-path watchers installed (mainnet RPC verified present)"
+fi
+
 cat <<DONE
 
 launchd agents installed + started (RunAtLoad + KeepAlive → survive crash AND reboot).
-  status : launchctl print $GUI_DOMAIN/$INDEXER_LABEL | grep -E 'state|pid'
-           launchctl print $GUI_DOMAIN/$REALTIME_LABEL | grep -E 'state|pid'
-  logs   : tail -f $ROOT_DIR/logs/indexer.log $ROOT_DIR/logs/realtime.log
+  status : bash scripts/ops/status.sh
+  logs   : tail -f $ROOT_DIR/logs/indexer.log $ROOT_DIR/logs/realtime.log \
+                   $ROOT_DIR/logs/deposit-watcher.log $ROOT_DIR/logs/intent-watcher.log
   stop   : bash scripts/ops/uninstall-launchd.sh
 DONE
