@@ -65,6 +65,18 @@ const nextConfig: NextConfig = {
       // synthesized Live Studio room. Remove with the launch
       // fixture set when real per-token images are in place.
       { protocol: "https", hostname: "images.unsplash.com" },
+      // Token logos on the Live Tokens board and in the trade ticket. These
+      // are REAL market-data images (MarketToken.imageUrl), not a fixture —
+      // every one of the 55 populated rows resolves to this single host, so
+      // an exact hostname is enough and no wildcard is warranted.
+      //
+      // ⚠️ WITHOUT THIS THE TICKET CRASHES, it does not degrade: next/image
+      // throws "Invalid src prop … hostname is not configured" and takes the
+      // whole route down with a runtime error overlay. Found by clicking a
+      // row after wiring the in-house trade flow — the board itself renders
+      // these with a plain <img>, so nothing surfaced it until the ticket
+      // (which uses next/image) opened.
+      { protocol: "https", hostname: "cdn.dexscreener.com" },
     ],
   },
   experimental: {

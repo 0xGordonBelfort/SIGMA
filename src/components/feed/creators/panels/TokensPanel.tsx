@@ -8,37 +8,37 @@
 // only — no chip claims a dimension the data does not carry.
 
 import { useMemo } from "react";
-import { Loader2, RotateCw } from "lucide-react";
+import { Loader2, RotateCw, Star } from "lucide-react";
+import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useWorkspaceTokens, type BoardToken } from "../useWorkspaceTokens";
 import { TokenRow } from "../TokenRow";
 import { PanelEmpty, PanelNotice, SampleDataBanner, StaleBanner } from "./PanelShared";
 
-const CHAIN_CHIPS = new Set([
-  "solana",
-  "base",
-  "bsc",
-  "ethereum",
-  "hyperevm",
-  "robinhood",
-]);
+/** Chips with no data source behind them for external tokens, and the one
+ *  line each says why. Rendering an empty list would read as "no tokens
+ *  match", which is a claim about the market rather than about us. */
+const UNBACKED: Record<string, string> = {
+  crypto:
+    "Tokens aren't categorised yet — the market feed doesn't report a sector.",
+  mostheld:
+    "Holder counts aren't available from the market feed for these tokens.",
+  graduated:
+    "\u201cGraduated\u201d is a Sigma launch milestone. These tokens already trade elsewhere, so they never had one.",
+};
 
-function view(rows: BoardToken[], chip: string): BoardToken[] {
-  if (CHAIN_CHIPS.has(chip)) return rows.filter((r) => r.chain === chip);
-
-  // Rows with no value for the active ordering are dropped, not sorted to
-  // the bottom as zeroes — an unpriced token is not a token worth $0.
+function view(rows: BoardToken[], chip: string, favorites: Set<string>): BoardToken[] {
+  const num = (n: number | null) =>
+    typeof n === "number" && Number.isFinite(n) ? n : null;
   const by = (f: (r: BoardToken) => number | null) =>
     rows
-      .filter((r) => typeof f(r) === "number" && Number.isFinite(f(r) as number))
+      .filter((r) => num(f(r)) !== null)
       .sort((a, b) => (f(b) as number) - (f(a) as number));
 
   switch (chip) {
-    case "gainers":
-      return by((r) => r.change24hPct);
-    case "mcap":
-      return by((r) => r.marketCapUsd);
-    case "liquidity":
-      return by((r) => r.liquidityUsd);
+    case "watchlist":
+      // Favourites are keyed by the row's own identity (chain:address), the
+      // same key the star writes.
+      return rows.filter((r) => favorites.has(r.key));
     case "trending":
     default:
       return by((r) => r.volume24hUsd);
@@ -56,8 +56,9 @@ export function TokensPanel({
 }) {
   const { rows, loading, failed, loaded, usingFallback, stale, reload } =
     useWorkspaceTokens();
+  const { mints: favorites } = useLocalFavorites();
 
-  const list = useMemo(() => view(rows, chip), [rows, chip]);
+  const list = useMemo(() => view(rows, chip, favorites), [rows, chip, favorites]);
 
   if (!loaded && loading) {
     return (
@@ -67,15 +68,28 @@ export function TokensPanel({
     );
   }
 
+  // A chip with no data source says WHY, in its own words. "No tokens
+  // match" would blame the market for something that is missing on our side.
+  if (UNBACKED[chip]) {
+    return <PanelEmpty title="Not available yet" body={UNBACKED[chip]} />;
+  }
+
   if (list.length === 0) {
     return (
       <PanelEmpty
-        title={failed ? "Couldn't load the market" : "Nothing here"}
+        icon={chip === "watchlist" ? <Star size={18} /> : undefined}
+        title={
+          failed
+            ? "Couldn't load the market"
+            : chip === "watchlist"
+              ? "Nothing on your watchlist"
+              : "Nothing here"
+        }
         body={
           failed
             ? "The market feed didn't answer."
-            : CHAIN_CHIPS.has(chip)
-              ? "No tokens indexed on this chain yet."
+            : chip === "watchlist"
+              ? "Star a token to keep an eye on it here."
               : "The market sync hasn't run yet."
         }
         action={

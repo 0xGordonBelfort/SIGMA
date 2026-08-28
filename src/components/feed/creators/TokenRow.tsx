@@ -34,20 +34,19 @@ export function usdPrice(n: number | null | undefined): string {
 
 export function pct(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n)) return "—";
-  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+  // FOMO's grammar: a direction TRIANGLE rather than a +/- sign. The glyph
+  // carries the sign, so the number never repeats it.
+  return `${n >= 0 ? "▲" : "▼"}${Math.abs(n).toFixed(2)}%`;
 }
 
-/** Chain pill. Colour distinguishes the three chains at a glance without
- *  introducing a third surface tone (two-tone law) — these are text/border
- *  tints on the existing vessel, not new fills. */
-const CHAIN_TONE: Record<string, string> = {
-  solana: "border-violet-400/30 text-violet-300",
-  base: "border-blue-400/30 text-blue-300",
-  bsc: "border-amber-400/30 text-amber-300",
-  ethereum: "border-indigo-400/30 text-indigo-300",
-  hyperevm: "border-teal-400/30 text-teal-300",
-  robinhood: "border-emerald-400/30 text-emerald-300",
-};
+// ── NO CHAIN BADGE, BY FOUNDER DECISION (2026-08-28) ──
+// There was a per-chain pill here (word + colour tint). It is gone, and not
+// replaced by an icon: "the whole point is FOMO-style trading where you
+// don't care what chain the token is on. No full words, no icons."
+//
+// The chain is still ingested and still on BoardToken — it keys identity
+// (chain + tokenAddress) and the ordering logic reads it. It is simply not
+// something the reader is asked to think about.
 
 /** Token art. External tokens carry a vendor image URL; when it is absent
  *  or fails we show the symbol's first characters rather than a broken
@@ -106,31 +105,26 @@ export function TokenRow({
       <TokenArt token={token} />
 
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-[12.5px] font-bold leading-none text-white">
-            {token.symbol}
-          </span>
-          <span
-            className={cn(
-              "shrink-0 rounded border px-1 py-px text-[8.5px] font-extrabold uppercase tracking-wider leading-none",
-              CHAIN_TONE[token.chain] ?? "border-ink-700 text-ink-400"
-            )}
-          >
-            {token.chainLabel}
-          </span>
+        <span className="truncate text-[13px] font-bold leading-none text-white">
+          {token.symbol}
         </span>
         <span className="truncate text-[11px] leading-none text-ink-400">
           {token.name}
         </span>
       </span>
 
-      <span className="flex shrink-0 flex-col items-end gap-0.5 tabular-nums">
-        <span className="text-[12px] font-bold leading-none text-white">
+      {/* The figures carry the row. FOMO sets them heavier than the
+          identity beside them — market cap in extrabold with a muted "MC"
+          suffix, the move directly under it in the same weight — so the
+          eye lands on the number first when scanning a long list. */}
+      <span className="flex shrink-0 flex-col items-end gap-1 tabular-nums">
+        <span className="text-[13.5px] font-extrabold leading-none text-white">
           {usdCompact(token.marketCapUsd)}
+          <span className="ml-1 text-[10.5px] font-bold text-ink-500">MC</span>
         </span>
         <span
           className={cn(
-            "text-[11px] font-semibold leading-none",
+            "text-[12px] font-extrabold leading-none",
             !hasChange
               ? "text-ink-400"
               : change >= 0
