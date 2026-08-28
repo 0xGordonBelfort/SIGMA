@@ -16,7 +16,14 @@
 // store. Never conflate them.
 
 /** The chains Sigma trades on. `solana` is the home chain and the funding base. */
-export const SIGMA_CHAINS = ["solana", "base", "bsc", "robinhood"] as const;
+export const SIGMA_CHAINS = [
+  "solana",
+  "base",
+  "bsc",
+  "robinhood",
+  "ethereum",
+  "hyperevm",
+] as const;
 export type SigmaChain = (typeof SIGMA_CHAINS)[number];
 
 /** Privy's own per-wallet chain discriminator. */
@@ -33,6 +40,21 @@ type ChainMeta = {
   readonly label: string;
   /** The gas token's ticker. See EVM_NATIVE_TOKENS below for why this matters. */
   readonly nativeSymbol: string;
+  /** Tx-explorer prefix; append the hash. Lives here so no surface has to
+   *  keep its own map — CrossChainPositions used to fall back to the
+   *  ROBINHOOD explorer for any chain it did not recognise. */
+  readonly explorerTxUrl: string;
+  /**
+   * ⚠️ THE MONEY GATE. false = the chain is real for balances, prices and
+   * explorer links, but deposits/withdrawals/bridging must NOT be offered.
+   *
+   * It exists because the withdraw picker and the buy dropdown are
+   * REGISTRY-DRIVEN: they enumerate SIGMA_CHAINS, so merely adding a chain
+   * opens a money path with no further edit. A chain whose rails are not
+   * proven end-to-end must ship with this false, and be flipped one at a
+   * time only after its deposit watcher and paymaster are verified.
+   */
+  readonly moneyEnabled: boolean;
 };
 
 // ⚠︎ UNVERIFIED: the Solana mainnet genesis hash below is transcribed, not
@@ -50,6 +72,8 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     evmChainId: null,
     label: "Solana",
     nativeSymbol: "SOL",
+    explorerTxUrl: "https://explorer.solana.com/tx/",
+    moneyEnabled: true,
   },
   base: {
     caip2: "eip155:8453",
@@ -58,6 +82,8 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     evmChainId: 8453,
     label: "Base",
     nativeSymbol: "ETH",
+    explorerTxUrl: "https://basescan.org/tx/",
+    moneyEnabled: true,
   },
   bsc: {
     caip2: "eip155:56",
@@ -66,6 +92,8 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     evmChainId: 56,
     label: "BNB Chain",
     nativeSymbol: "BNB",
+    explorerTxUrl: "https://bscscan.com/tx/",
+    moneyEnabled: true,
   },
   // Robinhood Chain — Arbitrum Orbit L2, mainnet since 2026-07-01.
   // VERIFIED against the chain itself, not a docs page:
@@ -82,6 +110,55 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     evmChainId: 4663,
     label: "Robinhood Chain",
     nativeSymbol: "ETH",
+    explorerTxUrl: "https://explorer.mainnet.chain.robinhood.com/tx/",
+    moneyEnabled: true,
+  },
+  // Ethereum mainnet. VERIFIED against the chain, not a docs page:
+  //   eth_chainId -> 0x1 == 1
+  //   filtered eth_getLogs over an OLD range -> 1391 logs in 240ms
+  // (the second probe is the one that matters; see evmRpc.ts's header for
+  // the two outages caused by skipping it).
+  ethereum: {
+    caip2: "eip155:1",
+    chainType: "EVM",
+    privyChainType: "ethereum",
+    evmChainId: 1,
+    label: "Ethereum",
+    nativeSymbol: "ETH",
+    explorerTxUrl: "https://etherscan.io/tx/",
+    moneyEnabled: false,
+  },
+  // ⚠️ THE SLUG IS "hyperevm", NOT "hyperliquid", AND THAT IS DELIBERATE.
+  //
+  // Relay serves TWO Hyperliquid chains (GET https://api.relay.link/chains,
+  // read live 2026-08-28):
+  //     id 999   name "hyperevm"     vmType evm     currency HYPE  18dp
+  //     id 1337  name "hyperliquid"  vmType hypevm  currency USDC   8dp
+  // The chain Relay literally NAMES "hyperliquid" is HyperCore's perps
+  // venue — a different chain with a different asset and different
+  // decimals. Naming our slug "hyperliquid" invites someone to key
+  // RELAY_CHAIN_ID off it and route real funds to 1337, and nothing in
+  // this repo would catch it: RelayProvider.supports() tests key PRESENCE,
+  // there is no Relay assertChainIds(), and settlement never compares the
+  // rail's echoed destination against the intent's buyCaip2.
+  //
+  // The founder-facing label stays "Hyperliquid"; only the key differs.
+  // It also makes DexScreener's vocabulary agree for free — its slug is
+  // "hyperevm" too ("hyperliquid" returns nothing there).
+  //
+  // VERIFIED against the chain: eth_chainId -> 0x3e7 == 999; filtered
+  // eth_getLogs over an old range -> 690 logs.
+  hyperevm: {
+    caip2: "eip155:999",
+    chainType: "EVM",
+    privyChainType: "ethereum",
+    evmChainId: 999,
+    label: "Hyperliquid",
+    // Gas is HYPE, not ETH. This is a label, never a price key — HYPE's USD
+    // price comes from WRAPPED_NATIVE via priceEvmToken.
+    nativeSymbol: "HYPE",
+    explorerTxUrl: "https://hyperevmscan.io/tx/",
+    moneyEnabled: false,
   },
 } as const;
 
@@ -106,7 +183,18 @@ export function isNativeEvmToken(address: string): boolean {
 }
 
 /** Every EVM chain we provision an address on. */
-export const EVM_CHAINS: readonly SigmaChain[] = ["base", "bsc", "robinhood"];
+// ⚠️ PLAIN ARRAY — the compiler will NOT tell you if a chain is missing
+// here. Omitting one means chainsForPrivyChainType() never provisions a
+// wallet for it, resolveWallet returns null, and the quote route 409s with
+// NO_DESTINATION_WALLET. Derived from SIGMA_CHAINS so it cannot drift.
+export const EVM_CHAINS: readonly SigmaChain[] = SIGMA_CHAINS.filter(
+  (c) => CHAINS[c].chainType === "EVM"
+);
+
+/** Chains whose money rails are proven end-to-end. See ChainMeta.moneyEnabled. */
+export const MONEY_CHAINS: readonly SigmaChain[] = SIGMA_CHAINS.filter(
+  (c) => CHAINS[c].moneyEnabled
+);
 
 export function caip2For(chain: SigmaChain): string {
   return CHAINS[chain].caip2;

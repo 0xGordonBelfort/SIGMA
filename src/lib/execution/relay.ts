@@ -63,6 +63,18 @@ const RELAY_CHAIN_ID: Record<SigmaChain, number> = {
   base: 8453,
   bsc: 56,
   robinhood: 4663,
+  ethereum: 1,
+  // ⚠️⚠️ 999, NOT 1337. Relay serves TWO Hyperliquid chains and the wrong
+  // one is a fund-loss trap. Read live from GET /chains on 2026-08-28:
+  //     id 999   name "hyperevm"     vmType evm     currency HYPE  18dp
+  //     id 1337  name "hyperliquid"  vmType hypevm  currency USDC   8dp
+  // 1337 is HyperCore's PERPS venue — different chain, different asset,
+  // different decimals. Our SigmaChain slug is deliberately "hyperevm" so
+  // nobody reaches for the name Relay attaches to 1337. Nothing downstream
+  // would catch the mistake: supports() below tests key PRESENCE, there is
+  // no Relay assertChainIds(), and settlement never compares the rail's
+  // echoed destination against the intent's buyCaip2.
+  hyperevm: 999,
 };
 
 type RelayCurrency = {

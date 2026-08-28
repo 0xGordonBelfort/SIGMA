@@ -26,6 +26,8 @@ const ENV_RPC: Partial<Record<SigmaChain, string | undefined>> = {
   base: process.env.BASE_RPC_URL,
   bsc: process.env.BSC_RPC_URL,
   robinhood: process.env.ROBINHOOD_RPC_URL,
+  ethereum: process.env.ETHEREUM_RPC_URL,
+  hyperevm: process.env.HYPEREVM_RPC_URL,
 };
 
 /**
@@ -65,6 +67,26 @@ const DEFAULT_RPC: Partial<Record<SigmaChain, string>> = {
   // and move it to bsc.drpc.org.
   bsc: "https://bsc-rpc.publicnode.com",
   robinhood: "https://rpc.mainnet.chain.robinhood.com",
+  // Verified the way this file's header demands — a FILTERED eth_getLogs over
+  // an OLD range, not just eth_chainId: 1,391 logs in 240ms, ~2 days back.
+  // drpc is also the one endpoint that passed BOTH workloads for Base.
+  //
+  // ⚠️ A 400-block window of mainnet USDC Transfers times this out (HTTP 408).
+  // That is result-set size, not an endpoint defect — mainnet USDC is the
+  // busiest contract there is. The watcher scans narrow windows, and a narrow
+  // window is what was probed.
+  ethereum: "https://eth.drpc.org",
+  // ⚠️⚠️ NOT PRODUCTION-GRADE — SET HYPEREVM_RPC_URL BEFORE ENABLING DEPOSITS.
+  //
+  // This public endpoint caps filtered eth_getLogs at 1,000 blocks
+  // ("query exceeds max block range 1000") and rate-limits. HyperEVM produces
+  // a block every 0.984s measured, so 1,000 blocks is ~16 MINUTES of history:
+  // fall further behind than that and the watcher CANNOT catch up. That is
+  // Base's 14.6-hour trap above, with a much shorter fuse.
+  //
+  // It is here so reads, quotes and balances work today. Deposits must not be
+  // enabled against it (CHAINS.hyperevm.moneyEnabled is false).
+  hyperevm: "https://rpc.hyperliquid.xyz/evm",
 };
 
 export function evmRpcUrl(chain: SigmaChain): string {

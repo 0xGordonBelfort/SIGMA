@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { userBalances } from "@/lib/ledger/accounts";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { assetFor } from "@/lib/ledger/assets";
-import { CHAINS, SIGMA_CHAINS, caip2For, type SigmaChain } from "@/lib/wallets/chains";
+import { CHAINS, MONEY_CHAINS, caip2For, type SigmaChain } from "@/lib/wallets/chains";
 
 // GET /api/ledger/custody — WHERE the caller's USD balance actually sits.
 //
@@ -46,8 +46,13 @@ export async function GET() {
   // Read every chain CONCURRENTLY. Serially this is four RPC round-trips on a
   // modal open, which is exactly the sluggishness that made the withdraw modal
   // feel broken before.
+  // ⚠️ MONEY_CHAINS, NOT SIGMA_CHAINS — this list IS the withdraw picker.
+  // Enumerating the whole registry here means adding any chain instantly
+  // offers a withdrawal on it, with no second edit and no review step. A
+  // chain whose deposit watcher and paymaster are not proven end-to-end
+  // must not appear; see ChainMeta.moneyEnabled.
   const chains = await Promise.all(
-    (SIGMA_CHAINS as readonly SigmaChain[]).map(async (chain) => {
+    (MONEY_CHAINS as readonly SigmaChain[]).map(async (chain) => {
       const asset = assetFor(chain);
       const addresses = wallets
         .filter((w) => w.caip2 === caip2For(chain))

@@ -108,6 +108,12 @@ const DLN_CHAIN_ID: Record<SigmaChain, number> = {
   base: 8453,
   bsc: 56,
   robinhood: 4663,
+  ethereum: 1,
+  // ⚠️ 100000022, NOT 999 — this is exactly the 1000000xx case the docblock
+  // above warns about. Verified live against supported-chains-info
+  // (2026-08-28): { chainId: 100000022, originalChainId: 999,
+  // chainName: "HyperEVM" }. assertChainIds() re-checks it at startup.
+  hyperevm: 100000022,
 };
 
 /** Verify the hardcoded ids still match the API. Call once at startup. */
