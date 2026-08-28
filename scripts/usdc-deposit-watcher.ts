@@ -571,6 +571,48 @@ async function writeCursorRow(
 }
 
 /**
+ * Record that we LOOKED at this cursor, whether or not there was work.
+ *
+ * ── THE PROBLEM THIS SOLVES ──
+ * Solana cursors are PER-ADDRESS and advance only when new signatures
+ * exist (pollSolanaWallet returns early on an empty page). So a perfectly
+ * healthy watcher leaves a quiet address's cursor untouched indefinitely,
+ * and `updatedAt` stops being evidence of anything: a six-day-old
+ * timestamp means EITHER "nobody has sent USDC here since Tuesday" OR
+ * "this driver has been dead since Tuesday", and the row cannot tell you
+ * which. Answering it in Aug 2026 took a hand-rolled mainnet query against
+ * three addresses. That is the whole cost this line removes.
+ *
+ * ── WHY RAW SQL ──
+ * `ChainCursor.updatedAt` is `@updatedAt`, which Prisma applies CLIENT-SIDE
+ * on every write. Stamping lastCheckedAt through the Prisma API would drag
+ * updatedAt forward too, collapsing "last advanced" into "last looked" and
+ * destroying the very signal being disambiguated. Raw SQL does not go
+ * through @updatedAt (the same reason advanceCursorCas sets it by hand), so
+ * the ON CONFLICT branch deliberately touches ONLY lastCheckedAt.
+ *
+ * ── WHY IT MAY INSERT ──
+ * An address whose token account does not exist yet has no cursor row at
+ * all, which is indistinguishable from an address nobody is polling. The
+ * insert makes "watched but quiet" visible. It is SAFE for the cold-start
+ * guard: lastBlockHash stays NULL, so readCursorRow still yields
+ * `until === undefined` and the checkpoint-forward-credit-nothing path is
+ * unchanged.
+ */
+async function touchCursorChecked(key: string) {
+  try {
+    await prisma.$executeRaw`
+      INSERT INTO "ChainCursor" ("caip2", "lastBlock", "lastBlockHash", "lastCheckedAt", "updatedAt")
+      VALUES (${key}, 0::bigint, NULL, NOW(), NOW())
+      ON CONFLICT ("caip2") DO UPDATE
+         SET "lastCheckedAt" = NOW();`;
+  } catch (e) {
+    // Observability must never be able to break the money path it observes.
+    console.error(`[watcher] lastCheckedAt stamp failed for ${key}:`, e);
+  }
+}
+
+/**
  * Move the cursor — forward OR backward — only if it is still where we left it.
  *
  * Belt and braces behind the advisory lock: if our postgres session ever died
@@ -1541,6 +1583,16 @@ async function pollSolanaWallet(
   const until = cursor.lastBlockHash ?? undefined;
 
   const page = await collectNewSignatures(connection, ata, until, address);
+
+  // STAMPED HERE, AFTER THE CHAIN ANSWERED AND BEFORE THE EARLY RETURN.
+  //
+  // Placement is the whole design. After, so a throwing or hanging RPC does
+  // NOT get recorded as a healthy check — a failed query must look failed.
+  // Before the empty-page return, so "asked, nothing there" is recorded at
+  // all; that is the case that used to leave no trace and made a quiet
+  // address indistinguishable from a dead driver.
+  await touchCursorChecked(key);
+
   if (page.length === 0) return;
 
   // ── COLD START: CHECKPOINT FORWARD, CREDIT NOTHING ──
