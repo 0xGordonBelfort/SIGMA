@@ -576,6 +576,8 @@ export function AudioSpaceLayout({
           overlayCollection?: MagicEdenCollection | null;
           pinnedPresales?: unknown[];
           overlayPresale?: unknown;
+          pinnedMaxResponses?: PinnedMaxResponse[];
+          overlayMaxResponse?: PinnedMaxResponse | null;
         };
       };
       if (!pinnedState) return;
@@ -591,6 +593,15 @@ export function AudioSpaceLayout({
       if (Array.isArray(pinnedState.pinnedPresales))
         setPinnedPresales(pinnedState.pinnedPresales as any[]);
       setOverlayPresale(pinnedState.overlayPresale ?? null);
+      // ⚠️ THESE TWO WERE LEFT OUT OF THE FIRST PASS ON A WRONG PREMISE.
+      // That commit justified leaving their handlers casting the raw payload
+      // with "not persisted, nothing to re-read" — false: both are fields of
+      // PinnedStateSnapshot and both are decoded by parsePinnedState, so they
+      // were re-readable all along. I checked the other two (view_mode,
+      // video_grid) and generalised to these without checking them.
+      if (Array.isArray(pinnedState.pinnedMaxResponses))
+        setPinnedMaxResponses(pinnedState.pinnedMaxResponses);
+      setOverlayMaxResponse(pinnedState.overlayMaxResponse ?? null);
     } catch {
       /* keep the current layout rather than blanking it on a failed read */
     }
@@ -1127,21 +1138,23 @@ export function AudioSpaceLayout({
       // as `pinned_collections` / `pinned_presales`. Each receiver
       // overwrites their local array so all viewers see the same
       // newest-first list.
-      .on("broadcast", { event: "pinned_max_responses" }, (payload) => {
-        const responses = (payload.payload as any)?.responses as
-          | PinnedMaxResponse[]
-          | undefined;
-        if (Array.isArray(responses)) setPinnedMaxResponses(responses);
-      })
-      // Overlaid Max AI response — same shape as overlay_ticker /
-      // overlay_collection. null clears the overlay.
-      .on("broadcast", { event: "overlay_max_response" }, (payload) => {
-        const response = (payload.payload as any)?.response as
-          | PinnedMaxResponse
-          | null
-          | undefined;
-        setOverlayMaxResponse(response ?? null);
-      })
+      // ── MAX AI IMPERSONATION, AND A WRITE-THROUGH INTO PERSISTED STATE ──
+      // These two kept casting the wire payload after the other eight were
+      // converted. A listener could send overlay_max_response on the public
+      // layout channel and every viewer rendered their text inside the
+      // green-bordered Max AI bubble.
+      //
+      // Worse than a transient spoof: a forged pinned_max_responses polluted
+      // the HOST's local array, and the host's next pin does
+      // `[pin, ...pinnedMaxResponsesRef.current]` -> persistPinnedState —
+      // writing the attacker's text into Stream.pinnedState as host-authored
+      // state, then served to every late joiner.
+      .on("broadcast", { event: "pinned_max_responses" }, () =>
+        refetchPinnedState()
+      )
+      .on("broadcast", { event: "overlay_max_response" }, () =>
+        refetchPinnedState()
+      )
       .subscribe();
     return () => {
       supabase.removeChannel(ch);

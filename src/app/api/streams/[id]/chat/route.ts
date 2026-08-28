@@ -44,9 +44,20 @@ export async function GET(
     return NextResponse.json(access.body, { status: access.status });
   }
 
-  const messages = await prisma.chatMessage.findMany({
+  // ── NEWEST 100, THEN REVERSED — NOT THE OLDEST 100 ──
+  // `asc` + take returns the FIRST hundred messages the room ever had. That
+  // was a latent hydration quirk while the realtime payload still carried the
+  // message itself; the moment receivers were switched to re-read this route
+  // (signal-only, so the broadcast no longer carries anything), it became
+  // fatal: past a hundred messages the refetch window can NEVER contain the id
+  // the signal names, so inbound chat simply stops — ChatPanel repaints the
+  // stale window, MobileLiveLayout's find() misses, useRoomChat upserts the
+  // same hundred ids forever, and Max's replies vanish with them.
+  //
+  // Same shape max/respond.ts:250 already uses for its history window.
+  const rows = await prisma.chatMessage.findMany({
     where: { streamId: id },
-    orderBy: { createdAt: "asc" },
+    orderBy: { createdAt: "desc" },
     take: 100,
     include: {
       user: {
@@ -66,6 +77,9 @@ export async function GET(
       },
     },
   });
+  // Callers render oldest-first; the query is newest-first so the WINDOW is
+  // the recent end of the transcript.
+  const messages = rows.reverse();
   return NextResponse.json({ messages });
 }
 
