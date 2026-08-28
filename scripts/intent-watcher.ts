@@ -297,9 +297,66 @@ async function advanceWithdrawals(connection: Connection) {
         let landed: `0x${string}` | null = null;
         try {
           const latest = await client.getBlockNumber();
-          // The signing window is 90s. These chains produce a block every
-          // 0.25-3s, so 2000 blocks covers it on all of them with margin.
-          const fromBlock = latest > 2000n ? latest - 2000n : 0n;
+
+          // ── THE WINDOW IS ANCHORED TO THE ROW, NOT TO CHAIN HEAD ──
+          // A flat `latest - 2000` was justified by the 90s signing window but
+          // measured from the head AT SCAN TIME, and nothing bounds how long a
+          // SIGNING row waits to be scanned (no age filter, take: 200, every
+          // RPC error defers, and the sidecar dies with the laptop). Measured
+          // live, 2000 blocks on Robinhood Chain is 201 SECONDS — of which up
+          // to 90 are gone before the row is even eligible. One sleep, one
+          // sidecar restart or a two-minute RPC blip and a transfer that DID
+          // land falls outside the window; the sweep then takes the "nothing
+          // was broadcast" branch and credits the user back money that has
+          // already left the chain.
+          //
+          // Block time is MEASURED rather than assumed — no per-chain constant
+          // to drift — and the range is paged, because the HyperEVM public
+          // endpoint caps filtered eth_getLogs at 1,000 blocks (documented at
+          // evmRpc.ts:81). Asking for 2,000 there threw
+          // "query exceeds max block range 1000" on EVERY sweep, a JSON-RPC
+          // error viem never retries, so those rows deferred forever and their
+          // locks were never released at all.
+          const REF_SPAN = 500n;
+          const refNumber = latest > REF_SPAN ? latest - REF_SPAN : 0n;
+          const [headBlock, refBlock] = await Promise.all([
+            client.getBlock({ blockNumber: latest }),
+            client.getBlock({ blockNumber: refNumber }),
+          ]);
+          const spanBlocks = latest - refNumber;
+          const spanSec = Number(headBlock.timestamp - refBlock.timestamp);
+          const secPerBlock =
+            spanBlocks > 0n && spanSec > 0 ? spanSec / Number(spanBlocks) : 1;
+          const elapsedSec = Math.max(
+            0,
+            (Date.now() - w.createdAt.getTime()) / 1000
+          );
+          // +120 blocks of margin so a slightly fast measurement cannot clip
+          // the beginning of the row's own lifetime.
+          const blocksBack = BigInt(Math.ceil(elapsedSec / secPerBlock) + 120);
+          const fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
+
+          // Page under the smallest documented cap. If the row is so old that
+          // covering it would take an unreasonable number of calls, DEFER —
+          // saying "no transfer found" after an incomplete scan is exactly the
+          // conclusion that releases money which already left.
+          // PAGE_BLOCKS is the page SIZE, so a page spans
+          // [start, start + PAGE_BLOCKS - 1] — 900 blocks exactly. Writing it
+          // as `start + PAGE_BLOCKS` spans 901, which still clears the
+          // documented 1,000 cap but is the kind of off-by-one that stops
+          // clearing it the moment someone tunes the constant. (Caught by
+          // asserting page sizes rather than eyeballing the loop.)
+          const PAGE_BLOCKS = 900n;
+          const MAX_PAGES = 24;
+          const pages = Number((latest - fromBlock) / PAGE_BLOCKS) + 1;
+          if (pages > MAX_PAGES) {
+            console.warn(
+              `[withdrawals] ${w.id}: would need ${pages} log pages to cover ` +
+                `its lifetime on ${chain}; deferring rather than releasing on an ` +
+                `incomplete scan. Needs ops if this persists.`
+            );
+            continue;
+          }
 
           // ── THE SENDER MUST BE THIS USER'S OWN WALLET ──
           // Matching on (asset, to, value) alone adopts ANY transfer of the
@@ -325,21 +382,39 @@ async function advanceWithdrawals(connection: Connection) {
           }
           const senders = new Set(wallets.map((x) => x.address.toLowerCase()));
 
-          const logs = await client.getLogs({
-            address: w.asset as `0x${string}`,
-            event: {
-              type: "event",
-              name: "Transfer",
-              inputs: [
-                { name: "from", type: "address", indexed: true },
-                { name: "to", type: "address", indexed: true },
-                { name: "value", type: "uint256", indexed: false },
-              ],
-            },
-            args: { to: w.destination as `0x${string}` },
-            fromBlock,
-            toBlock: latest,
-          });
+          const transferEvent = {
+            type: "event",
+            name: "Transfer",
+            inputs: [
+              { name: "from", type: "address", indexed: true },
+              { name: "to", type: "address", indexed: true },
+              { name: "value", type: "uint256", indexed: false },
+            ],
+          } as const;
+          // Paged under the smallest documented cap. Seeded from the first
+          // call and concatenated so the element type — and its decoded
+          // `args` — is INFERRED; a hand-written Log<> annotation erases the
+          // event typing and loses args entirely.
+          const pageAt = (from: bigint, to: bigint) =>
+            client.getLogs({
+              address: w.asset as `0x${string}`,
+              event: transferEvent,
+              args: { to: w.destination as `0x${string}` },
+              fromBlock: from,
+              toBlock: to,
+            });
+          const lastOf = (start: bigint) => {
+            const end = start + PAGE_BLOCKS - 1n;
+            return end > latest ? latest : end;
+          };
+          let logs = await pageAt(fromBlock, lastOf(fromBlock));
+          for (
+            let start = fromBlock + PAGE_BLOCKS;
+            start <= latest;
+            start += PAGE_BLOCKS
+          ) {
+            logs = logs.concat(await pageAt(start, lastOf(start)));
+          }
           const candidates = logs.filter(
             (l) =>
               l.args?.value === w.amountRaw &&
