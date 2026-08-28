@@ -76,16 +76,54 @@ function mapStripeStatus(
  * proration credit wouldn't reliably reach the survivor).
  */
 async function enforceSingleLiveMatrixSub(userId: string): Promise<void> {
+  // ── STRIPE ROWS ONLY. THIS BACKSTOP MUST NEVER VOID AN ON-CHAIN PAYMENT. ──
+  // The Stripe cancel below is gated on method === "STRIPE", but the
+  // `status: "CANCELED"` write was NOT — so a SOLANA row landing in slice(1)
+  // (which it always does; the Stripe row predates it) was marked CANCELED
+  // with no cancel to match, no refund path, and no cron to restore it
+  // (renewals scans ACTIVE|GRACE_PERIOD only).
+  //
+  // That became reachable when I added a call site on the invoice.paid
+  // PAST_DUE -> ACTIVE branch, which is precisely the state the USDC rail
+  // deliberately allows a purchase in. solana/create/route.ts:20-30 spells it
+  // out: a live SOLANA row is "NOT a conflict ... every POST is backed by a
+  // distinct verified on-chain payment, so folding it into the period is
+  // strictly better than voiding it." Voiding it is what this did.
+  //
+  // Scoping the query is the whole fix: the backstop can only meaningfully
+  // de-duplicate rows it can actually cancel at the provider. A genuine
+  // Stripe+USDC overlap is left intact and LOGGED — the user really did pay
+  // twice, and the resolution (fold the months, or refund) is a product
+  // decision, not something to settle by silently deleting the one that has
+  // already cleared on chain.
   const live = await prisma.subscription.findMany({
     where: {
       userId,
       kind: "GREEN_MATRIX",
+      method: "STRIPE",
       status: { in: ["ACTIVE", "GRACE_PERIOD"] },
     },
     orderBy: { createdAt: "asc" },
     select: { id: true, externalId: true, method: true },
   });
-  if (live.length <= 1) return;
+  if (live.length <= 1) {
+    const onChain = await prisma.subscription.count({
+      where: {
+        userId,
+        kind: "GREEN_MATRIX",
+        method: { not: "STRIPE" },
+        status: { in: ["ACTIVE", "GRACE_PERIOD"] },
+      },
+    });
+    if (onChain > 0 && live.length === 1) {
+      console.warn(
+        `[stripe] user ${userId} holds a live Stripe Matrix sub AND ${onChain} ` +
+          `on-chain one(s). Left intact deliberately — voiding a settled USDC ` +
+          `payment has no refund path. Needs a product decision.`
+      );
+    }
+    return;
+  }
   for (const dupe of live.slice(1)) {
     if (dupe.method === "STRIPE" && dupe.externalId) {
       // May already be canceled at Stripe (e.g. webhook redelivery) —

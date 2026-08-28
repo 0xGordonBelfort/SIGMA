@@ -192,7 +192,7 @@ function audioEffectChain(effect: StudioExportPayload["audioEffect"]): string[] 
   }
 }
 
-async function ffprobe(file: string): Promise<{
+async function ffprobe(file: string, remote = false): Promise<{
   durationSec: number;
   hasVideo: boolean;
   hasAudio: boolean;
@@ -200,6 +200,9 @@ async function ffprobe(file: string): Promise<{
   const { stdout } = await execFileAsync(
     "ffprobe",
     [
+      // Remote sources (an HLS master) make ffprobe fetch sub-resources the
+      // URL guard never sees. See REMOTE_PROTOCOL_WHITELIST.
+      ...(remote ? ["-protocol_whitelist", REMOTE_PROTOCOL_WHITELIST] : []),
       "-v", "error",
       "-show_entries", "format=duration",
       "-show_entries", "stream=codec_type",
@@ -219,6 +222,32 @@ async function ffprobe(file: string): Promise<{
   };
 }
 
+/**
+ * Protocols ffmpeg/ffprobe may use when handed a REMOTE source.
+ *
+ * ── WHY THIS IS NEEDED EVEN THOUGH THE URL IS VETTED ──
+ * assertPublicHttpUrl vets exactly ONE url. For an HLS master playlist that is
+ * not the end of it: ffmpeg then resolves every #EXTINF segment and every
+ * #EXT-X-KEY URI in that playlist ITSELF, and the in-process guard structurally
+ * cannot see those requests. So a playlist served from a perfectly public host
+ * can point its segments and its decryption key at loopback, the LAN, or
+ * http://169.254.169.254/ — and the first guard passes.
+ *
+ * Restricting the protocol list is the part that CAN be done in-process:
+ *  • no `file:`, `concat:`, `data:`, `subfile:` — the escalation primitives
+ *    that turn a playlist into an arbitrary local-file read;
+ *  • no plain `http:` — which is what cloud instance metadata speaks, and most
+ *    internal services with it.
+ *
+ * ⚠️ HONEST LIMIT: this narrows the reachable set, it does not close it. A
+ * segment URL over HTTPS to a private address is still ffmpeg's own request.
+ * Fully closing it means fetching the playlist through download(), rewriting
+ * its URIs to vetted local files, and running ffmpeg with `file,crypto,data`
+ * only — or an egress deny-rule for RFC1918/169.254.0.0/16. Both are ops or
+ * larger-refactor work; this is the immediate reduction, stated for what it is.
+ */
+const REMOTE_PROTOCOL_WHITELIST = "https,tls,tcp,crypto";
+
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 
@@ -229,39 +258,94 @@ const DOWNLOAD_TIMEOUT_MS = 120_000;
  * the whole point. Covers IPv4 and IPv6, including IPv4-mapped IPv6, which is
  * the classic way to smuggle 127.0.0.1 past a string check.
  */
+function ipv6ToBytes(addr: string): number[] | null {
+  // Expand an IPv6 literal (with :: compression and an optional trailing
+  // dotted-quad) into 16 bytes. Text matching cannot do this job: new URL()
+  // canonicalises ::ffff:127.0.0.1 to ::ffff:7f00:1, so any regex written
+  // against the dotted form silently stops matching the moment a real URL is
+  // involved.
+  const a = addr.toLowerCase();
+  if (a.includes(".")) {
+    // Trailing dotted-quad -> two 16-bit groups, so one code path handles both.
+    const i = a.lastIndexOf(":");
+    const quad = a.slice(i + 1).split(".").map(Number);
+    if (quad.length !== 4 || quad.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hex =
+      ((quad[0] << 8) | quad[1]).toString(16) + ":" + ((quad[2] << 8) | quad[3]).toString(16);
+    return ipv6ToBytes(a.slice(0, i + 1) + hex);
+  }
+  const halves = a.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const fill = 8 - head.length - tail.length;
+  if (halves.length === 1 ? head.length !== 8 : fill < 0) return null;
+  const groups = halves.length === 1 ? head : [...head, ...Array(fill).fill("0"), ...tail];
+  const bytes: number[] = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    const v = parseInt(g, 16);
+    bytes.push((v >> 8) & 0xff, v & 0xff);
+  }
+  return bytes.length === 16 ? bytes : null;
+}
+
+/**
+ * Is this IP literal one we must never fetch?
+ *
+ * Checked on the RESOLVED address, not on the text the user wrote.
+ *
+ * ⚠️ IPv6 IS PARSED INTO BYTES, NOT PATTERN-MATCHED — and that distinction is
+ * the whole finding. An earlier version of this function matched IPv4-mapped
+ * IPv6 with /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/, which is correct for a
+ * hand-written string and USELESS here: new URL() canonicalises
+ * http://[::ffff:169.254.169.254]/ to hostname [::ffff:a9fe:a9fe], the regex
+ * misses, net.isIPv6 says true, no fc/fe80/ff prefix matches — and cloud
+ * instance metadata was reachable through the guard that existed to stop it.
+ *
+ * My unit test passed 16/16 and proved nothing, because it asserted on the raw
+ * string instead of the value the code actually receives. Every case here is
+ * now exercised THROUGH new URL().
+ */
 function isPrivateIp(ip: string): boolean {
   const addr = ip.toLowerCase().replace(/^\[|\]$/g, "");
 
-  // IPv4-mapped / -compatible IPv6 (::ffff:127.0.0.1, ::127.0.0.1) — judge the
-  // embedded v4 address, or the mapping becomes the bypass.
-  const mapped = addr.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPrivateIp(mapped[1]);
-
   if (net.isIPv4(addr)) {
     const p = addr.split(".").map(Number);
-    if (p[0] === 0) return true;                              // 0.0.0.0/8
-    if (p[0] === 10) return true;                             // private
-    if (p[0] === 127) return true;                            // loopback
-    if (p[0] === 169 && p[1] === 254) return true;            // link-local (IMDS!)
-    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true; // private
-    if (p[0] === 192 && p[1] === 168) return true;            // private
-    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true; // CGNAT
-    if (p[0] === 192 && p[1] === 0 && p[2] === 0) return true; // IETF protocol
+    if (p[0] === 0) return true;                                 // 0.0.0.0/8
+    if (p[0] === 10) return true;                                // private
+    if (p[0] === 127) return true;                               // loopback
+    if (p[0] === 169 && p[1] === 254) return true;               // link-local (IMDS)
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;   // private
+    if (p[0] === 192 && p[1] === 168) return true;               // private
+    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true;  // CGNAT
+    if (p[0] === 192 && p[1] === 0 && p[2] === 0) return true;   // IETF protocol
     if (p[0] === 198 && (p[1] === 18 || p[1] === 19)) return true; // benchmark
-    if (p[0] >= 224) return true;                             // multicast + reserved
+    if (p[0] >= 224) return true;                                // multicast + reserved
     return false;
   }
 
   if (net.isIPv6(addr)) {
-    if (addr === "::" || addr === "::1") return true;         // unspecified, loopback
-    if (/^f[cd]/.test(addr)) return true;                     // fc00::/7 unique-local
-    if (/^fe[89ab]/.test(addr)) return true;                  // fe80::/10 link-local
-    if (/^ff/.test(addr)) return true;                        // multicast
+    const b = ipv6ToBytes(addr);
+    if (!b) return true; // unparseable -> refuse
+
+    const topTwelveZero = b.slice(0, 12).every((x) => x === 0);
+    const mapped = b.slice(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff;
+    // ::ffff:a.b.c.d (mapped) and ::a.b.c.d (compatible) both carry a v4
+    // address in the last four bytes — judge THAT, or the encoding is a bypass.
+    if (mapped || (topTwelveZero && !(b[12] === 0 && b[13] === 0 && b[14] === 0 && b[15] <= 1))) {
+      return isPrivateIp(b.slice(12).join("."));
+    }
+    if (b.every((x) => x === 0)) return true;                    // ::
+    if (topTwelveZero && b[15] === 1 && b[12] === 0 && b[13] === 0 && b[14] === 0) return true; // ::1
+    if ((b[0] & 0xfe) === 0xfc) return true;                     // fc00::/7 unique-local
+    if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true;    // fe80::/10 link-local
+    if (b[0] === 0xff) return true;                              // ff00::/8 multicast
     return false;
   }
 
-  // Not parseable as an IP — the caller resolves names before calling here, so
-  // reaching this means something unexpected. Refuse rather than allow.
+  // Not parseable as an IP — callers resolve names first, so reaching this
+  // means something unexpected. Refuse rather than allow.
   return true;
 }
 
@@ -485,7 +569,9 @@ async function renderClip(clip: ClipRow, dir: string): Promise<RenderResult> {
     } else {
       await download(masterUrl, basePath);
     }
-    const probe = await ffprobe(baseSrc);
+    // baseSrc is the REMOTE playlist url on the HLS branch and a local file
+    // otherwise — pass the flag only when it is actually remote.
+    const probe = await ffprobe(baseSrc, baseSrc !== basePath);
     if (!probe.hasVideo) throw new Error("master has no video stream");
     baseDur = probe.durationSec;
     baseHasAudio = probe.hasAudio;
@@ -663,6 +749,14 @@ async function renderClip(clip: ClipRow, dir: string): Promise<RenderResult> {
   const outPath = join(dir, "render.mp4");
   const ffArgs = [
     "-y",
+    // Same reasoning as the ffprobe call: when baseSrc is a remote HLS
+    // playlist, ffmpeg resolves its segments and #EXT-X-KEY URIs itself, and
+    // the URL guard cannot see those requests. Must precede the input it
+    // applies to. See REMOTE_PROTOCOL_WHITELIST for what this does and does
+    // not close.
+    ...(baseIsVideo && baseSrc !== basePath
+      ? ["-protocol_whitelist", REMOTE_PROTOCOL_WHITELIST]
+      : []),
     ...inputs,
     "-filter_complex", chains.join(";"),
     "-map", `[${last}]`,
