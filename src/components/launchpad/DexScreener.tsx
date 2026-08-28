@@ -2214,17 +2214,48 @@ const EMPTY_FILTERS: DexFilters = {
   sigmaOnly: false,
 };
 
+/**
+ * The baseline guard a first-time visitor sees (founder 2026-08-28): a $3K
+ * minimum market cap.
+ *
+ * ⚠️ IT LIVES HERE, IN THE FILTER PANEL, AND NOT IN INGESTION — and that
+ * placement is the whole point of the instruction it implements. The ask
+ * was for a guard "users can adjust or remove in their own filters". A
+ * floor applied during ingestion cannot be adjusted or removed by anyone:
+ * a row we never store is not a row a filter can bring back. As a filter
+ * default it is visible in the panel, editable to any value, and cleared
+ * in one click — which is what was actually described.
+ *
+ * It excludes nothing today. The smallest cap on the board is wif at
+ * $3,029, so this is a floor waiting for the market to fall below it
+ * rather than one currently trimming the list. Worth knowing because the
+ * rows it will eventually catch are fresh bonds — the same rows the
+ * liquidity floor was removed to protect — and here that is recoverable
+ * by clearing the filter instead of permanent.
+ */
+const BASELINE_FILTERS: DexFilters = { ...EMPTY_FILTERS, mcapMin: "3K" };
+
 /* ── saved-filters persistence (localStorage) ── */
 const SAVED_FILTERS_KEY = "sigma:dex:savedFilters";
-/** Read persisted filters; returns EMPTY_FILTERS when none / unavailable. */
+/** Read persisted filters.
+ *
+ *  NOTHING SAVED and EXPLICITLY CLEARED are different states, and the
+ *  distinction is what lets the baseline be both a default and removable:
+ *   • no stored key at all  -> a first-time visitor, so apply the baseline
+ *   • a stored payload      -> the user has touched the panel; spread it
+ *                              over EMPTY so a cleared mcapMin STAYS
+ *                              cleared instead of being re-imposed on
+ *                              every reload.
+ *  Storage unavailable (private mode, blocked) is treated as "unknown",
+ *  not as "cleared", so the guard still applies. */
 function loadSavedFilters(): DexFilters {
-  if (typeof window === "undefined") return EMPTY_FILTERS;
+  if (typeof window === "undefined") return BASELINE_FILTERS;
   try {
     const raw = window.localStorage.getItem(SAVED_FILTERS_KEY);
-    if (!raw) return EMPTY_FILTERS;
+    if (!raw) return BASELINE_FILTERS;
     return { ...EMPTY_FILTERS, ...(JSON.parse(raw) as Partial<DexFilters>) };
   } catch {
-    return EMPTY_FILTERS;
+    return BASELINE_FILTERS;
   }
 }
 /** Persist the given filters (no-op on the server / when storage is blocked). */
@@ -2477,7 +2508,23 @@ function DexFilterMenu({
             {active && (
               <button
                 type="button"
-                onClick={() => onChange(EMPTY_FILTERS)}
+                onClick={() => {
+                  onChange(EMPTY_FILTERS);
+                  // PERSIST THE CLEAR, don't just apply it.
+                  //
+                  // Clearing used to be session-only — persistence happened
+                  // solely through the separate "Save Filters" button. That
+                  // was harmless while the default was empty: clearing an
+                  // empty default changes nothing on reload.
+                  //
+                  // It stops being harmless now that a $3K market-cap
+                  // baseline ships on first visit. Without this write, a
+                  // user who clears the guard gets it back on every reload
+                  // unless they also happen to press Save — so the guard
+                  // would be effectively unremovable, which is the one
+                  // thing it was required not to be.
+                  persistFilters(EMPTY_FILTERS);
+                }}
                 className="text-[11px] font-bold text-ink-400 transition hover:text-white"
               >
                 Clear all
