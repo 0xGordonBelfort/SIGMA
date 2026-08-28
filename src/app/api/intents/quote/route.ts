@@ -536,6 +536,19 @@ export async function POST(req: Request) {
     const hex = built.payload.startsWith("0x")
       ? built.payload.slice(2)
       : built.payload;
+    // VALIDATE BEFORE DECODING. Buffer.from(x, "hex") does not throw on
+    // non-hex input — it decodes the leading valid pairs and silently stops.
+    // A provider emitting the wrong encoding therefore produced a truncated
+    // buffer whose only symptom was a confusing deserialize error much later.
+    // Fail here, naming the provider, so an encoding drift is a one-line
+    // diagnosis instead of an investigation.
+    if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+      throw new Error(
+        `provider ${decision.best.provider} returned a solana-tx payload that is ` +
+          `not 0x-hex (length ${hex.length}); BuiltRoute.payload must be hex — ` +
+          `see the contract note on BuiltRoute in src/lib/execution/types.ts`
+      );
+    }
     const tx = VersionedTransaction.deserialize(
       new Uint8Array(Buffer.from(hex, "hex"))
     );

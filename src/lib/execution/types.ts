@@ -92,7 +92,15 @@ export type RouteQuote = {
 /** A built, ready-to-sign transaction for the source chain. */
 export type BuiltRoute = {
   provider: ProviderId;
-  /** Base64 serialized VersionedTransaction (Solana) or an EVM tx request. */
+  /**
+   * 0x-prefixed HEX. Solana: a serialized VersionedTransaction. EVM: the tx
+   * calldata.
+   *
+   * This said "base64" and was wrong about every consumer in this repo — the
+   * quote route, the submit route and the client all decode hex. relay.ts
+   * followed the docstring instead of the pipeline and emitted base64, which
+   * both decoders mangled silently. The contract is hex; the doc now matches.
+   */
   kind: "solana-tx" | "evm-tx";
   payload: string;
   providerOrderId: string | null;

@@ -80,6 +80,18 @@ export type SubmitState =
 
 export function hexToBytes(hex: string): Uint8Array {
   const h = hex.startsWith("0x") ? hex.slice(2) : hex;
+  // THROW ON MALFORMED INPUT. parseInt("Qw", 16) is NaN, and assigning NaN
+  // into a Uint8Array stores 0 — so a payload in the wrong encoding used to
+  // become a buffer of zeros with no error raised anywhere, and the failure
+  // surfaced as an unrelated deserialize crash (or, worse, as a transaction
+  // nobody could explain). This function handles bytes that get SIGNED; it
+  // must never invent them.
+  if (h.length === 0 || h.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(h)) {
+    throw new Error(
+      `hexToBytes: expected 0x-prefixed hex, got ${h.length} char(s) that are ` +
+        `not valid hex. Refusing to zero-fill bytes that will be signed.`
+    );
+  }
   const out = new Uint8Array(h.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
