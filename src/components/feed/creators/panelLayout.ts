@@ -39,25 +39,26 @@ export const PANEL_CHIPS: Record<
   PanelTab,
   ReadonlyArray<readonly [string, string]>
 > = {
-  // Orderings + chain filters over the REAL DexScreener board.
+  // FOMO's exact rail, in FOMO's order (founder 2026-08-28: "match those
+  // screenshots"). No chain filters — the chain is deliberately invisible
+  // on this board now, so filtering by it would contradict the row.
   //
-  // There is deliberately no Watchlist chip here. The app's favorites
-  // store (`sigma:dex-favorites`) is keyed by Sigma MINT, and the DEX
-  // star column + bottom-bar drawer resolve every entry through
-  // /api/launchpad/[mint]. Filing an external Base or BNB contract there
-  // would plant a permanently-broken row in the user's real watchlist —
-  // the same reason the prediction-market bell refuses that store.
+  // ⚠️ THREE OF THESE HAVE NO DATA SOURCE for external tokens, and that is
+  // stated here rather than discovered later:
+  //   watchlist  REAL — the local favourites store
+  //   trending   REAL — 24h volume, descending
+  //   crypto     NO SOURCE — MarketToken has no category/sector field
+  //   mostheld   NO SOURCE — DexScreener does not report holder counts
+  //   graduated  NO SOURCE — "graduated" is a SIGMA bonding-curve lifecycle
+  //              state; a token already trading on Raydium never had one
+  // The three unbacked chips render an empty state naming what is missing
+  // instead of silently showing nothing or inventing rows.
   tokens: [
+    ["watchlist", "Watchlist"],
+    ["crypto", "Crypto"],
     ["trending", "Trending"],
-    ["gainers", "Top Gainers"],
-    ["mcap", "Market Cap"],
-    ["liquidity", "Liquidity"],
-    ["solana", "Solana"],
-    ["base", "Base"],
-    ["bsc", "BNB"],
-    ["ethereum", "Ethereum"],
-    ["hyperevm", "Hyperliquid"],
-    ["robinhood", "Robinhood"],
+    ["mostheld", "Most held"],
+    ["graduated", "Graduated"],
   ],
   // METRICS, not time ranges. The reference app's leaderboard rail is
   // 24H / 7D / 30D / ALL, and we cannot honour that: nothing in this
@@ -84,8 +85,18 @@ export const PANEL_CHIPS: Record<
   ],
 };
 
+/** The chip a panel opens on.
+ *
+ *  NOT simply the first in the rail: FOMO's rail reads Watchlist · Crypto ·
+ *  Trending · Most held · Graduated but opens on TRENDING, because an empty
+ *  watchlist is a poor first impression of a discovery board. The order is
+ *  theirs; the landing chip is theirs too. */
+const DEFAULT_CHIP: Partial<Record<PanelTab, string>> = {
+  tokens: "trending",
+};
+
 export function defaultChip(tab: PanelTab): string {
-  return PANEL_CHIPS[tab][0][0];
+  return DEFAULT_CHIP[tab] ?? PANEL_CHIPS[tab][0][0];
 }
 
 export type Panel = {

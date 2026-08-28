@@ -125,13 +125,15 @@ export function LeaderboardPanel({
             <span className="truncate text-[12px] font-bold leading-none text-white">
               {token.symbol}
             </span>
+            {/* Was the chain label. Removed with the row badges (founder
+                2026-08-28) — the name is what identifies the token here. */}
             <span className="truncate text-[10.5px] leading-none text-ink-400">
-              {token.chainLabel}
+              {token.name}
             </span>
           </span>
           <span
             className={cn(
-              "shrink-0 text-[12px] font-bold tabular-nums",
+              "shrink-0 text-[13px] font-extrabold tabular-nums",
               metric.tone?.(token) ?? "text-white"
             )}
           >

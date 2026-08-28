@@ -43,6 +43,7 @@ import {
 } from "./panelLayout";
 import { WorkspacePanel } from "./WorkspacePanel";
 import type { BoardToken } from "./useWorkspaceTokens";
+import { useCenterDockOpen } from "./useCenterDockOpen";
 
 export function CreatorsWorkspace({
   viewerUserId,
@@ -51,37 +52,12 @@ export function CreatorsWorkspace({
 }) {
   const [state, setState] = useState<WorkspaceState>(DEFAULT_STATE);
   const [hydrated, setHydrated] = useState(false);
-  /** The row whose pair page was last opened — kept lifted so it is
-   *  obvious which token you just followed out. */
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-
-  // ⚠️ THESE ARE NOT SIGMA LAUNCHES. They are tokens already trading on
-  // Raydium / Aerodrome / PancakeSwap, so there is no bonding curve, no
-  // Sigma mint and NO BUY PATH. Routing them into the right dock's
-  // semi-expanded ticket would render a Buy CTA that cannot execute —
-  // exactly the dead-Buy-CTA P0 the 2026-07-25 beta audit raised. Until
-  // external swaps route through the cross-chain rails, a click opens the
-  // token's real pair page instead of pretending Sigma can fill it.
-  const openToken = useCallback((token: BoardToken) => {
-    setSelectedKey(token.key);
-    if (!token.dexUrl) return; // sample rows have no real destination
-    window.open(token.dexUrl, "_blank", "noopener,noreferrer");
-  }, []);
-
-  // Swap in the stored layout after the first client render.
-  useEffect(() => {
-    const stored = readStored();
-    if (stored) setState(stored);
-    setHydrated(true);
-  }, []);
-
-  // Persist only AFTER the read has happened — otherwise the mount pass
-  // would write DEFAULT_STATE over the user's saved layout before the
-  // effect above ever got to load it.
-  useEffect(() => {
-    if (!hydrated) return;
-    writeStored(state);
-  }, [state, hydrated]);
+  // Founder 2026-08-28: the in-house trade flow is the priority, even for
+  // tokens that never launched here. A row opens the semi-expanded ticket in
+  // the RIGHT-hand dock (or its modal shell below 1200px), and ⤢ from there
+  // goes to the full trading view. The pair-page redirect this replaced is
+  // gone. See useCenterDockOpen for what Buy does on an external row.
+  const { openToken, dockedKey, portal } = useCenterDockOpen();
 
   const total = panelCount(state);
 
@@ -125,7 +101,7 @@ export function CreatorsWorkspace({
                 onSplitRight={() => setState((s) => splitRight(s, colIdx))}
                 onSplitBottom={() => setState((s) => splitBottom(s, colIdx, rowIdx))}
                 onClose={() => setState((s) => closePanel(s, colIdx, rowIdx))}
-                selectedKey={selectedKey}
+                selectedKey={dockedKey}
                 onOpenToken={openToken}
                 viewerUserId={viewerUserId}
               />
@@ -133,6 +109,9 @@ export function CreatorsWorkspace({
           ))}
         </div>
       ))}
+      {/* The no-dock branch (below 1200px) portals its ticket from here.
+          Rendered once for the whole workspace. */}
+      {portal}
     </div>
   );
 }

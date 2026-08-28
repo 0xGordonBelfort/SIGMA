@@ -157,7 +157,29 @@ async function load() {
       sample: false,
     }));
 
-    if (rows.length === 0) {
+    // ── ONE ROW PER TICKER, ACROSS ALL CHAINS ──
+    //
+    // The ingest already keeps one contract per (chain, ticker). That was
+    // enough while a chain badge sat on every row: two "cbBTC" lines read as
+    // Solana's and Base's. With the badge gone (founder 2026-08-28 — "you
+    // don't care what chain the token is on"), the same two rows are
+    // indistinguishable except by their figures, which reads as a bug rather
+    // than as two markets.
+    //
+    // So the board collapses by ticker too, keeping the LARGEST market cap —
+    // the same tie-break the per-chain dedupe uses, and the one that answers
+    // "which cbBTC did you mean?" the way a reader expects.
+    const byTicker = new Map<string, BoardToken>();
+    for (const r of rows) {
+      const k = r.symbol.toUpperCase();
+      const prev = byTicker.get(k);
+      if (!prev || (r.marketCapUsd ?? -1) > (prev.marketCapUsd ?? -1)) {
+        byTicker.set(k, r);
+      }
+    }
+    const deduped = [...byTicker.values()];
+
+    if (deduped.length === 0) {
       // No live rows yet (sweep never ran, or it is down). Show the
       // labelled fixtures rather than an empty tab.
       emit({
@@ -173,7 +195,7 @@ async function load() {
     }
 
     emit({
-      rows,
+      rows: deduped,
       usingFallback: false,
       stale: !!data.stale,
       syncedAt: data.syncedAt ?? null,
