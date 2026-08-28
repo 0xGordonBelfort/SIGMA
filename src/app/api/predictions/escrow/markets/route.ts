@@ -12,6 +12,7 @@ import { Connection } from "@solana/web3.js";
 import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { SOLANA_RPC_URL as SOLANA_RPC_URL_CONFIG } from "@/lib/solanaConfig";
 import {
   MIN_DURATION_SEC,
   MAX_DURATION_SEC,
@@ -24,7 +25,27 @@ import {
   Resolution as ResolutionEnum,
 } from "@/lib/escrow/programs";
 
-const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
+// Network-aware endpoint, NOT a hardcoded devnet URL.
+//
+// This completes a remediation that was recorded as done and was not. The
+// 2026-08 audit flagged all FOUR money-mirroring escrow routes (bets, claim,
+// resolve, markets) for defaulting to a pinned devnet endpoint, and its
+// dispositionNote states the fix was applied — but only bets/route.ts was
+// actually changed. resolve, markets and claim still read the literal below,
+// so a finding everybody believed was closed stayed open in three of the four
+// places it named.
+//
+// Why it matters, in the original finding's words: a deployment that sets only
+// the NEXT_PUBLIC vars would have clients transacting on the configured
+// cluster while the server verified signatures against public devnet — legit
+// mirrors fail with TX_NOT_FOUND, and on a mainnet cutover free devnet-faucet
+// bets placed against the devnet program could be mirrored into the production
+// ledger. claim/ pays out; resolve/ decides outcomes.
+//
+// SOLANA_RPC_URL from @/lib/solanaConfig is the single network-aware endpoint
+// (it defaults to DEVNET, deliberately — see its header on why mainnet
+// defaults were removed), and an explicit process.env override still wins.
+const RPC = process.env.SOLANA_RPC_URL || SOLANA_RPC_URL_CONFIG;
 
 function slugify(q: string): string {
   const base = q

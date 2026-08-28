@@ -96,6 +96,22 @@ function encodeErc20Transfer(to: string, amountRaw: bigint): `0x${string}` {
 
 function solanaRpcUrl(): string {
   return (
+    // ⚠️ A DEDICATED MAINNET VARIABLE, FIRST — this path moves REAL money.
+    //
+    // src/lib/ledger/assets.ts:23 records that the Solana dollar in this
+    // ledger is MAINNET, Circle-native USDC. But .env pins SOLANA_RPC_URL to
+    // DEVNET for the app's own launchpad/DEX, so reading it first built and
+    // broadcast every Solana withdrawal against a chain where the user's USDC
+    // account does not exist — the mainnet balance never moves while the
+    // ledger has already reserved it.
+    //
+    // Identical preference and identical reason as debridge.ts:71,
+    // custodyReader.ts:75 and the intents submit route. This is the fourth
+    // place the same devnet pin has reached a money path; flipping
+    // SOLANA_RPC_URL to mainnet instead would silently break the DEX, which
+    // is exactly why the dedicated variable exists.
+    process.env.SOLANA_MAINNET_RPC_URL ??
+    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
     process.env.SOLANA_RPC_URL ??
     process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
     "https://api.mainnet-beta.solana.com"
