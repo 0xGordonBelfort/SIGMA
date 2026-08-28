@@ -300,6 +300,31 @@ async function advanceWithdrawals(connection: Connection) {
           // The signing window is 90s. These chains produce a block every
           // 0.25-3s, so 2000 blocks covers it on all of them with margin.
           const fromBlock = latest > 2000n ? latest - 2000n : 0n;
+
+          // ── THE SENDER MUST BE THIS USER'S OWN WALLET ──
+          // Matching on (asset, to, value) alone adopts ANY transfer of the
+          // right size to the right address — including one sent by a
+          // completely unrelated party, which is not evidence that OUR
+          // withdrawal was broadcast. Constraining `from` to the user's own
+          // wallets on this chain makes the log specific to them.
+          //
+          // Read straight from the Wallet table rather than resolveWallet:
+          // src/lib/wallets/resolve.ts keeps `server-only`, which throws
+          // outside a React Server Component and would kill this sidecar at
+          // startup (the same trap router.ts documents at its top).
+          const wallets = await prisma.wallet.findMany({
+            where: { userId: w.userId, caip2: w.caip2 },
+            select: { address: true },
+          });
+          if (wallets.length === 0) {
+            console.warn(
+              `[withdrawals] ${w.id}: no wallet on ${w.caip2} for its owner; ` +
+                `cannot identify a broadcast transfer, deferring rather than releasing`
+            );
+            continue;
+          }
+          const senders = new Set(wallets.map((x) => x.address.toLowerCase()));
+
           const logs = await client.getLogs({
             address: w.asset as `0x${string}`,
             event: {
@@ -315,14 +340,48 @@ async function advanceWithdrawals(connection: Connection) {
             fromBlock,
             toBlock: latest,
           });
-          const hit = logs.find((l) => l.args?.value === w.amountRaw);
-          if (hit) landed = hit.transactionHash;
+          const candidates = logs.filter(
+            (l) =>
+              l.args?.value === w.amountRaw &&
+              typeof l.args?.from === "string" &&
+              senders.has((l.args.from as string).toLowerCase())
+          );
+
+          // ── AND IT MUST HAVE HAPPENED AFTER THIS WITHDRAWAL EXISTED ──
+          // EVM payloads for the same (chain, destination, amount) are
+          // byte-identical, so a PREVIOUS withdrawal's transfer looks exactly
+          // like this one's. The block timestamp is the only thing that
+          // separates them. Read only when there is a candidate (rare), so
+          // this costs nothing on the common empty path — and no invented
+          // per-chain block-time constant is involved.
+          for (const cand of candidates) {
+            const blk = await client.getBlock({ blockNumber: cand.blockNumber });
+            if (Number(blk.timestamp) * 1000 < w.createdAt.getTime()) continue;
+            landed = cand.transactionHash;
+            break;
+          }
         } catch (e) {
           // An RPC that cannot answer is NOT evidence of absence. Defer.
           console.warn(`[withdrawals] ${w.id}: cannot scan for a landed transfer; deferring`, e);
           continue;
         }
         if (landed) {
+          // ── AND NO OTHER WITHDRAWAL MAY ALREADY OWN IT ──
+          // The belt to the timestamp's braces. One transfer settling two
+          // withdrawals destroys the user's money twice over and the surplus
+          // only WARNs, so this is checked even though the two filters above
+          // should already have made it impossible.
+          const owner = await prisma.withdrawal.findFirst({
+            where: { txId: landed, id: { not: w.id } },
+            select: { id: true },
+          });
+          if (owner) {
+            console.warn(
+              `[withdrawals] ${w.id}: transfer ${landed} is already claimed by ` +
+                `withdrawal ${owner.id} — not adopting it. Deferring release.`
+            );
+            continue;
+          }
           const claimed = await prisma.withdrawal.updateMany({
             where: { id: w.id, state: "SIGNING" },
             data: { state: "SUBMITTED", txId: landed },
