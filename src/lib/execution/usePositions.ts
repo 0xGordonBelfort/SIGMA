@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { invalidateLedgerBalance } from "@/lib/ledger/useLedgerBalance";
-import type { SigmaChain } from "@/lib/wallets/chains";
+import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 
 export type ValueUnavailable = {
   /** BALANCE_UNREADABLE — we could not even read how much you hold.
@@ -179,8 +179,22 @@ export function useSellPosition() {
           setState({ phase: "error", message: "No EVM wallet linked yet." });
           return false;
         }
-        const evmChainId =
-          p.chain === "base" ? 8453 : p.chain === "bsc" ? 56 : 4663;
+        // ⚠️ THIS WAS A TERNARY WITH ROBINHOOD AS ITS ELSE BRANCH:
+        //     p.chain === "base" ? 8453 : p.chain === "bsc" ? 56 : 4663
+        // Every chain that was not base or bsc silently became 4663, so the
+        // MOMENT a fifth EVM chain enters SIGMA_CHAINS the user signs a real
+        // sell on Robinhood Chain instead of the chain they are holding on.
+        // It was already wrong for any future chain and already disagreed
+        // with useSignAndSubmit.ts, which has read the registry all along.
+        // The registry is the only source of truth for this number.
+        const evmChainId = CHAINS[p.chain].evmChainId;
+        if (evmChainId === null) {
+          setState({
+            phase: "error",
+            message: `NOT_AN_EVM_CHAIN:${p.chain}`,
+          });
+          return false;
+        }
 
         // ── APPROVE FIRST, AND ONLY IF NEEDED ──
         // The server returns null when the allowance already covers it, which
