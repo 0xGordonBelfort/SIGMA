@@ -266,9 +266,61 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
       // path below. Without this branch, org subs would have
       // paid out $0 to affiliates — a bug, since the marketing
       // copy promises the same lifetime split for both tiers.
-      const org = await prisma.organization.findUnique({
+      let org = await prisma.organization.findUnique({
         where: { stripeSubscriptionId: subId },
       });
+
+      // ── SELF-HEAL THE CHECKOUT ORDERING RACE ──
+      // stripeSubscriptionId has exactly ONE writer in this repo — the
+      // checkout.session.completed handler at :146. If Stripe delivers
+      // invoice.paid FIRST (it does not guarantee ordering), this lookup is
+      // null, control falls through to the personal path, which finds no
+      // Subscription by externalId and no `kind` metadata — org subs stamp
+      // orgId/ownerId, not kind — and hits `break`. The route ACKs 200, Stripe
+      // never redelivers, and the month-1 Payment plus the ~$21.60 affiliate
+      // payout are gone. The late session event then binds the id, so month 2
+      // onward looks perfect and nothing ever reports the hole.
+      //
+      // The personal path already carries this exact recovery (:355-372). The
+      // org rail never read the metadata its own checkout stamps for precisely
+      // this purpose — orgs/[slug]/checkout/route.ts:217-225, whose comment
+      // says it is "Duplicated onto the subscription so redeliveries/renewal
+      // events can re-attach idempotently".
+      //
+      // Binding here is safe against the late session event: that handler's
+      // write at :140-152 is an idempotent update to the same columns.
+      if (!org) {
+        try {
+          const recovered = await stripe.subscriptions.retrieve(subId);
+          const orgId = recovered.metadata?.orgId;
+          if (orgId) {
+            const byId = await prisma.organization.findUnique({ where: { id: orgId } });
+            if (byId) {
+              const customerId =
+                typeof invoice.customer === "string"
+                  ? invoice.customer
+                  : (invoice.customer?.id ?? null);
+              org = await prisma.organization.update({
+                where: { id: byId.id },
+                data: {
+                  stripeSubscriptionId: subId,
+                  ...(customerId ? { stripeCustomerId: customerId } : {}),
+                },
+              });
+              console.warn(
+                `[stripe] org ${byId.id}: invoice.paid arrived before ` +
+                  `checkout.session.completed; re-attached subscription ${subId} ` +
+                  `from metadata so the first Payment and payout are not lost.`
+              );
+            }
+          }
+        } catch (e) {
+          // A failed recovery must not swallow the invoice — fall through to
+          // the existing behaviour rather than throwing away the event.
+          console.error(`[stripe] org self-heal failed for ${subId}:`, e);
+        }
+      }
+
       if (org) {
         const stripeSub = await stripe.subscriptions.retrieve(subId);
         await prisma.organization.update({
@@ -409,6 +461,24 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
             ...(mapped === "CANCELED" ? { canceledAt: new Date() } : {}),
           },
         });
+        // ── THE BACKSTOP BELONGS HERE TOO ──
+        // enforceSingleLiveMatrixSub ran only on the two paths that CREATE a
+        // row (:217 and :386). This branch rolls an EXISTING row forward — and
+        // that includes PAST_DUE -> ACTIVE, which revives a second live
+        // subscription without the backstop ever seeing it.
+        //
+        // The sequence: day 31 the card declines, row A goes PAST_DUE. The user
+        // re-subscribes; matrix/checkout's 409 guard only blocks
+        // ACTIVE|GRACE_PERIOD, so row B is created and the backstop sees only
+        // [B]. Days later Stripe's Smart Retries clear A's invoice, invoice.paid
+        // lands here, writes ACTIVE — and now TWO Stripe subscriptions bill $18
+        // each, forever, for one badge, each minting a duplicate affiliate
+        // payout. Invisible in-app: /api/me/subscriptions returns only the
+        // oldest live row and badges.ts dedupes.
+        //
+        // Cheap on the normal path: the function returns immediately when
+        // live.length <= 1, so an ordinary renewal does one indexed query.
+        if (mapped === "ACTIVE") await enforceSingleLiveMatrixSub(sub.userId);
       }
 
       const payment = await prisma.payment.upsert({
@@ -491,7 +561,38 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
     }
 
     case "customer.subscription.updated": {
-      const sub = event.data.object as Stripe.Subscription;
+      const eventSub = event.data.object as Stripe.Subscription;
+      // ── RE-READ THE SUBSCRIPTION; DO NOT TRUST THE EVENT PAYLOAD ──
+      // This was the only status write in this file that skipped
+      // stripe.subscriptions.retrieve (the other three are at :128, :273 and
+      // :355), and nothing here compares event.created or the period — so a
+      // REDELIVERED OLDER SNAPSHOT wins last-write.
+      //
+      // 10:00 renewal fails -> past_due event, our delivery 500s (cold start,
+      // a DB blip, the WEBHOOK_SECRET_NOT_CONFIGURED 503). 10:05 the customer
+      // fixes their card -> active event -> row ACTIVE. 10:06 Stripe retries
+      // the 10:00 event and this branch writes PAST_DUE over it. badges.ts
+      // then drops the Matrix seal; on the org branch the owner's gold check,
+      // every member's Δ seat and the 2x diamond multiplier die with it.
+      // Nothing re-checks for roughly a month — and because both Matrix
+      // checkout rails gate only on ACTIVE|GRACE_PERIOD, the wrongly-PAST_DUE
+      // subscriber can start a SECOND $18/mo subscription in the meantime.
+      //
+      // Retrieving makes the write reflect Stripe's current truth regardless
+      // of delivery order, which is what the other three branches already do.
+      // A failed retrieve falls back to the event payload rather than skipping
+      // the update entirely: stale-but-present beats silently ignoring a real
+      // status change.
+      let sub = eventSub;
+      try {
+        sub = await stripe.subscriptions.retrieve(eventSub.id);
+      } catch (e) {
+        console.warn(
+          `[stripe] could not re-read subscription ${eventSub.id}; falling back ` +
+            `to the event payload, which may be a stale redelivery.`,
+          e
+        );
+      }
       // Reflect status changes (past_due, etc.) on the org row. Statuses
       // go through the SAME mapStripeStatus the personal branch below
       // uses, so the two branches can't disagree: an unmapped status
