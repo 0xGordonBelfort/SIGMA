@@ -280,7 +280,24 @@ export class RelayProvider implements RouteProvider {
     return {
       provider: this.id,
       kind: "solana-tx",
-      payload: Buffer.from(tx.serialize()).toString("base64"),
+      // 0x-HEX, NOT base64.
+      //
+      // Every consumer of this field parses hex: the quote route
+      // (quote/route.ts strips an optional 0x then Buffer.from(_, "hex")),
+      // the client (useSignAndSubmit's hexToBytes), and the submit route
+      // (same helper). deBridge already emits `0x${hex}` (debridge.ts:377).
+      // This provider was the lone outlier emitting base64, and nothing
+      // caught it because BOTH decoders fail silently rather than throwing:
+      // Buffer.from(<base64>, "hex") truncates at the first non-hex character,
+      // and hexToBytes' parseInt returns NaN which a Uint8Array stores as 0.
+      // So a Relay-built Solana transaction became a short or zero-filled
+      // buffer and died at deserialize with no hint of the real cause.
+      //
+      // types.ts used to document base64 for this field; the docstring was
+      // wrong about its own pipeline and has been corrected rather than
+      // preserved. Do not "restore" base64 here without changing all three
+      // decoders in the same commit.
+      payload: `0x${Buffer.from(tx.serialize()).toString("hex")}`,
       providerOrderId: body.requestId ?? null,
       minReceiveRaw,
       actualInRaw: inRaw,
