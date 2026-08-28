@@ -50,6 +50,34 @@ export const UNISWAP: Partial<
     router: "0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2",
     quoter: "0x78D78E420Da98ad378D7799bE8f4AF69033EB077",
   },
+  ethereum: {
+    factory: "0x1F98431c8aD98523631AE4a59f267346ea31F984",
+    router: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+    quoter: "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+  },
+  // HyperSwap V3. PROVEN on-chain, not transcribed:
+  //   factory  24,351 bytes; getPool(WHYPE, USDC, ·) populated at 4 tiers
+  //   router   router.factory() -> 0xb1c0fa0b…  (matches the factory above)
+  //            router.WETH9()   -> 0x5555…5555 (matches WRAPPED_NATIVE)
+  //   quoter   quoteExactInputSingle(1 WHYPE -> USDC, fee 3000) -> 83.0035,
+  //            against a pool holding 2,249 WHYPE + $530,682 whose own slot0
+  //            spot is 83.26 — correct once fees and slippage are taken out.
+  //
+  // ⚠️ DO NOT PASTE BASE/BSC ADDRESSES ONTO 999. The canonical Uniswap V3
+  // factory address carries 2,109 bytes of unrelated code on this chain, so
+  // a getCode()-only check — the standard this file sets one paragraph up —
+  // would have waved it straight through.
+  //
+  // ⚠️ THE FEE-500 WHYPE/USDC POOL IS DUST: 0 WHYPE and $1.04 of USDC, while
+  // still reporting a $62.50 slot0 price. Quoting 1 HYPE through it returns
+  // $0.94. FEE_TIERS below picks by QUOTED OUTPUT across all four tiers,
+  // which is exactly what makes this chain safe to add — a fixed-tier
+  // integration would be robbed on every single swap.
+  hyperevm: {
+    factory: "0xB1c0fa0B789320044A6F623cFe5eBda9562602E3",
+    router: "0x4E2960a8cd19B467b82d26D83fAcb0fAE26b094D",
+    quoter: "0x03A918028f22D9E1473B7959C927AD7425A45C7C",
+  },
   // robinhood: deliberately absent — no Uniswap deployment exists there.
 };
 
@@ -68,6 +96,10 @@ export const UNISWAP: Partial<
 export const WRAPPED_NATIVE: Partial<Record<SigmaChain, `0x${string}`>> = {
   base: "0x4200000000000000000000000000000000000006", // WETH
   bsc: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",  // WBNB
+  ethereum: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", // WETH
+  // WHYPE. Verified: symbol() -> "WHYPE", decimals() -> 18, and it is the
+  // address the router itself returns from WETH9().
+  hyperevm: "0x5555555555555555555555555555555555555555",
   // robinhood: absent — no Uniswap deployment to quote against anyway.
 };
 

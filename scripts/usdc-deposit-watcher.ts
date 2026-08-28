@@ -121,6 +121,12 @@ const CONFIRMATIONS: Record<SigmaChain, { pending: bigint; final: bigint }> = {
   base: { pending: 5n, final: 60n },
   bsc: { pending: 15n, final: 30n },
   robinhood: { pending: 5n, final: 60n },
+  // Ethereum — ~12s blocks, PROBABILISTIC finality (no single-slot). 64 is
+  // two epochs, the conventional "finalized" depth.
+  ethereum: { pending: 3n, final: 64n },
+  // HyperEVM — measured 0.984s blocks; HyperBFT gives single-slot finality,
+  // so `final` is depth for safety margin rather than for probability.
+  hyperevm: { pending: 2n, final: 10n },
 };
 
 /** How far back to rewind and re-scan when a reorg is detected. */
@@ -129,6 +135,8 @@ const REORG_REWIND: Record<SigmaChain, bigint> = {
   base: 120n,
   bsc: 60n,
   robinhood: 120n,
+  ethereum: 128n,
+  hyperevm: 64n,
 };
 
 /**

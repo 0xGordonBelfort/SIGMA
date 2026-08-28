@@ -38,7 +38,11 @@ export type StableAsset = {
   /** VERIFIED on-chain. See the header. */
   readonly decimals: number;
   /** Who is actually good for the dollar. Drives the risk note below. */
-  readonly issuer: "circle" | "binance-peg" | "paxos";
+  // "unknown" is a real, deliberate value: a contract we have NOT confirmed
+  // with its purported issuer. It must never be quietly rounded to "circle"
+  // to make a Record complete — an unverified stablecoin is exactly the row
+  // the reconciler needs to treat as carrying independent depeg risk.
+  readonly issuer: "circle" | "binance-peg" | "paxos" | "unknown";
   /**
    * True when the token is redeemable 1:1 with its issuer's reserves and is
    * the issuer's canonical deployment. False means it is a wrapped or pegged
@@ -51,6 +55,32 @@ export type StableAsset = {
 };
 
 export const STABLE_ASSETS: Readonly<Record<SigmaChain, StableAsset>> = {
+  ethereum: {
+    symbol: "USDC",
+    address: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    // verified: eth_call decimals() -> 6, symbol() -> "USDC",
+    // name() -> "USD Coin" (Circle's canonical issuance).
+    decimals: 6,
+    issuer: "circle",
+    canonical: true,
+  },
+  hyperevm: {
+    symbol: "USDC",
+    address: "0xb88339cb7199b77e23db6e890353e22632ba630f",
+    // verified: eth_call decimals() -> 6, symbol() -> "USDC".
+    decimals: 6,
+    // ⚠️ name() returns "USDC", NOT "USD Coin" as Circle's own issuance does
+    // on Ethereum. That is not proof of anything either way, which is the
+    // point: until Circle confirms this contract, it is treated the way
+    // Binance-Peg is — a claim carrying independent depeg risk — so the
+    // reconciler surfaces a divergence per-asset instead of as an
+    // unexplained global shortfall.
+    issuer: "unknown",
+    canonical: false,
+    riskNote:
+      "HyperEVM USDC is UNCONFIRMED as Circle-native. Treated as a bridged " +
+      "claim until verified; do not promote to spendable on that assumption.",
+  },
   solana: {
     symbol: "USDC",
     address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",

@@ -27,12 +27,25 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, ChevronDown, Loader2, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCrossChainBuy, type BuyQuote } from "@/lib/execution/useCrossChainBuy";
-import { CHAINS, isValidAddressFor, type SigmaChain } from "@/lib/wallets/chains";
+import {
+  CHAINS,
+  MONEY_CHAINS,
+  isValidAddressFor,
+  type SigmaChain,
+} from "@/lib/wallets/chains";
 
 const CARD = "rounded-2xl border border-ink-700 bg-ink-800";
 /** Robinhood is reachable by the rail but has no exchange, so anything bought
- *  there cannot be sold back — see /api/positions/sell's NO_DEX branch. */
-const BUYABLE: SigmaChain[] = ["base", "bsc", "robinhood"];
+ *  there cannot be sold back — see /api/positions/sell's NO_DEX branch.
+ *
+ *  Derived from MONEY_CHAINS rather than listed by hand: this was a literal
+ *  ["base","bsc","robinhood"], which meant every registry addition needed a
+ *  second, easily-missed edit here — and the failure mode of missing it runs
+ *  BOTH ways. Forget to add a live chain and it is silently unbuyable;
+ *  hand-add one whose rails are not proven and the UI offers a buy the
+ *  backend cannot fill. Solana is excluded because it is the funding base,
+ *  not a destination. */
+const BUYABLE: SigmaChain[] = MONEY_CHAINS.filter((c) => c !== "solana");
 
 function usd(micro: string | bigint): string {
   return `$${(Number(micro) / 1e6).toFixed(2)}`;
