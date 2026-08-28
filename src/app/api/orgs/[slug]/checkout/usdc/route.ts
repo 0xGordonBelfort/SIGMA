@@ -123,7 +123,28 @@ export async function POST(
       percentOff: resolved.percentOff,
       amountOffCents: resolved.amountOffCents,
     };
-    bumpDiscountRedemption(resolved.id).catch(() => {});
+    // ── HONOUR THE ANSWER. THIS IS THE WHOLE POINT OF THE FUNCTION. ──
+    // bumpDiscountRedemption re-states the cap inside its UPDATE precisely
+    // because resolveDiscountCode only compared a snapshot of redemptionCount
+    // taken at validation time — so N concurrent checkouts of a
+    // maxRedemptions:1 code all pass that earlier gate. Its docblock says it
+    // "Returns false when the redemption was NOT consumed ... so a caller can
+    // decline to hand out the discount", and `.catch(() => {})` discarded
+    // exactly that. The race it was written to close was left wide open.
+    //
+    // Safe to refuse here: this is the init/quote phase, before any signature
+    // is claimed and before any USDC moves, so the user simply retries without
+    // the code rather than being charged wrongly.
+    const consumed = await bumpDiscountRedemption(resolved.id);
+    if (!consumed) {
+      return NextResponse.json(
+        {
+          error: "CODE_REDEMPTION_LIMIT",
+          detail: "That discount code has already been fully redeemed.",
+        },
+        { status: 400 }
+      );
+    }
   }
 
   const seats = Math.max(0, org._count.members);

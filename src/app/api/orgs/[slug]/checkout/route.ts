@@ -248,7 +248,28 @@ export async function POST(
   // over-count abandoned checkouts). .catch keeps a ledger hiccup from
   // 500-ing a response whose Checkout session already exists and is payable.
   if (appliedDiscount) {
-    bumpDiscountRedemption(appliedDiscount.id).catch(() => {});
+    // Deliberately NOT a refusal here, unlike the USDC rail. By this point the
+    // Stripe Checkout session already exists WITH the coupon applied, so
+    // declining would mean cancelling a payable session — and the bump was
+    // moved to after session creation on purpose, so a Stripe outage cannot
+    // burn a code's remaining capacity (see findings.ts:2206).
+    //
+    // But a discarded `false` meant an over-redemption left no trace anywhere.
+    // Logging it makes the known race observable instead of invisible; closing
+    // it properly requires reserving the redemption before session creation
+    // and releasing it on failure, which is a product decision about whether
+    // maxRedemptions counts holds or sales (findings.ts:504).
+    bumpDiscountRedemption(appliedDiscount.id)
+      .then((consumed) => {
+        if (!consumed) {
+          console.warn(
+            `[org-billing] discount ${appliedDiscount.code} exceeded its ` +
+              `redemption cap: a payable Stripe session was created for org ` +
+              `${slug} after the cap was exhausted by a concurrent checkout.`
+          );
+        }
+      })
+      .catch(() => {});
     await recordDiscountRedemption({
       codeId: appliedDiscount.id,
       userId: user.id,
