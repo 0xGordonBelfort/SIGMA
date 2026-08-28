@@ -412,6 +412,39 @@ pub mod prediction_escrow {
                     .token_program
                     .as_ref()
                     .ok_or(EscrowError::WrongTokenAccounts)?;
+                // ── THE FEE RECIPIENTS MUST BE WHO THE CONFIG SAYS ──
+                // The SOL arm above require_keys_eq!s both recipients; this arm
+                // had NO constraint of any kind, on the accounts struct or
+                // here. `platform_token` and `creator_token` are plain
+                // `#[account(mut)] Account<TokenAccount>` — caller-supplied.
+                //
+                // Since `resolve` is PERMISSIONLESS for PRICE_PYTH markets, any
+                // passer-by could, once `now >= resolves_at`, call it with two
+                // token accounts THEY own and receive the entire platform +
+                // creator fee out of the vault. On a 1,000 USDC pot at the
+                // documented 4% / 1% that is 50 USDC per market, repeatable
+                // against every USDC price market on the program.
+                //
+                // Owner AND mint are both checked: the owner is what stops the
+                // theft, and the mint stops a same-owner account of a different
+                // SPL token being used to misdirect the transfer. The vault
+                // already gets the identical mint treatment at :259.
+                require_keys_eq!(
+                    platform_token.owner,
+                    ctx.accounts.config.platform_wallet,
+                    EscrowError::WrongFeeRecipient
+                );
+                require_keys_eq!(
+                    creator_token.owner,
+                    ctx.accounts.market.creator,
+                    EscrowError::WrongFeeRecipient
+                );
+                require!(
+                    platform_token.mint == ctx.accounts.config.usdc_mint
+                        && creator_token.mint == ctx.accounts.config.usdc_mint,
+                    EscrowError::WrongTokenAccounts
+                );
+
                 let m = &ctx.accounts.market;
                 let id = m.market_id.to_le_bytes();
                 let seeds: &[&[u8]] = &[MARKET_SEED, id.as_ref(), &[m.bump]];
