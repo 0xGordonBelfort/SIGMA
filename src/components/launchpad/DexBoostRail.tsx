@@ -18,7 +18,7 @@ import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { TrendingRailCard } from "./TrendingRailCard";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
-import { buildDexRows } from "./dexScreenerData";
+import { useDexRows } from "./useDexRows";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
 
 function fmtCompact(n: number): string {
@@ -65,9 +65,14 @@ export function DexBoostRail({
   // Rank over the SAME 50-token universe the DEX table glows + the purchase
   // modal sells, so any boosted/purchased token can actually climb the Top 10
   // (and the carousel, gold rows, and modal always agree).
+  // Real market rows now, not the fixture universe. The store is shared and
+  // refcounted, so the table, this rail and the purchase modal all rank over
+  // the SAME fetch — which is what keeps the carousel, the gold rows and the
+  // modal agreeing, exactly as the deterministic build used to.
+  const { rows: dexRows } = useDexRows();
   const candidates = useMemo(
-    () => buildDexRows().map((r) => terminalEntryFromLaunch(r.launch, r.bucket)),
-    []
+    () => dexRows.map((r) => terminalEntryFromLaunch(r.launch, r.bucket)),
+    [dexRows]
   );
   const entries = useMemo(
     () => computeBoosted(candidates, boosts),

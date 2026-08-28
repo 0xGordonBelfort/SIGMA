@@ -117,7 +117,7 @@ import { TradeViewV2Preview } from "./tradeViewV2/TradeViewV2Preview";
 // every existing `import { entryToTv2Token } from ".../LaunchpadPageLayout"`
 // keeps resolving unchanged — the move must be invisible to callers.
 import { entryToTv2Token } from "./entryToTv2Token";
-import { buildDexRows } from "./dexScreenerData";
+import { useDexRows } from "./useDexRows";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import {
   getTerminalEntryByMint,
@@ -419,13 +419,14 @@ export function LaunchpadPageLayout({
   const v2Mint = searchParams.get("v2");
   // The screener's 50-token universe for cold ?v2= deep-links (clicks
   // always cache; this mirrors the Watchlist drawer's resolver).
+  const { rows: dexRows } = useDexRows();
   const dexEntryByMint = useMemo(() => {
     const m = new Map<string, TerminalEntry>();
-    for (const r of buildDexRows()) {
+    for (const r of dexRows) {
       m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
     }
     return m;
-  }, []);
+  }, [dexRows]);
   const v2Entry = useMemo(
     () =>
       v2Mint

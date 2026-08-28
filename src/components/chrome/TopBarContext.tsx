@@ -67,6 +67,7 @@ import {
   type TerminalEntry,
 } from "@/components/launchpad/terminalData";
 import { buildDexRows } from "@/components/launchpad/dexScreenerData";
+import { useDexRows } from "@/components/launchpad/useDexRows";
 import { TopRailCategoryDropdown } from "@/components/launchpad/TopRailCategoryDropdown";
 import {
   getRailMountCount,
@@ -400,13 +401,21 @@ export function useTopBarSlots(slots: TopBarSlots | null) {
 function useBaseWatchlist(): TopBarWatchlist {
   const router = useRouter();
   const favorites = useLocalFavorites();
+  // Real market rows, not the fixture universe.
+  //
+  // This also closes a documented defect: board rows write REAL DB mints
+  // into the shared favorites store, but this lookup only knew the 50
+  // fabricated screener tickers, so a user's starred token resolved to null
+  // and was filtered out — it silently never appeared in the dropdown.
+  // Resolving against the live board means a real mint can now be found.
+  const { rows: dexRows } = useDexRows();
   const dexByMint = useMemo(() => {
     const m = new Map<string, TerminalEntry>();
-    for (const r of buildDexRows()) {
+    for (const r of dexRows) {
       m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
     }
     return m;
-  }, []);
+  }, [dexRows]);
   const tokens = useMemo<TopBarWatchlistToken[]>(
     () =>
       [...favorites.mints]

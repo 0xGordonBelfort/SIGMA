@@ -81,6 +81,11 @@ export async function runMarketTokenSync(now = new Date()): Promise<SyncResult> 
       volume24hUsd: t.volume24hUsd,
       liquidityUsd: t.liquidityUsd,
       change24hPct: t.change24hPct,
+      change5mPct: t.change5mPct,
+      change1hPct: t.change1hPct,
+      change6hPct: t.change6hPct,
+      txns24h: t.txns24h,
+      pairCreatedAt: t.pairCreatedAt,
       lastSyncedAt: now,
     };
     try {
