@@ -55,13 +55,18 @@ for svc in "deposits:usdc-deposit-watcher.ts:com.sigma.deposits" \
   fi
 done
 
-# Cursor freshness, straight from the DB — the question a process check
-# cannot answer. lastCheckedAt is when a watcher last LOOKED; updatedAt is
-# when the cursor last ADVANCED. A quiet chain has an old updatedAt and a
-# FRESH lastCheckedAt; a dead watcher has both old. Without the split these
-# are indistinguishable, which is what made one stale-looking Solana cursor
-# cost a full investigation.
-echo "── cursor freshness ──"
+# Cursor health, straight from the DB + one head read per EVM chain.
+#
+# THREE signals, because they fail independently and each hides the others:
+#   advanced — the cursor MOVED          (a running watcher can stop advancing)
+#   checked  — a watcher LOOKED          (distinguishes quiet from dead)
+#   lag      — distance behind the head  (advancing is not the same as keeping up)
+#
+# Lag is the one worth watching: it is the only failure here that becomes
+# UNRECOVERABLE. Past a certain depth public RPCs refuse the deep getLogs
+# range a catch-up needs (see the header of src/lib/wallets/evmRpc.ts), and
+# the watcher can never close the gap on its own.
+echo "── cursor health (advanced / checked / lag) ──"
 if command -v npx >/dev/null 2>&1 && [[ -f "$ROOT_DIR/.env" ]]; then
   ( cd "$ROOT_DIR" \
       && npx --no-install tsx --env-file=.env scripts/ops/cursor-freshness.ts 2>/dev/null ) \
