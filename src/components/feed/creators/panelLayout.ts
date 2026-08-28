@@ -51,14 +51,40 @@ export const PANEL_CHIPS: Record<
   //   mostheld   NO SOURCE — DexScreener does not report holder counts
   //   graduated  NO SOURCE — "graduated" is a SIGMA bonding-curve lifecycle
   //              state; a token already trading on Raydium never had one
-  // The three unbacked chips render an empty state naming what is missing
+  //   sigmadex   NO SOURCE YET — see below. Founder-requested 2026-08-28.
+  // The four unbacked chips render an empty state naming what is missing
   // instead of silently showing nothing or inventing rows.
+  //
+  // ── WHY "Sigma DEX" SHIPS UNBACKED RATHER THAN FILTERING ──
+  // Founder 2026-08-28: "The Live Tokens board must have a Sigma DEX filter
+  // or chip so users can see only tokens native to our own DEX and liquidity
+  // pools." The chip is here. The filter cannot be, yet, and the reason is
+  // arithmetic rather than opinion:
+  //
+  //   • This board reads MarketToken and ONLY MarketToken (/api/market-tokens
+  //     says so in its own header). That table is written exclusively by the
+  //     DexScreener sweep, so every row in it is by construction a token
+  //     trading on an EXTERNAL venue.
+  //   • sigma-dex is not deployed to mainnet — a live getAccountInfo for
+  //     yF5dQ4Jh…Lfb on mainnet-beta returns null. It exists on devnet with
+  //     exactly ONE pool. TokenLaunch has 0 rows.
+  //   • So the set "tokens native to our own DEX" is presently empty, and the
+  //     intersection of that set with this board is empty twice over.
+  //
+  // ⚠️ DO NOT ADD A `case "sigmadex"` TO TokensPanel.view() TO "FIX" THIS.
+  // view() has no case for the unbacked chips; their honesty depends entirely
+  // on the UNBACKED gate returning FIRST. A sigmadex case that falls through
+  // to `default` renders the volume-sorted Trending list — i.e. it would
+  // present ~91 external DexScreener tokens to users as Sigma-native. The
+  // chip becomes real when a Sigma pool exists AND the board can see it, not
+  // before. See TokensPanel's UNBACKED entry for the user-facing wording.
   tokens: [
     ["watchlist", "Watchlist"],
     ["crypto", "Crypto"],
     ["trending", "Trending"],
     ["mostheld", "Most held"],
     ["graduated", "Graduated"],
+    ["sigmadex", "Sigma DEX"],
   ],
   // METRICS, not time ranges. The reference app's leaderboard rail is
   // 24H / 7D / 30D / ALL, and we cannot honour that: nothing in this
