@@ -715,17 +715,30 @@ export function ChatRoom({
         // Matching on (mine, body, imageUrl) against un-reconciled local rows is
         // a client-only stopgap. The proper fix is a client nonce echoed back on
         // ServerRoomMessage, which needs a RoomMessage column — deferred.
+        const reconciled = new Map<string, string>(); // localId -> serverId
+        // ⚠️ `claimed` IS LOAD-BEARING, and its absence was a regression I
+        // shipped in the first version of this block. `cur` is a snapshot and is
+        // never mutated during the loop, so with two identical un-reconciled
+        // rows ("gm" sent twice in a row) BOTH server copies found the SAME
+        // local row: the first claimed it, the second was rejected by the
+        // reconciled-has check and fell through to fresh.push — rendering the
+        // message THREE times. Then local-B's POST resolved and renamed it to
+        // S2, so two rows shared one key and pin/delete/heart hit both.
+        //
+        // Tracking claims makes each server row take the NEXT unclaimed local
+        // row instead of re-finding the first.
+        const claimed = new Set<string>();
         const claimLocalRow = (vm: ChatMessageVM): string | null => {
           const hit = cur.find(
             (m) =>
               m.id.startsWith("local-") &&
+              !claimed.has(m.id) &&
               m.mine &&
               m.text === vm.text &&
               (m.imageUrl ?? null) === (vm.imageUrl ?? null)
           );
           return hit ? hit.id : null;
         };
-        const reconciled = new Map<string, string>(); // localId -> serverId
 
         for (const raw of batch) {
           const dupe = seenServerIdsRef.current.has(raw.id) || byId.has(raw.id);
@@ -735,8 +748,9 @@ export function ChatRoom({
           if (local.banned.includes(vm.handle)) continue;
           if (vm.mine) {
             const localId = claimLocalRow(vm);
-            if (localId && !reconciled.has(localId)) {
+            if (localId) {
               // Take over the existing row's identity instead of adding one.
+              claimed.add(localId);
               reconciled.set(localId, vm.id);
               byId.set(vm.id, vm);
               continue;
