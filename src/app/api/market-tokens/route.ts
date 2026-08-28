@@ -31,10 +31,24 @@ export async function GET(req: Request) {
   const sortKey = url.searchParams.get("sort") ?? "volume";
   const orderBy = SORTS[sortKey as keyof typeof SORTS] ?? SORTS.volume;
   const chainParam = url.searchParams.get("chain");
-  const limit = Math.min(
-    200,
-    Math.max(1, Number(url.searchParams.get("limit") ?? 100) || 100)
-  );
+  // ── NO DEFAULT CAP: THE BOARD SHOWS EVERYTHING IT HAS ──
+  //
+  // This used to default to 100 and hard-cap at 200, which silently
+  // truncated the board — the same class of decision as the invented
+  // liquidity floor: a filter imposed on the user's behalf that they never
+  // asked for and could not see. Founder 2026-08-28: show everything.
+  //
+  // `limit` is still honoured when a CALLER asks for one, so a small
+  // surface can request a short list on purpose. The ceiling below is a
+  // runaway-query guard, not a product cap — it sits far above the size
+  // this table is expected to reach, and if it is ever hit the answer is
+  // pagination, not a lower number.
+  const RUNAWAY_GUARD = 5_000;
+  const requested = url.searchParams.get("limit");
+  const limit =
+    requested === null
+      ? RUNAWAY_GUARD
+      : Math.min(RUNAWAY_GUARD, Math.max(1, Number(requested) || RUNAWAY_GUARD));
 
   const where =
     chainParam && (CHAINS as readonly string[]).includes(chainParam)
