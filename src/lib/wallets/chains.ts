@@ -126,7 +126,15 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     label: "Ethereum",
     nativeSymbol: "ETH",
     explorerTxUrl: "https://etherscan.io/tx/",
-    moneyEnabled: false,
+    // ✅ ENABLED 2026-08-28 (founder: "make it executable now — we'll plug in
+    // paid RPCs later"). verify:money-ready reported GO on everything it can
+    // test: chainId 1, archive getLogs 4,750 logs, USDC 6dp Circle-canonical,
+    // 1 ETH = 2487 USDC across 4 readable quoter tiers.
+    // ⚠️ Running on the PUBLIC eth.drpc.org fallback until ETHEREUM_RPC_URL is
+    // set. That endpoint class is what cost Base 14.6h of uncredited deposits
+    // when its cursor fell behind — `npm run verify:money-ready -- ethereum`
+    // and the lag column in status.sh are the early warning.
+    moneyEnabled: true,
   },
   // ⚠️ THE SLUG IS "hyperevm", NOT "hyperliquid", AND THAT IS DELIBERATE.
   //
@@ -158,7 +166,13 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     // price comes from WRAPPED_NATIVE via priceEvmToken.
     nativeSymbol: "HYPE",
     explorerTxUrl: "https://hyperevmscan.io/tx/",
-    moneyEnabled: false,
+    // ✅ ENABLED 2026-08-28 (founder). Quoter, router and WHYPE are all
+    // PROVEN on-chain, so balances, USD pricing, quotes and swaps are real.
+    // ⚠️ DELIBERATELY NOT IN DEPOSIT_CHAINS — see the note there. The public
+    // RPC caps filtered getLogs at 1,000 blocks and blocks are 0.98s, i.e.
+    // ~16 minutes of history; a deposit watcher on it cannot catch up after
+    // any interruption, and that failure is unrecoverable rather than noisy.
+    moneyEnabled: true,
   },
 } as const;
 

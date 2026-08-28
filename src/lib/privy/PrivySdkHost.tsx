@@ -57,7 +57,11 @@ import {
 import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
 import { paymasterContext } from "@/lib/gas/policy";
 // npm i viem — not previously a dependency of this repo.
-import { base, bsc } from "viem/chains";
+// hyperEvm and hyperliquid are BOTH exported by viem at id 999; importing
+// hyperEvm keeps the name aligned with our own "hyperevm" slug, which
+// exists precisely because Relay calls a DIFFERENT chain (1337)
+// "hyperliquid". Verified: viem/chains.hyperEvm.id === 999.
+import { base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { createClient } from "@/lib/supabase/client";
 import type {
   EvmEoaSendArgs,
@@ -196,11 +200,21 @@ const PRIVY_CONFIG = {
       createOnLogin: "all-users",
     },
   },
-  // Base + BNB Chain. Privy needs these declared to sign/send on them.
-  // NOTE: this does NOT enable the card on-ramp for BNB — Privy's on-ramp does
-  // not support chain 56 and silently falls back to Ethereum mainnet, so
-  // `fundWallet({ chain: bsc })` must never be called. See docs/multichain-architecture.md §0.2.
-  supportedChains: [base, bsc],
+  // Privy needs a chain declared here to sign/send on it.
+  //
+  // ⚠️ THE ON-RAMP CAVEAT NOW CUTS BOTH WAYS. Privy's card on-ramp does not
+  // support chain 56 and SILENTLY FALLS BACK TO ETHEREUM MAINNET, so
+  // `fundWallet({ chain: bsc })` must never be called (docs/multichain
+  // -architecture.md §0.2). Ethereum mainnet is now a DECLARED chain, which
+  // means that fallback would land somewhere we actually operate rather than
+  // somewhere inert — a silent wrong-chain funding instead of a silent
+  // no-op. The rule is unchanged and now matters more: do not call
+  // fundWallet for bsc, and do not assume the fallback is harmless.
+  //
+  // 4663 (Robinhood) is a first-class registry chain but has NO viem export
+  // and is still absent here — pre-existing drift, called out rather than
+  // silently inherited by the two chains being added.
+  supportedChains: [base, bsc, mainnet, hyperEvm],
   defaultChain: base,
 
   // ── SOLANA RPC — REQUIRED BEFORE ANYTHING CAN BE SIGNED ──
