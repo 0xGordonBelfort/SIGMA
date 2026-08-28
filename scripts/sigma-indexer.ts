@@ -771,9 +771,21 @@ async function processDexTx(signature: string, slot: number, logs: string[]) {
   // only when every event landed completely: the catch-up skip check is a
   // strict `slot < startSlot`, so an incompletely-handled tx left at or
   // above the cursor gets replayed on the next restart.
-  if (fullyHandled) {
-    lastProcessedDexSlot = Math.max(lastProcessedDexSlot, slot);
-    writeSlotCache(DEX_SLOT_CACHE_PATH, lastProcessedDexSlot);
+  if (!fullyHandled) {
+    // Same floor as the launchpad leg. Without it this gate was decorative:
+    // the next fully-handled tx at a higher slot pushed the cursor past this
+    // one through Math.max, and catch-up's strict `slot < startSlot` then
+    // skipped it forever.
+    noteUnhandled(slot, true);
+  } else {
+    const nextDex = Math.min(
+      Math.max(lastProcessedDexSlot, slot),
+      cursorCeiling(true)
+    );
+    if (nextDex > lastProcessedDexSlot) {
+      lastProcessedDexSlot = nextDex;
+      writeSlotCache(DEX_SLOT_CACHE_PATH, lastProcessedDexSlot);
+    }
   }
 }
 
@@ -827,6 +839,65 @@ let lastProcessedSlot = readSlotCache(SLOT_CACHE_PATH);
  *  catch-up the slot advances in memory but is persisted only once, at the
  *  end. See catchUpFromSlot for why per-transaction persistence is unsafe. */
 let catchUpInProgress = false;
+
+/**
+ * The LOWEST slot whose work did not fully land, per leg. Null = nothing
+ * outstanding.
+ *
+ * ── WHY A FLOOR AND NOT JUST "DON'T ADVANCE ON FAILURE" ──
+ * Refusing to advance on the failing transaction is not enough, because the
+ * cursor is `Math.max(cursor, slot)`: tx A at slot 100 fails and is skipped,
+ * then tx B at slot 110 succeeds and pushes the cursor to 110 — straight past
+ * 100. The gate looks correct and does nothing, since catch-up's skip test is
+ * a strict `slot < startSlot`.
+ *
+ * This is the hole in my OWN earlier fix to processTx, found when round 2
+ * flagged the identical shape on the DEX leg. Both legs now clamp: the cursor
+ * may never pass the earliest slot still outstanding.
+ */
+let earliestUnhandledSlot: number | null = null;
+let earliestUnhandledDexSlot: number | null = null;
+
+/**
+ * Record a slot whose events did not fully land, so the cursor stops below it —
+ * and PULL THE CURSOR BACK if it has already gone past.
+ *
+ * The pull-back is not hypothetical. Catch-up walks pages newest-first and only
+ * reverses WITHIN a page, so a lower slot is routinely processed after a higher
+ * one; a failure discovered then sits behind a cursor that has already moved.
+ * Clamping only future advances leaves exactly the hole this exists to close.
+ * (Found by running the sequence rather than reasoning about it: a failure at
+ * 98 arriving after the cursor reached 99 was silently skipped.)
+ *
+ * Moving a cursor backwards is safe here — replay is idempotent (handleTrade
+ * uses createMany({ skipDuplicates }) and gates aggregates on a real insert;
+ * DexSwap upserts on a composite key) — and the alternative is a permanent hole.
+ */
+function noteUnhandled(slot: number, dex: boolean): void {
+  if (dex) {
+    if (earliestUnhandledDexSlot === null || slot < earliestUnhandledDexSlot) {
+      earliestUnhandledDexSlot = slot;
+    }
+    if (lastProcessedDexSlot >= slot) {
+      lastProcessedDexSlot = slot - 1;
+      writeSlotCache(DEX_SLOT_CACHE_PATH, lastProcessedDexSlot);
+    }
+    return;
+  }
+  if (earliestUnhandledSlot === null || slot < earliestUnhandledSlot) {
+    earliestUnhandledSlot = slot;
+  }
+  if (lastProcessedSlot >= slot) {
+    lastProcessedSlot = slot - 1;
+    if (!catchUpInProgress) writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+  }
+}
+
+/** Highest slot the cursor may take: never at or past anything outstanding. */
+function cursorCeiling(dex: boolean): number {
+  const floor = dex ? earliestUnhandledDexSlot : earliestUnhandledSlot;
+  return floor === null ? Number.MAX_SAFE_INTEGER : floor - 1;
+}
 // DEX leg's own cursor — see DEX_SLOT_CACHE_PATH for why it's separate.
 let lastProcessedDexSlot = readSlotCache(DEX_SLOT_CACHE_PATH);
 
@@ -870,6 +941,9 @@ async function processTx(signature: string, slot: number, logs: string[]) {
   // repairable after the fact. If this stalls, the log line above names the
   // handler and the event kind.
   if (handlerFailed) {
+    // Remember the slot, do not merely skip it: a LATER successful tx would
+    // otherwise carry the cursor past this one via Math.max.
+    noteUnhandled(slot, false);
     console.error(
       `[indexer] NOT advancing the slot cursor past ${slot} (tx ${signature}) — ` +
         `a handler failed and the event would otherwise be skipped permanently.`
@@ -877,10 +951,13 @@ async function processTx(signature: string, slot: number, logs: string[]) {
     return;
   }
 
-  lastProcessedSlot = Math.max(lastProcessedSlot, slot);
-  // During catch-up the cursor is persisted ONCE, at the end — see
-  // catchUpFromSlot for why writing it per-transaction is unsafe there.
-  if (!catchUpInProgress) writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+  const next = Math.min(Math.max(lastProcessedSlot, slot), cursorCeiling(false));
+  if (next > lastProcessedSlot) {
+    lastProcessedSlot = next;
+    // During catch-up the cursor is persisted ONCE, at the end — see
+    // catchUpFromSlot for why writing it per-transaction is unsafe there.
+    if (!catchUpInProgress) writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+  }
 }
 
 async function catchUpFromSlot(startSlot: number) {
