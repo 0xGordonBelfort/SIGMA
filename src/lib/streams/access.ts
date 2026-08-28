@@ -61,6 +61,43 @@ export async function checkStreamAccess(
   // decide that for themselves; denying here would change their contract.
   if (!stream) return ALLOW;
 
+  // ── BAN CHECK — DELIBERATELY BEFORE THE UNGATED SHORT-CIRCUIT ──
+  // A ban has to apply to PUBLIC rooms too, and that is the whole failure:
+  // this function returned ALLOW for any ungated room before it ever looked at
+  // the viewer, and the ban lookup existed only in token/route.ts. So a host
+  // could ban someone — StreamBan written, StreamHost deleted, ejected from
+  // LiveKit — and their still-valid cookie kept POSTing to
+  // /api/streams/[id]/chat, writing ChatMessage rows and broadcasting to every
+  // viewer in the room. No client subscribes to `participant_banned`, so the
+  // composer simply kept working; no curl required.
+  //
+  // Putting it here rather than in the chat route satisfies this module's own
+  // stated contract at the top: "a gate added to the token route belongs here
+  // as well" — so every room-private surface inherits it at once.
+  //
+  // The creator is exempt: they cannot be banned from their own space, and a
+  // stray row must not lock them out of it. Other hosts are not exempt because
+  // the moderation route deletes the StreamHost row when it bans.
+  //
+  // DEGRADES OPEN on an infra failure, mirroring token/route.ts verbatim: a
+  // found ban refuses unconditionally, but the mere INABILITY TO ASK must not
+  // take chat down for a whole room — most likely cause is the StreamBan
+  // migration not being applied in that environment. Logged at error level.
+  if (viewer && stream.creatorId !== viewer.id) {
+    try {
+      const ban = await prisma.streamBan.findUnique({
+        where: { streamId_userId: { streamId: stream.id, userId: viewer.id } },
+        select: { reason: true },
+      });
+      if (ban) return deny(403, { error: "BANNED", reason: ban.reason ?? null });
+    } catch (e) {
+      console.error(
+        `[streams/access] ban check FAILED for stream=${stream.id} user=${viewer.id} — allowing. If this repeats, prisma/sql/2026-08-15_stream_moderation.sql has probably not been applied to this environment's database.`,
+        e
+      );
+    }
+  }
+
   const gated =
     stream.requestAccessRequired ||
     stream.tokenGateEnabled ||

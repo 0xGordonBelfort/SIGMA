@@ -13,7 +13,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { requireUser } from "@/lib/auth";
+import { requireUser, getCurrentUser } from "@/lib/auth";
+import { checkStreamAccess } from "@/lib/streams/access";
 import { stripe } from "@/lib/stripe";
 import { payoutWallet } from "@/lib/referralCore";
 import {
@@ -55,11 +56,38 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+
+  // ── SAME ROOM GATE AS THE CHAT TRANSCRIPT ──
+  // This listed a gated room's PAID super chats to anyone who knew the stream
+  // id, while GET /api/streams/[id]/chat 401/403s the same caller. Stream ids
+  // are weak secrets: GET /api/streams lists LIVE rooms ungated. checkStream
+  // Access is the module whose header says every surface exposing room-private
+  // data must run these gates, "otherwise a viewer who was 403'd out of the
+  // join can still reach the room's contents through the side door".
+  const viewer = await getCurrentUser().catch(() => null);
+  const access = await checkStreamAccess(id, viewer);
+  if (!access.ok) return NextResponse.json(access.body, { status: access.status });
+
+  // ── EXPLICIT SELECT ──
+  // `include` shipped every scalar, so a listing carried creatorAmountCents,
+  // platformAmountCents, creatorWallet, txHash and stripePaymentId — the fee
+  // split and payment identifiers — to anyone who could read the room. The
+  // sidebar never used them: SuperChatsPanel's own `interface SuperChat`
+  // already declares exactly the subset below, so nothing renders differently.
   const superChats = await prisma.superChat.findMany({
     where: { streamId: id, status: "PAID" },
     orderBy: { paidAt: "desc" },
     take: 50,
-    include: {
+    select: {
+      id: true,
+      amountUsd: true,
+      message: true,
+      paidAt: true,
+      // Declared by SuperChatsPanel's own interface. Neither it nor paidAt is
+      // rendered today, but both are non-sensitive and keeping them means the
+      // response still satisfies the shape the client declares — a narrowing
+      // that silently drops a declared field is how a runtime undefined ships.
+      createdAt: true,
       sender: { select: { id: true, username: true, avatarUrl: true } },
     },
   });

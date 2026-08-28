@@ -9,9 +9,36 @@ export async function GET(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await params;
+  // ── EXPLICIT SELECT, NOT `include` ──
+  // This is the only handler in the file without requireUser(), and
+  // middleware's protectedPaths never covers /api — so it is genuinely
+  // anonymous. `include` ships every scalar on the row, which meant
+  // stripeCustomerId, stripeSubscriptionId, baseSubscriptionItem,
+  // seatSubscriptionItem, currentPeriodEnd and referrerId were public for
+  // EVERY org on the platform. Slugs are not secrets: POST /api/badges/by-handle
+  // is deliberately unauthenticated and hands out orgSlug for any handle.
+  //
+  // The endpoint stays public on purpose — org pages are public — so the fix
+  // is to return only what a public page needs, not to add an auth gate that
+  // would break them. A `select` may carry relation keys, so the members and
+  // _count shapes below are unchanged.
+  //
+  // No UI change: the org dashboard reads currentPeriodEnd/stripeSubscriptionId
+  // from its OWN server-side query (orgs/[slug]/dashboard/page.tsx), behind an
+  // `org.ownerId !== me.id -> notFound()` check. Nothing consumes those fields
+  // from this response.
   const org = await prisma.organization.findUnique({
     where: { slug },
-    include: {
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      description: true,
+      websiteUrl: true,
+      badgeUrl: true,
+      ownerId: true,
+      status: true,
+      createdAt: true,
       members: {
         where: { status: "ACTIVE" },
         include: {
