@@ -127,7 +127,8 @@ async function load() {
   inFlight = true;
   emit({ loading: true });
   try {
-    const res = await fetch("/api/market-tokens?limit=120", {
+    // No `limit` — the Live Tokens board shows everything the sweep has.
+    const res = await fetch("/api/market-tokens", {
       cache: "no-store",
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

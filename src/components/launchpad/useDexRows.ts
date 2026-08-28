@@ -64,7 +64,10 @@ async function load() {
   inFlight = true;
   emit({ loading: true });
   try {
-    const res = await fetch("/api/market-tokens?limit=200", { cache: "no-store" });
+    // No `limit` — the screener shows the whole board. Passing one here
+    // would reintroduce the cap the API just stopped imposing, and the
+    // truncation would be invisible: the table would simply end.
+    const res = await fetch("/api/market-tokens", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as {
       tokens?: MarketTokenApiRow[];

@@ -62,8 +62,10 @@ export function LeaderboardPanel({
         .filter((r): r is { t: BoardToken; v: number } =>
           typeof r.v === "number" && Number.isFinite(r.v)
         )
+        // No top-N truncation. A leaderboard that quietly stops at 50 tells
+        // the reader the list ended when it did not — and the panel already
+        // scrolls, so the cut bought nothing.
         .sort((a, b) => b.v - a.v)
-        .slice(0, 50)
         .map((r) => r.t),
     [rows, metric]
   );
