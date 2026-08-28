@@ -83,6 +83,28 @@ export async function POST(
   // them (see submit/route.ts:93).
   const res = await abandonIntent(intent, ["SIGNING"], "EXPIRED", "USER_CANCELLED");
 
+  // ── THE SIGNED TRANSACTION IS STILL LANDABLE ──
+  // Saying "cancelled" here would be false in the one way that costs money:
+  // the user holds bytes that any public RPC will still accept, so releasing
+  // the lock now would let the trade execute AND return the dollars. The lock
+  // stays; the sweeper frees it the moment the blockhash dies. Reported
+  // honestly rather than as a success, and NOT as an error — nothing is wrong,
+  // the money is simply not free yet.
+  if (!res.ok && res.reason === "STILL_LANDABLE") {
+    return NextResponse.json(
+      {
+        cancelled: false,
+        alreadyResolved: false,
+        pending: true,
+        detail:
+          "This order can't be cancelled yet — the transaction you signed can " +
+          "still go through for about another minute. Your balance is released " +
+          "automatically as soon as it can't.",
+      },
+      { status: 200 }
+    );
+  }
+
   if (!res.ok) {
     // Lost the race to another writer — the sweeper or a concurrent submit.
     // Whoever won also released the lock, so this is still the right answer.

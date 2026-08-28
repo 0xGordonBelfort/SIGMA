@@ -560,7 +560,13 @@ async function sweepAbandoned(connection: Connection) {
         intent,
         ["SIGNING"],
         "EXPIRED",
-        "ABANDONED_BEFORE_SIGNING"
+        "ABANDONED_BEFORE_SIGNING",
+        undefined,
+        // The head was fetched ONCE above and compared for this row six lines
+        // up. abandonIntent now enforces the same gate for every other caller,
+        // so telling it the check is done avoids one getBlockHeight per row
+        // per tick — the batch is why the head is read in bulk here at all.
+        { blockHeightAlreadyChecked: true }
       );
       if (res.ok) {
         console.log(`[intents] ${intent.id} expired unsigned; lock released`);
@@ -623,7 +629,21 @@ async function advance(
           intent,
           ["SOURCE_SUBMITTED"],
           "FAILED",
-          "SOURCE_TX_REVERTED"
+          "SOURCE_TX_REVERTED",
+          undefined,
+          // BYPASS THE HEIGHT GATE, DELIBERATELY — and this one is load-bearing.
+          //
+          // getSignatureStatuses just told us the source transaction landed and
+          // REVERTED. That is positive on-chain evidence it is dead, which is
+          // strictly stronger than "the blockhash has not expired yet": the
+          // signature is recorded and cannot be replayed.
+          //
+          // Without this bypass the gate would refuse while lastValidBlockHeight
+          // is still in the future — and NOTHING would retry, because this row
+          // is in SOURCE_SUBMITTED while sweepAbandoned only selects SIGNING. A
+          // safety check would have permanently stranded a refund the user is
+          // unambiguously owed.
+          { blockHeightAlreadyChecked: true }
         );
         console.warn(`[intents] ${intent.id} source tx reverted; refunded`);
         return;
