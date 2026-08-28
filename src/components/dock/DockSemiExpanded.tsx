@@ -3400,8 +3400,21 @@ function DockDevAuditBody({
   }, [fixture, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe, marketSubject]);
 
   const tokensUsd = data?.holdings.reduce((s, h) => s + h.vm.valueUsd, 0) ?? 0;
-  const liquidUsd = data ? data.liquidSol * (solUsd ?? 0) + data.liquidUsdc : 0;
-  const total = data ? liquidUsd + tokensUsd + data.lpUsd : null;
+  // ── NULL-PROPAGATE, NEVER VALUE SOL AT ZERO ──
+  // `solUsd ?? 0` priced the entire SOL leg at nothing whenever the oracle was
+  // unavailable, and `total` stayed a number — so a creator holding 40 SOL who
+  // opened this while CoinGecko was rate-limiting saw a confident $0.00 hero.
+  // `failed` is false in that state (the portfolio load succeeded; only the
+  // price is missing), so the "—" branch below was never reached and tens of
+  // thousands of dollars silently vanished from the headline.
+  //
+  // Every sibling conversion in this file already guards — see :3720's
+  // `solUsd != null ? … : "—"`, whose own comment says "never a SOL figure,
+  // never a guess". This was the one that did not, and it was the total.
+  const liquidUsd =
+    data ? (solUsd != null ? data.liquidSol * solUsd + data.liquidUsdc : null) : null;
+  const total =
+    data && liquidUsd != null ? liquidUsd + tokensUsd + data.lpUsd : null;
   // Hero performance line: Σ units × series, aligned by index.
   const perfSeries = useMemo(() => {
     if (!data) return null;
@@ -3868,7 +3881,9 @@ function DockDevAuditBody({
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold tabular-nums text-ink-400">
               {data && (
                 <>
-                  <span>liquid {formatCompactUsd(liquidUsd)}</span>
+                  {/* Same rule as the hero: an unpriced SOL leg reads as an
+                      em dash, never as a dollar figure we cannot support. */}
+                  <span>liquid {liquidUsd == null ? "—" : formatCompactUsd(liquidUsd)}</span>
                   <span className="text-ink-700">·</span>
                   <span>tokens {formatCompactUsd(tokensUsd)}</span>
                   {data.lpUsd > 0 && (
