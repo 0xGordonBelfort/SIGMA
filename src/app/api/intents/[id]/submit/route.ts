@@ -234,7 +234,19 @@ export async function POST(
 
   // Broadcast. `skipPreflight: false` so an obviously-doomed transaction fails
   // here with a useful error instead of silently never landing.
+  // ⚠️ MAINNET FIRST. This broadcasts a REAL cross-chain intent, and the
+  // ledger's Solana dollar is mainnet USDC (assets.ts) — but `.env` pins
+  // SOLANA_RPC_URL at DEVNET for the app's own DEX. Reading that variable
+  // first, as this did, sends a live money transaction to the wrong cluster:
+  // it either fails confusingly or lands somewhere the ledger cannot see.
+  //
+  // debridge.ts:65-77 and custodyReader.ts:68-78 already prefer
+  // SOLANA_MAINNET_RPC_URL for exactly this reason, each with the reason
+  // written out. This route was the one money path that did not, so the
+  // preference is now identical across all three.
   const rpc =
+    process.env.SOLANA_MAINNET_RPC_URL ??
+    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
     process.env.SOLANA_RPC_URL ??
     process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
     "https://api.mainnet-beta.solana.com";
