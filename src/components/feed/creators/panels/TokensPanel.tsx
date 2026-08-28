@@ -24,6 +24,12 @@ const UNBACKED: Record<string, string> = {
     "Holder counts aren't available from the market feed for these tokens.",
   graduated:
     "\u201cGraduated\u201d is a Sigma launch milestone. These tokens already trade elsewhere, so they never had one.",
+  // Sigma DEX is real code, but it has no mainnet deployment and no live
+  // pools yet, so the set of Sigma-native tokens is currently empty. Saying
+  // that plainly beats an empty list (which reads as "no matches") and beats
+  // a filter that would quietly show external tokens under our own name.
+  sigmadex:
+    "Sigma DEX doesn\u2019t have any live pools yet \u2014 every token on this board trades on an external venue. Sigma-native tokens will appear here once the first pool goes live.",
 };
 
 function view(rows: BoardToken[], chip: string, favorites: Set<string>): BoardToken[] {
