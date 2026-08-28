@@ -16,6 +16,7 @@ import {
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
 import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 // Solana mints are base58, 32–44 chars. Guard before we index a tag.
 function looksLikeMint(s: string): boolean {
@@ -115,6 +116,16 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // ── CREATE LIMIT ──
+  // Rooms are free to create, and each one carries its OWN per-stream Max
+  // cooldown — so an unlimited create endpoint is what let a single account
+  // multiply its billable LLM spend by the number of rooms it opened. The
+  // per-user budget in max/respond.ts closes that directly; this closes the
+  // multiplier. convoCreate's shape (20 / 10 min) fits: generous for anyone
+  // genuinely hosting, closed to a loop.
+  const gate = rateLimit(`stream:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.

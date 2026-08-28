@@ -26,6 +26,7 @@ import { checkStreamAccess } from "@/lib/streams/access";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { detectMaxMention } from "@/lib/max/mention";
 import { respondToMaxMention } from "@/lib/max/respond";
+import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 export async function GET(
   _: Request,
@@ -99,6 +100,15 @@ export async function POST(
     return NextResponse.json(access.body, { status: access.status });
   }
 
+  // ── PER-USER LIMIT, BECAUSE THIS ROUTE CAN SPEND MONEY ──
+  // Every message runs detectMaxMention below, and a match fires askMax() with
+  // the persona, the lore and 30 turns of history — billed to us. This was the
+  // only Max entry point with no per-user bucket: the orchestrator's guard is a
+  // per-STREAM cooldown, so one account could create N streams and multiply its
+  // own spend by N with no 429 ever returned. A durable write per call besides.
+  const gate = rateLimit(`stream:chat:${user.id}`, SOCIAL_LIMITS.dm);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   const message = await prisma.chatMessage.create({
     data: { streamId: id, userId: user.id, body },
     include: {
@@ -153,6 +163,7 @@ export async function POST(
       streamId: id,
       userMessageBody: body,
       userMessageId: message.id,
+      askerUserId: user.id,
     }).catch((err) => {
       // Defensive — respondToMaxMention should never throw
       // (every internal step is wrapped), but if it does we
