@@ -45,6 +45,7 @@ import {
 } from "@/lib/execution/types";
 import { assetFor, rawToMicroUsd } from "@/lib/ledger/assets";
 import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
 const DLN_API = "https://dln.debridge.finance/v1.0";
 /** deBridge's own stats service — the ONLY source that reports what a taker
@@ -63,17 +64,18 @@ const DLN_STATS_API = "https://stats-api.dln.trade/api";
  * only harder to spot, because it would look like a real hash.
  */
 export function solanaRpcUrl(): string {
-  return (
-    // A DEDICATED MAINNET VARIABLE, FIRST.
-    // SOLANA_RPC_URL is pinned to DEVNET in .env for the app's own DEX, so the
-    // mainnet-only paths cannot simply share it — and telling an operator to
-    // flip it to mainnet would silently break the DEX instead. Set
-    // SOLANA_MAINNET_RPC_URL and both clusters coexist.
-    process.env.SOLANA_MAINNET_RPC_URL ??
-    process.env.SOLANA_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-    "https://api.mainnet-beta.solana.com"
-  );
+  // ⚠️ THE SOLANA_RPC_URL FALLBACK IS GONE, AND ITS REMOVAL IS LOAD-BEARING.
+  //
+  // This function stamps the blockhash on transactions that are BROADCAST TO
+  // MAINNET, and its lastValidBlockHeight is later compared against mainnet
+  // head by the intent release gate. With SOLANA_MAINNET_RPC_URL unset it fell
+  // through to the devnet pin, which produced two failures at once:
+  //   • a devnet blockhash on a mainnet transaction — "Blockhash not found";
+  //   • lastValidBlockHeight ~477,000,000 (devnet) compared against mainnet
+  //     head ~420,000,000, so "still landable?" answered YES forever and the
+  //     lock could never be released.
+  // See src/lib/solana/mainnetRpc.ts for the full account.
+  return mainnetRpcUrl();
 }
 
 /** Refuse a route that destroys more than this share of the input's value.
@@ -439,6 +441,38 @@ export class DeBridgeProvider implements RouteProvider {
       };
     }
     if (s.includes("cancel") || s.includes("refund")) {
+      // ⚠️ THIS MATCHES THE CANCEL *STAGE*, NOT PROVEN RETURN OF FUNDS.
+      //
+      // DLN's fulfilled path is matched on "claimedunlock" — the CLAIMED
+      // terminal state — but the cancel path matches any "cancel", which
+      // includes "SentOrderCancel": the cancel instruction has been sent, not
+      // that the source escrow has unlocked back to the user. Since
+      // settlement.ts now books the notional out of custody on REFUND, an
+      // early match understates the user's balance for the window between the
+      // cancel being sent and the USDC actually landing.
+      //
+      // IT SELF-HEALS, which is why this is logged rather than narrowed: the
+      // funds return to the user's own watched wallet and the deposit watcher
+      // credits them as an ordinary deposit, independently of this intent. The
+      // user ends whole either way; only the intermediate figure is wrong.
+      //
+      // Narrowing to "claimedordercancel" was considered and REJECTED: deBridge
+      // documents this state inconsistently (the note above records the table
+      // and the diagram disagreeing on "SentOrderCancel" vs
+      // "SentOrderCancelled"), and if the claimed spelling differs from the
+      // guess the order would never reach a terminal state at all —
+      // sweepAbandoned only selects SIGNING, so nothing would ever release the
+      // lock. A temporary understatement that self-heals is a far better
+      // failure than a permanent one, and guessing a string is not a fix.
+      //
+      // The exact status is logged so the real spellings can be read off
+      // production instead of inferred, and the mapping tightened on evidence.
+      console.warn(
+        `[debridge] ${providerOrderId} mapped to REFUNDED from status ` +
+          `${JSON.stringify(body.status)} — if this is a SENT-stage cancel, the ` +
+          `balance is briefly understated until the deposit watcher credits the ` +
+          `return. Record the spelling before narrowing this match.`
+      );
       return { state: "REFUNDED", raw: body };
     }
     if (s.includes("failed")) return { state: "FAILED", raw: body };

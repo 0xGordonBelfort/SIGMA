@@ -14,7 +14,6 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import type { FakePumpFunToken } from "@/lib/fake-pumpfun-tokens";
 import type { StreamRoomProps } from "@/components/stream/StreamRoom";
-import { checkStreamAccess } from "@/lib/streams/access";
 
 // Find the launch a synthesized live id belongs to. Matches the
 // canonical `activeStreamId` (e.g. "sigma-live-goat") OR a derived
@@ -159,19 +158,26 @@ export async function loadStreamRoomData(
   }
   if (!stream) return null;
 
-  // ── THE SAME ROOM GATE THE API ROUTES RUN ──
-  // Being signed in is not membership. Only `if (!user) return null` stood
-  // here, so any authenticated user who knew a private room's id — and GET
-  // /api/streams lists LIVE rooms ungated — got its room-private data
-  // server-rendered into the page source, even though /requests 403s them and
-  // GET /api/streams/[id] returns an empty speakRequests array.
+  // ── NO PAGE-LEVEL ACCESS GATE HERE, DELIBERATELY ──
+  // I added `checkStreamAccess(id, user)` + `return null` here earlier today
+  // and it was WRONG, so this note stands in its place.
   //
-  // Also reachable as a POST endpoint, not just a page load: the "use server"
-  // getEmbeddedStreamRoomData(id, …) in components/stream/embeddedLiveActions.ts
-  // calls straight into here.
-  const access = await checkStreamAccess(id, user);
-  if (!access.ok) return null;
-
+  // The leak was the two PENDING rosters below, and scoping them (see there)
+  // fixes it at the source. A gate here does something entirely different:
+  // this loader's only caller does `if (!data) notFound()`
+  // (app/(app)/streams/[id]/page.tsx:34), so denying turns every gated room
+  // into a bare 404 for exactly the visitors it exists to convert.
+  //
+  // StreamRoom.tsx:196-205 contains a purpose-built screen for
+  // SUBSCRIBER_ONLY / ACCESS_REQUEST_REQUIRED / TOKEN_GATE_FAILED — added by
+  // an earlier commit whose comment says the alternative is "no explanation
+  // and no way forward". A non-subscriber opening a shared link is supposed to
+  // reach the room shell and be offered the subscription; the token route's
+  // 403 drives that. Returning null here bypasses it entirely.
+  //
+  // The rest of this payload is room metadata and public host fields; there is
+  // no transcript or private message in it. If something room-private is added
+  // later, scope THAT field — do not reinstate a gate that 404s the room.
   const isHost =
     stream.creatorId === user.id ||
     stream.hosts.some((h) => h.userId === user.id);

@@ -47,6 +47,7 @@ import {
 } from "@/lib/ledger/accounts";
 import { rawToMicroUsd } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
+import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
@@ -479,10 +480,7 @@ export async function stillLandable(i: IntentRow): Promise<boolean> {
   //
   // The public mainnet endpoint is the last resort rather than devnet: it is
   // rate-limited but CORRECT, and a rate-limit error fails closed below.
-  const url =
-    process.env.SOLANA_MAINNET_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
-    "https://api.mainnet-beta.solana.com";
+  const url = mainnetRpcUrl();
   try {
     const res = await fetch(url, {
       method: "POST",
