@@ -231,6 +231,53 @@ export async function PATCH(req: Request) {
   // get. Answer the race with the SAME 409 body the pre-check returns.
   // Every other error (including a P2002 on a unique wallet column) still
   // bubbles: swallowing those into 409 would misreport the failure.
+  // ══════════════════════════════════════════════════════════════════════
+  //  A WALLET ADDRESS MAY ONLY BE MIRRORED HERE, NEVER CLAIMED HERE
+  // ══════════════════════════════════════════════════════════════════════
+  // These two columns were writable with nothing but a FORMAT check, and they
+  // are the sole trust anchor for three separate gates:
+  //   • src/lib/streams/access.ts:138   token-gated live rooms
+  //   • src/lib/communities/gate.ts:91  token-gated communities
+  //   • src/lib/points.ts:444           trading-diamond accrual
+  //
+  // So `PATCH /api/me {"walletAddress": "<any address holding the gate mint>"}`
+  // returned 200 and then bought a LiveKit join token, a community membership
+  // row whose contract asserts it passed the gate, and diamonds credited for
+  // that address's ENTIRE historical buy volume. No cost, no proof, no signature.
+  //
+  // The fix is not to trust the format harder. The address must already be
+  // ATTESTED — present in the Wallet table for this user, which is written only
+  // by POST /api/wallets/link after Privy confirms, against an identity token,
+  // that it provisioned that wallet for this account. So this endpoint can
+  // MIRROR a proven address into the legacy column (which is all the
+  // usePrivyWallet backfill ever needed — it repairs a null column from the
+  // same Privy address the linker attested) and can no longer CLAIM one.
+  //
+  // Verified against real data before landing, because a guard that broke
+  // wallet linking would be worse than the hole: every embedded address
+  // currently set in this database is already attested (2/2), against 9
+  // attested Wallet rows. Clearing a column stays allowed.
+  const claimedAddresses = [data.embeddedWalletAddress, data.walletAddress].filter(
+    (a): a is string => typeof a === "string" && a.length > 0
+  );
+  if (claimedAddresses.length > 0) {
+    const attested = await prisma.wallet.count({
+      where: { userId: user.id, address: { in: claimedAddresses } },
+    });
+    if (attested < claimedAddresses.length) {
+      return NextResponse.json(
+        {
+          error: "WALLET_NOT_ATTESTED",
+          detail:
+            "That wallet hasn't been verified for this account. Connect it " +
+            "through the wallet linker so the provider can confirm it, then " +
+            "try again.",
+        },
+        { status: 400 }
+      );
+    }
+  }
+
   try {
     const updated = await prisma.user.update({
       where: { id: user.id },
