@@ -191,7 +191,14 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   // then flips. That reads as lag, and worse, the amount validation sees
   // maxAmount 0 and says "exceeds balance" for a moment. Treat LOADING as
   // not-yet-known rather than zero, and gate Review on it below.
-  const usdcAvailable = ledger.loading || ledgerUsd > 0;
+  // ── AND AN ERROR IS "NOT KNOWN" FOR THE SAME REASON LOADING IS ──
+  // The loading half of this trap was already handled; the failure half was
+  // not. A 500 (or a stale-session 401, which useLedgerBalance reports as null
+  // with error === null and loading === false) left ledgerUsd at 0 PERMANENTLY,
+  // so USDC greyed out and the amount validation said "exceeds balance" for a
+  // user whose money is simply unread. `ledger.balance == null` covers both
+  // shapes without needing the hook to distinguish them.
+  const usdcAvailable = ledger.loading || ledger.balance == null || ledgerUsd > 0;
 
   // Spendable ceiling per token. SOL reserves the fee buffer (floored
   // at 0 for dust balances); USDC can go to zero — the SOL balance

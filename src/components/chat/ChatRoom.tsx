@@ -698,19 +698,66 @@ export function ChatRoom({
         const cur = prev ?? [];
         const byId = new Map(cur.map((m) => [m.id, m] as const));
         const fresh: ChatMessageVM[] = [];
+        // ── RECONCILE THE VIEWER'S OWN OPTIMISTIC ROW, DO NOT APPEND BESIDE IT ──
+        // The only dedupe below is on the SERVER id, which the client learns
+        // only when its POST resolves. A poll landing in the window between the
+        // row committing and that response arriving therefore appended the
+        // server copy next to the still-`local-…` optimistic one — the message
+        // rendered twice.
+        //
+        // It got worse on resolution: the POST handler renames the optimistic
+        // row to the server id, so BOTH entries then carried the same id —
+        // duplicate React keys, and every id-keyed handler (pin, delete, heart)
+        // hitting both. And if the POST's response was lost while the write
+        // committed, the local id was never replaced and the duplicate survived
+        // a reload.
+        //
+        // Matching on (mine, body, imageUrl) against un-reconciled local rows is
+        // a client-only stopgap. The proper fix is a client nonce echoed back on
+        // ServerRoomMessage, which needs a RoomMessage column — deferred.
+        const claimLocalRow = (vm: ChatMessageVM): string | null => {
+          const hit = cur.find(
+            (m) =>
+              m.id.startsWith("local-") &&
+              m.mine &&
+              m.text === vm.text &&
+              (m.imageUrl ?? null) === (vm.imageUrl ?? null)
+          );
+          return hit ? hit.id : null;
+        };
+        const reconciled = new Map<string, string>(); // localId -> serverId
+
         for (const raw of batch) {
           const dupe = seenServerIdsRef.current.has(raw.id) || byId.has(raw.id);
           seenServerIdsRef.current.add(raw.id);
           if (raw.deleted || dupe || local.removed[raw.id]) continue;
           const vm = vmFromServerMessage(raw, viewerHandle);
           if (local.banned.includes(vm.handle)) continue;
+          if (vm.mine) {
+            const localId = claimLocalRow(vm);
+            if (localId && !reconciled.has(localId)) {
+              // Take over the existing row's identity instead of adding one.
+              reconciled.set(localId, vm.id);
+              byId.set(vm.id, vm);
+              continue;
+            }
+          }
           // Local pin overrides (this viewer un/re-pinned it) win over the
           // server flag, matching the hydrate merge above.
           if (local.pins[raw.id] !== undefined) vm.pinned = local.pins[raw.id];
           fresh.push(vm);
           byId.set(vm.id, vm);
         }
-        if (fresh.length === 0) return cur;
+        if (fresh.length === 0 && reconciled.size === 0) return cur;
+        // Apply id reconciliation in place, preserving position, so the send
+        // never visibly jumps and pin/delete/heart keep working on it.
+        const base =
+          reconciled.size === 0
+            ? cur
+            : cur.map((m) =>
+                reconciled.has(m.id) ? { ...m, id: reconciled.get(m.id)! } : m
+              );
+        if (fresh.length === 0) return base;
         // Resolve reply quotes now that the map holds both halves.
         const resolved = fresh.map((vm) => {
           const raw = batch.find((r) => r.id === vm.id);
@@ -726,7 +773,10 @@ export function ChatRoom({
               }
             : vm;
         });
-        return [...cur, ...resolved].sort((a, b) => a.ts - b.ts);
+        // `base`, NOT `cur` — cur still holds the un-reconciled local ids, so
+        // returning it here would throw away the reconciliation whenever the
+        // same batch also carried new rows, which is the common case.
+        return [...base, ...resolved].sort((a, b) => a.ts - b.ts);
       });
       // Server pins join the recency stack with their server timestamps.
       setPinTimes((prev) => {

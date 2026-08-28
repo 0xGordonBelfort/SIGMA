@@ -55,6 +55,35 @@ const subscribers = new Set<(s: AlertsState) => void>();
 let inFlight = false;
 let timer: number | null = null;
 
+/**
+ * Bumped by every MUTATION. A response fetched before the current generation
+ * describes a world that no longer exists and must not be emitted.
+ *
+ * ── WHY THE PLAIN `if (inFlight) return` WAS NOT ENOUGH ──
+ * That guard exists to coalesce POLLS, and it is right for that. But
+ * refreshAlerts is also the post-mutation reconcile, and it hits the same
+ * guard: the 60s poller issues a GET at T0; the user deletes an alert at
+ * T0+100ms; DELETE returns at T0+300ms and its refresh sees inFlight and
+ * returns; at T0+400ms the ORIGINAL poll resolves with its pre-delete snapshot
+ * and emits it. The deleted alert reappears in the panel and the bell
+ * re-fills.
+ *
+ * It does not self-heal either: a second delete 404s, and deleteAlert returns
+ * at `if (!res.ok) return false;` BEFORE its refresh — so the ghost survives
+ * until the next 60s tick.
+ *
+ * (The read-only sibling in useWorkspaceTokens.ts is deliberately left alone:
+ * with no mutations there, the plain guard is correct.)
+ */
+let generation = 0;
+/** A refresh asked for while one was already running. */
+let queued = false;
+
+/** Invalidate any in-flight read. Call BEFORE a mutation's own refresh. */
+function bumpGeneration(): void {
+  generation += 1;
+}
+
 const POLL_MS = 60_000;
 
 function emit(next: Partial<AlertsState>) {
@@ -63,12 +92,19 @@ function emit(next: Partial<AlertsState>) {
 }
 
 export async function refreshAlerts(): Promise<void> {
-  if (inFlight) return;
+  // Coalesce, but REMEMBER that someone asked — otherwise a post-mutation
+  // reconcile that lands mid-poll is silently dropped.
+  if (inFlight) {
+    queued = true;
+    return;
+  }
   inFlight = true;
+  const gen = generation;
   emit({ loading: true });
   try {
     const res = await fetch("/api/alerts", { cache: "no-store" });
     if (res.status === 401) {
+      if (gen !== generation) return;
       emit({
         alerts: [],
         loading: false,
@@ -80,6 +116,9 @@ export async function refreshAlerts(): Promise<void> {
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as { alerts?: AlertRow[] };
+    // A mutation landed while this was in flight — this snapshot is stale and
+    // would resurrect whatever it changed.
+    if (gen !== generation) return;
     emit({
       alerts: Array.isArray(data.alerts) ? data.alerts : [],
       loading: false,
@@ -93,6 +132,10 @@ export async function refreshAlerts(): Promise<void> {
     emit({ loading: false, failed: true, loaded: true });
   } finally {
     inFlight = false;
+    if (queued) {
+      queued = false;
+      void refreshAlerts();
+    }
   }
 }
 
@@ -141,6 +184,7 @@ export async function createAlert(input: CreateAlertInput): Promise<string | nul
       return null;
     }
     const data = (await res.json()) as { alert?: { id: string } };
+    bumpGeneration();
     await refreshAlerts();
     return data.alert?.id ?? null;
   } catch (err) {
@@ -160,6 +204,7 @@ export async function updateAlert(
       body: JSON.stringify(patch),
     });
     if (!res.ok) return false;
+    bumpGeneration();
     await refreshAlerts();
     return true;
   } catch {
@@ -171,6 +216,7 @@ export async function deleteAlert(id: string): Promise<boolean> {
   try {
     const res = await fetch(`/api/alerts/${id}`, { method: "DELETE" });
     if (!res.ok) return false;
+    bumpGeneration();
     await refreshAlerts();
     return true;
   } catch {

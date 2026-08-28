@@ -187,7 +187,23 @@ export function PortfolioPanel({
   // SPEND on-chain USDC directly via createTransferInstruction — gating those
   // on a ledger figure would offer purchases the chain cannot fund.
   const ledger = useLedgerBalance();
-  const ledgerUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : 0;
+  // ── A FAILED OR UNAUTHENTICATED READ IS NOT A ZERO BALANCE ──
+  // This collapsed loaded-empty, still-loading and failed-or-401 into one
+  // confident 0 — and that 0 then GATED a money action. The file read neither
+  // ledger.loading nor ledger.error anywhere.
+  //
+  // A user with $4,000 in the ledger and 0 devnet SOL (solBalance is 0, not
+  // null, by design) whose /api/ledger/balance 500s — or whose session cookie
+  // has gone stale, which returns null with error === null — saw "$0.00" under
+  // "Available" and a DISABLED Withdraw reading "Nothing to withdraw yet —
+  // fund your wallet first." A false zero and a false explanation, and
+  // wallet.ready is TRUE in the stale-session case so the honest "Sign in to
+  // withdraw" branch never showed either.
+  const ledgerUsd = ledger.balance
+    ? microUsdToDisplay(ledger.balance.available)
+    : null;
+  // Only a LOADED, non-erroring read may be treated as authoritative zero.
+  const balanceKnown = !ledger.loading && !ledger.error && ledger.balance != null;
 
   const solBalance = wallet.solBalance;
   // USD-first: the hero figure is dollars. Withheld ("—") until BOTH the
@@ -196,7 +212,7 @@ export function PortfolioPanel({
     // Ledger USD (multichain) + SOL priced at the LIVE rate only —
     // `solUsd ?? 0` would value real SOL at $0 while the oracle is
     // down, so the whole figure is withheld until the rate exists.
-    solBalance != null && solUsd != null
+    solBalance != null && solUsd != null && ledgerUsd != null
       ? solBalance * solUsd + ledgerUsd
       : null;
   const usdLabel =
@@ -367,16 +383,24 @@ export function PortfolioPanel({
           title="Withdraw"
           sub="USD or SOL"
           onClick={() => setWithdrawOpen(true)}
+          // Disable only on a KNOWN-empty balance. An unreadable one must not
+          // block the one action that could move the money it failed to read.
           disabled={
             !wallet.ready ||
-            ((wallet.solBalance ?? 0) <= 0 && ledgerUsd <= 0)
+            (balanceKnown &&
+              (wallet.solBalance ?? 0) <= 0 &&
+              (ledgerUsd ?? 0) <= 0)
           }
           hint={
             !wallet.ready
               ? "Sign in to withdraw."
-              : (wallet.solBalance ?? 0) <= 0 && ledgerUsd <= 0
-                ? "Nothing to withdraw yet — fund your wallet first."
-                : undefined
+              : ledger.error
+                ? "Balance unavailable — try again."
+                : balanceKnown &&
+                    (wallet.solBalance ?? 0) <= 0 &&
+                    (ledgerUsd ?? 0) <= 0
+                  ? "Nothing to withdraw yet — fund your wallet first."
+                  : undefined
           }
         />
         <PortfolioAction
