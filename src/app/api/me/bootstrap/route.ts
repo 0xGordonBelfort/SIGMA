@@ -241,6 +241,50 @@ export async function POST(req: Request) {
   // Sigma Wallet address. Privy guarantees uniqueness at the SDK
   // level, but a malicious client could replay an address from
   // another account, so we re-check server-side.
+  // ── THE SOLANA COLUMNS SHARE ONE ADDRESS SPACE; CHECK THEM AS ONE ──
+  // These were two independent findUniques against two independent @unique
+  // indexes, so nothing stopped one user claiming ANOTHER's address in the
+  // OTHER column: victim V holds it as embeddedWalletAddress, attacker A
+  // submits it as walletAddress, no index is violated, 200.
+  //
+  // Every consumer then folds the pair with an OR and disagrees about who owns
+  // it: points.ts:462 credits V's ENTIRE trade volume to A while V keeps
+  // earning it, computePointsForUsers collapses the address to one user so the
+  // profile and the leaderboard silently differ, resolveWalletIdentities
+  // returns both rows and picks nondeterministically — rendering A's handle and
+  // avatar on V's wallet across holders, trades and callouts — and
+  // communities/gate.ts reads the same columns.
+  //
+  // Surveyed before changing: zero cross-user collisions exist today, so this
+  // gate has nothing to reconcile. (PATCH /api/me is already closed by its
+  // attestation requirement — an address must be attested to the caller, and
+  // Wallet's @@unique([caip2, address]) allows only one owner. Bootstrap does
+  // not require attestation, because at signup the Wallet row may not exist
+  // yet, so it needs this check of its own.)
+  const solanaClaims = [data.embeddedWalletAddress, data.walletAddress].filter(
+    (a): a is string => typeof a === "string" && a.length > 0
+  );
+  const crossColumn = solanaClaims.length
+    ? await prisma.user.findFirst({
+        where: {
+          id: { not: user.id },
+          OR: solanaClaims.flatMap((a) => [
+            { embeddedWalletAddress: a },
+            { walletAddress: a },
+          ]),
+        },
+        select: { id: true },
+      })
+    : null;
+  if (crossColumn) {
+    // Same shape as the per-column 409s below — this route answers with a
+    // human-readable string, not a code, and the client renders it directly.
+    return NextResponse.json(
+      { error: "Solana wallet already linked to another account" },
+      { status: 409 }
+    );
+  }
+
   const dupeChecks = await Promise.all([
     data.embeddedWalletAddress
       ? prisma.user.findUnique({
