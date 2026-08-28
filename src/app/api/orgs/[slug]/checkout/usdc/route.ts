@@ -529,7 +529,41 @@ export async function PATCH(
     return NextResponse.json({ ok: true });
 
   } catch (err) {
-    await releaseUsdcSignature(txHash, "org_checkout");
+    // ── ONLY UN-BURN THE SIGNATURE IF NOTHING LANDED ──
+    // A REGRESSION I INTRODUCED with this guard, corrected here.
+    //
+    // The credit is four un-transacted statements: subscription.upsert (450)
+    // -> markSubscriptionKindOrg (470) -> organization.update{currentPeriodEnd}
+    // (472) -> payment.upsert (480). Releasing on ANY throw meant a failure at
+    // 480 — a statement timeout, a deadlock — un-burned the signature AFTER
+    // the billing period had already moved. Payment is the only idempotency
+    // anchor usdcReplay reads, so a retry of the same txHash found no Payment,
+    // re-claimed the signature, and the additive
+    // `base = currentPeriodEnd > now ? currentPeriodEnd : now` math pushed the
+    // period a SECOND month. One payment, two months.
+    //
+    // subscription.upsert is the FIRST write, so its row is the earliest
+    // evidence that something committed. Its presence means the credit is at
+    // least partly applied and the signature must STAY burned — leaving a
+    // stuck order for ops beats handing out a free month, and the direction is
+    // the one that cannot lose money.
+    //
+    // A probe that itself fails degrades to "applied" for the same reason:
+    // when in doubt, do not un-burn. That is the opposite default from the
+    // matrix rail's inner classifier, which is deciding whether to report
+    // success; this is deciding whether to permit a replay.
+    const landed = await prisma.subscription
+      .findUnique({ where: { externalId: txHash }, select: { id: true } })
+      .catch(() => ({ id: "probe-failed" }));
+    if (!landed) {
+      await releaseUsdcSignature(txHash, "org_checkout");
+    } else {
+      console.error(
+        `[orgs/checkout/usdc] ${txHash} failed AFTER partly applying — signature ` +
+          `left claimed so a retry cannot extend the period twice. Needs ops.`,
+        err
+      );
+    }
     throw err;
   }
 }

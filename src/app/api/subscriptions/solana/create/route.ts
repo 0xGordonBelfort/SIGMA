@@ -435,7 +435,25 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, ...result });
 
   } catch (err) {
-    await releaseUsdcSignature(signature, "matrix_sub");
+    // Same rule as the org rail: only un-burn when nothing committed.
+    // The inner classifier above already turns a partly-applied credit into
+    // `alreadyApplied: true`, so this outer catch normally sees genuine
+    // failures — but writes AFTER it (setSubscriptionReferrer) can still throw
+    // with the payment applied, and releasing then would let a retry re-run
+    // the whole credit. Probe failure degrades to "applied": when in doubt, do
+    // not permit a replay.
+    const landed = await prisma.payment
+      .findUnique({ where: { externalId: signature }, select: { id: true } })
+      .catch(() => ({ id: "probe-failed" }));
+    if (!landed) {
+      await releaseUsdcSignature(signature, "matrix_sub");
+    } else {
+      console.error(
+        `[subscriptions/solana] ${signature} failed AFTER the payment applied — ` +
+          `signature left claimed so a retry cannot double-credit. Needs ops.`,
+        err
+      );
+    }
     throw err;
   }
 }
