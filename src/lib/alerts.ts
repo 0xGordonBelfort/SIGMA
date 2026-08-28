@@ -204,11 +204,30 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
         });
         if (!fresh || fresh.status !== "ARMED") return null;
 
+        // ── THE OBSERVED VALUE MUST NEVER BE ABLE TO ROLL BACK THE TRIGGER ──
+        // triggeredValue is Decimal(20,12), i.e. eight integer digits, so a
+        // market cap of 1e8 or more raises 22003 INSIDE this transaction — and
+        // that takes the status flip AND the Notification insert down with it.
+        // The alert stays ARMED and repeats identically every five minutes
+        // forever, while the updateMany afterwards still stamps lastCheckedAt,
+        // so the panel renders the dead alert as freshly checked and healthy.
+        //
+        // The create route already caps the THRESHOLD at 1e8 "to reject
+        // anything the column cannot hold"; the sweep wrote the OBSERVED value
+        // with no such bound, and TokenLaunch.marketCapUsd is Decimal(20,6) —
+        // roughly 1e14 of headroom — so the observation routinely exceeds what
+        // the record of it can store.
+        //
+        // Storing null keeps the firing correct (which is what the user asked
+        // for) and loses only the recorded figure. Silently not firing is the
+        // strictly worse trade.
+        const storedValue =
+          Number.isFinite(value) && Math.abs(value) < 1e8 ? value : null;
         await tx.alert.update({
           where: { id: a.id },
           data: {
             status: a.repeat ? "ARMED" : "TRIGGERED",
-            triggeredValue: value,
+            triggeredValue: storedValue,
             triggeredAt: now,
             lastCheckedAt: now,
           },

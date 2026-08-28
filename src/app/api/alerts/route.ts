@@ -107,7 +107,11 @@ export async function POST(req: Request) {
   if (!ALERT_DIRECTIONS.includes(direction)) {
     return NextResponse.json({ error: "INVALID_DIRECTION" }, { status: 400 });
   }
-  if (!Number.isFinite(threshold) || Math.abs(threshold) > MAX_THRESHOLD) {
+  // `>=`, not `>`: MAX_THRESHOLD is the column's capacity, so exactly
+  // 100000000 was accepted here and then raised 22003 inside an un-caught
+  // prisma.alert.create — an unexplained 500 rendered as "Couldn't save that
+  // alert." The accepted range and the storable range now coincide.
+  if (!Number.isFinite(threshold) || Math.abs(threshold) >= MAX_THRESHOLD) {
     return NextResponse.json({ error: "INVALID_THRESHOLD" }, { status: 400 });
   }
   // A price or market cap below zero is not a threshold anyone can mean.

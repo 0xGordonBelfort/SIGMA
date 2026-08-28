@@ -292,7 +292,27 @@ async function computePatch(
       if (oldestUsd > 0 && Number.isFinite(oldestUsd)) {
         const pct = ((currentUsd - oldestUsd) / oldestUsd) * 100;
         if (Number.isFinite(pct)) {
-          patch.change24hPct = new Prisma.Decimal(pct.toFixed(4));
+          // ── CLAMP: THIS FIELD SHARES AN UPDATE WITH THE PRICE ITSELF ──
+          // change24hPct is Decimal(8,4), so |pct| >= 10000 (a 101x move — a
+          // routine outcome for a token whose oldest in-window fill is its
+          // FIRST curve buy) raises `numeric field overflow`. The per-launch
+          // catch then logs and moves on, and because lastPriceUsd,
+          // marketCapUsd, volume24hUsd, virtualSolLamports and virtualTokenRaw
+          // all ship in the SAME update, NONE of them land.
+          //
+          // The result is the worst possible shape: the hottest token on the
+          // platform has its price, market cap and volume FROZEN while it keeps
+          // trading, recomputing identically every 5-minute sweep until the
+          // fill ages past the 24h cutoff. The board ranks off frozen columns,
+          // holdings are valued off a frozen lastPriceUsd, and alerts stop
+          // firing on it.
+          //
+          // Clamping degrades ONE display field at the extreme instead of
+          // dropping the whole patch. Widening the column to Decimal(10,4) to
+          // match MarketToken.change24hPct would raise the ceiling, but the
+          // clamp is what makes an overflow non-catastrophic either way.
+          const bounded = Math.max(-9999.9999, Math.min(9999.9999, pct));
+          patch.change24hPct = new Prisma.Decimal(bounded.toFixed(4));
         }
       }
     } else if (curveFills.length === 0 && swapFills.length === 0) {
