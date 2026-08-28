@@ -218,9 +218,48 @@ type ReleaseKind =
   /** Never submitted. Nothing left custody. */
   | "INTENT_ABANDON";
 
-/** Does this outcome mean the money genuinely left our custody? */
-function leftCustody(kind: ReleaseKind): boolean {
-  return kind === "INTENT_SETTLE" || kind === "INTENT_STRAND";
+/**
+ * Does this outcome mean the money genuinely left our custody?
+ *
+ * ── WHY INTENT_REFUND IS IN THIS SET, THOUGH ITS NAME SUGGESTS OTHERWISE ──
+ * A refund is only ever reached from OPEN_STATES — SOURCE_SUBMITTED,
+ * SOURCE_CONFIRMED, BRIDGE_PENDING, DEST_PENDING (intent-watcher.ts:172) — and
+ * every one of those means the SOURCE TRANSACTION ALREADY LANDED. The
+ * stablecoin physically left the user's wallet into the rail's escrow. The
+ * watcher's comment at that call site said "Nothing left custody"; it was
+ * describing the intent, not the chain.
+ *
+ * Treating it as "nothing left" posted USER_LOCKED -> USER_AVAILABLE, and then
+ * the rail returned the same USDC to the user's own wallet — which the deposit
+ * watcher, which has NO knowledge of intents whatsoever (grep it: no "intent",
+ * no "refund"), credits again as an ordinary deposit. The user's balance rose
+ * by twice the refund against custody that only rose once:
+ *
+ *   $100 -> quote a $50 buy      AVAILABLE $50 / LOCKED $50
+ *   source tx lands              $50 USDC leaves the wallet (custody -$50)
+ *   no taker; rail cancels       old: LOCKED->AVAILABLE  => AVAILABLE $100
+ *   refund arrives in wallet     watcher credits +$50    => AVAILABLE $150
+ *
+ * No attacker required — ordering a thin token reproduces it at will.
+ *
+ * Booking the outbound leg here (USER_LOCKED -> EXTERNAL_WORLD) makes the
+ * watcher's inbound credit the MATCHING half of a round trip that is now fully
+ * visible, exactly the shape INTENT_STRAND already uses. Final balance $100.
+ *
+ * ⚠️ THE ASSUMPTION THIS RESTS ON, stated so it can be checked rather than
+ * rediscovered: the rail returns the funds to a wallet the deposit watcher
+ * WATCHES — the user's own sender address on the source chain (deBridge's
+ * srcChainOrderAuthorityAddress; Relay's escrow unwinds to the sender). If a
+ * rail is ever added that refunds somewhere else, this line silently stops
+ * crediting the user at all, which is the opposite and worse failure. Any new
+ * provider must be checked against this before it ships.
+ */
+export function leftCustody(kind: ReleaseKind): boolean {
+  return (
+    kind === "INTENT_SETTLE" ||
+    kind === "INTENT_STRAND" ||
+    kind === "INTENT_REFUND"
+  );
 }
 
 /**
@@ -264,33 +303,85 @@ export async function resolveIntent(
   const reserved = reservedMicroUsd(intent);
   const fee = feeOf(intent);
   const locked = await userAccount(intent.userId, "USER_LOCKED");
-  const left = leftCustody(args.kind);
-  const counter = left
-    ? await externalWorldAccount(sellChainOf(intent))
-    : await userAccount(intent.userId, "USER_AVAILABLE");
-
   // ── THE FEE IS EARNED ONLY WHEN THE TRADE HAPPENS ──
-  // On settle the notional leaves custody and the fee becomes revenue: three
-  // legs, still balanced. On ABANDON / REFUND / STRAND the whole reservation —
-  // fee included — goes back to USER_AVAILABLE in two legs, because we did not
-  // perform the service. Charging for an order that never executed would be
-  // indefensible, and splitting the fee out on those paths would do exactly
-  // that.
-  const chargeFee = left && fee > 0n;
-  const legs = chargeFee
-    ? [
-        { accountId: locked, direction: "CREDIT" as const, amountMicroUsd: reserved },
-        { accountId: counter, direction: "DEBIT" as const, amountMicroUsd: reserved - fee },
-        {
-          accountId: await platformFeeAccount(intent.id),
-          direction: "DEBIT" as const,
-          amountMicroUsd: fee,
-        },
-      ]
-    : [
-        { accountId: locked, direction: "CREDIT" as const, amountMicroUsd: reserved },
-        { accountId: counter, direction: "DEBIT" as const, amountMicroUsd: reserved },
-      ];
+  // On settle the notional leaves custody and the fee becomes revenue. On the
+  // failure paths the fee goes BACK to the user, because we did not perform the
+  // service — charging for an order that never executed would be indefensible.
+  //
+  // ── AND "DID THE MONEY LEAVE?" IS A SEPARATE QUESTION FROM "DID WE EARN?" ──
+  // These two were previously the same boolean, which is why REFUND could not
+  // be expressed. A refund is only reachable from OPEN_STATES (intent-watcher
+  // .ts:172 — SOURCE_SUBMITTED / SOURCE_CONFIRMED / BRIDGE_PENDING /
+  // DEST_PENDING), all of which mean the SOURCE TRANSACTION ALREADY LANDED: the
+  // stablecoin physically left the user's wallet into the rail's escrow. But no
+  // service was performed, so the fee must still come back.
+  //
+  // Booking it as "nothing left custody" is what created a real double-credit.
+  // The rail returns the USDC to the user's own wallet, and the deposit watcher
+  // — which has NO knowledge of intents whatsoever (grep it: no "intent", no
+  // "refund") — credits it again as an ordinary deposit:
+  //
+  //   $100 -> quote a $50 buy     AVAILABLE $50 / LOCKED $50
+  //   source tx lands             $50 leaves the wallet (custody -$50)
+  //   no taker; rail cancels      old: LOCKED->AVAILABLE   => AVAILABLE $100
+  //   refund lands in wallet      watcher credits +$50     => AVAILABLE $150
+  //
+  // No attacker required; ordering a thin token reproduces it at will.
+  //
+  // ⚠️ ASSUMPTION, stated so it can be checked rather than rediscovered: the
+  // rail refunds to a wallet the deposit watcher WATCHES — the user's own
+  // sender address on the source chain (deBridge's srcChainOrderAuthority
+  // Address; Relay's escrow unwinds to the sender). A future rail that refunds
+  // elsewhere would leave the user uncredited entirely, which is the opposite
+  // and worse failure. Check any new provider against this before shipping it.
+  const spent = spentMicroUsd(intent); // what actually moved on chain
+  const availableAcct = await userAccount(intent.userId, "USER_AVAILABLE");
+  const CREDIT = "CREDIT" as const;
+  const DEBIT = "DEBIT" as const;
+  const fromLocked = {
+    accountId: locked,
+    direction: CREDIT,
+    amountMicroUsd: reserved,
+  };
+
+  let legs: Array<{ accountId: string; direction: typeof CREDIT | typeof DEBIT; amountMicroUsd: bigint }>;
+  if (args.kind === "INTENT_SETTLE" || args.kind === "INTENT_STRAND") {
+    // Money left AND we performed the service: the fee becomes revenue.
+    // Note `reserved - fee === spent`, so external is debited exactly what
+    // moved on chain — the refund branch below mirrors that deliberately.
+    const external = await externalWorldAccount(sellChainOf(intent));
+    legs =
+      fee > 0n
+        ? [
+            fromLocked,
+            { accountId: external, direction: DEBIT, amountMicroUsd: spent },
+            {
+              accountId: await platformFeeAccount(intent.id),
+              direction: DEBIT,
+              amountMicroUsd: fee,
+            },
+          ]
+        : [fromLocked, { accountId: external, direction: DEBIT, amountMicroUsd: spent }];
+  } else if (args.kind === "INTENT_REFUND") {
+    // Money left, service NOT performed: the notional is booked out of custody
+    // (the watcher's inbound credit is its matching half) and the fee returns.
+    const external = await externalWorldAccount(sellChainOf(intent));
+    legs =
+      fee > 0n
+        ? [
+            fromLocked,
+            { accountId: external, direction: DEBIT, amountMicroUsd: spent },
+            { accountId: availableAcct, direction: DEBIT, amountMicroUsd: fee },
+          ]
+        : [fromLocked, { accountId: external, direction: DEBIT, amountMicroUsd: spent }];
+  } else {
+    // INTENT_ABANDON — never reached the chain. Nothing left custody; the whole
+    // reservation, fee included, returns to spendable.
+    legs = [
+      fromLocked,
+      { accountId: availableAcct, direction: DEBIT, amountMicroUsd: reserved },
+    ];
+  }
 
   const res = await postTransfer({
     kind: args.kind,
