@@ -753,7 +753,14 @@ async function advance(
 
     case "REFUNDED": {
       // The order was cancelled and the escrow unwound on the SOURCE chain.
-      // Nothing left custody, so the whole lock returns to spendable.
+      //
+      // ⚠️ "Nothing left custody" used to be written here and was FALSE: this
+      // case is only reachable from OPEN_STATES, all of which mean the source
+      // transaction already landed, so the stablecoin had physically left the
+      // user's wallet. Pairing that wrong assumption with a deposit watcher
+      // that credits the returning USDC (it has no idea intents exist) credited
+      // every rail refund TWICE. leftCustody() in settlement.ts now books the
+      // outbound leg here so the watcher's inbound credit is its matching half.
       const res = await refundIntent(intent, OPEN_STATES, "RAIL_REFUNDED");
       if (res.ok) console.warn(`[intents] ${intent.id} REFUNDED by the rail`);
       return;
