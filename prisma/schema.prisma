@@ -4075,3 +4075,63 @@ model RoomMessage {
   @@index([roomKey, createdAt])
   @@index([roomKey, pinnedAt])
 }
+
+// ──────────────────────────────────────────────────────────
+// MARKET TOKENS — real multi-chain market data from DexScreener.
+//
+// Founder 2026-08-27: "real multi-chain data flowing on beta, not mock
+// fixtures." This table is the ONLY home for EXTERNAL tokens.
+//
+// ⚠️ DELIBERATELY SEPARATE FROM TokenLaunch. TokenLaunch models Sigma's
+// OWN bonding-curve launches — it carries creatorAddress, virtualSol/
+// virtualToken reserves, raisedLamports, graduatedAt, a LIVE/GRADUATED
+// lifecycle and a createdById relation, none of which mean anything for
+// a token that already trades on Raydium or PancakeSwap. Pouring
+// DexScreener rows into it would corrupt the launch pipeline (the board,
+// the graduation cron and the indexer all filter on that lifecycle) and
+// make "how many tokens has Sigma launched?" unanswerable.
+//
+// Written ONLY by the sync sweep (/api/market-tokens/cron/sync). Never
+// by user action, so there is no ownership or auth surface here.
+// ──────────────────────────────────────────────────────────
+model MarketToken {
+  id String @id @default(cuid())
+
+  // DexScreener chain slug — "solana" | "base" | "bsc". Stored as the
+  // vendor's slug rather than a local enum so a new chain is a config
+  // change, not a migration.
+  chain        String
+  // The BASE token's contract/mint address. Together with `chain` this is
+  // the token's identity; a token trades in many pairs but is one asset.
+  tokenAddress String
+
+  symbol   String
+  name     String
+  imageUrl String?
+
+  // The pool we sourced the figures from — the DEEPEST one for this token
+  // (see sync.ts). Kept so a figure can always be traced to its source.
+  pairAddress String
+  dexId       String?
+  dexUrl      String?
+
+  // Every figure nullable: a token DexScreener has no market cap for must
+  // read "—", never $0 (USD-first law, fail closed).
+  priceUsd     Decimal? @db.Decimal(20, 12)
+  marketCapUsd Decimal? @db.Decimal(20, 6)
+  fdvUsd       Decimal? @db.Decimal(20, 6)
+  volume24hUsd Decimal? @db.Decimal(20, 6)
+  liquidityUsd Decimal? @db.Decimal(20, 6)
+  change24hPct Decimal? @db.Decimal(10, 4)
+
+  // When the sweep last refreshed this row. Readers use it to decide
+  // whether the data is fresh enough to show as live.
+  lastSyncedAt DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([chain, tokenAddress])
+  @@index([volume24hUsd(sort: Desc)])
+  @@index([marketCapUsd(sort: Desc)])
+  @@index([lastSyncedAt])
+}

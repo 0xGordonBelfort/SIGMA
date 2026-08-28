@@ -39,13 +39,22 @@ export const PANEL_CHIPS: Record<
   PanelTab,
   ReadonlyArray<readonly [string, string]>
 > = {
+  // Orderings + chain filters over the REAL DexScreener board.
+  //
+  // There is deliberately no Watchlist chip here. The app's favorites
+  // store (`sigma:dex-favorites`) is keyed by Sigma MINT, and the DEX
+  // star column + bottom-bar drawer resolve every entry through
+  // /api/launchpad/[mint]. Filing an external Base or BNB contract there
+  // would plant a permanently-broken row in the user's real watchlist —
+  // the same reason the prediction-market bell refuses that store.
   tokens: [
     ["trending", "Trending"],
-    ["watchlist", "Watchlist"],
-    ["newpairs", "New Pairs"],
     ["gainers", "Top Gainers"],
-    ["live", "Live"],
-    ["graduated", "Graduated"],
+    ["mcap", "Market Cap"],
+    ["liquidity", "Liquidity"],
+    ["solana", "Solana"],
+    ["base", "Base"],
+    ["bsc", "BNB"],
   ],
   // METRICS, not time ranges. The reference app's leaderboard rail is
   // 24H / 7D / 30D / ALL, and we cannot honour that: nothing in this
@@ -58,7 +67,7 @@ export const PANEL_CHIPS: Record<
     ["mcap", "Market Cap"],
     ["volume", "24h Volume"],
     ["gainers", "Gainers"],
-    ["holders", "Holders"],
+    ["liquidity", "Liquidity"],
   ],
   feed: [
     ["trending", "Trending"],

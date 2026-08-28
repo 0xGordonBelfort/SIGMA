@@ -27,7 +27,7 @@ import { TokensPanel } from "./panels/TokensPanel";
 import { LeaderboardPanel } from "./panels/LeaderboardPanel";
 import { FeedPanel } from "./panels/FeedPanel";
 import { AlertsPanel } from "./panels/AlertsPanel";
-import type { WorkspaceLaunch } from "./useWorkspaceTokens";
+import type { BoardToken } from "./useWorkspaceTokens";
 
 export function WorkspacePanel({
   panel,
@@ -39,7 +39,7 @@ export function WorkspacePanel({
   onSplitRight,
   onSplitBottom,
   onClose,
-  dockedMint,
+  selectedKey,
   onOpenToken,
   viewerUserId,
 }: {
@@ -52,8 +52,8 @@ export function WorkspacePanel({
   onSplitRight: () => void;
   onSplitBottom: () => void;
   onClose: () => void;
-  dockedMint: string | null;
-  onOpenToken: (launch: WorkspaceLaunch) => void;
+  selectedKey: string | null;
+  onOpenToken: (token: BoardToken) => void;
   viewerUserId?: string | null;
 }) {
   const chip = chipFor(panel);
@@ -88,10 +88,10 @@ export function WorkspacePanel({
           inside itself. */}
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto" style={{ scrollbarWidth: "none" }}>
         {panel.tab === "tokens" && (
-          <TokensPanel chip={chip} dockedMint={dockedMint} onOpen={onOpenToken} />
+          <TokensPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
         )}
         {panel.tab === "leaderboard" && (
-          <LeaderboardPanel chip={chip} dockedMint={dockedMint} onOpen={onOpenToken} />
+          <LeaderboardPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
         )}
         {panel.tab === "feed" && <FeedPanel chip={chip} viewerUserId={viewerUserId} />}
         {panel.tab === "alerts" && <AlertsPanel chip={chip} />}

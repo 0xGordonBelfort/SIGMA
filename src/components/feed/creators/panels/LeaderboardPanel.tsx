@@ -1,66 +1,40 @@
 "use client";
 
-// LeaderboardPanel — tokens ranked, over the SAME shared snapshot the
-// Tokens panel reads (one fetch for the whole workspace).
+// LeaderboardPanel — the same REAL board, ranked, over the SAME shared
+// snapshot the Tokens panel reads (one fetch for the whole workspace).
 //
-// This tab is about tokens, not people (founder 2026-08-27), so the board
-// ranks mints. That also sidesteps the schema's hard limit: every metric
-// is keyed by `mint` and never by `createdById`, so a creator board would
-// need an aggregate route that does not exist.
-//
-// The rail selects a METRIC rather than a time range — see the note on
-// PANEL_CHIPS.leaderboard for why time ranges are not honest here.
+// The rail selects a METRIC rather than a time range: DexScreener gives us
+// a 24h window and nothing longer, so 7D/30D chips would be dead controls
+// relabelling one day's move as a month's.
 
 import { useMemo } from "react";
 import { Loader2, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { TokenGraphic } from "@/components/launchpad/TokenGraphic";
-import { useWorkspaceTokens, type WorkspaceLaunch } from "../useWorkspaceTokens";
+import { useWorkspaceTokens, type BoardToken } from "../useWorkspaceTokens";
 import { usdCompact, pct } from "../TokenRow";
-import { PanelEmpty, PanelNotice } from "./PanelShared";
+import { PanelEmpty, PanelNotice, SampleDataBanner, StaleBanner } from "./PanelShared";
 
 type Metric = {
-  /** The figure this row is ranked BY — always the one shown in the value
-   *  slot, so the ordering can never disagree with what's on screen. */
-  value: (l: WorkspaceLaunch) => number | null;
-  render: (l: WorkspaceLaunch) => string;
-  tone?: (l: WorkspaceLaunch) => string;
+  value: (t: BoardToken) => number | null;
+  render: (t: BoardToken) => string;
+  tone?: (t: BoardToken) => string;
 };
 
-const num = (n: number | null | undefined) =>
-  typeof n === "number" && Number.isFinite(n) ? n : null;
-
 const METRICS: Record<string, Metric> = {
-  mcap: {
-    value: (l) => num(l.marketCapUsd),
-    render: (l) => usdCompact(l.marketCapUsd),
-  },
-  volume: {
-    value: (l) => num(l.volumeUsd24h),
-    render: (l) => usdCompact(l.volumeUsd24h),
-  },
+  mcap: { value: (t) => t.marketCapUsd, render: (t) => usdCompact(t.marketCapUsd) },
+  volume: { value: (t) => t.volume24hUsd, render: (t) => usdCompact(t.volume24hUsd) },
+  liquidity: { value: (t) => t.liquidityUsd, render: (t) => usdCompact(t.liquidityUsd) },
   gainers: {
-    value: (l) => num(l.change24h),
-    render: (l) => pct(l.change24h),
-    tone: (l) => {
-      const c = num(l.change24h);
-      if (c === null) return "text-ink-400";
+    value: (t) => t.change24hPct,
+    render: (t) => pct(t.change24hPct),
+    tone: (t) => {
+      const c = t.change24hPct;
+      if (typeof c !== "number" || !Number.isFinite(c)) return "text-ink-400";
       return c >= 0 ? "text-green-400" : "text-rose-400";
     },
   },
-  holders: {
-    value: (l) => num(l.holders),
-    // Holder COUNT is the one figure on this surface that is not a dollar
-    // amount, and it is labelled as such in the caption below the row.
-    render: (l) => {
-      const n = num(l.holders);
-      if (n === null || n <= 0) return "—";
-      return n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(Math.round(n));
-    },
-  },
 };
 
-/** Gold / silver / bronze for the podium, plain ink after that. */
 function rankClass(i: number): string {
   if (i === 0) return "bg-amber-400/15 text-amber-300 ring-amber-400/30";
   if (i === 1) return "bg-white/10 text-ink-100 ring-white/20";
@@ -70,26 +44,29 @@ function rankClass(i: number): string {
 
 export function LeaderboardPanel({
   chip,
-  dockedMint,
+  selectedKey,
   onOpen,
 }: {
   chip: string;
-  dockedMint: string | null;
-  onOpen: (launch: WorkspaceLaunch) => void;
+  selectedKey: string | null;
+  onOpen: (token: BoardToken) => void;
 }) {
-  const { rows, loading, failed, loaded, reload } = useWorkspaceTokens();
+  const { rows, loading, failed, loaded, usingFallback, stale, reload } =
+    useWorkspaceTokens();
   const metric = METRICS[chip] ?? METRICS.mcap;
 
-  const view = useMemo(() => {
-    // Rows with no value for THIS metric are dropped, not sorted to the
-    // bottom as zeroes — an unindexed token is not a token worth $0.
-    return rows
-      .map((l) => ({ l, v: metric.value(l) }))
-      .filter((r): r is { l: WorkspaceLaunch; v: number } => r.v !== null)
-      .sort((a, b) => b.v - a.v)
-      .slice(0, 50)
-      .map((r) => r.l);
-  }, [rows, metric]);
+  const list = useMemo(
+    () =>
+      rows
+        .map((t) => ({ t, v: metric.value(t) }))
+        .filter((r): r is { t: BoardToken; v: number } =>
+          typeof r.v === "number" && Number.isFinite(r.v)
+        )
+        .sort((a, b) => b.v - a.v)
+        .slice(0, 50)
+        .map((r) => r.t),
+    [rows, metric]
+  );
 
   if (!loaded && loading) {
     return (
@@ -99,15 +76,11 @@ export function LeaderboardPanel({
     );
   }
 
-  if (view.length === 0) {
+  if (list.length === 0) {
     return (
       <PanelEmpty
         title={failed ? "Couldn't load the board" : "Nothing ranked yet"}
-        body={
-          failed
-            ? "The launch feed didn't answer."
-            : "Tokens appear here once the indexer has figures for them."
-        }
+        body={failed ? "The market feed didn't answer." : "The market sync hasn't run yet."}
         action={
           failed
             ? { label: "Retry", icon: <RotateCw size={13} />, onClick: reload }
@@ -119,17 +92,21 @@ export function LeaderboardPanel({
 
   return (
     <div className="flex flex-col gap-0.5 px-1.5 pb-2">
-      {failed && <PanelNotice onRetry={reload}>Live updates paused.</PanelNotice>}
-      {view.map((launch, i) => (
+      {usingFallback && <SampleDataBanner onRetry={reload} />}
+      {!usingFallback && stale && <StaleBanner onRetry={reload} />}
+      {failed && !usingFallback && (
+        <PanelNotice onRetry={reload}>Live updates paused.</PanelNotice>
+      )}
+      {list.map((token, i) => (
         <button
-          key={launch.mint}
+          key={token.key}
           type="button"
-          onClick={() => onOpen(launch)}
-          aria-pressed={dockedMint === launch.mint}
+          onClick={() => onOpen(token)}
+          aria-pressed={selectedKey === token.key}
           className={cn(
             "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors",
             "focus:outline-none focus-visible:ring-2 focus-visible:ring-white",
-            dockedMint === launch.mint
+            selectedKey === token.key
               ? "bg-white/[0.06] ring-1 ring-green-400/40"
               : "hover:bg-white/[0.05]"
           )}
@@ -142,28 +119,21 @@ export function LeaderboardPanel({
           >
             {i + 1}
           </span>
-          <TokenGraphic
-            logoUrl={launch.logoUrl}
-            emoji={launch.emoji}
-            size={28}
-            rounded="rounded-lg"
-            className="ring-1 ring-inset ring-ink-700"
-          />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="truncate text-[12px] font-bold leading-none text-white">
-              {launch.ticker}
+              {token.symbol}
             </span>
             <span className="truncate text-[10.5px] leading-none text-ink-400">
-              {chip === "holders" ? "holders" : launch.name}
+              {token.chainLabel}
             </span>
           </span>
           <span
             className={cn(
               "shrink-0 text-[12px] font-bold tabular-nums",
-              metric.tone?.(launch) ?? "text-white"
+              metric.tone?.(token) ?? "text-white"
             )}
           >
-            {metric.render(launch)}
+            {metric.render(token)}
           </span>
         </button>
       ))}
