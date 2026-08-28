@@ -311,6 +311,15 @@ export async function POST(req: Request) {
   // ledger check above: the ledger governs entitlement, this governs
   // feasibility, and a withdrawal needs both.
   let onChainRaw = 0n;
+  // ── "COULD NOT ASK" IS NOT "ZERO" ──
+  // Both custody reads below used to collapse an RPC failure into 0n, and the
+  // handler then told the user, with total confidence, that $0.00 of their
+  // money was on this chain and the rest was "on a different chain". That is
+  // a false statement about where their funds are, produced by a timeout.
+  // The USD-first rule is to fail closed: block the action and say we could
+  // not check, never invent a figure. custodyReader.ts draws exactly this
+  // distinction; this route did not.
+  let custodyUnreadable = false;
   let payload: string;
   let builtMessageHash: string;
   let lastValidBlockHeight: bigint | null = null;
@@ -325,10 +334,31 @@ export async function POST(req: Request) {
 
     const connection = new Connection(solanaRpcUrl(), "confirmed");
     try {
-      const bal = await connection.getTokenAccountBalance(senderAta, "confirmed");
-      onChainRaw = BigInt(bal.value.amount);
+      // getTokenAccountBalance throws BOTH when the ATA does not exist and when
+      // the RPC cannot answer, which is why the two were indistinguishable.
+      // getAccountInfo returns null for the first and throws only for the
+      // second, so the real zero and the unknown separate cleanly.
+      const info = await connection.getAccountInfo(senderAta, "confirmed");
+      if (info === null) {
+        onChainRaw = 0n; // no token account means nothing has ever landed here
+      } else {
+        const bal = await connection.getTokenAccountBalance(senderAta, "confirmed");
+        onChainRaw = BigInt(bal.value.amount);
+      }
     } catch {
-      onChainRaw = 0n; // no token account means nothing has ever landed here
+      custodyUnreadable = true;
+    }
+    if (custodyUnreadable) {
+      return NextResponse.json(
+        {
+          error: "CUSTODY_UNREADABLE",
+          detail:
+            `We couldn't reach ${CHAINS[chain].label} to check your balance ` +
+            `just now, so this withdrawal wasn't started. Nothing has been ` +
+            `taken from your balance — please try again in a moment.`,
+        },
+        { status: 503 }
+      );
     }
     if (onChainRaw < amountRaw) {
       // ── SAY WHERE THE MONEY ACTUALLY IS ──
@@ -449,7 +479,19 @@ export async function POST(req: Request) {
         args: [sender.address as `0x${string}`],
       })) as bigint;
     } catch {
-      onChainRaw = 0n;
+      custodyUnreadable = true;
+    }
+    if (custodyUnreadable) {
+      return NextResponse.json(
+        {
+          error: "CUSTODY_UNREADABLE",
+          detail:
+            `We couldn't reach ${CHAINS[chain].label} to check your balance ` +
+            `just now, so this withdrawal wasn't started. Nothing has been ` +
+            `taken from your balance — please try again in a moment.`,
+        },
+        { status: 503 }
+      );
     }
     if (onChainRaw < amountRaw) {
       // ── SAY WHERE THE MONEY ACTUALLY IS ──
