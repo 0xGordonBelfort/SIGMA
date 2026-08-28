@@ -37,6 +37,8 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
+import { checkStreamAccess } from "@/lib/streams/access";
+import { getCurrentUser } from "@/lib/auth";
 
 // FakePumpFunToken's serialized shape — kept loose because the
 // client's source of truth is the FAKE_PUMPFUN_TOKENS directory and
@@ -124,6 +126,51 @@ export type PinnedStateSnapshot = z.infer<typeof PutSchema>;
 
 // StreamToken index maintenance (collectStreamTokenMints / syncStreamTokens)
 // lives in @/lib/stream/streamTokens so the create-stream POST can reuse it.
+
+/**
+ * GET /api/streams/{id}/pinned-state — the canonical host-authored layout.
+ *
+ * ── WHY THIS EXISTS ──
+ * The durable half of this state was already gated (PUT 403s a non-host), but
+ * the LIVE half was not: stream:{id}:layout is a default-public channel and
+ * AudioSpaceLayout applied `trade_token`, `pinned_tickers`,
+ * `pinned_ticker_addresses`, `overlay_ticker` and `pinned_collections` from
+ * ANY sender after nothing more than an Array.isArray shape check. Only the
+ * SETTERS were role-gated, and the render is unconditional — so a listener
+ * could put their own mint on every viewer's video overlay and TRADE chart as
+ * if the host had chosen it.
+ *
+ * With this route the broadcast can be a signal and receivers re-read
+ * server-authored state, which is the pattern the same component already uses
+ * for host_added / request_created (`() => refetch()`).
+ *
+ * Read access matches the room itself: checkStreamAccess, so a private,
+ * token-gated or subscriber-only room does not hand its layout to someone who
+ * would be refused the join. parsePinnedState normalises whatever is stored.
+ */
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const viewer = await getCurrentUser().catch(() => null);
+  const access = await checkStreamAccess(id, viewer);
+  if (!access.ok) {
+    return NextResponse.json(access.body, { status: access.status });
+  }
+  const stream = await prisma.stream.findUnique({
+    where: { id },
+    select: { pinnedState: true },
+  });
+  if (!stream) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+  return NextResponse.json({
+    pinnedState: parsePinnedState(
+      (stream as { pinnedState?: unknown }).pinnedState ?? null
+    ),
+  });
+}
 
 export async function PUT(
   req: Request,
