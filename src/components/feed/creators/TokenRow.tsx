@@ -1,21 +1,20 @@
 "use client";
 
-// TokenRow — the dense list row for the center dock's Tokens panel.
+// TokenRow — the dense list row for the center dock's token panels.
 //
-// Geometry is the reference app's (52px row, 36px art, identity on the
-// left over two lines, figures right-aligned and tabular so the decimal
-// points stack down the column). Palette and radii are ours.
+// Geometry is the reference app's (52px row, 36px art, identity left over
+// two lines, figures right-aligned and tabular so decimal points stack
+// down the column). Palette and radii are ours.
 //
-// USD-FIRST (founder law): every figure on this row is a dollar figure,
-// and it FAILS CLOSED — a missing or non-finite value prints an em dash,
-// never $0 and never a token count standing in for a price.
+// USD-FIRST (founder law): every figure here is a dollar figure and it
+// FAILS CLOSED — a missing or non-finite value prints an em dash, never
+// $0 and never a fabricated number.
 
 import { cn } from "@/lib/utils";
-import { TokenGraphic } from "@/components/launchpad/TokenGraphic";
-import type { WorkspaceLaunch } from "./useWorkspaceTokens";
+import type { BoardToken } from "./useWorkspaceTokens";
 
-/** Compact USD. Returns "—" for anything not finite and positive, so a
- *  down oracle or an unindexed row can never print a false $0. */
+/** Compact USD. "—" for anything not finite and positive, so a token the
+ *  vendor has no market cap for can never read as worthless. */
 export function usdCompact(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "—";
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
@@ -24,8 +23,8 @@ export function usdCompact(n: number | null | undefined): string {
   return `$${n.toFixed(2)}`;
 }
 
-/** Price needs more significant figures than market cap — sub-cent tokens
- *  are the norm here, and $0.00 would be a lie about a live price. */
+/** Prices need more significant figures than caps — sub-cent tokens are
+ *  the norm here and "$0.00" would be a lie about a live price. */
 export function usdPrice(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "—";
   if (n >= 1) return `$${n.toFixed(2)}`;
@@ -35,29 +34,63 @@ export function usdPrice(n: number | null | undefined): string {
 
 export function pct(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n)) return "—";
-  const s = n >= 0 ? "+" : "";
-  return `${s}${n.toFixed(2)}%`;
+  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+}
+
+/** Chain pill. Colour distinguishes the three chains at a glance without
+ *  introducing a third surface tone (two-tone law) — these are text/border
+ *  tints on the existing vessel, not new fills. */
+const CHAIN_TONE: Record<string, string> = {
+  solana: "border-violet-400/30 text-violet-300",
+  base: "border-blue-400/30 text-blue-300",
+  bsc: "border-amber-400/30 text-amber-300",
+};
+
+/** Token art. External tokens carry a vendor image URL; when it is absent
+ *  or fails we show the symbol's first characters rather than a broken
+ *  image or someone else's logo. */
+function TokenArt({ token }: { token: BoardToken }) {
+  return (
+    <span className="relative shrink-0">
+      {token.imageUrl ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={token.imageUrl}
+          alt=""
+          aria-hidden
+          loading="lazy"
+          width={36}
+          height={36}
+          className="h-9 w-9 rounded-[10px] object-cover ring-1 ring-inset ring-ink-700"
+        />
+      ) : (
+        <span
+          aria-hidden
+          className="grid h-9 w-9 place-items-center rounded-[10px] bg-ink-800 text-[11px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
+        >
+          {token.symbol.slice(0, 3).toUpperCase()}
+        </span>
+      )}
+    </span>
+  );
 }
 
 export function TokenRow({
-  launch,
+  token,
   selected,
   onOpen,
 }: {
-  launch: WorkspaceLaunch;
-  /** This row's ticket is the one currently in the RIGHT-side dock. It
-   *  stays lifted so it is obvious which row the dock belongs to — the
-   *  same affordance the Terminal grid uses. */
+  token: BoardToken;
   selected: boolean;
-  onOpen: (launch: WorkspaceLaunch) => void;
+  onOpen: (token: BoardToken) => void;
 }) {
-  const change = launch.change24h;
-  const up = typeof change === "number" && Number.isFinite(change) && change >= 0;
+  const change = token.change24hPct;
+  const hasChange = typeof change === "number" && Number.isFinite(change);
 
   return (
     <button
       type="button"
-      onClick={() => onOpen(launch)}
+      onClick={() => onOpen(token)}
       aria-pressed={selected}
       className={cn(
         "group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors",
@@ -67,41 +100,37 @@ export function TokenRow({
           : "hover:bg-white/[0.05]"
       )}
     >
-      <span className="relative shrink-0">
-        <TokenGraphic
-          logoUrl={launch.logoUrl}
-          emoji={launch.emoji}
-          size={36}
-          rounded="rounded-[10px]"
-          className="ring-1 ring-inset ring-ink-700"
-        />
-        {launch.isLive && (
-          <span
-            aria-label="Live"
-            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-ink-900 bg-rose-500"
-          />
-        )}
-      </span>
+      <TokenArt token={token} />
 
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[12.5px] font-bold leading-none text-white">
-          {launch.ticker}
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-[12.5px] font-bold leading-none text-white">
+            {token.symbol}
+          </span>
+          <span
+            className={cn(
+              "shrink-0 rounded border px-1 py-px text-[8.5px] font-extrabold uppercase tracking-wider leading-none",
+              CHAIN_TONE[token.chain] ?? "border-ink-700 text-ink-400"
+            )}
+          >
+            {token.chainLabel}
+          </span>
         </span>
         <span className="truncate text-[11px] leading-none text-ink-400">
-          {launch.name}
+          {token.name}
         </span>
       </span>
 
       <span className="flex shrink-0 flex-col items-end gap-0.5 tabular-nums">
         <span className="text-[12px] font-bold leading-none text-white">
-          {usdCompact(launch.marketCapUsd)}
+          {usdCompact(token.marketCapUsd)}
         </span>
         <span
           className={cn(
             "text-[11px] font-semibold leading-none",
-            typeof change !== "number" || !Number.isFinite(change)
+            !hasChange
               ? "text-ink-400"
-              : up
+              : change >= 0
                 ? "text-green-400"
                 : "text-rose-400"
           )}

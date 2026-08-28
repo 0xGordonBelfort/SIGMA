@@ -47,6 +47,10 @@
     {
       "path": "/api/alerts/cron/evaluate",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/market-tokens/cron/sync",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

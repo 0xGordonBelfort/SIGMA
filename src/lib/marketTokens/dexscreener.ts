@@ -1,0 +1,293 @@
+// dexscreener — the ONLY outbound client for external market data.
+//
+// Founder 2026-08-27: real multi-chain token data on beta, sourced from
+// DexScreener's public API (free, no key, covers all three chains we
+// already watch in ChainCursor).
+//
+// Everything here is READ-ONLY and best-effort. A failed request returns
+// an empty list rather than throwing, because the sweep's contract is
+// "refresh what you can" — a dead vendor must never take the board down,
+// and it must never blank rows that were valid a minute ago.
+
+/** DexScreener's own chain slugs. Stored verbatim on MarketToken.chain so
+ *  adding a chain is a config change, not a migration. */
+export const CHAINS = ["solana", "base", "bsc"] as const;
+export type Chain = (typeof CHAINS)[number];
+
+/** Human labels for the UI's chain filter. */
+export const CHAIN_LABEL: Record<Chain, string> = {
+  solana: "Solana",
+  base: "Base",
+  bsc: "BNB",
+};
+
+const API = "https://api.dexscreener.com";
+
+/** ⚠️ LOAD-BEARING, NOT A TIDINESS FILTER.
+ *
+ *  DexScreener search matches on SYMBOL, and every popular symbol has
+ *  impostors. A live example from this endpoint: a "WBNB" reporting a
+ *  $122K market cap on $1.8K of liquidity — a honeypot wearing the name
+ *  of the chain's own wrapped native asset. Ingesting by symbol without a
+ *  liquidity floor would put scam tokens on the board under real names.
+ *
+ *  $25K is chosen to sit well above that noise while still admitting
+ *  genuine small caps. Raising it trims the tail; lowering it lets
+ *  impostors back in. */
+export const MIN_LIQUIDITY_USD = 25_000;
+
+/** ⚠️ LP-TOKEN GUARD, and it is the difference between a market board and
+ *  a pool listing.
+ *
+ *  DexScreener indexes LP/pool tokens alongside real assets, and they look
+ *  enormous: a "SOL-USDT" reporting a $310,092,917 market cap on
+ *  $309,893,241 of liquidity. The tell is that the two figures are nearly
+ *  equal — an LP token's market cap IS its pool, whereas a real asset's
+ *  liquidity is a small fraction of its cap (real BONK: $269M cap on
+ *  $149K liquidity). Without this guard, eight of the top rows on the
+ *  board were pools, not tokens.
+ *
+ *  0.9 is deliberately loose: it only catches the mc≈liq signature and
+ *  leaves genuinely liquid small caps alone. */
+export const MAX_LIQUIDITY_TO_MCAP = 0.9;
+
+/** Vendor courtesy — the documented search limit is ~300 req/min. */
+const REQUEST_SPACING_MS = 250;
+
+/**
+ * Seed queries per chain.
+ *
+ * DexScreener's free tier has no "top tokens by volume" endpoint, so
+ * breadth comes from querying the assets that anchor each chain's deepest
+ * pools and keeping whatever real tokens come back. This is deliberately
+ * a fixed list rather than something clever: it is auditable, it cannot
+ * drift, and a bad entry costs one wasted request rather than a wrong
+ * board.
+ */
+const SEED_QUERIES: Record<Chain, string[]> = {
+  solana: ["SOL/USDC", "BONK", "WIF", "JUP", "RAY", "PYTH", "POPCAT", "JTO"],
+  base: ["WETH/USDC", "AERO", "BRETT", "DEGEN", "TOSHI", "cbBTC"],
+  bsc: ["WBNB/USDT", "CAKE", "FLOKI", "TWT", "BNB/BUSD"],
+};
+
+/* ── Vendor response shapes (only the fields we consume) ──────────── */
+
+type DsToken = { address?: string; name?: string; symbol?: string };
+
+export type DsPair = {
+  chainId?: string;
+  dexId?: string;
+  url?: string;
+  pairAddress?: string;
+  baseToken?: DsToken;
+  quoteToken?: DsToken;
+  priceUsd?: string;
+  marketCap?: number;
+  fdv?: number;
+  liquidity?: { usd?: number };
+  volume?: { h24?: number };
+  priceChange?: { h24?: number };
+  info?: { imageUrl?: string };
+};
+
+/** One normalized token, ready to upsert. */
+export type NormalizedToken = {
+  chain: Chain;
+  tokenAddress: string;
+  symbol: string;
+  name: string;
+  imageUrl: string | null;
+  pairAddress: string;
+  dexId: string | null;
+  dexUrl: string | null;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  fdvUsd: number | null;
+  volume24hUsd: number | null;
+  liquidityUsd: number | null;
+  change24hPct: number | null;
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Finite positive numbers only. null is a REFUSAL, never a zero — a
+ *  missing market cap must print "—", not "$0" (USD-first law). */
+function num(v: unknown): number | null {
+  const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Signed, so a -40% day survives; still refuses NaN. */
+function signed(v: unknown): number | null {
+  const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+function isChain(v: unknown): v is Chain {
+  return typeof v === "string" && (CHAINS as readonly string[]).includes(v);
+}
+
+async function getJson<T>(url: string): Promise<T | null> {
+  try {
+    const res = await fetch(url, {
+      cache: "no-store",
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      console.warn("[dexscreener] HTTP", res.status, url);
+      return null;
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    console.warn("[dexscreener] request failed:", (err as Error).message);
+    return null;
+  }
+}
+
+/** A pair is usable only if it is on a chain we serve, names a real base
+ *  token, and clears the liquidity floor. */
+function normalize(pair: DsPair): NormalizedToken | null {
+  const chain = pair.chainId;
+  if (!isChain(chain)) return null;
+
+  const address = pair.baseToken?.address;
+  const symbol = pair.baseToken?.symbol;
+  const name = pair.baseToken?.name;
+  if (!address || !symbol || !name || !pair.pairAddress) return null;
+
+  const liquidityUsd = num(pair.liquidity?.usd);
+  if (liquidityUsd === null || liquidityUsd < MIN_LIQUIDITY_USD) return null;
+
+  // LP/pool tokens: market cap and liquidity move together because they
+  // are the same money. Reject them — see MAX_LIQUIDITY_TO_MCAP.
+  const marketCap = num(pair.marketCap);
+  if (marketCap !== null && marketCap > 0 && liquidityUsd / marketCap > MAX_LIQUIDITY_TO_MCAP) {
+    return null;
+  }
+
+  return {
+    chain,
+    tokenAddress: address,
+    symbol: symbol.slice(0, 32),
+    name: name.slice(0, 96),
+    imageUrl: pair.info?.imageUrl ?? null,
+    pairAddress: pair.pairAddress,
+    dexId: pair.dexId ?? null,
+    dexUrl: pair.url ?? null,
+    priceUsd: num(pair.priceUsd),
+    marketCapUsd: marketCap,
+    fdvUsd: num(pair.fdv),
+    volume24hUsd: num(pair.volume?.h24),
+    liquidityUsd,
+    change24hPct: signed(pair.priceChange?.h24),
+  };
+}
+
+async function search(query: string): Promise<DsPair[]> {
+  const data = await getJson<{ pairs?: DsPair[] }>(
+    `${API}/latest/dex/search?q=${encodeURIComponent(query)}`
+  );
+  return Array.isArray(data?.pairs) ? data.pairs : [];
+}
+
+/** Trending token addresses, grouped by chain, from the boosts board.
+ *  Gives the sweep something that actually moves between runs. */
+async function trendingAddresses(): Promise<Map<Chain, string[]>> {
+  const out = new Map<Chain, string[]>();
+  const data = await getJson<Array<{ chainId?: string; tokenAddress?: string }>>(
+    `${API}/token-boosts/top/v1`
+  );
+  if (!Array.isArray(data)) return out;
+  for (const row of data) {
+    if (!isChain(row.chainId) || !row.tokenAddress) continue;
+    const list = out.get(row.chainId) ?? [];
+    // The batch endpoint takes at most 30 addresses per call.
+    if (list.length < 30) list.push(row.tokenAddress);
+    out.set(row.chainId, list);
+  }
+  return out;
+}
+
+async function pairsForTokens(addresses: string[]): Promise<DsPair[]> {
+  if (addresses.length === 0) return [];
+  const data = await getJson<{ pairs?: DsPair[] }>(
+    `${API}/latest/dex/tokens/${addresses.slice(0, 30).join(",")}`
+  );
+  return Array.isArray(data?.pairs) ? data.pairs : [];
+}
+
+/**
+ * Collect every usable token across the three chains.
+ *
+ * TWO levels of collapsing, and they answer different problems:
+ *
+ * 1. SAME TOKEN, MANY POOLS → keep the pool with the DEEPEST liquidity.
+ *    That is the pool whose price is hardest to push around, so it is the
+ *    honest one to quote, and it makes the result deterministic when a
+ *    token turns up in several queries.
+ *
+ * 2. SAME TICKER, DIFFERENT CONTRACTS → keep the one with the LARGEST
+ *    MARKET CAP. DexScreener matches on symbol and every popular ticker
+ *    has impostors: a "TWT" worth $1.59M beside the real Trust Wallet at
+ *    $191M, a "DEGEN" at $499K beside the real one at $37.5M, a
+ *    "Sol换Bonk" beside BONK. On a top-tokens board the user means the
+ *    famous one, every time.
+ *
+ *    TRADEOFF, stated plainly: this can drop a genuinely different token
+ *    that happens to share a ticker with a bigger one. That is the right
+ *    call for a discovery board — three rows all called BONK is strictly
+ *    worse than one — but it is a real loss, not a free win. Identity in
+ *    the DB stays (chain, tokenAddress); only the board is collapsed.
+ */
+export async function fetchMarketTokens(): Promise<NormalizedToken[]> {
+  const best = new Map<string, NormalizedToken>();
+
+  const consider = (pairs: DsPair[]) => {
+    for (const pair of pairs) {
+      const t = normalize(pair);
+      if (!t) continue;
+      const key = `${t.chain}:${t.tokenAddress}`;
+      const prev = best.get(key);
+      if (!prev || (t.liquidityUsd ?? 0) > (prev.liquidityUsd ?? 0)) {
+        best.set(key, t);
+      }
+    }
+  };
+
+  // 1. Trending — real movement, refreshed by the vendor continuously.
+  const trending = await trendingAddresses();
+  for (const [, addresses] of trending) {
+    consider(await pairsForTokens(addresses));
+    await sleep(REQUEST_SPACING_MS);
+  }
+
+  // 2. Seed queries — depth and guaranteed per-chain coverage, so a quiet
+  //    trending board never leaves Base or BNB empty.
+  for (const chain of CHAINS) {
+    for (const query of SEED_QUERIES[chain]) {
+      consider(await search(query));
+      await sleep(REQUEST_SPACING_MS);
+    }
+  }
+
+  // Level 2 — collapse by ticker, largest market cap wins. Symbols are
+  // compared case-insensitively ("Bonk" and "BONK" were separate rows).
+  const byTicker = new Map<string, NormalizedToken>();
+  for (const t of best.values()) {
+    const key = `${t.chain}:${t.symbol.toUpperCase()}`;
+    const prev = byTicker.get(key);
+    if (!prev) {
+      byTicker.set(key, t);
+      continue;
+    }
+    const a = t.marketCapUsd ?? -1;
+    const b = prev.marketCapUsd ?? -1;
+    // Market cap decides; liquidity breaks a tie (or an unpriced pair).
+    if (a > b || (a === b && (t.liquidityUsd ?? 0) > (prev.liquidityUsd ?? 0))) {
+      byTicker.set(key, t);
+    }
+  }
+
+  return [...byTicker.values()];
+}

@@ -1,58 +1,77 @@
 "use client";
 
 // useWorkspaceTokens — ONE fetch + ONE poller shared by every panel in the
-// center dock, no matter how many panels are showing a token list.
+// center dock, however many panels are showing a token list.
 //
-// This is the whole reason the store is module-scoped rather than a hook
-// with its own useState/useEffect: the workspace can put up to four panels
-// on screen, and a naive per-panel fetch would quadruple the load on
-// /api/launchpad/newest for data that is identical in every panel. The
-// UnreadBadge poller uses the same shape (module state + subscriber set +
-// refcount), so this is the house pattern, not a new one.
+// SOURCE (founder 2026-08-27): REAL multi-chain market data from
+// /api/market-tokens, which serves the MarketToken table the DexScreener
+// sync sweep materializes. Solana + Base + BNB, real price / market cap /
+// 24h volume / 24h change / liquidity.
 //
-// DATA: GET /api/launchpad/newest — real TokenLaunch rows, createdAt desc,
-// with the real creatorUsername / creatorAvatarUrl / creatorLive / bondPct
-// columns that route adds. Same source the Creators tab already used, so
-// the click path into the right-side dock is unchanged.
+// FIXTURE FALLBACK (founder-requested): when the API is unreachable or has
+// no rows, the board falls back to the existing FAKE_SIGMA_LAUNCHES so the
+// tab is never a blank rectangle while the sweep is down. Every fallback
+// row carries `sample: true` and the UI LABELS it — a fixture that looks
+// like live market data is worse than an empty panel, so the fallback is
+// always visibly a fallback.
+//
+// Module-scoped rather than per-hook: the workspace can put four panels on
+// screen and a naive per-panel fetch would quadruple upstream load for
+// data that is identical in every panel.
 
 import { useEffect, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { liveFairLaunches } from "@/components/launchpad/fakeLaunches";
-import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 
-export type WorkspaceLaunch = FakeSigmaLaunch & {
-  creatorUsername?: string | null;
-  creatorAvatarUrl?: string | null;
-  creatorLive?: boolean;
-  bondPct?: number | null;
-  features?: {
-    goldenHour: boolean;
-    bigRed: boolean;
-    tokenizedAgent: boolean;
-    cashback: boolean;
-    pairUsdc: boolean;
-  };
+export type BoardToken = {
+  /** `chain:address` — stable identity across chains. */
+  key: string;
+  chain: string;
+  chainLabel: string;
+  tokenAddress: string;
+  symbol: string;
+  name: string;
+  imageUrl: string | null;
+  /** The pair page on the source DEX aggregator. */
+  dexUrl: string | null;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  volume24hUsd: number | null;
+  liquidityUsd: number | null;
+  change24hPct: number | null;
+  /** Came from the fixture fallback, NOT from live market data. */
+  sample: boolean;
 };
 
 export type TokensSnapshot = {
-  rows: WorkspaceLaunch[];
-  /** true until the first response lands (success OR failure). */
+  rows: BoardToken[];
   loading: boolean;
-  /** The last attempt failed. Rows may still be populated from before. */
+  /** The last fetch failed. Rows may still be populated from before. */
   failed: boolean;
-  /** A response has landed at least once — distinguishes "empty" from "not
-   *  asked yet", which is what the honest empty state hangs off. */
+  /** A response has landed at least once. */
   loaded: boolean;
+  /** Rows are fixtures, not live data. Drives the "Sample data" banner. */
+  usingFallback: boolean;
+  /** Live rows exist but the sync sweep has gone quiet. */
+  stale: boolean;
+  syncedAt: string | null;
 };
 
-const LIMIT = 60;
 const POLL_MS = 30_000;
+
+const CHAIN_LABEL: Record<string, string> = {
+  solana: "Solana",
+  base: "Base",
+  bsc: "BNB",
+};
 
 let snapshot: TokensSnapshot = {
   rows: [],
   loading: true,
   failed: false,
   loaded: false,
+  usingFallback: false,
+  stale: false,
+  syncedAt: null,
 };
 
 const subscribers = new Set<(s: TokensSnapshot) => void>();
@@ -64,48 +83,116 @@ function emit(next: Partial<TokensSnapshot>) {
   subscribers.forEach((fn) => fn(snapshot));
 }
 
-/** DEMO_MODE-gated fixtures, matching the Creators tab's existing rule:
- *  with the flag off, an empty table renders the honest empty state rather
- *  than invented tokens. */
-function demoRows(): WorkspaceLaunch[] {
-  if (!DEMO_MODE) return [];
-  return liveFairLaunches()
-    .slice()
-    .sort(
-      (a, b) =>
-        new Date(b.launchedAt).getTime() - new Date(a.launchedAt).getTime()
-    )
-    .slice(0, LIMIT);
+/** The fixture fallback, mapped into the board shape and MARKED. It is
+ *  never silently mixed with live rows — the sweep either supplied the
+ *  whole board or none of it. */
+function fallbackRows(): BoardToken[] {
+  return liveFairLaunches().map((l) => ({
+    key: `sample:${l.mint}`,
+    chain: l.chain ?? "solana",
+    chainLabel: CHAIN_LABEL[l.chain ?? "solana"] ?? "Solana",
+    tokenAddress: l.mint,
+    symbol: l.ticker,
+    name: l.name,
+    imageUrl: l.logoUrl ?? null,
+    dexUrl: null,
+    priceUsd: l.priceUsd ?? null,
+    marketCapUsd: l.marketCapUsd ?? null,
+    volume24hUsd: l.volumeUsd24h ?? null,
+    liquidityUsd: null,
+    change24hPct: l.change24h ?? null,
+    sample: true,
+  }));
 }
+
+type ApiToken = {
+  chain: string;
+  tokenAddress: string;
+  symbol: string;
+  name: string;
+  imageUrl: string | null;
+  dexUrl: string | null;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  volume24hUsd: number | null;
+  liquidityUsd: number | null;
+  change24hPct: number | null;
+};
 
 async function load() {
   if (inFlight) return;
   inFlight = true;
   emit({ loading: true });
   try {
-    const res = await fetch(`/api/launchpad/newest?limit=${LIMIT}`, {
+    const res = await fetch("/api/market-tokens?limit=120", {
       cache: "no-store",
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as {
-      launches?: WorkspaceLaunch[];
+      tokens?: ApiToken[];
+      stale?: boolean;
+      syncedAt?: string | null;
       error?: string;
     };
-    // The route degrades to 200 + { error } rather than 500ing the feed.
-    // That is a LOAD FAILURE, not "no launches exist" — conflating them
-    // would print an honest-looking empty state over a broken backend.
     if (data.error) throw new Error(data.error);
-    const next = Array.isArray(data.launches) ? data.launches : [];
+
+    const rows = (data.tokens ?? []).map<BoardToken>((t) => ({
+      key: `${t.chain}:${t.tokenAddress}`,
+      chain: t.chain,
+      chainLabel: CHAIN_LABEL[t.chain] ?? t.chain,
+      tokenAddress: t.tokenAddress,
+      symbol: t.symbol,
+      name: t.name,
+      imageUrl: t.imageUrl,
+      dexUrl: t.dexUrl,
+      priceUsd: t.priceUsd,
+      marketCapUsd: t.marketCapUsd,
+      volume24hUsd: t.volume24hUsd,
+      liquidityUsd: t.liquidityUsd,
+      change24hPct: t.change24hPct,
+      sample: false,
+    }));
+
+    if (rows.length === 0) {
+      // No live rows yet (sweep never ran, or it is down). Show the
+      // labelled fixtures rather than an empty tab.
+      emit({
+        rows: fallbackRows(),
+        usingFallback: true,
+        stale: true,
+        failed: false,
+        loaded: true,
+        loading: false,
+        syncedAt: null,
+      });
+      return;
+    }
+
     emit({
-      rows: next.length === 0 ? demoRows() : next,
+      rows,
+      usingFallback: false,
+      stale: !!data.stale,
+      syncedAt: data.syncedAt ?? null,
       failed: false,
       loaded: true,
       loading: false,
     });
   } catch (err) {
-    console.error("[creators workspace] token load failed:", err);
-    // A failed POLL must never blank a populated list.
-    emit({ failed: true, loading: false });
+    console.error("[creators workspace] market tokens load failed:", err);
+    // A failed POLL must never blank a populated board. Only fall back to
+    // fixtures if we have nothing at all to show.
+    if (snapshot.rows.length === 0) {
+      emit({
+        rows: fallbackRows(),
+        usingFallback: true,
+        stale: true,
+        failed: true,
+        loaded: true,
+        loading: false,
+      });
+    } else {
+      emit({ failed: true, loading: false });
+    }
   } finally {
     inFlight = false;
   }
@@ -119,8 +206,6 @@ function start() {
   if (timer !== null) return;
   void load();
   timer = window.setInterval(() => {
-    // A hidden tab shouldn't hammer the route; the visibilitychange
-    // listener refetches the moment it comes back.
     if (document.hidden) return;
     void load();
   }, POLL_MS);
@@ -134,11 +219,8 @@ function stop() {
   document.removeEventListener("visibilitychange", onVisible);
 }
 
-/** Subscribe to the shared token snapshot. The poller runs only while at
- *  least one panel is mounted. */
 export function useWorkspaceTokens(): TokensSnapshot & { reload: () => void } {
   const [state, setState] = useState<TokensSnapshot>(snapshot);
-
   useEffect(() => {
     subscribers.add(setState);
     setState(snapshot);
@@ -148,6 +230,5 @@ export function useWorkspaceTokens(): TokensSnapshot & { reload: () => void } {
       if (subscribers.size === 0) stop();
     };
   }, []);
-
   return { ...state, reload: () => void load() };
 }

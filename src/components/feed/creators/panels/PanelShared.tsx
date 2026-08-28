@@ -5,7 +5,7 @@
 // different ways of saying "nothing here" or "this didn't load".
 
 import type { ReactNode } from "react";
-import { RotateCw } from "lucide-react";
+import { RotateCw, FlaskConical, Clock } from "lucide-react";
 
 export function PanelEmpty({
   icon,
@@ -48,6 +48,54 @@ export function PanelNotice({
   return (
     <div className="mx-1 mb-1 flex items-center justify-between gap-2 rounded-lg border border-ink-700/70 bg-ink-900 px-2.5 py-1.5">
       <span className="text-[11px] text-ink-400">{children}</span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-ink-200 transition hover:text-white focus:outline-none focus-visible:underline"
+        >
+          <RotateCw size={11} />
+          Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Shown ABOVE fixture rows. The founder asked for fixtures as a fallback
+ *  when the market API is down; this banner is the condition on that —
+ *  sample numbers that look like live market data are worse than an empty
+ *  panel, so the fallback always announces itself. */
+export function SampleDataBanner({ onRetry }: { onRetry?: () => void }) {
+  return (
+    <div className="mx-1 mb-1 flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-2.5 py-1.5">
+      <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+        <FlaskConical size={11} />
+        Sample data — market feed unavailable
+      </span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-bold text-amber-200 transition hover:text-white focus:outline-none focus-visible:underline"
+        >
+          <RotateCw size={11} />
+          Retry
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Live rows, but the sync sweep has gone quiet. The figures are real and
+ *  were true at `syncedAt` — saying nothing would present them as current. */
+export function StaleBanner({ onRetry }: { onRetry?: () => void }) {
+  return (
+    <div className="mx-1 mb-1 flex items-center justify-between gap-2 rounded-lg border border-ink-700/70 bg-ink-900 px-2.5 py-1.5">
+      <span className="flex items-center gap-1.5 text-[11px] text-ink-400">
+        <Clock size={11} />
+        Prices may be delayed
+      </span>
       {onRetry && (
         <button
           type="button"
