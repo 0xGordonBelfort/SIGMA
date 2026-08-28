@@ -16,8 +16,8 @@
 
 import { prisma } from "@/lib/prisma";
 import {
+  boardRuleViolation,
   fetchMarketTokens,
-  MAX_LIQUIDITY_TO_MCAP,
   type NormalizedToken,
 } from "./dexscreener";
 
@@ -125,18 +125,23 @@ export async function runMarketTokenSync(now = new Date()): Promise<SyncResult> 
           symbol: true,
           marketCapUsd: true,
           liquidityUsd: true,
+          volume24hUsd: true,
         },
       });
 
       const doomed = new Set<string>();
 
-      // (a) LP/pool signature.
+      // (a) Every board rule, from the SAME predicate ingest uses —
+      //     stablecoins, implausible caps, LP tokens, dormant pools,
+      //     thin liquidity.
       for (const r of all) {
-        const mc = r.marketCapUsd === null ? null : Number(r.marketCapUsd);
-        const liq = r.liquidityUsd === null ? null : Number(r.liquidityUsd);
-        if (mc !== null && mc > 0 && liq !== null && liq / mc > MAX_LIQUIDITY_TO_MCAP) {
-          doomed.add(r.id);
-        }
+        const violation = boardRuleViolation({
+          symbol: r.symbol,
+          marketCapUsd: r.marketCapUsd === null ? null : Number(r.marketCapUsd),
+          liquidityUsd: r.liquidityUsd === null ? null : Number(r.liquidityUsd),
+          volume24hUsd: r.volume24hUsd === null ? null : Number(r.volume24hUsd),
+        });
+        if (violation) doomed.add(r.id);
       }
 
       // (b) One contract per ticker — largest market cap wins, among the

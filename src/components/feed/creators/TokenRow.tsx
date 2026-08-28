@@ -44,6 +44,8 @@ const CHAIN_TONE: Record<string, string> = {
   solana: "border-violet-400/30 text-violet-300",
   base: "border-blue-400/30 text-blue-300",
   bsc: "border-amber-400/30 text-amber-300",
+  ethereum: "border-indigo-400/30 text-indigo-300",
+  hyperevm: "border-teal-400/30 text-teal-300",
 };
 
 /** Token art. External tokens carry a vendor image URL; when it is absent

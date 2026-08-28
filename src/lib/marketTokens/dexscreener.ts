@@ -11,7 +11,17 @@
 
 /** DexScreener's own chain slugs. Stored verbatim on MarketToken.chain so
  *  adding a chain is a config change, not a migration. */
-export const CHAINS = ["solana", "base", "bsc"] as const;
+// ⚠️ THESE ARE DEXSCREENER'S SLUGS, NOT OUR SigmaChain KEYS. Hyperliquid's
+// EVM is "hyperevm" here (verified against the live API — "hyperliquid"
+// returns nothing), while our wallet registry calls the chain
+// "hyperliquid". Never assume the two vocabularies agree; map explicitly.
+export const CHAINS = [
+  "solana",
+  "base",
+  "bsc",
+  "ethereum",
+  "hyperevm",
+] as const;
 export type Chain = (typeof CHAINS)[number];
 
 /** Human labels for the UI's chain filter. */
@@ -19,6 +29,8 @@ export const CHAIN_LABEL: Record<Chain, string> = {
   solana: "Solana",
   base: "Base",
   bsc: "BNB",
+  ethereum: "Ethereum",
+  hyperevm: "Hyperliquid",
 };
 
 const API = "https://api.dexscreener.com";
@@ -51,6 +63,49 @@ export const MIN_LIQUIDITY_USD = 25_000;
  *  leaves genuinely liquid small caps alone. */
 export const MAX_LIQUIDITY_TO_MCAP = 0.9;
 
+/** ⚠️ VENDOR-ERROR CEILING.
+ *
+ *  DexScreener computes market cap from a token's reported supply, and on
+ *  newer chains that supply is sometimes nonsense. Observed live on
+ *  HyperEVM: "UBTC" at a $1,680,287,259,793 market cap — $1.68 TRILLION,
+ *  about the whole of Bitcoin — on $7M of liquidity. No real asset is
+ *  above this line, so a figure that crosses it is a data fault, not a
+ *  discovery. Rejecting beats printing it. */
+export const MAX_PLAUSIBLE_MCAP_USD = 3e12;
+
+/** ⚠️ THE GUARD THAT ACTUALLY CATCHES A BAD SUPPLY FIGURE.
+ *
+ *  An absolute ceiling is not enough: HyperEVM's "UBTC" reports
+ *  $1,680,287,259,793 — enormous, but still UNDER a $3T bar, so it sailed
+ *  through. What gives it away is the RATIO to its own market: a $1.68T
+ *  cap sitting on $6.9M of liquidity is 241,082×.
+ *
+ *  Measured against real assets on this board:
+ *      PEPE      55×
+ *      LINK     831×
+ *      BONK   1,805×
+ *      UBTC 241,082×   ← the outlier
+ *
+ *  25,000× leaves an order of magnitude of headroom over the thinnest
+ *  legitimate row observed while still rejecting a figure that is off by
+ *  two orders. A token whose cap implies a market this far from its only
+ *  pool is a supply bug, not a discovery. */
+export const MAX_MCAP_TO_LIQUIDITY = 25_000;
+
+/** A token nobody traded today is not a live market. Rows with no 24h
+ *  flow are pools sitting dormant — observed live: a bridged "JUP" on
+ *  Ethereum with $954M of liquidity and ZERO 24h volume. */
+export const MIN_VOLUME_24H_USD = 1_000;
+
+/** Stablecoins are not discovery. They dominate every ordering (USDC's
+ *  GLOBAL market cap gets reported against a per-chain contract — $73B on
+ *  HyperEVM), and this board is for memes and other tokens. Matched on
+ *  symbol because that is what the vendor gives us consistently. */
+const STABLE_SYMBOLS = new Set([
+  "USDC", "USDT", "USDT0", "DAI", "FDUSD", "TUSD", "USDE", "SUSDE",
+  "FEUSD", "USDB", "USDD", "PYUSD", "BUSD", "LUSD", "FRAX", "USDS",
+]);
+
 /** Vendor courtesy — the documented search limit is ~300 req/min. */
 const REQUEST_SPACING_MS = 250;
 
@@ -68,6 +123,14 @@ const SEED_QUERIES: Record<Chain, string[]> = {
   solana: ["SOL/USDC", "BONK", "WIF", "JUP", "RAY", "PYTH", "POPCAT", "JTO"],
   base: ["WETH/USDC", "AERO", "BRETT", "DEGEN", "TOSHI", "cbBTC"],
   bsc: ["WBNB/USDT", "CAKE", "FLOKI", "TWT", "BNB/BUSD"],
+  ethereum: ["WETH/USDC", "PEPE", "SHIB", "LINK", "UNI", "MOG"],
+  // HyperEVM's venues are its own (prjx / hyperswap / kittenswap / ramses),
+  // so the majors here are HYPE and the bridged stables rather than the
+  // usual WETH pairs.
+  // Seeded off HYPE and HyperEVM's own venues rather than stablecoins —
+  // an earlier list of USDC/USDT0/feUSD returned nothing but stables,
+  // which this board now rejects outright.
+  hyperevm: ["HYPE/USDC", "HYPE", "PURR", "hyperRAM", "xHYPE"],
 };
 
 /* ── Vendor response shapes (only the fields we consume) ──────────── */
@@ -107,6 +170,37 @@ export type NormalizedToken = {
   liquidityUsd: number | null;
   change24hPct: number | null;
 };
+
+/**
+ * THE single definition of "does this row belong on the board".
+ *
+ * Exported so the sync sweep can re-apply it to ALREADY-STORED rows, not
+ * just to incoming ones. That distinction is load-bearing: the first
+ * version of these guards screened only new fetches, and every bad row a
+ * previous run had written stayed on the board indefinitely, because its
+ * ticker had no winner in later runs to displace it.
+ *
+ * Returns a reason string when the row must go, or null when it may stay.
+ */
+export function boardRuleViolation(row: {
+  symbol: string;
+  marketCapUsd: number | null;
+  liquidityUsd: number | null;
+  volume24hUsd: number | null;
+}): string | null {
+  const { symbol, marketCapUsd: mc, liquidityUsd: liq, volume24hUsd: vol } = row;
+  if (STABLE_SYMBOLS.has(symbol.toUpperCase())) return "stablecoin";
+  if (mc !== null && mc > MAX_PLAUSIBLE_MCAP_USD) return "implausible-mcap";
+  if (mc !== null && mc > 0 && liq !== null && liq / mc > MAX_LIQUIDITY_TO_MCAP) {
+    return "lp-token";
+  }
+  if (mc !== null && liq !== null && liq > 0 && mc / liq > MAX_MCAP_TO_LIQUIDITY) {
+    return "implausible-mcap-vs-liquidity";
+  }
+  if (vol === null || vol < MIN_VOLUME_24H_USD) return "dormant";
+  if (liq === null || liq < MIN_LIQUIDITY_USD) return "thin-liquidity";
+  return null;
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -165,6 +259,21 @@ function normalize(pair: DsPair): NormalizedToken | null {
   if (marketCap !== null && marketCap > 0 && liquidityUsd / marketCap > MAX_LIQUIDITY_TO_MCAP) {
     return null;
   }
+  // Vendor supply errors — see MAX_PLAUSIBLE_MCAP_USD / MAX_MCAP_TO_LIQUIDITY.
+  if (marketCap !== null && marketCap > MAX_PLAUSIBLE_MCAP_USD) return null;
+  if (
+    marketCap !== null &&
+    liquidityUsd > 0 &&
+    marketCap / liquidityUsd > MAX_MCAP_TO_LIQUIDITY
+  ) {
+    return null;
+  }
+
+  // Dormant pools — see MIN_VOLUME_24H_USD.
+  const volume24hUsd = num(pair.volume?.h24);
+  if (volume24hUsd === null || volume24hUsd < MIN_VOLUME_24H_USD) return null;
+
+  if (STABLE_SYMBOLS.has(symbol.toUpperCase())) return null;
 
   return {
     chain,
@@ -178,7 +287,7 @@ function normalize(pair: DsPair): NormalizedToken | null {
     priceUsd: num(pair.priceUsd),
     marketCapUsd: marketCap,
     fdvUsd: num(pair.fdv),
-    volume24hUsd: num(pair.volume?.h24),
+    volume24hUsd,
     liquidityUsd,
     change24hPct: signed(pair.priceChange?.h24),
   };
