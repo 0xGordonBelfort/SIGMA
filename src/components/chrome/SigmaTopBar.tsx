@@ -307,11 +307,25 @@ function WalletDropdown() {
   // See PortfolioPanel: the USD leg is a LEDGER balance, not a devnet token
   // read. This is the balance bubble shown on every page.
   const topBarLedger = useLedgerBalance();
+  // ── A FAILED LEDGER READ IS NOT A ZERO BALANCE ──
+  // This coerced to 0 while the guard below checked only solBalance and
+  // solUsd, so usdTotal stayed NON-null and the bubble — which is on every
+  // page — confidently rendered the SOL leg alone. A user with $4,000 in the
+  // ledger and 0.5 SOL saw "$100" after one 500 from /api/ledger/balance, and
+  // the dropdown repeated it under the literal label "Available". No error
+  // state, persisting until the bar remounted.
+  //
+  // useLedgerBalance also returns null with error === null on a 401, so a
+  // stale session produced the same confident wrong number.
+  //
+  // Null-propagating instead makes the existing "—" branches in usdLabel and
+  // usdFull fire, which is the rule PrimaryWalletCard states verbatim: fail
+  // closed, never a false figure.
   const topBarLedgerUsd = topBarLedger.balance
     ? microUsdToDisplay(topBarLedger.balance.available)
-    : 0;
+    : null;
   const usdTotal =
-    wallet.solBalance != null && solUsd != null
+    wallet.solBalance != null && solUsd != null && topBarLedgerUsd != null
       ? wallet.solBalance * solUsd + topBarLedgerUsd
       : null;
   const usdLabel =

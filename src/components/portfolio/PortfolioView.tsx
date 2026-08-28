@@ -77,7 +77,24 @@ export function PortfolioView({
   // Value SOL at the LIVE oracle price; fall back to the demo reference only
   // when the oracle is unreachable (never price a real balance at the fake
   // $152 that lib/portfolio/demo.ts carries for its sample figures).
-  const solUsd = livePrice ?? data.solUsd;
+  // ⚠️ NEVER `livePrice ?? data.solUsd` ON THE LIVE PATH.
+  // `data` is NOT sample-only — portfolio/page.tsx always passes
+  // getPortfolioDemo(), which carries solUsd: 152 under BOTH flag states. And
+  // /api/oracle/sol-usd answers {usd:null} with HTTP 200 and s-maxage=60 on an
+  // upstream 429, so every client holds null for the whole window. The old
+  // fallback therefore priced a REAL balance at the fake $152 — hero,
+  // allocation ring and Collectibles floor — with no "Preview data" chip,
+  // because viewData.demo is false on the real path. A user could then share
+  // that fabricated net worth to their timeline from the hero ⋯ menu.
+  //
+  // The comment that used to sit here said "never price a real balance at the
+  // fake $152" while the line below it did exactly that. Every sibling
+  // consumer of this hook already fails closed (WithdrawModal:217,
+  // SigmaWalletSection:202, DiamondHero:218); this was the outlier.
+  //
+  // null now propagates to liquidUsd -> total, and the render sites fall to the
+  // "—" the USD-first rule requires. The sample path keeps data.solUsd.
+  const solUsd = livePrice;
 
   // A wallet that is ready but EMPTY (the usual case on a dev cluster) reports
   // 0.00 SOL / 0 USDC. With the flag off that zero is the truth and is shown.
@@ -119,9 +136,11 @@ export function PortfolioView({
   // computed at that same reference, so mixing a live SOL price into one leg
   // moved the hero by tens of thousands while nothing else budged. Flag off, the
   // sample keeps using the live price exactly as before.
-  const sampleSolUsd = DEMO_MODE ? data.solUsd : solUsd;
-  const liquidUsd = live
-    ? wallet.solBalance! * solUsd + ledgerUsd
+  const sampleSolUsd = DEMO_MODE ? data.solUsd : (solUsd ?? data.solUsd);
+  const liquidUsd: number | null = live
+    ? solUsd != null
+      ? wallet.solBalance! * solUsd + ledgerUsd
+      : null
     : data.liquid.solAmount * sampleSolUsd + data.liquid.usdcUsd;
 
   // Real read layers for the connected wallet (null = not loaded yet → demo
@@ -273,7 +292,12 @@ export function PortfolioView({
   // is neither, and the sample path is also what a failed devnet SOL read falls
   // back to.
   const positionsTerm = live ? positionsUsd : 0;
-  const total = liquidUsd + tokensUsd + lpUsd + diamondsUsd + positionsTerm;
+  // Unknown SOL price -> unknown net worth. Better an em dash than a number
+  // that is wrong by the whole SOL leg.
+  const total: number | null =
+    liquidUsd == null
+      ? null
+      : liquidUsd + tokensUsd + lpUsd + diamondsUsd + positionsTerm;
 
   // ── WHAT THIS NUMBER IS NOT ──
   // The headline claims to be net worth, so anything it silently omits has to be
@@ -299,6 +323,9 @@ export function PortfolioView({
     // headline without a word. It is the most likely real failure of the three.
     incomplete.push("your USD balance — your session may have expired");
   }
+  if (live && solUsd == null) {
+    incomplete.push("the live SOL price, which couldn't be loaded");
+  }
   if (live && unvaluedPositions > 0) {
     incomplete.push(
       `${unvaluedPositions} position${unvaluedPositions === 1 ? "" : "s"} we couldn't value`
@@ -308,7 +335,7 @@ export function PortfolioView({
   // Allocation segments (percent of net worth), legend order.
   const segments = [
     { key: "tokens" as const, label: "Tokens", usd: tokensUsd },
-    { key: "liquid" as const, label: "USD + SOL", usd: liquidUsd },
+    { key: "liquid" as const, label: "USD + SOL", usd: liquidUsd ?? 0 },
     { key: "lp" as const, label: "LP", usd: lpUsd },
     { key: "diamonds" as const, label: "Diamonds", usd: diamondsUsd },
     { key: "positions" as const, label: "Other chains", usd: positionsTerm },
@@ -316,7 +343,7 @@ export function PortfolioView({
     // A slice worth nothing is noise in a four-colour ring; drop it rather than
     // render a 0% legend entry for users who hold nothing off Solana.
     .filter((s) => s.usd > 0 || s.key !== "positions")
-    .map((s) => ({ ...s, pct: total > 0 ? (s.usd / total) * 100 : 0 }));
+    .map((s) => ({ ...s, pct: total != null && total > 0 ? (s.usd / total) * 100 : 0 }));
 
   const address = wallet.address;
   const shortAddr = address
@@ -342,7 +369,9 @@ export function PortfolioView({
   const up = (change24hPct ?? 0) >= 0;
 
   // Shareable snapshot for the hero ⋯ menu (Post / Quote / Send via DM).
-  const shareSummary = {
+  // Null when the net worth could not be computed — which is also the
+  // condition that hides the menu, so the two can never disagree.
+  const shareSummary = total == null ? null : {
     netWorthUsd: total,
     change24hPct,
     segments: segments.map((s) => ({
@@ -397,7 +426,10 @@ export function PortfolioView({
         {/* Share ⋯ — push these stats to the feed or a DM. Pinned to the
             hero's top-right, above the banner scrim. */}
         <div className="absolute right-3 top-3 z-10">
-          <PortfolioShareMenu summary={shareSummary} />
+          {/* Sharing is gated on a real total: posting a net worth we could
+              not compute is the one place this page's uncertainty would leave
+              the app and become a public claim. */}
+          {shareSummary ? <PortfolioShareMenu summary={shareSummary} /> : null}
         </div>
         <div className="relative flex flex-wrap items-start justify-between gap-6 p-5">
           <div className="min-w-0">
@@ -413,7 +445,7 @@ export function PortfolioView({
             </div>
             <div className="mt-1 flex items-baseline gap-3">
               <span className="text-[34px] font-extrabold leading-none tabular-nums text-white">
-                {formatUsd2(total)}
+                {total == null ? "\u2014" : formatUsd2(total)}
               </span>
               {change24hPct != null && (
                 <span
@@ -500,7 +532,9 @@ export function PortfolioView({
               ? "—"
               : ledger.loading
                 ? "…"
-                : formatUsd(liquidUsd)
+                : liquidUsd == null
+                  ? "\u2014"
+                  : formatUsd(liquidUsd)
           }
           sub={
             ledger.error ? "balance unavailable — retrying" : "spendable now"
@@ -530,7 +564,11 @@ export function PortfolioView({
         <KpiTile
           label="Collectibles"
           value={`${viewData.collectibles.length} NFTs`}
-          sub={`floor ${formatUsd(viewData.collectiblesFloorSol * solUsd)}`}
+          sub={
+            solUsd == null
+              ? "floor \u2014"
+              : `floor ${formatUsd(viewData.collectiblesFloorSol * solUsd)}`
+          }
           subClass="text-amber-400"
         />
       </div>
