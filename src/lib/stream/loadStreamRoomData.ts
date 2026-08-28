@@ -14,6 +14,7 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import type { FakePumpFunToken } from "@/lib/fake-pumpfun-tokens";
 import type { StreamRoomProps } from "@/components/stream/StreamRoom";
+import { checkStreamAccess } from "@/lib/streams/access";
 
 // Find the launch a synthesized live id belongs to. Matches the
 // canonical `activeStreamId` (e.g. "sigma-live-goat") OR a derived
@@ -158,6 +159,19 @@ export async function loadStreamRoomData(
   }
   if (!stream) return null;
 
+  // ── THE SAME ROOM GATE THE API ROUTES RUN ──
+  // Being signed in is not membership. Only `if (!user) return null` stood
+  // here, so any authenticated user who knew a private room's id — and GET
+  // /api/streams lists LIVE rooms ungated — got its room-private data
+  // server-rendered into the page source, even though /requests 403s them and
+  // GET /api/streams/[id] returns an empty speakRequests array.
+  //
+  // Also reachable as a POST endpoint, not just a page load: the "use server"
+  // getEmbeddedStreamRoomData(id, …) in components/stream/embeddedLiveActions.ts
+  // calls straight into here.
+  const access = await checkStreamAccess(id, user);
+  if (!access.ok) return null;
+
   const isHost =
     stream.creatorId === user.id ||
     stream.hosts.some((h) => h.userId === user.id);
@@ -202,20 +216,35 @@ export async function loadStreamRoomData(
         ]
       : realHosts;
 
-  const initialPendingInvites = stream.coHostInvites.map((i) => ({
-    id: i.id,
-    userId: i.invitedUser.id,
-    username: i.invitedUser.username,
-    displayName: i.invitedUser.displayName,
-    avatarUrl: i.invitedUser.avatarUrl,
-  }));
+  // ── THESE TWO ARE THE HOST'S MODERATION QUEUE ──
+  // Unscoped, they put every PENDING requester's id/username/displayName/
+  // avatar and every unanswered co-host invitee into the RSC flight payload
+  // for ANY viewer. In a requestAccessRequired room those PENDING rows ARE the
+  // pending access requests — who is trying to get into a private space.
+  //
+  // Scoped to match what GET /api/streams/[id] already returns: the full
+  // rosters for a host, and only your own row otherwise. No UI change —
+  // AudioSpaceLayout.refetch() already replaces this state with the filtered
+  // rows on its first poll, so this only aligns the SSR seed with what the
+  // client converges to a moment later.
+  const initialPendingInvites = stream.coHostInvites
+    .filter((i) => isHost || i.invitedUser.id === user.id)
+    .map((i) => ({
+      id: i.id,
+      userId: i.invitedUser.id,
+      username: i.invitedUser.username,
+      displayName: i.invitedUser.displayName,
+      avatarUrl: i.invitedUser.avatarUrl,
+    }));
 
-  const initialSpeakRequests = stream.speakRequests.map((r) => ({
-    id: r.id,
-    kind: r.kind as "HAND" | "SPEAK",
-    user: r.user,
-    isMine: r.userId === user.id,
-  }));
+  const initialSpeakRequests = stream.speakRequests
+    .filter((r) => isHost || r.userId === user.id)
+    .map((r) => ({
+      id: r.id,
+      kind: r.kind as "HAND" | "SPEAK",
+      user: r.user,
+      isMine: r.userId === user.id,
+    }));
 
   const initialPinnedState = parsePinnedState(
     (stream as any).pinnedState ?? null
