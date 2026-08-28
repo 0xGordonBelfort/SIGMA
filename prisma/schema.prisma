@@ -1382,7 +1382,7 @@ model Alert {
   direction AlertDirection
   // USD for PRICE/MARKET_CAP, percent for CHANGE_24H. Decimal(20,12)
   // matches TokenLaunch.lastPriceUsd so a sub-cent threshold survives.
-  threshold Decimal          @db.Decimal(20, 12)
+  threshold Decimal        @db.Decimal(20, 12)
 
   status         AlertStatus @default(ARMED)
   // The value that actually tripped it — stored so the notification can
@@ -3594,6 +3594,15 @@ enum LedgerTransferStatus {
 /// `balanceMicroUsd` is a CACHE of SUM(debits) - SUM(credits) over this
 /// account's entries. It is only ever moved by the atomic guarded UPDATE in
 /// src/lib/ledger/postTransfer.ts — never by a read-then-write.
+/// ⚠️ `ownerId` HAS NO FOREIGN KEY, while Wallet.userId is ON DELETE CASCADE.
+/// Deleting a funded user therefore destroys the deposit-address rows and
+/// LEAVES the USER_AVAILABLE / EXTERNAL_WORLD legs standing. checkCustody
+/// builds its address list from wallet rows, so the funded address stops being
+/// read while LedgerChainCustody still reports the believed amount — a
+/// permanent CRITICAL SHORTFALL alarm and a permanently 503 reconcile endpoint,
+/// for a benign cause. The absent FK is intentional (the ledger must outlive
+/// its subject for audit), so the protection is a pre-flight balance check in
+/// /api/me/delete, NOT a cascade.
 model LedgerAccount {
   id        String            @id @default(cuid())
   ownerType LedgerOwnerType
@@ -3937,7 +3946,27 @@ enum WithdrawalState {
 /// as an unattributable reconciler shortfall. Routing the exit through here is
 /// what makes the outflow observable.
 model Withdrawal {
-  id     String          @id @default(cuid())
+  id String @id @default(cuid())
+
+  /// ⚠️ THIS COLUMN HAS AN `ON DELETE RESTRICT` FOREIGN KEY THAT PRISMA CANNOT
+  /// SEE. It is declared only in prisma/sql/006-withdrawals.sql:135
+  /// ("Withdrawal_userId_fkey"), so nothing in this file reveals that deleting
+  /// a User with withdrawal history fails with Postgres 23503.
+  ///
+  /// That invisibility already cost something: /api/me/delete enumerated the
+  /// restrict relations VISIBLE HERE, cancelled the user's Stripe subscription
+  /// first, and then rolled back on the delete — leaving the account alive with
+  /// its billing destroyed and no refund path, deterministically on every
+  /// retry. It now pre-flights `withdrawal.count` before touching Stripe.
+  ///
+  /// Deliberately documented rather than declared as a relation: adding one
+  /// changes the relation graph, and `prisma db push` in this repo would drop
+  /// the hand-written constraint it is meant to describe. If it is ever
+  /// declared, it must be `onDelete: Restrict` to match the SQL exactly.
+  ///
+  /// ⚠️ Its sibling CrossChainIntent.userId has NO foreign key at all, so the
+  /// same event silently ORPHANS there instead of failing. Two money tables,
+  /// opposite behaviour, neither stated in this file until now.
   userId String
   state  WithdrawalState @default(SIGNING)
 
@@ -4148,9 +4177,9 @@ model MarketToken {
   // Shorter performance windows. DexScreener returns all four; storing
   // them means the screener's 5m/1h/6h columns are REAL rather than
   // seeded from a ticker hash like the fixture board's were.
-  change5mPct  Decimal? @db.Decimal(10, 4)
-  change1hPct  Decimal? @db.Decimal(10, 4)
-  change6hPct  Decimal? @db.Decimal(10, 4)
+  change5mPct Decimal? @db.Decimal(10, 4)
+  change1hPct Decimal? @db.Decimal(10, 4)
+  change6hPct Decimal? @db.Decimal(10, 4)
 
   // 24h transaction count (buys + sells) — drives the screener's TXNS
   // column. Nullable: a pair the vendor has no tape for prints an em dash.

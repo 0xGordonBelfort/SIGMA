@@ -26,6 +26,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { userBalances } from "@/lib/ledger/accounts";
 
 const BodySchema = z.object({
   // Must equal the current username — typed confirmation gate.
@@ -59,6 +60,68 @@ export async function POST(req: Request) {
   if (pendingScans > 0) {
     return NextResponse.json(
       { error: "VAULT_SCAN_IN_PROGRESS" },
+      { status: 409 }
+    );
+  }
+
+  // ── THE USD LEDGER MUST BE EMPTY, AND THE CHECK MUST PRECEDE STRIPE ──
+  // LedgerAccount.ownerId has NO foreign key, while Wallet.userId is ON DELETE
+  // CASCADE. So deleting a funded user destroys the deposit-address rows and
+  // leaves the USER_AVAILABLE and EXTERNAL_WORLD legs standing.
+  //
+  // checkCustody (src/lib/ledger/reconcile.ts) builds its address list from
+  // wallet rows, so the funded address stops being read while
+  // LedgerChainCustody still reports the believed amount. The divergence then
+  // exceeds CUSTODY_EPSILON_MICRO_USD on every pass, FOREVER: a CRITICAL
+  // SHORTFALL alarm, /api/ledger/reconcile permanently 503, and the
+  // intent-watcher printing its incident banner. The one alarm that means
+  // "double credit, missed reversal, or theft" is left permanently on for a
+  // benign cause — which is worse than no alarm, because the real one can no
+  // longer be seen.
+  //
+  // Deliberately NOT fixed by zeroing or deleting LedgerAccount rows: that
+  // destroys the audit trail this ledger exists to keep, and this engagement
+  // forbids deleting records besides. The user withdraws first.
+  const balances = await userBalances(user.id);
+  if (balances.available !== 0n || balances.pending !== 0n || balances.locked !== 0n) {
+    return NextResponse.json(
+      {
+        error: "LEDGER_BALANCE_NONZERO",
+        detail:
+          "You still have a balance. Withdraw it first — deleting the account " +
+          "now would leave the funds unreachable.",
+      },
+      { status: 409 }
+    );
+  }
+
+  // ── AND NO WITHDRAWAL ROWS, FOR A CONSTRAINT PRISMA CANNOT SEE ──
+  // Withdrawal.userId carries ON DELETE RESTRICT, but that constraint lives
+  // only in prisma/sql/006-withdrawals.sql:135 — `schema.prisma` declares
+  // Withdrawal.userId as a bare String with no relation. So it is invisible to
+  // Prisma AND to anyone reading the schema to work out which restrict
+  // relations this route has to clear, which is exactly how it was missed.
+  //
+  // The consequence is ordered badly: step (a) below cancels the user's Stripe
+  // subscription IMMEDIATELY (not at period end), then step (b)'s
+  // `DELETE FROM "User"` hits Postgres 23503 and rolls back. The account
+  // survives with its paid subscription destroyed, no refund path, and it fails
+  // identically on every retry. Rows are never deleted anywhere in src/, so a
+  // terminal CONFIRMED withdrawal counts forever.
+  //
+  // Checked BEFORE Stripe so billing is never destroyed for a deletion that
+  // cannot succeed.
+  const withdrawalCount = await prisma.withdrawal.count({
+    where: { userId: user.id },
+  });
+  if (withdrawalCount > 0) {
+    return NextResponse.json(
+      {
+        error: "HAS_WITHDRAWALS",
+        detail:
+          "This account has withdrawal history that has to be retained. " +
+          "Contact support to close it.",
+      },
       { status: 409 }
     );
   }
