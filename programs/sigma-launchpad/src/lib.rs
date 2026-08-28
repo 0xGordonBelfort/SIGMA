@@ -551,6 +551,35 @@ pub struct InitializeConfig<'info> {
     pub config: Account<'info, Config>,
     #[account(mut)]
     pub payer: Signer<'info>,
+    // ── ONLY THE PROGRAM'S UPGRADE AUTHORITY MAY INITIALIZE THE CONFIG ──
+    //
+    // This instruction takes `authority` and `treasury` as ARGUMENTS while the
+    // sole signer was `payer`, who merely funds the rent. The Config sits at a
+    // fixed PDA ([CONFIG_SEED]) and is `init`, i.e. one-shot — so between
+    // deployment and our own init call, ANYONE could call this first and name
+    // themselves. On sigma-launchpad that hands over the authority (pause,
+    // fee changes, treasury reassignment) AND the treasury that receives every
+    // fee the program collects. A total takeover of the fee stream, needing no
+    // exploit — just being earlier.
+    //
+    // The window is small by hand and reliably winnable by a bot watching for
+    // the deploy transaction, which is exactly how this is taken on mainnet.
+    //
+    // Binding it to the BPF upgrade authority is the canonical Anchor answer
+    // and needs no new secret: whoever can upgrade the program is already
+    // trusted with strictly more power than this instruction grants.
+    // The ProgramData account is bound by its OWN derivation — it is the
+    // PDA of [program_id] under the BPF upgradeable loader — so a caller
+    // cannot substitute some other program's ProgramData on which THEY are
+    // the upgrade authority. Deriving it here is a tighter check than
+    // comparing a passed-in program account, and needs one fewer account.
+    #[account(
+        seeds = [crate::ID.as_ref()],
+        seeds::program = anchor_lang::solana_program::bpf_loader_upgradeable::ID,
+        bump,
+        constraint = program_data.upgrade_authority_address == Some(payer.key()) @ LaunchpadError::Unauthorized,
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
 }
 

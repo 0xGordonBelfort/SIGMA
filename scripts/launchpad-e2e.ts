@@ -14,6 +14,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as anchor from "@coral-xyz/anchor";
+
+/** ProgramData PDA for a program under the BPF upgradeable loader.
+ *  initialize_config now requires it: only the program's UPGRADE AUTHORITY may
+ *  set the config's authority/treasury, closing the deploy-window front-run
+ *  where anyone could call it first and name themselves. */
+const BPF_LOADER_UPGRADEABLE = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111"
+);
+function programDataAddress(programId: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [programId.toBuffer()],
+    BPF_LOADER_UPGRADEABLE
+  )[0];
+}
+
 import {
   Connection,
   Keypair,
@@ -104,13 +119,13 @@ async function main() {
   if (!(await connection.getAccountInfo(lpConfig))) {
     await launchpad.methods
       .initializeConfig(payer.publicKey, payer.publicKey, 100, 0)
-      .accounts({ config: lpConfig, payer: payer.publicKey, systemProgram: SystemProgram.programId })
+      .accounts({ config: lpConfig, payer: payer.publicKey, programData: programDataAddress(LAUNCHPAD_ID), systemProgram: SystemProgram.programId })
       .rpc();
   }
   if (!(await connection.getAccountInfo(dexConfig))) {
     await dex.methods
       .initializeConfig(payer.publicKey, treasury.publicKey, 100)
-      .accounts({ config: dexConfig, payer: payer.publicKey, systemProgram: SystemProgram.programId })
+      .accounts({ config: dexConfig, payer: payer.publicKey, programData: programDataAddress(DEX_ID), systemProgram: SystemProgram.programId })
       .rpc();
   }
   ok("launchpad + DEX config initialized", true);
