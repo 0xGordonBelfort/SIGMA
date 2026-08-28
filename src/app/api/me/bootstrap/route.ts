@@ -362,8 +362,65 @@ export async function POST(req: Request) {
     const current = user[field];
     if (current === null || current === incoming) updateData[field] = incoming;
   };
-  mergeWallet("embeddedWalletAddress", data.embeddedWalletAddress);
-  mergeWallet("walletAddress", data.walletAddress);
+  // ══════════════════════════════════════════════════════════════════════
+  //  THE SOLANA COLUMNS NEED ATTESTATION HERE TOO
+  // ══════════════════════════════════════════════════════════════════════
+  // PATCH /api/me now requires a Solana address to be ATTESTED — present in
+  // the Wallet table for this user, which only /api/wallets/link writes, after
+  // Privy confirms ownership against an identity token. This route was the
+  // gap between that fix and the cross-column check above: mergeWallet writes
+  // whenever the column is null, with no attestation and no first-time gate,
+  // and the cross-column findFirst only excludes addresses held by another
+  // SIGMA USER — it proves nothing about the caller.
+  //
+  // Post-Privy accounts have walletAddress null, and the replay gate at :222
+  // only fires when the username CHANGES, so an established account could
+  // re-POST its own handle with a whale's address and get 200. That bought
+  // token-gated rooms (streams/access.ts:138), token-gated communities
+  // (communities/gate.ts:88), and points.ts crediting the whale's entire
+  // uncapped lifetime volume as trading diamonds. Addresses are free to find:
+  // GET /api/launchpad/<mint>/trades marks unclaimed ones with handle: null.
+  //
+  // Two changes, both needed: the Solana columns may only be written on a
+  // genuinely first-time bootstrap (an established account links through the
+  // attested PATCH path), AND even then the address must already be attested.
+  // The BTC/ETH columns keep the old behaviour — they are not read by any
+  // gate or by points.ts, and /api/wallets/link is Solana-only, so requiring
+  // attestation there would block linking with nothing to gain.
+  const solanaClaimed = [data.embeddedWalletAddress, data.walletAddress].filter(
+    (a): a is string => typeof a === "string" && a.length > 0
+  );
+  //
+  // ⚠️ SKIPPED, NOT REFUSED. An unattested address must not FAIL the request:
+  // this route is the SIGNUP path, and Privy provisions the wallet
+  // asynchronously — bootstrap can easily run before EmbeddedWalletLinker has
+  // attested it. Rejecting would break account creation outright, which is far
+  // worse than the hole. Dropping just the Solana columns lets signup complete,
+  // and usePrivyWallet's backfill then mirrors the address through PATCH
+  // /api/me once it IS attested — which is the same convergent path an account
+  // whose Privy wallet arrives late already takes.
+  const solanaAttested =
+    solanaClaimed.length === 0
+      ? 0
+      : await prisma.wallet.count({
+          where: { userId: user.id, address: { in: solanaClaimed } },
+        });
+  const mayWriteSolana =
+    solanaClaimed.length > 0 &&
+    firstTime &&
+    solanaAttested === solanaClaimed.length;
+  if (solanaClaimed.length > 0 && !mayWriteSolana) {
+    console.warn(
+      `[me/bootstrap] not writing Solana columns for ${user.id}: ` +
+        `firstTime=${firstTime} attested=${solanaAttested}/${solanaClaimed.length}. ` +
+        `They are mirrored later by the attested PATCH path.`
+    );
+  }
+
+  if (mayWriteSolana) {
+    mergeWallet("embeddedWalletAddress", data.embeddedWalletAddress);
+    mergeWallet("walletAddress", data.walletAddress);
+  }
   mergeWallet("bitcoinAddress", data.bitcoinAddress);
   mergeWallet("ethereumAddress", data.ethereumAddress);
   if (firstTime) {
