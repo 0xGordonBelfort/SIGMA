@@ -24,6 +24,7 @@ import {
   isValidAddressFor,
   SIGMA_CHAINS,
   type SigmaChain,
+  chainForCaip2,
 } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { createPublicClient, http } from "viem";
@@ -158,10 +159,30 @@ export async function POST(req: Request) {
         { status: 409 }
       );
     }
+    // ── DERIVE THE CHAIN FROM THE STORED ROW, NEVER ASSUME SOLANA ──
+    // These were hardcoded, while the fresh-build path a few hundred lines
+    // below correctly picks `chain === "solana" ? "solana-tx" : "evm-tx"`. The
+    // row is fetched by idempotencyKey alone, so it is just as likely to be an
+    // EVM withdrawal.
+    //
+    // What that cost: a $20 Base withdrawal builds and locks, the client fails
+    // fast before /submit (an unhydrated Privy snapshot gives NO_EVM_WALLET),
+    // and the user clicks Send again two seconds later — same 10s idempotency
+    // bucket, so this branch answers. It returned kind "solana-tx" alongside
+    // the EVM JSON payload, the client fed that to hexToBytes, and it threw
+    // MALFORMED_HEX in the user's face. Retry stayed dead for the rest of the
+    // bucket while their balance stayed locked.
+    const replayChain = chainForCaip2(existing.caip2);
+    if (!replayChain) {
+      return NextResponse.json(
+        { error: "WITHDRAWAL_STALE_RETRY", state: existing.state },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({
       withdrawalId: existing.id,
-      chain: "solana" as const,
-      kind: "solana-tx" as const,
+      chain: replayChain,
+      kind: replayChain === "solana" ? ("solana-tx" as const) : ("evm-tx" as const),
       payload: existing.payload,
       expiresAt: existing.quoteExpiresAt.toISOString(),
       replayed: true,

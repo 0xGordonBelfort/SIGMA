@@ -33,12 +33,27 @@ export async function GET(
 
   const url = new URL(req.url);
   const cursor = url.searchParams.get("cursor");
-  const limit = Math.min(100, Number(url.searchParams.get("limit") ?? 50));
+  const cursorAt = cursor ? new Date(cursor) : null;
+  if (cursorAt && Number.isNaN(cursorAt.getTime())) {
+    return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+  }
+  // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
+  // client-triggerable 500) and a negative one is read by Prisma as "from the
+  // end", silently serving the last page as if it were the first. Same idiom
+  // as posts/route.ts, where this was fixed and then never propagated.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 50);
+  const limit = Math.min(
+    100,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50)
+  );
 
   const messages = await prisma.directMessage.findMany({
     where: {
       conversationId: id,
-      ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
+  // An unparseable cursor becomes an Invalid Date and throws inside the Prisma
+  // filter. Reject it rather than dropping the filter and serving page one
+  // dressed as page N — the INVALID_CURSOR rule from posts/route.ts.
+      ...(cursorAt ? { createdAt: { lt: cursorAt } } : {}),
     },
     orderBy: { createdAt: "desc" },
     take: limit,

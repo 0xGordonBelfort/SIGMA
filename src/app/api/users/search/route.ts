@@ -7,7 +7,15 @@ import { getBadgesForUsers } from "@/lib/badges";
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const q = url.searchParams.get("q")?.trim() ?? "";
-  const limit = Math.min(20, Number(url.searchParams.get("limit") ?? 10));
+  // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
+  // client-triggerable 500) and a negative one is read by Prisma as "from the
+  // end", silently serving the last page as if it were the first. Same idiom
+  // as posts/route.ts, where this was fixed and then never propagated.
+  const rawLimit = Number(url.searchParams.get("limit") ?? 10);
+  const limit = Math.min(
+    20,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 10)
+  );
   if (q.length < 1) return NextResponse.json({ users: [] });
 
   const me = await getCurrentUser();
