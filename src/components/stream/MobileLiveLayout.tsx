@@ -14087,22 +14087,43 @@ export function ChatDrawer({
     const supabase = createSupabaseClient();
     const channel = supabase
       .channel(`chat:${streamId}`)
+      // ── THE BROADCAST IS A SIGNAL; THE MESSAGE COMES FROM THE GATED GET ──
+      // This channel is default-public, so casting its payload meant anyone
+      // with the bundled anon key could render a line under the creator's
+      // handle — or, via isSystemAI, as Max AI with the orb and green name —
+      // in a room they had no access to, persisted nowhere so it never reached
+      // the moderator transcript. The server now sends {messageId} only.
+      //
+      // Everything below this point is unchanged: the same dedupe and the same
+      // optimistic-row reconciliation, just fed from server-authored state
+      // instead of from whatever arrived on the wire.
       .on("broadcast", { event: "message" }, (payload) => {
-        // Server-side payload shape (matches the chat route's
-        // include): { id, body, createdAt, streamId, userId, user: { id, username, displayName, avatarUrl, isSystemAI } }
-        const m = payload.payload as {
-          id?: string;
-          body?: string;
-          userId?: string;
-          user?: {
+        const sig = payload.payload as { messageId?: string };
+        if (!sig?.messageId) return;
+        void (async () => {
+          let m: {
             id?: string;
-            username?: string;
-            displayName?: string | null;
-            avatarUrl?: string | null;
-            isSystemAI?: boolean | null;
-          };
-        };
-        if (!m?.id || !m?.body || !m?.user?.username) return;
+            body?: string;
+            userId?: string;
+            user?: {
+              id?: string;
+              username?: string;
+              displayName?: string | null;
+              avatarUrl?: string | null;
+              isSystemAI?: boolean | null;
+            };
+          } | undefined;
+          try {
+            const res = await fetch(`/api/streams/${streamId}/chat`);
+            if (!res.ok) return;
+            const d = await res.json();
+            m = (Array.isArray(d?.messages) ? d.messages : []).find(
+              (x: { id?: string }) => x?.id === sig.messageId
+            );
+          } catch {
+            return; // a failed refetch just means this tick shows nothing new
+          }
+          if (!m?.id || !m?.body || !m?.user?.username) return;
         const incoming: SpoofChatMessage = {
           id: m.id,
           username: m.user.username,
@@ -14138,6 +14159,7 @@ export function ChatDrawer({
           // or another participant's chat).
           return [...prev, incoming];
         });
+              })();
       })
       .subscribe();
     return () => {

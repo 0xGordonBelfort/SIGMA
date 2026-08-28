@@ -707,9 +707,34 @@ export function AudioSpaceLayout({
   useEffect(() => {
     const ch = supabase
       .channel(`stream:${streamId}`)
+      // ── TREAT `ended` AS A HINT, NOT AN INSTRUCTION ──
+      // This tore down the LiveKit session and navigated away on ANY broadcast
+      // of the event, with no payload check and no re-read. Every legitimate
+      // emitter is service-role, but the channel is public and stream ids are
+      // handed out ungated — GET /api/streams needs no session and returns up
+      // to 50 LIVE rows. So anyone with the bundled anon key could send
+      // {event:"ended"} on stream:<id> and disconnect every viewer while the
+      // host was still publishing, repeatedly, until a paid subscriber-only
+      // room was unusable.
+      //
+      // Confirming against the gated REST route costs one round trip on a
+      // once-per-room event, and a forged event then costs the attacker one
+      // redundant fetch instead of the room.
       .on("broadcast", { event: "ended" }, () => {
-        room?.disconnect();
-        router.push("/streams");
+        void (async () => {
+          try {
+            const res = await fetch(`/api/streams/${streamId}`, {
+              cache: "no-store",
+            });
+            if (!res.ok) return; // could not confirm -> do not act
+            const data = (await res.json()) as { stream?: { status?: string } };
+            if (data?.stream?.status !== "ENDED") return;
+          } catch {
+            return; // an unreachable API is not evidence the room ended
+          }
+          room?.disconnect();
+          router.push("/streams");
+        })();
       })
       .subscribe();
     return () => {

@@ -135,12 +135,28 @@ export async function POST(
   // listener path. Best-effort: failure here doesn't fail the
   // POST (the DB row exists and a subsequent GET /chat will
   // surface it on next reload).
+  // ── SIGNAL ONLY — NEVER THE MESSAGE ITSELF ──
+  // This channel is default-public and the app itself broadcasts to it from
+  // the browser, so anyone holding the bundled anon key could send a crafted
+  // `message` payload on chat:<streamId> — including for a subscriber-only
+  // room they were 403'd out of. Receivers cast it straight into state, so it
+  // rendered under ANY handle the attacker chose: the creator's, or with
+  // isSystemAI:true, as Max AI with the orb and the green verified name. It
+  // persisted nowhere, so it never appeared in the moderator transcript and
+  // vanished on refresh — a phishing line under the host's identity with no
+  // audit trail.
+  //
+  // Sending only an id makes the payload worthless to forge: a receiver acts
+  // by re-reading GET /api/streams/[id]/chat, which runs checkStreamAccess.
+  // A spoofed signal costs the attacker one redundant fetch of gated,
+  // server-authored state — the same shape as the DM route's fix
+  // (conversations/[id]/messages: "SIGNAL ONLY — never the message itself").
   await supabaseAdmin
     .channel(`chat:${id}`)
     .send({
       type: "broadcast",
       event: "message",
-      payload: message,
+      payload: { messageId: message.id, createdAt: message.createdAt },
     })
     .catch(() => {});
 

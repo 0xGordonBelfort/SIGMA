@@ -164,10 +164,32 @@ export function useRoomChat(
     const supabase = createSupabaseClient();
     const channel = supabase
       .channel(`chat:${streamId}`)
-      .on("broadcast", { event: "message" }, (payload) => {
-        const msg = toStoreMsg((payload?.payload ?? {}) as WireMessage);
-        // Includes the echo of our OWN sends — upsert dedupes by id.
-        if (msg) upsertLiveChat(msg);
+      // ── THE BROADCAST IS A SIGNAL, NOT THE MESSAGE ──
+      // This channel is default-public, so rendering its payload meant anyone
+      // with the bundled anon key could inject a chat line under ANY handle —
+      // the creator's, or as Max AI with isSystemAI:true — into a room they
+      // had no access to, persisted nowhere and therefore absent from the
+      // moderator transcript. The server now sends only {messageId}, and the
+      // canonical rows come from the checkStreamAccess-gated GET.
+      .on("broadcast", { event: "message" }, () => {
+        void (async () => {
+          try {
+            const res = await fetch(`/api/streams/${streamId}/chat`);
+            if (!res.ok) return;
+            const json = await res.json();
+            const rows: WireMessage[] = Array.isArray(json?.messages)
+              ? json.messages
+              : [];
+            // upsertLiveChat dedupes by id, so re-reading the window is safe
+            // and keeps our own optimistic sends reconciled.
+            for (const r of rows) {
+              const m = toStoreMsg(r);
+              if (m) upsertLiveChat(m);
+            }
+          } catch {
+            /* a failed refetch just means this tick shows nothing new */
+          }
+        })();
       })
       .subscribe();
     return () => {

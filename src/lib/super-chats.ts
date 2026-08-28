@@ -48,7 +48,33 @@ export {
  * SERVER-ONLY: uses the Supabase admin client. Don't import from a
  * "use client" component or anywhere on the Pages Router.
  */
-export async function broadcastSuperChat(streamId: string, payload: unknown) {
+/**
+ * What a super-chat broadcast is allowed to carry.
+ *
+ * TYPED, not `unknown`, on purpose: the previous signature accepted anything
+ * and the confirm route handed it a raw Prisma row from an `include`, so every
+ * scalar went out on TWO public channels — creatorAmountCents,
+ * platformAmountCents, creatorWallet, txHash — while
+ * GET /api/streams/[id]/super-chats had been hardened to an explicit select
+ * naming exactly those as withheld. One path redacted; the other did not, and
+ * nothing in the types could tell them apart.
+ *
+ * SuperChatsPanel's own interface declares precisely this subset, so nothing
+ * renders differently.
+ */
+export type SuperChatWire = {
+  id: string;
+  amountUsd: number;
+  message: string;
+  paidAt: Date | string | null;
+  createdAt: Date | string;
+  sender: { id: string; username: string; avatarUrl: string | null } | null;
+};
+
+export async function broadcastSuperChat(
+  streamId: string,
+  payload: SuperChatWire
+) {
   await Promise.all([
     supabaseAdmin
       .channel(`chat:${streamId}`)

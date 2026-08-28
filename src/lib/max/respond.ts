@@ -402,10 +402,12 @@ async function runOrchestrator(
   await supabaseAdmin
     .channel(`chat:${streamId}`)
     .send({
-      type: "broadcast",
-      event: "message",
-      payload: message,
-    })
+        type: "broadcast",
+        event: "message",
+        // SIGNAL ONLY — see the chat POST route. Max's reply is a real row;
+        // receivers re-read it through the gated GET like any other.
+        payload: { messageId: message.id, createdAt: message.createdAt },
+      })
     .catch((broadcastErr) => {
       console.warn(
         `[max/respond] supabase broadcast failed stream=${streamId}:`,

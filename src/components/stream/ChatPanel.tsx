@@ -81,8 +81,23 @@ export function ChatPanel({
   useEffect(() => {
     const channel = supabase
       .channel(`chat:${streamId}`)
-      .on("broadcast", { event: "message" }, (payload) => {
-        setMessages((m) => [...m, payload.payload as ChatMsg]);
+      // ── THE BROADCAST IS A SIGNAL, NOT THE MESSAGE ──
+      // `payload.payload as ChatMsg` was an unchecked cast off a default-public
+      // channel: anyone with the bundled anon key could render a line under the
+      // creator's handle — or as Max AI — in a room they were 403'd out of,
+      // with nothing persisted so it never reached the moderator transcript.
+      // The server now sends {messageId} only; the rows come from the gated GET.
+      .on("broadcast", { event: "message" }, () => {
+        void (async () => {
+          try {
+            const res = await fetch(`/api/streams/${streamId}/chat`);
+            if (!res.ok) return;
+            const d = await res.json();
+            if (Array.isArray(d?.messages)) setMessages(d.messages);
+          } catch {
+            /* a failed refetch just means this tick shows nothing new */
+          }
+        })();
       })
       .subscribe();
     return () => {

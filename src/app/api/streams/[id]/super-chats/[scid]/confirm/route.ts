@@ -232,7 +232,25 @@ export async function POST(
     throw err;
   }
 
-  await broadcastSuperChat(streamId, updated);
+  // ── PROJECT TO THE SAME SHAPE THE GET RETURNS ──
+  // `updated` is a raw row from an `include`, so passing it whole put the fee
+  // split, the creator wallet and the tx hash onto two PUBLIC channels — the
+  // exact fields the REST listing was narrowed to withhold. A subscriber with
+  // no session receives them in a subscriber-only room.
+  await broadcastSuperChat(streamId, {
+    id: updated.id,
+    amountUsd: updated.amountUsd,
+    message: updated.message,
+    paidAt: updated.paidAt,
+    createdAt: updated.createdAt,
+    sender: updated.sender
+      ? {
+          id: updated.sender.id,
+          username: updated.sender.username,
+          avatarUrl: updated.sender.avatarUrl,
+        }
+      : null,
+  });
 
   return NextResponse.json({ superChat: updated });
 }
