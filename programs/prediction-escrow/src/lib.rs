@@ -308,7 +308,7 @@ pub mod prediction_escrow {
     /// stale/uncertain oracle → VOID (full refunds, no fee).
     pub fn resolve(ctx: Context<Resolve>, host_outcome: Option<Side>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
-        let (resolution, comparator, threshold_e6, pool_yes, pool_no, resolver, feed_id) = {
+        let (resolution, comparator, threshold_e6, pool_yes, pool_no, resolver, feed_id, resolves_at) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Open, EscrowError::AlreadyResolved);
             require!(now >= m.resolves_at, EscrowError::NotResolvable);
@@ -320,6 +320,7 @@ pub mod prediction_escrow {
                 m.pool_no,
                 m.resolver,
                 m.feed_id,
+                m.resolves_at,
             )
         };
 
@@ -331,7 +332,9 @@ pub mod prediction_escrow {
                     .price_update
                     .as_ref()
                     .ok_or(EscrowError::WrongPythFeed)?;
-                match pyth::read_price_e6(&pu.to_account_info(), &feed_id) {
+                // Anchored to the market's OWN resolution time, not to `now` —
+                // see read_price_e6. Without it the caller picks the moment.
+                match pyth::read_price_e6(&pu.to_account_info(), &feed_id, resolves_at) {
                     Ok(value_e6) => {
                         let yes = match comparator {
                             Comparator::Gte => value_e6 >= threshold_e6,
