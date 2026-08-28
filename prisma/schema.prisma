@@ -3722,6 +3722,27 @@ model ChainCursor {
   /// still matches the canonical chain and rewind to exactly there.
   recentHashes Json?
 
+  /// When the watcher last SUCCESSFULLY QUERIED THE CHAIN for this cursor,
+  /// whether or not it found anything to do.
+  ///
+  /// WHY THIS IS SEPARATE FROM updatedAt: they answer different questions,
+  /// and conflating them cost a real investigation.
+  ///   updatedAt     — when the cursor last ADVANCED (progress)
+  ///   lastCheckedAt — when the watcher last LOOKED (liveness)
+  ///
+  /// It matters most on Solana, whose cursors are PER-ADDRESS and advance
+  /// only when new signatures exist. A quiet address therefore has a
+  /// frozen updatedAt that is indistinguishable from a dead watcher — the
+  /// Solana cursor sat unchanged for six days in Aug 2026 and answering
+  /// "idle or broken?" required querying mainnet by hand. With this field
+  /// the two states are one SELECT apart.
+  ///
+  /// Written by raw SQL that deliberately does NOT touch updatedAt (see
+  /// touchCursorChecked in scripts/usdc-deposit-watcher.ts). Nullable: rows
+  /// written before this existed have never been stamped, and "never
+  /// checked" is a real state that must not be forged into a timestamp.
+  lastCheckedAt DateTime?
+
   updatedAt DateTime @updatedAt
 }
 
