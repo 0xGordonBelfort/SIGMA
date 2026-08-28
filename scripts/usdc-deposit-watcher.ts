@@ -1616,7 +1616,34 @@ async function pollSolanaWallet(
   // Deposits therefore count from REGISTRATION, not from genesis. A user who
   // funded the address before linking it must send a new transfer. That is the
   // correct trade: the alternative credits money we do not hold.
-  if (!until) {
+  //
+  // ⚠️ THE PREDICATE IS `cursor.fresh`, NOT `!until`, AND THE DIFFERENCE IS A
+  // LOST DEPOSIT. `!until` asks "have we ever checkpointed a SIGNATURE" —
+  // which is not the same question as "is this the first look at this
+  // address".
+  //
+  // A newly linked Privy wallet has no USDC ATA at all, so
+  // getSignaturesForAddress returns [] on every poll and lastBlockHash stays
+  // NULL. When the user's FIRST real deposit finally lands, `until` is still
+  // undefined, this branch fires, and their money is checkpointed past as
+  // "pre-registration history" — logged as skipped, never credited, no
+  // LedgerTransfer row. The ledger reads $0 while the USDC sits in the ATA,
+  // and checkCustody reports it only as a benign surplus WARN. Only the SECOND
+  // deposit a wallet ever receives was credited.
+  //
+  // `fresh` is true only when there is no ChainCursor row, and
+  // touchCursorChecked above INSERTs one on the first look — before the
+  // empty-page return, deliberately — so `fresh` is true on exactly one poll
+  // per address. That makes this branch mean what its comment always claimed.
+  //
+  // No history is re-opened by the change: the only way to reach a later poll
+  // with `until` still undefined is an address whose ATA had NO signatures at
+  // registration, so its entire history IS post-registration. An address that
+  // did carry history had a non-empty page on its first look and was
+  // checkpointed here, exactly as before. And touchCursorChecked runs AFTER
+  // the chain answers, so a throwing RPC never creates the row and never
+  // consumes the one fresh poll.
+  if (cursor.fresh) {
     const newest = page[0];
     await writeCursorRow(key, BigInt(newest.slot), newest.signature);
     console.log(
