@@ -104,10 +104,17 @@ export async function POST(
     // MUST release the lock. An earlier version wrote EXPIRED directly, which
     // moved the row out of SIGNING — the only state the sweeper selects — so
     // the user's funds stayed committed with no code path able to return them.
-    await abandonIntent(intent, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
+    // The message must match what actually happened. abandonIntent refuses
+    // while the signed transaction can still land — the quote TTL (90s) and a
+    // Solana blockhash (~60-90s) overlap by design, so this is the common
+    // case, not a corner. Claiming "your balance was released" when it was not
+    // sends the user to look for money that is still correctly locked.
+    const released = await abandonIntent(intent, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
     return NextResponse.json({ error: "QUOTE_EXPIRED",
         detail:
-          "The price expired before this was submitted, so your balance was released. Get a new price to try again." }, { status: 409 });
+          released.ok
+            ? "The price expired before this was submitted, so your balance was released. Get a new price to try again."
+            : "The price expired before this was submitted. Your balance frees up automatically in about a minute, once the transaction you signed can no longer go through." }, { status: 409 });
   }
 
   // ── Branch on the INTENT'S SELL CHAIN, never on the request body's shape ──
@@ -270,9 +277,20 @@ export async function POST(
     // Privy wallet holds no SOL, deBridge makes them the fee payer, preflight
     // rejects, and without this their balance stayed committed forever — and
     // every retry committed more of it until the account was unusable.
-    await abandonIntent(intent, ["SIGNING"], "FAILED", "BROADCAST_REJECTED");
+    // Gated too, and for a reason that is easy to miss: a rejection is not
+    // proof the transaction is dead. A lagging node, a transient RPC error or
+    // a "Blockhash not found" all leave bytes the user already holds and can
+    // simply re-broadcast. Only positive on-chain evidence of failure (see the
+    // SOURCE_TX_REVERTED bypass in intent-watcher.ts) justifies releasing
+    // early. If it refuses, the row stays SIGNING and the sweeper releases it
+    // once the quote lapses AND the height passes, so nothing is stranded.
+    const released = await abandonIntent(intent, ["SIGNING"], "FAILED", "BROADCAST_REJECTED");
     return NextResponse.json(
-      { error: "BROADCAST_REJECTED", detail: String(e).slice(0, 300) },
+      {
+        error: "BROADCAST_REJECTED",
+        detail: String(e).slice(0, 300),
+        balanceReleased: released.ok,
+      },
       { status: 502 }
     );
   }

@@ -61,6 +61,16 @@ export type IntentRow = {
   sellDecimals: number;
   lockTransferId: string | null;
   settleTransferId: string | null;
+  /**
+   * Solana: the last block height at which the BUILT transaction can still
+   * land. Required by abandonIntent's release gate — see the docblock there,
+   * and the much longer one on CrossChainIntent.lastValidBlockHeight.
+   *
+   * Optional because rows predating the field (and EVM intents, which have no
+   * blockhash) carry null. `undefined` is treated as "unknown", which
+   * stillLandable() resolves the same way as null: nothing to wait for.
+   */
+  lastValidBlockHeight?: bigint | null;
 };
 
 /** What actually leaves the user's wallet, in micro-USD. */
@@ -190,7 +200,13 @@ export type ResolveOutcome =
   /** The state flip won and the ledger moved (or was already keyed). */
   | { ok: true; transferId: string | null }
   /** Another writer resolved this intent first. Nothing was posted. */
-  | { ok: false; reason: "ALREADY_RESOLVED" };
+  | { ok: false; reason: "ALREADY_RESOLVED" }
+  /**
+   * The user's SIGNED transaction can still land on chain, so the lock must
+   * stay. Nothing was posted. Callers should tell the user their balance frees
+   * up shortly — the sweeper releases it once the blockhash is dead.
+   */
+  | { ok: false; reason: "STILL_LANDABLE" };
 
 type ReleaseKind =
   /** The stablecoin left custody — the trade executed. */
@@ -342,20 +358,103 @@ export const refundIntent = (
   );
 
 /**
+ * Can the user's signed transaction still land?
+ *
+ * Solana signs against a blockhash that dies at `lastValidBlockHeight`. Until
+ * the chain passes that height the bytes the user holds remain perfectly
+ * broadcastable by anyone, to any public RPC.
+ *
+ * FAILS CLOSED. An RPC error returns `true` (treat as landable) so the lock is
+ * kept rather than released on a guess. The cost of a false "still landable"
+ * is that the user waits for the sweeper; the cost of a false "safe" is that
+ * the ledger hands the money back on a trade that then executes.
+ */
+export async function stillLandable(i: IntentRow): Promise<boolean> {
+  const lvbh = i.lastValidBlockHeight;
+  if (lvbh === null || lvbh === undefined) return false; // no Solana tx was built
+  // ⚠️ NO SOLANA_RPC_URL FALLBACK. THIS COMPARISON IS CLUSTER-SPECIFIC.
+  //
+  // .env pins SOLANA_RPC_URL to DEVNET for the app's own DEX, and a block
+  // height from one cluster says nothing about another. This chain originally
+  // ended in SOLANA_RPC_URL and the gate read DEVNET's height — which is
+  // currently ~477,000,000 against mainnet's ~420,000,000. Every comparison
+  // therefore evaluated `477M <= <mainnet height>` = false, i.e. "not
+  // landable", i.e. RELEASE. The guard was inert in the single direction that
+  // costs money, and would have looked completely fine in review.
+  //
+  // Caught only by running it against the real environment: Prisma auto-loads
+  // .env, so the devnet value was present exactly as it is in production.
+  // Testing the arithmetic alone would have passed.
+  //
+  // The public mainnet endpoint is the last resort rather than devnet: it is
+  // rate-limited but CORRECT, and a rate-limit error fails closed below.
+  const url =
+    process.env.SOLANA_MAINNET_RPC_URL ??
+    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
+    "https://api.mainnet-beta.solana.com";
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBlockHeight", params: [{ commitment: "confirmed" }] }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const json = (await res.json()) as { result?: number; error?: unknown };
+    if (typeof json.result !== "number") return true;
+    return BigInt(json.result) <= lvbh;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Release a lock for an intent that never reached the chain.
  *
  * `toState` is a parameter because the caller knows why: a quote nobody signed
  * is EXPIRED, a broadcast the network rejected is FAILED. Both must release.
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ *  THE BLOCK-HEIGHT GATE LIVES HERE, NOT IN THE CALLERS
+ * ══════════════════════════════════════════════════════════════════════════
+ * scripts/intent-watcher.ts:548 checked `head <= lastValidBlockHeight` before
+ * releasing, and the CrossChainIntent.lastValidBlockHeight docblock explains
+ * exactly why. But the gate lived only in the sweeper, so every other release
+ * path bypassed it — and one of them is reachable by the user on demand:
+ *
+ *   1. POST /api/intents/quote  -> balance LOCKED, signed-ready tx returned
+ *   2. sign locally; do NOT submit through our API
+ *   3. POST /api/intents/:id/cancel -> lock released instantly, no height check
+ *   4. broadcast the still-valid signed tx to any public RPC
+ *   5. the trade executes AND the dollars are back in the balance
+ *
+ * That is a user-triggerable double-spend, one API call wide. submit's
+ * QUOTE_EXPIRED path had the same hole (the 90s quote TTL expires while a
+ * ~60-90s blockhash is still alive — the windows overlap by design), and so
+ * did BROADCAST_REJECTED, where a TRANSIENT rejection (a lagging node, a
+ * "Blockhash not found") leaves bytes the user can simply re-broadcast.
+ *
+ * Putting the check in each caller would fix today's three and lose to the
+ * fourth one written next month. It is enforced here so a release cannot
+ * happen without it. Refusing is safe: the sweeper still releases the lock the
+ * moment the blockhash dies, so the user waits seconds instead of losing the
+ * protection.
  */
-export const abandonIntent = (
+export const abandonIntent = async (
   i: IntentRow,
   expect: IntentState[],
   toState: IntentState,
   failureCode: string,
-  db?: Db
-) =>
-  resolveIntent(
+  db?: Db,
+  /** Set by a caller that has ALREADY compared the chain head for this row —
+   *  today only the sweeper, which checks in bulk against one fetched head. */
+  opts?: { blockHeightAlreadyChecked?: boolean }
+): Promise<ResolveOutcome> => {
+  if (!opts?.blockHeightAlreadyChecked && (await stillLandable(i))) {
+    return { ok: false, reason: "STILL_LANDABLE" };
+  }
+  return resolveIntent(
     i,
     { kind: "INTENT_ABANDON", expect, toState, failureCode },
     db
   );
+};
