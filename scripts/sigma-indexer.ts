@@ -822,12 +822,18 @@ async function catchUpDexFromSlot(startSlot: number) {
 /* ── Main loop ───────────────────────────────────────────────── */
 
 let lastProcessedSlot = readSlotCache(SLOT_CACHE_PATH);
+/** True while catchUpFromSlot is walking history.
+ *  Declared beside lastProcessedSlot because it gates writes to it: during a
+ *  catch-up the slot advances in memory but is persisted only once, at the
+ *  end. See catchUpFromSlot for why per-transaction persistence is unsafe. */
+let catchUpInProgress = false;
 // DEX leg's own cursor — see DEX_SLOT_CACHE_PATH for why it's separate.
 let lastProcessedDexSlot = readSlotCache(DEX_SLOT_CACHE_PATH);
 
 async function processTx(signature: string, slot: number, logs: string[]) {
   const events = parseEventsFromLogs(logs);
   if (events.length === 0) return;
+  let handlerFailed = false;
   for (const ev of events) {
     try {
       if (ev.kind === "market_created") {
@@ -841,49 +847,104 @@ async function processTx(signature: string, slot: number, logs: string[]) {
       console.error(`[indexer] handler failed for ${ev.kind}:`, e);
       // Keep processing other events from this tx — partial success
       // beats a full retry that would re-emit successful writes.
+      handlerFailed = true;
     }
   }
+
+  // ── DO NOT ADVANCE PAST WORK THAT FAILED ──
+  // The cursor used to move and PERSIST unconditionally, immediately after a
+  // catch that swallows handler errors. So a transient failure — the database
+  // briefly unreachable, a constraint conflict — logged a line, advanced the
+  // slot past that transaction, and wrote it to disk. The event was then
+  // unreachable forever: the next catch-up starts after it.
+  //
+  // Re-processing is safe, which is what makes holding the cursor the right
+  // call: handleTrade inserts with `createMany({ skipDuplicates })` and only
+  // moves the launch aggregates when a row actually inserted, and
+  // handleGraduated is an updateMany. A replay writes nothing twice.
+  //
+  // ⚠️ THE TRADE THIS MAKES: an event that fails EVERY time now wedges the
+  // cursor instead of being skipped. That is deliberate — a stalled cursor is
+  // visible (scripts/ops/status.sh reports lag per chain, and the watchers
+  // alarm on it) whereas silent loss is not, and a hole in the index is not
+  // repairable after the fact. If this stalls, the log line above names the
+  // handler and the event kind.
+  if (handlerFailed) {
+    console.error(
+      `[indexer] NOT advancing the slot cursor past ${slot} (tx ${signature}) — ` +
+        `a handler failed and the event would otherwise be skipped permanently.`
+    );
+    return;
+  }
+
   lastProcessedSlot = Math.max(lastProcessedSlot, slot);
-  writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+  // During catch-up the cursor is persisted ONCE, at the end — see
+  // catchUpFromSlot for why writing it per-transaction is unsafe there.
+  if (!catchUpInProgress) writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
 }
 
 async function catchUpFromSlot(startSlot: number) {
   console.log(`[indexer] catching up from slot ${startSlot}…`);
-  // `getSignaturesForAddress` walks newest-first; we paginate until
-  // we hit our starting slot.
-  let before: string | undefined = undefined;
-  const programAddress = SIGMA_PROGRAM_ID;
-  let pageCount = 0;
-  while (true) {
-    pageCount++;
-    if (pageCount > 50) {
-      console.warn("[indexer] catch-up walked >50 pages; stopping.");
-      break;
-    }
-    const sigs = await connection.getSignaturesForAddress(
-      programAddress,
-      { before, limit: 1000 },
-      "confirmed"
-    );
-    if (sigs.length === 0) break;
-    let hitStart = false;
-    for (const s of sigs.reverse()) {
-      if (s.slot < startSlot) {
-        hitStart = true;
-        continue;
+  // ── THE CURSOR IS PERSISTED ONCE, AT THE END, NOT PER TRANSACTION ──
+  // getSignaturesForAddress walks NEWEST-FIRST. Each page is reversed so its
+  // own transactions run oldest-first, but page 1 is still the most RECENT
+  // batch — so within seconds of starting, lastProcessedSlot is near chain
+  // head while pages 2..N (the OLDER history this catch-up exists to replay)
+  // have not been touched.
+  //
+  // With the cursor written per transaction, a crash, a restart or an RPC
+  // failure at that point left "caught up to head" on disk while a hole
+  // remained in the middle. The next boot would start after the hole and never
+  // look back, and nothing downstream would report anything wrong.
+  //
+  // Suppressing the write until a clean finish makes an interrupted catch-up
+  // simply repeat itself, which is safe: handleTrade inserts with
+  // createMany({ skipDuplicates }) and only moves aggregates when a row really
+  // inserted, and handleGraduated is an updateMany.
+  catchUpInProgress = true;
+  try {
+    // `getSignaturesForAddress` walks newest-first; we paginate until
+    // we hit our starting slot.
+    let before: string | undefined = undefined;
+    const programAddress = SIGMA_PROGRAM_ID;
+    let pageCount = 0;
+    while (true) {
+      pageCount++;
+      if (pageCount > 50) {
+        console.warn("[indexer] catch-up walked >50 pages; stopping.");
+        break;
       }
-      const tx = await connection.getTransaction(s.signature, {
-        commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
-      });
-      if (!tx?.meta?.logMessages) continue;
-      await processTx(s.signature, s.slot, tx.meta.logMessages);
+      const sigs = await connection.getSignaturesForAddress(
+        programAddress,
+        { before, limit: 1000 },
+        "confirmed"
+      );
+      if (sigs.length === 0) break;
+      let hitStart = false;
+      for (const s of sigs.reverse()) {
+        if (s.slot < startSlot) {
+          hitStart = true;
+          continue;
+        }
+        const tx = await connection.getTransaction(s.signature, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        });
+        if (!tx?.meta?.logMessages) continue;
+        await processTx(s.signature, s.slot, tx.meta.logMessages);
+      }
+      if (hitStart) break;
+      before = sigs[0]?.signature;
+      if (!before) break;
     }
-    if (hitStart) break;
-    before = sigs[0]?.signature;
-    if (!before) break;
+    // Only a clean walk earns the cursor. An exception leaves the on-disk
+    // value untouched, so the next boot replays this range instead of
+    // skipping it.
+    writeSlotCache(SLOT_CACHE_PATH, lastProcessedSlot);
+    console.log("[indexer] catch-up done.");
+  } finally {
+    catchUpInProgress = false;
   }
-  console.log("[indexer] catch-up done.");
 }
 
 async function main() {
