@@ -46,6 +46,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLIP_WAVE_COLORS } from "../src/lib/clip-editor";
 import type { StudioExportPayload } from "../src/lib/clip-studio";
+import net from "node:net";
+import dns from "node:dns/promises";
 
 const execFileAsync = promisify(execFile);
 const prisma = new PrismaClient(); // instantiating loads .env into process.env
@@ -220,39 +222,121 @@ async function ffprobe(file: string): Promise<{
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
 
-/** The URLs we fetch are user-supplied (clip masters, takes, thumbnails) —
- *  refuse loopback/private ranges so a crafted clip can't point the worker
- *  at internal services. */
-function assertPublicHttpUrl(url: string): void {
+/**
+ * Is this IP literal one we must never fetch?
+ *
+ * Checked on the RESOLVED address, not on the text the user wrote — that is
+ * the whole point. Covers IPv4 and IPv6, including IPv4-mapped IPv6, which is
+ * the classic way to smuggle 127.0.0.1 past a string check.
+ */
+function isPrivateIp(ip: string): boolean {
+  const addr = ip.toLowerCase().replace(/^\[|\]$/g, "");
+
+  // IPv4-mapped / -compatible IPv6 (::ffff:127.0.0.1, ::127.0.0.1) — judge the
+  // embedded v4 address, or the mapping becomes the bypass.
+  const mapped = addr.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isPrivateIp(mapped[1]);
+
+  if (net.isIPv4(addr)) {
+    const p = addr.split(".").map(Number);
+    if (p[0] === 0) return true;                              // 0.0.0.0/8
+    if (p[0] === 10) return true;                             // private
+    if (p[0] === 127) return true;                            // loopback
+    if (p[0] === 169 && p[1] === 254) return true;            // link-local (IMDS!)
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true; // private
+    if (p[0] === 192 && p[1] === 168) return true;            // private
+    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true; // CGNAT
+    if (p[0] === 192 && p[1] === 0 && p[2] === 0) return true; // IETF protocol
+    if (p[0] === 198 && (p[1] === 18 || p[1] === 19)) return true; // benchmark
+    if (p[0] >= 224) return true;                             // multicast + reserved
+    return false;
+  }
+
+  if (net.isIPv6(addr)) {
+    if (addr === "::" || addr === "::1") return true;         // unspecified, loopback
+    if (/^f[cd]/.test(addr)) return true;                     // fc00::/7 unique-local
+    if (/^fe[89ab]/.test(addr)) return true;                  // fe80::/10 link-local
+    if (/^ff/.test(addr)) return true;                        // multicast
+    return false;
+  }
+
+  // Not parseable as an IP — the caller resolves names before calling here, so
+  // reaching this means something unexpected. Refuse rather than allow.
+  return true;
+}
+
+/**
+ * The URLs we fetch are user-supplied (clip masters, takes, thumbnails), so a
+ * crafted clip must not be able to point this worker at internal services.
+ *
+ * ── WHY THIS RESOLVES INSTEAD OF PATTERN-MATCHING THE HOSTNAME ──
+ * This was a string/regex blocklist over `u.hostname`, and every one of these
+ * walks straight through it:
+ *   http://2130706433/        decimal 127.0.0.1
+ *   http://0x7f000001/        hex
+ *   http://[::ffff:127.0.0.1] IPv4-mapped IPv6
+ *   http://[fd00::1]/         IPv6 unique-local
+ *   http://internal.evil.com/ any DNS name pointing at 10.0.0.5
+ * The last one is the important one: no amount of pattern-matching on the text
+ * can see where a name actually points, and 169.254.169.254 (cloud instance
+ * metadata) is one A record away.
+ *
+ * So the name is resolved and EVERY returned address is judged. A host with
+ * one public and one private address is refused outright.
+ *
+ * ⚠️ HONEST LIMIT: this does not close DNS rebinding. There is a gap between
+ * this check and fetch()'s own resolution, and a TTL-0 record can differ
+ * between them. Closing that needs the connection pinned to the vetted IP
+ * (a custom agent/lookup), which is a larger change; this removes every
+ * static bypass and the accidental-private-name case, which is what a crafted
+ * clip URL actually exploits.
+ */
+async function assertPublicHttpUrl(url: string): Promise<void> {
   const u = new URL(url);
   if (u.protocol !== "http:" && u.protocol !== "https:") {
     throw new Error(`unsupported protocol ${u.protocol}`);
   }
-  const host = u.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "0.0.0.0" ||
-    host === "::1" ||
-    host === "[::1]" ||
-    host.endsWith(".local") ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-  ) {
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
     throw new Error(`refusing to fetch private host ${host}`);
+  }
+
+  // An IP literal needs no lookup — judge it directly. Note `new URL()` already
+  // normalises decimal/octal/hex IPv4 forms to dotted-quad, so 2130706433
+  // arrives here as 127.0.0.1 and is caught by the range check rather than by
+  // hoping a regex recognises the spelling.
+  if (net.isIP(host)) {
+    if (isPrivateIp(host)) {
+      throw new Error(`refusing to fetch private address ${host}`);
+    }
+    return;
+  }
+
+  let addresses: string[];
+  try {
+    const records = await dns.lookup(host, { all: true });
+    addresses = records.map((r) => r.address);
+  } catch (e) {
+    throw new Error(`refusing to fetch ${host}: DNS lookup failed (${String(e).slice(0, 80)})`);
+  }
+  if (addresses.length === 0) {
+    throw new Error(`refusing to fetch ${host}: no addresses resolved`);
+  }
+  for (const addr of addresses) {
+    if (isPrivateIp(addr)) {
+      throw new Error(`refusing to fetch ${host}: it resolves to the private address ${addr}`);
+    }
   }
 }
 
 async function download(url: string, dest: string): Promise<void> {
-  assertPublicHttpUrl(url);
+  await assertPublicHttpUrl(url);
   const res = await fetch(url, {
     signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
     redirect: "follow",
   });
   if (!res.ok) throw new Error(`download ${res.status} ${url}`);
-  if (res.url) assertPublicHttpUrl(res.url); // redirects must stay public too
+  if (res.url) await assertPublicHttpUrl(res.url); // redirects must stay public too
   const declared = Number(res.headers.get("content-length") || 0);
   if (declared > MAX_DOWNLOAD_BYTES) {
     throw new Error(`download too large (${declared} bytes) ${url}`);
@@ -396,7 +480,7 @@ async function renderClip(clip: ClipRow, dir: string): Promise<RenderResult> {
     // playlist breaks its relative segment URLs, and ffmpeg/ffprobe speak
     // http+HLS natively (same as scripts/_thumbnail.ts).
     if (/\.m3u8(\?|$)/i.test(masterUrl)) {
-      assertPublicHttpUrl(masterUrl);
+      await assertPublicHttpUrl(masterUrl);
       baseSrc = masterUrl;
     } else {
       await download(masterUrl, basePath);
