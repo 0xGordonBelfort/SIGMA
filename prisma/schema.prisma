@@ -2867,12 +2867,35 @@ model TokenTrade {
   // directly.
   pricePerToken Decimal @db.Decimal(40, 0)
 
-  // Tx signature — unique so duplicate emits from RPC retries don't
-  // create double rows.
-  txHash String @unique
+  // Tx signature. NOT unique on its own — see @@unique below.
+  txHash String
+
+  /// Which TradeEvent within that transaction this row is.
+  ///
+  /// ⚠️ txHash ALONE USED TO BE THE UNIQUE KEY, doing double duty as the
+  /// replay-dedupe key AND the row identity. Those are different things: one
+  /// transaction can legitimately carry TWO buys (a sniper bundle, an atomic
+  /// buy-then-sell arb — lib.rs has no once-per-tx guard), and the second
+  /// TradeEvent collided with the first.
+  ///
+  /// That was not just a missing row. handleTrade returns early on
+  /// `inserted.count === 0`, so the collision ALSO skipped the launch's
+  /// raisedLamports and circulatingRaw deltas — and those two are pure
+  /// increments with no reconciliation path, unlike virtualSol/TokenRaw which
+  /// the aggregate sweep re-reads from chain. marketCapUsd stayed permanently
+  /// understated with nothing to repair it.
+  ///
+  /// The sibling DexSwap leg already solved exactly this with
+  /// @@unique([txSig, eventIndex]); this brings the curve leg into line.
+  /// Default 0 so existing rows satisfy the new key unchanged.
+  eventIndex Int @default(0)
 
   createdAt DateTime @default(now())
 
+  // Replay dedupe: an RPC re-delivering the same transaction hits the same
+  // (txHash, eventIndex) pair, while two DISTINCT fills in one transaction no
+  // longer collide.
+  @@unique([txHash, eventIndex])
   // Hot path: chart query for one mint, last N events.
   @@index([mint, createdAt])
   // Portfolio activity feed: a wallet's trades, newest-first.

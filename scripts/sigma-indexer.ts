@@ -285,7 +285,12 @@ async function handleMarketCreated(
   });
 }
 
-async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
+async function handleTrade(
+  ev: TradeEvent,
+  txHash: string,
+  slot: number,
+  eventIndex: number
+) {
   // Trades from txs we've never seen the mint for — fast-forward
   // the row creation. This is the indexer crash-recovery path.
   const launch = await prisma.tokenLaunch.findUnique({
@@ -370,6 +375,10 @@ async function handleTrade(ev: TradeEvent, txHash: string, slot: number) {
           tokensRaw: ev.tokenDelta,
           pricePerToken: pricePerToken.toString(),
           txHash,
+          // Position within the transaction — see the schema note. Without it
+          // a second fill in the same tx collided with the first and its
+          // raisedLamports / circulatingRaw deltas were silently dropped.
+          eventIndex,
         },
       ],
       skipDuplicates: true,
@@ -905,12 +914,15 @@ async function processTx(signature: string, slot: number, logs: string[]) {
   const events = parseEventsFromLogs(logs);
   if (events.length === 0) return;
   let handlerFailed = false;
-  for (const ev of events) {
+  // Indexed, because handleTrade needs the event's position within the
+  // transaction as part of its dedupe key — see TokenTrade.eventIndex.
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
     try {
       if (ev.kind === "market_created") {
         await handleMarketCreated(ev, signature, slot);
       } else if (ev.kind === "trade") {
-        await handleTrade(ev, signature, slot);
+        await handleTrade(ev, signature, slot, i);
       } else if (ev.kind === "graduated") {
         await handleGraduated(ev, signature, slot);
       }
