@@ -117,6 +117,24 @@ type RelayStepData = {
 const usdToMicro = (v: string | number | undefined): bigint =>
   BigInt(Math.round(Number(v ?? 0) * 1_000_000));
 
+/**
+ * Decode Relay's bare-hex instruction data, refusing anything that is not hex.
+ *
+ * Separate from useSignAndSubmit's hexToBytes on purpose: that one governs the
+ * BuiltRoute.payload contract (0x-prefixed), this one governs Relay's own wire
+ * format (no prefix). Conflating them is how a prefix convention drifts.
+ */
+function relayHexToBytes(hex: unknown): Buffer {
+  if (typeof hex !== "string" || hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new UnsafeRouteError(
+      `Relay instruction data is not bare hex (got ${
+        typeof hex === "string" ? `${hex.length} chars` : typeof hex
+      }) — refusing to build an instruction from bytes we cannot decode`
+    );
+  }
+  return Buffer.from(hex, "hex");
+}
+
 export class RelayProvider implements RouteProvider {
   readonly id = "RELAY" as const;
 
@@ -250,7 +268,18 @@ export class RelayProvider implements RouteProvider {
             isWritable: k.isWritable,
           })),
           // Relay encodes instruction data as HEX with no 0x prefix.
-          data: Buffer.from(ix.data, "hex"),
+          //
+          // VALIDATED, not assumed. Buffer.from(x, "hex") decodes the leading
+          // valid pairs and silently stops — it never throws. So if Relay ever
+          // changed encoding, added a 0x prefix, or returned an odd-length
+          // string, this would quietly build an instruction with TRUNCATED OR
+          // EMPTY data, compile it into a transaction, and hand it to the user
+          // to sign. Truncated instruction data usually just fails on chain,
+          // but "usually" is not a property to rely on for bytes someone signs
+          // with their own key. The sibling bug — this provider emitting
+          // base64 where every decoder expected hex — went unnoticed for
+          // exactly this reason.
+          data: relayHexToBytes(ix.data),
         })
     );
     if (instructions.length === 0) {
