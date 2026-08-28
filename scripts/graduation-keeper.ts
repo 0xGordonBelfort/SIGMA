@@ -24,6 +24,25 @@
  *   tsx scripts/graduation-keeper.ts                     # dry-run: report eligible LIVE launches
  *   tsx scripts/graduation-keeper.ts --execute           # graduate + migrate every eligible LIVE launch
  *   tsx scripts/graduation-keeper.ts --execute <mint>…   # target specific mints (skips the DB scan)
+ *   tsx scripts/graduation-keeper.ts --execute --interval 60   # SIDECAR MODE: poll forever
+ *
+ * ── SIDECAR MODE (--interval), and why it is armed separately ──
+ * Without a trigger, a curve that reaches the threshold is stranded forever:
+ * buy() never reads graduation_sol_threshold (the only reads in the crate are
+ * the config init and inside graduate() itself), so crossing 85 SOL does
+ * nothing at all on chain. This loop IS that missing trigger.
+ *
+ * It is deliberately NOT armed by adding it to run-sidecars.sh. This process
+ * SIGNS TRANSACTIONS AND SPENDS SOL, so `npm run sidecars` on a teammate's
+ * laptop must not quietly start submitting graduations. Three independent
+ * things must all be true before a single transaction is sent:
+ *   1. GRADUATION_KEEPER_ENABLED=1     — explicit opt-in, checked here
+ *   2. --execute                        — the pre-existing dry-run default
+ *   3. GRADUATION_KEEPER_SECRET_KEY set — see loadKeeper(); in sidecar mode the
+ *      ~/.config/solana/id.json fallback is REFUSED, because a supervised
+ *      background process silently signing with a human's personal wallet is
+ *      not an acceptable default.
+ * Any one missing and the process explains which and exits.
  *
  * Env:
  *   SOLANA_RPC_URL                    RPC (default http://127.0.0.1:8899; set the devnet URL for the beta)
@@ -62,7 +81,30 @@ const THRESHOLD_LAMPORTS = Math.round(
 
 const args = process.argv.slice(2);
 const EXECUTE = args.includes("--execute");
-const explicitMints = args.filter((a) => !a.startsWith("--"));
+
+/** Sidecar mode: poll every N seconds instead of running once and exiting. */
+function parseInterval(): number | null {
+  const i = args.indexOf("--interval");
+  const raw = i >= 0 ? args[i + 1] : process.env.GRADUATION_KEEPER_INTERVAL_SEC;
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 10) {
+    console.error(
+      `graduation-keeper: --interval must be a number >= 10 seconds (got ${JSON.stringify(raw)}). ` +
+        `Polling faster than that just burns RPC quota — the curve is not going anywhere.`
+    );
+    process.exit(1);
+  }
+  return Math.round(n);
+}
+const INTERVAL_SEC = parseInterval();
+const SIDECAR = INTERVAL_SEC !== null;
+
+// `--interval 60` puts a bare "60" in argv; it is a flag value, not a mint.
+const explicitMints = args.filter((a, i) => {
+  if (a.startsWith("--")) return false;
+  return args[i - 1] !== "--interval";
+});
 
 const connection = new Connection(RPC, "confirmed");
 const prisma = new PrismaClient();
@@ -81,6 +123,18 @@ function loadKeeper(): Keypair {
       );
     }
     return Keypair.fromSecretKey(bs58.decode(raw));
+  }
+  // A one-shot CLI run by a human may fall back to that human's own wallet.
+  // A supervised background loop may NOT: it would sign an unbounded number of
+  // transactions with a personal key nobody chose for the job, and on a shared
+  // machine the key it picks up depends on whose home directory it starts in.
+  if (SIDECAR) {
+    throw new Error(
+      "GRADUATION_KEEPER_SECRET_KEY is required in sidecar mode (--interval). " +
+        "Refusing to fall back to ~/.config/solana/id.json: a supervised loop " +
+        "must not sign with whichever personal wallet happens to be on the box. " +
+        "Set it to a dedicated, funded keeper keypair."
+    );
   }
   const fallback = path.join(os.homedir(), ".config/solana/id.json");
   return Keypair.fromSecretKey(
@@ -326,9 +380,116 @@ async function main() {
   );
 }
 
-main()
+/**
+ * Boot checks that must pass ONCE before a sidecar loop is allowed to sign.
+ *
+ * These are deliberately fatal rather than warnings. A keeper that starts,
+ * logs a complaint and then loops forever doing nothing is the same failure
+ * mode as having no keeper at all — except it looks healthy in `ps`.
+ */
+async function preflight(): Promise<void> {
+  if (process.env.GRADUATION_KEEPER_ENABLED !== "1") {
+    throw new Error(
+      "GRADUATION_KEEPER_ENABLED is not 1 — refusing to start the sidecar loop. " +
+        "This process signs transactions and spends SOL, so it is opt-in per " +
+        "deployment rather than on by default for anyone who runs `npm run sidecars`."
+    );
+  }
+  if (!EXECUTE) {
+    throw new Error(
+      "--interval was given without --execute. A dry-run loop would poll forever " +
+        "and never graduate anything, which is indistinguishable from a working " +
+        "keeper until someone checks why a curve is stuck. Pass --execute."
+    );
+  }
+
+  // Load the signing key HERE, not lazily inside the first pass.
+  //
+  // Found by running the guard rather than reasoning about it: with the key
+  // missing, loadKeeper() threw inside main(), which the loop treats as a
+  // transient pass failure — so a plain misconfiguration retried five times
+  // across five minutes and only then exited, logging as if the RPC were
+  // flaky. A config error must fail on the first second, loudly, once.
+  const keeper = loadKeeper();
+  console.log(`graduation-keeper: signing as ${keeper.publicKey.toBase58()}`);
+  const bal = await connection.getBalance(keeper.publicKey, "confirmed");
+  console.log(`graduation-keeper: keeper balance ${(bal / LAMPORTS_PER_SOL).toFixed(4)} SOL`);
+  if (bal < LAMPORTS_PER_SOL / 20) {
+    // Not fatal: a keeper can be topped up while running, and refusing to boot
+    // over a low balance would mean a funded top-up never gets picked up.
+    console.warn(
+      `graduation-keeper: WARNING balance is low — init_pool needs ~0.02 SOL of ` +
+        `rent per pool plus fees. Graduations will fail until it is topped up.`
+    );
+  }
+
+  // Both programs must actually EXIST on whichever cluster SOLANA_RPC_URL names.
+  // As of 2026-08-28 neither is deployed to mainnet — getAccountInfo returns
+  // null there — so pointing this at mainnet would produce a loop whose every
+  // transaction fails. Better to refuse at boot and say why.
+  const ids: Array<[string, string | undefined]> = [
+    ["launchpad", process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID],
+    ["dex", process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID],
+  ];
+  for (const [label, id] of ids) {
+    if (!id) continue; // loadIdl() falls back to the IDL address; not fatal here
+    let pk: PublicKey;
+    try {
+      pk = new PublicKey(id);
+    } catch {
+      throw new Error(`${label} program id ${JSON.stringify(id)} is not a valid pubkey`);
+    }
+    const info = await connection.getAccountInfo(pk, "confirmed");
+    if (!info) {
+      throw new Error(
+        `${label} program ${pk.toBase58()} does not exist on ${RPC}. ` +
+          `The keeper would fail every transaction. Point SOLANA_RPC_URL at the ` +
+          `cluster where it is actually deployed.`
+      );
+    }
+    if (!info.executable) {
+      throw new Error(`${label} account ${pk.toBase58()} exists but is not executable`);
+    }
+  }
+  console.log(`graduation-keeper: preflight OK — polling every ${INTERVAL_SEC}s`);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function runForever(): Promise<void> {
+  await preflight();
+
+  // A pass failing must NOT kill the loop: the usual cause is a transient RPC
+  // error or one bad launch, and dying would hand the problem to the
+  // supervisor's restart backoff, turning a 2-second blip into a 30-second
+  // outage. Config errors already threw in preflight(), above.
+  let consecutiveFailures = 0;
+  for (;;) {
+    try {
+      await main();
+      consecutiveFailures = 0;
+    } catch (e) {
+      consecutiveFailures += 1;
+      console.error(
+        `graduation-keeper: pass failed (${consecutiveFailures} in a row):`,
+        e instanceof Error ? e.message : e
+      );
+      // Sustained failure is a real outage, not a blip. Exit and let the
+      // supervisor restart us from a clean process — which also re-runs
+      // preflight, catching an endpoint that has since gone bad.
+      if (consecutiveFailures >= 5) {
+        throw new Error(
+          `5 consecutive failed passes — exiting so the supervisor restarts cleanly`
+        );
+      }
+    }
+    await sleep(INTERVAL_SEC! * 1000);
+  }
+}
+
+(SIDECAR ? runForever() : main())
   .catch((e) => {
-    console.error(e);
+    console.error(e instanceof Error ? e.message : e);
     process.exitCode = 1;
   })
   .finally(() => prisma.$disconnect());

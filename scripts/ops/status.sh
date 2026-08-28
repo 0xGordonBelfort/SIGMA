@@ -98,9 +98,27 @@ else
   echo "  STATUS: not running"
 fi
 
+# ── graduation keeper ──
+# Distinguishes "not running" from "deliberately not armed", because those need
+# opposite responses: the first is an incident, the second is most machines.
+echo "── graduation keeper (scripts/graduation-keeper.ts) ──"
+if pgrep -fl "scripts/graduation-keeper.ts" 2>/dev/null; then
+  echo "  STATUS: RUNNING"
+elif [[ "${GRADUATION_KEEPER_ENABLED:-}" == "1" ]]; then
+  echo "  STATUS: ARMED BUT NOT RUNNING"
+  echo "          ⚠ curves that reach the threshold are NOT graduating."
+  echo "            There is no on-chain trigger — buy() never checks the"
+  echo "            threshold, so nothing else will ever pick this up."
+  if [[ -z "${GRADUATION_KEEPER_SECRET_KEY:-}" ]]; then
+    echo "          ⚠ GRADUATION_KEEPER_SECRET_KEY is unset — it will refuse to start."
+  fi
+else
+  echo "  STATUS: not armed (GRADUATION_KEEPER_ENABLED != 1)"
+fi
+
 echo
 echo "══ last log lines ══"
-for f in deposit-watcher intent-watcher indexer realtime encode-clips; do
+for f in deposit-watcher intent-watcher indexer realtime encode-clips graduation-keeper; do
   log="$ROOT_DIR/logs/$f.log"
   echo "  ┄ $f.log ┄"
   if [[ -f "$log" ]]; then

@@ -25,6 +25,16 @@
 #                 MP4s. Loads .env itself via PrismaClient, so no import-time
 #                 env injection needed; needs ffmpeg/ffprobe on PATH (launchd
 #                 agents get /opt/homebrew/bin via install-launchd.sh).
+#   6. GRADUATION KEEPER — `npm run graduate:keeper -- --execute --interval N`
+#                 (scripts/graduation-keeper.ts). Pushes bonding curves that
+#                 reached the threshold through graduate -> init_pool ->
+#                 migrate. THIS IS THE ONLY GRADUATION TRIGGER THAT EXISTS:
+#                 buy() never reads graduation_sol_threshold on chain, so
+#                 without this a curve that fills is stranded forever, live on
+#                 no venue at all. OPT-IN: it signs transactions and spends
+#                 SOL, so it starts ONLY when GRADUATION_KEEPER_ENABLED=1 and
+#                 GRADUATION_KEEPER_SECRET_KEY names a dedicated keypair. When
+#                 those are unset this script says so once and moves on.
 #
 # Each sidecar runs in its own crash-restart loop with capped exponential
 # backoff (1s→2s→…→30s cap; the counter resets after a healthy run >60s).
@@ -49,6 +59,7 @@ DEPOSITS_LOG="$LOG_DIR/deposit-watcher.log"
 INTENTS_LOG="$LOG_DIR/intent-watcher.log"
 REALTIME_LOG="$LOG_DIR/realtime.log"
 ENCODER_LOG="$LOG_DIR/encode-clips.log"
+KEEPER_LOG="$LOG_DIR/graduation-keeper.log"
 
 # Program ids required at import time by the indexer (belt-and-suspenders even
 # if .env already defines them — these are PUBLIC ids, not secrets).
@@ -179,11 +190,35 @@ if [[ -z "$WATCHER_SOLANA_RPC" ]]; then
   warn "endpoint, e.g. SOLANA_MAINNET_RPC_URL=https://api.mainnet-beta.solana.com"
 fi
 
+# ── GRADUATION KEEPER ARMING ───────────────────────────────────────────────
+# Two separate questions, kept separate on purpose:
+#   KEEPER_ARMED   — is this deployment supposed to run a keeper at all?
+#   KEEPER_RUNNING — is one already up (single writer)?
+# Unarmed is a perfectly normal state (every dev laptop), so it is info, not a
+# warning. The keeper polls rather than exiting, so `supervise` restarts it
+# only on a real crash.
+KEEPER_INTERVAL_SEC="${GRADUATION_KEEPER_INTERVAL_SEC:-120}"
+KEEPER_ARMED=0
+if [[ "${GRADUATION_KEEPER_ENABLED:-}" == "1" ]]; then
+  if [[ -z "${GRADUATION_KEEPER_SECRET_KEY:-}" ]]; then
+    warn "GRADUATION_KEEPER_ENABLED=1 but GRADUATION_KEEPER_SECRET_KEY is unset —"
+    warn "the keeper refuses to sign with a personal wallet, so it will NOT start."
+    warn "Set it to a dedicated, funded keeper keypair (json array, base58, or path)."
+  else
+    KEEPER_ARMED=1
+  fi
+else
+  info "graduation keeper: not armed (GRADUATION_KEEPER_ENABLED != 1) — skipping."
+  info "  Without it, a curve that reaches the threshold never graduates: there is"
+  info "  no on-chain trigger. Arm it wherever the launchpad is actually live."
+fi
+
 INDEXER_RUNNING=0
 REALTIME_RUNNING=0
 ENCODER_RUNNING=0
 DEPOSITS_RUNNING=0
 INTENTS_RUNNING=0
+KEEPER_RUNNING=0
 
 if pgrep -f "scripts/sigma-indexer.ts" >/dev/null 2>&1; then
   INDEXER_RUNNING=1
@@ -212,6 +247,14 @@ if pgrep -f "scripts/encode-clips.ts" >/dev/null 2>&1; then
   warn "an encoder (scripts/encode-clips.ts) is already running — SKIPPING it (one render queue per machine)."
 fi
 
+# Two keepers would race on the same launch: graduate() is idempotent on chain
+# (the second tx just fails) but init_pool is not free, so a race burns rent
+# and fees for nothing.
+if pgrep -f "scripts/graduation-keeper.ts" >/dev/null 2>&1; then
+  KEEPER_RUNNING=1
+  warn "a graduation keeper is already running — SKIPPING it (single writer)."
+fi
+
 # ---- startup banner --------------------------------------------------------
 cat <<BANNER
 
@@ -221,6 +264,7 @@ cat <<BANNER
   │  indexer   -> $( ((INDEXER_RUNNING)) && echo "SKIPPED (already running)" || echo "launching" )
   │  realtime  -> $( ((REALTIME_RUNNING)) && echo "SKIPPED (:$REALTIME_PORT busy)" || echo "launching on :$REALTIME_PORT" )
   │  encoder   -> $( ((ENCODER_RUNNING)) && echo "SKIPPED (already running)" || echo "launching" )
+  │  keeper    -> $( ((KEEPER_RUNNING)) && echo "SKIPPED (already running)" || { ((KEEPER_ARMED)) && echo "launching (every ${KEEPER_INTERVAL_SEC}s)" || echo "not armed"; } )
   ├──────────────────────────────────────────────────────────────┤
   │  tail logs:   tail -f logs/{indexer,realtime,encode-clips}.log │
   │  stop:        Ctrl-C  (kills ALL children cleanly)            │
@@ -228,7 +272,10 @@ cat <<BANNER
 
 BANNER
 
-if (( INDEXER_RUNNING && REALTIME_RUNNING && ENCODER_RUNNING && DEPOSITS_RUNNING && INTENTS_RUNNING )); then
+# An unarmed keeper counts as "nothing left to do" — otherwise this script
+# would hang supervising nothing on every machine that does not run one.
+KEEPER_SETTLED=$(( KEEPER_RUNNING || ! KEEPER_ARMED ))
+if (( INDEXER_RUNNING && REALTIME_RUNNING && ENCODER_RUNNING && DEPOSITS_RUNNING && INTENTS_RUNNING && KEEPER_SETTLED )); then
   warn "all sidecars already running — nothing to supervise. Exiting."
   exit 0
 fi
@@ -278,6 +325,19 @@ if (( ! INTENTS_RUNNING )); then
   _pid=$!
   CHILD_PIDS+=("$_pid")
   info "intent-watcher supervisor pid=$_pid → $INTENTS_LOG"
+fi
+
+# ── GRADUATION KEEPER ──────────────────────────────────────────────────────
+# Runs against SOLANA_RPC_URL as inherited from .env — NOT the mainnet override
+# the money watchers get. That is deliberate: the launchpad and DEX programs
+# are deployed to DEVNET, and the keeper's own preflight refuses to start if
+# they are absent on whatever cluster it is pointed at.
+if (( KEEPER_ARMED && ! KEEPER_RUNNING )); then
+  supervise "keeper" "$KEEPER_LOG" "$ROOT_DIR" \
+    npm run --silent graduate:keeper -- --execute --interval "$KEEPER_INTERVAL_SEC" &
+  _pid=$!
+  CHILD_PIDS+=("$_pid")
+  info "graduation-keeper supervisor pid=$_pid → $KEEPER_LOG"
 fi
 
 info "supervising ${#CHILD_PIDS[@]} sidecar(s). Ctrl-C to stop."
