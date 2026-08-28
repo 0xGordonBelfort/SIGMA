@@ -2,12 +2,76 @@
 #
 # status.sh — quick health snapshot of the sidecars (npm run sidecars:status).
 #
+# THE MONEY PATH IS REPORTED FIRST, and reported differently from the rest.
+# The deposit and intent watchers do not fail loudly when they are down: they
+# simply stop crediting deposits that have already landed on chain, with no
+# error anywhere. Everything else here degrades visibly. So these two get the
+# top of the output and a "not running" is spelled out as a consequence rather
+# than a status word.
+#
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 PORT="${PORT:-4000}"
+GUI_DOMAIN="gui/$(id -u)"
 
+# Is a launchd agent loaded, and what does it think its state is?
+# Reported separately from the process check because they answer different
+# questions: a loaded agent that is not running means it is crash-looping or
+# throttled, which looks identical to "never installed" if you only pgrep.
+agent_state() {
+  local label="$1"
+  if ! launchctl print "$GUI_DOMAIN/$label" >/dev/null 2>&1; then
+    printf 'not installed'
+    return
+  fi
+  local st
+  st="$(launchctl print "$GUI_DOMAIN/$label" 2>/dev/null \
+        | awk -F'= *' '/^[[:space:]]*state /{print $2; exit}')"
+  printf 'loaded (state: %s)' "${st:-unknown}"
+}
+
+# One line, not the npm/tsx wrapper chain — three PIDs per watcher is noise
+# that buries the STATUS line underneath it.
+proc_line() {
+  local pattern="$1"
+  pgrep -fl "$pattern" 2>/dev/null | grep -v "npm exec" | tail -n 1
+}
+
+echo "══ MONEY PATH ══"
+for svc in "deposits:usdc-deposit-watcher.ts:com.sigma.deposits" \
+           "intents:intent-watcher.ts:com.sigma.intents"; do
+  name="${svc%%:*}"; rest="${svc#*:}"; script="${rest%%:*}"; label="${rest#*:}"
+  echo "── $name (scripts/$script) ──"
+  echo "  launchd: $(agent_state "$label")"
+  if proc_line "scripts/$script" >/dev/null 2>&1 && pgrep -f "scripts/$script" >/dev/null 2>&1; then
+    proc_line "scripts/$script" | sed 's/^/  /'
+    echo "  STATUS: RUNNING"
+  else
+    echo "  STATUS: NOT RUNNING"
+    echo "          ⚠ deposits landing on chain right now are NOT being credited."
+    echo "            start: npm run sidecars      persist: bash scripts/ops/install-launchd.sh"
+  fi
+done
+
+# Cursor freshness, straight from the DB — the question a process check
+# cannot answer. lastCheckedAt is when a watcher last LOOKED; updatedAt is
+# when the cursor last ADVANCED. A quiet chain has an old updatedAt and a
+# FRESH lastCheckedAt; a dead watcher has both old. Without the split these
+# are indistinguishable, which is what made one stale-looking Solana cursor
+# cost a full investigation.
+echo "── cursor freshness ──"
+if command -v npx >/dev/null 2>&1 && [[ -f "$ROOT_DIR/.env" ]]; then
+  ( cd "$ROOT_DIR" \
+      && npx --no-install tsx --env-file=.env scripts/ops/cursor-freshness.ts 2>/dev/null ) \
+    || echo "    (unavailable — DB unreachable or tsx missing)"
+else
+  echo "    (skipped — needs npx + .env)"
+fi
+
+echo
+echo "══ OTHER SIDECARS ══"
 echo "── indexer (scripts/sigma-indexer.ts) ──"
 if pgrep -fl "scripts/sigma-indexer.ts" 2>/dev/null; then
   echo "  STATUS: RUNNING"
@@ -29,8 +93,9 @@ else
   echo "  STATUS: not running"
 fi
 
-echo "── last log lines ──"
-for f in indexer realtime encode-clips; do
+echo
+echo "══ last log lines ══"
+for f in deposit-watcher intent-watcher indexer realtime encode-clips; do
   log="$ROOT_DIR/logs/$f.log"
   echo "  ┄ $f.log ┄"
   if [[ -f "$log" ]]; then
