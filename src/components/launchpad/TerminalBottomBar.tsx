@@ -71,7 +71,7 @@ import {
   terminalEntryFromLaunch,
   type TerminalEntry,
 } from "./terminalData";
-import { buildDexRows } from "./dexScreenerData";
+import { useDexRows } from "./useDexRows";
 import { type ShareDMPayload, type ShareDMRecipient } from "./useShareDM";
 import { stashPendingShare } from "@/lib/pendingShare";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
@@ -812,15 +812,17 @@ async function fetchWatchlistToken(mint: string): Promise<WatchlistToken | null>
  *  The old demo rows remain only as the nothing-starred-yet placeholder. */
 function TokensWatchlist() {
   const favorites = useLocalFavorites();
-  // The DEX screener's 50-token universe (the Dex Boost rail's source) —
-  // deterministic, so build the lookup once.
+  // The DEX screener's universe (the Dex Boost rail's source). Real market
+  // rows now rather than a deterministic 50, so the lookup rebuilds when the
+  // shared store refreshes instead of being built once.
+  const { rows: dexRows } = useDexRows();
   const dexByMint = useMemo(() => {
     const m = new Map<string, TerminalEntry>();
-    for (const r of buildDexRows()) {
+    for (const r of dexRows) {
       m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
     }
     return m;
-  }, []);
+  }, [dexRows]);
   const [realByMint, setRealByMint] = useState<Map<string, WatchlistToken | null>>(
     () => new Map(REAL_MINT_CACHE)
   );

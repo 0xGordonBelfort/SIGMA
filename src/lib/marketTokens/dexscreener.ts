@@ -37,18 +37,28 @@ export const CHAIN_LABEL: Record<Chain, string> = {
 
 const API = "https://api.dexscreener.com";
 
-/** ⚠️ LOAD-BEARING, NOT A TIDINESS FILTER.
- *
- *  DexScreener search matches on SYMBOL, and every popular symbol has
- *  impostors. A live example from this endpoint: a "WBNB" reporting a
- *  $122K market cap on $1.8K of liquidity — a honeypot wearing the name
- *  of the chain's own wrapped native asset. Ingesting by symbol without a
- *  liquidity floor would put scam tokens on the board under real names.
- *
- *  $25K is chosen to sit well above that noise while still admitting
- *  genuine small caps. Raising it trims the tail; lowering it lets
- *  impostors back in. */
-export const MIN_LIQUIDITY_USD = 25_000;
+// ── THERE IS DELIBERATELY NO MINIMUM-LIQUIDITY FLOOR ──
+//
+// An earlier version of this file enforced MIN_LIQUIDITY_USD = 25_000,
+// justified as an anti-impostor guard. Founder 2026-08-28 removed it, and
+// the reasoning is worth keeping so nobody reintroduces it:
+//
+//   A new pair bonding on Pump.fun launches with roughly $12K of
+//   liquidity. A $25K floor excludes almost every fresh launch — which is
+//   the single most interesting thing a DISCOVERY board can show.
+//
+// The floor was also not what actually stopped impostors. That is the
+// per-ticker dedupe in fetchMarketTokens(): the real Trust Wallet at $191M
+// beats the fake "TWT" at $1.59M on market cap, and the real DEGEN at
+// $37.5M beats the $499K one, regardless of either's liquidity. The floor
+// was removing honest small caps for a job something else was already
+// doing.
+//
+// Liquidity is still INGESTED, surfaced on every row, and available as a
+// board ordering — users who want to screen on it can. It is simply not a
+// gate we impose for them.
+
+/* (no MIN_LIQUIDITY_USD — see the note above before adding one) */
 
 /** ⚠️ SEARCH-POLLUTION GUARD.
  *
@@ -144,15 +154,15 @@ const SEED_QUERIES: Record<Chain, string[]> = {
   // Seeded off HYPE rather than stablecoins — an earlier list of
   // USDC/USDT0/feUSD returned nothing but stables, which this board rejects.
   hyperevm: ["HYPE/USDC", "HYPE", "PURR", "hyperRAM", "xHYPE"],
-  // ⚠️ ROBINHOOD CHAIN HAS ALMOST NO DEX LIQUIDITY YET, and these queries
-  // will mostly come back empty ON PURPOSE. Measured live 2026-08-28: its
-  // deepest PEPE pair is $47K liquidity, DOGE is $6.6K — under the $25K
-  // floor. Expect zero or one row until real venues launch there.
+  // Robinhood Chain is young and its pools are thin — measured live
+  // 2026-08-28, its deepest PEPE pair holds $47K and DOGE $6.6K. That is
+  // reported, not filtered: there is no liquidity floor (see the top of
+  // this file), so thin pairs appear with their real numbers on the row.
   //
-  // Do NOT "fix" that by lowering MIN_LIQUIDITY_USD for this chain. The
-  // same search returned a token whose symbol is ~10,000 characters of
-  // concatenated tickers (see MAX_SYMBOL_LENGTH) — thin chains are exactly
-  // where the pollution lives, so the floor matters most here.
+  // ⚠️ Thin chains ARE where the pollution lives, though — this same
+  // search returned the ~10,000-character symbol MAX_SYMBOL_LENGTH exists
+  // for. The guards that carry the weight here are that one and the
+  // per-ticker dedupe, not a liquidity cutoff.
   robinhood: ["PEPE", "DOGE", "WETH/USDC", "SHIB"],
 };
 
@@ -172,7 +182,12 @@ export type DsPair = {
   fdv?: number;
   liquidity?: { usd?: number };
   volume?: { h24?: number };
-  priceChange?: { h24?: number };
+  priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
+  txns?: {
+    h24?: { buys?: number; sells?: number };
+  };
+  /** Unix ms. Present on most pairs, absent on plenty of older ones. */
+  pairCreatedAt?: number;
   info?: { imageUrl?: string };
 };
 
@@ -192,6 +207,14 @@ export type NormalizedToken = {
   volume24hUsd: number | null;
   liquidityUsd: number | null;
   change24hPct: number | null;
+  // Shorter windows + tape. Every one nullable — the screener prints an em
+  // dash for a window the vendor did not report, never a 0% that reads as
+  // "flat" when the truth is "unknown".
+  change5mPct: number | null;
+  change1hPct: number | null;
+  change6hPct: number | null;
+  txns24h: number | null;
+  pairCreatedAt: Date | null;
 };
 
 /**
@@ -222,7 +245,8 @@ export function boardRuleViolation(row: {
     return "implausible-mcap-vs-liquidity";
   }
   if (vol === null || vol < MIN_VOLUME_24H_USD) return "dormant";
-  if (liq === null || liq < MIN_LIQUIDITY_USD) return "thin-liquidity";
+  // No liquidity floor — see the note at the top of this file. A thin pool
+  // is a fact about a token, not a reason to hide it.
   return null;
 }
 
@@ -277,19 +301,26 @@ function normalize(pair: DsPair): NormalizedToken | null {
   // 32 would launder a search-pollution token into a plausible-looking row.
   if (symbol.length > MAX_SYMBOL_LENGTH) return null;
 
+  // No floor — a $12K bond is exactly what this board is for. Null stays
+  // null so the row can print an em dash rather than a fabricated $0.
   const liquidityUsd = num(pair.liquidity?.usd);
-  if (liquidityUsd === null || liquidityUsd < MIN_LIQUIDITY_USD) return null;
 
   // LP/pool tokens: market cap and liquidity move together because they
   // are the same money. Reject them — see MAX_LIQUIDITY_TO_MCAP.
   const marketCap = num(pair.marketCap);
-  if (marketCap !== null && marketCap > 0 && liquidityUsd / marketCap > MAX_LIQUIDITY_TO_MCAP) {
+  if (
+    marketCap !== null &&
+    marketCap > 0 &&
+    liquidityUsd !== null &&
+    liquidityUsd / marketCap > MAX_LIQUIDITY_TO_MCAP
+  ) {
     return null;
   }
   // Vendor supply errors — see MAX_PLAUSIBLE_MCAP_USD / MAX_MCAP_TO_LIQUIDITY.
   if (marketCap !== null && marketCap > MAX_PLAUSIBLE_MCAP_USD) return null;
   if (
     marketCap !== null &&
+    liquidityUsd !== null &&
     liquidityUsd > 0 &&
     marketCap / liquidityUsd > MAX_MCAP_TO_LIQUIDITY
   ) {
@@ -317,7 +348,26 @@ function normalize(pair: DsPair): NormalizedToken | null {
     volume24hUsd,
     liquidityUsd,
     change24hPct: signed(pair.priceChange?.h24),
+    change5mPct: signed(pair.priceChange?.m5),
+    change1hPct: signed(pair.priceChange?.h1),
+    change6hPct: signed(pair.priceChange?.h6),
+    txns24h: txnCount(pair),
+    pairCreatedAt:
+      typeof pair.pairCreatedAt === "number" && Number.isFinite(pair.pairCreatedAt)
+        ? new Date(pair.pairCreatedAt)
+        : null,
   };
+}
+
+/** buys + sells over 24h. Null when the vendor reports neither — a pair
+ *  with an unknown tape must not read as a pair with zero trades. */
+function txnCount(pair: DsPair): number | null {
+  const b = pair.txns?.h24?.buys;
+  const s = pair.txns?.h24?.sells;
+  const buys = typeof b === "number" && Number.isFinite(b) ? b : null;
+  const sells = typeof s === "number" && Number.isFinite(s) ? s : null;
+  if (buys === null && sells === null) return null;
+  return (buys ?? 0) + (sells ?? 0);
 }
 
 async function search(query: string): Promise<DsPair[]> {

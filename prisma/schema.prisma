@@ -4124,6 +4124,22 @@ model MarketToken {
   liquidityUsd Decimal? @db.Decimal(20, 6)
   change24hPct Decimal? @db.Decimal(10, 4)
 
+  // Shorter performance windows. DexScreener returns all four; storing
+  // them means the screener's 5m/1h/6h columns are REAL rather than
+  // seeded from a ticker hash like the fixture board's were.
+  change5mPct  Decimal? @db.Decimal(10, 4)
+  change1hPct  Decimal? @db.Decimal(10, 4)
+  change6hPct  Decimal? @db.Decimal(10, 4)
+
+  // 24h transaction count (buys + sells) — drives the screener's TXNS
+  // column. Nullable: a pair the vendor has no tape for prints an em dash.
+  txns24h Int?
+
+  // When the PAIR was created on-chain, from DexScreener's pairCreatedAt.
+  // Drives "age" and the New Pairs sub-tab. Nullable — plenty of older
+  // pairs have no creation timestamp indexed.
+  pairCreatedAt DateTime?
+
   // When the sweep last refreshed this row. Readers use it to decide
   // whether the data is fresh enough to show as live.
   lastSyncedAt DateTime

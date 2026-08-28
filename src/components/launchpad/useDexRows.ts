@@ -1,0 +1,134 @@
+"use client";
+
+// useDexRows — the launchpad DEX screener's data source.
+//
+// REPLACES buildDexRows(), which returned 50 rows synthesized from ticker
+// hashes ("every metric is seeded purely off the ticker hash"). This reads
+// the real multi-chain board from /api/market-tokens.
+//
+// ── WHY A SHARED MODULE STORE AND NOT A HOOK PER CALLER ──
+// buildDexRows() was synchronous and pure, so five call sites simply called
+// it whenever they liked — DexScreener, DexBoostRail, LaunchpadPageLayout,
+// PurchaseDexBoostsModal and TerminalBottomBar. Turning that into a fetch
+// without a shared store would mean five independent requests for one
+// answer, several of them mounting at once on the Terminal. So: one fetch,
+// one poller, refcounted, exactly like the feed's workspace store.
+//
+// ── WHAT IS AND IS NOT REAL ON THESE ROWS ──
+// Real, from the vendor: price, market cap, FDV, liquidity, 24h volume,
+// 5m/1h/6h/24h change, 24h transaction count, pair age, chain, logo.
+// NOT real, and deliberately not invented:
+//   holders  — DexScreener does not report it. NULL, renders an em dash.
+//   features — goldenHour / cashback / agent are SIGMA launch perks. An
+//              external pair has none, so the flags are false rather than
+//              seeded, and `contract` is null.
+//   diamonds/hearts — Sigma engagement counters. Zero is the TRUTH for a
+//              token nobody has hearted on Sigma; it is not a stand-in.
+
+import { useEffect, useState } from "react";
+import type { DexRow, DexChain } from "./dexScreenerData";
+import { marketTokenToDexRow, type MarketTokenApiRow } from "./dexScreenerData";
+
+export type DexRowsSnapshot = {
+  rows: DexRow[];
+  loading: boolean;
+  /** The last fetch failed. `rows` may still hold the previous good page. */
+  failed: boolean;
+  /** A response has landed at least once — separates "empty" from "not asked". */
+  loaded: boolean;
+  /** Live rows exist but the sync sweep has gone quiet. */
+  stale: boolean;
+};
+
+const POLL_MS = 30_000;
+
+let snapshot: DexRowsSnapshot = {
+  rows: [],
+  loading: true,
+  failed: false,
+  loaded: false,
+  stale: false,
+};
+
+const subscribers = new Set<(s: DexRowsSnapshot) => void>();
+let timer: number | null = null;
+let inFlight = false;
+
+function emit(next: Partial<DexRowsSnapshot>) {
+  snapshot = { ...snapshot, ...next };
+  subscribers.forEach((fn) => fn(snapshot));
+}
+
+async function load() {
+  if (inFlight) return;
+  inFlight = true;
+  emit({ loading: true });
+  try {
+    const res = await fetch("/api/market-tokens?limit=200", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as {
+      tokens?: MarketTokenApiRow[];
+      stale?: boolean;
+      error?: string;
+    };
+    if (data.error) throw new Error(data.error);
+    const rows = (data.tokens ?? []).map(marketTokenToDexRow);
+    emit({
+      rows,
+      loading: false,
+      failed: false,
+      loaded: true,
+      stale: !!data.stale,
+    });
+  } catch (err) {
+    console.error("[dex screener] market load failed:", err);
+    // A failed POLL must never blank a populated screener.
+    emit({ loading: false, failed: true, loaded: true });
+  } finally {
+    inFlight = false;
+  }
+}
+
+function onVisible() {
+  if (!document.hidden) void load();
+}
+
+function start() {
+  if (timer !== null) return;
+  void load();
+  timer = window.setInterval(() => {
+    if (document.hidden) return;
+    void load();
+  }, POLL_MS);
+  document.addEventListener("visibilitychange", onVisible);
+}
+
+function stop() {
+  if (timer === null) return;
+  window.clearInterval(timer);
+  timer = null;
+  document.removeEventListener("visibilitychange", onVisible);
+}
+
+export function useDexRows(): DexRowsSnapshot & { reload: () => void } {
+  const [state, setState] = useState<DexRowsSnapshot>(snapshot);
+  useEffect(() => {
+    subscribers.add(setState);
+    setState(snapshot);
+    start();
+    return () => {
+      subscribers.delete(setState);
+      if (subscribers.size === 0) stop();
+    };
+  }, []);
+  return { ...state, reload: () => void load() };
+}
+
+/** Chains the screener can render a plate for. Anything else still renders
+ *  (dexChainMeta falls back) but is worth knowing about. */
+export const DEX_RENDERABLE_CHAINS: readonly DexChain[] = [
+  "solana",
+  "base",
+  "bnb",
+  "robinhood",
+];

@@ -69,7 +69,7 @@ import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDexBoosts, SOL_PER_BOOST } from "@/lib/launchpad/useDexBoosts";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { buildDexRows } from "./dexScreenerData";
+import { useDexRows } from "./useDexRows";
 
 // Fallback SOL price for the ~$ estimate while the live oracle loads.
 const QTY_PRESETS = [10, 50, 100, 500];
@@ -96,20 +96,23 @@ export function PurchaseDexBoostsModal({
   const inline = variant === "inline";
   const boosts = useDexBoosts();
   const { price: liveSolUsd } = useSolUsd();
-  // The boostable token universe — same set the DEX table shows.
-  // buildDexRows() is the FIXTURE universe. Offering invented tokens in a
-  // paid boost flow is the worst place for mock data, so outside demo the
-  // picker starts empty and the modal says why (below).
+  // The boostable token universe — the same set the DEX table shows.
+  //
+  // The DEMO_MODE gate that used to sit here is GONE, and its removal is the
+  // point: it existed because buildDexRows() was the fixture universe, and
+  // "offering invented tokens in a paid boost flow is the worst place for
+  // mock data". These rows are now real market tokens, so a picker built
+  // from them is offering things that actually exist — the condition the
+  // guard was waiting for.
+  const { rows: dexRows } = useDexRows();
   const tokens = useMemo(
     () =>
-      !DEMO_MODE
-        ? []
-        : buildDexRows().map((r) => ({
-            ticker: r.launch.ticker,
-            name: r.launch.name,
-            emoji: r.launch.emoji,
-          })),
-    []
+      dexRows.map((r) => ({
+        ticker: r.launch.ticker,
+        name: r.launch.name,
+        emoji: r.launch.emoji,
+      })),
+    [dexRows]
   );
   const tokenByTicker = useMemo(() => {
     const m = new Map<string, { ticker: string; name: string; emoji: string }>();

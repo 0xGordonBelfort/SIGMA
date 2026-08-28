@@ -49,6 +49,8 @@ import {
   Users,
   Zap,
   type LucideIcon,
+  Loader2,
+  RotateCw,
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
@@ -80,8 +82,9 @@ import { useTokenQuote } from "./useTokenQuote";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { useDexRows } from "./useDexRows";
 import {
-  buildDexRows,
+  byAge,
   rowsForSubTab,
   DEX_SUBTABS,
   dexChainMeta,
@@ -300,13 +303,18 @@ function sparkSeries(seed: string, change: number): number[] {
 
 /** Percent change appropriate to the selected time range — interpolates the
  *  4h / 12h windows from the row's 1h / 6h / 24h figures. */
-function changeForWindow(row: DexRow, window: VolWindow): number {
+function changeForWindow(row: DexRow, window: VolWindow): number | null {
+  // Interpolating from a MISSING endpoint would invent the answer, so a
+  // null operand propagates instead of being read as 0%. 24h is non-null
+  // by contract, which is why the 24h case never degrades.
   switch (window) {
     case "4h":
+      if (row.change1h === null || row.change6h === null) return null;
       return row.change1h + (row.change6h - row.change1h) * 0.6;
     case "6h":
       return row.change6h;
     case "12h":
+      if (row.change6h === null) return null;
       return row.change6h + (row.change24h - row.change6h) * 0.6;
     case "24h":
     default:
@@ -605,7 +613,10 @@ function SigmaProfileCard({
   graduated,
 }: {
   launch: FakeSigmaLaunch;
-  holders: number;
+  /** Null when the source does not report holder counts — DexScreener does
+   *  not. Renders an em dash rather than a 0 that would read as "nobody
+   *  holds this" when the truth is "we do not know". */
+  holders: number | null;
   graduated: boolean;
 }) {
   const [following, setFollowing] = useState(false);
@@ -690,7 +701,7 @@ function SigmaProfileCard({
           <div>
             <div className="text-ink-500">Holders</div>
             <div className="font-bold tabular-nums text-white">
-              {fmtCompact(holders)}
+              {holders === null ? "—" : fmtCompact(holders)}
             </div>
           </div>
           <div>
@@ -758,7 +769,10 @@ function RowIconGrid({
   const ContractIcon = c?.icon;
   // Chart reflects the selected time range — distinct seed + change per window.
   const winChange = changeForWindow(row, volWindow);
-  const series = sparkSeries(`${launch.mint}:${volWindow}`, winChange);
+  // The sparkline needs a slope. With no reading for this window, draw the
+  // flat line (0) but keep winChange null so the FIGURE beside it still
+  // reads "—" — the chart shape is decoration, the number is a claim.
+  const series = sparkSeries(`${launch.mint}:${volWindow}`, winChange ?? 0);
   return (
     <div
       className={cn(
@@ -791,11 +805,16 @@ function RowIconGrid({
               <span
                 className={cn(
                   "text-[12px] font-extrabold tabular-nums",
-                  winChange >= 0 ? "text-green-400" : "text-rose-400"
+                  winChange === null
+                    ? "text-ink-500"
+                    : winChange >= 0
+                      ? "text-green-400"
+                      : "text-rose-400"
                 )}
               >
-                {winChange >= 0 ? "+" : ""}
-                {winChange.toFixed(1)}%
+                {winChange === null
+                  ? "—"
+                  : `${winChange >= 0 ? "+" : ""}${winChange.toFixed(1)}%`}
               </span>
             </div>
             <div className="mt-2 h-14 w-full">
@@ -966,7 +985,18 @@ function RowIconGrid({
 }
 
 /** A compact colored % cell (green up / red down), right-aligned. */
-function PctCell({ value }: { value: number }) {
+function PctCell({ value }: { value: number | null }) {
+  // A window the vendor did not report prints an em dash. "+0.0%" would
+  // claim the price was FLAT over that window, which is a different fact
+  // from "we have no reading" — and on a screener that difference is the
+  // whole signal.
+  if (value === null) {
+    return (
+      <span className="text-right text-[14px] font-bold tabular-nums text-ink-500">
+        —
+      </span>
+    );
+  }
   const up = value >= 0;
   return (
     <span
@@ -983,7 +1013,19 @@ function PctCell({ value }: { value: number }) {
 
 /** Age cell — compact age + a hover tooltip with a small progress bar
  *  (age over a ~30-day scale). */
-function AgeCell({ hours }: { hours: number }) {
+function AgeCell({ hours }: { hours: number | null }) {
+  // An unindexed pair age prints an em dash. The previous sentinel was
+  // Number.POSITIVE_INFINITY, which fmtAge happily rendered as the literal
+  // string "Infinity" in the Age column of every such row.
+  if (hours === null) {
+    return (
+      <div className="flex justify-end">
+        <span className="text-right text-[14px] font-semibold tabular-nums text-ink-500">
+          —
+        </span>
+      </div>
+    );
+  }
   const { short, long } = fmtAge(hours);
   const pct = Math.min(100, Math.max(4, (hours / (30 * 24)) * 100));
   return (
@@ -2602,7 +2644,17 @@ export function DexScreener({
     const saved = loadSavedFilters();
     if (filtersActive(saved)) setFilters(saved);
   }, []);
-  const allRows = useMemo(() => buildDexRows(), []);
+  // Real multi-chain market data (Solana / Base / BNB / Ethereum /
+  // Hyperliquid / Robinhood), replacing the 50 hash-seeded fixture rows.
+  // One shared, refcounted fetch behind this and the four other consumers.
+  const {
+    rows: allRows,
+    loading: rowsLoading,
+    failed: rowsFailed,
+    loaded: rowsLoaded,
+    stale: rowsStale,
+    reload: reloadRows,
+  } = useDexRows();
   const sorted = useMemo(() => rowsForSubTab(allRows, sub), [allRows, sub]);
 
   const favorites = useLocalFavorites();
@@ -2639,10 +2691,8 @@ export function DexScreener({
     }
     // Metric filters (Market Cap / Volume / Liquidity ranges + Sigma-only).
     if (filtersActive(filters)) base = applyFilters(base, filters);
-    if (ageSort === "newest")
-      return [...base].sort((a, b) => a.ageHours - b.ageHours);
-    if (ageSort === "oldest")
-      return [...base].sort((a, b) => b.ageHours - a.ageHours);
+    if (ageSort === "newest") return [...base].sort(byAge("newest"));
+    if (ageSort === "oldest") return [...base].sort(byAge("oldest"));
     return base;
   }, [sub, sorted, favorites, ageSort, query, filters]);
 
@@ -2933,7 +2983,36 @@ export function DexScreener({
             <span className="text-right">Social / Actions</span>
           </div>
 
-          {rows.length === 0 ? (
+          {/* ── ASYNC STATES ──────────────────────────────────────────────
+              These rows are fetched now, not generated, so "nothing on
+              screen" has four different causes and they must not share one
+              message. Telling a user "No tokens match" while the market feed
+              is still loading — or while it is DOWN — sends them to widen
+              filters that were never the problem. */}
+          {!rowsLoaded && rowsLoading ? (
+            <div
+              className="mt-6 flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/10 py-12 text-[13px] text-ink-500"
+              data-testid="dex-rows-loading"
+            >
+              <Loader2 size={14} className="animate-spin" />
+              Loading the market…
+            </div>
+          ) : rowsFailed && allRows.length === 0 ? (
+            <div
+              className="mt-6 flex flex-col items-center gap-3 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500"
+              data-testid="dex-rows-failed"
+            >
+              <span>Couldn&rsquo;t load the market feed.</span>
+              <button
+                type="button"
+                onClick={reloadRows}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-3 py-1.5 text-[12px] font-bold text-white transition hover:border-green-400/55 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <RotateCw size={12} />
+                Retry
+              </button>
+            </div>
+          ) : rows.length === 0 ? (
             <div className="mt-6 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500">
               {query
                 ? `No tokens match “${searchQuery.trim()}”.`
@@ -2945,6 +3024,30 @@ export function DexScreener({
             </div>
           ) : (
             <div className="space-y-1.5 pb-4">
+              {/* Rows are real but the sweep has gone quiet, or the last poll
+                  failed on a populated table. Say so ABOVE the data rather
+                  than replacing it — stale real prices beat an empty board,
+                  but presenting them as current would not. */}
+              {(rowsStale || rowsFailed) && (
+                <div
+                  className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-ink-700/70 bg-ink-900 px-3 py-2 text-[12px] text-ink-400"
+                  data-testid="dex-rows-stale"
+                >
+                  <span>
+                    {rowsFailed
+                      ? "Couldn’t refresh — showing the last good prices."
+                      : "Prices may be delayed."}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={reloadRows}
+                    className="inline-flex shrink-0 items-center gap-1 font-bold text-ink-200 transition hover:text-white focus:outline-none focus-visible:underline"
+                  >
+                    <RotateCw size={11} />
+                    Retry
+                  </button>
+                </div>
+              )}
               {rows.map((row, i) => (
                 <DexRowItem
                   key={row.launch.mint}
