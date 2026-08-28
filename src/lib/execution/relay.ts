@@ -158,6 +158,19 @@ export class RelayProvider implements RouteProvider {
         // EXACT_INPUT: we are spending a known number of dollars. The output is
         // whatever the route delivers, which is what minReceiveRaw then floors.
         tradeType: "EXACT_INPUT",
+        // ── TELL THE RAIL OUR TOLERANCE, OR IT PICKS ITS OWN ──
+        // This was omitted, so intent.slippageBps never reached Relay and
+        // buyMinRaw was a floor only Sigma computed. types.ts calls that field
+        // "Floor enforced ON CHAIN, not merely advertised"; for this provider
+        // it was merely advertised.
+        //
+        // MEASURED against the live API on a Base->BSC USDC quote: with the
+        // field omitted Relay returns slippageTolerance.total = "200" (2.00%);
+        // sending "100" returns exactly "100" (1.00%). So a trade quoted at 1%
+        // was executable by the solver anywhere inside 2%, and every fill in
+        // that band is "success" to Relay — settled here as clean revenue with
+        // buyFilledRaw null and no PARTIAL row anywhere.
+        slippageTolerance: String(intent.slippageBps),
       }),
     });
     if (!res.ok) return null;
@@ -334,6 +347,39 @@ export class RelayProvider implements RouteProvider {
     };
   }
 
+  /**
+   * What landed, and where. Best-effort by design — a read failure must never
+   * turn a genuine fill into a failure, so every path degrades to nulls.
+   *
+   * Reads /requests/v2?id=, which carries the destination transaction. Verified
+   * against the live API: a successful request returns outTxs[0].hash, and
+   * SOMETIMES outTxs[0].stateChanges with per-address balance diffs — the
+   * "sometimes" is why filledRaw stays null rather than being inferred.
+   */
+  private async fulfilmentDetail(orderId: string): Promise<{
+    filledRaw: bigint | null;
+    destTxId: string | null;
+  }> {
+    const none = { filledRaw: null, destTxId: null };
+    try {
+      const res = await fetch(
+        `${RELAY_API}/requests/v2?id=${encodeURIComponent(orderId)}`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) return none;
+      const body = (await res.json()) as {
+        requests?: Array<{ data?: { outTxs?: Array<{ hash?: string }> } }>;
+      };
+      const out = body.requests?.[0]?.data?.outTxs?.[0];
+      return {
+        filledRaw: null,
+        destTxId: typeof out?.hash === "string" ? out.hash : null,
+      };
+    } catch {
+      return none;
+    }
+  }
+
   async status(providerOrderId: string): Promise<IntentStatus> {
     try {
       const res = await fetch(
@@ -344,7 +390,34 @@ export class RelayProvider implements RouteProvider {
       const body = (await res.json()) as { status?: string; details?: unknown };
       const s = (body.status ?? "").toLowerCase();
 
-      if (s === "success") return { state: "FILLED", raw: body };
+      if (s === "success") {
+        const detail = await this.fulfilmentDetail(providerOrderId);
+        if (detail.filledRaw === null) {
+          // ⚠️ THE SHORTFALL TEST IS INERT WHENEVER THIS FIRES.
+          // intent-watcher's only min-out guard is
+          // `filled !== null && filled < intent.buyMinRaw`, so a null fill
+          // amount books the trade as clean no matter how short it landed.
+          // Relay's /requests/v2 does not always carry the destination
+          // stateChanges, and guessing a delivered amount from a partial
+          // payload would be worse than admitting we do not know it — a wrong
+          // figure here either fabricates a PARTIAL or hides a real one.
+          //
+          // The floor is now enforced by the RAIL instead (slippageTolerance
+          // is sent with the quote, see fetchQuote), which is stronger than
+          // detecting a shortfall after the fact. This log exists so the
+          // remaining detection gap stays visible rather than silent.
+          console.warn(
+            `[relay] ${providerOrderId} FILLED with no readable delivered ` +
+              `amount — the watcher's min-out shortfall test cannot run for it.`
+          );
+        }
+        return {
+          state: "FILLED",
+          filledRaw: detail.filledRaw,
+          destTxId: detail.destTxId,
+          raw: body,
+        };
+      }
       if (s === "refund") return { state: "REFUNDED", raw: body };
       if (s === "failure") return { state: "FAILED", raw: body };
       // "pending", "delayed", "waiting", and "unknown" all mean "not terminal".
