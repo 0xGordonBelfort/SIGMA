@@ -56,7 +56,12 @@ import {
   type DepositObservation,
 } from "../src/lib/ledger/deposits";
 import { assetFor, isFastWithdraw } from "../src/lib/ledger/assets";
-import { CHAINS, caip2For, type SigmaChain } from "../src/lib/wallets/chains";
+import {
+  CHAINS,
+  SIGMA_CHAINS,
+  caip2For,
+  type SigmaChain,
+} from "../src/lib/wallets/chains";
 import { evmRpcUrl } from "../src/lib/wallets/evmRpc";
 
 const prisma = new PrismaClient();
@@ -1943,10 +1948,34 @@ async function shutdown(code: number): Promise<never> {
 }
 
 async function main() {
-  const enabled = (process.env.DEPOSIT_CHAINS ?? "solana,base,bsc,robinhood")
+  // Founder 2026-08-28: Ethereum joins the credited set.
+  //
+  // ⚠️ HYPEREVM IS DELIBERATELY ABSENT, and that is not an oversight. Its
+  // moneyEnabled is ON — balances, USD pricing, quotes and swaps on 999 are
+  // real. But the public RPC caps filtered eth_getLogs at 1,000 blocks and
+  // HyperEVM produces a block every 0.98s, so that window is ~16 MINUTES of
+  // history. A deposit watcher that falls behind by more than that can never
+  // catch up, and unlike a noisy failure this one credits nothing while
+  // looking healthy. Add "hyperevm" here once HYPEREVM_RPC_URL points at a
+  // paid archive endpoint and `npm run verify:money-ready -- hyperevm`
+  // returns GO.
+  //
+  // Ethereum's own endpoint is still the public drpc fallback; it PASSED the
+  // archive probe (4,750 logs at -50,000 blocks), which is why it is here and
+  // 999 is not. The lag column in status.sh is the early warning either way.
+  const enabled = (
+    process.env.DEPOSIT_CHAINS ?? "solana,base,bsc,robinhood,ethereum"
+  )
     .split(",")
     .map((c) => c.trim())
-    .filter(Boolean) as SigmaChain[];
+    .filter(Boolean)
+    // An unrecognised slug reaches CHAINS[chain].chainType and TypeErrors, so
+    // it is dropped loudly here rather than crashing the watcher at boot.
+    .filter((c): c is SigmaChain => {
+      const ok = (SIGMA_CHAINS as readonly string[]).includes(c);
+      if (!ok) console.error(`[watcher] ignoring unknown DEPOSIT_CHAINS entry: ${c}`);
+      return ok;
+    });
 
   console.log(`[watcher] chains: ${enabled.join(", ")}`);
 
