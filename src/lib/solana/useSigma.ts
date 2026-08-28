@@ -75,6 +75,7 @@ import {
   decodeContributionAccount,
   decodeMarketAccount,
   quoteBuyTokensOut,
+  maxUsefulSolIn,
   quoteSellSolOut,
   type SigmaConfigSnapshot,
   type SigmaContributionSnapshot,
@@ -613,6 +614,16 @@ export function useSigma(): UseSigmaApi {
       ]);
       return { signature, mint: mint.toBase58() };
     },
+    // readQuoteInputs is DELIBERATELY not listed, and cannot be: it is declared
+    // below this callback, so naming it in the deps ARRAY — which is evaluated
+    // during render, unlike the closure body — is a genuine TDZ error (tsc
+    // catches it). Referencing it inside the body is fine: buy() is only ever
+    // invoked from a user action, long after the component body has run.
+    //
+    // Omitting it is also correct rather than merely tolerable: readQuoteInputs
+    // is a useCallback over [connection, fetchMarket], and fetchMarket is one
+    // over [connection] — so it changes identity exactly when 
+    // does, which is already in this list. buy() cannot hold a stale reader.
     [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
   );
 
@@ -637,7 +648,38 @@ export function useSigma(): UseSigmaApi {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
-      const lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
+      let lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
+
+      // ── DO NOT SEND MORE SOL THAN THE CURVE CAN STILL FILL ──
+      // The DEPLOYED buy() clamps tokens_out to the remaining supply without
+      // reducing the SOL leg, and keeps the difference: on the graduating buy
+      // of a FairLaunch a 5 SOL order took a fill worth 0.1067 SOL and charged
+      // all 5. minTokensOut cannot catch it, because quoteBuyTokensOut applies
+      // the same clamp — the floor is already below the fill.
+      //
+      // The program is fixed in this repo but that needs a REDEPLOY, so cap
+      // here meanwhile. This protects the app's own call sites only; a
+      // hand-built transaction still overpays until the redeploy lands.
+      try {
+        // readQuoteInputs is the file's own market+fee reader (used by quoteBuy
+        // just below) — reuse it rather than re-deriving either value here.
+        const { market, feeBps } = await readQuoteInputs(mint);
+        {
+          const cap = maxUsefulSolIn(market, feeBps);
+          if (cap !== null && cap < lamports) {
+            console.warn(
+              `[sigma/buy] capping ${lamports} -> ${cap} lamports: the curve has ` +
+                `only ${market.realTokenReserves} tokens left and the deployed ` +
+                `program would keep the difference.`
+            );
+            lamports = cap;
+          }
+        }
+      } catch {
+        // A failed read must not block a buy — the cap is a mitigation for a
+        // bug in one branch, not a precondition for trading.
+      }
+
       const treasury = await requireTreasury(connection);
       const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user);
       const ix = buildBuyInstruction({

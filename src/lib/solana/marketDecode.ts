@@ -244,6 +244,52 @@ export function quoteBuyTokensOut(
   return out > 0n ? out : 0n;
 }
 
+/**
+ * The largest `solIn` that is NOT wasted on this curve — i.e. the fee-inclusive
+ * amount that exactly exhausts `realTokenReserves`.
+ *
+ * ── WHY CALLERS MUST CAP WITH THIS ──
+ * The on-chain buy clamps tokens_out to the remaining curve supply but, in the
+ * currently DEPLOYED bytecode, does NOT reduce the SOL leg: the fee is taken on
+ * the full sol_in and the whole remainder goes to the Market PDA, unrefunded.
+ * min_tokens_out cannot catch it because quoteBuyTokensOut above applies the
+ * identical clamp — the floor the client computes is already below the clamped
+ * fill, so the slippage check passes.
+ *
+ * That is deterministic on the graduating buy of EVERY FairLaunch, since the
+ * curve exhausts exactly at the graduation threshold. Measured against the real
+ * constants: a 5 SOL buy into a market at ~84.9 SOL received a fill worth
+ * 0.1067 SOL and paid all 5 — a 97.9% overcharge, once per market.
+ *
+ * programs/sigma-launchpad now charges only for the clamped fill, but that
+ * requires a REDEPLOY. Until it lands, capping here stops the app's own call
+ * sites from overpaying. It cannot protect a hand-built transaction, which is
+ * why the program fix is the real one.
+ *
+ * Returns null when the curve has room for any size (the normal case), so a
+ * caller can leave the user's amount alone.
+ */
+export function maxUsefulSolIn(
+  market: Pick<
+    SigmaMarketSnapshot,
+    "virtualSol" | "virtualToken" | "realTokenReserves"
+  >,
+  tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS
+): bigint | null {
+  const { virtualSol: vs, virtualToken: vt, realTokenReserves: left } = market;
+  if (left <= 0n || left >= vt) return null;
+  // Inverse of the curve, ceiling-rounded so it can only ever buy slightly MORE
+  // than the remaining supply, never less. Mirrors curve::sol_in_for_tokens.
+  const targetVt = vt - left;
+  const k = vs * vt;
+  const needed = (k + targetVt - 1n) / targetVt - vs;
+  if (needed <= 0n) return null;
+  // Gross it back up: buy() is quoted fee-inclusive. Mirrors curve::gross_up.
+  const denom = BPS_DENOMINATOR - BigInt(tradeFeeBps);
+  if (denom <= 0n) return null;
+  return (needed * BPS_DENOMINATOR + denom - 1n) / denom;
+}
+
 /** Estimated SOL out (lamports, net of fee) for a sell of `tokensIn`,
  *  mirroring lib.rs::sell exactly:
  *    gross = vs - k/(vt + tokens_in); fee = fee_cut(gross);
