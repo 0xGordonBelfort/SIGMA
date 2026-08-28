@@ -41,7 +41,8 @@
     "verify:withdrawals": "tsx scripts/verify-withdrawal-chains.ts",
     "verify:network": "tsx scripts/verify-network-readiness.ts",
     "verify:fees": "tsx scripts/verify-fee-invariants.ts",
-    "sync:market-tokens": "tsx --env-file=.env scripts/sync-market-tokens.ts"
+    "sync:market-tokens": "tsx --env-file=.env scripts/sync-market-tokens.ts",
+    "verify:money-ready": "tsx --env-file=.env scripts/verify-chain-money-readiness.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

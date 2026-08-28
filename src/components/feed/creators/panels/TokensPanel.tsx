@@ -13,7 +13,14 @@ import { useWorkspaceTokens, type BoardToken } from "../useWorkspaceTokens";
 import { TokenRow } from "../TokenRow";
 import { PanelEmpty, PanelNotice, SampleDataBanner, StaleBanner } from "./PanelShared";
 
-const CHAIN_CHIPS = new Set(["solana", "base", "bsc", "ethereum", "hyperevm"]);
+const CHAIN_CHIPS = new Set([
+  "solana",
+  "base",
+  "bsc",
+  "ethereum",
+  "hyperevm",
+  "robinhood",
+]);
 
 function view(rows: BoardToken[], chip: string): BoardToken[] {
   if (CHAIN_CHIPS.has(chip)) return rows.filter((r) => r.chain === chip);

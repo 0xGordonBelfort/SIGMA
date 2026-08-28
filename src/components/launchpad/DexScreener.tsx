@@ -84,10 +84,15 @@ import {
   buildDexRows,
   rowsForSubTab,
   DEX_SUBTABS,
-  DEX_CHAIN_META,
+  dexChainMeta,
   type DexRow,
   type DexSubTab,
 } from "./dexScreenerData";
+
+/** Shown when a row's chain has no uploaded plate under public/chains.
+ *  Solana's is the neutral choice: this board's own rows are Solana by
+ *  construction, so it never reads as a claim about a foreign chain. */
+const CHAIN_FALLBACK_SRC = "/chains/solana.jpg";
 
 /* ── view state types ── */
 /** Global time range driving the Volume column + the second-nav Volume/TXNS
@@ -1783,9 +1788,9 @@ function DexRowItem({
                 toggle, same diamond earn. ── */}
             <span className="group/chain relative h-[32px] w-[32px] shrink-0">
               <img
-                src={DEX_CHAIN_META[row.chain].src}
-                alt={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
-                title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
+                src={dexChainMeta(row.chain).src ?? CHAIN_FALLBACK_SRC}
+                alt={`Trades on ${dexChainMeta(row.chain).label}`}
+                title={`Trades on ${dexChainMeta(row.chain).label}`}
                 data-testid="dex-row-chain"
                 data-chain={row.chain}
                 className={cn(
@@ -1867,9 +1872,9 @@ function DexRowItem({
                 rank digit, same diamond flight — in the same square. ── */}
             <span className="group/chain relative h-[46px] w-[46px] shrink-0">
               <img
-                src={DEX_CHAIN_META[row.chain].src}
-                alt={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
-                title={`Trades on ${DEX_CHAIN_META[row.chain].label}`}
+                src={dexChainMeta(row.chain).src ?? CHAIN_FALLBACK_SRC}
+                alt={`Trades on ${dexChainMeta(row.chain).label}`}
+                title={`Trades on ${dexChainMeta(row.chain).label}`}
                 data-testid="dex-row-chain"
                 data-chain={row.chain}
                 className={cn(

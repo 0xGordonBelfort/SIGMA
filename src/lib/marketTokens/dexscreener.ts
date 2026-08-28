@@ -21,6 +21,7 @@ export const CHAINS = [
   "bsc",
   "ethereum",
   "hyperevm",
+  "robinhood",
 ] as const;
 export type Chain = (typeof CHAINS)[number];
 
@@ -31,6 +32,7 @@ export const CHAIN_LABEL: Record<Chain, string> = {
   bsc: "BNB",
   ethereum: "Ethereum",
   hyperevm: "Hyperliquid",
+  robinhood: "Robinhood",
 };
 
 const API = "https://api.dexscreener.com";
@@ -47,6 +49,20 @@ const API = "https://api.dexscreener.com";
  *  genuine small caps. Raising it trims the tail; lowering it lets
  *  impostors back in. */
 export const MIN_LIQUIDITY_USD = 25_000;
+
+/** ⚠️ SEARCH-POLLUTION GUARD.
+ *
+ *  A live result from this API carries a `symbol` roughly TEN THOUSAND
+ *  characters long — hundreds of real tickers concatenated
+ *  ("BTCETHUSDTBNBUSDCXRPSOL…") so the token matches every symbol search
+ *  anyone runs. Nothing else here would stop it: it clears the liquidity
+ *  floor, it is not a stablecoin, and its cap/liquidity ratio is ordinary.
+ *
+ *  A ticker is a ticker. 24 characters is already generous — the longest
+ *  legitimate symbol on this board is 8. Anything past that is not a name,
+ *  it is an attack on the list, and it would also blow out every row it
+ *  landed in. */
+export const MAX_SYMBOL_LENGTH = 24;
 
 /** ⚠️ LP-TOKEN GUARD, and it is the difference between a market board and
  *  a pool listing.
@@ -124,13 +140,20 @@ const SEED_QUERIES: Record<Chain, string[]> = {
   base: ["WETH/USDC", "AERO", "BRETT", "DEGEN", "TOSHI", "cbBTC"],
   bsc: ["WBNB/USDT", "CAKE", "FLOKI", "TWT", "BNB/BUSD"],
   ethereum: ["WETH/USDC", "PEPE", "SHIB", "LINK", "UNI", "MOG"],
-  // HyperEVM's venues are its own (prjx / hyperswap / kittenswap / ramses),
-  // so the majors here are HYPE and the bridged stables rather than the
-  // usual WETH pairs.
-  // Seeded off HYPE and HyperEVM's own venues rather than stablecoins —
-  // an earlier list of USDC/USDT0/feUSD returned nothing but stables,
-  // which this board now rejects outright.
+  // HyperEVM's venues are its own (prjx / hyperswap / kittenswap / ramses).
+  // Seeded off HYPE rather than stablecoins — an earlier list of
+  // USDC/USDT0/feUSD returned nothing but stables, which this board rejects.
   hyperevm: ["HYPE/USDC", "HYPE", "PURR", "hyperRAM", "xHYPE"],
+  // ⚠️ ROBINHOOD CHAIN HAS ALMOST NO DEX LIQUIDITY YET, and these queries
+  // will mostly come back empty ON PURPOSE. Measured live 2026-08-28: its
+  // deepest PEPE pair is $47K liquidity, DOGE is $6.6K — under the $25K
+  // floor. Expect zero or one row until real venues launch there.
+  //
+  // Do NOT "fix" that by lowering MIN_LIQUIDITY_USD for this chain. The
+  // same search returned a token whose symbol is ~10,000 characters of
+  // concatenated tickers (see MAX_SYMBOL_LENGTH) — thin chains are exactly
+  // where the pollution lives, so the floor matters most here.
+  robinhood: ["PEPE", "DOGE", "WETH/USDC", "SHIB"],
 };
 
 /* ── Vendor response shapes (only the fields we consume) ──────────── */
@@ -189,6 +212,7 @@ export function boardRuleViolation(row: {
   volume24hUsd: number | null;
 }): string | null {
   const { symbol, marketCapUsd: mc, liquidityUsd: liq, volume24hUsd: vol } = row;
+  if (symbol.length > MAX_SYMBOL_LENGTH) return "symbol-spam";
   if (STABLE_SYMBOLS.has(symbol.toUpperCase())) return "stablecoin";
   if (mc !== null && mc > MAX_PLAUSIBLE_MCAP_USD) return "implausible-mcap";
   if (mc !== null && mc > 0 && liq !== null && liq / mc > MAX_LIQUIDITY_TO_MCAP) {
@@ -249,6 +273,9 @@ function normalize(pair: DsPair): NormalizedToken | null {
   const symbol = pair.baseToken?.symbol;
   const name = pair.baseToken?.name;
   if (!address || !symbol || !name || !pair.pairAddress) return null;
+  // Reject BEFORE the slice below — truncating a 10,000-character symbol to
+  // 32 would launder a search-pollution token into a plausible-looking row.
+  if (symbol.length > MAX_SYMBOL_LENGTH) return null;
 
   const liquidityUsd = num(pair.liquidity?.usd);
   if (liquidityUsd === null || liquidityUsd < MIN_LIQUIDITY_USD) return null;

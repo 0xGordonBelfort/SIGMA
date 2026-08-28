@@ -46,6 +46,7 @@ const CHAIN_TONE: Record<string, string> = {
   bsc: "border-amber-400/30 text-amber-300",
   ethereum: "border-indigo-400/30 text-indigo-300",
   hyperevm: "border-teal-400/30 text-teal-300",
+  robinhood: "border-emerald-400/30 text-emerald-300",
 };
 
 /** Token art. External tokens carry a vendor image URL; when it is absent

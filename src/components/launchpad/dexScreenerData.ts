@@ -40,6 +40,24 @@ export const DEX_CHAIN_META: Record<DexChain, { label: string; src: string }> = 
 
 const DEX_CHAINS: readonly DexChain[] = ["solana", "base", "bnb", "robinhood"];
 
+/** Safe accessor for the chain plate.
+ *
+ *  DEX_CHAIN_META was being indexed directly at two call sites in
+ *  DexScreener.tsx with no `?.` and no fallback, so a row carrying a chain
+ *  outside this union was a runtime TypeError that killed the whole row.
+ *  That is not hypothetical: `serialize.ts` stamps the SigmaChain vocabulary
+ *  ("bsc") onto rows typed with this one ("bnb"), and the registry now has
+ *  two chains this union has never heard of ("ethereum", "hyperevm").
+ *
+ *  Falling back to a neutral label beats crashing — an unknown chain should
+ *  cost the reader an icon, not the listing. */
+export function dexChainMeta(chain: string): { label: string; src: string | null } {
+  const hit = (DEX_CHAIN_META as Record<string, { label: string; src: string }>)[
+    chain
+  ];
+  return hit ?? { label: chain, src: null };
+}
+
 export interface DexRow {
   /** Synthesized launch — drives the social hooks + the token-view opener. */
   launch: FakeSigmaLaunch;
