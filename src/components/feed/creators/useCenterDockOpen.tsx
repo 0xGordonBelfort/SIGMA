@@ -21,14 +21,30 @@
 //   3. no dock (below 1200px) -> the same ticket in its modal shell,
 //   4. ⤢ from either -> the full trading view.
 //
-// ⚠️ WHAT BUY DOES ON AN EXTERNAL TOKEN. The ticket's buy path calls
-// sigma.buy()/dex.swap() with the row's mint and only celebrates AFTER a
-// confirmed signature ("Past this line the transaction is CONFIRMED — the
-// only point at which this modal may celebrate"). An external row's mint is
-// `chain:address`, not a Solana pubkey, so that call REJECTS and the ticket
-// surfaces the error. It does not fabricate a fill, and it does not fire the
-// reward animation. Until external buys are routed through the cross-chain
-// rails, Buy on those rows is an honest failure rather than a working trade.
+// ⚠️ WHAT BUY DOES ON AN EXTERNAL TOKEN — CORRECTED 2026-08-28.
+//
+// I previously wrote here that an external row's mint is `chain:address`,
+// so sigma.buy() rejects it as a malformed pubkey. THAT WAS WRONG ABOUT MY
+// OWN CODE: toLaunch() below passes `token.tokenAddress`, the BARE address.
+//
+// The consequence differs by chain, and only one of the two matches what I
+// claimed:
+//   • an EVM address (0x…) is not a valid Solana pubkey, so it does reject
+//     early, as described;
+//   • a SOLANA address parses PERFECTLY and travels much further, failing
+//     deeper inside sigma.buy against a bonding curve that does not exist
+//     for that mint — a rawer error, later, on 58% of the board.
+//
+// What did NOT change is the part that matters: neither path fabricates a
+// fill. The ticket only celebrates after a confirmed signature ("Past this
+// line the transaction is CONFIRMED — the only point at which this modal
+// may celebrate", DockSemiExpanded.tsx), so the 2026-07-25 audit's
+// fake-success-plus-diamond failure does not reproduce here. Buy on an
+// external row is still an honest failure — it just fails somewhere else
+// than I said.
+//
+// Routing these to a real fill needs the Jupiter path (Solana) and the
+// cross-chain rail (EVM). Until then the failure is honest but ugly.
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
