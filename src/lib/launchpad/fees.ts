@@ -292,10 +292,40 @@ export function resolveFeeStage(token: FeeStageInput): FeeStage {
   return "bonding";
 }
 
-/** Pick the DEX tier for a given market cap (USD). Below the large-cap
- *  threshold → standard; at/above → large. A missing/zero market cap
- *  defaults to the standard tier (a freshly graduated token starts ~$69K). */
-export function resolveDexTier(marketCapUsd?: number | null): FeeTier {
+/**
+ * Pick the DEX tier. Below the large-cap threshold → standard; at/above → large.
+ * A missing/zero market cap defaults to standard (a freshly graduated token
+ * starts ~$69K).
+ *
+ * ⚠️ MARKET CAP IS A PREDICTION OF THE TIER. IT IS NOT THE TIER.
+ *
+ * The chain does not read a market cap, a price, or an oracle. sigma-dex's
+ * swap() derives the whole fee split from ONE BOOLEAN, `Pool.large_cap`
+ * (programs/sigma-dex/src/lib.rs), and DEX_LARGE_TIER_MARKET_CAP_USD is dead
+ * code inside the program — declared and never read. The flag is hard-set to
+ * false by init_pool and can only be changed by the authority-gated
+ * set_pool_tier, whose only callers today are test files.
+ *
+ * So a token ABOVE $15M is charged the STANDARD 1.25% on chain while this
+ * function returns the 0.30% large tier — a fee shown to the user that is
+ * 4.17x lower than the one they pay. The quote path is already correct
+ * (quoteDexBuy uses dexTotalBps(pool.largeCap), the real flag); it is the
+ * DISPLAY that can diverge.
+ *
+ * Pass `onChainLargeCap` wherever a pool snapshot is in hand — it is
+ * authoritative and market cap is ignored. Callers that cannot supply it are
+ * showing an estimate of what the tier WOULD be if a tier keeper existed.
+ * Building that keeper is what makes the two agree; until then, prefer the
+ * flag at every site that can reach one.
+ */
+export function resolveDexTier(
+  marketCapUsd?: number | null,
+  onChainLargeCap?: boolean | null
+): FeeTier {
+  // The chain's own answer wins outright when we have it.
+  if (onChainLargeCap != null) {
+    return onChainLargeCap ? FEE_TIERS.dex_large : FEE_TIERS.dex_standard;
+  }
   if (marketCapUsd != null && marketCapUsd >= DEX_LARGE_TIER_MARKET_CAP_USD) {
     return FEE_TIERS.dex_large;
   }
@@ -304,9 +334,14 @@ export function resolveDexTier(marketCapUsd?: number | null): FeeTier {
 
 /** Resolve the full fee tier for a token: bonding tier while on the curve,
  *  or the market-cap-appropriate DEX tier once graduated. */
-export function resolveFeeTier(token: FeeStageInput): FeeTier {
+export function resolveFeeTier(
+  token: FeeStageInput,
+  /** The pool's on-chain `large_cap` flag when known — authoritative over
+   *  market cap. See resolveDexTier for why the two can disagree. */
+  onChainLargeCap?: boolean | null
+): FeeTier {
   if (resolveFeeStage(token) === "dex") {
-    return resolveDexTier(token.marketCapUsd);
+    return resolveDexTier(token.marketCapUsd, onChainLargeCap);
   }
   return FEE_TIERS.bonding;
 }
