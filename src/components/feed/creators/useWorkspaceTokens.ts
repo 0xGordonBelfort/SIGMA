@@ -64,6 +64,7 @@ const CHAIN_LABEL: Record<string, string> = {
   bsc: "BNB",
   ethereum: "Ethereum",
   hyperevm: "Hyperliquid",
+  robinhood: "Robinhood",
 };
 
 let snapshot: TokensSnapshot = {

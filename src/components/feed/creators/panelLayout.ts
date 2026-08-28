@@ -57,6 +57,7 @@ export const PANEL_CHIPS: Record<
     ["bsc", "BNB"],
     ["ethereum", "Ethereum"],
     ["hyperevm", "Hyperliquid"],
+    ["robinhood", "Robinhood"],
   ],
   // METRICS, not time ranges. The reference app's leaderboard rail is
   // 24H / 7D / 30D / ALL, and we cannot honour that: nothing in this
