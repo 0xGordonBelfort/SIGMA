@@ -214,12 +214,57 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
  *  Graduated". THERE IS NO auto_finalize — grep programs/ for it. A buy can
  *  never emit Graduated, because buy() does not read the threshold at all;
  *  Graduated comes only from the separate graduate() transaction. */
-function parseEventsFromLogs(logs: string[]): DecodedEvent[] {
-  const out: DecodedEvent[] = [];
+/**
+ * Every "Program data:" payload emitted while `programId` is the INNERMOST
+ * live frame, in execution order.
+ *
+ * ── WHY THE INVOKE-STACK WALK IS A SECURITY BOUNDARY ──
+ * A transaction's log array is not a record of what OUR program did — it is
+ * the concatenation of every program that ran. `Program data:` lines carry no
+ * attribution of their own, so a parser that simply scans for the prefix will
+ * decode a base64 blob emitted by ANY program in the transaction. Since
+ * `onLogs(SIGMA_PROGRAM_ID, …)` fires for any transaction that merely
+ * MENTIONS our program, an attacker can include one instruction touching us
+ * and another, to a program they control, that emits bytes shaped like our
+ * MarketCreated / Traded / Graduated events. The indexer would then write
+ * those to the database as though the launchpad had emitted them.
+ *
+ * Solana brackets each invocation with "Program <id> invoke [depth]" and a
+ * matching "success"/"failed", so tracking that stack tells us which program
+ * was actually executing when a data line appeared. `emit!` runs inside the
+ * emitting program's own invocation, so the innermost live frame is the
+ * emitter. This is the same walk Anchor's own EventParser performs.
+ *
+ * This lived only in the DEX parser below, which called it a security
+ * boundary while the launchpad parser above it had no attribution at all —
+ * and a docblock that claimed the two performed "the same walk". One
+ * implementation, used by both, is the point.
+ */
+function programDataLinesFor(logs: string[], programId: string): string[] {
+  const out: string[] = [];
+  const stack: string[] = [];
   for (const line of logs) {
-    // Anchor formats events as: "Program data: <base64>"
+    const invoke = /^Program (\w{32,44}) invoke \[\d+\]$/.exec(line);
+    if (invoke) {
+      stack.push(invoke[1]!);
+      continue;
+    }
+    if (/^Program \w{32,44} (?:success$|failed)/.test(line)) {
+      stack.pop();
+      continue;
+    }
     if (!line.startsWith("Program data: ")) continue;
-    const b64 = line.slice("Program data: ".length).trim();
+    // Attribute to the innermost live frame — emit! runs inside the emitting
+    // program's own invocation.
+    if (stack[stack.length - 1] !== programId) continue;
+    out.push(line.slice("Program data: ".length).trim());
+  }
+  return out;
+}
+
+export function parseEventsFromLogs(logs: string[]): DecodedEvent[] {
+  const out: DecodedEvent[] = [];
+  for (const b64 of programDataLinesFor(logs, SIGMA_PROGRAM_ID.toBase58())) {
     try {
       const buf = Buffer.from(b64, "base64");
       const ev = decodeEvent(buf);
@@ -474,38 +519,27 @@ export function decodeSwapEvent(buf: Buffer): DexSwapEventDecoded | null {
   };
 }
 
-/** Same "Program data:" walk as parseEventsFromLogs, but routed only
- *  through the SwapEvent discriminator AND scoped to the sigma-dex
- *  program's own invoke frames. The scoping is a security boundary:
- *  without it, ANY program in the tx could `sol_log_data` a fabricated
- *  129-byte payload matching the SwapEvent discriminator and forge
- *  volume/referral-earnings rows. We replay the runtime's invoke stack
- *  from the log lines ("Program X invoke [n]" pushes, "Program X
- *  success/failed" pops — the same walk Anchor's EventParser does) and
- *  only decode data lines emitted while sigma-dex is the active frame.
+/** SwapEvents emitted by sigma-dex itself, in execution order.
+ *
+ *  The invoke-stack scoping is a security boundary — without it ANY
+ *  program in the tx could `sol_log_data` a fabricated 129-byte payload
+ *  matching the SwapEvent discriminator and forge volume/referral-earnings
+ *  rows. That walk now lives in programDataLinesFor(), which this shares
+ *  with parseEventsFromLogs.
+ *
+ *  This docblock used to open "Same walk as parseEventsFromLogs", and that
+ *  was FALSE when it was written: the launchpad parser had no attribution
+ *  at all and decoded every "Program data:" line in the transaction. The
+ *  sentence describing a security boundary was the reason nobody looked.
+ *  It is true now because both call the same function.
+ *
  *  The array ORDER is load-bearing: the i-th SwapEvent pairs with the
  *  i-th `swap` invocation in EXECUTION order (resolveSwapReferrers
  *  enumerates top-level + inner instructions to match), and its
  *  position becomes DexSwap.eventIndex. */
 export function parseSwapEventsFromLogs(logs: string[]): DexSwapEventDecoded[] {
-  const dexId = DEX_PROGRAM_ID.toBase58();
   const out: DexSwapEventDecoded[] = [];
-  const stack: string[] = [];
-  for (const line of logs) {
-    const invoke = /^Program (\w{32,44}) invoke \[\d+\]$/.exec(line);
-    if (invoke) {
-      stack.push(invoke[1]);
-      continue;
-    }
-    if (/^Program \w{32,44} (?:success$|failed)/.test(line)) {
-      stack.pop();
-      continue;
-    }
-    if (!line.startsWith("Program data: ")) continue;
-    // Attribute the data line to the innermost live frame — emit! runs
-    // inside the emitting program's own invocation.
-    if (stack[stack.length - 1] !== dexId) continue;
-    const b64 = line.slice("Program data: ".length).trim();
+  for (const b64 of programDataLinesFor(logs, DEX_PROGRAM_ID.toBase58())) {
     try {
       const buf = Buffer.from(b64, "base64");
       const ev = decodeSwapEvent(buf);
