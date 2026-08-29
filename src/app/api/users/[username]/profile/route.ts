@@ -41,24 +41,27 @@ export async function GET(
     return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
   }
 
-  // Posts count — non-reply only, mirroring the metric shown on
-  // the full profile page (replies are filtered out of the headline
-  // count there too).
-  const postCount = await prisma.post.count({
-    where: { authorId: user.id, parentPostId: null },
-  });
-
-  // Engagement points — same source the full profile uses for the
-  // glowing green badge. Failures fall through to 0 so the sheet
-  // still renders rather than 500ing on a broken points pipeline.
-  let points = 0;
-  try {
-    points = await computePointsForUser(user.id);
-  } catch {
-    points = 0;
-  }
-
-  const viewer = await getCurrentUser();
+  // ── ONE ROUND TRIP INSTEAD OF THREE ──
+  // postCount, points and the viewer lookup depend only on the user resolved
+  // above and on nothing from each other, so they run together. Everything
+  // below still runs in order because it genuinely IS ordered: the privacy gate
+  // needs `viewer`, the posts read needs the gate, and the gate resolution
+  // needs the posts. This route backs a tap-to-open sheet, where the serial
+  // stack was felt directly.
+  //
+  //  • postCount — non-reply only, mirroring the metric shown on the full
+  //    profile page (replies are filtered out of the headline count there too).
+  //  • points — same source the full profile uses for the glowing green badge.
+  //    The .catch(() => 0) IS the try/catch it replaces: computePointsForUser is
+  //    an `async` function, so a throw inside it arrives here as a rejection,
+  //    and a broken points pipeline must not 500 the sheet.
+  const [postCount, points, viewer] = await Promise.all([
+    prisma.post.count({
+      where: { authorId: user.id, parentPostId: null },
+    }),
+    computePointsForUser(user.id).catch(() => 0),
+    getCurrentUser(),
+  ]);
 
   // Privacy gate — `isPrivate` is a CONTENT toggle, not merely the
   // follow-request switch the follow API reads. Only the owner and

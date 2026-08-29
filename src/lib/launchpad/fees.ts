@@ -549,9 +549,13 @@ export function computeCrossChainFeeMicroUsd(
   return fee;
 }
 
-/** How the fee reads for THIS order — a rate in the percentage bands, a dollar
- *  amount in the flat ones. A single headline rate would be wrong for most
- *  sizes on a banded schedule. */
+/** How the fee reads for THIS order, ALWAYS as a percentage: the EFFECTIVE
+ *  rate (fee / notional), which in a flat band is what that flat dollar amount
+ *  works out to at this size — $0.10 on a $2 order reads "5.00%". It
+ *  deliberately does not print the headline 0.50%, which would be wrong for
+ *  most sizes on a banded schedule. If a flat band should ever render as a
+ *  dollar amount instead, that is a change to this function AND to every
+ *  surface reading `sigmaFeeLabel` — it does not happen today. */
 export function crossChainFeeLabel(
   notionalMicroUsd: bigint,
   referred?: boolean

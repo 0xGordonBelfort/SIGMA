@@ -13,7 +13,22 @@
 //
 //   npm run watch:deposits
 //
-// FOUR CHAINS, THREE STABLECOINS, TWO DECIMAL SCALES. See src/lib/ledger/assets.ts.
+// FIVE CREDITED CHAINS, THREE STABLECOIN ISSUERS, TWO DECIMAL SCALES.
+//
+// Credited = CHAINS[c].depositsWatched, which is what main() derives
+// DEPOSIT_CHAINS from: solana, base, bsc, robinhood, ethereum. The registry in
+// src/lib/wallets/chains.ts holds SIX — hyperevm is registered and moneyEnabled
+// but deliberately NOT scanned here (its public RPC caps getLogs at 1,000
+// blocks; see the note in main()).
+//
+// THREE ISSUERS, not three symbols: Circle USDC (solana/base/ethereum),
+// Binance-Peg USDC (bsc, 18 decimals, NOT Circle-issued) and Paxos USDG
+// (robinhood) are distinct assets with independent depeg risk. Two decimal
+// scales, 6 and 18. See src/lib/ledger/assets.ts.
+//
+// ⚠️ This line said FOUR CHAINS until 2026-08-29 — stale ever since ethereum
+// joined the credited set. Re-derive the count from depositsWatched when you
+// add a chain; do not count it from memory.
 //
 // ── THE TWO HALVES, AND WHY BOTH MUST EXIST ──
 // Every chain needs an OBSERVE pass (credit to USER_PENDING) and a PROMOTE
@@ -603,16 +618,36 @@ async function writeCursorRow(
  * `until === undefined` and the checkpoint-forward-credit-nothing path is
  * unchanged.
  */
-async function touchCursorChecked(key: string) {
+async function touchCursorChecked(key: string): Promise<boolean> {
   try {
     await prisma.$executeRaw`
       INSERT INTO "ChainCursor" ("caip2", "lastBlock", "lastBlockHash", "lastCheckedAt", "updatedAt")
       VALUES (${key}, 0::bigint, NULL, NOW(), NOW())
       ON CONFLICT ("caip2") DO UPDATE
          SET "lastCheckedAt" = NOW();`;
+    return true;
   } catch (e) {
-    // Observability must never be able to break the money path it observes.
-    console.error(`[watcher] lastCheckedAt stamp failed for ${key}:`, e);
+    // Observability must never be able to break the money path it observes:
+    // this still swallows, and the caller still proceeds. That is deliberate —
+    // gating crediting on a stamp would let one broken grant on ChainCursor
+    // stop every Solana deposit in the system, the direction that costs money.
+    //
+    // ⚠️ BUT THE INSERT IS NO LONGER PURELY OBSERVABILITY, WHICH THE RATIONALE
+    // ABOVE PREDATES. pollSolanaWallet's cold-start guard is armed by
+    // `cursor.fresh`, and its correctness argument is "touchCursorChecked
+    // INSERTs the row on the first look, so fresh is true on exactly one poll".
+    // A swallowed failure on the poll where an address is first seen leaves no
+    // row, `fresh` stays true, and that address's FIRST real deposit is then
+    // checkpointed past uncredited. The boolean exists so the caller can say so
+    // out loud at the moment it happens.
+    console.error(
+      `[watcher] lastCheckedAt stamp failed for ${key} — if this is the first ` +
+        `poll of a new address, its cold-start guard stays armed and its next ` +
+        `non-empty page will be checkpointed WITHOUT crediting. Recover with ` +
+        `scripts/recover-skipped-deposits.ts:`,
+      e
+    );
+    return false;
   }
 }
 
@@ -673,6 +708,24 @@ async function advanceCursorCas(
  * Used ONLY on the observe path, where the address is what the chain gave us.
  * The promote path must never round-trip through an address — see
  * promoteFinalizedEvm.
+ *
+ * ── RE-READ EVERY TICK, AND THE CURSOR NEVER GOES BACK FOR A NEW ADDRESS ──
+ * This set is the recipient filter for THIS tick only, while the cursor is
+ * CHAIN-level and scans forward. So a wallet linked after the cursor has
+ * already passed its funding block never has that block re-scanned: the address
+ * was not in this map when the cursor went by, and nothing revisits it. That
+ * deposit is never credited, and unlike Solana's cold start — which at least
+ * LOGS the signatures it skipped — there is no trace at all, because the
+ * watcher never saw the log.
+ *
+ * That is the platform-wide rule, not an oversight: deposits count from
+ * REGISTRATION, not from chain history. The full argument is at
+ * pollSolanaWallet's cold-start block. The funds are in the user's own
+ * self-custody wallet, not lost; they send a new transfer, and
+ * src/lib/ledger/reconcile.ts reports the difference as a per-chain SURPLUS.
+ * Do NOT close this by widening the scan backwards — that is the fabrication
+ * path the cold-start guards exist to block. Recovering a specific case needs a
+ * new EVM script: scripts/recover-skipped-deposits.ts is Solana-only.
  */
 async function watchedEvmAddresses(
   chain: SigmaChain
@@ -1388,11 +1441,42 @@ async function pollEvm(chain: SigmaChain, client: EvmClient) {
   // chain can legitimately WRITE 0, and treating that as a cold start would
   // jump the scan forward to safeHead - 1000 and skip every block that had just
   // been reversed, which is the same hole the rewind off-by-one used to open.
+  //
+  // ⚠️ THE COLD-START WINDOW CREDITS PRE-REGISTRATION HISTORY, AND THE SOLANA
+  // DRIVER REFUSES TO DO THAT. On a fresh cursor the scan starts 1,000 blocks
+  // behind the safe head and the loop below posts every watched-address
+  // transfer in it — including transfers received before that wallet was
+  // linked, to an address the user still controls and can empty. That is the
+  // money-fabrication shape pollSolanaWallet's cold start exists to block. The
+  // asymmetry is real; do not re-read that block's "only ever scans forward"
+  // line as covering this one.
+  //
+  // IT IS KEPT DELIBERATELY, because on EVM the cursor is CHAIN-level, not
+  // per-address: `fresh` means "this chain has never been scanned" — which is
+  // ALSO the state a lost or restored-without-it ChainCursor row leaves behind.
+  // Narrowing the window to zero would turn cursor loss into "every deposit in
+  // the gap silently uncredited", the exact failure the file header says the
+  // Postgres cursor exists to prevent. What bounds the exposure: it can fire on
+  // at most ONE tick per chain lifetime, spans ~1,000 blocks (~33min Base,
+  // ~50min BSC, ~3.3h Ethereum), and only reaches wallets already in the Wallet
+  // table at that instant. The warning below makes that tick auditable instead
+  // of silent. Closing it properly means filtering each log against its
+  // wallet's link time, which needs block timestamps — a real change, not a
+  // comment.
   const from = cursor.fresh
     ? safeHead > EVM_COLD_START_LOOKBACK
       ? safeHead - EVM_COLD_START_LOOKBACK
       : 0n
     : cursor.lastBlock + 1n;
+  if (cursor.fresh) {
+    console.warn(
+      `[${chain}] ⚠️ COLD START — no ChainCursor row. Scanning ${from}..${safeHead} ` +
+        `and CREDITING everything found for a watched address. Any transfer in ` +
+        `that window predating its wallet's link is a pre-registration credit ` +
+        `(funds Sigma does not custody). Audit this tick against Wallet.createdAt ` +
+        `before trusting the balances it produces.`
+    );
+  }
   const requestedTo =
     safeHead - from > EVM_MAX_LOG_RANGE ? from + EVM_MAX_LOG_RANGE : safeHead;
   if (requestedTo < from) return;
@@ -1659,7 +1743,24 @@ async function pollSolanaWallet(
   // Before the empty-page return, so "asked, nothing there" is recorded at
   // all; that is the case that used to leave no trace and made a quiet
   // address indistinguishable from a dead driver.
-  await touchCursorChecked(key);
+  const stamped = await touchCursorChecked(key);
+
+  // This stamp is what DISARMS the cold-start guard below — it creates the
+  // ChainCursor row, which is what makes `cursor.fresh` false on the next poll.
+  // If it failed, this address stays "fresh", and its next non-empty page —
+  // possibly the user's first real deposit — gets checkpointed past uncredited.
+  // Say it here, on the poll where the hole opens, rather than later when the
+  // money has already been skipped with no trace. Crediting is deliberately NOT
+  // gated on this; see touchCursorChecked for why.
+  if (!stamped && cursor.fresh) {
+    console.error(
+      `[solana] ${address}: cold-start guard is STILL ARMED — the ChainCursor ` +
+        `row was not created this poll. The next non-empty page for this ` +
+        `address will be checkpointed without crediting. Re-check once the ` +
+        `database recovers, and recover any missed deposit with ` +
+        `scripts/recover-skipped-deposits.ts.`
+    );
+  }
 
   if (page.length === 0) return;
 
@@ -1673,8 +1774,14 @@ async function pollSolanaWallet(
   // route now derives addresses from a Privy-signed token, which removes the
   // "any address" half; this removes the payoff entirely.
   //
-  // The EVM driver has never had a per-address backfill — it only ever scans
-  // forward from a chain-level cursor. This makes Solana behave the same way.
+  // The EVM driver has never had a per-address backfill. It is NOT, however,
+  // forward-only, and reading this line as though it were is how the asymmetry
+  // stayed invisible: on a fresh CHAIN cursor, pollEvm scans
+  // EVM_COLD_START_LOOKBACK (1,000) blocks BACK from the safe head and credits
+  // every watched-address transfer it finds there, pre-registration ones
+  // included. The two drivers genuinely disagree on this question. See the
+  // cold-start note in pollEvm for what bounds that window and why it is kept.
+  // Solana is the strict one, and this branch is what makes it strict.
   //
   // Deposits therefore count from REGISTRATION, not from genesis. A user who
   // funded the address before linking it must send a new transfer. That is the
@@ -1698,6 +1805,17 @@ async function pollSolanaWallet(
   // touchCursorChecked above INSERTs one on the first look — before the
   // empty-page return, deliberately — so `fresh` is true on exactly one poll
   // per address. That makes this branch mean what its comment always claimed.
+  //
+  // ⚠️ "EXACTLY ONE POLL" HOLDS ONLY IF THAT INSERT SUCCEEDS, and
+  // touchCursorChecked swallows its failure by design. A DB blip on the one
+  // poll where an address is first seen with an empty ATA leaves no row, so
+  // `fresh` is still true on the next poll — and if the user's FIRST deposit
+  // has landed by then, this branch checkpoints past it without crediting: the
+  // very bug the fresh/until rework was written to eliminate, re-opened for one
+  // address. The stamp's outcome is now logged at the call site so that window
+  // is visible instead of silent. The guard is deliberately not gated on the
+  // stamp — a permanently failing stamp would otherwise stop crediting every
+  // Solana deposit — and recover-skipped-deposits.ts exists for exactly this.
   //
   // No history is re-opened by the change: the only way to reach a later poll
   // with `until` still undefined is an address whose ATA had NO signatures at

@@ -18,12 +18,18 @@
 // watcher therefore ALSO asserts decimals() at boot (see assertAssetMetadata)
 // rather than trusting this file.
 //
-// ── THE FOUR CHAINS DO NOT AGREE, AND THAT IS THE WHOLE POINT ──
-// Three different issuers and two different decimal scales:
+// ── THE CHAINS DO NOT AGREE, AND THAT IS THE WHOLE POINT ──
+// Four issuers (one of them UNCONFIRMED) and two decimal scales:
 //   Solana    USDC  6   Circle, native
 //   Base      USDC  6   Circle, native
+//   Ethereum  USDC  6   Circle, native
 //   BNB       USDC  18  BINANCE-PEG — not Circle-issued
 //   Robinhood USDG  6   PAXOS — not USDC at all
+//   HyperEVM  USDC  6   ISSUER UNCONFIRMED — and not deposit-watched
+//
+// This table said FOUR rows for some time after ethereum and hyperevm were
+// added to STABLE_ASSETS below. It is the registry's documentation: add the row
+// here in the SAME change that adds one there.
 //
 // Treating these as "USDC" everywhere is the single easiest way to corrupt
 // this ledger. They are distinct assets that happen to target one dollar.
@@ -176,9 +182,15 @@ export function assetFor(chain: SigmaChain): StableAsset {
  * cleanup: make it here, one chain at a time, and say who decided.
  */
 export function isFastWithdraw(_chain: SigmaChain): boolean {
-  // All four chains are DLN-routable in both directions today. Kept as a
-  // per-chain function rather than a constant precisely so the circuit breaker
-  // above is a one-line change.
+  // Kept as a per-chain function rather than a constant precisely so the
+  // circuit breaker above is a one-line change.
+  //
+  // ⚠️ THIS SAID "all four chains are DLN-routable in both directions today",
+  // and the four it meant were solana/base/bsc/robinhood — the only ones the
+  // live-API verification above covers. ethereum and hyperevm were added to
+  // STABLE_ASSETS afterwards and this function returns true for them too,
+  // without a re-verification. Do not read the docblock's evidence as covering
+  // them; re-run the DLN quote both directions before relying on it.
   return true;
 }
 

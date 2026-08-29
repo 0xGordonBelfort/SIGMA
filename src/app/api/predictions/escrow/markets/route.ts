@@ -83,9 +83,9 @@ export async function POST(req: Request) {
     typeof body.signature === "string" ? body.signature : null;
   const imageUrl = typeof body.imageUrl === "string" ? body.imageUrl : null;
   // The real market duration (the create slider value) isn't recoverable from
-  // the on-chain account (it stores resolves_at, not now-at-create), so the
-  // client passes it through. Clamp to the program's bounds; fall back to the
-  // closes→resolves window only if absent.
+  // the on-chain account (it stores resolves_at, not now-at-create, and Market
+  // has no created_at field), so the client passes it through. Clamp to the
+  // program's bounds; store NULL when it's absent or out of range.
   const durationFromClient = Number(body.durationSeconds);
   if (!Number.isInteger(marketId) || marketId < 0) {
     return NextResponse.json({ error: "BAD_MARKET_ID" }, { status: 400 });
@@ -154,10 +154,15 @@ export async function POST(req: Request) {
   const category = isPrice ? "CRYPTO" : "GENERAL";
   const closesAt = new Date(Number(m.closesAt) * 1000);
   const resolvesAt = new Date(Number(m.resolvesAt) * 1000);
+  // No fallback. `resolves_at - closes_at` is ALWAYS exactly
+  // RESOLVE_BUFFER_SECS (5) — create_market derives closes_at FROM resolves_at
+  // — so the old `+ 5` reconstruction produced a constant 10 for every market,
+  // below this column's own 300s floor. The column is nullable and has no
+  // readers; an honest null beats a fabricated number.
   const durationSeconds =
     Number.isFinite(durationFromClient) && durationFromClient >= MIN_DURATION_SEC
       ? Math.min(MAX_DURATION_SEC, Math.round(durationFromClient))
-      : Number(m.resolvesAt) - Number(m.closesAt) + 5;
+      : null;
 
   // The slug base is deterministic (question-derived), so two markets with
   // the same question collide on the @unique slug. By the time we're here the

@@ -1,7 +1,23 @@
-// Merch checkout — same dual-rail pattern as Super Chats and the org
+// Merch checkout — the dual-rail SHAPE of Super Chats and the org
 // subscription. Card path mints a Stripe Checkout session; USDC path
 // returns the treasury wallet + amount so the client signs an SPL
 // transfer with their Phantom wallet.
+//
+// ⚠️ INCOMPLETE MONEY PATH — KILL-SWITCHED OFF BY DEFAULT. Unlike those two
+// rails, NEITHER rail here can be completed, so read this before touching
+// MERCH_CHECKOUT_ENABLED (unset in .env.example; DEPLOY_DEVNET.md lists
+// leaving it unset as the money-safe setting, and /merch renders the Buy
+// button disabled while it is off):
+//   • CARD: the session is real, but processStripeEvent has no
+//     metadata.kind === "merch" branch. A completed merch session is
+//     mode:"payment", so session.subscription is null and the handler exits
+//     at its `if (!subId) break` — there is no MerchOrder model, nothing is
+//     recorded, nothing is fulfilled, and the charge is simply dropped.
+//   • USDC: the quote is real, but src/app/api/merch holds only route.ts,
+//     [id]/route.ts and this file — no confirm endpoint — so a signature the
+//     buyer produces can never be redeemed for the item.
+// Do not flip the flag until a MerchOrder model, a webhook branch for it,
+// and a USDC confirm route all exist.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";

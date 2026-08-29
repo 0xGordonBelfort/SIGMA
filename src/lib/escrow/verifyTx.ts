@@ -44,6 +44,17 @@ async function getConfirmedTx(
 ): Promise<{ ok: true; tx: ParsedTransactionWithMeta } | TxVerifyFailure> {
   let tx: ParsedTransactionWithMeta | null;
   try {
+    // "confirmed", NOT "finalized", ON PURPOSE — do not bump this.
+    // A confirmed tx is supermajority-voted but not rooted, so in principle a
+    // fork switch could drop one we already mirrored. Accepted: the DB is only
+    // a mirror (payouts settle from the on-chain Position accounts), so a
+    // phantom row corrupts stats, not funds.
+    // Raising it to "finalized" would BREAK every mirror. The client POSTs
+    // immediately after confirmation and mirrorEscrowBet gives up after ~3.6s
+    // (MIRROR_ATTEMPTS 3 × RETRY_DELAY_MS 1_200 = 0 + 1.2 + 2.4), while
+    // finality takes ~13s+; this function would return TX_NOT_FOUND at status
+    // 400, and mirrorEscrowBet does not retry a 4xx. Awaiting finality needs a
+    // server-side reconciliation job, not a commitment bump here.
     tx = await connection.getParsedTransaction(signature, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 0,

@@ -691,16 +691,53 @@ async function advanceWithdrawals(connection: Connection) {
           // EVM transactions have no blockhash deadline, so absence alone is
           // not terminal. Give up only well past the signing window, and say
           // so — a dropped transaction and a lagging RPC look identical here.
+          //
+          // ── STILL NOT RELEASING — BUT NO LONGER ONLY IN A LOG ──
+          // Holding the lock is the right direction and stays: nothing here can
+          // prove the transfer dead, and handing the balance back while those
+          // bytes sit in a mempool is the double-spend the message names. The
+          // user waiting for their own locked dollars is the cheap failure.
+          //
+          // What was wrong is that the ONLY trace of this state was a
+          // console.error repeated on EVERY tick, forever — a stranded
+          // withdrawal was findable only by grepping sidecar output, and the
+          // repeat buried every other error behind it. There is no release path
+          // for these rows (the drop-release below is gated on
+          // lastValidBlockHeight !== null, which api/withdrawals/route.ts sets
+          // to null for every EVM build) and no operator route, so mark the row
+          // the way the two sibling refusals below already do
+          // (TX_DOES_NOT_MATCH_BUILD, TX_ALREADY_SETTLED_ELSEWHERE): one query
+          // finds them. The STATE is untouched, so a receipt that shows up
+          // later still settles normally through the code below.
           const ageMs = Date.now() - w.createdAt.getTime();
-          if (ageMs > STUCK_AFTER_MS) {
+          if (
+            ageMs > STUCK_AFTER_MS &&
+            w.failureCode !== "NO_RECEIPT_NEEDS_OPERATOR"
+          ) {
             console.error(
               `[withdrawals] ${w.id} has no receipt for ${w.txId} after ` +
                 `${Math.round(ageMs / 60000)}m — needs an operator. NOT releasing ` +
                 `the lock: the transaction may still be in a mempool, and giving ` +
                 `the balance back while it can still land would double-spend it.`
             );
+            await prisma.withdrawal.updateMany({
+              where: { id: w.id, state: "SUBMITTED" },
+              data: { failureCode: "NO_RECEIPT_NEEDS_OPERATOR" },
+            });
           }
           continue;
+        }
+        if (w.failureCode === "NO_RECEIPT_NEEDS_OPERATOR") {
+          // The receipt arrived after all — a lagging RPC, not a dropped
+          // transaction. Clear the flag BEFORE this row settles: resolveWithdrawal
+          // writes `failureCode: args.failureCode ?? undefined` and
+          // settleWithdrawal passes none (withdrawalSettlement.ts), so the marker
+          // would otherwise survive onto a CONFIRMED withdrawal and read forever
+          // as a problem nobody resolved.
+          await prisma.withdrawal.updateMany({
+            where: { id: w.id, state: "SUBMITTED" },
+            data: { failureCode: null },
+          });
         }
         // ══════════════════════════════════════════════════════════════════
         //  BIND FIRST. BOTH OUTCOMES MOVE MONEY.

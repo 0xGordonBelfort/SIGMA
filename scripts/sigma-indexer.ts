@@ -988,6 +988,24 @@ let catchUpInProgress = false;
  * This is the hole in my OWN earlier fix to processTx, found when round 2
  * flagged the identical shape on the DEX leg. Both legs now clamp: the cursor
  * may never pass the earliest slot still outstanding.
+ *
+ * ── NEITHER FLOOR IS EVER CLEARED, AND THAT IS THE DESIGN ──
+ * Nothing resets these to null; only a process restart does (module reload).
+ * So after a failure at slot S the cursor is pinned at S-1 for the rest of the
+ * run — `Math.min(Math.max(lastProcessedSlot, slot), cursorCeiling(false))` in
+ * processTx can never exceed S-1 again — and the on-disk slot cache with it.
+ * In the normal case that is simply true: catch-up runs ONCE at boot (main)
+ * and the live onLogs feed does not re-deliver S, so the work IS still
+ * outstanding. handleGraduated's docblock states the same rule.
+ *
+ * The one case where the floor over-holds is the slot's work landing later
+ * in-process anyway — a duplicate WS emit, or an RPC retry. Cost: a redundant
+ * replay from S-1 after the next restart (idempotent — handleTrade uses
+ * createMany({ skipDuplicates }), DexSwap upserts) and a slot cache reading
+ * lower than reality. Clearing the floor on a later success would have to
+ * prove EVERY event at that slot landed; getting that wrong reopens
+ * regression #4 in docs/regression-checklist.md — a permanent hole in the
+ * index, which is far worse than a stale cursor. Do not "fix" this.
  */
 let earliestUnhandledSlot: number | null = null;
 let earliestUnhandledDexSlot: number | null = null;
@@ -1072,10 +1090,16 @@ async function processTx(signature: string, slot: number, logs: string[]) {
   // handleGraduated is an updateMany. A replay writes nothing twice.
   //
   // ⚠️ THE TRADE THIS MAKES: an event that fails EVERY time now wedges the
-  // cursor instead of being skipped. That is deliberate — a stalled cursor is
-  // visible (scripts/ops/status.sh reports lag per chain, and the watchers
-  // alarm on it) whereas silent loss is not, and a hole in the index is not
-  // repairable after the fact. If this stalls, the log line above names the
+  // cursor instead of being skipped. That is deliberate — silent loss is not
+  // repairable after the fact and a wedge is. But be exact about how visible
+  // the wedge is, because this comment used to overstate it: status.sh's
+  // cursor-health section runs scripts/ops/cursor-freshness.ts over
+  // ChainCursor rows, and THIS indexer writes no ChainCursor row (its cursor
+  // is the file at SLOT_CACHE_PATH); status.sh's own indexer section is a
+  // bare pgrep. Nothing alarms on a frozen launchpad slot today — the
+  // evidence is the error line below naming the handler and the event kind,
+  // plus a slot cache that stops moving. Wiring a real lag check for this
+  // leg is the follow-up this trade actually assumes. If this stalls, the log line above names the
   // handler and the event kind.
   if (handlerFailed) {
     // Remember the slot, do not merely skip it: a LATER successful tx would

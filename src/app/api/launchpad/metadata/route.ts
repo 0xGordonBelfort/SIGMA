@@ -186,8 +186,16 @@ export async function POST(req: Request) {
     ["twitterUrl", body.twitterUrl],
     ["telegramUrl", body.telegramUrl],
     ["websiteUrl", body.websiteUrl],
-    // bannerUrl is server-produced (like imageUrl) but, unlike imageUrl, we
-    // validate its shape since it's a newer field and cheap to guard.
+    // imageUrl and bannerUrl are PRODUCED by /api/upload/* (an S3 https URL),
+    // but they arrive on this POST body like any other client field — nothing
+    // here ties the value to that upload. The comment that used to sit on
+    // this line called imageUrl "server-produced" and skipped it on that
+    // basis, so it was stored raw and echoed by the anonymous GET below.
+    // Both get the same shape check now. This is not an SSRF fix — the server
+    // never fetches either URL — it is just: do not persist and re-serve a
+    // string nobody looked at. isValidUrl is a shape test, not an allowlist:
+    // it rejects javascript:/data: and empty hosts and passes real S3 URLs.
+    ["imageUrl", body.imageUrl],
     ["bannerUrl", body.bannerUrl],
   ] as const) {
     if (url && !isValidUrl(url)) {

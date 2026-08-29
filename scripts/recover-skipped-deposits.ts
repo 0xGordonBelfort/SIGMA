@@ -2,6 +2,19 @@
 // recover-skipped-deposits — credit REAL on-chain deposits the cold-start
 // guard deliberately skipped.
 //
+// ⚠️ SOLANA ONLY, DESPITE THE GENERAL NAME. Everything below is hardcoded to
+// Solana: chainType "SOLANA", assetFor("solana"), a web3.js Connection, and a
+// pre/postTokenBalances diff. There is NO EVM equivalent anywhere in this repo.
+//
+// An EVM deposit can need the same recovery for two reasons, both documented in
+// scripts/usdc-deposit-watcher.ts: a wallet linked AFTER the chain-level cursor
+// had already passed its funding block (see watchedEvmAddresses), or a poll the
+// operator decides should not have been credited/skipped. Recovering one means
+// writing a new script — eth_getLogs over the funding range, then the same
+// creditDepositPending/finalizeDeposit calls with the watcher's own natural key
+// `dep:<caip2>:<txHash>:<logIndex>` so re-observation stays idempotent. Do not
+// point this script at an EVM chain; it will silently find nothing.
+//
 //   SOLANA_RPC_URL=https://api.mainnet-beta.solana.com \
 //     npx tsx scripts/recover-skipped-deposits.ts
 //

@@ -110,13 +110,34 @@ export async function POST(req: Request) {
   // The seller is the user's own wallet on that chain. Never taken from the
   // request: an attacker-supplied owner would let someone build a swap that
   // drains a wallet they do not control, if they could get it signed.
+  //
+  // PRIMARY ONLY — and that disagrees with GET /api/positions, which falls back
+  // to any wallet on the chain (`onChain.find(w => w.isPrimary) ?? onChain[0]`)
+  // so a holding is disclosed rather than dropped. In the one state where they
+  // differ — wallets on the chain but none primary, reachable when
+  // api/wallets/link's create commits and its separate promote UPDATE does not —
+  // the list offers Sell and this route refuses it.
+  //
+  // The refusal stays: nothing is built and nothing is signed, and a fallback
+  // here would not even help, because the client signs from its own first linked
+  // EVM wallet rather than the owner this route returns (useSellPosition in
+  // src/lib/execution/usePositions.ts). What was actually broken is the message —
+  // the client renders `detail ?? error` verbatim, and "NO_WALLET_ON_CHAIN" is
+  // not something to show a person.
   const wallet = await prisma.wallet.findFirst({
     where: { userId: user.id, caip2: caip2For(body.chain), isPrimary: true },
     select: { address: true },
   });
   if (!wallet) {
     return NextResponse.json(
-      { error: "NO_WALLET_ON_CHAIN", chain: body.chain },
+      {
+        error: "NO_WALLET_ON_CHAIN",
+        chain: body.chain,
+        detail:
+          `No ${CHAINS[body.chain].label} wallet is set as your primary one, so ` +
+          `there is nothing to build this sell from. Your position is untouched — ` +
+          `relink your wallet and try again.`,
+      },
       { status: 409 }
     );
   }

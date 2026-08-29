@@ -1,4 +1,16 @@
-// /api/terminal/quote — live trade quote for the terminal Fast Buy flow.
+// /api/terminal/quote — server-side curve quote for a Sigma launch.
+//
+// ⚠️ NOT WIRED — NOTHING FETCHES THIS ROUTE. It does NOT serve Fast Buy, which
+// quotes CLIENT-side (useSigma.ts:830 quoteBuy -> quoteBuyTokensOut, called at
+// LaunchpadPageLayout.tsx:774). The only reference anywhere is the
+// documentation constant TERMINAL_ENDPOINTS.quote in src/lib/terminal/
+// fieldMap.ts; source.ts fetches only TERMINAL_ENDPOINTS.board. So the curve
+// math below is a SECOND implementation of the client's, kept in sync by hand.
+//
+// Tracked as F054 in src/app/audit/findings.ts: delete-vs-wire is a deferred
+// product decision, so this is left in place UNWIRED rather than removed. It
+// is also UNAUTHENTICATED and unthrottled — each anonymous POST spends one
+// Solana RPC round trip plus a DB read. Gate it before advertising it.
 //
 // POST { mint: string, side: "buy" | "sell", amount: string }
 //   • side "buy":  amount = SOL in, in LAMPORTS (base-10 integer string)

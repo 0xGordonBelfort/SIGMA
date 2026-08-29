@@ -42,7 +42,18 @@ export async function resolveOrgDiscountCode(
 }
 
 /**
- * Bump the redemption counter once the org checkout actually completes.
+ * Bump the redemption counter. NOT on completion, despite what this line used
+ * to say: both org rails call it at QUOTE time — the USDC init POST before any
+ * signature is claimed or USDC moves, and the Stripe rail as soon as a payable
+ * Checkout session exists — so the counter counts quotes issued, not sales.
+ * Nothing releases it: this increment is the ONLY writer of redemptionCount in
+ * the repo (no decrement on abandonment, a 402, a 503, or a discarded quote),
+ * so anyone who can reach an org checkout can exhaust a capped code without
+ * ever paying. Bound that per user by setting maxPerUser alongside
+ * maxRedemptions — resolveDiscountCode counts DiscountRedemption rows, which
+ * are written at that same quote-time moment. Whether maxRedemptions should
+ * count holds or sales is an open product decision; see the call-site comment
+ * in orgs/[slug]/checkout/route.ts.
  *
  * The increment is GUARDED, not blind. resolveDiscountCode only ever compares
  * a snapshot of redemptionCount taken at validation time, so two concurrent

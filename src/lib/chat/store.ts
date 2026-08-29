@@ -1,11 +1,16 @@
 // Room chat — demo-layer message store for the Community / Syndicate chat
 // rooms. Same discipline as the rest of the Syndicates arc: everything is
 // CLIENT-SAFE, the seeded history is demo/dev-gated, and what the viewer
-// writes persists to localStorage only. When the real chat backend lands
-// (conversations/messages tables + a room API that re-runs the token /
-// membership gate server-side), this module keeps only the VM types.
+// writes persists to localStorage.
 //
-// TODO: real room-chat API + realtime transport.
+// THE REAL CHAT BACKEND LANDED (founder vision 2026-08-27) and did NOT replace
+// this module: src/app/api/rooms/[roomKey]/messages (RoomMessage table,
+// GET/POST/PATCH) re-runs the token / membership gate server-side, and
+// ChatRoom.tsx fetches + polls it and MERGES server rows UNDER this store's
+// seeded/local layer. These VM types and loadRoomState are still live.
+// Persistence, moderation and gating changes belong in that route, not here.
+//
+// TODO: a realtime transport (ChatRoom.tsx currently polls).
 
 import { DEMO_MODE } from "@/lib/demoMode";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";

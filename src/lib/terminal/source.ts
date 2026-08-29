@@ -43,8 +43,17 @@ export const TERMINAL_DATA_SOURCE: TerminalDataSourceMode =
 
 export const isLiveTerminal = TERMINAL_DATA_SOURCE === "live";
 
-/** SOL/USD fallback used only when the price feed omits a SOL price. A
- *  real deployment should source this from the same oracle as priceUsd. */
+/** ⚠️ A FABRICATED RATE, AND THE USD-FIRST LAW FORBIDS ONE — usdDisplay.ts:
+ *  "Oracle down → the figure is WITHHELD ... NEVER fabricated". The board API
+ *  returns priceSol: null exactly when its oracle read is null
+ *  (api/terminal/board/route.ts), so this constant does not fill a gap in the
+ *  feed: it invents a price during an oracle outage.
+ *
+ *  It survives only because the value is never displayed — TerminalEntry
+ *  .priceSol is typed `number` (terminalData.ts) and, verified by grep, has no
+ *  reader anywhere; it is written and discarded. Do NOT copy this pattern, and
+ *  do NOT wire priceSol into a surface without FIRST making the field nullable
+ *  so an outage renders "—". */
 const SOL_USD_FALLBACK = 152;
 
 /* ── Canonical link builders ─────────────────────────────────────────

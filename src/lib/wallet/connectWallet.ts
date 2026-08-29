@@ -11,9 +11,10 @@
 // a different caller needs to drive the same connection flow without
 // re-implementing the Phantom + MetaMask handshakes.
 //
-// Both surfaces persist to the same `WALLET_STORAGE_KEY` so a
-// connection from either keeps the other in sync (read-back is via
-// the `storage` event in `AccountSwitcherFooter`).
+// NOTE (2026-08-29): `<ConnectWalletButton>` is DEAD CODE — unmounted, see the
+// banner in that file — so this module has exactly ONE live surface today,
+// `AccountSwitcherFooter`. The `storage`-event read-back it implements still
+// works; there is simply no second writer left to sync with.
 
 export type WalletChain = "solana" | "ethereum";
 
@@ -23,8 +24,10 @@ export interface WalletConnection {
 }
 
 /** localStorage key shared by every surface that surfaces external
- *  wallet connection state. Must match the value used by
- *  `<ConnectWalletButton>` so connections sync across surfaces. */
+ *  wallet connection state. `<ConnectWalletButton>` keeps its own duplicate
+ *  literal (`const STORAGE_KEY = "sigma:wallet"`) rather than importing this,
+ *  so NOTHING enforces the match — that file is dead code today; if it is
+ *  revived, make it import this constant. */
 export const WALLET_STORAGE_KEY = "sigma:wallet";
 
 /** Standard 4-and-4 truncation used everywhere a wallet address

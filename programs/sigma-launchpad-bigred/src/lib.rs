@@ -1177,8 +1177,8 @@ pub struct Buy<'info> {
     pub user: Signer<'info>,
     #[account(mut)]
     pub user_token: Account<'info, TokenAccount>,
-    /// CHECK: must equal config.platform_treasury (verified in handler? — add
-    /// constraint). Fee recipient.
+    /// CHECK: fee recipient = config.platform_treasury. Enforced by the
+    /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     /// PRESALE_FIXED only — per-contributor record.

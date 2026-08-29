@@ -41,6 +41,15 @@ import {
 
 const router = Router();
 
+// Streams whose MaxBot.start() is in flight but not yet registered.
+// registerBot() only runs AFTER the await in /spawn, so a bare getBot() check
+// is check-then-act: two concurrent spawns for one streamId both passed it,
+// both connected to LiveKit, and the second registerBot() orphaned the first
+// bot — a ghost "Max" publishing audio that /stop and stopAll (both keyed off
+// the registry) could never reach. Node is single-threaded, so this
+// synchronous claim closes the window; it is released in the `finally` below.
+const spawning = new Set<string>();
+
 const SpawnSchema = z.object({
   streamId: z.string().min(1).max(200),
   roomName: z.string().min(1).max(200),
@@ -58,11 +67,12 @@ router.post("/spawn", requireInternalKey, async (req, res) => {
   }
   const { streamId, roomName, metadata } = parsed;
 
-  // Idempotent — second spawn for the same streamId is a no-op.
-  // Useful when the lifecycle hook fires twice (e.g. the same
-  // host clicks "Go Live" twice in a row before the first
-  // request resolves).
-  if (getBot(streamId)) {
+  // Idempotent — second spawn for the same streamId is a no-op. TWO states
+  // count as "already handled": a REGISTERED bot, and one whose .start() is
+  // still in flight. The in-flight half is what makes the double-click case
+  // (the same host clicks "Go Live" twice before the first request resolves)
+  // genuinely idempotent — registration happens only after the await below.
+  if (getBot(streamId) || spawning.has(streamId)) {
     console.info(
       `[max-bot] spawn idempotent stream=${streamId} (already running)`
     );
@@ -81,6 +91,13 @@ router.post("/spawn", requireInternalKey, async (req, res) => {
       error:
         err instanceof Error ? err.message : "spawn_failed",
     });
+  }
+  } finally {
+    // Always release the claim — a failed start must not wedge the stream into
+    // permanent "already running". This runs synchronously right after the
+    // await settles, with no await between it and registerBot below, so no
+    // other request can slip into the gap.
+    spawning.delete(streamId);
   }
   registerBot(streamId, bot);
   console.info(

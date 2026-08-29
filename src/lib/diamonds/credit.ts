@@ -13,7 +13,10 @@ import "server-only";
 // separate on purpose.)
 //
 // WHAT COUNTS AS AN EARN (wrapped through here):
-//   • bagwork bounty hearts (+1 poster / +1 hearter)
+//   • bagwork bounty hearts (+1 poster / +1 hearter) — api/bagwork/bounties/[id]/heart
+//   • callout hearts (+1 callout author / +1 hearter) — api/callouts/[id]/heart,
+//     deliberately the same route shape as bagwork's: same currency, same
+//     helper, so the 2× multiplier applies identically
 //   • any future organic earn path — grep `greenDiamonds: { increment`
 //     before shipping one and route it through this helper.
 // EXCLUDED BY DESIGN (never multiplied):

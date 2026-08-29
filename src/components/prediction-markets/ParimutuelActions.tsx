@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Check, Gavel, Loader2, Trophy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { postEscrowMirror } from "@/lib/escrow/mirrorBet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   computeOdds,
@@ -115,11 +116,14 @@ export function ParimutuelClaimButton({
         currency,
         refund: !!voided,
       });
-      await fetch("/api/predictions/escrow/claim", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ escrowAddress, side, signature }),
-      }).catch(() => {});
+      // Best-effort: the on-chain claim already settled, so this must not
+      // throw. Retries transient failures, then logs (the route is idempotent
+      // — replaying the same POST repairs the payout row).
+      await postEscrowMirror("/api/predictions/escrow/claim", {
+        escrowAddress,
+        side,
+        signature,
+      });
       setClaimedSides((s) => new Set(s).add(side));
       onClaimed?.();
     } catch (e) {
@@ -216,11 +220,16 @@ export function ParimutuelResolveControl({
         hostOutcome: side,
         currency,
       });
-      await fetch("/api/predictions/escrow/resolve", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ escrowAddress, winningSide: side, signature }),
-      }).catch(() => {});
+      // Best-effort, but the costliest of the three to lose: nothing in
+      // vercel.json reconciles a market whose resolve mirror never landed, so
+      // the DB row stays OPEN forever while the chain says resolved. Retry the
+      // transient cases, then log; the route re-derives everything from chain,
+      // so replaying the same POST repairs it.
+      await postEscrowMirror("/api/predictions/escrow/resolve", {
+        escrowAddress,
+        winningSide: side,
+        signature,
+      });
       setDone(true);
       onResolved?.();
     } catch (e) {

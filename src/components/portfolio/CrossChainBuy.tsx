@@ -1,3 +1,11 @@
+// ⚠️ DEAD CODE — NOT MOUNTED ANYWHERE. Its only consumer is the equally
+// unmounted CrossChainPositions.tsx (see the banner there, and commit efe49a2:
+// the founder asked for no separate section and no new buy surface). The hook
+// it drives, src/lib/execution/useCrossChainBuy.ts, has no other caller.
+// Do not re-mount without the founder's sign-off — the quote step RESERVES
+// real mainnet funds. The notes below describe the design as built, not a
+// shipped surface.
+
 "use client";
 
 // The other half of the door. CrossChainPositions could already SELL what you
@@ -274,8 +282,12 @@ function QuotePanel({
   const out = Number(quote.estimatedOutRaw) / 10 ** quote.buyDecimals;
   const min = Number(quote.minReceiveRaw) / 10 ** quote.buyDecimals;
   // costBps is the round trip: what you spend versus what you get, in basis
-  // points. The rail accepts up to 5000 (half the value), so this is the number
-  // most worth showing loudly rather than burying.
+  // points. The ROUTER accepts up to MAX_COST_BPS — 2500 by default, a quarter
+  // of the value, overridable via DEBRIDGE_MAX_COST_BPS (src/lib/execution/
+  // debridge.ts:96; enforced for every rail at router.ts:230, not just
+  // deBridge). This file's own header records that this comment said 5000 long
+  // after the ceiling was tightened. So it is the number most worth showing
+  // loudly rather than burying.
   const costly = quote.costBps >= 300;
 
   return (

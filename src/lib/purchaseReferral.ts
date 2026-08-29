@@ -217,9 +217,21 @@ export async function resolveGatedPayoutPayee(opts: {
  *   • buyer has an Affiliate row → reuse it as the FK anchor (payeeId
  *     on the payout carries the actual recipient — the schema comment
  *     marks payeeId as the denormalized query/payout field);
- *   • buyer has none → create one pointing at the payee (these buyers
- *     had no signup attribution, so nothing is overwritten — and the
- *     row doubles as the future prefill default).
+ *   • buyer has none → create one pointing at the payee. Nothing is
+ *     overwritten (this buyer had no signup attribution) and the row
+ *     doubles as the future prefill default — but be clear what that
+ *     costs: Affiliate.referredId is @unique and no purchase path ever
+ *     rewrites referrerId (the only other writers are the signup
+ *     bootstrap's first-time attach and its no-row-exists self-heal), so
+ *     a referrer named for ONE purchase becomes this buyer's PERMANENT
+ *     signup-level attribution. It then (a) wins resolvePayoutPayee's
+ *     signupReferrerId fallback on every later purchase where neither the
+ *     purchase nor the purchased row names anyone, and (b) earns
+ *     POINTS.REFERRAL as if it had referred the signup, since points.ts
+ *     scores referrals as affiliate.count({ referrerId }). Closing that
+ *     needs the phase-2 schema pass noted below, not a change here:
+ *     AffiliatePayout.affiliateId is a required FK, so SOME anchor row
+ *     must exist.
  * Returns the anchor row's id, or null when anchoring failed (payout
  * caller should then skip rather than 500).
  *

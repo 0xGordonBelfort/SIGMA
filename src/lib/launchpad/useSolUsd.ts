@@ -5,9 +5,12 @@
 // One module-level cache is shared by every mounted consumer: N components
 // calling this hook produce at most ONE fetch per 60s window (in-flight
 // requests are deduped), and a single 60s refresh interval runs while ANY
-// consumer is mounted. `price` is null until the first successful load —
-// callers keep rendering their previous hardcoded constant as the fallback
-// so nothing flashes empty, e.g. `price ?? SOL_USD`.
+// consumer is mounted. `price` is null until the first successful load AND
+// stays null while the oracle is down — WITHHOLD the figure ("—", and disable
+// any action that needs a rate) rather than substituting a constant.
+// `price ?? SOL_USD` is precisely the pattern the USD-first rules forbid: see
+// usdDisplay.ts ("Oracle down → the figure is WITHHELD ... NEVER fabricated")
+// and readSolUsdSync below, which already says "Never a hardcoded fallback".
 
 import { useEffect, useState } from "react";
 
@@ -64,7 +67,8 @@ export function readSolUsdSync(): number | null {
 }
 
 /** Live SOL/USD price. `price` is null until the first load (and stays null
- *  if the oracle is down) — render your old constant as the fallback. */
+ *  if the oracle is down) — render "—" and disable any action that needs a
+ *  rate. Never a hardcoded fallback constant (usdDisplay.ts). */
 export function useSolUsd(): { price: number | null } {
   const [price, setPrice] = useState<number | null>(cachedPrice);
 

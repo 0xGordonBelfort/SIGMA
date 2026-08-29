@@ -2,7 +2,12 @@
 //
 // A Syndicate is a small competitive crew (3–8 members, every member a
 // Verified Badge holder) ranked on the Communities page by COMBINED 7-DAY
-// PNL. There is no Syndicate table yet, so this module follows the same
+// PNL. This is the DEMO layer only — the real persistence shipped under the
+// REBRANDED name (founder 2026-08-18: Syndicates → Frats, one unified
+// category): prisma models Frat / FratMember plus POST|GET /api/frats, with
+// lib/frats/demo.ts's fratFromSyndicate() adapting these view-models. There is
+// no table literally named "Syndicate" and none is planned.
+// As a demo layer this module follows the same
 // convention as lib/communities/demo.ts: every value is CLIENT-SAFE and
 // stable across reloads, and the demo cohort is DEMO_MODE-only (the dev
 // /preview route passes PREVIEW_SYNDICATES directly as a prop instead —
@@ -12,7 +17,9 @@
 // canonical cast in lib/mock-content.ts (the demoMessages coherence rule —
 // new demo people get added THERE), filtered to gold-check carriers.
 //
-// TODO: real Syndicate persistence + a real 7d PnL aggregation pipeline.
+// TODO: a real 7d PnL aggregation pipeline. (Persistence is DONE — it lives at
+// /api/frats + the Frat/FratMember models. Do not build a parallel
+// /api/syndicates next to it.)
 
 import { DEMO_MODE } from "@/lib/demoMode";
 import { PERSONAS, EXTRA_AUDIENCE } from "@/lib/mock-content";
@@ -26,8 +33,9 @@ export interface SyndicateMemberVM {
   /** The syndicate's founder (rendered first in rosters). */
   founder?: boolean;
   /** Payout destination — the member's Privy embedded wallet, resolved
-   *  SERVER-SIDE from the @handle when the real POST /api/syndicates
-   *  lands (User.embeddedWalletAddress, the communities-gate pattern).
+   *  SERVER-SIDE from the @handle (User.embeddedWalletAddress, the
+   *  communities-gate pattern). The endpoint that does that resolution is
+   *  POST /api/frats — the rebranded name; there is no /api/syndicates.
    *  Always null in the demo layer: the fixture cast has no wallets and
    *  the client must never invent one. */
   payoutWallet?: string | null;

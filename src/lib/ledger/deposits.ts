@@ -35,7 +35,9 @@
 // like success while the user is permanently short.
 
 import { prisma } from "@/lib/prisma";
-import { postTransfer, reverseTransfer, type PostResult } from "@/lib/ledger/postTransfer";
+// reverseTransfer is deliberately NOT imported: this module reverses deposits
+// by netting both legs into one postTransfer call (see reverseDeposit).
+import { postTransfer, type PostResult } from "@/lib/ledger/postTransfer";
 import { externalWorldAccount, userAccount } from "@/lib/ledger/accounts";
 import { assetFor, isFastWithdraw, rawToMicroUsd } from "@/lib/ledger/assets";
 import { caip2For, type SigmaChain } from "@/lib/wallets/chains";

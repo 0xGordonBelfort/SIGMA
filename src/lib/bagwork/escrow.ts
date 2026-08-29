@@ -505,6 +505,15 @@ export async function verifyBountyDeposit(
     return { ok: false, status: 502, error: "RPC_UNAVAILABLE", message: "Could not reach the RPC." };
   }
   try {
+    // COMMITMENT IS "confirmed", NOT "finalized" — and so is the settle
+    // verifier further down this file, getConnection()'s own default
+    // (solanaConfig.ts) and the prediction-escrow verifier
+    // (src/lib/escrow/verifyTx.ts). Known consequence: a create_bounty that
+    // is confirmed and then orphaned would leave this row FUNDED over an
+    // empty escrow PDA. Accepted deliberately — "finalized" would make every
+    // poster wait past finalization after their wallet already reported
+    // success, turning a common case into TX_NOT_FOUND to defend against a
+    // reorg no caller can induce. Nothing reconciles the mirror if it happens.
     const tx = await connection.getParsedTransaction(signature, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: 0,
@@ -517,6 +526,16 @@ export async function verifyBountyDeposit(
       return { ok: false, status: 400, error: "WRONG_PROGRAM", message: "Signature does not reference bounty-escrow." };
 
     // Discriminator + args: bounty_id (borsh string) · amount u64 · winners u16 · refund_after i64
+    // ⚠️ refund_after is SKIPPED, not verified — it is only counted in the
+    // length check below. The client picks the value (the server merely
+    // SUGGESTS now + refundDays via GET /bounties/[id]/escrow), so the
+    // on-chain deadline can be shorter than the refundDays the listing
+    // advertises, and after it the program's refund turns permissionless
+    // (lib.rs:396-402) while workers are still mid-task. Binding it needs
+    // refundDays passed in from the route — escrow.ts is client-bundled and
+    // cannot read the row itself. See src/app/audit/findings.ts ("does not
+    // bind the on-chain refund_after") for the full spec and why the slack
+    // window has to be generous.
     if (ix.data.length < 8 + 4 || !ix.data.subarray(0, 8).equals(IX_DISC.create_bounty))
       return { ok: false, status: 400, error: "WRONG_INSTRUCTION", message: "Signature is not a create_bounty transaction." };
     let off = 8;

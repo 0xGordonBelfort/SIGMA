@@ -129,6 +129,15 @@ export async function POST(req: Request) {
 
   // Arming the same condition twice is a no-op, not a duplicate row: the
   // second bell tap on the same token would otherwise double-notify.
+  //
+  // ⚠️ BEST-EFFORT ONLY — this is check-then-act, and so is the count cap
+  // above. No @@unique backs the tuple (see model Alert in
+  // prisma/schema.prisma), so two CONCURRENT identical POSTs from one user can
+  // both miss this findFirst and both create: duplicate ARMED rows that each
+  // fire their own notification on every sweep, and parallel creates at the
+  // limit can push a user past MAX_ALERTS_PER_USER. Wrapping these statements
+  // in a transaction would NOT fix it at read-committed isolation; the real
+  // fix is the unique index, which needs a migration (not done here).
   const existing = await prisma.alert.findFirst({
     where: {
       userId: me.id,

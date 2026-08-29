@@ -44,6 +44,7 @@ import {
 import { TV2_DEMO_ADS } from "@/components/launchpad/tradeViewV2/TradeViewV2";
 import { readQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { useEscrow } from "@/lib/escrow/useEscrow";
+import { postEscrowMirror } from "@/lib/escrow/mirrorBet";
 import type { CreateMarketPayload } from "./CreatePredictionComposer";
 import {
   LivePredictionCard,
@@ -135,17 +136,18 @@ export function PredictionMarketsPageLayout({
           : 0,
         durationSecs: payload.durationSeconds,
       });
-      // Persist the off-chain row so the card mapper shows it.
-      await fetch("/api/predictions/escrow/markets", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          marketId: res.marketId,
-          signature: res.signature,
-          question: payload.question,
-          imageUrl: payload.imageUrl ?? null,
-          durationSeconds: payload.durationSeconds,
-        }),
+      // Persist the off-chain row so the card mapper shows it. Best-effort by
+      // design: the on-chain create is already signed and PAID, so a mirror
+      // failure must not surface as "Could not create market" — that reads as
+      // "nothing happened" and invites a second paid create. postEscrowMirror
+      // retries transient failures, swallows the rest, and logs; the route is
+      // idempotent, so the row can be re-mirrored later.
+      await postEscrowMirror("/api/predictions/escrow/markets", {
+        marketId: res.marketId,
+        signature: res.signature,
+        question: payload.question,
+        imageUrl: payload.imageUrl ?? null,
+        durationSeconds: payload.durationSeconds,
       });
       router.refresh();
       // Hand the confirmed signature back so the composer's success

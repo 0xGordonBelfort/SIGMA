@@ -99,6 +99,10 @@ async function rpc<T>(method: string, params: unknown[], opts: RpcOpts = {}): Pr
 
 export type Candidate = { pool: string; dexId: string; liquidityUsd: number };
 
+/** A Solana address in base58 — 32 bytes encodes to 32..44 characters. Used
+ *  to refuse anything that is not an address BEFORE it reaches a URL path. */
+const MINT_BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
 /**
  * Every pool address DexScreener knows for a mint, deepest first.
  *
@@ -108,9 +112,21 @@ export type Candidate = { pool: string; dexId: string; liquidityUsd: number };
  * CLMM (concentrated), which need completely different treatment.
  */
 export async function candidatePools(mint: string): Promise<Candidate[]> {
-  const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${mint}`, {
-    signal: AbortSignal.timeout(12_000),
-  });
+  // The mint is spliced into a URL PATH. Unvalidated, a value containing
+  // "/", "..", "?" or "#" reshapes the request: fetch resolves dot-segments
+  // and honours an injected query, so a crafted "mint" reaches a DexScreener
+  // endpoint other than the one this function says it calls. The host is a
+  // literal, so this was never internal-network SSRF — but the value was also
+  // never checked to be an address at all. Validate the shape AND encode:
+  // base58 contains no URL-reserved characters, so a real mint is byte-for-
+  // byte unchanged by encodeURIComponent and only a malformed one is altered.
+  if (!MINT_BASE58.test(mint)) {
+    throw new Error(`candidatePools: not a base58 Solana address: ${mint}`);
+  }
+  const res = await fetch(
+    `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(mint)}`,
+    { signal: AbortSignal.timeout(12_000) }
+  );
   if (!res.ok) throw new Error(`dexscreener ${res.status}`);
   const json = (await res.json()) as { pairs?: unknown[] };
   const pairs = Array.isArray(json.pairs) ? json.pairs : [];

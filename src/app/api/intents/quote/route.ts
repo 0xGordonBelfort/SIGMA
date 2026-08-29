@@ -87,8 +87,16 @@ const BodySchema = z.object({
    *  a client dividing by its own SOL price, which the server then multiplies
    *  by a different one, silently sizes the trade wrong in a way nobody sees.
    *  Naming dollars directly removes the round-trip — and the server is still
-   *  the only thing that decides what the trade is worth. */
-  amountMicroUsd: z.string().regex(/^[0-9]+$/).optional(),
+   *  the only thing that decides what the trade is worth.
+   *
+   *  LENGTH-CAPPED, not value-capped: decimal BigInt() parsing is superlinear
+   *  in digit count, so an unbounded digit string is CPU the caller chooses
+   *  for us — and on dryRun (where blockers are recorded, not returned) the
+   *  absurd notional would go on to reach routeIntent and both rails' quote
+   *  APIs as a real request. 20 digits is $99 trillion in micro-USD, past any
+   *  balance this ledger can hold, so nothing reachable is refused. Both
+   *  senders stringify a bigint (useCrossChainBuy.ts, useQuickBuyTrade.ts). */
+  amountMicroUsd: z.string().regex(/^[0-9]+$/).max(20).optional(),
   slippagePct: z.number().min(0).max(50),
   /** Client-supplied dedup key so a double-tap of the bolt is one order. */
   idempotencyKey: z.string().min(8).max(128),
@@ -235,6 +243,19 @@ export async function POST(req: Request) {
         { status: 409 }
       );
     }
+    // ── HARDCODED, AND ONLY HONEST WHILE THE SELL SIDE IS SOLANA-ONLY ──
+    // These two are literals where the fresh response below uses the real
+    // values (`chain: sellChain, kind: built.kind`) and the stored row carries
+    // `quote.kind`. They agree TODAY only because this route's sell side is
+    // `const sellChain: SigmaChain = "solana"` and both providers emit kind
+    // "solana-tx" for a Solana source — BuiltRoute.kind already admits
+    // "evm-tx" (src/lib/execution/types.ts), and useCrossChainBuy reads `kind`
+    // to decide how to sign, so the day an EVM sell side lands a replay would
+    // tell the signer to sign an EVM payload as a Solana transaction.
+    // Whoever parameterises sellChain must read `chain` off the row's
+    // sellCaip2 (chainForCaip2) and `kind` off `quote.kind` HERE and in
+    // replayOnKeyConflict below — the two replay paths must never answer
+    // differently.
     return NextResponse.json({
       intentId: existing.id,
       chain: "solana",
@@ -291,9 +312,11 @@ export async function POST(req: Request) {
   //                     $2 order -> $0.021 cost ( 1.07%)
   //
   // With Relay as the default rail the flat cost fell ~40x, so the reason for a
-  // $5 floor went away with it. At $2 the platform fee is $0.05 (the tier's
-  // floor) against a $0.021 rail cost — still ~57% margin, so a $2 trade is
-  // genuinely worth doing rather than subsidised.
+  // $5 floor went away with it. At $2 the platform fee is $0.10 — the flat
+  // band below $5 in CROSS_CHAIN_BANDS (src/lib/launchpad/fees.ts), NOT a
+  // percentage and NOT a "$0.05 floor", which has never existed in that table;
+  // $0.09 with a referral code. Against a $0.021 rail cost that is ~79%
+  // margin, so a $2 trade is genuinely worth doing rather than subsidised.
   //
   // What protects a small order if Relay were down, MEASURED rather than
   // assumed: deBridge returns NO QUOTE AT ALL below about $4 (verified at $2
@@ -336,9 +359,13 @@ export async function POST(req: Request) {
 
   // ── SIGMA'S CROSS-CHAIN FEE ──
   // A separate tier from the Solana DEX/launchpad economics, which are set
-  // on-chain and untouched by any of this (see npm run verify:fees). 0.50%,
-  // 0.45% with a referral code, floored at $0.05 because the rail cost is
-  // nearly flat and a pure percentage loses money on small orders.
+  // on-chain and untouched by any of this (see npm run verify:fees). The
+  // schedule is BANDED, not a single rate — CROSS_CHAIN_BANDS in fees.ts is
+  // the source of truth: a flat $0.10 below $5, 2% to $47.50, a flat $0.95 to
+  // $190, then 0.50% (the headline rate) above it. A referral code takes 10%
+  // off every band, flat ones included. It is banded, rather than one rate
+  // with a floor, because the rail cost is nearly flat and a pure percentage
+  // either loses money on small orders or overcharges large ones.
   //
   // `referredByCode` is set at signup and never expires, so a referred user is
   // discounted on every cross-chain order rather than just their first.
@@ -356,6 +383,17 @@ export async function POST(req: Request) {
   // The fee is part of what this order costs them, so it is part of what they
   // must have. Checking only the notional would pass a user who cannot cover
   // the fee, and the shortfall would surface at lock time instead.
+  //
+  // ⚠️ THIS CHECKS THE NOTIONAL. THE LOCK RESERVES MORE.
+  // The reservation below is taken against `built.actualInRaw`, not this
+  // figure (see "It locks `sellRaw`" at the lock), and deBridge's
+  // prependOperatingExpenses makes actualInRaw LARGER than the notional. It
+  // cannot be checked here: routeIntent() and build() have not run yet, so
+  // actualInRaw does not exist at this point in the request. A user holding
+  // exactly notional+fee can therefore pass here and still be refused by the
+  // lock — the safe direction (the lock never under-reserves, and nothing is
+  // charged), but it means this gate is a floor, not a promise. That is why
+  // the 402 at the lock must not tell the user their balance changed.
   const available = await availableBalance(user.id);
   if (available < notionalMicroUsd + feeMicroUsd) {
     const r = blocked(
@@ -921,9 +959,17 @@ export async function POST(req: Request) {
         terminalAt: new Date(),
       },
     });
+    // Deliberately does NOT assert which of the two causes it was. The reserve
+    // is taken against actualInRaw while the affordability gate above tested
+    // the notional, so this fires both when the balance genuinely moved and
+    // when it did not and the route simply costs more than the headline.
+    // Naming only the first was wrong in the second case.
     return NextResponse.json({ error: "INSUFFICIENT_BALANCE",
         detail:
-          "Your balance changed while this order was being placed. Nothing was charged." }, { status: 402 });
+          "There wasn't enough to reserve for this order. Either your balance " +
+          "changed while it was being placed, or this route's actual input is " +
+          "larger than the amount shown — some bridges add their operating cost " +
+          "to what you sell. Nothing was charged." }, { status: 402 });
   }
 
   return NextResponse.json({

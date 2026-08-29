@@ -1,3 +1,15 @@
+// ⚠️ DEAD CODE — NOT MOUNTED ANYWHERE (verified 2026-08-29: outside this file
+// and its sibling CrossChainBuy.tsx, every reference in the repo is a comment —
+// src/lib/wallets/chains.ts and src/app/api/intents/quote/route.ts).
+// Commit efe49a2 ("take the cross-chain UI out of the Portfolio") deleted the
+// import and the <CrossChainPositions /> mount from PortfolioPanels.tsx: the
+// founder owns the multi-chain UI and asked for NO separate section and NO new
+// buy surface — a cross-chain buy plugs into the existing Quick Buy flow.
+// These two files stay on disk as REFERENCE ONLY. Do not re-mount them without
+// the founder's sign-off: everything underneath (/api/positions,
+// /api/positions/sell, the intents routes) is live and moves REAL mainnet
+// money. The notes below describe the design as built, not a shipped surface.
+
 "use client";
 
 // CrossChainPositions — what the user bought on Base / BNB / Robinhood, and

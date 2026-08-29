@@ -309,8 +309,10 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
       });
 
       // ── SELF-HEAL THE CHECKOUT ORDERING RACE ──
-      // stripeSubscriptionId has exactly ONE writer in this repo — the
-      // checkout.session.completed handler at :146. If Stripe delivers
+      // stripeSubscriptionId had exactly ONE writer before this block — the
+      // organization.update in the `kind === "org_subscription"` branch of
+      // checkout.session.completed above; the re-attach below is now the
+      // second. If Stripe delivers
       // invoice.paid FIRST (it does not guarantee ordering), this lookup is
       // null, control falls through to the personal path, which finds no
       // Subscription by externalId and no `kind` metadata — org subs stamp
@@ -319,14 +321,15 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
       // payout are gone. The late session event then binds the id, so month 2
       // onward looks perfect and nothing ever reports the hole.
       //
-      // The personal path already carries this exact recovery (:355-372). The
+      // The personal path already carries this exact recovery (its `if (!sub)`
+      // branch, which creates the row from stripeSub.metadata). The
       // org rail never read the metadata its own checkout stamps for precisely
       // this purpose — orgs/[slug]/checkout/route.ts:217-225, whose comment
       // says it is "Duplicated onto the subscription so redeliveries/renewal
       // events can re-attach idempotently".
       //
       // Binding here is safe against the late session event: that handler's
-      // write at :140-152 is an idempotent update to the same columns.
+      // organization.update is an idempotent write to the same columns.
       if (!org) {
         try {
           const recovered = await stripe.subscriptions.retrieve(subId);
@@ -501,7 +504,9 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
         });
         // ── THE BACKSTOP BELONGS HERE TOO ──
         // enforceSingleLiveMatrixSub ran only on the two paths that CREATE a
-        // row (:217 and :386). This branch rolls an EXISTING row forward — and
+        // row (the GREEN_MATRIX upsert in checkout.session.completed, and the
+        // metadata self-heal in the `if (!sub)` branch just above). This
+        // branch rolls an EXISTING row forward — and
         // that includes PAST_DUE -> ACTIVE, which revives a second live
         // subscription without the backstop ever seeing it.
         //
@@ -602,8 +607,10 @@ export async function processStripeEvent(event: Stripe.Event): Promise<void> {
       const eventSub = event.data.object as Stripe.Subscription;
       // ── RE-READ THE SUBSCRIPTION; DO NOT TRUST THE EVENT PAYLOAD ──
       // This was the only status write in this file that skipped
-      // stripe.subscriptions.retrieve (the other three are at :128, :273 and
-      // :355), and nothing here compares event.created or the period — so a
+      // stripe.subscriptions.retrieve (the other three status-writing branches
+      // — checkout.session.completed, invoice.paid → org, invoice.paid →
+      // personal — all retrieve first), and nothing here compares
+      // event.created or the period — so a
       // REDELIVERED OLDER SNAPSHOT wins last-write.
       //
       // 10:00 renewal fails -> past_due event, our delivery 500s (cold start,

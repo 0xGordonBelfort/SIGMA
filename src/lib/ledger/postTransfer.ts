@@ -260,7 +260,22 @@ export async function postTransfer(
         });
         if (existing) return { status: "duplicate", transferId: existing.id };
         // Unique violation but the row is gone: only possible if it was rolled
-        // back between our failure and this read. Fall through and retry.
+        // back between our failure and this read.
+        //
+        // ⚠️ THIS DOES NOT RETRY, AND THIS COMMENT USED TO SAY "fall through
+        // and retry". There is no `continue` here. Control falls to
+        // isWriteConflict() below, which is strictly `code === "P2034"` and so
+        // is false for the P2002 we are holding, and the `throw e` at the end
+        // of this catch rethrows.
+        //
+        // Rethrowing is the deliberate outcome, not an oversight: nothing was
+        // written, the idempotency key still protects a re-drive, and the
+        // caller gets a loud failure instead of a silent one. Do NOT "fix" this
+        // by adding a `continue`. isUniqueViolation() returns true when
+        // e.meta.target is UNKNOWN (see its last line), so a P2002 raised by
+        // some OTHER unique index would re-enter the attempt loop, fail the
+        // same way five times, and finally surface as "gave up after N write
+        // conflicts" — an error message naming a cause that never happened.
       }
 
       if (isWriteConflict(e) && attempt < MAX_WRITE_CONFLICT_RETRIES) {
@@ -285,9 +300,25 @@ export async function postTransfer(
 /**
  * Reverse a posted transfer by mirroring its entries.
  *
- * Append-only: the original entries are never touched. The original transfer is
- * marked REVERSED purely as an index for operators — the balances move because
- * of the mirrored entries, not because of the status flip.
+ * ⚠️ NO CALLERS (verified 2026-08-29, repo-wide grep). This is a DEAD export,
+ * kept for its reasoning rather than because anything runs it. The reorg path
+ * does not come through here: reverseDeposit in src/lib/ledger/deposits.ts nets
+ * the finalize and the pending credit into ONE balanced transfer and calls
+ * postTransfer directly — read its "ONE TRANSFER, NOT TWO" block for why two
+ * separate reverseTransfer() calls were removed. scripts/reverse-undelivered-
+ * withdrawal.ts also calls postTransfer directly. Editing this function changes
+ * nothing that executes; change reverseDeposit, and keep this in step with it
+ * or retire it deliberately.
+ *
+ * Append-only: the original entries are never touched.
+ *
+ * ⚠️ THE STATUS FLIP IS NOT "PURELY AN OPERATOR INDEX", WHICH IS WHAT THIS
+ * DOCBLOCK USED TO SAY — and it is the one claim markReversed's docblock at the
+ * top of this file exists to refute. creditDepositPending's liveness test is
+ * `prior.find(p => p.status === "POSTED")`, so a reorged deposit whose
+ * compensating entries committed WITHOUT the flip still reads as live and can
+ * never be re-credited. That is why the flip is passed as `markReversed` below,
+ * atomic with the entries, instead of being done in a second transaction.
  *
  * The reversal's idempotency key is derived from the ORIGINAL TRANSFER ID, not
  * from the natural key. That distinction is what lets a reorged-out deposit be

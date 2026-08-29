@@ -6,6 +6,14 @@ import type { UserBadge } from "@/components/org/BadgeIcon";
 
 export type AuctionKind = "NFT" | "LOOT_BOX";
 export type AuctionCurrency = "SOL" | "DIAMONDS";
+// NOTE (2026-08-29): only LIVE and ENDED are ever observed. settle.ts writes
+// ENDED on BOTH the sold and the no-sale path — never SETTLED — and the only
+// other mutation route (DELETE /api/auctions/[id]) is hard-gated to DRAFT with
+// zero bids. Nothing anywhere writes SETTLED or CANCELED, and there is no way
+// to abort a LIVE auction early: bidders' locked diamonds release at the
+// natural close via the every-minute cron. Treat SETTLED/CANCELED as reserved
+// but unreachable. (This VM union also omits the DB enum's DRAFT on purpose —
+// drafts are not board rows.)
 export type AuctionStatus = "LIVE" | "ENDED" | "SETTLED" | "CANCELED";
 
 export interface AuctionSellerVM {

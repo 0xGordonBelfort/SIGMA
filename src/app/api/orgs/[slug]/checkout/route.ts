@@ -64,8 +64,11 @@ export async function POST(
   }
 
   // Purchase-time referral (optional) — resolved server-side, stamped
-  // into the Checkout metadata below; the webhook attaches it only when
-  // the buyer has no referrer yet (Affiliate.referredId is immutable).
+  // into the Checkout metadata below; the webhook stamps it onto the ORG
+  // row (setOrganizationReferrer — unconditional) and resolvePayoutPayee
+  // ranks it ABOVE the signup Affiliate row. Only the Affiliate ROW is
+  // immutable (referredId is @unique, created and never re-pointed) — the
+  // signup referrer is the legacy fallback, not the winner.
   // Invalid input is a hard 400 — typed attribution must never be
   // silently dropped.
   let purchaseReferrer: { id: string; referralCode: string } | null = null;

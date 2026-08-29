@@ -157,7 +157,9 @@ export function useSellPosition() {
         });
         const q = (await res.json().catch(() => null)) as
           | {
-              owner: string;
+              /** The wallet the server built this calldata FOR (the primary on
+               *  that chain). Optional because error bodies carry no owner. */
+              owner?: string;
               approve: { to: `0x${string}`; data: `0x${string}` } | null;
               swap: { to: `0x${string}`; data: `0x${string}` };
               quotedOutRaw: string;
@@ -174,9 +176,36 @@ export function useSellPosition() {
           return false;
         }
 
-        const from = linkedWallets.find((w) => w.chainType === "ethereum")?.address;
+        // ── SIGN FROM THE WALLET THE SERVER BUILT FOR, NOT "the first EVM one" ──
+        // This used to take the first linked EVM wallet, which is not
+        // necessarily the one the calldata belongs to: api/positions/sell
+        // selects `isPrimary: true`, and buildSellToStable encodes that address
+        // as the swap's recipient while the approve grants the router an
+        // allowance for msg.sender. exactInputSingle pulls tokenIn from
+        // msg.sender, and the position's tokens sit on the primary (api/positions
+        // values the holding at that same owner) — so a user whose first-linked
+        // EVM wallet is not the primary signed an approve and a swap that could
+        // only revert. The two genuinely diverge: wallet rows are created
+        // isPrimary:false and only promoted when the slot is free
+        // (api/wallets/link/route.ts), and api/positions/route.ts records that
+        // an isPrimary=false row exists in production data today.
+        //
+        // The route returns `owner` for exactly this reason and it was being
+        // ignored. Failure direction: refusing before any signature costs a
+        // retry and no gas; signing from the wrong EOA costs a real fee for a
+        // certain revert.
+        const builtFor = q.owner?.toLowerCase();
+        const from = linkedWallets.find(
+          (w) => w.chainType === "ethereum" && w.address.toLowerCase() === builtFor
+        )?.address;
         if (!from) {
-          setState({ phase: "error", message: "No EVM wallet linked yet." });
+          setState({
+            phase: "error",
+            message: q.owner
+              ? `This sell was built for ${q.owner}, which is not linked in ` +
+                `this session. Nothing was signed.`
+              : "No EVM wallet linked yet.",
+          });
           return false;
         }
         // ⚠️ THIS WAS A TERNARY WITH ROBINHOOD AS ITS ELSE BRANCH:

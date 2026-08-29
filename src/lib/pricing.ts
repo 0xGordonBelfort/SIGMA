@@ -100,7 +100,7 @@ export function priceTableFor(p: Platform) {
  * Look up a single price for a given key on a given platform.
  *
  * Example:
- *   priceUsd("membershipMonthly", "ios")  → 24
+ *   priceUsd("membershipMonthly", "ios")  → 26.99
  *   priceUsd("membershipMonthly", "web")  → 18
  */
 export function priceUsd(key: PriceKey, p: Platform): number {
@@ -127,7 +127,7 @@ export function formatUsd(n: number): string {
 }
 
 /**
- * Convenience: a full "$18 / month" or "$24 / month" string. Useful
+ * Convenience: a full "$18 / month" or "$26.99 / month" string. Useful
  * for headers, CTAs, and settings rows where the cadence is monthly.
  */
 export function priceLabelMonthly(key: PriceKey, p: Platform): string {

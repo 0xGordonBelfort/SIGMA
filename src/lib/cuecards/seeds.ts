@@ -2,11 +2,15 @@
 // value is CLIENT-SAFE and seeded from the ticker/slug string so reloads are
 // stable. Same regime as the communities redesign (lib/communities/demo.ts):
 // used ONLY where the schema has no real field yet:
-//   - hearts/diamonds baselines          // TODO: wire to a real launch
-//   - demo creator identity              //       heart/diamond API when one
-//   - art motif/hue                      //       exists (markets DO have a
-//   - bonding % fallback when the        //       real heartCount — that one
-//     indexer has no curve data          //       is used as-is)
+//   - hearts/diamonds baselines          // hearts DO persist now, through
+//   - demo creator identity              //   /api/cue-hearts (the CueHeart
+//   - art motif/hue                      //   ledger, via useCardEngagement);
+//   - bonding % fallback when the        //   these are just the baselines it
+//     indexer has no curve data          //   adds to. TODO: a real launch-
+//                                        //   DIAMOND API — still unbuilt.
+//                                        //   (markets DO have a real
+//                                        //   heartCount — that one is used
+//                                        //   as-is)
 // Real fields (mcap, 24h change, raise totals, market odds/volume/closes)
 // come from lib/cuecards/data.ts and are never faked here.
 

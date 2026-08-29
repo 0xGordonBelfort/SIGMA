@@ -12,7 +12,15 @@
 // repurposed from the retired ACCESS tier to mint this same GREEN_MATRIX
 // session shape), this returns JSON like the org checkout does; the client
 // window.location's to `url`. The webhook's enforceSingleLiveMatrixSub
-// backstop covers the check-then-act window of the 409 guard below.
+// backstop covers the check-then-act window of the 409 guard below ONLY
+// for Stripe-vs-Stripe duplicates: its query is scoped to method "STRIPE"
+// on purpose (see the banner in src/lib/stripe-webhook.ts — the unscoped
+// version marked settled USDC rows CANCELED with no refund path). The 409
+// guard below is method-agnostic, so the cross-rail overlap it can miss —
+// a Checkout session opened before a USDC Matrix purchase and completed
+// after — leaves BOTH rows live and Stripe billing monthly. That case is
+// console.warn'd for ops and left intact by design; resolving it (fold the
+// months, or refund) is a pending product decision, not a webhook's call.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { stripe, matrixPriceId } from "@/lib/stripe";
@@ -35,12 +43,16 @@ export async function POST(req: Request) {
   }
 
   // Purchase-time referral (optional). Resolved server-side and stamped
-  // into the Checkout metadata; the webhook attaches it when (and only
-  // when) the buyer has no referrer yet — Affiliate.referredId is
-  // immutable, so an existing signup referrer always wins. An INVALID
-  // entry is a 400 (never silently drop attribution the buyer typed);
-  // a buyer who already has a referrer sends nothing (the UI locks the
-  // field), but a stale submit is tolerated and simply won't override.
+  // into the Checkout metadata; the webhook stamps it onto the purchased
+  // Subscription row (setSubscriptionReferrer — unconditional), and
+  // resolvePayoutPayee ranks that purchase referrer ABOVE the signup
+  // Affiliate row. This is per-purchase attribution: the signup referrer
+  // does NOT win, it is the legacy last-resort fallback. What stays
+  // immutable is the Affiliate ROW itself (referredId is @unique and is
+  // only ever created, never re-pointed), so a stale submit cannot rewrite
+  // signup attribution — but it DOES take this purchase's payouts. An
+  // INVALID entry is a 400 (never silently drop attribution the buyer
+  // typed); the UI locks the field for a buyer who already has a referrer.
   let referralInput: string | null = null;
   try {
     const raw = await req.text();

@@ -10,6 +10,14 @@
   Realtime loads its OWN secrets via `import "dotenv/config"` from server/.env
   (its WorkingDirectory), so NO secret env vars are injected here — only PATH.
   PORT defaults to 4000 inside server/.env.
+
+  ⚠️ Under launchd the process env is EXACTLY what is below plus server/.env.
+  It does NOT inherit the repo-root .env the way scripts/ops/run-sidecars.sh
+  does. server/.env has no NEXT_PUBLIC_APP_URL, so the Max-bot boot reconciler
+  (server/src/lib/max-bot/reconcile.ts) quietly skips on EVERY launchd boot —
+  streams that were LIVE with coPilotEnabled lose Max until a host re-triggers
+  Go Live. Add NEXT_PUBLIC_APP_URL to server/.env (a public base URL, not a
+  secret) to make the launchd path reconcile. See server/.env.example.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

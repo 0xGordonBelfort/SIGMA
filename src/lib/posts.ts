@@ -319,26 +319,39 @@ export async function shapePosts(
           .slice(0, 5)
           .map((p) => p.userId!)
           .filter(Boolean);
-        const audienceUsers =
-          sampleUserIds.length > 0
-            ? await prisma.user.findMany({
-                where: { id: { in: sampleUserIds } },
-                select: { id: true, username: true, avatarUrl: true },
-              })
-            : [];
+        // The audience rows are deliberately NOT read here: one user.findMany
+        // per LIVE stream is an N+1 on the hottest shaping path in the app.
+        // The sampled ids travel out and every stream's sample is resolved in
+        // ONE query below.
         return {
           streamId: s.id,
           count: listeners.length,
-          audience: audienceUsers,
+          sampleUserIds,
           cameraHostIdentity: cameraHost?.identity ?? null,
           hostCameraOn: !!cameraHost,
         };
       })
     );
+    // One query for every sampled listener across every LIVE stream on the
+    // page (<=5 primary-key ids per stream), replacing one findMany per stream.
+    // Regrouped in sample order — at least as stable as the unordered
+    // per-stream findMany it replaces — and a sampled id with no User row is
+    // dropped, exactly as the `in` filter dropped it before.
+    const sampledIds = [...new Set(results.flatMap((r) => r.sampleUserIds))];
+    const sampledUsers = sampledIds.length
+      ? await prisma.user.findMany({
+          where: { id: { in: sampledIds } },
+          select: { id: true, username: true, avatarUrl: true },
+        })
+      : [];
+    const sampledById = new Map(sampledUsers.map((u) => [u.id, u]));
     for (const r of results) {
       listenerMap.set(r.streamId, {
         count: r.count,
-        audience: r.audience,
+        audience: r.sampleUserIds.flatMap((id) => {
+          const u = sampledById.get(id);
+          return u ? [u] : [];
+        }),
         cameraHostIdentity: r.cameraHostIdentity,
         hostCameraOn: r.hostCameraOn,
       });

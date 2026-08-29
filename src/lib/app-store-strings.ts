@@ -5,11 +5,19 @@
 //   • Info.plist usage descriptions (mic, camera, push)
 //   • App Store Connect "How we handle your data" / privacy blurb
 //
-// IMPORTANT — the privacy text in /settings/privacy must stay in sync
-// with `APP_STORE_PRIVACY_BLURB` below. Both surfaces lift their copy
-// from this file's documented strings; if you change one, change all
-// of them in the same commit so the App Store, the iOS prompt, and
-// the in-app policy never disagree.
+// ⚠️ REFERENCE MATERIAL — NOTHING IMPORTS THIS MODULE (verified 2026-08-29
+// across src/, server/ and scripts/). That is partly by design: half of it is
+// for the iOS shipping engineer, who cannot import TypeScript from the web
+// app. But it means there is NO lift-and-sync mechanism — /settings/privacy
+// renders its policy as inline JSX and never reads APP_STORE_PRIVACY_BLURB or
+// PRIVACY_POLICY_TEXT below.
+//
+// IMPORTANT — the copy therefore lives in THREE hand-maintained places and can
+// silently drift: the constants below; the Info.plist / App Store Connect
+// fields you paste them into; and the JSX in
+// src/app/(app)/settings/privacy/page.tsx. If you change one, change all of
+// them in the same commit so the App Store, the iOS prompt, and the in-app
+// policy never disagree.
 
 /**
  * iOS Info.plist usage descriptions.

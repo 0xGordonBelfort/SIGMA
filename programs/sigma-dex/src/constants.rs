@@ -40,8 +40,11 @@ pub const BPS_DENOMINATOR: u64 = 10_000;
 /// On an unreferred trade the referral share stays with the House. Market cap
 /// is a USD value the chain can't read directly; tier selection is driven by
 /// the client today (see resolveDexTier in fees.ts). The per-recipient split
-/// distribution (separate transfers) is future work; today the program
-/// charges the pool's `fee_bps`, which accrues to LPs.
+/// IS implemented, not future work: `swap` calls `fee_split(pool.large_cap)`
+/// then `compute_fees`, and makes SEPARATE creator / referral / house
+/// transfers on both legs; only the `lp` share stays in the pool. The fee math
+/// never reads `pool.fee_bps` — that field is a display mirror of `total` (see
+/// its docblock in state.rs), so `large_cap` is the single source of truth.
 pub const DEFAULT_FEE_BPS: u16 = 125; // standard-tier total (1.25%)
 pub const MAX_FEE_BPS: u16 = 500;
 

@@ -19,6 +19,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 const Schema = z.object({
   recipientId: z.string().min(1).max(64),
@@ -43,6 +44,31 @@ export async function POST(req: Request) {
   if (!(sender as { canGiftPoints?: boolean }).canGiftPoints) {
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
+
+  // 2b. Flood gate — the 1..1000 Zod cap bounds ONE gift but nothing bounded
+  //     how MANY, so a compromised operator session could loop this endpoint
+  //     and inflate any leaderboard without limit (the two-operator mutual-
+  //     gift sidestep of the no-self-gift rule applies here too). Both callers
+  //     gift one recipient per click — GiftPointsModal and the admin
+  //     Distribute Points panel — so 30/hour sits far above any real operator
+  //     sitting. Failure direction: a wrongly-fired gate costs an operator a
+  //     wait; it can never mint points or block a user-facing action.
+  //
+  //     Deliberately NOT the rolling 24h aggregate its sibling
+  //     diamonds/rewards/grant carries: Green Diamonds convert 1:1 into real
+  //     cNFT awards, while PointGift rows are append-only leaderboard points
+  //     with no redemption path, recomputed from rows on the next fetch. An
+  //     aggregate here without that route's pg_advisory_xact_lock would be
+  //     check-then-act — the exact race the lock exists to close.
+  //
+  //     NOTE: rateLimit() is per-process. On Vercel the effective cap is
+  //     30 x instance count (see the corrected header of src/lib/rateLimit.ts).
+  //     This bounds a runaway loop; it is not a hard ceiling.
+  const gate = rateLimit(`points:gift:${sender.id}`, {
+    max: 30,
+    windowMs: 60 * 60 * 1000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // 3. Validate the body.
   let body: z.infer<typeof Schema>;

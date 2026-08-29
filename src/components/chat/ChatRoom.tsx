@@ -13,9 +13,12 @@
 //     clicking scrolls the feed to that message (with a highlight flash)
 //     and cycles to the next pin.
 //
-// Data is the demo layer (lib/chat/store): seeded deterministic history
-// (demo/dev-gated) + the viewer's own messages and pin overrides in
-// localStorage. The real room API replaces the store, not this component.
+// Data is two layers. lib/chat/store supplies seeded deterministic history
+// (demo/dev-gated) plus the viewer's own messages and pin overrides in
+// localStorage; for rooms the backend knows, THIS component also fetches and
+// polls /api/rooms/[roomKey]/messages and merges those server rows UNDER the
+// store's layer (see the "Server sync" block below). The room API EXTENDED the
+// store — it did not replace it, and it did not replace this component either.
 
 import React, {
   useCallback,

@@ -157,6 +157,13 @@ export function useSignAndSubmit() {
   const {
     signSolanaTransaction,
     signAndSendSolanaTransaction,
+    // ── CAPTURED, NEVER CALLED — and that is deliberate ──
+    // Neither of the next two is referenced anywhere in run(). The non-solana
+    // branch is refused outright (UNSUPPORTED_BUILD_KIND, below), so this hook
+    // contains NO EVM submit path; they are kept destructured, and kept in the
+    // useCallback deps, as the seam the EVM-sell revival described in the
+    // BuildResponse docblock plugs into. Do not read their presence as evidence
+    // that an EVM path is wired here — grep run() first.
     sendEvmSmartWalletTransaction,
     smartWalletReady,
   } = usePrivySnapshot();
@@ -194,6 +201,19 @@ export function useSignAndSubmit() {
           // fact, in the watcher, which re-fetches the landed transaction and
           // refuses to settle anything whose message is not the one we built.
           if (solanaSponsorshipEnabled()) {
+            // ── A BROADCAST AND A RECORD ARE NOT THE SAME FAILURE ──
+            // Both used to sit inside one try whose catch falls through to PATH
+            // B — which re-signs the SAME `raw` and hands it to /submit to be
+            // broadcast again. So "Privy sent it, then the record call failed"
+            // was handled identically to "there is no sponsor": if the record
+            // POST died before its DB write committed, the row stayed SIGNING
+            // (submit's WRONG_STATE guard therefore does not refuse Path B) and
+            // the user's transaction was sent a second time. Privy sends these
+            // with sponsor: true, so the bytes on chain need not equal `raw`.
+            //
+            // Only the broadcast may fall through. Once a signature exists this
+            // path owns the outcome.
+            let sponsoredTxId: string | null = null;
             try {
               // The `sponsor`/commitment options live in the bridge, inside
               // the provider — see stableSignAndSendSolanaTransaction.
@@ -201,11 +221,7 @@ export function useSignAndSubmit() {
                 transaction: raw,
                 address: signerAddress,
               });
-              const txId = bs58.encode(signature);
-              setState({ phase: "submitting" });
-              await recordSolanaSignature(build.intentId, txId);
-              setState({ phase: "submitted", txId });
-              return txId;
+              sponsoredTxId = bs58.encode(signature);
             } catch (e) {
               // A disabled or unfunded sponsor is indistinguishable from any
               // other failure here, so DO NOT treat this as fatal — fall
@@ -216,6 +232,34 @@ export function useSignAndSubmit() {
                   "Check the sponsor is enabled AND funded in the Privy dashboard.",
                 e
               );
+            }
+            if (sponsoredTxId !== null) {
+              setState({ phase: "submitting" });
+              try {
+                await recordSolanaSignature(build.intentId, sponsoredTxId);
+              } catch (e) {
+                // The transaction IS on chain. Re-signing is the one thing that
+                // must not happen now, so stop here and surface the signature.
+                // The row stays SIGNING, which is the state the watcher's sweep
+                // scans: it re-derives the message hash of recent transactions
+                // in the user's own wallet and recovers a match to
+                // SOURCE_SUBMITTED rather than releasing the lock.
+                console.error(
+                  `[gas] sponsored Solana tx ${sponsoredTxId} was broadcast but ` +
+                    `NOT recorded against intent ${build.intentId}.`,
+                  e
+                );
+                setState({
+                  phase: "error",
+                  message:
+                    `RECORD_FAILED_AFTER_BROADCAST:${sponsoredTxId} — the ` +
+                    `transaction was sent and is deliberately not being sent ` +
+                    `again. Nothing was signed twice.`,
+                });
+                return null;
+              }
+              setState({ phase: "submitted", txId: sponsoredTxId });
+              return sponsoredTxId;
             }
           }
 
@@ -297,7 +341,17 @@ async function recordSolanaSignature(intentId: string, txId: string): Promise<vo
   }
 }
 
-/** EVM: the bundler already broadcast; just record the hash against the intent. */
+/**
+ * EVM: the bundler already broadcast; just record the hash against the intent.
+ *
+ * ⚠️ NO CALLER TODAY — this function is dead in this module. run()'s only EVM
+ * branch is refused with UNSUPPORTED_BUILD_KIND, so nothing reaches it. Kept
+ * rather than deleted because the route it posts to still accepts an
+ * `evmTxHash` body and advances the row on it (api/intents/[id]/submit), which
+ * makes this the client half the EVM-sell revival in the BuildResponse docblock
+ * needs. If that revival is abandoned, delete this WITH the rest of the seam,
+ * not on its own.
+ */
 async function notifySubmitted(intentId: string, txHash: string): Promise<void> {
   const res = await fetch(`/api/intents/${intentId}/submit`, {
     method: "POST",

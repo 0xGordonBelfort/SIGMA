@@ -196,7 +196,20 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
         // same second must not open two orders, so the key is derived from the
         // target and a coarse time bucket rather than a random value.
         const bucket = Math.floor(Date.now() / 10_000);
-        const idempotencyKey = `qb:${target.chain}:${target.address}:${amountSol}:${bucket}`;
+        // ⚠️ THE KEY MUST NAME THE AMOUNT THAT IS ACTUALLY SENT.
+        // The body below sends amountMicroUsd when the caller supplies one and
+        // amountSol otherwise, but the key only ever interpolated amountSol. A
+        // caller buying in DOLLARS while passing a constant positional
+        // amountSol therefore produced the SAME key for two differently-sized
+        // buys of the same token in one bucket — and /api/intents/quote replays
+        // the FIRST intent's locked payload on a key match, so the second buy
+        // would sign an order of the first buy's size. Key on whichever figure
+        // is actually posted.
+        const size =
+          opts?.amountMicroUsd != null
+            ? `u${opts.amountMicroUsd.toString()}`
+            : `s${amountSol}`;
+        const idempotencyKey = `qb:${target.chain}:${target.address}:${size}:${bucket}`;
 
         const post = (extra: Record<string, unknown>) =>
           fetch("/api/intents/quote", {

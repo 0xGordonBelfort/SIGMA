@@ -34,7 +34,10 @@ export interface TokenCueCardVM {
    *  locked mockup's LIVE states so the review shows the treatment). */
   creatorLive: boolean;
   creator: CueCreator;
-  /** Demo baselines — TODO: wire to a real launch heart/diamond API. */
+  /** Demo baselines. Hearts persist for real through /api/cue-hearts (the
+   *  CueHeart ledger, via useCardEngagement) — this is only the starting
+   *  number that ledger adds to. TODO: a real launch-DIAMOND API; that half
+   *  is still unbuilt. */
   hearts: number;
   diamonds: number;
   /** Round 24 (optional): launch time for the age stamp on the ticker

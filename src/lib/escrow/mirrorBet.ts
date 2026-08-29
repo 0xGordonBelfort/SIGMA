@@ -56,3 +56,50 @@ export async function mirrorEscrowBet(
       `position is safe on-chain and payouts settle from the chain.`
   );
 }
+
+/**
+ * Best-effort mirror POST for the NON-bet escrow legs: create, resolve, claim.
+ *
+ * Same retry rule as `mirrorEscrowBet` (transient network / 5xx only; a 4xx is
+ * a deterministic answer), but it NEVER throws. That difference is deliberate:
+ * by the time these run the on-chain leg has settled, and the callers render a
+ * success state off it — a thrown error would tell the user their PAID create
+ * or their completed claim failed, which is false and invites a duplicate.
+ * All three routes are idempotent (the markets route dedupes on
+ * escrowAddress; resolve/claim re-derive everything from chain), so a row that
+ * fails here can be repaired by replaying the identical POST.
+ *
+ * Returns true if the mirror landed.
+ */
+export async function postEscrowMirror(
+  path: string,
+  payload: unknown
+): Promise<boolean> {
+  let lastDetail = "network error";
+  for (let attempt = 0; attempt < MIRROR_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, RETRY_DELAY_MS * attempt));
+    }
+    try {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) return true;
+      const body = (await res.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      lastDetail = body?.error ?? `HTTP ${res.status}`;
+      if (res.status < 500) break;
+    } catch {
+      lastDetail = "network error";
+    }
+  }
+  console.error(
+    `[escrow-mirror] ${path} failed AFTER the on-chain leg landed ` +
+      `(${lastDetail}). The chain is the source of truth; re-POST the same ` +
+      `body to repair the DB row.`
+  );
+  return false;
+}

@@ -589,6 +589,16 @@ fn debit_market<'info>(
     // tracked reserves never dips into rent.
     let mi = market.to_account_info();
     let after = mi.lamports().checked_sub(amount).ok_or(LaunchpadError::MathOverflow)?;
+    // Defense-in-depth (mirrors sigma-launchpad-bigred's debit_market and the
+    // DEX's debit_pool): the invariant above is enforced by CALLER arithmetic
+    // only — sell bounds both debits by `real_sol_reserves`, graduate cuts
+    // `grad_fee` from `raised` — so no path can reach this today. It is here so
+    // future accounting drift reverts the tx instead of dropping a
+    // program-owned PDA below rent-exemption. (`migrate` moves LP SOL with its
+    // own inline lamport swap and does not pass through here, same as in the
+    // fork.)
+    let rent_min = Rent::get()?.minimum_balance(mi.data_len());
+    require!(after >= rent_min, LaunchpadError::BelowRentExempt);
     **mi.try_borrow_mut_lamports()? = after;
     **dest.try_borrow_mut_lamports()? = dest
         .lamports()
@@ -700,8 +710,8 @@ pub struct Buy<'info> {
     pub user: Signer<'info>,
     #[account(mut)]
     pub user_token: Account<'info, TokenAccount>,
-    /// CHECK: must equal config.platform_treasury (verified in handler? — add
-    /// constraint). Fee recipient.
+    /// CHECK: fee recipient = config.platform_treasury. Enforced by the
+    /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     /// PRESALE_FIXED only — per-contributor record.

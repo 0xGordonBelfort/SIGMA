@@ -7,6 +7,7 @@
 // yet (would need an LP-events indexer); value + share are real.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { getConnection } from "@/lib/solanaConfig";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
@@ -48,6 +49,44 @@ export async function GET(req: Request) {
   // valueUsd below (USD-first law: "—", never a fabricated $0). The position
   // itself is still real and still listed — sharePct needs no oracle.
   const solUsd = await fetchSolUsd().catch(() => null);
+
+  // ── ONE TOKEN-ACCOUNT READ PER WALLET, NOT ONE PER (WALLET × POOL) ──
+  // This used to live inside the per-launch loop as
+  // getParsedTokenAccountsByOwner(owner, { mint: lpMint }), so one cheap GET
+  // cost owners × graduatedLaunches SERIAL RPC round-trips and grew linearly
+  // with every graduation. Each wallet's SPL accounts are read once here — the
+  // same call /api/portfolio/holdings makes — and the per-pool lookup below
+  // becomes a Map hit.
+  //
+  // Sound because every LP mint is a CLASSIC SPL Token mint: sigma-dex declares
+  // `token_program: Program<'info, Token>` on both InitPool and ModifyLiquidity
+  // (programs/sigma-dex/src/lib.rs), so no LP account can be sitting under
+  // Token-2022 where this programId filter would miss it.
+  //
+  // Failure direction: an unreadable wallet is skipped and its LP is left out —
+  // exactly what the per-launch try/catch below already did with the same
+  // failure. Turning that into a 502 is a separate decision about the portfolio
+  // loader, not a side effect of a performance fix.
+  const lpByMint = new Map<string, bigint>();
+  for (const owner of owners) {
+    try {
+      const accounts = await conn.getParsedTokenAccountsByOwner(
+        new PublicKey(owner),
+        { programId: TOKEN_PROGRAM_ID }
+      );
+      for (const acc of accounts.value) {
+        const info = acc.account.data.parsed?.info;
+        const mint = info?.mint;
+        const raw = info?.tokenAmount?.amount;
+        if (typeof mint === "string" && typeof raw === "string") {
+          lpByMint.set(mint, (lpByMint.get(mint) ?? 0n) + BigInt(raw));
+        }
+      }
+    } catch {
+      // Unreadable wallet — skipped, same as the per-launch catch below.
+    }
+  }
+
   const lpPositions: LpPositionVM[] = [];
 
   for (const l of launches) {
@@ -59,17 +98,10 @@ export async function GET(req: Request) {
         DEX_PROGRAM_ID
       );
 
-      // Wallet's LP-token balance.
-      // One position per pool, summed across the account's wallets — two
-      // wallets in the same pool is one LP position, not two.
-      let walletLp = 0n;
-      for (const owner of owners) {
-        const bal = await conn.getParsedTokenAccountsByOwner(new PublicKey(owner), { mint: lpMint });
-        for (const acc of bal.value) {
-          const raw = acc.account.data.parsed?.info?.tokenAmount?.amount;
-          if (typeof raw === "string") walletLp += BigInt(raw);
-        }
-      }
+      // Wallet's LP-token balance — a Map hit off the single per-wallet read
+      // above. Still one position per pool, summed across the account's wallets:
+      // two wallets in the same pool is one LP position, not two.
+      const walletLp = lpByMint.get(lpMint.toBase58()) ?? 0n;
       if (walletLp === 0n) continue;
 
       // Pool reserves + total LP supply.

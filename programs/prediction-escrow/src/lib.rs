@@ -568,11 +568,13 @@ pub mod prediction_escrow {
         Ok(())
     }
 
-    /// Authority-only janitor: after the long claim grace, sweep any residual
-    /// dust (floor remainders + unclaimed stakes) to the platform wallet and
-    /// close the Market PDA, reclaiming rent. Closing makes remaining Positions
-    /// unclaimable — only callable past CLAIM_GRACE_SECS so winners have had
-    /// ample time.
+    /// Authority-only janitor: after the long claim grace, sweep whatever SOL is
+    /// left on the Market PDA to the platform wallet and close it, reclaiming
+    /// rent. Read that literally — it is NOT only floor dust: for a SOL market
+    /// the PDA's lamports ARE the pot, so an unclaimed WINNER's entire payout is
+    /// forfeited to the platform along with the remainders. Closing makes
+    /// remaining Positions unclaimable — only callable past CLAIM_GRACE_SECS
+    /// (90 days) so winners have had ample time.
     ///
     /// SOL ONLY. A USDC market is REFUSED (UsdcVaultWouldStrand): closing the
     /// Market PDA destroys the vault's signing authority, so any USDC still in

@@ -9,9 +9,25 @@
 #                 NEXT_PUBLIC_SIGMA_* ids explicitly (belt-and-suspenders).
 #   2. REALTIME — `npm run dev` inside server/ (tsx watch src/index.ts).
 #                 It does `import "dotenv/config"` from ITS cwd, so it loads
-#                 server/.env on its own. We run it with cwd=server/ and do NOT
-#                 inject the root .env into it (server/.env is its source of
-#                 truth: PORT / LIVEKIT / SUPABASE / ELEVENLABS live there).
+#                 server/.env on its own, and we run it with cwd=server/.
+#                 ⚠️ BUT IT DOES INHERIT THE ROOT .env. `set -a; source
+#                 "$ROOT_ENV"` below exports into THIS shell, supervise()
+#                 launches children with `( cd "$workdir" && exec "$@" )`, and
+#                 dotenv never overrides an already-set process.env value — so
+#                 for a key present in BOTH files the ROOT value wins, the
+#                 opposite of "server/.env is its source of truth". Exactly
+#                 four keys are duplicated (LIVEKIT_API_KEY / _API_SECRET /
+#                 LIVEKIT_URL, SUPABASE_SERVICE_ROLE_KEY) and they hold
+#                 identical values today, so nothing is broken — but rotating
+#                 one in server/.env ALONE would silently not take effect here
+#                 while a hand-started `cd server && npm run dev` picked it up.
+#                 Keys that live ONLY in server/.env (PORT / ALLOWED_ORIGIN /
+#                 INTERNAL_API_KEY / ELEVENLABS_* / MAX_BOT_VOICE_*) are
+#                 unshadowed and behave as documented.
+#                 ⚠️ Do NOT "fix" this by stripping the env from the child:
+#                 server/.env has no NEXT_PUBLIC_APP_URL, so the Max-bot boot
+#                 reconciler (server/src/lib/max-bot/reconcile.ts) currently
+#                 works under this supervisor ONLY because of the inheritance.
 #   3. ENCODER  — `npm run encode:clips -- --watch` (tsx scripts/encode-clips.ts).
 #   4. DEPOSITS — `npm run watch:deposits` (scripts/usdc-deposit-watcher.ts).
 #                 Credits stablecoin deposits into the USD ledger. MONEY PATH:
@@ -66,6 +82,11 @@ KEEPER_LOG="$LOG_DIR/graduation-keeper.log"
 SIGMA_PROGRAM_ID_DEFAULT="3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN"
 SIGMA_DEX_PROGRAM_ID_DEFAULT="yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb"
 
+# NOTE: this reads PORT from the INVOKING shell only — it is evaluated before
+# the root .env is sourced below, and the root .env has no PORT anyway. The
+# realtime server itself reads PORT from server/.env (4000). Both are 4000
+# today; if server/.env's PORT ever changes, this "already listening" guard
+# would probe the wrong port and could start a second instance.
 REALTIME_PORT="${PORT:-4000}"
 
 mkdir -p "$LOG_DIR"

@@ -1,9 +1,16 @@
 // Deterministic demo/fallback data for the /communities redesign — every
 // value here is CLIENT-SAFE and seeded from the ticker string so reloads are
 // stable. Used ONLY where the schema has no real field yet:
-//   - hearts/diamonds baselines            // TODO: wire to a real launch-heart API
-//   - demo creator identity for launches   //       when one exists
+//   - hearts/diamonds baselines
+//   - demo creator identity for launches
 //     with no resolvable Sigma creator
+//
+// HEARTS ARE NO LONGER FUTURE WORK: /api/cue-hearts (the CueHeart ledger) is
+// the real heart economy and communities mount the shared useCardEngagement
+// hook, so taps persist and page loads hydrate true totals plus the caller's
+// server-side cooldown. The number here is only the DEMO_MODE starting
+// baseline that ledger adds to (discovery.ts serves 0 on the real path).
+// TODO: a real launch-DIAMOND API — that half is still unbuilt.
 // Real fields (mcap, holders, members, age, 24h change, gated, creator-live)
 // come from discovery.ts and are never faked here.
 

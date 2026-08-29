@@ -302,10 +302,22 @@ export async function POST(
   }
 
   const text = typeof body.body === "string" ? body.body.trim() : "";
-  const imageUrl =
+  // imageUrl is client-supplied and is served back VERBATIM to every member of
+  // the room (serializeMessage), so it is scheme-constrained the same way DM
+  // attachment URLs are — src/lib/dmAttachment.ts hard-constrains its url to
+  // http(s) so "a crafted attachment can't smuggle a javascript:/data: URL".
+  // Nothing legitimate is rejected: the only producer is /api/upload/chat-media,
+  // which returns `${NEXT_PUBLIC_S3_PUBLIC_URL}/${key}` (an https bucket base;
+  // s3.ts refuses to upload at all when that env var is unset), and
+  // ChatRoom.post() already refuses to ship page-lifetime blob: URLs.
+  // Failure direction: a rejected value costs the sender a 400 EMPTY and a
+  // resend — never a wrong render for everyone else in the room.
+  const rawImageUrl =
     typeof body.imageUrl === "string" && body.imageUrl.length <= 2048
       ? body.imageUrl
       : null;
+  const imageUrl =
+    rawImageUrl && /^https?:\/\//i.test(rawImageUrl) ? rawImageUrl : null;
   if (!text && !imageUrl) return bad("EMPTY");
   if (text.length > BODY_MAX) return bad("TOO_LONG");
   const replyToId =

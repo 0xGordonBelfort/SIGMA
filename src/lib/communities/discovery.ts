@@ -50,8 +50,10 @@ export interface CommunityCardVM {
   /** Badge list for BadgeRow — real (getBadgesForUsers) for resolvable
    *  creators, mockup-deterministic for demo rows. */
   badges: UserBadge[];
-  /** Demo baselines (DEMO_MODE only — 0 on the real path). TODO: wire
-   *  to a real launch heart/diamond API. */
+  /** Demo baselines (DEMO_MODE only — 0 on the real path). Hearts on top of
+   *  this baseline are REAL: useCardEngagement hydrates and POSTs the
+   *  CueHeart ledger at /api/cue-hearts. TODO: a real launch-DIAMOND API —
+   *  that half is still unbuilt. */
   hearts: number;
   diamonds: number;
   /** Procedural-art recipe (used when imageUrl is null). */
@@ -211,8 +213,9 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
           ? demoBadges(extras)
           : [],
       // Seeded engagement baselines are DEMO-ONLY (matching the token
-      // cards' convention) — real communities start at their true 0
-      // until the launch heart/diamond API exists.
+      // cards' convention) — real communities start at their true 0, and the
+      // live ♥ totals then come from the CueHeart ledger (/api/cue-hearts,
+      // hydrated by useCardEngagement). Diamonds have no API yet.
       hearts: DEMO_MODE ? extras.hearts : 0,
       diamonds: DEMO_MODE ? extras.diamonds : 0,
       motif: extras.motif,

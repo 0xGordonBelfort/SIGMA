@@ -2,7 +2,8 @@
 // surfaces. Backed by fetchSolUsd()'s 60s in-process cache, plus a
 // 60s CDN s-maxage, so N polling clients collapse to ~1 upstream
 // CoinGecko hit per minute. On oracle failure we return `usd: null`
-// with 200 — clients degrade to their local fallback constants.
+// with 200 — a null the client must WITHHOLD on ("—", disabled action), never
+// substitute a constant for. See usdDisplay.ts and useSolUsd.ts.
 import { NextResponse } from "next/server";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 

@@ -2,7 +2,7 @@
 // auction escrow program is phase 2; winners settle via the marketplace
 // one-tx pattern). But every SOL bid IS wallet-signed: the bidder signs a
 // real on-chain SPL-Memo transaction carrying the bid intent —
-//   sigma-bid:{auctionId}:{amountRaw}
+//   sigma-bid:{auctionId}:{amountRaw}:{userId}
 // — which the server verifies (program, content, signer, freshness) before
 // accepting the bid. Proof-of-wallet + a real fee = spam-priced bidding,
 // with the same build→sign→send bridge flow as every Sigma money surface.

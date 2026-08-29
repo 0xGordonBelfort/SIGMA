@@ -119,7 +119,14 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     holders: row.holderCount,
     raisedSol:
       row.kind === "PUMP_MAX" ? Number(row.raisedLamports) / 1e9 : null,
-    graduationSol: row.kind === "PUMP_MAX" ? 1000 : 116,
+    // MIRRORS programs/sigma-launchpad/src/constants.rs —
+    // GRADUATION_SOL_THRESHOLD (85 SOL) for bonding curves and
+    // PRESALE_FIXED_TARGET_LAMPORTS (1,000 SOL) for the fixed-raise presale.
+    // The fair-launch arm said 116, which /api/terminal/board's header already
+    // called "the stale 116 figure that lingers elsewhere" — and it made
+    // /api/launchpad/newest contradict itself inside ONE payload, since the
+    // bondPct it adds beside this field divides by 85. Do not reintroduce 116.
+    graduationSol: row.kind === "PUMP_MAX" ? 1000 : 85,
     chartSeries: [],
     launchedAt: (row.liveAt ?? row.createdAt).toISOString(),
     socials: socialsObject(row),

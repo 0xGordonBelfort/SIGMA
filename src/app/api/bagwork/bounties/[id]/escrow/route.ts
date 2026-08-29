@@ -70,6 +70,10 @@ export async function GET(
       symbol: b.rewardSymbol,
       winners: b.winners,
       // Deadline re-anchors at funding time — same deal, fresh clock.
+      // SUGGESTION ONLY: the client builds and signs create_bounty, and
+      // verifyBountyDeposit does not compare the refund_after it used against
+      // this value, so refundDays above is what the listing ADVERTISES, not
+      // what the escrow enforces.
       refundAfter: Math.floor(Date.now() / 1000) + b.refundDays * 24 * 60 * 60,
     },
   });

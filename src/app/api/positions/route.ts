@@ -57,6 +57,22 @@ const ERC20 = [
     inputs: [], outputs: [{ type: "string" }] },
 ] as const;
 
+/** ERC-20 decimals + symbol for a (chain, token). Both are constants of the
+ *  token, so caching them can only save a round-trip — it can never change an
+ *  answer the way caching a balance or a price would. Module-level and per
+ *  server instance, the same shape as the tier/price caches in
+ *  src/lib/execution/priceEvmToken.ts. TTL'd anyway, because an upgradeable
+ *  proxy CAN re-point `symbol`, and a stale label is the only thing at stake.
+ *
+ *  Why it exists: the reads below are deliberately SEQUENTIAL (see the note at
+ *  the call site), so two of the four round-trips every position costs were
+ *  being spent re-reading two constants on every portfolio open. */
+const META_TTL_MS = 60 * 60 * 1000;
+const metaCache = new Map<
+  string,
+  { at: number; decimals: number; symbol: string }
+>();
+
 /** Turn a price result into the two wire fields, so every call site shapes an
  *  unknown value identically. A failure NEVER becomes 0 here. */
 function valueFields(p: PriceEstimate) {
@@ -259,12 +275,28 @@ export async function GET() {
       })) as bigint;
       if (balance <= 0n) continue; // sold or moved — not a position any more
 
-      const decimals = (await client.readContract({
-        address: token as `0x${string}`, abi: ERC20, functionName: "decimals",
-      })) as number;
-      const symbol = (await client.readContract({
-        address: token as `0x${string}`, abi: ERC20, functionName: "symbol",
-      })) as string;
+      // decimals + symbol are ERC-20 constants: read once per token per server
+      // instance instead of on every portfolio open, which halves the serial
+      // round-trips a position costs without touching the deliberate
+      // serialization above. Written only AFTER a successful read, so an RPC
+      // failure still falls into the catch below and is reported as UNREADABLE
+      // rather than being remembered as an answer.
+      const metaKey = `${chain}:${token}`;
+      const metaHit = metaCache.get(metaKey);
+      let decimals: number;
+      let symbol: string;
+      if (metaHit && Date.now() - metaHit.at < META_TTL_MS) {
+        decimals = metaHit.decimals;
+        symbol = metaHit.symbol;
+      } else {
+        decimals = (await client.readContract({
+          address: token as `0x${string}`, abi: ERC20, functionName: "decimals",
+        })) as number;
+        symbol = (await client.readContract({
+          address: token as `0x${string}`, abi: ERC20, functionName: "symbol",
+        })) as string;
+        metaCache.set(metaKey, { at: Date.now(), decimals, symbol });
+      }
 
       // Safe inside this try only because priceTokenInUsd is total — it
       // returns `ok: false` and never rejects. If that ever changes, a pricing

@@ -182,6 +182,10 @@ CREATE TABLE IF NOT EXISTS "CrossChainIntent" (
     "destTxId" TEXT,
     "lockTransferId" TEXT,
     "settleTransferId" TEXT,
+    -- Sigma's cross-chain platform fee for THIS order, micro-USD. Added to
+    -- schema.prisma after this file was hand-extracted; the ALTER below
+    -- repairs a database created from the earlier version.
+    "feeMicroUsd" BIGINT NOT NULL DEFAULT 0,
     "strandedCaip2" TEXT,
     "strandedToken" TEXT,
     "strandedRaw" BIGINT,
@@ -193,6 +197,13 @@ CREATE TABLE IF NOT EXISTS "CrossChainIntent" (
 
 CONSTRAINT "CrossChainIntent_pkey" PRIMARY KEY ("id")
 );
+
+-- Repair path for a database created from an earlier version of this file:
+-- the CREATE TABLE above is IF NOT EXISTS, so on an existing table it is a
+-- no-op and the column has to be added on its own. Idempotent and additive;
+-- DEFAULT 0 matches the model default, so existing rows stay valid with no
+-- backfill.
+ALTER TABLE "CrossChainIntent" ADD COLUMN IF NOT EXISTS "feeMicroUsd" BIGINT NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS "Wallet_userId_idx" ON "Wallet"("userId");
 

@@ -158,11 +158,19 @@ export async function POST(
       return NextResponse.json({ error: verified.error, message: verified.message }, { status: verified.status });
     }
     refundTxSig = verified.signature;
-    // Reaching here means the chain has ALREADY returned the money. From this
-    // point the row must record that, whatever else is true — refusing now
-    // would leave the board advertising custody that is provably gone. The
-    // claims check above runs before any signature is accepted, which is what
-    // makes that safe.
+    // Reaching here means the chain has ALREADY returned the money, and the
+    // write below INTENDS to record that. It is not unconditional, and the
+    // residual is the point:
+    //   • the claims check at the top of this handler runs BEFORE any
+    //     signature is read, so a poster who preflighted, signed + confirmed
+    //     the refund, and only then POSTed here is 409'd CLAIMS_IN_FLIGHT
+    //     with the money already back in their wallet;
+    //   • the guarded updateMany below can still match 0 rows and 409.
+    // Either way the escrow is empty on chain while the row stays OPEN/FUNDED
+    // with refundTxSig null — the state the preflight above narrows but does
+    // not close, and nothing reconciles it (bagwork's only cron is reopen).
+    // Closing it means recording a verified refund even when the cancel
+    // itself is refused; that does not exist today.
   } else if (needsRefund && !onChainFunded && !DEMO_MODE) {
     return NextResponse.json(
       { error: "ESCROW_NOT_DEPLOYED", message: "Refund is unavailable until the escrow program is deployed." },

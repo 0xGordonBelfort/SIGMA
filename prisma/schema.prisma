@@ -1423,6 +1423,11 @@ model Alert {
   @@index([userId, createdAt])
   // The sweep's access path: armed rows, grouped by subject.
   @@index([status, subjectKind, subjectId])
+  // NOTE: there is deliberately no @@unique on
+  // ([userId, subjectKind, subjectId, metric, direction, threshold]) yet, so
+  // POST /api/alerts' dedupe is application-level check-then-act only and
+  // concurrent identical creates can both win. Adding that constraint is the
+  // real fix; it needs a migration AND a de-dup of existing rows first.
 }
 
 // ──────────────────────────────────────────────────────────
@@ -1839,19 +1844,28 @@ model DiamondReward {
 
 // VAULT SCANS — the ledger for The Vault scanner (idempotency + audit + win record).
 //
-// One row per scan: the 500-Green debit, the server-rolled outcome, and (on a win)
+// One row per scan: the Green debit (TIERED — 500 / 1,000 / 2,000, see
+// VAULT_COST_BY_TIER in src/lib/diamonds/vault.ts), the server-rolled outcome, and (on a win)
 // the awarded cNFT + its transfer signature. `nonce` is the client idempotency key
 // (a unique constraint stops a double-submit double-charging). `status` lifecycle:
 //   PENDING  — debited + rolled a win, the on-chain transfer is in flight
 //   SETTLED  — outcome was "nothing" (no transfer needed)
 //   AWARDED  — the cNFT transfer landed; assetId + txSig set
-//   REFUNDED — a win but out of stock / transfer failed → the 500 was credited back
+//   REFUNDED — a win but out of stock / transfer failed → THIS ROW'S `cost` was credited back
+//              (refundPendingScan reads the column, never a constant — that is the whole point)
 model DiamondVaultScan {
   id              String    @id @default(cuid())
   userId          String
   // Client idempotency key (e.g. a uuid). Unique → a retry returns the same result.
   nonce           String    @unique
-  // Green Diamonds spent (the VAULT_COST at scan time).
+  // Green Diamonds spent — the TIERED price resolved at scan time
+  // (VAULT_COST_BY_TIER in src/lib/diamonds/vault.ts: 500 gold-check /
+  // 1,000 Δ-or-Matrix / 2,000 free). There is deliberately NO flat
+  // `VAULT_COST` constant any more; every refund reads this column back.
+  // @default(500) is a leftover from the flat-price era and never applies —
+  // the writers (api/diamonds/vault/scan/route.ts and the roundtrip test
+  // script) always set `cost` explicitly. Left as-is: changing it is a
+  // migration, and it is unreachable.
   cost            Int       @default(500)
   // "gold" | "blue" | "green" | "nothing".
   outcome         String
@@ -3216,6 +3230,11 @@ enum AuctionCurrency {
   DIAMONDS
 }
 
+// Only DRAFT / LIVE / ENDED are ever written today: src/lib/auctions/settle.ts
+// writes ENDED on both the sold and the no-sale path, and the only other
+// mutation (DELETE /api/auctions/[id]) is gated to DRAFT-with-no-bids. Nothing
+// writes SETTLED or CANCELED, and no path cancels a LIVE auction — keep them
+// as reserved values, not as states a query can filter on and expect rows.
 enum AuctionStatus {
   DRAFT
   LIVE
@@ -3634,6 +3653,11 @@ enum LedgerAccountKind {
   /// Platform revenue. Sharded — see ownerId.
   PLATFORM_FEE
   /// Gas the platform has paid on users' behalf.
+  /// ⚠️ NEVER POSTED TO as of 2026-08-29 — no transfer leg anywhere in the repo
+  /// uses this kind, and its only helper (platformGasAccount in
+  /// src/lib/ledger/accounts.ts) has no callers. Users pay their own gas; this
+  /// is reserved for a paymaster that is not switched on. Read the helper's
+  /// docblock before assuming gas spend is tracked.
   PLATFORM_GAS
   /// Contra-account representing everything outside this ledger. Deposits
   /// credit it, withdrawals debit it. It is expected to be deeply NEGATIVE;
