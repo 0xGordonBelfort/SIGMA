@@ -26,6 +26,7 @@ import {
 } from "@/lib/escrow/programs";
 import { verifyPlaceBetTx } from "@/lib/escrow/verifyTx";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 
 // Server-only override first, else the centralized network-aware endpoint.
 // NOT a hardcoded cluster: a deployment that sets only the NEXT_PUBLIC_* vars
@@ -224,6 +225,45 @@ export async function POST(req: Request) {
   const poolYes = onchain.poolYes;
   const poolNo = onchain.poolNo;
 
+  // ══════════════════════════════════════════════════════════════════════
+  //  volumeUsdc IS A DOLLAR FIGURE. A SOL COUNT IS NOT A DOLLAR FIGURE.
+  // ══════════════════════════════════════════════════════════════════════
+  // This incremented PredictionMarket.volumeUsdc by `stakeTokens`, which is
+  // the count of SOL (or USDC) the bet staked — not its USD value. On a SOL
+  // market that understates volume by the SOL price (~200x), and it makes the
+  // column mix units across markets, which matters because
+  // /api/prediction-markets/open sorts on it (`orderBy: volumeUsdc desc`) and
+  // serialises it straight out as a dollar figure. A 100-SOL market ranked
+  // below a $500 paper one.
+  //
+  // The bet-level aggregates were already defended — /open and
+  // traders/top both exclude escrow markets from their $ rollups, each with a
+  // comment saying escrow stakes hold raw token counts — but the market-level
+  // column had no such guard.
+  //
+  // Converted here, OUTSIDE the transaction below, so a slow or failed oracle
+  // can never delay or fail the mirror of a bet that has already landed on
+  // chain. On failure we skip the increment rather than invent a rate: the
+  // USD-first rule is that a figure is either true or absent, never fabricated.
+  // The cost is an understated aggregate for that bet; the alternative is a
+  // wrong dollar number, which is what this replaces.
+  let volumeUsdDelta: number | null = null;
+  if (currency === "USDC") {
+    volumeUsdDelta = stakeTokens; // already dollars, 1:1
+  } else {
+    try {
+      const solUsd = await fetchSolUsd();
+      volumeUsdDelta = stakeTokens * solUsd;
+    } catch (e) {
+      console.error(
+        `[escrow/bets] SOL/USD oracle unavailable; NOT incrementing ` +
+          `volumeUsdc for market ${market.id} by ${stakeTokens} SOL. The bet ` +
+          `itself is unaffected. Aggregate is understated until backfilled.`,
+        e
+      );
+    }
+  }
+
   try {
     // One statement. The row and the market aggregates it feeds have to land
     // together: the depositTxHash dedupe above short-circuits every retry of
@@ -256,7 +296,11 @@ export async function POST(req: Request) {
           poolYesRaw: poolYes,
           poolNoRaw: poolNo,
           totalPotRaw: poolYes + poolNo,
-          volumeUsdc: { increment: stakeTokens },
+          // Omitted entirely when the oracle could not price the stake — see
+          // above. Prisma treats an absent key as "leave the column alone".
+          ...(volumeUsdDelta !== null
+            ? { volumeUsdc: { increment: volumeUsdDelta } }
+            : {}),
           betCount: { increment: 1 },
         },
       });
