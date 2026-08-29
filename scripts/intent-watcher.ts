@@ -320,7 +320,9 @@ async function advanceWithdrawals(connection: Connection) {
           // already left the chain.
           //
           // Block time is MEASURED rather than assumed — no per-chain constant
-          // to drift — and the range is paged, because the HyperEVM public
+          // to drift — but a measurement is a STARTING POINT, not a proof of
+          // coverage; the timestamp check below is what actually bounds the
+          // window. The range is paged, because the HyperEVM public
           // endpoint caps filtered eth_getLogs at 1,000 blocks (documented at
           // evmRpc.ts:81). Asking for 2,000 there threw
           // "query exceeds max block range 1000" on EVERY sweep, a JSON-RPC
@@ -340,23 +342,98 @@ async function advanceWithdrawals(connection: Connection) {
             0,
             (Date.now() - w.createdAt.getTime()) / 1000
           );
-          // +120 blocks of margin so a slightly fast measurement cannot clip
-          // the beginning of the row's own lifetime.
-          const blocksBack = BigInt(Math.ceil(elapsedSec / secPerBlock) + 120);
-          const fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
-
-          // Page under the smallest documented cap. If the row is so old that
-          // covering it would take an unreasonable number of calls, DEFER —
-          // saying "no transfer found" after an incomplete scan is exactly the
-          // conclusion that releases money which already left.
+          // ══════════════════════════════════════════════════════════════
+          //  THE RATE IS A GUESS. THE BLOCK TIMESTAMP IS A FACT.
+          // ══════════════════════════════════════════════════════════════
+          // secPerBlock is measured over the last 500 blocks, and those 500
+          // blocks are not this row's lifetime. When the recent sample is
+          // SLOWER than the chain was while the row waited — a congestion
+          // spike, a halted-then-resumed sequencer, or the `: 1` fallback
+          // above landing on a ~0.1s/block chain — `elapsedSec / secPerBlock`
+          // UNDER-counts the blocks that elapsed, fromBlock lands INSIDE the
+          // row's lifetime, and the scan misses the transfer it exists to
+          // find. The sweep then takes the "nothing was broadcast" branch and
+          // passes provenDead:true, which is the ONE flag that bypasses
+          // withdrawalStillLandable() — and that function returns `true` for
+          // every non-Solana chain (withdrawalSettlement.ts:273), so this scan
+          // is the whole protection. An under-covering window therefore hands
+          // the balance back for USDC that already left: the double-spend this
+          // block exists to prevent, reached through the block itself.
+          //
+          // +120 blocks of margin does not close it. The shortfall scales with
+          // the row's age; the margin is a constant.
+          //
+          // So the rate only PROPOSES a starting point. Coverage is PROVEN by
+          // reading fromBlock's own timestamp and requiring it to predate the
+          // row, doubling back until it does. One extra getBlock in the common
+          // case (a 2s/block chain covers a 200s-old row on the first try);
+          // more only when the rate lied, which is exactly when it matters.
+          const PAGE_BLOCKS = 900n;
+          const MAX_PAGES = 24;
+          // The scan range is INCLUSIVE of both ends, so a span of N blocks is
+          // N+1 blocks and needs ceil((N+1)/PAGE_BLOCKS) pages. 21,599 is the
+          // largest span that still fits in MAX_PAGES pages — writing
+          // PAGE_BLOCKS * MAX_PAGES here spans one block too many and trips the
+          // page belt below on every scan that reaches the ceiling.
+          const MAX_SCAN_BLOCKS = PAGE_BLOCKS * BigInt(MAX_PAGES) - 1n;
+          let blocksBack = BigInt(Math.ceil(elapsedSec / secPerBlock) + 120);
+          if (blocksBack > MAX_SCAN_BLOCKS) blocksBack = MAX_SCAN_BLOCKS;
+          let fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
+          // Three clocks meet here: w.createdAt is the DATABASE clock
+          // (@default(now())), Date.now() above is this host's, and the block
+          // timestamp is the chain's. Require the window to start a further
+          // 120s before createdAt so a modest skew cannot shave the beginning
+          // of the row's lifetime off the scan. This only ever widens the
+          // window; the candidate filter further down still compares against
+          // createdAt itself, so nothing older is adopted.
+          const CLOCK_SKEW_SEC = 120n;
+          const coverBeforeSec =
+            BigInt(Math.floor(w.createdAt.getTime() / 1000)) - CLOCK_SKEW_SEC;
+          let covered = fromBlock === 0n; // genesis predates every row
+          // Bounded by construction: the first estimate is >= 120 blocks and
+          // each miss doubles, so the 21,599 ceiling is reached in ~8 hops. The
+          // hop cap is structural insurance — no future edit to the clamp can
+          // spin here, and running out of hops falls through to the same DEFER.
+          for (let hop = 0; hop < 16 && !covered; hop++) {
+            const startBlock = await client.getBlock({ blockNumber: fromBlock });
+            if (startBlock.timestamp <= coverBeforeSec) {
+              covered = true;
+              break;
+            }
+            if (blocksBack >= MAX_SCAN_BLOCKS) break; // page budget exhausted
+            blocksBack *= 2n;
+            if (blocksBack > MAX_SCAN_BLOCKS) blocksBack = MAX_SCAN_BLOCKS;
+            fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
+            covered = fromBlock === 0n;
+          }
+          // DEFER rather than release on an incomplete scan. Saying "no
+          // transfer found" after a window that does not reach back to the row
+          // is exactly the conclusion that hands back money which already left.
+          // FAILURE DIRECTION, DELIBERATELY CHOSEN: firing wrongly costs the
+          // user a lock held longer (and an ops log line); failing to fire
+          // costs the ledger a real double-spend. On a ~0.1s/block chain the
+          // 21,599-block ceiling is ~36 minutes, so a row abandoned longer than
+          // that will sit here permanently and needs an operator — which is the
+          // same trade the page cap already made, now made honestly.
+          if (!covered) {
+            console.warn(
+              `[withdrawals] ${w.id}: cannot prove a scan window covering its ` +
+                `lifetime on ${chain} within ${MAX_PAGES} log pages ` +
+                `(${MAX_SCAN_BLOCKS} blocks back is still newer than the row); ` +
+                `deferring rather than releasing on an incomplete scan. Needs ` +
+                `ops if this persists.`
+            );
+            continue;
+          }
+          // Belt to the proof's braces: MAX_SCAN_BLOCKS is what bounds the loop
+          // above, so this can only fire if someone tunes one constant and not
+          // the other.
           // PAGE_BLOCKS is the page SIZE, so a page spans
           // [start, start + PAGE_BLOCKS - 1] — 900 blocks exactly. Writing it
           // as `start + PAGE_BLOCKS` spans 901, which still clears the
           // documented 1,000 cap but is the kind of off-by-one that stops
           // clearing it the moment someone tunes the constant. (Caught by
           // asserting page sizes rather than eyeballing the loop.)
-          const PAGE_BLOCKS = 900n;
-          const MAX_PAGES = 24;
           const pages = Number((latest - fromBlock) / PAGE_BLOCKS) + 1;
           if (pages > MAX_PAGES) {
             console.warn(

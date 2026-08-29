@@ -578,8 +578,43 @@ export async function POST(req: Request) {
     lastValidBlockHeight = null;
   }
 
+  // ── TWO SENDS, ONE KEY: THE LOSER MUST NOT 500 ──
+  // The same TOCTOU as /api/intents/quote: the replay findUnique above and this
+  // create are two statements, and the work between them (a Solana RPC round
+  // trip, an ATA derivation, an ERC20 balance read) is long enough for a second
+  // request on the same key to pass the replay check. The loser hit P2002 on
+  // idempotencyKey and became an opaque 500.
+  //
+  // ⚠️ THIS ANSWERS 409 AND NEVER HANDS BACK THE WINNER'S PAYLOAD. The
+  // asymmetry with the intent route is deliberate, not an oversight: that route
+  // may replay a payload because it asks lockExists() first. There is no
+  // equivalent gate here — neither the replay branch above nor
+  // /api/withdrawals/[id]/submit checks that a lock was ever posted (submit
+  // gates on state === "SIGNING" alone, submit/route.ts:238) — and the row is
+  // created BEFORE lockForWithdrawal runs. Replaying bytes from inside that
+  // window would hand out a signable transfer for a withdrawal with no ledger
+  // lock. A 409 costs a retry; that costs custody.
+  const withdrawalKeyConflict = async (
+    e: unknown
+  ): Promise<{ conflict: NextResponse }> => {
+    if ((e as { code?: string } | null)?.code !== "P2002") throw e;
+    const winner = await prisma.withdrawal.findUnique({
+      where: { idempotencyKey: scopedKey },
+      select: { state: true },
+    });
+    // idempotencyKey is the only @unique on Withdrawal (schema.prisma), so a
+    // P2002 with no row under this key is a different constraint — rethrow.
+    if (!winner) throw e;
+    return {
+      conflict: NextResponse.json(
+        { error: "WITHDRAWAL_STALE_RETRY", state: winner.state },
+        { status: 409 }
+      ),
+    };
+  };
+
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS);
-  const row = await prisma.withdrawal.create({
+  const created = await prisma.withdrawal.create({
     data: {
       userId: user.id,
       state: "SIGNING",
@@ -597,7 +632,9 @@ export async function POST(req: Request) {
       idempotencyKey: scopedKey,
     },
     select: { id: true },
-  });
+  }).catch(withdrawalKeyConflict);
+  if ("conflict" in created) return created.conflict;
+  const row = created;
 
   // ── RESERVE BEFORE THEY CAN SIGN ──
   const lock = await lockForWithdrawal({

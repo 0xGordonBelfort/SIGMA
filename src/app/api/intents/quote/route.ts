@@ -633,8 +633,83 @@ export async function POST(req: Request) {
       .digest("hex");
   }
 
+  // ── TWO TAPS, ONE KEY: THE LOSER MUST NOT 500 ──
+  // The replay check at the top of this route is a findUnique and this is the
+  // create — a TOCTOU. useQuickBuyTrade's key is deterministic
+  // (`qb:<chain>:<token>:<amountSol>:<10s bucket>`, useQuickBuyTrade.ts:197),
+  // and the work in between — routing, the rail's build(), a Solana RPC
+  // round-trip — takes seconds, so two taps of the bolt inside one bucket both
+  // pass the replay check and both arrive here. One row is created; the other
+  // throws P2002 on idempotencyKey and, uncaught, became an opaque 500 on a
+  // request that did nothing wrong.
+  //
+  // NO MONEY IS AT RISK EITHER WAY, and that is worth stating so nobody
+  // escalates this: the loser never reaches lockForIntent, so there is no
+  // second lock, and neither provider's build() commits anything on chain
+  // (DLN create-tx and Relay's re-quote both return unsigned bytes). What this
+  // fixes is the error contract.
+  //
+  // WHAT THE LOSER IS TOLD IS NOT A FREE CHOICE. Handing back the winner's
+  // payload the moment the row exists would rebuild the exact hole the replay
+  // branch above closes: the row is created BEFORE lockForIntent runs, so a
+  // payload returned inside that window is signable against an intent with no
+  // ledger lock — the user signs, /submit broadcasts, custody leaves the chain,
+  // and settlement posts nothing. So the same three questions are asked here,
+  // in the same order, lockExists() included. Only a row that is genuinely
+  // signable AND genuinely reserved is replayed; everything else gets the same
+  // 409 the replay branch returns, which callers already handle.
+  //
+  // Deliberately a duplicate of that branch rather than a shared helper: this
+  // is a money path, the two must never answer differently, and leaving the
+  // primary branch byte-for-byte untouched is the cheaper guarantee. If either
+  // changes, change both.
+  const replayOnKeyConflict = async (
+    e: unknown
+  ): Promise<{ conflict: NextResponse }> => {
+    if ((e as { code?: string } | null)?.code !== "P2002") throw e;
+    const winner = await prisma.crossChainIntent.findUnique({
+      where: { idempotencyKey: scopedKey },
+    });
+    // idempotencyKey is the ONLY @unique on CrossChainIntent (schema.prisma),
+    // so a P2002 with no row under this key is not the collision we mean —
+    // rethrow rather than dress an unknown constraint failure up as a replay.
+    if (!winner) throw e;
+    const signable =
+      winner.state === "SIGNING" &&
+      winner.quoteExpiresAt.getTime() >= Date.now() &&
+      (await lockExists(winner.id));
+    if (!signable) {
+      return {
+        conflict: NextResponse.json(
+          {
+            error: "QUOTE_STALE_RETRY",
+            detail:
+              "Prices moved while this was being prepared. Nothing was charged — try again.",
+            state: winner.state,
+          },
+          { status: 409 }
+        ),
+      };
+    }
+    return {
+      conflict: NextResponse.json({
+        intentId: winner.id,
+        // Hardcoded for the same reason the replay branch above hardcodes them,
+        // and the reason /api/withdrawals could NOT: this route's sell side is
+        // `const sellChain: SigmaChain = "solana"` and both providers emit kind
+        // "solana-tx" for a Solana source. Whoever makes the sell side a
+        // parameter must read these off the row in both places.
+        chain: "solana",
+        kind: "solana-tx",
+        payload: (winner.quote as { payload?: string })?.payload ?? "",
+        expiresAt: winner.quoteExpiresAt.toISOString(),
+        replayed: true,
+      }),
+    };
+  };
+
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS);
-  const row = await prisma.crossChainIntent.create({
+  const created = await prisma.crossChainIntent.create({
     data: {
       userId: user.id,
       // Recorded from the DECISION, never hardcoded — the row must say which
@@ -675,7 +750,9 @@ export async function POST(req: Request) {
       idempotencyKey: scopedKey,
     },
     select: { id: true },
-  });
+  }).catch(replayOnKeyConflict);
+  if ("conflict" in created) return created.conflict;
+  const row = created;
 
   // ── RESERVE THE FUNDS BEFORE THE USER CAN SIGN ──
   // The balance check above is advisory: it is a read, and two concurrent
