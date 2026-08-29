@@ -118,9 +118,24 @@ const DLN_CHAIN_ID: Record<SigmaChain, number> = {
   hyperevm: 100000022,
 };
 
+
+/* ── UPSTREAM TIMEOUTS ────────────────────────────────────────────
+ * Same rationale and same sizing as relay.ts — see the block there.
+ * Interactive quote/build stay tight; the watcher's status polls get
+ * the longer budget. Sized from the in-repo precedents (stillLandable
+ * 8s, discovery 12s, dexscreener 15s), never from estLatencyMs, which
+ * is the bridge FILL time in minutes rather than an HTTP round trip.
+ */
+const QUOTE_TIMEOUT_MS = 8_000;
+const BUILD_TIMEOUT_MS = 12_000;
+const STATUS_TIMEOUT_MS = 15_000;
+const STARTUP_TIMEOUT_MS = 10_000;
+
 /** Verify the hardcoded ids still match the API. Call once at startup. */
 export async function assertChainIds(): Promise<void> {
-  const res = await fetch(`${DLN_API}/supported-chains-info`);
+  const res = await fetch(`${DLN_API}/supported-chains-info`, {
+    signal: AbortSignal.timeout(STARTUP_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`dln: supported-chains-info ${res.status}`);
   const body = (await res.json()) as {
     chains?: Array<{ chainId: number; chainName: string }>;
@@ -189,9 +204,19 @@ export class DeBridgeProvider implements RouteProvider {
       params.set("referralCode", process.env.DEBRIDGE_REFERRAL_CODE);
     }
 
-    const res = await fetch(`${DLN_API}/dln/order/quote?${params}`, {
-      cache: "no-store",
-    });
+    // Transport only — see the matching note in relay.ts. A timeout or dead
+    // socket is a MISSING quote (this function already returns `| null`, and
+    // the router's breaker counts that); a malformed body still throws and
+    // reaches the router attributed to the right provider.
+    let res: Response;
+    try {
+      res = await fetch(`${DLN_API}/dln/order/quote?${params}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(QUOTE_TIMEOUT_MS),
+      });
+    } catch {
+      return null;
+    }
     if (!res.ok) return null;
     const body = (await res.json()) as DlnQuoteResponse;
     if (body.errorCode || !body.estimation) return null;
@@ -287,6 +312,7 @@ export class DeBridgeProvider implements RouteProvider {
 
     const res = await fetch(`${DLN_API}/dln/order/create-tx?${params}`, {
       cache: "no-store",
+      signal: AbortSignal.timeout(BUILD_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`dln: create-tx ${res.status}`);
     const body = (await res.json()) as DlnQuoteResponse;
@@ -422,6 +448,7 @@ export class DeBridgeProvider implements RouteProvider {
   async status(providerOrderId: string): Promise<IntentStatus> {
     const res = await fetch(`${DLN_API}/dln/order/${providerOrderId}`, {
       cache: "no-store",
+      signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
     });
     if (!res.ok) return { state: "BRIDGE_PENDING" };
     const body = (await res.json()) as { status?: string };
@@ -499,6 +526,7 @@ export class DeBridgeProvider implements RouteProvider {
     try {
       const res = await fetch(`${DLN_STATS_API}/Orders/${orderId}`, {
         cache: "no-store",
+        signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
       });
       if (!res.ok) return none;
       const b = (await res.json()) as {

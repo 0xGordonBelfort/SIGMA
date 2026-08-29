@@ -135,6 +135,34 @@ function relayHexToBytes(hex: unknown): Buffer {
   return Buffer.from(hex, "hex");
 }
 
+
+/* ── UPSTREAM TIMEOUTS ────────────────────────────────────────────
+ * Every fetch on this rail is a money path with a user or the intent
+ * watcher waiting behind it. Without a signal, a hung TCP connection
+ * holds the request until the platform's own limit — an unbounded
+ * wait on a third party we do not control.
+ *
+ * Sizing is from the in-repo precedents, NOT from estLatencyMs:
+ * that value is `(timeEstimate ?? 30) * 1000`, the BRIDGE FILL time,
+ * which is minutes and has nothing to do with an HTTP round trip.
+ * Precedents: settlement's stillLandable 8s, pool discovery 12s,
+ * dexscreener 15s. Interactive quote/build are kept tight; the
+ * watcher's status polls get the longer budget, since a slow answer
+ * there is better than a retry storm.
+ *
+ * A timeout makes fetch REJECT. That is not a new failure mode —
+ * fetch already rejects on DNS failure, connection refused and TLS
+ * errors, so every one of these sites could already throw today.
+ * It is a new trigger for a path that already exists and is already
+ * handled: advance() is wrapped by its caller (intent-watcher.ts:195)
+ * precisely so one broken row cannot block the queue, and a thrown
+ * quote is now attributed to the right provider and counted by its
+ * breaker (see router.ts).
+ */
+const QUOTE_TIMEOUT_MS = 8_000;
+const BUILD_TIMEOUT_MS = 12_000;
+const STATUS_TIMEOUT_MS = 15_000;
+
 export class RelayProvider implements RouteProvider {
   readonly id = "RELAY" as const;
 
@@ -143,10 +171,18 @@ export class RelayProvider implements RouteProvider {
   }
 
   private async fetchQuote(intent: TradeIntent): Promise<RelayQuoteResponse | null> {
-    const res = await fetch(`${RELAY_API}/quote`, {
+    // Only the TRANSPORT is caught here, not the body parsing below: a
+    // timeout or a dead socket is a MISSING quote, which is what this
+    // function's `| null` contract already means and what the router's
+    // breaker counts. A malformed body is a different thing and still
+    // throws, so it reaches the router labelled with the right provider.
+    let res: Response;
+    try {
+      res = await fetch(`${RELAY_API}/quote`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       cache: "no-store",
+      signal: AbortSignal.timeout(QUOTE_TIMEOUT_MS),
       body: JSON.stringify({
         user: intent.sender,
         recipient: intent.recipient,
@@ -172,7 +208,10 @@ export class RelayProvider implements RouteProvider {
         // buyFilledRaw null and no PARTIAL row anywhere.
         slippageTolerance: String(intent.slippageBps),
       }),
-    });
+      });
+    } catch {
+      return null;
+    }
     if (!res.ok) return null;
     const body = (await res.json()) as RelayQuoteResponse;
     if (!body.details?.currencyOut?.amount) return null;
@@ -364,7 +403,7 @@ export class RelayProvider implements RouteProvider {
     try {
       const res = await fetch(
         `${RELAY_API}/requests/v2?id=${encodeURIComponent(orderId)}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }
       );
       if (!res.ok) return none;
       const body = (await res.json()) as {
@@ -384,7 +423,7 @@ export class RelayProvider implements RouteProvider {
     try {
       const res = await fetch(
         `${RELAY_API}/intents/status?requestId=${encodeURIComponent(providerOrderId)}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }
       );
       if (!res.ok) return { state: "BRIDGE_PENDING" };
       const body = (await res.json()) as { status?: string; details?: unknown };
