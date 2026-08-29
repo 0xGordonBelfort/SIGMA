@@ -85,7 +85,19 @@ const DEFAULT_RPC: Partial<Record<SigmaChain, string>> = {
   // Base's 14.6-hour trap above, with a much shorter fuse.
   //
   // It is here so reads, quotes and balances work today. Deposits must not be
-  // enabled against it (CHAINS.hyperevm.moneyEnabled is false).
+  // enabled against it — which is enforced by DEPOSIT_CHAINS (the env list the
+  // deposit watcher reads; it defaults to
+  // "solana,base,bsc,robinhood,ethereum", with hyperevm deliberately absent),
+  // NOT by moneyEnabled.
+  //
+  // ⚠️ This used to read "CHAINS.hyperevm.moneyEnabled is false". That is no
+  // longer true — hyperevm was money-enabled on 2026-08-28 (founder) once the
+  // quoter, router and WHYPE were proven on chain, so withdrawals and
+  // cross-chain buys DO run against it. Reading the old sentence, a maintainer
+  // would conclude the chain was entirely switched off and that deposits were
+  // therefore already impossible. They are prevented by a different mechanism,
+  // and that mechanism is an env var with a default — so anyone adding
+  // "hyperevm" to DEPOSIT_CHAINS re-opens the catch-up trap described above.
   hyperevm: "https://rpc.hyperliquid.xyz/evm",
 };
 

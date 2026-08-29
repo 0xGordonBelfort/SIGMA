@@ -22,6 +22,7 @@ import {
   canonicalAddress,
   caip2For,
   isValidAddressFor,
+  MONEY_CHAINS,
   SIGMA_CHAINS,
   type SigmaChain,
   chainForCaip2,
@@ -117,6 +118,35 @@ export async function POST(req: Request) {
     body = BodySchema.parse(await req.json());
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  THE MONEY GATE IS ENFORCED HERE, NOT ONLY IN THE PICKER.
+  // ══════════════════════════════════════════════════════════════════════
+  // ChainMeta.moneyEnabled is documented as the kill-switch for a chain whose
+  // rails are not proven end-to-end, and /api/ledger/custody honours it with a
+  // comment explaining that enumerating the whole registry "means adding any
+  // chain instantly offers a withdrawal on it, with no second edit and no
+  // review step". But that route only feeds the PICKER. This one — the one
+  // that locks the ledger and authors the transfer — validated against
+  // SIGMA_CHAINS, so the switch was advisory: a direct POST naming a
+  // money-disabled chain was accepted.
+  //
+  // NO LIVE EXPOSURE TODAY: all six chains are moneyEnabled as of 2026-08-28,
+  // so this currently rejects nothing. It exists so that flipping the switch
+  // off — the documented circuit breaker, one line in chains.ts — actually
+  // closes the exit rather than only hiding the button.
+  if (!(MONEY_CHAINS as readonly SigmaChain[]).includes(body.chain)) {
+    return NextResponse.json(
+      {
+        error: "CHAIN_NOT_MONEY_ENABLED",
+        chain: body.chain,
+        detail:
+          `Withdrawals on ${CHAINS[body.chain].label} are turned off right now. ` +
+          `Your balance is unaffected — withdraw on another chain, or try again later.`,
+      },
+      { status: 400 }
+    );
   }
 
   // Scope the client's key to the USER, server-side. Withdrawal.idempotencyKey
