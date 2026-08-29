@@ -236,6 +236,38 @@ export function BagWorkPageLayout({
   async function doSimpleAction(kind: BountyActionKind, bounty: BountyVM) {
     setBusyId(bounty.id);
     try {
+      // ── ASK BEFORE SIGNING A REFUND ──
+      // onChainStep below SENDS AND CONFIRMS ixRefund, emptying the escrow,
+      // and only then does the POST reach the server's checks. But the "no
+      // worker gets stiffed" rule lives only in Postgres — the program lets a
+      // poster refund whenever nobody is approved — and `canCancel` comes from
+      // the last refetch on a board with no polling at all, so an open tab's
+      // claim count is arbitrarily stale.
+      //
+      // A worker claiming while the refund confirmed therefore produced: money
+      // returned on chain, the POST 409ing CLAIMS_IN_FLIGHT before any write,
+      // and the row left OPEN/FUNDED with refundTxSig null — the board still
+      // advertising escrow that no longer exists, more workers free to claim
+      // it, and approve failing with WrongState.
+      //
+      // The preflight re-runs those checks server-side WITHOUT writing, so the
+      // window shrinks from the lifetime of a stale tab to the few hundred
+      // milliseconds between this answer and the signature. Only cancel needs
+      // it: it is the one action that moves money before the server is asked.
+      if (kind === "cancel") {
+        const pre = await fetch(`/api/bagwork/bounties/${bounty.id}/cancel`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ preflight: true }),
+        });
+        if (!pre.ok) {
+          const d = await pre.json().catch(() => ({}));
+          throw new Error(
+            d?.message ??
+              "This bounty can't be cancelled right now — refresh and try again."
+          );
+        }
+      }
       const body = await onChainStep(kind, bounty);
       const res = await fetch(`/api/bagwork/bounties/${bounty.id}/${kind}`, {
         method: "POST",

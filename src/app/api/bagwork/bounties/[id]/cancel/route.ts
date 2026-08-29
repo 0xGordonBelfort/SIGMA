@@ -12,6 +12,10 @@ export const dynamic = "force-dynamic";
 const CancelSchema = z.object({
   // Present once the escrow program is deployed: the confirmed refund tx.
   signature: z.string().min(32).max(120).optional(),
+  /** Ask whether a cancel would be ACCEPTED, without writing anything.
+   *  The client calls this BEFORE signing the on-chain refund — see the
+   *  preflight branch in the handler for why that ordering matters. */
+  preflight: z.boolean().optional(),
 });
 
 // POST /api/bagwork/bounties/[id]/cancel — poster (or admin) cancels the
@@ -68,6 +72,26 @@ export async function POST(
     );
   }
 
+  // ── PREFLIGHT: ANSWER "MAY I CANCEL?" WITHOUT WRITING ANYTHING ──
+  // The client used to sign and CONFIRM ixRefund — emptying the escrow — and
+  // only then POST here. So the "no worker gets stiffed" rule above existed
+  // solely in Postgres while the program lets a poster refund whenever nobody
+  // is approved. `canCancel` came from the last refetch and the board has no
+  // polling at all, so an open tab's claim count is arbitrarily stale.
+  //
+  // The failure that produced: worker W claims while the poster's refund is
+  // confirming; this route then 409s BEFORE any write, leaving the row
+  // OPEN/FUNDED with refundTxSig null — the board advertising escrow that no
+  // longer exists, further workers free to claim it, and approve failing with
+  // WrongState.
+  //
+  // Asking first costs one round trip and closes the window to the few hundred
+  // milliseconds between this check and the signature, instead of the whole
+  // lifetime of a stale tab.
+  if (body.preflight === true) {
+    return NextResponse.json({ ok: true, needsRefund: b.escrowStatus === "FUNDED" });
+  }
+
   // On-chain refund is gated on REAL custody (depositTxSig) — a DEMO_MODE row
   // (FUNDED with no deposit sig) cancels DB-only even after deploy.
   const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
@@ -88,6 +112,11 @@ export async function POST(
       return NextResponse.json({ error: verified.error, message: verified.message }, { status: verified.status });
     }
     refundTxSig = verified.signature;
+    // Reaching here means the chain has ALREADY returned the money. From this
+    // point the row must record that, whatever else is true — refusing now
+    // would leave the board advertising custody that is provably gone. The
+    // claims check above runs before any signature is accepted, which is what
+    // makes that safe.
   } else if (needsRefund && !onChainFunded && !DEMO_MODE) {
     return NextResponse.json(
       { error: "ESCROW_NOT_DEPLOYED", message: "Refund is unavailable until the escrow program is deployed." },
