@@ -426,6 +426,49 @@ async function pairsForTokens(addresses: string[]): Promise<DsPair[]> {
  *    worse than one — but it is a real loss, not a free win. Identity in
  *    the DB stays (chain, tokenAddress); only the board is collapsed.
  */
+/* ── WHICH CONTRACT OWNS A TICKER ─────────────────────────────────
+ * Both dedup passes — this file's ingest batch, and sync.ts's sweep over
+ * stored rows, which DELETES the loser — used `marketCapUsd ?? -1`.
+ *
+ * That is not a missing value, it is a WRONG one: -1 sorts below a real
+ * market cap of zero, so an unpriced token lost its ticker to ANY priced
+ * contract, including a $50 impostor sharing the symbol of a token
+ * DexScreener simply had no cap for at that moment. "Unknown" was being
+ * scored as "smaller than nothing".
+ *
+ * Two rules, kept here so the two call sites cannot drift apart:
+ *   1. Fall back before giving up — marketCapUsd, then fdvUsd, then
+ *      volume24hUsd. All three exist on both NormalizedToken and the
+ *      MarketToken model. A token with volume is demonstrably real even
+ *      when it is uncapped.
+ *   2. When size is genuinely unknown on BOTH sides they TIE, and
+ *      liquidity breaks it. Unknown never loses to a number on its own.
+ *
+ * Deliberately NOT a filter and NOT a threshold: nothing is dropped for
+ * being small and no floor is invented here. This only decides which of
+ * two contracts claiming the same ticker survives.
+ */
+export function tickerSizeUsd(t: {
+  marketCapUsd: number | null;
+  fdvUsd: number | null;
+  volume24hUsd: number | null;
+}): number | null {
+  return t.marketCapUsd ?? t.fdvUsd ?? t.volume24hUsd ?? null;
+}
+
+/** True when `cand` should displace `held` as the owner of a ticker. */
+export function outranksForTicker(
+  cand: { sizeUsd: number | null; liquidityUsd: number | null },
+  held: { sizeUsd: number | null; liquidityUsd: number | null }
+): boolean {
+  const a = cand.sizeUsd;
+  const b = held.sizeUsd;
+  if (a !== null && b === null) return true;
+  if (a === null && b !== null) return false;
+  if (a !== null && b !== null && a !== b) return a > b;
+  return (cand.liquidityUsd ?? 0) > (held.liquidityUsd ?? 0);
+}
+
 export async function fetchMarketTokens(): Promise<NormalizedToken[]> {
   const best = new Map<string, NormalizedToken>();
 
@@ -467,10 +510,14 @@ export async function fetchMarketTokens(): Promise<NormalizedToken[]> {
       byTicker.set(key, t);
       continue;
     }
-    const a = t.marketCapUsd ?? -1;
-    const b = prev.marketCapUsd ?? -1;
-    // Market cap decides; liquidity breaks a tie (or an unpriced pair).
-    if (a > b || (a === b && (t.liquidityUsd ?? 0) > (prev.liquidityUsd ?? 0))) {
+    // Size decides, with a fallback chain; liquidity breaks a genuine tie.
+    // See outranksForTicker — "unknown" must not rank below zero.
+    if (
+      outranksForTicker(
+        { sizeUsd: tickerSizeUsd(t), liquidityUsd: t.liquidityUsd },
+        { sizeUsd: tickerSizeUsd(prev), liquidityUsd: prev.liquidityUsd }
+      )
+    ) {
       byTicker.set(key, t);
     }
   }

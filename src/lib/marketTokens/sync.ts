@@ -18,6 +18,8 @@ import { prisma } from "@/lib/prisma";
 import {
   boardRuleViolation,
   fetchMarketTokens,
+  outranksForTicker,
+  tickerSizeUsd,
   type NormalizedToken,
 } from "./dexscreener";
 
@@ -129,6 +131,7 @@ export async function runMarketTokenSync(now = new Date()): Promise<SyncResult> 
           chain: true,
           symbol: true,
           marketCapUsd: true,
+          fdvUsd: true,
           liquidityUsd: true,
           volume24hUsd: true,
         },
@@ -151,17 +154,32 @@ export async function runMarketTokenSync(now = new Date()): Promise<SyncResult> 
 
       // (b) One contract per ticker — largest market cap wins, among the
       //     rows that survived (a).
-      const best = new Map<string, { id: string; mc: number }>();
+      // `mc = marketCapUsd === null ? -1 : …` used to decide this, and the
+      // loser is DELETED below — so an unpriced row lost its ticker to any
+      // priced one, however small, and was removed. Same rule as the ingest
+      // dedup, imported rather than restated so the two cannot drift.
+      const num = (d: { toString(): string } | null): number | null =>
+        d === null ? null : Number(d);
+      type Held = { id: string; sizeUsd: number | null; liquidityUsd: number | null };
+      const best = new Map<string, Held>();
       for (const r of all) {
         if (doomed.has(r.id)) continue;
         const key = `${r.chain}:${r.symbol.toUpperCase()}`;
-        const mc = r.marketCapUsd === null ? -1 : Number(r.marketCapUsd);
+        const cand: Held = {
+          id: r.id,
+          sizeUsd: tickerSizeUsd({
+            marketCapUsd: num(r.marketCapUsd),
+            fdvUsd: num(r.fdvUsd),
+            volume24hUsd: num(r.volume24hUsd),
+          }),
+          liquidityUsd: num(r.liquidityUsd),
+        };
         const prev = best.get(key);
         if (!prev) {
-          best.set(key, { id: r.id, mc });
-        } else if (mc > prev.mc) {
+          best.set(key, cand);
+        } else if (outranksForTicker(cand, prev)) {
           doomed.add(prev.id);
-          best.set(key, { id: r.id, mc });
+          best.set(key, cand);
         } else {
           doomed.add(r.id);
         }
