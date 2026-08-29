@@ -42,6 +42,7 @@ function bad(error: string, status = 400) {
 
 type RoomRef =
   | { kind: "community"; mint: string }
+  | { kind: "presale"; mint: string }
   | { kind: "frat"; fratId: string }
   | { kind: "market"; marketId: string };
 
@@ -49,6 +50,23 @@ function parseRoomKey(roomKey: string): RoomRef | null {
   if (roomKey.length > 128) return null;
   if (roomKey.startsWith("c-")) {
     return { kind: "community", mint: roomKey.slice(2) };
+  }
+  // ── PRE-SALE COMMENTS ARE THEIR OWN ROOM, AND HAVE TO BE ──
+  // The pre-sale comment box used to mount c-<mint>, the launch's COMMUNITY
+  // room, on the stated grounds that "comments are open". They are not: every
+  // launch auto-creates a token-gated community, and a pre-sale buyer holds
+  // nothing (purchases are escrowed until graduation), so reading returned 403
+  // GATE_NOT_MET for every participant except the launch creator. ChatRoom
+  // treats a 403 exactly like "no backend" and silently falls back to
+  // device-local storage, so each viewer typed into their own localStorage,
+  // nobody saw anyone else, and the UI reported nothing wrong.
+  //
+  // Opening the community room instead was not an option — this route argues
+  // at length below that there is no such thing as an ungated community. So
+  // the open door gets its own key, on the same rule the founder approved for
+  // market comments.
+  if (roomKey.startsWith("p-")) {
+    return { kind: "presale", mint: roomKey.slice(2) };
   }
   // Rebrand plumbing: frat rooms are sq-<id>; former syndicates kept
   // their s-<id> chat keys, and FratRoom double-prefixes demo-era ids
@@ -75,8 +93,12 @@ async function resolveAccess(
   | { ok: true; admin: boolean }
   | { ok: false; status: number; error: string }
 > {
-  if (ref.kind === "market") {
-    // Open comments; no per-market moderation over this API yet.
+  if (ref.kind === "market" || ref.kind === "presale") {
+    // Open comments, for any signed-in user — the founder-approved rule for
+    // market comments, and now for pre-sale comments, which are the same
+    // gesture on a different subject. No per-subject moderation over this API
+    // yet. The GATED conversation for a launch is its community room (c-<mint>)
+    // and that is unaffected.
     return { ok: true, admin: false };
   }
 

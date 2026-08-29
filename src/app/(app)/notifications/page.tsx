@@ -55,6 +55,19 @@ export default async function NotificationsPage() {
       callout: {
         select: { id: true, subjectKind: true, subjectName: true },
       },
+      // Same reason as /api/notifications: a PRICE_ALERT row carries only
+      // alertId, so without this the bell cannot name the token or the
+      // threshold and the row renders as "did something."
+      alert: {
+        select: {
+          subjectId: true,
+          subjectLabel: true,
+          metric: true,
+          direction: true,
+          threshold: true,
+          triggeredValue: true,
+        },
+      },
     },
   });
 
@@ -91,6 +104,16 @@ export default async function NotificationsPage() {
     stream: n.stream,
     callout: n.callout,
     conversationId: n.conversationId,
+    alert: n.alert
+      ? {
+          subjectId: n.alert.subjectId,
+          subjectLabel: n.alert.subjectLabel,
+          metric: n.alert.metric,
+          direction: n.alert.direction,
+          threshold: n.alert.threshold.toString(),
+          triggeredValue: n.alert.triggeredValue?.toString() ?? null,
+        }
+      : null,
   }));
   const withMocks = [
     ...dbRows,

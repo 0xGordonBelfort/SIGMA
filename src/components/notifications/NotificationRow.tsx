@@ -26,6 +26,11 @@ import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { cn, formatRelative } from "@/lib/utils";
 import type { NotificationRowData } from "@/lib/demoNotifications";
+import {
+  describeAlert,
+  type AlertDirection,
+  type AlertMetric,
+} from "@/lib/alerts";
 
 interface NotificationRowProps {
   n: NotificationRowData;
@@ -355,6 +360,42 @@ function decorate(n: NotificationRowData, viewerId: string): Decorated {
           "subscription payment failed — renew within 24h to keep your badge (your account stays active).",
         href: "/renew",
       };
+    case "PRICE_ALERT": {
+      // The alerts sweep (every 5 minutes) delivers its ONLY user-facing
+      // output through this row, and it had no case here — so a fired alert
+      // rendered through `default` as "<your own name> did something." linking
+      // to /feed, because a PRICE_ALERT is self-actored (actorId ===
+      // recipientId, like the badge-renewal row). Nothing named the token, the
+      // threshold or the value that tripped it.
+      const a = n.alert;
+      if (!a) {
+        // A row written before the relation was selected by the read paths.
+        return {
+          Icon: Bell,
+          rgb: "250,204,21",
+          summary: "— a price alert you set was triggered.",
+          href: "/feed",
+        };
+      }
+      // describeAlert is THE phrasing, so the bell and the alerts panel can
+      // never describe the same alert differently — which is what its own
+      // docblock always claimed, while having no callers at all.
+      const now =
+        a.triggeredValue !== null ? ` (now ${a.triggeredValue})` : "";
+      return {
+        Icon: Bell,
+        rgb: "250,204,21",
+        summary: `— ${describeAlert({
+          subjectLabel: a.subjectLabel,
+          metric: a.metric as AlertMetric,
+          direction: a.direction as AlertDirection,
+          threshold: a.threshold,
+        })}${now}.`,
+        // The alert's subject IS the mint, so this deep-links the token the
+        // same way TOKEN_BUY does rather than dropping the user on the feed.
+        href: `/trade-view-v2/${encodeURIComponent(a.subjectId)}`,
+      };
+    }
     default:
       return {
         Icon: Bell,

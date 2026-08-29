@@ -65,6 +65,19 @@ export async function GET(req: Request) {
       callout: {
         select: { id: true, subjectKind: true, subjectName: true },
       },
+      // PRICE_ALERT rows carry alertId and nothing else usable — without this
+      // the bell cannot name the token, the threshold or the tripped value,
+      // so the row fell through to "did something."
+      alert: {
+        select: {
+          subjectId: true,
+          subjectLabel: true,
+          metric: true,
+          direction: true,
+          threshold: true,
+          triggeredValue: true,
+        },
+      },
     },
   });
 
@@ -113,6 +126,19 @@ export async function GET(req: Request) {
             id: n.callout.id,
             subjectKind: n.callout.subjectKind,
             subjectName: n.callout.subjectName,
+          }
+        : null,
+      // Decimal → string, the same rule /api/alerts states: a float here
+      // would round a sub-cent threshold into a different number than the
+      // one the user armed.
+      alert: n.alert
+        ? {
+            subjectId: n.alert.subjectId,
+            subjectLabel: n.alert.subjectLabel,
+            metric: n.alert.metric,
+            direction: n.alert.direction,
+            threshold: n.alert.threshold.toString(),
+            triggeredValue: n.alert.triggeredValue?.toString() ?? null,
           }
         : null,
     })),

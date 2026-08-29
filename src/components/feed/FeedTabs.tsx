@@ -1009,13 +1009,19 @@ export function DiscoveryCard({
               // PRE-SALE (founder 2026-08-23): pre-sales have NO fully
               // expanded modal — the 💬 opens the SAME branched sheet the
               // pre-sale semi modal's chat drawer mounts (frat wall / the
-              // c-<mint> comments room), so timeline and modal genuinely
+              // p-<mint> comments room), so timeline and modal genuinely
               // read one room.
+              //
+              // p-, not c-. c-<mint> is the launch's TOKEN-GATED community
+              // room: it 403'd every pre-sale buyer (their purchase is
+              // escrowed, so they hold nothing) and ChatRoom silently degraded
+              // to device-local chat, which is why "one room" was never true
+              // here. See parseRoomKey in the rooms API.
               <CreatorChatSheet
                 subject={{
                   creatorHandle: item.launch.creator ?? null,
                   creatorAvatarUrl: item.launch.mockHost?.avatarUrl ?? null,
-                  commentsRoomKey: `c-${item.launch.mint}`,
+                  commentsRoomKey: `p-${item.launch.mint}`,
                   commentsRoomName: "Comments",
                   sheetTitle: item.launch.name,
                 }}

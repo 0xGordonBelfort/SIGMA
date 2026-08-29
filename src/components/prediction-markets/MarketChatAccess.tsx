@@ -13,15 +13,23 @@
 //                         when the frat is subscriberGated.
 //   creator has NO Frat → the subject's plain COMMENT section — the same
 //                         ChatRoom engine on the subject's comments key
-//                         (`m-<marketId>` for markets, `c-<mint>` for a
+//                         (`m-<marketId>` for markets, `p-<mint>` for a
 //                         pre-sale), so the timeline and the modal
 //                         read/write ONE room and stay in sync.
 //
-// Honesty: frat membership + the subscriber grant are demo/local today
-// (localStorage, the community-join key pattern) — no frats API exists yet;
-// the wall says nothing is charged. Comments persist through the chat
-// store's own layer (in-session sync across every surface that mounts the
-// key); server persistence for market comments is a separate backend step.
+// Honesty, kept current — the three claims that used to sit here were all
+// overtaken by shipped work:
+//   • The frats API EXISTS (src/app/api/frats). Frat membership on this
+//     surface is still resolved locally; the subscriber grant likewise, and
+//     the wall still says nothing is charged.
+//   • Comments ARE server-persisted, by src/app/api/rooms/[roomKey]/messages.
+//     The chat store's local layer is now the FALLBACK, not the mechanism.
+//   • A pre-sale's comments key is `p-<mint>`, not `c-<mint>`. It pointed at
+//     the launch's token-gated community room, which 403'd every pre-sale
+//     buyer — their purchase is escrowed, so they hold none of the token —
+//     and ChatRoom reads a 403 as "no backend" and drops to device-local
+//     storage. Everyone typed into their own browser and the "ONE room" above
+//     was false wherever it mattered most.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
@@ -209,10 +217,13 @@ const marketChatSubject = (m: LivePredictionCardData): CreatorChatSubject => ({
 
 function CommentsRoom({ subject }: { subject: CreatorChatSubject }) {
   // DELIBERATE: no joinGate — comments are open (the prediction grammar,
-  // founder-approved). A pre-sale's c-<mint> key shares the community
-  // room, whose OTHER mounts keep their join ritual; the comments door
-  // is simply the ungated one. Server-side rules land with the real
-  // room API.
+  // founder-approved). The server agrees now rather than only the client:
+  // the rooms API treats `m-` and `p-` keys as open to any signed-in user,
+  // which is what makes this mount honest. It used to mount a pre-sale on
+  // `c-<mint>`, the token-gated COMMUNITY room, so "the comments door is
+  // simply the ungated one" was true of this component and false of the
+  // server — everyone but the launch creator got 403 and silently wrote to
+  // their own device.
   const creator = subject.creatorHandle;
   // The community chat's cast recipe: creator voice first, then personas.
   const cast = useMemo<ChatAuthorVM[]>(() => {

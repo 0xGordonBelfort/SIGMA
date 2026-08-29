@@ -55,6 +55,19 @@ export interface NotificationRowData {
   } | null;
   /** Set for MESSAGE notifications — links to the DM thread. */
   conversationId?: string | null;
+  /** Set for PRICE_ALERT rows — the Alert that tripped. Without it the bell
+   *  had nothing to say: the row rendered through the `default` branch as
+   *  "<your own name> did something." linking to /feed, because actorId and
+   *  recipientId are both the alert's owner. Decimals cross the wire as
+   *  strings, same rule as /api/alerts. */
+  alert?: {
+    subjectId: string;
+    subjectLabel: string;
+    metric: string;
+    direction: string;
+    threshold: string;
+    triggeredValue: string | null;
+  } | null;
   /** Optional carrier for amounts/labels that mock-only types
    *  (super chat, token buy, points earned, market resolved) need
    *  to render. Real DB notifications don't set this. */

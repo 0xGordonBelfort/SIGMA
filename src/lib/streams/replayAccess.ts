@@ -36,10 +36,21 @@
 // "fix" it by calling walletHoldsSplMint from here.
 //
 // ── COMPOSITION MATCHES THE REAL GATE, WHICH IS `AND`, NOT `OR` ──
-// checkStreamAccess short-circuits ALLOW for the creator and hosts, then
-// requires EVERY enabled gate to pass in turn (access request, then token, then
-// subscriber). This mirror does the same, which is why a room carrying a token
-// gate is refused here regardless of the viewer's subscription.
+// checkStreamAccess runs a BAN lookup first, then short-circuits ALLOW for the
+// creator and hosts, then requires EVERY enabled gate to pass in turn (access
+// request, then token, then subscriber). This mirror does the same, which is
+// why a room carrying a token gate is refused here regardless of the viewer's
+// subscription.
+//
+// ⚠️ THE BAN CHECK IS PART OF THAT ORDER AND WAS MISSING FROM THE FIRST VERSION
+// OF THIS MODULE, WHICH STILL CLAIMED PARITY. Banning writes a StreamBan row
+// and deletes the StreamHost row — it does NOT revoke a CreatorSubscription or
+// a PROMOTED access request. So a banned viewer who still subscribed came back
+// entitled here and was handed the room's live .m3u8 (which LiveHero autoplays)
+// and its recording, on the two surfaces users actually load, while
+// /api/streams/[id]/token and /chat refused them. The parity claim was true of
+// the AND-vs-OR composition and false of the gate that precedes it, which is
+// exactly what let it survive review.
 //
 // Failure direction: every query degrades to "not entitled", so an infra
 // failure withholds a replay rather than publishing paid content.
@@ -96,10 +107,40 @@ export async function resolveEntitledReplays(
   const gated = rooms.filter(isGatedRoom);
   if (gated.length === 0) return entitled;
 
-  // Hosts and the creator first — free, and it is the case the flags-only gate
+  // ── BANNED FIRST, BEFORE ANY GRANT — INCLUDING THE HOST SHORT-CIRCUIT ──
+  // One batched query for the page. The creator is exempt exactly as in
+  // checkStreamAccess: they cannot be banned from their own space and a stray
+  // row must not lock them out. Co-hosts are NOT exempt there and are not here.
+  //
+  // Failure direction differs from access.ts ON PURPOSE. That function degrades
+  // OPEN when the ban table cannot be read, because refusing would take chat
+  // down for a whole room. This one only decides whether to hand over a video
+  // URL, so an unreadable ban table withholds it — losing a replay is
+  // recoverable, serving one to a banned viewer is not.
+  const banCandidates = gated.filter((s) => s.creatorId !== viewerId);
+  let bannedFrom = new Set<string>();
+  if (banCandidates.length > 0) {
+    try {
+      const bans = await prisma.streamBan.findMany({
+        where: { streamId: { in: banCandidates.map((s) => s.id) }, userId: viewerId },
+        select: { streamId: true },
+      });
+      bannedFrom = new Set(bans.map((b) => b.streamId));
+    } catch (e) {
+      console.error(
+        "[replayAccess] ban lookup failed; withholding every gated replay on " +
+          "this page rather than risking one reaching a banned viewer:",
+        e
+      );
+      bannedFrom = new Set(banCandidates.map((s) => s.id));
+    }
+  }
+
+  // Hosts and the creator next — free, and it is the case the flags-only gate
   // got most obviously wrong (a creator lost the replay of their own space).
   const remaining: ReplayGateRoom[] = [];
   for (const s of gated) {
+    if (bannedFrom.has(s.id)) continue;
     if (s.creatorId === viewerId || hostIds(s).includes(viewerId)) {
       entitled.add(s.id);
     } else {

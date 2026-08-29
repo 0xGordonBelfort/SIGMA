@@ -59,8 +59,14 @@ export const ALERT_METRICS: readonly AlertMetric[] = [
 ];
 export const ALERT_DIRECTIONS: readonly AlertDirection[] = ["ABOVE", "BELOW"];
 
-/** Human summary used by the panel row AND the notification line, so the
- *  two can never describe the same alert differently. */
+/** Human summary for one alert.
+ *
+ *  This said it was "used by the panel row AND the notification line, so the
+ *  two can never describe the same alert differently" while having NO callers
+ *  at all — the notification line did not exist (PRICE_ALERT had no case in
+ *  NotificationRow and rendered as "did something"), and the panel row builds
+ *  its own text. It is now genuinely the notification line's phrasing; the
+ *  panel row is the half still owed. */
 export function describeAlert(a: {
   subjectLabel: string;
   metric: AlertMetric;

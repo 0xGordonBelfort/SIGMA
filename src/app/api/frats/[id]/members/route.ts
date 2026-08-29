@@ -130,3 +130,73 @@ export async function PATCH(
 
   return NextResponse.json({ ok: true, frat: serializeFrat(updated) });
 }
+
+// ══════════════════════════════════════════════════════════════════════════
+//  DELETE /api/frats/[id]/members — LEAVE A FRAT YOU NEVER AGREED TO JOIN.
+// ══════════════════════════════════════════════════════════════════════════
+// Membership is created by the frat's CREATOR naming handles (POST /api/frats
+// requires at least one, and PATCH above replaces the roster wholesale). Those
+// handles are resolved to real accounts on the spot, with no invitation and no
+// acceptance — and until this route existed, the only roster mutation in the
+// codebase was the creator-only PATCH above. So being named was permanent from
+// the named person's side, and it is not cosmetic: the roster is published
+// unauthenticated on the Frats board and on /sq/<id>/profile carrying the
+// person's live display name and avatar, the frat shows up in their own chats
+// dropdown (/api/frats?mine=1 matches on membership), and a FratMember row is
+// what grants read AND write on the frat's chat room. On a launch platform
+// that is a ready-made endorsement forgery — "@trusted_trader is in this frat,
+// which is linked to $SCAM" — assembled from one authenticated request.
+//
+// This gives the named person the one thing they had no way to do: get out.
+// It removes their OWN row only; the creator's roster powers are untouched.
+//
+// ⚠️ WHAT THIS DELIBERATELY DOES NOT FIX. It is removal after the fact, not
+// consent before it. A real invite needs a PENDING state on FratMember, which
+// means a new FratRole enum value — a schema migration, and migrations are
+// blocked in this pass. Nulling `userId` at creation would have served as an
+// unbound "pending" marker with no migration, but the payouts-eligibility rule
+// (PAYOUT_MIN_VERIFIED verified teammates, re-derived from badges by userId)
+// reads those bindings, so unbinding by default would silently disqualify
+// every frat from payouts. That is a working feature, so the consent model is
+// recorded as owed rather than half-built here.
+export async function DELETE(
+  _req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return bad("UNAUTHORIZED", 401);
+  }
+
+  const rl = rateLimit(`frats:leave:${user.id}`, {
+    max: 30,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rl.ok) return rateLimited(rl.retryAfterMs);
+
+  const frat = await prisma.frat.findUnique({
+    where: { id },
+    select: { id: true, creatorId: true },
+  });
+  if (!frat) return bad("NOT_FOUND", 404);
+
+  // The creator leaving would orphan the frat: nothing else can edit the
+  // roster, link a mint, or moderate the room. Deleting the frat outright is a
+  // different decision (and there is no delete route), so refuse clearly rather
+  // than leaving an unowned shell behind.
+  if (frat.creatorId === user.id) {
+    return bad("CREATOR_CANNOT_LEAVE", 409);
+  }
+
+  // Scoped to this user's own rows, so it can only ever remove the caller.
+  const removed = await prisma.fratMember.deleteMany({
+    where: { fratId: id, userId: user.id },
+  });
+  if (removed.count === 0) return bad("NOT_A_MEMBER", 404);
+
+  return NextResponse.json({ ok: true, left: removed.count });
+}
