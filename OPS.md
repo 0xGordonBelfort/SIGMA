@@ -110,3 +110,35 @@ tail -n 40 logs/indexer.log logs/realtime.log
   (`pm2 start npm --name sigma-indexer -- run indexer`, `pm2 save`,
   `pm2 startup`). Same env rules: inject the indexer's env at process start;
   run realtime with `cwd=server/` so its dotenv finds `server/.env`.
+
+## ⛔ OPEN INFRA ITEM — no aggregate spend ceiling on the paid AI routes
+
+**Status: NOT fixed in code, and deliberately not half-built.** Recorded here so
+it is visible to whoever runs the platform, not just to whoever reads
+`src/lib/rateLimit.ts`.
+
+Three routes bill a third party per call:
+
+| route | cap today | billed to |
+|---|---|---|
+| `/api/max/chat` | 20 / 5 min / user | Anthropic |
+| `/api/streams/[id]/max-stage-chat` | 8 / 60s / user | Anthropic |
+| `/api/max/speak` | 30 / 5 min / user | ElevenLabs |
+
+Every one of those caps lives in a **per-process `Map`**. On Vercel each lambda
+instance keeps its own heap, so the effective ceiling is
+`cap × instance_count` — and instances multiply *precisely* under the
+concurrent load an abuser generates. The caps are also **per-user**, and sign-up
+is self-serve, so a pool of accounts multiplies it again. There is no
+platform-wide budget gate anywhere.
+
+**What this is not:** it is not a hole in authentication (all three require a
+session) and not a data-integrity risk. It is an unbounded *cost* exposure.
+
+**The fix is infrastructure, not code:** a shared counter (Redis/Upstash, or
+Vercel KV) behind `rateLimit()`, plus a platform-wide daily spend ceiling that
+fails closed when breached. Adding a bigger in-process number would be worse
+than useless — it would read as a fix while changing nothing about the multiple.
+
+Interim mitigations that need no code: set hard monthly spend caps in the
+Anthropic and ElevenLabs dashboards, and alert on them.

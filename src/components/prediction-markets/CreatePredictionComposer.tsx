@@ -345,6 +345,21 @@ export function CreatePredictionComposer({
           imageUrl = uploadData.publicUrl;
         }
 
+        // ⚠️ PRICE_PYTH HAS NO RESOLVE PATH IN THIS APP YET (2026-08-29).
+        // On chain, resolve() for PricePyth is permissionless — but it needs a
+        // fresh Pyth PriceUpdateV2 posted and resolve called, and NOTHING in
+        // this app does that: the only resolve UI gates itself off for these
+        // markets (ParimutuelActions computes `isHost` as
+        // `m.resolution !== Resolution.PRICE_PYTH`), and vercel.json has no
+        // prediction-escrow resolve cron. So a price market takes bets and then
+        // sits until someone resolves it by hand or the 90-day claim grace
+        // forfeits the pot.
+        //
+        // NOT blocked here: the escrow program is devnet-only, so no real funds
+        // are at stake today, and the founder may be wiring the Pyth resolver.
+        // This must NOT reach mainnet unresolved — either ship the resolver
+        // (a cron posting the price update and calling resolve) or stop
+        // offering `type === "price"` in this composer.
         const payload: CreateMarketPayload = {
           engine: "PARIMUTUEL",
           resolutionKind: type === "price" ? "PRICE_PYTH" : "LIVE_SOCIAL",
