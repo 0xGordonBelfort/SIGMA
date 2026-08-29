@@ -114,8 +114,26 @@ type RelayStepData = {
   chainId?: number;
 };
 
-const usdToMicro = (v: string | number | undefined): bigint =>
-  BigInt(Math.round(Number(v ?? 0) * 1_000_000));
+/**
+ * Relay's USD figure in micro-USD, or null when the rail did not price it.
+ *
+ * This used to be `BigInt(Math.round(Number(v ?? 0) * 1_000_000))`, which
+ * turned "the rail told us nothing" into "the rail told us zero" — a
+ * fabricated valuation, indistinguishable downstream from a measured one.
+ * It also threw on a present-but-non-numeric value, since BigInt(NaN) throws.
+ *
+ * Both now return null, and quote() refuses. That matches deBridge, which
+ * already gets this right (debridge.ts:251-255): "Refuse rather than guess:
+ * without a value for the destination we cannot tell a fair fill from a
+ * catastrophic one." Two rails, the same question, opposite answers — and the
+ * one that guessed was the one that won the comparison.
+ */
+const usdToMicro = (v: string | number | undefined): bigint | null => {
+  if (v === undefined || v === null) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return BigInt(Math.round(n * 1_000_000));
+};
 
 /**
  * Decode Relay's bare-hex instruction data, refusing anything that is not hex.
@@ -235,8 +253,21 @@ export class RelayProvider implements RouteProvider {
     const buyDecimals = outC.currency?.decimals;
     if (typeof buyDecimals !== "number") return null;
 
+    // ── AN UNPRICED LEG IS NOT A ZERO-VALUE LEG ──
+    // netMicroUsd is `out - in`, and routeIntent sorts on it descending, so a
+    // fabricated zero does not merely lose information — it moves this rail up
+    // the ranking. Measured against a realistic competing quote ($100 in,
+    // $99.10 out, net -$0.90):
+    //   both legs absent      net 0        beats it (0 > -0.90)
+    //   input leg absent      net +$99.30  beats it overwhelmingly — the route
+    //                                      appears to CREATE value out of thin
+    //                                      air, and wins every comparison
+    //   output leg absent     net -$100    loses
+    // So two of the three partial cases select the rail that knows least.
+    // Refusing costs one route on a quote the rail could not price anyway.
     const outUsdMicro = usdToMicro(outC.amountUsd);
     const inUsdMicro = usdToMicro(inC.amountUsd);
+    if (outUsdMicro === null || inUsdMicro === null) return null;
 
     // Relay deducts its fee from the OUTPUT rather than inflating the input, so
     // inRaw equals what was asked for. netMicroUsd is still (value out) minus
