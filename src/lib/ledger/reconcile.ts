@@ -229,14 +229,30 @@ export async function checkCustody(
   // unreadable, and it 503s /api/ledger/reconcile — the endpoint a monitor is
   // told to page on — whenever anyone has an order open.
   //
-  // Only states where the watcher has POSITIVELY bound a landed source
-  // transaction count. SOURCE_SUBMITTED does not: its signature may be a client
-  // claim for a transaction that never landed, and crediting that here would
-  // mask a real shortfall of exactly that size. The residual is therefore a
-  // one-tick window per order, not a 30-minute one. NEEDS_REVIEW is excluded
-  // for the same reason — it is reached precisely when the binding FAILED.
+  // ── THE TEST IS "HAS THE OUTBOUND LEG BEEN BOOKED YET", NOT "IS IT BUSY" ──
+  // A state belongs here only if BOTH are true: the watcher has POSITIVELY
+  // bound a landed source transaction, and no terminal resolution has yet
+  // debited EXTERNAL_WORLD for it. Two states qualify, and the first draft of
+  // this list got a third one wrong in the direction that matters:
+  //
+  //   • PARTIAL was included and MUST NOT BE. strandIntent resolves to PARTIAL
+  //     through INTENT_STRAND, which debits EXTERNAL_WORLD exactly like
+  //     INTENT_SETTLE — the value is already booked out. Counting it again here
+  //     added the order a SECOND time, and PARTIAL is terminal, so the
+  //     inflation never cleared: every later real shortfall on that chain was
+  //     masked by it, permanently, which is the precise failure this alarm
+  //     exists to catch.
+  //   • SOURCE_SUBMITTED is excluded because its signature may be a client
+  //     claim for a transaction that never landed; crediting it would mask a
+  //     real shortfall of exactly that size. The residual is a one-tick window
+  //     per order, not a 30-minute one.
+  //   • NEEDS_REVIEW is excluded for the same reason — it is reached precisely
+  //     when the binding FAILED.
+  //
+  // Before adding a state here, open resolveIntent and check whether its `kind`
+  // is in the branch that debits EXTERNAL_WORLD. If it is, it does not belong.
   const inFlight = await db.crossChainIntent.findMany({
-    where: { state: { in: ["BRIDGE_PENDING", "DEST_PENDING", "PARTIAL"] } },
+    where: { state: { in: ["BRIDGE_PENDING", "DEST_PENDING"] } },
     select: { sellCaip2: true, sellRaw: true, sellDecimals: true },
   });
   const escrowedByCaip2 = new Map<string, bigint>();
@@ -332,6 +348,7 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
     submitted,
     intentsSigning,
     withdrawalsSigning,
+    intentsNeedsReview,
   ] = await Promise.all([
     db.crossChainIntent.count({ where: { state: "PARTIAL" } }),
     db.crossChainIntent.count({
@@ -373,6 +390,14 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
         quoteExpiresAt: { lt: cutoff },
       },
     }),
+    // NEEDS_REVIEW holds the lock ON PURPOSE — it is reached when the source
+    // transaction's identity could not be established, so the funds' location
+    // is unknown and releasing would be a guess. That part is a documented
+    // tradeoff. Being INVISIBLE was not: these writes set no terminalAt, so
+    // unreleased_terminals cannot see them either, and every other counter
+    // enumerates states this one is not in. The lock sat in USER_LOCKED with
+    // one console.error as its only trace.
+    db.crossChainIntent.count({ where: { state: "NEEDS_REVIEW" } }),
   ]);
 
   const out: Finding[] = [];
@@ -452,6 +477,20 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
           data: { count: withdrawalsSigning },
         }
   );
+  out.push(
+    intentsNeedsReview === 0
+      ? { severity: "OK", check: "intents_needs_review", detail: "none" }
+      : {
+          severity: "WARN",
+          check: "intents_needs_review",
+          detail:
+            `${intentsNeedsReview} intent(s) in NEEDS_REVIEW — the source ` +
+            `transaction could not be identified, so the lock is held on ` +
+            `purpose and an operator has to decide. Nothing else will ever ` +
+            `move these rows.`,
+          data: { count: intentsNeedsReview },
+        }
+  );
 
   // ══════════════════════════════════════════════════════════════════════════
   //  A TERMINAL ROW WHOSE LOCK WAS NEVER RELEASED IS MONEY STUCK FOREVER.
@@ -476,6 +515,12 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
   // guessing SETTLE where the truth was REFUND would debit EXTERNAL_WORLD for a
   // transfer that never happened. An operator reads the row and decides.
   let unreleased: Array<{ intents: bigint; withdrawals: bigint }> = [];
+  // Tracked separately from the array: on a throw the array stays empty, which
+  // reads identically to "the query ran and found nothing". The first version
+  // pushed the CRITICAL "could not read" AND an OK "none" for the same check,
+  // in that order — so an operator (or any consumer scanning for the LAST
+  // finding of a check) saw a clean bill of health stapled to the alarm.
+  let unreleasedReadable = true;
   try {
     unreleased = await db.$queryRawUnsafe<Array<{ intents: bigint; withdrawals: bigint }>>(`
       select
@@ -495,10 +540,15 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
         ) as withdrawals
     `, cutoff);
   } catch (e) {
+    unreleasedReadable = false;
     out.push(unreadable("unreleased_terminals", "LedgerTransfer", e));
   }
   const stuckIntents = Number(unreleased[0]?.intents ?? 0);
   const stuckWithdrawals = Number(unreleased[0]?.withdrawals ?? 0);
+  if (!unreleasedReadable) {
+    // The CRITICAL above IS this check's finding. Do not add a second one.
+    return out;
+  }
   out.push(
     stuckIntents + stuckWithdrawals === 0
       ? { severity: "OK", check: "unreleased_terminals", detail: "none" }

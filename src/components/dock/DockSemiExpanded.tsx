@@ -6003,31 +6003,43 @@ function DockTokenSemiRedesign({
     tradeFillKey.current += 1;
     setTradeFill({ add, key: tradeFillKey.current });
   }, []);
-  const chatRoomKey = `p-${l.mint}`;
+  // ⚠️ TWO ROOMS, TWO KEYS, AND THEY WERE BRIEFLY ONE BINDING.
+  //
+  // `chatRoomKey` is the LIVE token's community chat — the gated one. It feeds
+  // the <ChatRoom> mount in the non-pre-sale branch below, whose entire
+  // server-side gate is the fact that the key starts with `c-`: the rooms API
+  // routes that prefix through checkCommunityAccessForUser, while `p-` is
+  // unconditionally open. A previous fix pointed this single binding at `p-`
+  // to unbreak PRE-SALE comments and, because both mounts read it, silently
+  // removed token gating from every live token's chat as well. The client-side
+  // wall is not a substitute: `realGateBlocked` starts false and only flips
+  // after a join POST returns 403, so the room mounts and polls unguarded.
+  //
+  // Keep them separate. If you change one, you are not changing the other.
+  const chatRoomKey = `c-${l.mint}`;
   // PRE-SALE chat follows the PREDICTION branching (founder 2026-08-23):
   // creator founds a Frat → the frat wall/live chat; no frat → the plain
   // comments room.
   //
-  // ⚠️ COMMENTS KEY IS p-<mint>, NOT THE COMMUNITY'S c-<mint>. This used to
-  // point at the launch's community room so "the modal, /c/[mint] and any
-  // timeline sheet read one room" — but that room is token-gated, and a
-  // pre-sale buyer's purchase is escrowed until graduation, so they hold
-  // nothing and the rooms API returned 403 GATE_NOT_MET to everyone except the
-  // launch creator. ChatRoom cannot distinguish 403 from "no backend" and
-  // silently switches to device-local storage, so every participant was typing
-  // into their own localStorage and no two people ever saw the same thread.
-  // The comments room is now genuinely open and genuinely shared; the gated
-  // community conversation still lives at c-<mint>.
+  // COMMENTS KEY IS p-<mint>, NOT c-<mint>. It used to be the community room,
+  // so "the modal, /c/[mint] and any timeline sheet read one room" — but that
+  // room is token-gated and a pre-sale buyer's purchase is escrowed until
+  // graduation, so they hold nothing and the rooms API returned 403
+  // GATE_NOT_MET to everyone except the launch creator. ChatRoom cannot
+  // distinguish 403 from "no backend" and silently switches to device-local
+  // storage, so every participant was typing into their own localStorage and
+  // no two people ever saw the same thread.
+  const presaleCommentsRoomKey = `p-${l.mint}`;
   const presaleFrat = useCreatorFrat(presale ? c.handle : null);
   const presaleChatSubject = useMemo<CreatorChatSubject>(
     () => ({
       creatorHandle: c.handle ?? null,
       creatorAvatarUrl: c.avatarUrl ?? null,
-      commentsRoomKey: chatRoomKey,
+      commentsRoomKey: presaleCommentsRoomKey,
       commentsRoomName: "Comments",
       sheetTitle: l.name,
     }),
-    [c.handle, c.avatarUrl, chatRoomKey, l.name]
+    [c.handle, c.avatarUrl, presaleCommentsRoomKey, l.name]
   );
   // Cast parity with /c/[mint] (CommunityPage's exact recipe): creator
   // voice first — persona avatar, NOT the token art Tv2 carries — then
@@ -6749,8 +6761,9 @@ function DockTokenSemiRedesign({
                 {chatEverOpen &&
                   (presale ? (
                     // PRE-SALE: the prediction modal's exact branching
-                    // (MarketChatAccess) — frat wall/live chat, else the
-                    // open comments room on the launch's community key.
+                    // (MarketChatAccess) — frat wall/live chat, else the OPEN
+                    // comments room (p-<mint>). Not the community key: see the
+                    // note on chatRoomKey above.
                     <CreatorChatBody subject={presaleChatSubject} />
                   ) : (
                     <ChatRoom

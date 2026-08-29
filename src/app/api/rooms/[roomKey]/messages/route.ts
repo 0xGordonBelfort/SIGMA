@@ -20,10 +20,21 @@
 //                                    (rebrand kept s-<id> chat keys)
 //   m-<marketId>   market comments → any signed-in user (DELIBERATE: open,
 //                                    per the 2026-08-23 market-chat rule)
+//   p-<mint>       pre-sale comments → any signed-in user, same rule as m-.
+//                                    NOT the same room as c-<mint>: a pre-sale
+//                                    buyer's purchase is escrowed until
+//                                    graduation, so they hold none of the token
+//                                    and the community gate refused every
+//                                    participant but the creator.
 //
-// Rooms with no server entity (demo cohort frats, fixture mints) 404 —
-// the client keeps those rooms on its demo layer, which is exactly the
-// honest split the rest of the platform uses.
+// Rooms whose kind requires a server entity (c-, sq-, s-) 404 when it does not
+// exist, and the client keeps those on its demo layer. ⚠️ THE OPEN KINDS DO
+// NOT: resolveAccess returns ok for m- and p- WITHOUT looking anything up, so
+// `m-<anything>` and `p-<anything>` accept writes from any signed-in user.
+// That is the accepted cost of an open comments door (a RoomMessage row is the
+// same size whatever the key), but it is storage nobody reaps — the header
+// used to promise a blanket 404 that was never true of m- and is not true of
+// p-, which is exactly how it would go unnoticed.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";

@@ -554,10 +554,13 @@ async function findLandedEvmTransfer(
         // Whichever row settled recorded the hash; the other one found that
         // hash, saw it was taken, gave up, and did so again on every tick
         // forever. Nothing else selects SIGNING (the request path refuses all
-        // EVM rows, and checkStuckOperations counts SUBMITTED, not SIGNING),
-        // so the user's dollars sat in USER_LOCKED with no path back and no
-        // alarm — trial balance and per-chain custody both stay correct,
-        // because the settled sibling booked the only real EXTERNAL_WORLD leg.
+        // EVM rows), and at the time checkStuckOperations counted SUBMITTED but
+        // not SIGNING, so the user's dollars sat in USER_LOCKED with no path
+        // back and no alarm — trial balance and per-chain custody both stay
+        // correct, because the settled sibling booked the only real
+        // EXTERNAL_WORLD leg. The same change added
+        // withdrawals_signing_stranded, closing the blindness half; this loop
+        // is what stops a row needing it.
         //
         // Skipping instead of surrendering is what the enumeration is for: if
         // the user really did broadcast twice there are two transfers here,

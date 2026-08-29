@@ -349,12 +349,26 @@ async function handleMarketCreated(
     },
   });
 
-  // ── PENDING -> LIVE, AND ONLY THAT DIRECTION ──
-  // Guarded so a replay cannot regress a GRADUATED (or FAILED) row. `liveAt`
-  // rides along inside the same guard, so it records the first flip rather than
-  // the most recent replay.
+  // ── PENDING/FAILED -> LIVE, AND ONLY THAT DIRECTION ──
+  // Guarded so a replay cannot regress a GRADUATED row. `liveAt` rides along
+  // inside the same guard, so it records the first flip rather than the most
+  // recent replay.
+  //
+  // ⚠️ FAILED IS INCLUDED, AND IT IS NOT A REGRESSION — IT IS THE RESCUE.
+  // FAILED is not an on-chain fact. The janitor writes it to any row that has
+  // sat PENDING for five minutes (STALE_PENDING_MS), which is a GUESS that the
+  // create never landed. This event is that guess being disproven: the market
+  // exists on chain, the creator paid gas, and trades are already indexing.
+  // When the update branch above stopped patching lifecycle fields, the only
+  // path that could correct such a row went with it — handleTrade rescues only
+  // when the row is ABSENT — so a create confirming late left a real token
+  // permanently FAILED, which every launch surface filters out and no creator
+  // can repair (metadata refuses to re-register a confirmed mint).
+  //
+  // GRADUATED and LIVE are still excluded, which is the property that guard was
+  // added for: those are on-chain facts and a replay must never walk them back.
   await prisma.tokenLaunch.updateMany({
-    where: { mint: ev.mint, status: "PENDING" },
+    where: { mint: ev.mint, status: { in: ["PENDING", "FAILED"] } },
     data: { status: "LIVE", liveAt: now },
   });
 

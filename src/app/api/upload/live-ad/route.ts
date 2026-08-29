@@ -5,6 +5,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { readUploadedFile, uploadFileToS3, s3ErrorResponse } from "@/lib/s3";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 const IMAGE_MAX_BYTES = 8 * 1024 * 1024; // 8 MB
 const VIDEO_MAX_BYTES = 64 * 1024 * 1024; // 64 MB
@@ -16,6 +17,18 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
+
+  // Gate BEFORE reading the body: each accepted request buffers up to 64 MB in
+  // the Node heap (readUploadedFile's req.formData()) and streams it into a
+  // public bucket, so an unlimited loop here is the cheapest way for one
+  // account to run up unbounded S3 storage and egress, with no cleanup path.
+  // Same cap and reasoning as /api/upload/post-media and /api/launchpad/upload,
+  // which are the OTHER 64 MB routes; these two were the ones without it.
+  const gate = rateLimit(`upload:live-ad:${user.id}`, {
+    max: 40,
+    windowMs: 10 * 60_000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   try {
     const file = await readUploadedFile(req);

@@ -180,7 +180,7 @@ export async function DELETE(
 
   const frat = await prisma.frat.findUnique({
     where: { id },
-    select: { id: true, creatorId: true },
+    select: { id: true, creatorId: true, payoutsEnabled: true },
   });
   if (!frat) return bad("NOT_FOUND", 404);
 
@@ -192,11 +192,57 @@ export async function DELETE(
     return bad("CREATOR_CANNOT_LEAVE", 409);
   }
 
-  // Scoped to this user's own rows, so it can only ever remove the caller.
+  // ── MATCH ON THE BINDING *OR* THE HANDLE ──
+  // Both roster writers store `userId: idByHandle.get(h) ?? null`, so a handle
+  // that had no account at roster-write time is published with a NULL binding —
+  // and the serializer emits the handle regardless. Matching only on userId
+  // therefore missed the exact person this route was written for: someone named
+  // before they signed up, who then gets 404 NOT_A_MEMBER and still cannot
+  // leave. The handle comparison is case-insensitive because the create route
+  // resolves handles that way.
+  //
+  // Still only ever the caller: userId equality, or a handle equal to the
+  // caller's OWN username. There is no path here to name someone else.
   const removed = await prisma.fratMember.deleteMany({
-    where: { fratId: id, userId: user.id },
+    where: {
+      fratId: id,
+      OR: [
+        { userId: user.id },
+        { userId: null, handle: { equals: user.username, mode: "insensitive" } },
+      ],
+    },
   });
   if (removed.count === 0) return bad("NOT_A_MEMBER", 404);
+
+  // ── AND THE PAYOUTS FLAG MUST NOT OUTLIVE THE ROSTER THAT EARNED IT ──
+  // PATCH re-derives PAYOUT_MIN_VERIFIED before mutating and refuses an edit
+  // that would drop a payouts frat below it. Leaving cannot be refused on those
+  // grounds — consent is the whole point of this route — so the flag is
+  // corrected instead of the departure being blocked. Without this,
+  // FratProfile keeps rendering payouts as unlocked on a roster that no longer
+  // qualifies, reading `frat.payoutsEnabled` directly.
+  if (frat.payoutsEnabled) {
+    const rows = await prisma.fratMember.findMany({
+      where: { fratId: id },
+      select: { handle: true, userId: true },
+    });
+    const ids = rows.map((r) => r.userId).filter((x): x is string => !!x);
+    const badges = await getBadgesForUsers(ids);
+    let verified = 0;
+    for (const r of rows) {
+      if (r.userId && isSyndicateEligible(badges.get(r.userId) ?? [])) {
+        verified += 1;
+      } else if (isVerifiedHandle(r.handle)) {
+        verified += 1;
+      }
+    }
+    if (verified < PAYOUT_MIN_VERIFIED || rows.length < MIN_MEMBERS) {
+      await prisma.frat.update({
+        where: { id },
+        data: { payoutsEnabled: false },
+      });
+    }
+  }
 
   return NextResponse.json({ ok: true, left: removed.count });
 }

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { Connection, VersionedTransaction } from "@solana/web3.js";
+import bs58 from "bs58";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { abandonIntent, lockExists } from "@/lib/execution/settlement";
@@ -190,6 +191,36 @@ export async function POST(
   // NEEDS_REVIEW rather than FILLED. So the binding is enforced after the
   // fact instead of before, and the lock stays held until it passes.
   if ("solanaSignature" in parsed) {
+    // ── REJECT A SIGNATURE THAT CANNOT BE ONE, AT THE DOOR ──
+    // The schema only bounds the LENGTH (64..96 chars), so any string in that
+    // range was written to sourceTxId. The watcher then failed to base58-decode
+    // it and parked the row in NEEDS_REVIEW — an absorbing state with no exit,
+    // which holds the user's whole reservation (notional + fee) in USER_LOCKED
+    // permanently. That made a self-inflicted, one-request denial of the
+    // caller's OWN balance, with nothing to undo it.
+    //
+    // Deciding it here costs one decode and leaves the row in SIGNING, where
+    // the sweeper still releases the lock the moment the blockhash dies. This
+    // does NOT make the signature trustworthy — it is still a client claim,
+    // still unbound, and the watcher's message-hash binding is still the thing
+    // that settles anything.
+    let wellFormed = false;
+    try {
+      wellFormed = bs58.decode(parsed.solanaSignature).length === 64;
+    } catch {
+      wellFormed = false;
+    }
+    if (!wellFormed) {
+      return NextResponse.json(
+        {
+          error: "MALFORMED_SIGNATURE",
+          detail:
+            "That is not a Solana transaction signature. Nothing was recorded " +
+            "and the order is still waiting to be submitted.",
+        },
+        { status: 400 }
+      );
+    }
     const claimed = await prisma.crossChainIntent.updateMany({
       where: { id, state: "SIGNING" },
       data: {
