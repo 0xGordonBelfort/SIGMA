@@ -140,23 +140,64 @@ export async function routeIntent(
   const quotes: RouteQuote[] = [];
 
   // Parallel: rails are independent and a slow one must not gate a fast one.
+  //
+  // ── THE MAPPER MUST BE TOTAL, OR THE PROVIDER'S IDENTITY IS LOST ──
+  // This used to be `async (p) => ({ id: p.id, quote: await p.quote(intent) })`.
+  // When quote() THREW, the object was never constructed, so `p.id` went with
+  // it and the rejected branch below had nothing to attribute the failure to.
+  // It hardcoded "DEBRIDGE_DLN". Two consequences, and the second is the
+  // serious one:
+  //
+  //   1. Every thrown quote was recorded against deBridge. `considered` is
+  //      persisted on the intent row, so a Relay parse error read back as a
+  //      deBridge failure — evidence pointing at the wrong rail.
+  //   2. noteFailure(id) was never called on a throw, so a rail that fails by
+  //      THROWING never trips its circuit breaker. It stayed eligible and was
+  //      re-queried on every single quote, forever. Only a rail that politely
+  //      returned null was ever breakered.
+  //
+  // Throwing is not hypothetical here: RelayProvider.quote parses the upstream
+  // body with `BigInt(outC.amount ?? "0")` (relay.ts:188) and
+  // `BigInt(inC.amount ?? …)` (relay.ts:189). fetchQuote only null-checks
+  // currencyOut.amount (relay.ts:178), so a PRESENT but unparseable value —
+  // "1.5", "1e18", anything non-integer — throws, and currencyIn.amount has no
+  // guard upstream at all.
+  //
+  // Catching inside the mapper keeps `id` attached to the failure.
+  type QuoteAttempt = {
+    id: ProviderId;
+    quote: RouteQuote | null;
+    failure?: string;
+  };
   const settled = await Promise.allSettled(
-    eligible.map(async (p) => ({ id: p.id, quote: await p.quote(intent) }))
+    eligible.map(
+      async (p): Promise<QuoteAttempt> => {
+        try {
+          return { id: p.id, quote: await p.quote(intent) };
+        } catch (e) {
+          return { id: p.id, quote: null, failure: String(e).slice(0, 200) };
+        }
+      }
+    )
   );
 
   for (const r of settled) {
     if (r.status === "rejected") {
-      considered.push({
-        provider: "DEBRIDGE_DLN",
-        netMicroUsd: null,
-        rejected: String(r.reason).slice(0, 200),
-      });
+      // Unreachable — the mapper above cannot reject. Kept as a backstop, and
+      // it deliberately records NOTHING: ProviderId has no honest "unknown"
+      // member, and inventing an attribution here is exactly the bug this
+      // block used to be.
+      console.error("[router] quote mapper rejected unexpectedly:", r.reason);
       continue;
     }
-    const { id, quote } = r.value;
+    const { id, quote, failure } = r.value;
     if (!quote) {
       noteFailure(id);
-      considered.push({ provider: id, netMicroUsd: null, rejected: "no quote" });
+      considered.push({
+        provider: id,
+        netMicroUsd: null,
+        rejected: failure ?? "no quote",
+      });
       continue;
     }
     noteSuccess(id);
