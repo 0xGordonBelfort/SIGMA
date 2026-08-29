@@ -14,7 +14,7 @@ import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import { lockForIntent, lockExists } from "@/lib/execution/settlement";
 import { solvencyBlock } from "@/lib/ledger/reconcile";
-import { caip2For, CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { caip2For, CHAINS, MONEY_CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
@@ -151,6 +151,37 @@ export async function POST(req: Request) {
         error: "USE_EXISTING_DEX",
         detail:
           "Solana targets are handled by useTokenTrade(); they are never bridged.",
+      },
+      { status: 400 }
+    );
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  THE MONEY GATE APPLIES TO BRIDGING TOO, NOT JUST THE EXIT.
+  // ══════════════════════════════════════════════════════════════════════
+  // ChainMeta.moneyEnabled's docblock names "deposits/withdrawals/bridging"
+  // as what the flag forbids, and a cross-chain buy is bridging: it debits the
+  // unified USD balance and delivers value onto targetChain. Only the picker
+  // enforced it (CrossChainBuy derives its list from MONEY_CHAINS); this route
+  // accepted any SIGMA_CHAINS value.
+  //
+  // It matters asymmetrically now that POST /api/withdrawals enforces the same
+  // gate: a disabled chain has a CLOSED EXIT, so an ungated buy could park a
+  // user's dollars on a chain they can no longer withdraw from. Refusing the
+  // buy is the value-preserving direction.
+  //
+  // NO LIVE EXPOSURE TODAY — all six chains are moneyEnabled as of 2026-08-28,
+  // so this rejects nothing until a human pulls the breaker. Refused BEFORE
+  // the idempotency lookup, before routing and long before lockForIntent, so
+  // nothing is locked and no rail order exists.
+  if (!(MONEY_CHAINS as readonly SigmaChain[]).includes(body.targetChain)) {
+    return NextResponse.json(
+      {
+        error: "CHAIN_NOT_MONEY_ENABLED",
+        chain: body.targetChain,
+        detail:
+          `Buying on ${CHAINS[body.targetChain].label} is turned off right ` +
+          `now. Nothing was charged — your balance is untouched.`,
       },
       { status: 400 }
     );
