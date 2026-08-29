@@ -253,11 +253,20 @@ const SOLANA_MAX_PAGES = 50;
 /**
  * Page cap for the REGISTRATION WALK on an address we have never checkpointed.
  *
- * This bounds a search for a boundary, NOT an amount of history to credit. See
- * checkpointNewSolanaAddress: the walk is looking for the newest signature that
- * predates the Wallet row, and nothing it reads is ever processed. Exhausting
- * the cap means we could not find that boundary, and the response is to skip
- * MORE history, never less.
+ * This bounds a search for a boundary, NOT an amount of history to credit.
+ * Exhausting the cap means we could not find that boundary, and the response is
+ * to skip MORE history, never less.
+ *
+ * ⚠️ THIS USED TO SAY "See checkpointNewSolanaAddress: the walk is looking for
+ * the newest signature that predates the Wallet row". THAT FUNCTION DOES NOT
+ * EXIST IN ANY COMMIT. There is no registration walk — the docblock WAS the
+ * implementation.
+ *
+ * That is not a documentation nit: the cold-start branch was written against
+ * the wrong signal (`!until`, "have we ever checkpointed a signature") instead
+ * of "is this the first look at this address", and every wallet's FIRST deposit
+ * was checkpointed past as pre-registration history. The branch now keys on
+ * `cursor.fresh`; see it for the full account.
  */
 const SOLANA_COLD_START_PAGES = 4;
 /** getSignatureStatuses accepts at most 256 signatures per call. */
@@ -267,7 +276,8 @@ const SOLANA_STATUS_BATCH = 256;
  * warning about at WARN level — it is almost certainly pruned history.
  *
  * This used to gate a REVERSAL. It no longer gates anything destructive (see
- * promoteSolanaRow); it only chooses how loudly we escalate. ~100k slots is
+ * promoteFinalizedSolana — the comment previously named `promoteSolanaRow`,
+ * which does not exist); it only chooses how loudly we escalate. ~100k slots is
  * roughly 11 hours at 400ms.
  */
 const SOLANA_DROP_WINDOW_SLOTS = positiveBigIntFromEnv(

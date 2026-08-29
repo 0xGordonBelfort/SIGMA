@@ -18,8 +18,14 @@
 //     on the Market account, verified in `buy`).
 //
 //   • Forced graduation: there is no instruction in this repo to
-//     finalize a launch on the creator's behalf — graduation is driven
-//     on-chain by the program's auto_finalize. `graduationSeams` is a
+//     finalize a launch on the creator's behalf.
+//     ⚠️ THIS USED TO SAY "graduation is driven on-chain by the program's
+//     auto_finalize". THERE IS NO auto_finalize. `grep -rn auto_finalize
+//     programs/` returns nothing; buy() never reads
+//     graduation_sol_threshold, so crossing it does NOTHING on chain.
+//     Graduation is three externally-signed transactions (graduate ->
+//     init_pool -> migrate) and the ONLY thing that runs them is
+//     scripts/graduation-keeper.ts. `graduationSeams` is a
 //     NON-EXECUTING STUB; the cron records intent (bondingGraduation
 //     FiredAt) but moves no funds and touches no chain until a
 //     finalize-with-authority instruction exists.

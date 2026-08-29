@@ -1421,9 +1421,10 @@ export function AudioSpaceLayout({
   // Same shape as the presale broadcaster. The full list is shipped
   // on each pin so receivers can overwrite their local array (no
   // diffing required). `setPinnedMaxResponsesAndBroadcast` is the
-  // low-level "set the array to this" function; `pinMaxResponse`
-  // and `unpinMaxResponse` are the higher-level helpers consumers
-  // tend to use.
+  // low-level "set the array to this" function. (This used to point at
+  // `pinMaxResponse` / `unpinMaxResponse` as the higher-level helpers —
+  // neither exists; the real pair is this function and
+  // setOverlayMaxResponseAndBroadcast below.)
   async function setPinnedMaxResponsesAndBroadcast(
     next: PinnedMaxResponse[]
   ) {

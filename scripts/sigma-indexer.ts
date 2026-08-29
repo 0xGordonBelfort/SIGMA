@@ -206,8 +206,14 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
 
 /** Parse a transaction's log array for Anchor `Program data:` lines,
  *  decode each base64 payload, and route the result through
- *  decodeEvent. Multiple events per tx are possible (a buy that
- *  triggers auto_finalize emits TradeEvent + Graduated). */
+ *  decodeEvent. Multiple events per tx are possible — e.g. a sniper bundle
+ *  or an atomic buy-then-sell emits two TradeEvents in one transaction,
+ *  which is why TokenTrade is keyed on (txHash, eventIndex).
+ *
+ *  ⚠️ THIS USED TO SAY "a buy that triggers auto_finalize emits TradeEvent +
+ *  Graduated". THERE IS NO auto_finalize — grep programs/ for it. A buy can
+ *  never emit Graduated, because buy() does not read the threshold at all;
+ *  Graduated comes only from the separate graduate() transaction. */
 function parseEventsFromLogs(logs: string[]): DecodedEvent[] {
   const out: DecodedEvent[] = [];
   for (const line of logs) {
