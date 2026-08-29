@@ -71,16 +71,28 @@ model User {
   //     historical follower keeps their access.
   //   - The author and those existing followers are the only readers of
   //     this account's posts. Header and counts stay public everywhere.
-  //     Enforced two ways: viewerMaySeePostsOf on the by-id surfaces
-  //     (GET /api/posts/[id], the /posts/[id] page, quote creation,
-  //     reply creation, bookmark creation) and visibleAuthorWhere as a
-  //     query filter on the list surfaces (For You, trending, the
-  //     Following feed incl. its reposts, the clips tab, quoted-post
-  //     embeds, replies on a thread, bookmarks, and the three Clip
-  //     readers, which key on Clip.authorId because postId is nullable).
-  //     Both live in src/lib/posts.ts; that file is the authority, and
-  //     this list has been wrong in BOTH directions before — verify
-  //     against the code before trusting it.
+  //     Enforced THREE ways, and they do not share an implementation —
+  //     changing one does not change the others:
+  //       1. viewerMaySeePostsOf (src/lib/posts.ts) on the by-id
+  //          surfaces: GET /api/posts/[id], the /posts/[id] page, and
+  //          quote / reply / bookmark CREATION.
+  //       2. visibleAuthorWhere (src/lib/posts.ts), a PostWhereInput, on
+  //          the Post list surfaces: For You, trending, the Following
+  //          feed incl. its reposts, the clips tab, quoted-post embeds,
+  //          replies on a thread, bookmarks.
+  //       3. Inline literals, because neither helper fits:
+  //          - the two BY-AUTHOR surfaces compute `canSeePosts` from
+  //            isOwner/viewerFollow — src/app/(app)/profile/[username]
+  //            /page.tsx and src/app/api/users/[username]/profile
+  //          - the three Clip readers each carry their own
+  //            `where: { author: { isPrivate: false } }`, because
+  //            visibleAuthorWhere returns a PostWhereInput a Clip query
+  //            cannot accept and Clip.postId is nullable —
+  //            src/app/api/clips, src/app/(app)/clips/page.tsx, and
+  //            fetchClips() in src/lib/streams/livePageData.ts
+  //     No single file is the authority. This list has been wrong in
+  //     BOTH directions before — verify against the code, and when you
+  //     change one mechanism, grep the other two.
   //   - STILL NOT enforced, deliberately recorded rather than implied:
   //     the /video page, and GET /api/notifications (whose post preview
   //     only ever reaches someone the protected account contacted
