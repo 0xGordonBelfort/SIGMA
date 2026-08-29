@@ -190,11 +190,35 @@ async function computePatch(
         // zeroed root"), so this is latent, and it would activate the moment
         // that follow-up ships.
         const LAUNCH_MODE_PRESALE_FIXED = 1;
-        if (
-          snap.launchMode === LAUNCH_MODE_PRESALE_FIXED &&
-          snap.totalContributed !== launch.raisedLamports
-        ) {
-          patch.raisedLamports = snap.totalContributed;
+        if (snap.launchMode === LAUNCH_MODE_PRESALE_FIXED) {
+          if (snap.totalContributed !== launch.raisedLamports) {
+            patch.raisedLamports = snap.totalContributed;
+          }
+        } else if (snap.realSolReserves !== launch.raisedLamports) {
+          // ── CURVE MODES (FairLaunch=0, PresaleWhitelist=2) ──
+          // The other half of the same field, and the half that had NO
+          // reconciler. handleTrade's delta could not agree with chain even in
+          // principle: lib.rs buy() emits sol_amount = sol_for_curve + fee but
+          // adds only sol_for_curve to real_sol_reserves, and sell() emits
+          // sol_amount = sol_out (fee-net) while subtracting sol_out_gross.
+          // The fee goes to the treasury in a separate transfer both ways, so
+          // the summed deltas run ABOVE chain by trade_fee_bps of cumulative
+          // volume (1.30% at the constants.rs default) and grow with churn.
+          //
+          // real_sol_reserves is not a nicety here: graduate() requires
+          // `real_sol >= config.graduation_sol_threshold` (85 SOL), and that is
+          // the exact denominator /api/terminal/board and /api/launchpad/newest
+          // divide this column by. Drift therefore fills the bar to 100% on a
+          // market graduate() still refuses.
+          //
+          // ABSOLUTE, never increment — same replay-safety argument as the
+          // PresaleFixed branch. Safe for GRADUATED rows: real_sol_reserves is
+          // written in exactly three places (create sets 0, buy adds, sell
+          // subtracts); neither graduate() nor migrate() decrements it, so a
+          // graduated launch keeps its ~85 SOL and no historical raise is
+          // zeroed. Launches with no on-chain Market account (seeds, fixtures)
+          // never reach here — the enclosing `if (acc)` skips them.
+          patch.raisedLamports = snap.realSolReserves;
         }
       }
     }

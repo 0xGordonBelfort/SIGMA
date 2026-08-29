@@ -152,9 +152,11 @@ export async function POST(
   const grossCents = grossUsd * 100;
   // computeDiscountCents is the single home of percent-vs-fixed math and
   // clamps to [0, subtotal], so a flat amount larger than the bill floors
-  // the quote at zero instead of inverting it. The confirm PATCH below runs
-  // the SAME function over the same gross — if these two ever diverge, a
-  // real payment fails verification with a 402.
+  // the quote at zero instead of inverting it. The confirm PATCH does NOT
+  // re-run it on the happy path: quotedDiscountCents reads these exact cents
+  // back off the ledger row written below and clamps them to the gross it
+  // recomputes, so the two can only diverge if the seat count moved between
+  // quote and confirm.
   const discountCents = appliedDiscount
     ? computeDiscountCents(appliedDiscount, grossCents)
     : 0;
@@ -162,18 +164,42 @@ export async function POST(
   const amountUsd = finalCents / 100;
 
   if (appliedDiscount) {
-    // Ledger at quote time, alongside the redemptionCount bump above: this
-    // is the only point on the USDC rail that knows both the code's row id
-    // and the cents it took off (the confirm PATCH looks the code up
-    // leniently and by design cannot re-establish that identity). Defensive
-    // by contract, plus .catch so a ledger failure can never block a quote.
-    await recordDiscountRedemption({
+    // Ledger at quote time, alongside the redemptionCount bump above: this is
+    // the only point on the USDC rail that knows both the code's row id and
+    // the cents it took off, and it is the confirm PATCH's ONLY proof that
+    // this quote was ever issued (quotedDiscountCents below). That makes the
+    // row a precondition of the quote, not a reporting side effect.
+    //
+    // "unavailable" (table not provisioned) is fine: the confirm cannot read
+    // the ledger either, so it degrades to re-resolving the code under the
+    // full active/expiry/cap checks and this payer is not stranded.
+    // "failed" is NOT fine: the confirm WOULD read the ledger, find nothing,
+    // and verify at the gross — 402-ing USDC that had already moved. Refuse
+    // the quote instead. Nothing has been paid at this point, so this costs a
+    // retry, never the customer's money.
+    const ledger = await recordDiscountRedemption({
       codeId: appliedDiscount.id,
       userId: user.id,
       orgSlug: slug,
       amountOffCents: discountCents,
       channel: "usdc",
-    }).catch(() => {});
+    }).catch(() => "failed" as const);
+    if (ledger === "failed") {
+      console.error(
+        `[orgs/checkout/usdc] discount ${appliedDiscount.code} was consumed ` +
+          `(redemptionCount already bumped) but its ledger row could not be ` +
+          `written for org ${slug} — quote refused. The redemption is burned ` +
+          `and may need a manual credit.`
+      );
+      return NextResponse.json(
+        {
+          error: "DISCOUNT_UNAVAILABLE",
+          detail:
+            "We couldn't apply that discount just now — please try again.",
+        },
+        { status: 503 }
+      );
+    }
   }
 
   return NextResponse.json({
@@ -199,27 +225,53 @@ export async function POST(
   });
 }
 
+// How long a ledgered quote stays honourable. The client's init->confirm gap
+// is seconds: OrgDashboard.payWithUsdc PATCHes from the same async function
+// that POSTed the init, immediately after signAndSendTransaction resolves, and
+// the signed transaction's blockhash expires within a couple of minutes. 24h
+// is slack for a user who stalls at the wallet prompt, and still nowhere near
+// the renewal a month later that this must not reach.
+const QUOTE_TTL_MS = 24 * 60 * 60 * 1000;
+
 /**
  * Cents off the gross that the confirm PATCH is allowed to honour for `code`.
  *
  * EVIDENCE FIRST. The init POST ledgers a DiscountRedemption row carrying the
- * exact cents it took off, so the quote it issued is replayable here — and
- * that row is the only proof a quote was ever issued at all. Re-deriving the
- * discount from the code row alone (what this used to do) let an owner skip
- * the init POST entirely and PATCH a deactivated / expired / capped code
- * straight into the verification bar, with no redemption bump and no ledger
- * trace: a lapsed 100%-off partner code would have renewed the org forever
- * for pennies. Reading the ledgered cents also survives a code whose config
- * was edited during the minutes the on-chain leg takes.
+ * exact cents it took off, and now refuses to quote a discount it could not
+ * ledger — so that row is the only proof a quote was ever issued. A
+ * `channel: "usdc"` row is written in exactly ONE place (the init POST above)
+ * and only after resolveDiscountCode's active/expiry/global-cap/per-user-cap
+ * checks AND the atomic bumpDiscountRedemption, so a row is unforgeable proof
+ * of a fully validated quote. Reading its cents back also survives a code
+ * whose config is edited during the minutes the on-chain leg takes.
  *
- * No ledger row — the init write is fire-and-forget, and the table may not be
- * provisioned — falls back to re-resolving under the FULL active/expiry/cap
- * checks, so an honest payer with a still-valid code is never stranded. The
- * userId is deliberately NOT passed there: init already consumed this user's
- * per-user allowance, and re-counting it would reject the very payment it
- * quoted. Anything unresolvable yields 0, i.e. verification at the gross —
- * the safe direction, since verifyUsdcPayment passes on delta >= expected, so
- * an over-estimate 402s a payment instead of under-charging one.
+ * Two things this must NOT do, both of which it did:
+ *  1. Honour a row from an EARLIER checkout. The row cannot be marked spent —
+ *     there is no column for it — so it is bounded in time instead: only a row
+ *     younger than QUOTE_TTL_MS counts. Unbounded, the where-clause
+ *     (codeId, userId, orgSlug, channel) is stable across months, so the first
+ *     discounted checkout an owner ever made kept paying out on every renewal
+ *     PATCH afterwards, with no redemption bump and no expiry/cap re-check.
+ *  2. Re-derive the discount when the ledger is READABLE and empty. That is
+ *     the ledger stating no quote was issued — an owner who skipped the init
+ *     POST — and re-resolving there handed out a discount with no
+ *     redemptionCount bump, no per-user accounting (maxPerUser is counted FROM
+ *     this very table, so an owner who never inits never accrues a count) and
+ *     no ledger trace: an unlimited code whatever its caps said. Yield 0.
+ *
+ * The re-resolve fallback survives for exactly one state: the ledger table is
+ * not provisioned (isDiscountSchemaMissing), where nobody can have a row and
+ * "empty" means nothing. It runs the FULL active/expiry/global-cap checks
+ * there; the per-user cap is unknowable in that state by construction, since
+ * countUserRedemptions reads the same absent table and returns null. A genuine
+ * DB failure still throws (a 500 the client can safely re-PATCH with the same
+ * txHash).
+ *
+ * FAILURE DIRECTION: every unresolved case yields 0, i.e. verification at the
+ * gross, and verifyUsdcPayment passes on delta >= expected — so an
+ * over-estimate 402s a payment rather than under-charging one. The single way
+ * that could strand an honest payer is a quote issued with no ledger row,
+ * which is why the init POST now refuses to issue one.
  */
 async function quotedDiscountCents(args: {
   code: string;
@@ -233,28 +285,40 @@ async function quotedDiscountCents(args: {
   const row = await findDiscountCodeIdByText(code);
   if (!row) return 0;
 
+  let ledgerReadable = true;
+  let ledgered: { amountOffCents: number } | null = null;
   try {
-    const ledgered = await prisma.discountRedemption.findFirst({
+    ledgered = await prisma.discountRedemption.findFirst({
       where: {
         codeId: row.id,
         userId: args.userId,
         orgSlug: args.orgSlug,
         channel: "usdc",
+        // The row carries no "spent" flag, so age is what stops last month's
+        // quote from paying for this month's renewal.
+        createdAt: { gte: new Date(Date.now() - QUOTE_TTL_MS) },
       },
       orderBy: { createdAt: "desc" },
       select: { amountOffCents: true },
     });
-    if (ledgered) {
-      // Clamped rather than recomputed — the seat count may have moved since
-      // the quote, and a discount larger than the bill floors it at zero.
-      return Math.min(Math.max(0, ledgered.amountOffCents), args.grossCents);
-    }
   } catch (err) {
     // Only a not-yet-provisioned ledger degrades to the re-resolve path. A
     // genuine DB failure still throws (a 500 the client can safely re-PATCH
     // with the same txHash) — guessing a discount off a broken connection is
     // how you 402 real money.
     if (!isDiscountSchemaMissing(err)) throw err;
+    ledgerReadable = false;
+  }
+
+  if (ledgerReadable) {
+    // Clamped rather than recomputed — the seat count may have moved since
+    // the quote, and a discount larger than the bill floors it at zero.
+    if (ledgered) {
+      return Math.min(Math.max(0, ledgered.amountOffCents), args.grossCents);
+    }
+    // Readable and empty: no quote was issued for this (code, user, org) pair
+    // inside the window, so there is nothing to honour. Verify at the gross.
+    return 0;
   }
 
   const resolved = await resolveDiscountCode(code);

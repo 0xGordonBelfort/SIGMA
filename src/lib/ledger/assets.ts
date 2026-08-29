@@ -157,6 +157,23 @@ export function assetFor(chain: SigmaChain): StableAsset {
  *
  * Monitor fill rates per chain. If Robinhood fills start failing, flipping this
  * back to false is the correct circuit breaker, and it is one line.
+ *
+ * ── IT DOES NOT READ asset.canonical, AND THAT IS ON PURPOSE ──
+ * Two different questions. `canonical` asks "is this token redeemable 1:1 with
+ * its issuer" — a DEPEG axis. This asks "can value leave this chain fast enough
+ * to back a spendable balance" — a LIQUIDITY axis. Robinhood USDG is
+ * canonical:false and fast-exit (DLN, verified live both directions); the two
+ * answers are independent, and deriving one from the other would hold a chain
+ * for a reason that is not the reason.
+ *
+ * canonical is not unused: /api/ledger/custody returns it per chain,
+ * WithdrawModal renders it as the "not Circle-issued USDC" warning before the
+ * user commits, and verify-chain-money-readiness prints it with the riskNote.
+ * Wiring it in here instead would flip bsc and robinhood — both depositsWatched
+ * and moneyEnabled — to non-promoting, stranding every BNB and Robinhood
+ * deposit in USER_PENDING with no release path short of a redeploy. That is a
+ * product decision about which chains may back spendable balance, not a code
+ * cleanup: make it here, one chain at a time, and say who decided.
  */
 export function isFastWithdraw(_chain: SigmaChain): boolean {
   // All four chains are DLN-routable in both directions today. Kept as a

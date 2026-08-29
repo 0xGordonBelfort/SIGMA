@@ -294,9 +294,25 @@ export function computeDiscountCents(
 }
 
 /**
- * Append to the redemption ledger. Fire-and-forget by design: this is a
- * reporting row, so a failure here (including the table not existing yet)
- * must never fail a checkout the customer already paid for.
+ * Outcome of a ledger append.
+ *   "recorded"    — the row exists.
+ *   "unavailable" — the DiscountRedemption table isn't provisioned (P2021 /
+ *                   P2022 / P1014). Nothing can be written AND nothing can be
+ *                   read back, so a reader must degrade rather than conclude
+ *                   "no quote was issued".
+ *   "failed"      — the table exists and the write still failed. A reader WILL
+ *                   see "no row" and be right to read it as "no quote".
+ */
+export type RedemptionLedgerResult = "recorded" | "unavailable" | "failed";
+
+/**
+ * Append to the redemption ledger. Still never throws — the counter must not
+ * 500 a checkout — but it now REPORTS what happened, because on the USDC rail
+ * this row is the confirm PATCH's only evidence that a quote was issued
+ * (orgs/[slug]/checkout/usdc/route.ts, quotedDiscountCents). A caller that has
+ * not yet taken any money can refuse to hand out a discount it could not
+ * record; the Stripe caller, whose customer already holds a payable session by
+ * the time this runs, ignores the result exactly as before.
  */
 export async function recordDiscountRedemption(input: {
   codeId: string;
@@ -304,7 +320,7 @@ export async function recordDiscountRedemption(input: {
   orgSlug?: string | null;
   amountOffCents: number;
   channel: "stripe" | "usdc";
-}): Promise<void> {
+}): Promise<RedemptionLedgerResult> {
   try {
     await prisma.discountRedemption.create({
       data: {
@@ -315,11 +331,13 @@ export async function recordDiscountRedemption(input: {
         channel: input.channel,
       },
     });
+    return "recorded";
   } catch (err) {
     console.error(
       "[discounts] redemption ledger write failed:",
       err instanceof Error ? err.message : err
     );
+    return isDiscountSchemaMissing(err) ? "unavailable" : "failed";
   }
 }
 

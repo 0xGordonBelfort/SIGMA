@@ -55,6 +55,7 @@ import {
   creditDepositPending,
   finalizeDeposit,
   reverseDeposit,
+  DepositReversalShortfallError,
   type DepositObservation,
 } from "../src/lib/ledger/deposits";
 import { assetFor, isFastWithdraw } from "../src/lib/ledger/assets";
@@ -1157,9 +1158,34 @@ async function rewindForReorg(
  * is `[trustedBlock + 1, ∞)`: the same set, by construction. Do not change one
  * of these two without changing the other.
  *
- * reverseDeposit THROWS if a reversal cannot be posted; that propagates on
- * purpose. A reversal we could not apply must not be followed by a cursor write
- * that says we handled the reorg.
+ * ── EVERY ROW IS ATTEMPTED; A FAILED CLAWBACK STILL STOPS THE TICK ──
+ * These are two separate rules and the file used to get the first one wrong.
+ *
+ * 1. One un-clawable deposit used to abort the sweep at whatever position the
+ *    planner happened to return it in, leaving every later orphaned deposit
+ *    credited — and, if already promoted, spendable — so the shortfall GREW
+ *    with each retry. Each row is now isolated: the already-spent case is
+ *    logged with its naturalKey and the sweep continues.
+ *
+ * 2. If ANY row could not be reversed this function still throws, so
+ *    rewindForReorg never reaches its cursor write. That is deliberate and it
+ *    is the cheap direction: the cursor is FROZEN, not advanced, so the chain
+ *    stops crediting and promoting until an operator settles the shortfall and
+ *    every deposit in the gap is scanned once it moves. Nothing is lost, only
+ *    delayed. (Long stalls can outrun a public RPC's log retention — that is
+ *    the reason to treat the error log as a page, not a reason to continue.)
+ *
+ *    ⚠️ DO NOT "FIX" THIS INTO A CONTINUE. postTransfer writes NOTHING when it
+ *    refuses (see PostResult.insufficient_funds), so an un-clawed deposit is
+ *    still POSTED, and `index` is viem's block-scoped `log.logIndex` — a
+ *    reorged tx re-mined at a different position re-scans under a DIFFERENT
+ *    naturalKey and gets credited a SECOND time, doubling the loss for the one
+ *    user who is already short. The stall costs a wait; rewinding costs money.
+ *
+ * Only DepositReversalShortfallError is isolated. Every other error — a dropped
+ * connection, a serialization failure — is transient and propagates untouched,
+ * because retrying those DOES work and swallowing one would let the cursor
+ * write claim a reorg was handled when rows are still un-reversed.
  */
 async function reverseFromBlock(chain: SigmaChain, trustedBlock: bigint) {
   const prefix = `dep:${caip2For(chain)}:%`;
@@ -1173,19 +1199,48 @@ async function reverseFromBlock(chain: SigmaChain, trustedBlock: bigint) {
        AND "naturalKey" LIKE ${prefix}
        AND ("metadata"->>'blockNumber')::numeric > ${trustedBlock.toString()}::numeric;`;
 
+  let unclawable = 0;
   for (const r of rows) {
     const m = r.metadata;
     // Only chain/txId/index are needed — the compensating entries are mirrored
     // from the original transfer. An earlier version looked up a userId via
     // metadata->>'to', a field creditDepositPending never writes; it always
     // resolved to null and was never used anyway.
-    await reverseDeposit(
-      { chain, txId: String(m.txId), index: Number(m.index) },
-      `reorg on ${chain} above block ${trustedBlock}`
-    );
+    try {
+      await reverseDeposit(
+        { chain, txId: String(m.txId), index: Number(m.index) },
+        `reorg on ${chain} above block ${trustedBlock}`
+      );
+    } catch (e) {
+      // ONLY the already-spent case is isolated — see rule 2 in the docblock.
+      if (!(e instanceof DepositReversalShortfallError)) throw e;
+      unclawable++;
+      console.error(
+        `[${chain}] reorg: CANNOT claw back ${e.naturalKey} — the funds are ` +
+          `already spent (account ${e.accountId}). Continuing the sweep so one ` +
+          `un-clawable deposit does not leave the others credited too. This is ` +
+          `a REAL SHORTFALL: the credit is still POSTED, the custody ` +
+          `reconciler will report ledger above on-chain for ${chain}, and it ` +
+          `needs manual settlement.`
+      );
+    }
   }
   if (rows.length) {
-    console.warn(`[${chain}] reorg: reversed ${rows.length} deposit(s)`);
+    console.warn(
+      `[${chain}] reorg: reversed ${rows.length - unclawable} of ` +
+        `${rows.length} deposit(s)`
+    );
+  }
+  if (unclawable > 0) {
+    // Deliberate: the cursor must not be rewound while any orphaned deposit is
+    // still credited. This chain stops crediting and promoting until a human
+    // settles it — a wait, not a loss. See rule 2 in the docblock.
+    throw new Error(
+      `[${chain}] reorg above block ${trustedBlock}: ${unclawable} deposit(s) ` +
+        `could not be clawed back because the funds are already spent. The ` +
+        `cursor is NOT being rewound, so this chain will retry every tick and ` +
+        `credit nothing new until the shortfall is settled by hand.`
+    );
   }
 }
 

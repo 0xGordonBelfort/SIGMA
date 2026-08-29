@@ -47,7 +47,15 @@ export type DepositObservation = {
   txId: string;
   /** EVM log index, or Solana instruction index. Distinguishes several
    *  transfers in ONE transaction — without it, a batched payout that pays the
-   *  same user twice is collapsed into a single credit. */
+   *  same user twice is collapsed into a single credit.
+   *
+   *  ⚠️ ON EVM THIS IS BLOCK-SCOPED, NOT TX-SCOPED. It is viem's `log.logIndex`
+   *  ("Index of this log within its block"), so the SAME transaction re-mined
+   *  at a different position after a reorg produces a DIFFERENT naturalKey.
+   *  Harmless on the normal reorg path — the old credit is marked REVERSED and
+   *  the re-scan posts one new credit — but it is why a re-scan must never run
+   *  over a deposit whose reversal was REFUSED: that credit is still POSTED and
+   *  the new key would credit it twice. See reverseFromBlock. */
   index: number;
   /** Raw token units as they appear on chain, BEFORE decimal conversion. */
   rawAmount: bigint;
@@ -236,6 +244,32 @@ export async function finalizeDeposit(
 }
 
 /**
+ * A reversal the ledger REFUSED because the money is already gone.
+ *
+ * Distinct from every other failure reverseDeposit can produce — a dropped
+ * connection, a serialization failure, a timeout — because it is PERMANENT for
+ * as long as the balance stays spent: retrying it this tick or next tick posts
+ * the same rejected transfer. Callers use that distinction to finish a reorg
+ * sweep instead of abandoning it at the first un-clawable row, WITHOUT
+ * swallowing anything else. See reverseFromBlock in
+ * scripts/usdc-deposit-watcher.ts.
+ *
+ * It is not a licence to proceed as though the reorg were handled: postTransfer
+ * wrote nothing, so the credit is still POSTED, the user still has the money,
+ * and the shortfall is real.
+ */
+export class DepositReversalShortfallError extends Error {
+  readonly naturalKey: string;
+  readonly accountId: string;
+  constructor(naturalKey: string, accountId: string, message: string) {
+    super(message);
+    this.name = "DepositReversalShortfallError";
+    this.naturalKey = naturalKey;
+    this.accountId = accountId;
+  }
+}
+
+/**
  * Undo a deposit that a reorg removed from the canonical chain.
  *
  * Reverses the FINALIZE first, then the PENDING credit. Order matters: undoing
@@ -322,8 +356,12 @@ export async function reverseDeposit(
   if (result.status === "insufficient_funds") {
     // The user has already spent funds this reversal needs to claw back. This
     // is a genuine shortfall and the platform is carrying it — it must page a
-    // human, not be swallowed.
-    throw new Error(
+    // human, not be swallowed. Typed rather than a bare Error so the reorg
+    // sweep can tell THIS (permanent until the balance is settled) apart from a
+    // transport failure it should retry; the message is unchanged.
+    throw new DepositReversalShortfallError(
+      naturalKey,
+      result.accountId,
       `ledger: cannot reverse ${naturalKey} — account ${result.accountId} ` +
         `would go negative. The user has already spent reorged-away funds; ` +
         `this is a real loss and needs manual settlement. Reason: ${reason}`

@@ -154,6 +154,11 @@ interface TradeEvent {
   tokenDelta: bigint;
   virtualSol: bigint;
   virtualToken: bigint;
+  /** Market.real_sol_reserves AFTER this fill — the absolute on-chain raise,
+   *  and the exact quantity graduate() tests against GRADUATION_SOL_THRESHOLD.
+   *  null ONLY when the emitted struct is shorter than the current TradeEvent
+   *  (an older deployed build); callers fall back to the fee-gross deltas. */
+  realSolReserves: bigint | null;
 }
 
 interface GraduatedEvent {
@@ -179,7 +184,14 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
   }
   if (eqDisc(buf, EVENT_TRADE)) {
     // mint(32) + trader(32) + is_buy(1) + sol_delta(8) + token_delta(8)
-    // + virtual_sol(8) + virtual_token(8) = 97 bytes after disc
+    // + virtual_sol(8) + virtual_token(8) = 97 bytes after disc, then
+    // real_sol_reserves(8) at offset 105 = 105 bytes after disc in total.
+    //
+    // ⚠️ THE 97-BYTE GUARD IS DELIBERATELY NOT RAISED TO 105. Returning null
+    // is how this decoder says "not our event", so tightening the guard would
+    // make a shorter deployed struct drop EVERY trade, silently and totally.
+    // Reading the tail conditionally degrades to the old fee-gross delta path
+    // instead — see handleTrade.
     if (buf.length < 8 + 97) return null;
     return {
       kind: "trade",
@@ -190,6 +202,7 @@ function decodeEvent(buf: Buffer): DecodedEvent | null {
       tokenDelta: readU64LE(buf, 81),
       virtualSol: readU64LE(buf, 89),
       virtualToken: readU64LE(buf, 97),
+      realSolReserves: buf.length >= 8 + 105 ? readU64LE(buf, 105) : null,
     };
   }
   if (eqDisc(buf, EVENT_GRADUATED)) {
@@ -469,11 +482,32 @@ async function handleTrade(
       data: {
         virtualSolLamports: ev.virtualSol,
         virtualTokenRaw: ev.virtualToken,
-        raisedLamports: ev.isBuy
-          ? // Buy adds to the raise total; we increment.
-            { increment: ev.solDelta }
-          : // Sell decreases it.
-            { decrement: ev.solDelta },
+        // ── ABSOLUTE FROM CHAIN, NOT A SUM OF EVENT LEGS ──
+        // TradeEvent.sol_amount is fee-GROSS on a buy (lib.rs buy() emits
+        // sol_for_curve + fee) and fee-NET on a sell (it emits sol_out), while
+        // real_sol_reserves moves by the fee-NET amount in BOTH directions —
+        // the fee is a separate transfer to the treasury and never enters the
+        // reserves. So a +=/-= of sol_amount leaves the fee behind on every
+        // fill and runs ABOVE chain by trade_fee_bps of cumulative volume,
+        // growing with churn rather than with the raise. That number is a
+        // graduation bar (board + launchpad/newest divide it by 85 SOL, the
+        // same GRADUATION_SOL_THRESHOLD graduate() tests real_sol_reserves
+        // against), so the drift shows a full curve on a market graduate()
+        // still rejects. The event carries the real figure; use it.
+        //
+        // Only FairLaunch and PresaleWhitelist can reach here: lib.rs buy()
+        // returns inside its PresaleFixed branch after emitting
+        // PresaleContributed, so a fixed-raise presale emits no TradeEvent and
+        // this can never fight aggregateSweep's total_contributed write.
+        //
+        // Fallback keeps the old delta for an event too short to carry the
+        // field — never worse than today.
+        raisedLamports:
+          ev.realSolReserves !== null
+            ? ev.realSolReserves
+            : ev.isBuy
+              ? { increment: ev.solDelta }
+              : { decrement: ev.solDelta },
         circulatingRaw: ev.isBuy
           ? { increment: ev.tokenDelta }
           : { decrement: ev.tokenDelta },
