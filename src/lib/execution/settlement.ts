@@ -282,6 +282,16 @@ export async function resolveIntent(
   },
   db: Db = sharedPrisma
 ): Promise<ResolveOutcome> {
+  // ── (0) ANYTHING THAT CAN THROW RESOLVES BEFORE THE ROW IS TOUCHED ──
+  // The flip commits on its own and the ledger post is a separate transaction,
+  // so a throw in between leaves a TERMINAL intent whose lock was never
+  // released — the user's notional and fee sit in USER_LOCKED with nothing able
+  // to re-select the row. sellChainOf() throws on a caip2 it cannot resolve and
+  // used to run only at leg-construction time, well after the flip. Resolving
+  // it up front makes that a clean refusal on an untouched row. See the sibling
+  // note in withdrawalSettlement.resolveWithdrawal.
+  sellChainOf(intent);
+
   // (1) Win the state flip, or stop.
   const flipped = await db.crossChainIntent.updateMany({
     where: { id: intent.id, state: { in: args.expect } },

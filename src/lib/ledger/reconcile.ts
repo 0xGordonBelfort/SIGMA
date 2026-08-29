@@ -48,6 +48,7 @@ import { PrismaClient } from "@prisma/client";
 import { prisma as sharedPrisma } from "@/lib/prisma";
 import { assetFor } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
+import { spentMicroUsd } from "@/lib/execution/settlement";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
@@ -211,6 +212,41 @@ export async function checkCustody(
   }
   const wallets = await db.wallet.findMany({ select: { caip2: true, address: true } });
 
+  // ══════════════════════════════════════════════════════════════════════════
+  //  VALUE IN THE RAIL'S ESCROW IS NEITHER IN THE WALLET NOR BOOKED OUT YET.
+  // ══════════════════════════════════════════════════════════════════════════
+  // A cross-chain order's stablecoin physically leaves the user's wallet when
+  // the SOURCE transaction lands, into a DLN/Relay escrow account that is not a
+  // Wallet row. The outbound EXTERNAL_WORLD leg is only posted at SETTLE time,
+  // when the rail reports a terminal outcome. So between those two moments the
+  // on-chain read is short by the whole order while the believed figure is
+  // unchanged — and with CUSTODY_EPSILON at $0.01 against a $2 order minimum,
+  // EVERY order tripped a CRITICAL SHORTFALL for its entire bridging phase,
+  // which this file itself treats as normal for up to 30 minutes.
+  //
+  // That is not a benign false positive. This alarm is defined to mean a double
+  // credit, a missed reversal, or theft; firing it on the happy path makes it
+  // unreadable, and it 503s /api/ledger/reconcile — the endpoint a monitor is
+  // told to page on — whenever anyone has an order open.
+  //
+  // Only states where the watcher has POSITIVELY bound a landed source
+  // transaction count. SOURCE_SUBMITTED does not: its signature may be a client
+  // claim for a transaction that never landed, and crediting that here would
+  // mask a real shortfall of exactly that size. The residual is therefore a
+  // one-tick window per order, not a 30-minute one. NEEDS_REVIEW is excluded
+  // for the same reason — it is reached precisely when the binding FAILED.
+  const inFlight = await db.crossChainIntent.findMany({
+    where: { state: { in: ["BRIDGE_PENDING", "DEST_PENDING", "PARTIAL"] } },
+    select: { sellCaip2: true, sellRaw: true, sellDecimals: true },
+  });
+  const escrowedByCaip2 = new Map<string, bigint>();
+  for (const i of inFlight) {
+    escrowedByCaip2.set(
+      i.sellCaip2,
+      (escrowedByCaip2.get(i.sellCaip2) ?? 0n) + spentMicroUsd(i)
+    );
+  }
+
   const out: Finding[] = [];
   for (const row of believed) {
     const chain = chainForCaip2(row.caip2);
@@ -237,11 +273,15 @@ export async function checkCustody(
       continue;
     }
     const believedMicro = row.custody_micro_usd;
-    const divergence = actual - believedMicro;
+    // In-flight value is gone from the wallet and not yet booked out, so it is
+    // counted as still held. Anything short BEYOND it is a real divergence.
+    const escrowed = escrowedByCaip2.get(row.caip2) ?? 0n;
+    const divergence = actual + escrowed - believedMicro;
     const asset = assetFor(chain);
     const base = {
       believed_micro_usd: believedMicro.toString(),
       actual_micro_usd: actual.toString(),
+      in_flight_micro_usd: escrowed.toString(),
       divergence_micro_usd: divergence.toString(),
       addresses: addresses.length,
     };
@@ -253,7 +293,11 @@ export async function checkCustody(
         detail:
           `SHORTFALL of ${-divergence} µUSD in ${asset.symbol} on ${chain}: the ` +
           `ledger claims ${believedMicro} but the deposit addresses hold ` +
-          `${actual}. We owe more than we hold. Withdrawals are halted.`,
+          `${actual}${escrowed > 0n ? ` plus ${escrowed} in flight` : ""}. We ` +
+          `owe more than we hold. This does NOT halt withdrawals by itself — ` +
+          `checkCustody is deliberately not in solvencyBlock (an RPC outage ` +
+          `must not stop payouts), so the money paths stay open and an ` +
+          `operator has to act.`,
         data: base,
       });
     } else if (divergence > CUSTODY_EPSILON_MICRO_USD) {
@@ -406,6 +450,67 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
             `chain, or a duplicate whose transfer a sibling row owns). The ` +
             `lock is held and nothing else selects this state.`,
           data: { count: withdrawalsSigning },
+        }
+  );
+
+  // ══════════════════════════════════════════════════════════════════════════
+  //  A TERMINAL ROW WHOSE LOCK WAS NEVER RELEASED IS MONEY STUCK FOREVER.
+  // ══════════════════════════════════════════════════════════════════════════
+  // resolveIntent and resolveWithdrawal commit the guarded state flip as one
+  // transaction and post the ledger legs as another — postTransfer takes no
+  // `db`, so they CANNOT be enrolled together. A throw in between (a write
+  // conflict exhausted on the deliberately unsharded EXTERNAL_WORLD row, a pool
+  // drop, the 10s interactive-transaction timeout) leaves the row terminal with
+  // the balance still in USER_LOCKED.
+  //
+  // Nothing recovers it and nothing else notices: the watcher swallows the
+  // throw per row, every sweep query selects non-terminal states, trial balance
+  // stays 0 because the money is still on the books, and checkBalanceDrift is
+  // clean. One console.error was the entire trace.
+  //
+  // The invariant is exact rather than heuristic: every release shares ONE
+  // idempotency key per row (`unlock:<id>` / `wunlock:<id>`, stated in both
+  // settlement headers), so "the lock transfer exists and the release transfer
+  // does not" is precisely this failure. Deliberately NOT auto-repaired here:
+  // re-posting means choosing which legs the release should have had, and
+  // guessing SETTLE where the truth was REFUND would debit EXTERNAL_WORLD for a
+  // transfer that never happened. An operator reads the row and decides.
+  let unreleased: Array<{ intents: bigint; withdrawals: bigint }> = [];
+  try {
+    unreleased = await db.$queryRawUnsafe<Array<{ intents: bigint; withdrawals: bigint }>>(`
+      select
+        (select count(*) from "CrossChainIntent" i
+           where i."terminalAt" is not null and i."terminalAt" < $1
+             and exists (select 1 from "LedgerTransfer" t
+                          where t."idempotencyKey" = 'lock:' || i.id)
+             and not exists (select 1 from "LedgerTransfer" t
+                              where t."idempotencyKey" = 'unlock:' || i.id)
+        ) as intents,
+        (select count(*) from "Withdrawal" w
+           where w."terminalAt" is not null and w."terminalAt" < $1
+             and exists (select 1 from "LedgerTransfer" t
+                          where t."idempotencyKey" = 'wlock:' || w.id)
+             and not exists (select 1 from "LedgerTransfer" t
+                              where t."idempotencyKey" = 'wunlock:' || w.id)
+        ) as withdrawals
+    `, cutoff);
+  } catch (e) {
+    out.push(unreadable("unreleased_terminals", "LedgerTransfer", e));
+  }
+  const stuckIntents = Number(unreleased[0]?.intents ?? 0);
+  const stuckWithdrawals = Number(unreleased[0]?.withdrawals ?? 0);
+  out.push(
+    stuckIntents + stuckWithdrawals === 0
+      ? { severity: "OK", check: "unreleased_terminals", detail: "none" }
+      : {
+          severity: "WARN",
+          check: "unreleased_terminals",
+          detail:
+            `${stuckIntents} intent(s) and ${stuckWithdrawals} withdrawal(s) ` +
+            `reached a terminal state but their lock was never released — the ` +
+            `state flip committed and the ledger post did not. The balance is ` +
+            `stuck in USER_LOCKED and no sweep will re-select these rows.`,
+          data: { intents: stuckIntents, withdrawals: stuckWithdrawals },
         }
   );
   return out;

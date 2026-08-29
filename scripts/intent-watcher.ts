@@ -236,10 +236,26 @@ async function maybeReconcile() {
       console[f.severity === "CRITICAL" ? "error" : "warn"](`${tag} ${f.check}: ${f.detail}`);
     }
     if (report.halt) {
+      // ⚠️ NOT EVERY CRITICAL HALTS ANYTHING, AND THIS LINE USED TO SAY IT DID.
+      // /api/withdrawals and /api/intents/quote call solvencyBlock(), which
+      // runs ONLY the trial balance and the cache drift. A custody shortfall is
+      // CRITICAL and sets report.halt, but it is deliberately not in
+      // solvencyBlock — an RPC outage must not stop payouts — so the exits stay
+      // open. Telling an operator "withdrawals are halted" when they are not is
+      // the worst direction for this message to be wrong in.
+      const blocking = report.findings.some(
+        (f) =>
+          f.severity === "CRITICAL" &&
+          (f.check === "trial_balance" || f.check === "balance_drift")
+      );
       console.error(
-        "[reconcile] WITHDRAWALS ARE HALTED. /api/withdrawals refuses while " +
-          "this holds. Do not clear it by editing balances — find the transfer " +
-          "that is missing a leg."
+        blocking
+          ? "[reconcile] WITHDRAWALS ARE HALTED. solvencyBlock() refuses every " +
+              "withdrawal and every quote while this holds. Do not clear it by " +
+              "editing balances — find the transfer that is missing a leg."
+          : "[reconcile] CRITICAL, but the money paths remain OPEN: nothing " +
+              "here is a check solvencyBlock() runs. Withdrawals and quotes are " +
+              "still being served — act on this yourself."
       );
     }
   } catch (e) {

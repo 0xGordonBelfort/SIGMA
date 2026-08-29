@@ -180,6 +180,22 @@ export async function resolveWithdrawal(
   },
   db: Db = sharedPrisma
 ): Promise<ResolveOutcome> {
+  // ── (0) ANYTHING THAT CAN THROW RESOLVES BEFORE THE ROW IS TOUCHED ──
+  // The flip commits on its own and the ledger post is a separate transaction,
+  // so a throw in between leaves a TERMINAL row whose lock was never released:
+  // USER_LOCKED holds the user's money forever, no query re-selects a terminal
+  // row, trial balance stays 0 because the money is still on the books, and the
+  // only trace is one console.error in the sidecar.
+  //
+  // chainOf() is written to throw for a caip2 it cannot resolve, and it used to
+  // run AFTER the flip — the one instance of this that needs no timing at all,
+  // just a legacy or removed chain on a row. Resolving it here turns that case
+  // into a clean refusal with the row untouched and retryable. The transient
+  // half of the window (a postTransfer write-conflict or timeout) cannot be
+  // closed this way and is counted by checkStuckOperations instead.
+  const counterChain =
+    args.kind === "WITHDRAWAL_SETTLE" ? chainOf(w) : null;
+
   // (1) Win the state flip, or stop.
   const flipped = await db.withdrawal.updateMany({
     where: { id: w.id, state: { in: args.expect } },
@@ -200,8 +216,8 @@ export async function resolveWithdrawal(
 
   const locked = await userAccount(w.userId, "USER_LOCKED");
   const counter =
-    args.kind === "WITHDRAWAL_SETTLE"
-      ? await externalWorldAccount(chainOf(w))
+    counterChain !== null
+      ? await externalWorldAccount(counterChain)
       : await userAccount(w.userId, "USER_AVAILABLE");
 
   const res = await postTransfer({
