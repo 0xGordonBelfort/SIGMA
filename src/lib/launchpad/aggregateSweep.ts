@@ -77,6 +77,7 @@ export async function runAggregateSweep(
       kind: true,
       status: true,
       circulatingRaw: true,
+      raisedLamports: true,
       virtualSolLamports: true,
       virtualTokenRaw: true,
       lastPriceUsd: true,
@@ -129,6 +130,7 @@ interface LaunchRow {
   kind: "PUMP_MAX" | "FAIR_LAUNCH";
   status: TokenLaunchStatus;
   circulatingRaw: bigint;
+  raisedLamports: bigint;
   virtualSolLamports: bigint;
   virtualTokenRaw: bigint;
   lastPriceUsd: Prisma.Decimal | null;
@@ -160,6 +162,39 @@ async function computePatch(
         }
         if (snap.virtualToken !== launch.virtualTokenRaw) {
           patch.virtualTokenRaw = snap.virtualToken;
+        }
+        // ── THE PRESALE RAISE, WHICH NOTHING ELSE EVER WRITES ──
+        // raisedLamports drives the curve-fill / raise bar (terminal board,
+        // launchpad newest, metadata). Its ONLY writer is the indexer's
+        // handleTrade increment, and a fixed-raise presale never emits a
+        // Traded event — lib.rs:195-229 emits PresaleContributed and returns.
+        // So a presale's bar sat at 0 no matter how much had actually been
+        // raised. total_contributed is the on-chain truth and it is right
+        // here in the snapshot.
+        //
+        // ABSOLUTE, never increment. Setting the on-chain value is replay-safe
+        // by construction: running this sweep twice writes the same number,
+        // which is the property the raisedLamports double-count finding
+        // (F-series, handleTrade) exists because increments do not have.
+        //
+        // ⚠️ GATED ON launchMode, NOT ON launch.kind. The DB has two kinds and
+        // the program has THREE modes (state.rs:5-12): the indexer maps
+        // buf[72] === 0 ? FAIR_LAUNCH : PUMP_MAX, so PresaleFixed=1 AND
+        // PresaleWhitelist=2 both land on PUMP_MAX. PresaleWhitelist is a real
+        // bonding-curve launch — it emits Traded events, so handleTrade DOES
+        // accumulate its raisedLamports — while total_contributed is written
+        // only inside the PresaleFixed branch (lib.rs:221) and stays 0 for it
+        // forever. Keying on kind would therefore overwrite a whitelist
+        // launch's real raise with 0 on every single sweep. No such launch
+        // exists today (useSigma.ts:567 — "both UI modes today create with a
+        // zeroed root"), so this is latent, and it would activate the moment
+        // that follow-up ships.
+        const LAUNCH_MODE_PRESALE_FIXED = 1;
+        if (
+          snap.launchMode === LAUNCH_MODE_PRESALE_FIXED &&
+          snap.totalContributed !== launch.raisedLamports
+        ) {
+          patch.raisedLamports = snap.totalContributed;
         }
       }
     }
