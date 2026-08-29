@@ -2736,7 +2736,15 @@ model Community {
   // launch's own mint; its own column so gating can later point elsewhere.
   gateMint   String
   // Minimum holding required to pass the gate, in raw (base) units to match
-  // on-chain decimals. 0 == any holder (effectively open to holders).
+  // on-chain decimals.
+  //
+  // 0 does NOT mean ungated. It means "any holder": checkCommunityGate reads
+  // it as requiredRaw = 1n, so a wallet must still hold at least one base
+  // unit of gateMint. gateMint is non-nullable, so EVERY community is gated
+  // and this column is only the threshold. An earlier version of this note
+  // said "0 == any holder (effectively open to holders)", and a reader took
+  // "effectively open" at face value and short-circuited the gate for the
+  // default case in the room-chat API. Say the whole thing instead.
   minHoldRaw BigInt @default(0)
 
   // ── Membership ──

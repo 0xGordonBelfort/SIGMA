@@ -10,7 +10,8 @@
 //   PATCH /api/rooms/[roomKey]/messages                     moderate (pin/unpin/delete)
 //
 // Room-key grammar (exactly what lib/chat/store.ts computes):
-//   c-<mint>       community room  → read: joined OR open-gate OR gate-pass;
+//   c-<mint>       community room  → read: joined OR gate-pass (NOT "open" —
+//                                    every community is gated, see resolveAccess);
 //                                    send: joined members only (Join first —
 //                                    same rule the composer's join gate shows)
 //   sq-<fratId>    frat room       → read/send: the frat's creator or a
@@ -119,12 +120,37 @@ async function resolveAccess(
     return { ok: true, admin };
   }
 
-  // Reading: joined members and open communities read freely; a gated
-  // community for a non-member re-runs the same server-side gate the
-  // page ran (rare path — polling for members never hits the RPC).
-  if (joined || admin || community.minHoldRaw === 0n) {
+  // ── READING: THERE IS NO SUCH THING AS AN UNGATED COMMUNITY ──
+  // This used to short-circuit on `community.minHoldRaw === 0n`, reading it
+  // as "open community, nothing to check". It is not. Community.gateMint is
+  // NON-NULLABLE (schema.prisma:2737) and defaults to the launch's own mint,
+  // so every community is gated; minHoldRaw is only the THRESHOLD, and it
+  // defaults to 0 (schema.prisma:2740). checkCommunityGate reads 0 as
+  // `requiredRaw = 1n` — gate.ts:19-21 spells it out: "minHoldRaw == 0 →
+  // 'any holder': must hold >= 1 base unit. A non-holder (zero balance)
+  // never passes — a token-gate with no holding requirement isn't a gate."
+  //
+  // So the short-circuit did not open an edge case, it opened the DEFAULT:
+  // any signed-in user could read any community created without an explicit
+  // threshold, holding none of its token. The schema's own comment is what
+  // invites the mistake — "0 == any holder (effectively open to holders)" —
+  // and "effectively open to holders" is not "open".
+  //
+  // Only membership and ownership skip the gate now.
+  if (joined || admin) {
     return { ok: true, admin };
   }
+  // ⚠️ COST NOTE, because this path is no longer rare. /c/[mint] gates the PAGE
+  // on access.allowed rather than on membership, so a gate-passing non-member
+  // mounts ChatRoom and polls this endpoint every 6s — and each of those polls
+  // now re-runs the gate, which is 1-2 getParsedTokenAccountsByOwner calls per
+  // wallet. Members and admins still short-circuit above and never touch the
+  // RPC, which is what the old comment here claimed for "polling" in general.
+  // Accepted deliberately: the gate fails closed (gate.ts), a non-member's
+  // holdings genuinely can change between polls, and caching an authorization
+  // answer is a bigger change than the hole it would optimise. If this becomes
+  // a rate-limit problem the fix is a short server-side TTL on the gate result,
+  // NOT restoring a short-circuit.
   const access = await checkCommunityAccessForUser({
     userId,
     gateMint: community.gateMint,
