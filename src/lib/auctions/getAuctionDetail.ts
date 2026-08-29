@@ -98,7 +98,10 @@ export async function getAuctionDetail(
       badges: badges.get(a.sellerUserId) ?? [],
     },
     odds: (a.odds as LootOddsVM[] | null) ?? undefined,
-    verified: a.assetId != null,
+    // assetId is seller-supplied and never checked on-chain, so no trust
+    // claim is derived from it (full reasoning at the same field in
+    // getAuctions.ts, changed in the same commit).
+    verified: false,
     topBidder: a.bids.find((b) => !b.outbid)?.bidder.username ?? null,
     viewerIsSeller: !!viewerId && a.sellerUserId === viewerId,
     // detail-only

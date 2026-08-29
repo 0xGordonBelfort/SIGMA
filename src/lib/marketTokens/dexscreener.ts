@@ -1,8 +1,19 @@
-// dexscreener — the ONLY outbound client for external market data.
+// dexscreener — the market-data client behind the Live Tokens board.
+//
+// ⚠️ NOT the app's only DexScreener caller, and not its only outbound
+// market-data client — this header claimed both until 2026-08-29 and both
+// were false. candidatePools() in src/lib/execution/solana/discovery.ts
+// hits the SAME vendor at /latest/dex/tokens/<mint> for Solana pool
+// discovery (reached today only by scripts/verify-solana-aggregator.ts, so
+// it is a second client, not a second live surface), and
+// src/lib/launchpad/solUsdOracle.ts polls CoinGecko for SOL/USD. A vendor
+// swap made here covers neither of them.
 //
 // Founder 2026-08-27: real multi-chain token data on beta, sourced from
-// DexScreener's public API (free, no key, covers all three chains we
-// already watch in ChainCursor).
+// DexScreener's public API (free, no key). CHAINS below is the SIX-chain
+// board set. It is NOT "the chains we watch in ChainCursor": that set is
+// DEPOSIT_WATCHED_CHAINS in src/lib/wallets/chains.ts and it is FIVE —
+// hyperevm is excluded from deposit watching on purpose.
 //
 // Everything here is READ-ONLY and best-effort. A failed request returns
 // an empty list rather than throwing, because the sweep's contract is
@@ -11,10 +22,22 @@
 
 /** DexScreener's own chain slugs. Stored verbatim on MarketToken.chain so
  *  adding a chain is a config change, not a migration. */
-// ⚠️ THESE ARE DEXSCREENER'S SLUGS, NOT OUR SigmaChain KEYS. Hyperliquid's
-// EVM is "hyperevm" here (verified against the live API — "hyperliquid"
-// returns nothing), while our wallet registry calls the chain
-// "hyperliquid". Never assume the two vocabularies agree; map explicitly.
+// ⚠️ SLUG TRUTH — AND THIS NOTE USED TO STATE IT BACKWARDS.
+// Hyperliquid's EVM is "hyperevm" here (verified against the live API —
+// "hyperliquid" returns nothing), and our wallet registry calls it
+// "hyperevm" TOO. See the CHAINS.hyperevm entry in src/lib/wallets/
+// chains.ts, which refuses the name "hyperliquid" deliberately: the chain
+// Relay NAMES "hyperliquid" is id 1337, HyperCore's perps venue (USDC,
+// 8dp), while ours is id 999 (HYPE, 18dp). Keying a chain id off the slug
+// "hyperliquid" routes real funds to the wrong chain and nothing in this
+// repo catches it. Never reintroduce "hyperliquid" as a slug in either
+// vocabulary.
+//
+// All six names below happen to match their SigmaChain keys today. That is
+// a coincidence to re-check, not an invariant: this list is DexScreener's
+// vocabulary, it is stored VERBATIM on MarketToken.chain, and DexScreener
+// can list a chain Sigma does not trade. Map explicitly; never cast a
+// Chain to a SigmaChain.
 export const CHAINS = [
   "solana",
   "base",
@@ -132,8 +155,36 @@ const STABLE_SYMBOLS = new Set([
   "FEUSD", "USDB", "USDD", "PYUSD", "BUSD", "LUSD", "FRAX", "USDS",
 ]);
 
-/** Vendor courtesy — the documented search limit is ~300 req/min. */
+/** Vendor courtesy — the documented search limit is ~300 req/min.
+ *
+ *  This is the LAUNCH cadence, not a serialization. runFetchPlan reserves one
+ *  launch instant every REQUEST_SPACING_MS across ALL in-flight workers, so
+ *  the request RATE the vendor sees is exactly what the old strictly
+ *  sequential loop produced. Concurrency below changes overlap, never rate. */
 const REQUEST_SPACING_MS = 250;
+
+/** How many upstream calls may be in flight at once.
+ *
+ *  The old loop paid every response's latency in series. getJson aborts at
+ *  15s, so FOUR slow calls consumed the cron route's whole maxDuration = 60
+ *  on their own and the invocation was killed BEFORE the first upsert — a run
+ *  that had already fetched thirty good queries wrote nothing at all. */
+const MAX_IN_FLIGHT = 4;
+
+/** Wall-clock ceiling for the fetch phase.
+ *
+ *  /api/market-tokens/cron/sync declares maxDuration = 60 and the sweep still
+ *  has ~100-200 upserts, one findMany and two deleteMany to run AFTER the
+ *  fetch returns. So the fetch hands back whatever it has well before 60s:
+ *  calls it never started are simply not in this batch, and the caller is
+ *  told so (MarketFetch.budgetExhausted / .unstarted) instead of being killed
+ *  mid-flight.
+ *
+ *  Failure direction, stated: a short budget costs COVERAGE — a smaller
+ *  batch, rows left visibly stale via lastSyncedAt, and the prune withheld.
+ *  It never costs rows: nothing is deleted on a truncated run. The sweep runs
+ *  every 5 minutes (vercel.json), so the conservative side costs a wait. */
+const FETCH_BUDGET_MS = 35_000;
 
 /**
  * Seed queries per chain.
@@ -376,11 +427,17 @@ function txnCount(pair: DsPair): number | null {
   return (buys ?? 0) + (sells ?? 0);
 }
 
-async function search(query: string): Promise<DsPair[]> {
+/** `null` means the CALL failed (HTTP error, 15s abort, unparseable body);
+ *  `[]` means the call succeeded and the vendor genuinely had no pairs. The
+ *  old signature collapsed both into `[]`, which is why a run could not tell
+ *  a quiet market from a vendor outage — the distinction the sweep's whole
+ *  contract rests on. */
+async function search(query: string): Promise<DsPair[] | null> {
   const data = await getJson<{ pairs?: DsPair[] }>(
     `${API}/latest/dex/search?q=${encodeURIComponent(query)}`
   );
-  return Array.isArray(data?.pairs) ? data.pairs : [];
+  if (data === null) return null;
+  return Array.isArray(data.pairs) ? data.pairs : [];
 }
 
 /** ⚠️ THIS IS DEXSCREENER'S PAID PROMOTION BOARD, NOT A TRENDING BOARD.
@@ -409,12 +466,14 @@ async function search(query: string): Promise<DsPair[]> {
  *  them boosted at the read site either: MarketToken has no column to carry
  *  the flag, so provenance is gone the moment a row is upserted. Showing it
  *  honestly needs a schema field, not a guess from the figures. */
-async function boostedAddresses(): Promise<Map<Chain, string[]>> {
-  const out = new Map<Chain, string[]>();
+async function boostedAddresses(): Promise<Map<Chain, string[]> | null> {
   const data = await getJson<Array<{ chainId?: string; tokenAddress?: string }>>(
     `${API}/token-boosts/top/v1`
   );
-  if (!Array.isArray(data)) return out;
+  // null, not an empty map: "the boosts call failed" and "nobody is boosting"
+  // are different facts and only one of them is degradation.
+  if (!Array.isArray(data)) return null;
+  const out = new Map<Chain, string[]>();
   for (const row of data) {
     if (!isChain(row.chainId) || !row.tokenAddress) continue;
     const list = out.get(row.chainId) ?? [];
@@ -425,16 +484,18 @@ async function boostedAddresses(): Promise<Map<Chain, string[]>> {
   return out;
 }
 
-async function pairsForTokens(addresses: string[]): Promise<DsPair[]> {
+/** Same null-vs-empty convention as search(). */
+async function pairsForTokens(addresses: string[]): Promise<DsPair[] | null> {
   if (addresses.length === 0) return [];
   const data = await getJson<{ pairs?: DsPair[] }>(
     `${API}/latest/dex/tokens/${addresses.slice(0, 30).join(",")}`
   );
-  return Array.isArray(data?.pairs) ? data.pairs : [];
+  if (data === null) return null;
+  return Array.isArray(data.pairs) ? data.pairs : [];
 }
 
 /**
- * Collect every usable token across the three chains.
+ * Collect every usable token across all six chains in CHAINS.
  *
  * TWO levels of collapsing, and they answer different problems:
  *
@@ -499,7 +560,109 @@ export function outranksForTicker(
   return (cand.liquidityUsd ?? 0) > (held.liquidityUsd ?? 0);
 }
 
-export async function fetchMarketTokens(): Promise<NormalizedToken[]> {
+/** What one sweep of the vendor actually managed.
+ *
+ *  `tokens` is the same fully-deduped list the old array-returning signature
+ *  handed back. The rest is COVERAGE, and it exists because the two facts the
+ *  sweep must never confuse are "the market is quiet" and "we only got a
+ *  third of the way through the plan". */
+export type MarketFetch = {
+  tokens: NormalizedToken[];
+  /** Upstream calls this sweep intended to make: the boosts call, one batch
+   *  per chain present in it, and every seed query. */
+  planned: number;
+  /** Calls that returned a usable payload. An empty payload counts as ok. */
+  ok: number;
+  /** Calls that ran and returned nothing usable — HTTP error, 15s abort,
+   *  unparseable body. */
+  failed: number;
+  /** Calls the wall-clock budget never let start. */
+  unstarted: number;
+  /** True when the budget ran out with calls still unstarted. The caller MUST
+   *  NOT prune on such a run: coverage is incomplete by construction, so a
+   *  row missing from this batch is not evidence the vendor dropped it. */
+  budgetExhausted: boolean;
+};
+
+/**
+ * Run a plan of upstream calls under a launch cadence, a concurrency cap and
+ * a hard wall-clock budget.
+ *
+ * Results are collected BY PLAN INDEX and merged by the caller in plan order,
+ * so which response happens to land first cannot decide a liquidity or ticker
+ * tie. (Both dedup comparisons use a strict `>`, so order changes only which
+ * of two EQUAL rows survives — same count either way.)
+ *
+ * The returned array distinguishes three states, and the difference is what
+ * the prune gate reads:
+ *   undefined — never started; the budget ran out first
+ *   null      — started and failed
+ *   DsPair[]  — started and returned (possibly empty)
+ */
+async function runFetchPlan(
+  plan: Array<() => Promise<DsPair[] | null>>,
+  budgetMs: number,
+  concurrency: number
+): Promise<{
+  pages: Array<DsPair[] | null | undefined>;
+  budgetExhausted: boolean;
+}> {
+  const pages: Array<DsPair[] | null | undefined> = new Array(
+    plan.length
+  ).fill(undefined);
+  const deadline = Date.now() + budgetMs;
+  let cursor = 0;
+  let budgetExhausted = false;
+  let nextLaunchAt = Date.now();
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const i = cursor++;
+      if (i >= plan.length) return;
+      // Reserve this call's launch instant SYNCHRONOUSLY, before any await,
+      // so N workers can never wake together and burst N requests at a free
+      // API. The cadence stays global and exact: one launch per spacing,
+      // which is the same rate the old sequential loop produced.
+      const launchAt = Math.max(Date.now(), nextLaunchAt);
+      nextLaunchAt = launchAt + REQUEST_SPACING_MS;
+      if (launchAt >= deadline) {
+        // Do not start what the budget cannot pay for. Leaving pages[i]
+        // undefined is the honest record: this call never ran.
+        budgetExhausted = true;
+        return;
+      }
+      const wait = launchAt - Date.now();
+      if (wait > 0) await sleep(wait);
+      try {
+        pages[i] = await plan[i]();
+      } catch (err) {
+        // getJson already swallows network faults; this is belt and braces so
+        // one unexpected throw cannot discard the pages that DID land.
+        console.warn("[dexscreener] plan call threw:", (err as Error).message);
+        pages[i] = null;
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(concurrency, plan.length)) }, () =>
+      worker()
+    )
+  );
+  return { pages, budgetExhausted };
+}
+
+export async function fetchMarketTokens(
+  opts: { budgetMs?: number; concurrency?: number } = {}
+): Promise<MarketFetch> {
+  const startedAt = Date.now();
+  const budgetMs = opts.budgetMs ?? FETCH_BUDGET_MS;
+  const concurrency = opts.concurrency ?? MAX_IN_FLIGHT;
+
+  let planned = 1; // the boosts call, below
+  let ok = 0;
+  let failed = 0;
+
   const best = new Map<string, NormalizedToken>();
 
   const consider = (pairs: DsPair[]) => {
@@ -518,22 +681,63 @@ export async function fetchMarketTokens(): Promise<NormalizedToken[]> {
   //    promoted on DexScreener (see boostedAddresses): they enter the same
   //    pool as the seed results, clear the same guards, and the board sorts
   //    by volume/cap/change — so a boost buys a look, not a position.
+  //
+  //    This one call stays sequential because the plan below depends on its
+  //    answer. Everything after it goes through runFetchPlan.
   const boosted = await boostedAddresses();
-  for (const [, addresses] of boosted) {
-    consider(await pairsForTokens(addresses));
-    await sleep(REQUEST_SPACING_MS);
-  }
+  if (boosted === null) failed++;
+  else ok++;
 
-  // 2. Seed queries — depth and guaranteed per-chain coverage, so a quiet
+  // 2. Build the plan. Seed queries are ROUND-ROBINED ACROSS CHAINS rather
+  //    than run chain-at-a-time. Order is irrelevant when the whole plan runs
+  //    — and decisive when the budget truncates it. The old order
+  //    (`for chain of CHAINS { for query of SEED_QUERIES[chain] }`) always
+  //    dropped the SAME tail, robinhood then hyperevm, so a persistently slow
+  //    vendor would leave those two chains unrefreshed run after run while
+  //    solana got every query it asked for. Interleaved, a truncation costs
+  //    every chain a few queries instead of costing two chains all of theirs.
+  //
+  //    Seeds still give depth and guaranteed per-chain coverage, so a quiet
   //    boosts board never leaves Base or BNB empty. One live sample
-  //    2026-08-29: the boosts list carried solana(24), robinhood(4),
-  //    bsc(2) and nothing else — Base, Ethereum and HyperEVM came entirely
-  //    from the seeds below.
-  for (const chain of CHAINS) {
-    for (const query of SEED_QUERIES[chain]) {
-      consider(await search(query));
-      await sleep(REQUEST_SPACING_MS);
+  //    2026-08-29: the boosts list carried solana(24), robinhood(4), bsc(2)
+  //    and nothing else — Base, Ethereum and HyperEVM came entirely from the
+  //    seeds.
+  const plan: Array<() => Promise<DsPair[] | null>> = [];
+  if (boosted) {
+    for (const addresses of boosted.values()) {
+      plan.push(() => pairsForTokens(addresses));
     }
+  }
+  const deepest = Math.max(...CHAINS.map((c) => SEED_QUERIES[c].length));
+  for (let round = 0; round < deepest; round++) {
+    for (const chain of CHAINS) {
+      const queries = SEED_QUERIES[chain];
+      if (round >= queries.length) continue;
+      const q = queries[round];
+      plan.push(() => search(q));
+    }
+  }
+  planned += plan.length;
+
+  const { pages, budgetExhausted } = await runFetchPlan(
+    plan,
+    budgetMs - (Date.now() - startedAt),
+    concurrency
+  );
+
+  // Merge in PLAN order, not completion order — see runFetchPlan.
+  let unstarted = 0;
+  for (const page of pages) {
+    if (page === undefined) {
+      unstarted++;
+      continue;
+    }
+    if (page === null) {
+      failed++;
+      continue;
+    }
+    ok++;
+    consider(page);
   }
 
   // Level 2 — collapse by ticker, largest market cap wins. Symbols are
@@ -558,5 +762,12 @@ export async function fetchMarketTokens(): Promise<NormalizedToken[]> {
     }
   }
 
-  return [...byTicker.values()];
+  return {
+    tokens: [...byTicker.values()],
+    planned,
+    ok,
+    failed,
+    unstarted,
+    budgetExhausted,
+  };
 }

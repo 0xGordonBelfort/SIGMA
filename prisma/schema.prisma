@@ -983,8 +983,11 @@ model DexBoostPurchase {
   // Int tops out around 2.1e9 lamports (~2.1 SOL) and a large purchase passes
   // that; never send it to a client without .toString().
   lamports    BigInt
-  // The payer, recorded so a purchase can be traced back to the wallet that
-  // signed it rather than only to the app account.
+  // The payer: the wallet verifySolTransfer confirmed as a SIGNER of
+  // txSignature, so a purchase traces back to the wallet that actually paid
+  // rather than only to the app account. (Until 2026-08-29 the route wrote
+  // the user's first registered wallet here regardless of who signed, so rows
+  // created before then may name the embedded wallet for an external payment.)
   payerWallet String
   // ⚠️ @unique IS THE REPLAY GUARD. One on-chain payment can be redeemed for
   // boosts exactly once: a second POST carrying the same signature loses the
@@ -2542,8 +2545,14 @@ model TokenLaunch {
   virtualSolLamports BigInt @default(0)
   // Latest known virtualToken (raw token amount).
   virtualTokenRaw    BigInt @default(0)
-  // Sum of SOL contributed to the curve so far (lamports). For
-  // Pump.Max this is the presale raise total.
+  // The on-chain raise in lamports, written ABSOLUTELY by both writers:
+  // Market.real_sol_reserves for the curve modes (FairLaunch,
+  // PresaleWhitelist) and Market.total_contributed for PresaleFixed.
+  // NOT a running sum of trade legs — TradeEvent.sol_amount is fee-GROSS on a
+  // buy and fee-NET on a sell while real_sol_reserves moves fee-NET both ways,
+  // so summing the deltas drifted ABOVE chain by trade_fee_bps of cumulative
+  // volume. aggregateSweep re-reads the on-chain value every 5 minutes, so
+  // this column self-heals for LIVE/GRADUATED rows with a readable Market.
   raisedLamports     BigInt @default(0)
   // Total tokens minted into circulation so far.
   circulatingRaw     BigInt @default(0)
@@ -2903,10 +2912,14 @@ model TokenTrade {
   ///
   /// That was not just a missing row. handleTrade returns early on
   /// `inserted.count === 0`, so the collision ALSO skipped the launch's
-  /// raisedLamports and circulatingRaw deltas — and those two are pure
-  /// increments with no reconciliation path, unlike virtualSol/TokenRaw which
-  /// the aggregate sweep re-reads from chain. marketCapUsd stayed permanently
-  /// understated with nothing to repair it.
+  /// raisedLamports and circulatingRaw deltas. At the time both were pure
+  /// increments with no reconciliation path; raisedLamports has since become
+  /// an absolute on-chain read in BOTH writers (handleTrade takes
+  /// TradeEvent.real_sol_reserves, aggregateSweep re-reads the Market
+  /// account), so it now self-heals. circulatingRaw is STILL a pure increment
+  /// with no reconciler — real_token_reserves is not on the event — so a
+  /// collision there still leaves marketCapUsd permanently understated with
+  /// nothing to repair it.
   ///
   /// The sibling DexSwap leg already solved exactly this with
   /// @@unique([txSig, eventIndex]); this brings the curve leg into line.
@@ -3244,7 +3257,11 @@ model Auction {
 
   /// Loot boxes only: platform-authored odds table [{label, rgb}].
   odds    Json?
-  /// cNFT asset id (custody wiring — phase 2).
+  /// cNFT asset id (custody wiring — phase 2). Write only from a VERIFIED
+  /// path: the create API no longer accepts this from the client, because a
+  /// seller-supplied id proves nothing. Whatever writes it next must first
+  /// prove ownership with a DAS lookup — a "verified cNFT" badge was once
+  /// derived from mere presence, and that was a listing-fraud surface.
   assetId String?
 
   /// ── Settlement (set by the close/settle cron at endsAt) ──

@@ -46,7 +46,12 @@ const CreateSchema = z.object({
   reservePrice: z.number().positive().finite().max(MAX_AMOUNT).optional(),
   durationSecs: z.number().int().min(3600).max(30 * 24 * 3600),
   odds: OddsSchema.optional(),
-  assetId: z.string().trim().min(32).max(64).optional(),
+  // assetId is deliberately NOT accepted. A client-supplied id proved nothing
+  // (no DAS lookup, no owner match) and it was the sole input behind the
+  // "verified cNFT" badge. No client ever sent it — CreateAuctionModal's
+  // payload has no such field — and zod strips unknown keys, so dropping it
+  // 400s nobody. Auction.assetId stays in the schema for the phase-2 custody
+  // wiring, which must write it from a VERIFIED DAS read.
 });
 
 // POST /api/auctions — create a DRAFT auction (subscriber-gated). NFT auctions
@@ -90,6 +95,33 @@ export async function POST(req: Request) {
   }
 
   const currency = body.currency as AuctionCurrency;
+
+  // NO ITEM ESCROW (phase 1). DIAMONDS is the one path where the PLATFORM
+  // itself moves value: the bidder is debited at bid time (bid/route.ts) and
+  // settle.ts credits the SELLER at close, while /[id]/claim only stamps
+  // claimedAt — nothing can force the seller to deliver. Until the phase-2
+  // escrow lands, only platform sellers (the same admin gate loot boxes use)
+  // may price an NFT auction in diamonds; anyone can still auction an NFT in
+  // SOL, where no platform balance moves at all.
+  // Failure direction: firing wrongly costs a non-admin seller the diamond
+  // option (they list in SOL, or wait for escrow); failing to fire hands a
+  // stranger a bidder's real diamonds. Create-time only — existing rows are
+  // left alone on purpose, because refusing to settle one would strand the
+  // diamonds the top bidder was ALREADY debited.
+  // The error code is deliberately NOT "NOT_PLATFORM": CreateAuctionModal
+  // maps that code to the loot-box copy, so a new code is what makes the
+  // modal fall through to `message` and show the right sentence.
+  if (body.kind === "NFT" && currency === "DIAMONDS" && !isPlatform) {
+    return NextResponse.json(
+      {
+        error: "DIAMONDS_NFT_PLATFORM_ONLY",
+        message:
+          "NFT auctions priced in diamonds are platform-only until item escrow ships — list this one in SOL instead.",
+      },
+      { status: 403 }
+    );
+  }
+
   const minStart = currency === "SOL" ? 0.01 : 1;
   if (body.startPrice < minStart) {
     return NextResponse.json(
@@ -147,7 +179,6 @@ export async function POST(req: Request) {
         endsAt,
         status: "DRAFT",
         odds: body.odds ?? undefined,
-        assetId: body.assetId ?? null,
         sellerUserId: user.id,
       },
       select: { id: true, status: true },

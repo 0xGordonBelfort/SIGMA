@@ -85,3 +85,72 @@ Companion change: `20260727000000_backfill_missing_schema_objects` supplies
 the 10 tables / 8 enums / 9 columns that had never been captured as
 migrations, so a FRESH database now deploys the complete schema
 (`migrate diff --from-migrations → "No difference detected"`).
+
+---
+
+## ⚠️ 2026-08-29 — that last sentence is OUT OF DATE, and it is the dangerous kind
+
+It was true on **2026-07-27**, when it was written. The USD-ledger and
+multi-chain money layer landed on **2026-08-20/21** (`43d16d2`, `df93306`,
+`36f73a1`, `aeb19c4`) — a month later — and **none of it went into
+`prisma/migrations`**. Two commands prove it:
+
+```bash
+grep -rl "LedgerAccount"      prisma/migrations   # prints nothing
+grep -rl "LedgerTrialBalance" prisma/sql          # prints 003-ledger.sql
+```
+
+Note also that `migrate diff` compares the Prisma **datamodel**. Views,
+triggers, functions and CHECK constraints are invisible to it, so "No
+difference detected" could never have covered `prisma/sql/003-ledger.sql`
+even when it was current.
+
+### What a fresh `migrate deploy` does NOT create
+
+| missing | lives in | what breaks |
+| --- | --- | --- |
+| `Wallet` partial unique index + CHECK | `prisma/sql/001-wallet.sql` | two primary wallets per user/chain |
+| `LedgerAccount` / `LedgerEntry` / `LedgerTransfer` / `ChainCursor` / `CrossChainIntent` | `prisma/schema.prisma` (via `db push`), also `prisma/sql/004-multichain-tables.sql` | every ledger and intent read |
+| CHECKs `LedgerEntry_amount_positive_ck`, `LedgerAccount_floor_ck` | `prisma/sql/003-ledger.sql` | negative balances accepted by the DB |
+| triggers `LedgerEntry_no_update`, `LedgerEntry_balanced` | `prisma/sql/003-ledger.sql` | mutable journal; unbalanced transfers commit |
+| views `LedgerTrialBalance`, `LedgerBalanceDrift`, `LedgerChainCustody` | `prisma/sql/003-ledger.sql` | `solvencyBlock()` cannot read → `/api/withdrawals` and `/api/intents/quote` refuse **every** request |
+| `WatcherLease`, `Withdrawal` | `prisma/sql/005`, `006` | deposit watcher single-writer lease; the exit |
+
+The refusal direction is the safe one — no money leaves an unprovisioned
+database — but it is silent about the cause, which is why the checks below
+exist.
+
+### The provisioning order the files themselves document
+
+⚠️ **This is assembled from the headers of `prisma/sql/001`–`006`. Nobody has
+run it end-to-end against a fresh database.** The first person who does should
+correct this list rather than trust it.
+
+1. `npx prisma migrate deploy` — the migrations tree (pre-August schema).
+2. `npx prisma db push` — **fresh/empty database only.** It creates every
+   model `schema.prisma` has that the tree does not, which covers everything
+   `004-multichain-tables.sql` would create. Never run it after step 3:
+   `db push` does not know about the SQL-only views and triggers and offers to
+   drop objects it cannot see.
+3. `npx prisma db execute --file ./prisma/sql/00N-….sql --schema ./prisma/schema.prisma`
+   for `001-wallet`, `002-wallet-backfill`, `003-ledger`, `005-watcher-lease`,
+   `006-withdrawals` (use `004-multichain-tables` in place of step 2 where
+   `db push` is not permitted), then every dated `prisma/sql/2026-*.sql` in
+   filename order. All are idempotent and safe to re-run.
+4. `npm run preflight:multichain` — **the verification.** Its exit code is the
+   blocker count, and as of 2026-08-29 it reports every missing `003` view,
+   trigger and CHECK as a BLOCKER. It previously reported missing views as
+   `UNKNOWN`, which `process.exit(blockers)` does not count, so an
+   unprovisioned ledger passed it with exit code 0.
+
+⚠️ Against the **existing** database, both `db push` and the `migrate`
+commands are unsafe — see `docs/multichain-architecture.md`. The block above
+is for a fresh database only.
+
+### Why this is a doc fix and not migration files
+
+Capturing the ledger as migrations is the right answer and is deliberately
+NOT done here: it is a schema-migration change, and the files cannot be
+verified without a throwaway database to deploy them into. Until that
+happens, `npm run preflight:multichain` is the answer to "is this database
+actually provisioned".

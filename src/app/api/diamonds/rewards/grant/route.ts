@@ -32,6 +32,11 @@ const Schema = z.object({
 const DAILY_GRANT_CEILING = 1_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Result of the atomic ceiling+credit transaction (step 7+8 below). */
+type GrantOutcome =
+  | { ok: true; balance: bigint; reward: { id: string; amount: number; recipientId: string } }
+  | { ok: false; grantedLast24h: number };
+
 export async function POST(req: Request) {
   // 1. Auth.
   let sender;
@@ -82,28 +87,47 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "RECIPIENT_FROZEN" }, { status: 400 });
   }
 
-  // 7. Rolling 24h mint ceiling for this operator — see DAILY_GRANT_CEILING.
-  //    Checked last so a bad recipient still reports its own error first.
-  const granted = await prisma.diamondReward.aggregate({
-    where: { senderId: sender.id, createdAt: { gte: new Date(Date.now() - DAY_MS) } },
-    _sum: { amount: true },
-  });
-  const grantedLast24h = granted._sum.amount ?? 0;
-  if (grantedLast24h + body.amount > DAILY_GRANT_CEILING) {
-    return NextResponse.json(
-      { error: "DAILY_GRANT_CAP", grantedLast24h, cap: DAILY_GRANT_CEILING },
-      { status: 429 }
-    );
-  }
+  // 7+8. Rolling 24h mint ceiling, credit and audit — ONE transaction behind
+  //      a per-operator advisory lock. Checked last so a bad recipient still
+  //      reports its own error first.
+  //
+  //      The ceiling was check-then-act: aggregating the last 24h OUTSIDE the
+  //      write let two concurrent grants from the same operator both read the
+  //      same pre-grant total, both pass, and both mint — over the cap by up
+  //      to (concurrency − 1) × the per-call max. Locking on the SENDER
+  //      queues that operator's in-flight grants, so each aggregate observes
+  //      every committed sibling.
+  //
+  //      pg_advisory_XACT_lock, not the session variant: DATABASE_URL points
+  //      at PgBouncer in transaction-pooling mode (:6543), where a session
+  //      lock would be taken on a connection handed to someone else at
+  //      COMMIT. Namespaced so it never queues behind another route's bare
+  //      hashtext(userId) (callouts/route.ts takes exactly that).
+  //
+  //      Failure direction: a concurrent grant WAITS for the lock — it never
+  //      mints past the cap — and a lock we cannot take fails the request
+  //      rather than skipping the ceiling.
+  const outcome = await prisma.$transaction(async (tx): Promise<GrantOutcome> => {
+    const lockKey = `diamonds:grant:${sender.id}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
-  // 8. Credit + audit atomically.
-  const [updated, reward] = await prisma.$transaction([
-    prisma.user.update({
+    const granted = await tx.diamondReward.aggregate({
+      where: { senderId: sender.id, createdAt: { gte: new Date(Date.now() - DAY_MS) } },
+      _sum: { amount: true },
+    });
+    const grantedLast24h = granted._sum.amount ?? 0;
+    if (grantedLast24h + body.amount > DAILY_GRANT_CEILING) {
+      // Nothing has been written yet, so returning here (which COMMITS the
+      // transaction) commits an empty one — the deny path moves no balance.
+      return { ok: false, grantedLast24h };
+    }
+
+    const updated = await tx.user.update({
       where: { id: body.recipientId },
       data: { greenDiamonds: { increment: body.amount } },
       select: { greenDiamonds: true },
-    }),
-    prisma.diamondReward.create({
+    });
+    const reward = await tx.diamondReward.create({
       data: {
         senderId: sender.id,
         recipientId: body.recipientId,
@@ -111,13 +135,21 @@ export async function POST(req: Request) {
         context: body.context ?? null,
       },
       select: { id: true, amount: true, recipientId: true },
-    }),
-  ]);
+    });
+    return { ok: true, balance: updated.greenDiamonds, reward };
+  });
+
+  if (!outcome.ok) {
+    return NextResponse.json(
+      { error: "DAILY_GRANT_CAP", grantedLast24h: outcome.grantedLast24h, cap: DAILY_GRANT_CEILING },
+      { status: 429 }
+    );
+  }
 
   // Number()-wrapped: BigInt post-migration; JSON can't carry BigInt.
   return NextResponse.json({
     ok: true,
-    reward,
-    recipientBalance: Number(updated.greenDiamonds),
+    reward: outcome.reward,
+    recipientBalance: Number(outcome.balance),
   });
 }

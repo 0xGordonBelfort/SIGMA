@@ -939,6 +939,8 @@ function humanizeCodeError(code: string | undefined): string {
       return "That code has hit its redemption limit.";
     case "CODE_REQUIRED":
       return "Enter a discount code.";
+    case "DISCOUNT_UNAVAILABLE":
+      return "We couldn't apply that discount just now — please try again.";
     case "UNAUTHORIZED":
       return "Sign in to continue.";
     case "FORBIDDEN":

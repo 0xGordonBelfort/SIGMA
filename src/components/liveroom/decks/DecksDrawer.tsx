@@ -5613,8 +5613,20 @@ function Metric({
 /* ⚠️ SwapPanel IS DELETED (founder 2026-08-16): "remove the swap feature
    entirely since users can swap in the Trenches tab." It was drawer-local and
    had exactly one mount (the retired `swap` tab), so nothing outside this file
-   changed. NOT to be confused with SimpleSwapPanel — a different component,
-   THE live money path, still mounted by LaunchDexDrawer and untouched. */
+   changed. (Unrelated to src/components/launchpad/SwapPanel.tsx, which still
+   exists and is used by LiquiditySection.) NOT to be confused with
+   SimpleSwapPanel — a different component, the app's real trade ticket, and
+   untouched.
+
+   ⚠️ CORRECTED 2026-08-29: this note used to say SimpleSwapPanel was "still
+   mounted by LaunchDexDrawer". It is not. LaunchDexDrawer is imported by
+   NOTHING, and neither is FullSwapModal — both import SimpleSwapPanel and
+   neither renders. SharedLaunchRightRail imports it too and is likewise no
+   longer mounted (LaunchpadPageLayout only ever calls setRightRail(null)); only
+   its BondingCurveRow / AthBar / ChartTimeframeCycle helpers are still used.
+   The ONE live import site is ModalRightColumn.tsx, which mounts it in all
+   three of LaunchDetailModal's view-mode rails. Re-grep before citing any of
+   those three files as a live trade surface. */
 
 /* ── Diamond Marketplace (in-drawer) — real demo NFTs + real buy flow ──────
    Opened by the ◆ icon. Renders the REAL demoDiamondMarket() collectibles as a

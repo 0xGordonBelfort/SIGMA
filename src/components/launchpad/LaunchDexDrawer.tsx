@@ -1,5 +1,14 @@
 "use client";
 
+// ⚠️ NOT MOUNTED — DEAD CODE, DELIBERATELY RETAINED (verified 2026-08-29).
+// Nothing in the app imports LaunchDexDrawer; the only other mentions of the
+// name are the retention note in LaunchDetailModal.tsx and the corrected note
+// in liveroom/decks/DecksDrawer.tsx. The Stage Chat drawer's altView
+// segmented control hosts the DEX instead. Everything below therefore
+// RENDERS NOWHERE today, including its SimpleSwapPanel mount. Kept for the
+// deferred retail-viewer experience — do not cite this file as evidence that
+// a trade surface is live, and re-grep before wiring it back up.
+//
 // LaunchDexDrawer — the bottom-sheet the live Trading View's left
 // bottom-nav button opens for regular viewers / retail users (hosts get
 // the MaxStageChatDrawer instead). It's a simple slide-up sheet that
@@ -14,8 +23,10 @@
 // ── Round 40 (item 15) — partial-trade-view pass ──────────────────────
 // This is the phone-shaped sibling of the dock's semi-expanded view, so
 // it picks up two of the same rules. NOTHING about the swap itself
-// changes: it still mounts SimpleSwapPanel — THE live money path — with
-// the same `launch` prop and no wrapper that could intercept it.
+// changes: it still mounts SimpleSwapPanel — the app's real trade ticket —
+// with the same `launch` prop and no wrapper that could intercept it. That
+// mount is INERT while this component is unmounted (see the banner at the
+// top); it becomes a live money path only if this drawer is wired up again.
 //   • The sheet now NAMES its token (art + $TICKER chip in the header)
 //     the way the dock's identity strip does, instead of relying on one
 //     line of caption copy.

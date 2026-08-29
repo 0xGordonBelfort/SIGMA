@@ -464,7 +464,7 @@ function WinnerSection({
       ? "Open your box to reveal what's inside."
       : auction.currency === "SOL"
         ? "Settle the winning amount to take delivery of the NFT."
-        : "The seller will transfer the NFT to your wallet.";
+        : "The seller sends the NFT to your wallet directly — Sigma doesn't hold it in escrow.";
 
   return (
     <div

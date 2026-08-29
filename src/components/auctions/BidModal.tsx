@@ -518,7 +518,9 @@ export function BidModal({
             back to 2 minutes.{" "}
             {isSol
               ? "Bids are wallet-signed (a small network fee applies); the winner settles at claim."
-              : "Diamond bids lock your balance while you lead and release the instant you're outbid."}
+              : auction.kind === "LOOT_BOX"
+                ? "Diamond bids lock your balance while you lead and release the instant you're outbid."
+                : "Diamond bids lock your balance while you lead and release the instant you're outbid. Win, and your diamonds go to the seller — Sigma doesn't escrow the item."}
           </p>
         </div>
 

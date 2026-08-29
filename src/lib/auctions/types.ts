@@ -47,7 +47,11 @@ export interface AuctionVM {
   topBidder: string | null;
   viewerIsSeller: boolean;
   demo?: boolean;
-  /** True when the listing carries an on-chain asset id (cNFT attestation). */
+  /** Trust badge ("verified cNFT"). Real rows are ALWAYS false: nothing in
+   *  phase 1 proves a seller owns what they listed — assetId was only ever a
+   *  seller-supplied string. Only the DEMO fixtures set it, and those render
+   *  only under DEMO_MODE. Do NOT re-derive this from assetId; it needs a DAS
+   *  ownership lookup, which lands with the phase-2 escrow. */
   verified?: boolean;
 }
 

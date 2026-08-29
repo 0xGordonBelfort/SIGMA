@@ -140,12 +140,51 @@ async function checkDb() {
       "003 append-only trigger",
       `SELECT count(*)>0 AS ok FROM pg_trigger WHERE tgname='LedgerEntry_no_update'`,
     ],
+    // ── The operator VIEWS and CHECKs, and they are BLOCKERs, not niceties ──
+    // reconcile.ts reads all three views with $queryRawUnsafe. Nothing in
+    // /api/withdrawals (POST, the solvencyBlock call) or /api/intents/quote
+    // catches a missing relation, so without them BOTH money exits throw on
+    // every request. This list checked the two triggers and neither view; the
+    // only thing that did was the try/catch further down, which reported the
+    // missing-view case as UNKNOWN — and process.exit(blockers) counts only
+    // BLOCKERs, so an entirely unprovisioned ledger exited 0.
+    [
+      "003 view LedgerTrialBalance",
+      `SELECT to_regclass('public."LedgerTrialBalance"') IS NOT NULL AS ok`,
+    ],
+    [
+      "003 view LedgerBalanceDrift",
+      `SELECT to_regclass('public."LedgerBalanceDrift"') IS NOT NULL AS ok`,
+    ],
+    [
+      "003 view LedgerChainCustody",
+      `SELECT to_regclass('public."LedgerChainCustody"') IS NOT NULL AS ok`,
+    ],
+    [
+      "003 entry-amount CHECK",
+      `SELECT count(*)>0 AS ok FROM pg_constraint WHERE conname='LedgerEntry_amount_positive_ck'`,
+    ],
+    [
+      "003 account-floor CHECK",
+      `SELECT count(*)>0 AS ok FROM pg_constraint WHERE conname='LedgerAccount_floor_ck'`,
+    ],
   ] as const;
 
   for (const [name, sql] of need) {
     try {
       const [row] = await prisma.$queryRawUnsafe<Array<{ ok: boolean }>>(sql);
-      add(row?.ok ? "OK" : "BLOCKER", name, row?.ok ? "" : "MISSING — run the migration");
+      // NOT "run the migration" — none of these objects is in
+      // prisma/migrations. They live only in prisma/sql/*.sql and are applied
+      // with `prisma db execute`. Naming the wrong command here pointed
+      // readers at `migrate deploy`, which this database must never run.
+      add(
+        row?.ok ? "OK" : "BLOCKER",
+        name,
+        row?.ok
+          ? ""
+          : "MISSING — apply prisma/sql/001..006 with `npx prisma db execute` " +
+            "(see prisma/migrations/README.md)"
+      );
     } catch {
       add("BLOCKER", name, "check failed");
     }
@@ -218,8 +257,23 @@ async function checkDb() {
       "Cached-balance drift",
       drift.length === 0 ? "none" : `${drift.length} account(s) disagree with the journal`
     );
-  } catch {
-    add("UNKNOWN", "Ledger invariants", "views not present yet");
+  } catch (e) {
+    // "views not present yet" was reported as UNKNOWN, and
+    // process.exit(blockers) does not count UNKNOWN — so the one state this
+    // check exists to catch exited 0. A MISSING relation is a blocker. Any
+    // other failure stays UNKNOWN, because an unreachable database is not
+    // evidence that the ledger is unprovisioned.
+    const msg = String(e);
+    const missing = msg.includes("42P01") || /does not exist/i.test(msg);
+    add(
+      missing ? "BLOCKER" : "UNKNOWN",
+      "Ledger invariants",
+      missing
+        ? "views MISSING — apply prisma/sql/003-ledger.sql with `npx prisma " +
+          "db execute`; until then /api/withdrawals and /api/intents/quote " +
+          "refuse every request"
+        : `could not read: ${msg.slice(0, 70)}`
+    );
   }
 
   await prisma.$disconnect();

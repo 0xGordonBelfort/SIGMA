@@ -78,7 +78,14 @@ function toVM(r: Row, viewerId: string | null, badges: Map<string, UserBadge[]>)
       badges: badges.get(r.sellerUserId) ?? [],
     },
     odds: (r.odds as LootOddsVM[] | null) ?? undefined,
-    verified: r.assetId != null,
+    // NOT a verification, so never claimed. assetId was a free-form,
+    // seller-supplied string that nothing on-chain ever checked (no DAS
+    // getAsset, no owner match), and /[id]/list only proves the seller signed
+    // a memo with their own wallet — never that the wallet owns the asset. A
+    // "verified cNFT" badge derived from mere presence let any direct API
+    // caller mint the trust claim. Real proof = a DAS ownership lookup, which
+    // belongs with the phase-2 escrow; until then no real row is verified.
+    verified: false,
     topBidder: r.bids[0]?.bidder.username ?? null,
     viewerIsSeller: !!viewerId && r.sellerUserId === viewerId,
   };

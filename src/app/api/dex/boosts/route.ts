@@ -103,7 +103,16 @@ export async function POST(req: Request) {
      indistinguishable from "they didn't pay", because one of those answers
      is safe to retry and the other is a refusal. 502 tells the client to try
      again with the SAME signature — which the replay guard makes safe. */
-  let paid = false;
+  /* ⚠️ KEEP THE WALLET THAT VERIFIED — IT *IS* THE PAYER.
+     verifySolTransfer requires `fromWallet` to be a SIGNER on the transaction
+     (src/lib/solana.ts, `signedByPayer` — it returns false when the wallet is
+     merely mentioned), so the wallet this loop breaks on is provably the one
+     that paid. This used to collapse to a boolean and then record wallets[0],
+     which attributed every purchase paid from the EXTERNAL wallet to the
+     embedded one whenever both were registered.
+     `payer === null` is exactly the old `paid === false`, so the 402 below and
+     the 502 above are unchanged: an unverifiable payment still credits nothing. */
+  let payer: string | null = null;
   try {
     for (const w of wallets) {
       if (
@@ -114,7 +123,7 @@ export async function POST(req: Request) {
           fromWallet: w,
         })
       ) {
-        paid = true;
+        payer = w;
         break;
       }
     }
@@ -126,7 +135,7 @@ export async function POST(req: Request) {
     );
   }
 
-  if (!paid) {
+  if (!payer) {
     return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
   }
 
@@ -141,7 +150,7 @@ export async function POST(req: Request) {
         userId: user.id,
         quantity: body.quantity,
         lamports: expectedLamports,
-        payerWallet: wallets[0],
+        payerWallet: payer,
         txSignature: body.txSignature,
       },
     });

@@ -13,6 +13,14 @@ import "server-only";
 //     at bid time, so credit the SELLER the winning amount; SOL — no funds
 //     have moved (bids are wallet-signed memos), the winner pays at claim.
 //     winnerUserId / winningBid / claimExpiresAt are stamped.
+//     NOT AN ESCROW — this moves CURRENCY only. Nothing here, and nothing in
+//     /[id]/claim (which only stamps claimedAt), can force the seller to
+//     deliver the item; that is the phase-2 on-chain escrow. Until it lands,
+//     POST /api/auctions refuses NFT+DIAMONDS from non-admin sellers, so
+//     every DIAMONDS auction created after that gate has an admin seller.
+//     Rows created BEFORE it can still credit any seller and are settled
+//     unchanged ON PURPOSE: the top bidder was debited at bid time, so
+//     withholding the credit would strand their diamonds, not protect them.
 //   • NO SALE (no bids, or top bid below reserve): DIAMONDS — refund the top
 //     bidder's lock; no winner.
 //

@@ -84,10 +84,54 @@ const STUCK_AFTER_MS = 30 * 60_000;
 
 /* ─────────────────────────── individual checks ─────────────────────────── */
 
+/**
+ * A check that could not READ its view is CRITICAL, never OK.
+ *
+ * ── WHY THIS EXISTS ──
+ * The three views and both triggers this file depends on live ONLY in
+ * prisma/sql/003-ledger.sql, applied by hand with `prisma db execute`. They
+ * are NOT in prisma/migrations — `grep -rl LedgerAccount prisma/migrations`
+ * returns nothing — so a database built by `migrate deploy` has the
+ * LedgerAccount / LedgerEntry tables and none of the invariants. Before this,
+ * $queryRawUnsafe threw straight out of solvencyBlock() and /api/withdrawals
+ * plus /api/intents/quote returned an opaque 500 per request, with the real
+ * cause — an unprovisioned database — visible only as a Postgres 42P01 in the
+ * logs.
+ *
+ * ── WHY CRITICAL AND NOT WARN ──
+ * The answer is UNKNOWN, and UNKNOWN must not read as healthy on a money
+ * path. solvencyBlock() therefore still blocks, and the two money exits
+ * refuse with the same 503 LEDGER_UNHEALTHY shape clients already handle
+ * instead of a 500. Nothing moves that would not already have been refused;
+ * the only thing that changes is that the refusal says what to fix.
+ */
+function unreadable(check: string, relation: string, e: unknown): Finding {
+  const msg = String(e);
+  const missing = msg.includes("42P01") || /does not exist/i.test(msg);
+  return {
+    severity: "CRITICAL",
+    check,
+    detail: missing
+      ? `"${relation}" DOES NOT EXIST. The ledger invariants and operator ` +
+        `views ship in prisma/sql/003-ledger.sql and are applied with ` +
+        `\`npx prisma db execute --file ./prisma/sql/003-ledger.sql --schema ` +
+        `./prisma/schema.prisma\` — they are NOT in prisma/migrations, so a ` +
+        `\`migrate deploy\` alone does not create them. Until it is applied ` +
+        `the ledger is unverifiable and withdrawals stay refused. Run ` +
+        `\`npm run preflight:multichain\` for the full list.`
+      : `could not read "${relation}": ${msg.slice(0, 200)}`,
+  };
+}
+
 export async function checkTrialBalance(db: Db = sharedPrisma): Promise<Finding> {
-  const rows = await db.$queryRawUnsafe<
-    Array<{ net_micro_usd: bigint; account_count: bigint }>
-  >(`select * from "LedgerTrialBalance"`);
+  let rows: Array<{ net_micro_usd: bigint; account_count: bigint }>;
+  try {
+    rows = await db.$queryRawUnsafe<
+      Array<{ net_micro_usd: bigint; account_count: bigint }>
+    >(`select * from "LedgerTrialBalance"`);
+  } catch (e) {
+    return unreadable("trial_balance", "LedgerTrialBalance", e);
+  }
   const net = rows[0]?.net_micro_usd ?? 0n;
   const accounts = Number(rows[0]?.account_count ?? 0n);
   if (net === 0n) {
@@ -111,9 +155,20 @@ export async function checkTrialBalance(db: Db = sharedPrisma): Promise<Finding>
 }
 
 export async function checkBalanceDrift(db: Db = sharedPrisma): Promise<Finding> {
-  const rows = await db.$queryRawUnsafe<
-    Array<{ id: string; kind: string; cached: bigint; computed: bigint; drift: bigint }>
-  >(`select * from "LedgerBalanceDrift" limit 20`);
+  let rows: Array<{
+    id: string;
+    kind: string;
+    cached: bigint;
+    computed: bigint;
+    drift: bigint;
+  }>;
+  try {
+    rows = await db.$queryRawUnsafe<
+      Array<{ id: string; kind: string; cached: bigint; computed: bigint; drift: bigint }>
+    >(`select * from "LedgerBalanceDrift" limit 20`);
+  } catch (e) {
+    return unreadable("balance_drift", "LedgerBalanceDrift", e);
+  }
   if (rows.length === 0) {
     return {
       severity: "OK",
@@ -141,9 +196,19 @@ export async function checkCustody(
   read: CustodyReader,
   db: Db = sharedPrisma
 ): Promise<Finding[]> {
-  const believed = await db.$queryRawUnsafe<
-    Array<{ caip2: string; custody_micro_usd: bigint }>
-  >(`select * from "LedgerChainCustody"`);
+  let believed: Array<{ caip2: string; custody_micro_usd: bigint }>;
+  try {
+    believed = await db.$queryRawUnsafe<
+      Array<{ caip2: string; custody_micro_usd: bigint }>
+    >(`select * from "LedgerChainCustody"`);
+  } catch (e) {
+    // Report and stop, rather than throwing the whole report away: the two
+    // accounting invariants above are still worth having. This check is NOT
+    // in solvencyBlock, so it gates nothing on the money paths — but it is
+    // still CRITICAL, because "we cannot see custody" must never render as
+    // "custody is fine".
+    return [unreadable("custody", "LedgerChainCustody", e)];
+  }
   const wallets = await db.wallet.findMany({ select: { caip2: true, address: true } });
 
   const out: Finding[] = [];

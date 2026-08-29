@@ -13,6 +13,14 @@
 //      removes rows the vendor has not confirmed for a week. A partial
 //      outage therefore leaves stale rows in place — visibly stale via
 //      lastSyncedAt — instead of deleting them.
+//   3. The fetch has a wall-clock BUDGET and may return a partial plan
+//      (MarketFetch.unstarted > 0). Those rows are still written — rule 1
+//      is about an EMPTY result, not a short one — but the prune is
+//      withheld, because a call we never made says nothing about whether a
+//      token still exists. Before the budget existed the whole invocation
+//      was killed mid-fetch instead and NOTHING was written even for the
+//      thirty queries that had already come back. That is the failure this
+//      replaced, and rules 1 and 2 are unchanged by it.
 
 import { prisma } from "@/lib/prisma";
 import {
@@ -20,6 +28,7 @@ import {
   fetchMarketTokens,
   outranksForTicker,
   tickerSizeUsd,
+  type MarketFetch,
   type NormalizedToken,
 } from "./dexscreener";
 
@@ -31,8 +40,23 @@ export type SyncResult = {
   /** Stored rows deleted for violating the board rules (LP tokens,
    *  or a smaller contract squatting a ticker). */
   superseded: number;
-  /** The fetch came back empty — treated as an outage, not an empty market. */
+  /** The fetch came back empty — treated as an outage, not an empty market.
+   *  This is the ONLY condition that stops the sweep writing anything. */
   degraded: boolean;
+  /** The fetch returned rows but did not cover the whole plan — some calls
+   *  failed, or the wall-clock budget ran out. Those rows are still written
+   *  (refresh what you can); see `pruneSkipped` for what is withheld. */
+  partial: boolean;
+  /** Upstream coverage for this run — the degraded marker, in numbers.
+   *  `unstarted > 0` means the budget truncated the plan. There is no column
+   *  to persist this to; adding one is a schema change. Both callers surface
+   *  it: the cron route spreads the result into its JSON body and
+   *  scripts/sync-market-tokens.ts prints it. */
+  coverage: { planned: number; ok: number; failed: number; unstarted: number };
+  /** True when the prune was deliberately withheld because coverage was
+   *  incomplete. Distinguishes "nothing was old enough to prune"
+   *  (pruned = 0, pruneSkipped = false) from "we refused to judge". */
+  pruneSkipped: boolean;
 };
 
 /** A row the vendor has not confirmed in this long is dropped — but only
@@ -42,7 +66,13 @@ const PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 /** Below this many rows we assume a partial outage and skip pruning. */
 const HEALTHY_BATCH = 20;
 
-export async function runMarketTokenSync(now = new Date()): Promise<SyncResult> {
+/** `opts` exists so the budget can be exercised through the REAL call path —
+ *  real vendor, real upserts, real prune gate — rather than by asserting on
+ *  arithmetic. Both production callers pass nothing. */
+export async function runMarketTokenSync(
+  now = new Date(),
+  opts: { budgetMs?: number; concurrency?: number } = {}
+): Promise<SyncResult> {
   const out: SyncResult = {
     fetched: 0,
     upserted: 0,
@@ -50,23 +80,50 @@ export async function runMarketTokenSync(now = new Date()): Promise<SyncResult> 
     pruned: 0,
     superseded: 0,
     degraded: false,
+    partial: false,
+    coverage: { planned: 0, ok: 0, failed: 0, unstarted: 0 },
+    pruneSkipped: false,
   };
 
-  let tokens: NormalizedToken[] = [];
+  let fetched: MarketFetch;
   try {
-    tokens = await fetchMarketTokens();
+    fetched = await fetchMarketTokens(opts);
   } catch (err) {
     console.error("[market-tokens] fetch failed:", (err as Error).message);
     out.degraded = true;
     return out;
   }
+  const tokens: NormalizedToken[] = fetched.tokens;
+
+  out.coverage = {
+    planned: fetched.planned,
+    ok: fetched.ok,
+    failed: fetched.failed,
+    unstarted: fetched.unstarted,
+  };
+  out.partial = fetched.failed > 0 || fetched.unstarted > 0;
 
   out.fetched = tokens.length;
   if (tokens.length === 0) {
-    // Rule 1. Return without touching a single row.
+    // Rule 1, unchanged and still load-bearing. Return without touching a
+    // single row. Partial coverage does NOT relax this: an empty list is an
+    // outage whether we asked once or forty-one times.
     console.warn("[market-tokens] empty fetch — leaving existing rows intact");
     out.degraded = true;
     return out;
+  }
+
+  // The degraded MARKER. There is no column to persist it to — that needs a
+  // schema change — so it is a structured log line plus the fields on
+  // SyncResult, which both callers already surface verbatim.
+  if (out.partial) {
+    console.warn(
+      `[market-tokens] PARTIAL COVERAGE — ${fetched.ok}/${fetched.planned} ` +
+        `upstream calls ok, ${fetched.failed} failed, ${fetched.unstarted} ` +
+        `never started` +
+        (fetched.budgetExhausted ? " (wall-clock budget exhausted)" : "") +
+        " — writing what landed."
+    );
   }
 
   for (const t of tokens) {
@@ -196,8 +253,30 @@ export async function runMarketTokenSync(now = new Date()): Promise<SyncResult> 
     }
   }
 
-  // Rule 2. Prune only after a genuinely healthy run.
-  if (out.upserted >= HEALTHY_BATCH) {
+  // Rule 2, TIGHTENED. Prune only after a genuinely healthy run — and
+  // "healthy" now has to mean coverage as well as volume.
+  //
+  // HEALTHY_BATCH alone was sufficient while the fetch was all-or-nothing:
+  // either every planned call ran or the caller got nothing. Now that the
+  // fetch can hand back a truncated plan, "20 rows landed" no longer implies
+  // "the vendor was asked about everything" — solana's eight seed queries
+  // clear 20 on their own — so a chain whose queries never ran could go
+  // unrefreshed run after run until its rows aged past PRUNE_AFTER_MS and
+  // were deleted here. A call we never made is not evidence the vendor
+  // dropped a token.
+  //
+  // Only `unstarted` gates this, NOT `failed`. A failed call is the ordinary
+  // vendor flakiness this sweep already tolerated (before the null-vs-empty
+  // split, getJson returned null and search() reported it as an empty page,
+  // and the prune ran anyway). Blocking on any single failure would mean the
+  // prune essentially never ran and the table would grow without bound.
+  //
+  // Failure direction: withholding a prune costs a stale row lingering up to
+  // one more sweep past its seventh day. Running it on incomplete coverage
+  // costs live tokens. The sweep runs every 5 minutes (vercel.json), so the
+  // conservative side costs a wait.
+  out.pruneSkipped = out.upserted >= HEALTHY_BATCH && fetched.unstarted > 0;
+  if (out.upserted >= HEALTHY_BATCH && fetched.unstarted === 0) {
     const cutoff = new Date(now.getTime() - PRUNE_AFTER_MS);
     try {
       const res = await prisma.marketToken.deleteMany({
