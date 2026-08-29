@@ -12,7 +12,7 @@ import {
 } from "@/lib/launchpad/fees";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
-import { lockForIntent } from "@/lib/execution/settlement";
+import { lockForIntent, lockExists } from "@/lib/execution/settlement";
 import { caip2For, CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
@@ -176,6 +176,26 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "QUOTE_STALE_RETRY",
         detail:
           "Prices moved while this was being prepared. Nothing was charged — try again.", state: existing.state },
+        { status: 409 }
+      );
+    }
+    // SIGNING is not the same question as "is the money reserved".
+    // The row is created ~100 lines below BEFORE lockForIntent runs, and the
+    // custody preflight between them can return 503 without moving the row out
+    // of SIGNING. A replay arriving in that window used to be handed back a
+    // fully signable payload for an intent with no ledger lock — the user
+    // could sign it, /submit would broadcast it, real custody would leave the
+    // chain, and resolveIntent would post NOTHING on settle (settlement.ts:299
+    // short-circuits when no lock exists). Balance intact, tokens delivered,
+    // nothing debited.
+    //
+    // Ask the ledger directly. lockExists() reads the POSTED transfer, not
+    // CrossChainIntent.lockTransferId, because that column is a denormalised
+    // mirror written in a second statement.
+    if (!(await lockExists(existing.id))) {
+      return NextResponse.json({ error: "QUOTE_STALE_RETRY",
+          detail:
+            "Prices moved while this was being prepared. Nothing was charged — try again.", state: existing.state },
         { status: 409 }
       );
     }
@@ -655,6 +675,32 @@ export async function POST(req: Request) {
   } catch (e) {
     // Could not ASK where the money is. Refuse rather than lock optimistically:
     // the whole point of this check is to avoid a lock that cannot be spent.
+    //
+    // Refusing is not enough on its own: the row already exists (created above)
+    // and already carries a signable payload, so returning 503 here without
+    // moving it left a SIGNING intent with no lock behind it. The branch 20
+    // lines up flips to FAILED for exactly this reason; this one did not, and
+    // the asymmetry was the whole window. Mirror it.
+    //
+    // No `if (!dryRun)` guard, deliberately, even though the sibling has one:
+    // dryRun returns at the early exit above, before the row is created at all,
+    // so this path is unreachable with dryRun set. Guarding on it here would
+    // read as though a dryRun row could exist.
+    await prisma.crossChainIntent
+      .updateMany({
+        where: { id: row.id, state: "SIGNING" },
+        data: {
+          state: "FAILED",
+          failureCode: "CUSTODY_PREFLIGHT_UNAVAILABLE",
+          terminalAt: new Date(),
+        },
+      })
+      .catch(() => {
+        // Best effort. If this write fails the row stays SIGNING, and the
+        // replay guard above plus the /submit guard still refuse it — the
+        // sweeper then closes it as ABANDONED_BEFORE_SIGNING. Never let a
+        // bookkeeping failure turn a 503 into a 500.
+      });
     console.error("[intents/quote] custody preflight failed:", e);
     return NextResponse.json(
       {

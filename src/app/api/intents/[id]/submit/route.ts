@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { Connection, VersionedTransaction } from "@solana/web3.js";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { abandonIntent } from "@/lib/execution/settlement";
+import { abandonIntent, lockExists } from "@/lib/execution/settlement";
 import { chainForCaip2 } from "@/lib/wallets/chains";
 
 // POST /api/intents/[id]/submit — BROADCAST ONLY. This route never signs.
@@ -115,6 +115,36 @@ export async function POST(
           released.ok
             ? "The price expired before this was submitted, so your balance was released. Get a new price to try again."
             : "The price expired before this was submitted. Your balance frees up automatically in about a minute, once the transaction you signed can no longer go through." }, { status: 409 });
+  }
+
+  // ── IS THE MONEY ACTUALLY RESERVED? ──
+  // Everything above establishes that the CALLER is entitled to submit this
+  // intent. None of it establishes that the platform ever took the money.
+  // The quote route creates this row before it posts the lock, and its custody
+  // preflight can bail out in between; a row that reaches here with no lock
+  // would be broadcast, spend real custody, and then settle to nothing, because
+  // resolveIntent returns early when no lock exists (settlement.ts:299).
+  //
+  // Read the ledger rather than intent.lockTransferId — that column is a
+  // denormalised mirror and can be null while the lock is genuinely committed.
+  //
+  // Safe to refuse: the row keeps lastValidBlockHeight === null (only the
+  // broadcast below stamps it), which is exactly the case sweepAbandoned closes
+  // as ABANDONED_BEFORE_SIGNING (intent-watcher.ts:685-691). Nothing strands.
+  //
+  // `detail` follows the shape of every sibling refusal in this file, but be
+  // aware it is NOT what the user reads today: all three submit paths in
+  // useSignAndSubmit.ts (:288, :303, :317) throw `body?.error`, so the string
+  // that reaches the UI is the CODE. That is true of QUOTE_EXPIRED and
+  // WRONG_STATE too — a pre-existing gap on this route, not something this
+  // change introduces, and not something to "fix" here by smuggling prose into
+  // the error field.
+  if (!(await lockExists(intent.id))) {
+    return NextResponse.json({ error: "NOT_RESERVED",
+        detail:
+          "We couldn't confirm your balance was reserved for this order, so it wasn't sent. Nothing was charged — get a new price and try again." },
+      { status: 409 }
+    );
   }
 
   // ── Branch on the INTENT'S SELL CHAIN, never on the request body's shape ──
