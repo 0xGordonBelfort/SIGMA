@@ -7,6 +7,7 @@ import { getCurrentUser, requireUser } from "@/lib/auth";
 import { createNotification, fanoutMentions } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { resolvePostGates } from "@/lib/creatorSubs";
+import { viewerMaySeePostsOf, visibleAuthorWhere } from "@/lib/posts";
 
 export async function GET(
   req: Request,
@@ -45,8 +46,16 @@ export async function GET(
     }
   }
 
+  // ── A REPLY IS THE PROTECTED AUTHOR'S CONTENT TOO ──
+  // This served every reply on a thread to anyone, signed out included, while
+  // the profile Replies tab hides those same rows from that viewer and
+  // GET /api/posts/[id] answers 404 for them. Same rule as the feeds, applied
+  // as a query filter; the viewer is resolved before the fetch so a signed-in
+  // reader still sees their own replies. The `where` declares no OR of its
+  // own, so the spread is safe (see visibleAuthorWhere's contract).
+  const gateViewer = await getCurrentUser().catch(() => null);
   const rows = await prisma.post.findMany({
-    where: { parentPostId: id },
+    where: { parentPostId: id, ...visibleAuthorWhere(gateViewer?.id ?? null) },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
       author: {
@@ -118,6 +127,15 @@ export async function POST(
     select: { authorId: true, replyAudience: true, body: true },
   });
   if (!parent) {
+    return NextResponse.json({ error: "PARENT_NOT_FOUND" }, { status: 404 });
+  }
+  // ── AND YOU MAY NOT REPLY INTO A THREAD YOU MAY NOT READ ──
+  // Existence was the only check, so a stranger could write into a protected
+  // account's thread and ring its author — and the 200-vs-404 split doubled as
+  // an existence oracle for post ids GET /api/posts/[id] refuses. Same guard
+  // and the same not-found shape POST /api/posts uses for quote creation, so a
+  // refusal stays indistinguishable from a deleted row.
+  if (!(await viewerMaySeePostsOf(parent.authorId, me.id))) {
     return NextResponse.json({ error: "PARENT_NOT_FOUND" }, { status: 404 });
   }
   if (parent.authorId !== me.id) {

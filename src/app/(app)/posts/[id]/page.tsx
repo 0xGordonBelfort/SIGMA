@@ -3,7 +3,11 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { shapePosts, viewerMaySeePostsOf } from "@/lib/posts";
+import {
+  shapePosts,
+  viewerMaySeePostsOf,
+  visibleAuthorWhere,
+} from "@/lib/posts";
 import { PostCard } from "@/components/post/PostCard";
 import { CommentThread } from "./CommentThread";
 
@@ -46,8 +50,11 @@ export default async function PostDetailPage({
         },
       },
     }),
+    // The page gates the TOP post with viewerMaySeePostsOf; the thread needs
+    // the same rule, or a protected account's replies render to a viewer the
+    // by-id route would refuse. Query-shaped twin, same as the comments API.
     prisma.post.findMany({
-      where: { parentPostId: id },
+      where: { parentPostId: id, ...visibleAuthorWhere(me?.id ?? null) },
       orderBy: { createdAt: "asc" },
       take: 200,
       include: {

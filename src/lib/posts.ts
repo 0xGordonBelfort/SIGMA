@@ -429,7 +429,9 @@ export async function shapePosts(
   // ── AN EMBED IS A REPUBLICATION, SO IT ANSWERS TO THE SAME GATE ──
   // This fetched quoted rows by id with NO author predicate, so a protected
   // account's body and media rode into every enforced surface on someone
-  // else's public post: For You, trending, the quoter's profile, /posts/[id].
+  // else's public post: For You, the Following feed, the quoter's profile and
+  // /posts/[id]. (Not /api/posts/trending — that route builds its own response
+  // shape and never serializes an embed.)
   // It also handed out a bypass — GET /api/posts/[id] refuses a stranger with
   // a 404 via viewerMaySeePostsOf, but that stranger could quote the same id
   // and have the app render the content back to them.

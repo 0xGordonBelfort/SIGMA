@@ -398,7 +398,9 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   // For USDC it was a silent drift generator. The deposit watcher observes only
   // INBOUND transfers, so an outbound one left the ledger claiming dollars that
   // custody no longer held. That is a SHORTFALL, which is exactly the condition
-  // the reconciler now treats as CRITICAL and which halts withdrawals — and
+  // the reconciler now treats as CRITICAL — an alarm, not a brake: it 503s the
+  // reconcile endpoint while the money paths stay open, because checkCustody is
+  // deliberately outside solvencyBlock. And
   // this modal is mounted in the top bar on EVERY page, so it was one click
   // away from breaking the books app-wide.
   //

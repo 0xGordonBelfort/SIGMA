@@ -54,7 +54,18 @@ const EDIT_PAYLOAD_MAX_BYTES = 64 * 1024;
 const CREATE_LIMIT_PER_HOUR = 20;
 
 export async function GET() {
+  // ── THE REEL ANSWERS TO THE SAME PROTECTED-ACCOUNT RULE AS THE FEEDS ──
+  // This route is anonymous and had no `where` at all, so a protected
+  // account's clip — video, title, description, and its author's handle and
+  // avatar — was served to everyone, while the SAME clip's backing Post is
+  // filtered out of the Clips tab by visibleAuthorWhere. Clip carries its own
+  // authorId, so the rule is applied directly here rather than through the
+  // post relation (a clip's postId is nullable).
+  //
+  // Strict form, and no viewer: this is an unauthenticated discovery surface,
+  // exactly like the Clips tab's own anonymous case.
   const clips = await prisma.clip.findMany({
+    where: { author: { isPrivate: false } },
     // Explicit select — a bare findMany would ship every scalar to any
     // client, including editPayload render jobs (up to 64KB per clip).
     select: {

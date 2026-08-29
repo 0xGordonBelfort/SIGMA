@@ -35,7 +35,11 @@
 //     doc does not distinguish it:
 //
 //       SHORTFALL (custody < ledger) — we owe more than we hold. This is the
-//         dangerous one: a double credit, a missed reversal, or theft. Halts.
+//         dangerous one: a double credit, a missed reversal, or theft. CRITICAL
+//         — but it does NOT halt the money paths, because checkCustody is
+//         deliberately outside solvencyBlock (an RPC outage must not stop
+//         payouts). It sets report.halt, which 503s /api/ledger/reconcile and
+//         nothing else. An operator has to act.
 //       SURPLUS   (custody > ledger) — we hold more than we owe. Benign to
 //         users but still unexplained: an uncredited deposit, or value that
 //         left the ledger while staying in a deposit wallet (exactly what a
@@ -69,7 +73,10 @@ export type Finding = {
 export type ReconciliationReport = {
   at: string;
   worst: Severity;
-  /** True when something is wrong badly enough that value must not leave. */
+  /** ⚠️ NOT "value cannot leave" — that is what the name suggests and it is
+   *  wrong. This is `some finding is CRITICAL`. It 503s /api/ledger/reconcile
+   *  and drives a log line; only trial_balance and balance_drift actually
+   *  close the money paths, via solvencyBlock. See haltsWithdrawals. */
   halt: boolean;
   findings: Finding[];
 };
@@ -641,14 +648,21 @@ export async function solvencyBlock(db: Db = sharedPrisma): Promise<Finding | nu
 const RANK: Record<Severity, number> = { OK: 0, WARN: 1, CRITICAL: 2 };
 
 /**
- * Does this report mean value must not leave the system?
+ * ⚠️ THIS FUNCTION DOES NOT HALT WITHDRAWALS. ITS NAME SAYS OTHERWISE.
  *
- * ONLY the accounting invariants halt: a broken trial balance, a drifted
- * cache, or a real shortfall. A surplus does not halt — we hold more than we
- * owe, so paying someone out is still fully backed — and neither does a stuck
- * intent, which is a person waiting rather than money missing. Halting on
- * those would take the product down for conditions that are not solvency
- * problems.
+ * It answers "is any finding CRITICAL", and its only consumers are the 503 on
+ * /api/ledger/reconcile and a log line in the sidecar. The gate that actually
+ * refuses money is solvencyBlock(), which runs the trial balance and the cache
+ * drift and NOTHING else.
+ *
+ * So a CRITICAL custody SHORTFALL sets this true while /api/withdrawals and
+ * /api/intents/quote keep serving — deliberately, because checkCustody needs an
+ * RPC per chain and an outage must not stop payouts. Reading this name as a
+ * guarantee is how three separate call sites came to tell operators that a
+ * stranded balance closes the exits; it does the opposite, leaving the one
+ * alarm that means theft pinned red while the doors stay open.
+ *
+ * A surplus and a stuck intent are WARN and do not reach here at all.
  */
 export function haltsWithdrawals(report: ReconciliationReport): boolean {
   return report.findings.some((f) => f.severity === "CRITICAL");

@@ -2,7 +2,12 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { demoBookmarkedPosts } from "@/lib/bookmarks/demoBookmarks";
-import { feedPostInclude, shapePosts, type ShapedPost } from "@/lib/posts";
+import {
+  feedPostInclude,
+  shapePosts,
+  visibleAuthorWhere,
+  type ShapedPost,
+} from "@/lib/posts";
 import {
   PostCard,
   type LinkedStream,
@@ -28,8 +33,11 @@ export default async function BookmarksPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
+  // Same protected-account filter as GET /api/bookmarks: a saved row is a
+  // reference, not a licence to keep serving an author who has since turned
+  // protection on.
   const bookmarks = await prisma.bookmark.findMany({
-    where: { userId: user.id },
+    where: { userId: user.id, post: visibleAuthorWhere(user.id) },
     orderBy: { createdAt: "desc" },
     take: 50,
     include: { post: { include: feedPostInclude(user.id) } },

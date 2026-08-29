@@ -4,7 +4,12 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
-import { feedPostInclude, shapePosts } from "@/lib/posts";
+import {
+  feedPostInclude,
+  shapePosts,
+  viewerMaySeePostsOf,
+  visibleAuthorWhere,
+} from "@/lib/posts";
 
 const BodySchema = z.object({ postId: z.string().min(1) });
 
@@ -16,8 +21,12 @@ export async function GET() {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
+  // A bookmark saved while an account was public must not keep serving its
+  // content after the author turns protection on — the saved row is a
+  // reference, not a licence. Same filter the feeds use, with the viewer's own
+  // posts still visible.
   const bookmarks = await prisma.bookmark.findMany({
-    where: { userId: user.id },
+    where: { userId: user.id, post: visibleAuthorWhere(user.id) },
     orderBy: { createdAt: "desc" },
     // Bookmarks page renders at most 50; 100 leaves headroom while
     // keeping the query bounded for heavy bookmarkers.
@@ -64,9 +73,17 @@ export async function POST(req: Request) {
   // bookmark just refused to stick). Same guard the like route already has.
   const target = await prisma.post.findUnique({
     where: { id: postId },
-    select: { id: true },
+    select: { id: true, authorId: true },
   });
   if (!target) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+  // ── AND EXISTENCE IS NOT PERMISSION ──
+  // Bookmarking only required the post to exist, so anyone holding an id could
+  // save a PROTECTED account's post and then read its body and media back out
+  // of their own bookmarks list — the same id GET /api/posts/[id] refuses them
+  // with a 404. Same guard and the same not-found shape as quote creation.
+  if (!(await viewerMaySeePostsOf(target.authorId, user.id))) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
 
