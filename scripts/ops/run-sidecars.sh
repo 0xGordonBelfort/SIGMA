@@ -222,19 +222,32 @@ WATCHER_SOLANA_RPC="${SOLANA_MAINNET_RPC_URL:-${NEXT_PUBLIC_SOLANA_MAINNET_RPC_U
 # endpoint is still strongly preferred — hence the warning below, which is now
 # about throughput rather than about starting at all.
 #
-# ⚠️ OMITTING THE OVERRIDE IS NOT ENOUGH — THE CHILD INHERITS .env.
-# The `set -a; source .env` above EXPORTS SOLANA_RPC_URL (devnet) into THIS
-# shell, so every child inherits it whether or not we add it here. An earlier
-# attempt at this fix only stopped passing the override and claimed the
-# watcher's own default would apply; it does not, and both money-path watchers
-# kept crash-looping on `FATAL: SOLANA_RPC_URL points at the WRONG CLUSTER`.
-# When we have no mainnet endpoint to supply we must actively UNSET the devnet
-# ones for the child, so watcherSolanaRpcUrl() falls through to public mainnet.
+# ⚠️ THIS TOOK THREE ATTEMPTS. BOTH EARLIER ONES WERE WRONG, FOR DIFFERENT
+# REASONS, AND EACH LOOKED CORRECT IN ISOLATION.
+#
+#   Attempt 1 — stop passing the override, and let the watcher's own default
+#     apply. WRONG: `set -a; source .env` above EXPORTS the devnet
+#     SOLANA_RPC_URL into THIS shell, so the child inherits it regardless.
+#
+#   Attempt 2 — actively `env -u` the devnet variables. WRONG, AND WORSE: both
+#     watchers construct a PrismaClient at MODULE SCOPE, and that constructor
+#     loads the repo .env through dotenv. dotenv never overrides a variable
+#     that is already set — but it does set one that is ABSENT. So unsetting
+#     the variable is precisely what invites dotenv to restore the devnet value
+#     before watcherSolanaRpcUrl() is ever called. This file's own header
+#     already said both halves of that ("Loads .env itself via PrismaClient";
+#     "dotenv never overrides an already-set process.env value").
+#
+# So the only thing that works is to SET the variable to something correct.
+# An explicitly-set value survives dotenv, because dotenv leaves it alone.
+# We set the MAINNET name, which watcherSolanaRpcUrl() consults before
+# SOLANA_RPC_URL, so the devnet value dotenv restores is simply never reached.
 WATCHER_ENV=(env)
 if [[ -n "$WATCHER_SOLANA_RPC" ]]; then
-  WATCHER_ENV+=("SOLANA_RPC_URL=$WATCHER_SOLANA_RPC")
+  WATCHER_ENV+=("SOLANA_MAINNET_RPC_URL=$WATCHER_SOLANA_RPC")
 else
-  WATCHER_ENV+=(-u SOLANA_RPC_URL -u NEXT_PUBLIC_SOLANA_RPC_URL)
+  # Keep this literal in step with mainnetRpcUrl()'s final fallback.
+  WATCHER_ENV+=("SOLANA_MAINNET_RPC_URL=https://api.mainnet-beta.solana.com")
   warn "SOLANA_MAINNET_RPC_URL is unset — the deposit/intent watchers will fall"
   warn "back to the PUBLIC mainnet endpoint, which is heavily rate-limited. They"
   warn "will start and be correct, but set a dedicated endpoint for real use:"

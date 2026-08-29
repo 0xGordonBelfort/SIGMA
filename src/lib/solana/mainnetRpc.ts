@@ -56,11 +56,13 @@ export function hasDedicatedMainnetRpc(): boolean {
 /**
  * The endpoint the SIDECAR watchers should connect to.
  *
- * Different rule from mainnetRpcUrl() on purpose: scripts/ops/run-sidecars.sh
- * deliberately hands the watchers a MAINNET endpoint through SOLANA_RPC_URL,
- * overriding the devnet value .env pins for the app's own DEX. So that variable
- * IS the supervisor's channel here and is read first, and a standalone run that
- * inherits the devnet value is caught loudly by assertSolanaCluster at boot.
+ * Different rule from mainnetRpcUrl() on purpose. The supervisor
+ * (scripts/ops/run-sidecars.sh) hands the watchers a MAINNET endpoint through
+ * SOLANA_MAINNET_RPC_URL, which is why that name is consulted FIRST here — it
+ * can only ever mean mainnet. SOLANA_RPC_URL is read LAST (it means "whatever
+ * this checkout points at", which is devnet by design), so a standalone run
+ * that inherits the devnet value still reaches it and is caught loudly by
+ * assertSolanaCluster at boot.
  *
  * ── WHY THIS IS NOT A `??` CHAIN ──
  * `??` falls through on null/undefined ONLY. The supervisor exported the

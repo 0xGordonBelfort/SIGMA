@@ -120,7 +120,17 @@ export async function GET(
   const access = await checkStreamAccess(id, viewer);
   const gatedStream = access.ok
     ? publicStream
-    : { ...publicStream, hlsUrl: null, replayUrl: null, pinnedState: null };
+    : {
+        ...publicStream,
+        // The COLUMN is `recordingUrl` (schema.prisma model Stream). An
+        // earlier version of this redaction nulled `replayUrl`, which does not
+        // exist on the row — so it added a null key nobody reads while the
+        // actual finished recording stayed readable. Names checked against the
+        // schema, not guessed from the API's vocabulary.
+        hlsUrl: null,
+        recordingUrl: null,
+        pinnedState: null,
+      };
   // Pending invites / speak requests are the host's moderation queue. A
   // non-host sees only their OWN row, which is all the client needs for its
   // "hand raised" / "invite pending" state.

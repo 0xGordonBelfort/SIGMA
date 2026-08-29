@@ -144,9 +144,52 @@ export async function POST(
     });
   }
 
+  // ══════════════════════════════════════════════════════════════════════
+  //  BIND THE PAYER. THIS WAS THE ONE USDC RAIL THAT DID NOT.
+  // ══════════════════════════════════════════════════════════════════════
+  // verifyUsdcTransfers checks only that the RECIPIENTS were credited, unless
+  // it is given a `fromWallet` — and its own docblock says why that matters:
+  // "a public treasury-crediting signature can't be replayed by a different
+  // account as their own payment". Three sibling rails pass it; this one did
+  // not, so ANY unclaimed on-chain transfer that credited the expected
+  // recipient could be presented here and would mint a PAID super chat, with a
+  // pinned broadcast and a creator payable, for a tipper who paid nothing.
+  // claimUsdcSignature stops the SAME signature being reused twice; it does
+  // nothing about a signature the caller never paid for in the first place.
+  //
+  // Bound to the sender's own registered wallets, matching the siblings. Any
+  // one of them may be the signer — a user can tip from either their embedded
+  // or their external wallet — so this tries each and accepts the first that
+  // verifies, exactly like the dex/boosts verifier.
+  //
+  // KNOWN COST, stated rather than discovered later: a tip paid from a wallet
+  // that is NOT linked to the account is now refused. That is the same rule the
+  // other three USDC rails already impose, and the alternative is accepting a
+  // payment nobody can attribute. The refusal says which wallet to link.
+  const senderWallets = [user.embeddedWalletAddress, user.walletAddress].filter(
+    (w): w is string => !!w && w.trim().length > 0
+  );
+  if (senderWallets.length === 0) {
+    return NextResponse.json(
+      {
+        error: "NO_LINKED_WALLET",
+        detail:
+          "Link the wallet you paid from before confirming this tip — we can " +
+          "only credit a payment we can attribute to your account.",
+      },
+      { status: 409 }
+    );
+  }
+
   let verified: boolean;
   try {
-    verified = await verifyUsdcTransfers(txHash, expected);
+    verified = false;
+    for (const payer of senderWallets) {
+      if (await verifyUsdcTransfers(txHash, expected, payer)) {
+        verified = true;
+        break;
+      }
+    }
   } catch {
     // Fail closed — an RPC outage must never mint a PAID super chat.
     return NextResponse.json(

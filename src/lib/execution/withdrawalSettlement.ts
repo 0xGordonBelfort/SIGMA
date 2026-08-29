@@ -252,11 +252,15 @@ export const settleWithdrawal = (
 /**
  * Can the transfer this withdrawal authored still land?
  *
- * FAILS CLOSED in every unknown: an RPC that will not answer, a row with no
- * deadline, or any EVM row returns `true` (treat as landable) so the lock is
- * kept rather than released on a guess. The cost of a false "still landable" is
- * that the user waits for the sweeper; the cost of a false "safe" is that the
- * ledger hands the money back for a transfer that then confirms.
+ * Returns TRUE (keep the lock) for every EVM row and for every Solana row that
+ * has a deadline stamped — i.e. for everything a request handler can be holding
+ * except a row for which no transaction was ever authored. There is no RPC call
+ * left in here: the height comparison it used to make could not answer the
+ * question that matters, so it was removed rather than kept as decoration.
+ *
+ * The cost of a false "still landable" is that the user waits for the sweeper;
+ * the cost of a false "safe" is that the ledger hands the money back for a
+ * transfer that then confirms.
  *
  * ── WHY EVERY EVM ROW IS "LANDABLE" HERE ──
  * EVM has no blockhash deadline, and Privy BROADCASTS before /submit is ever

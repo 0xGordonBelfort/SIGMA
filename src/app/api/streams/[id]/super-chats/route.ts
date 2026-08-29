@@ -228,6 +228,48 @@ export async function POST(
   // Stripe / on-chain receipts.
   const recordedAmountUsd = Math.round(grossCents / 100);
 
+  // ══════════════════════════════════════════════════════════════════════
+  //  ⛔ THE CARD RAIL TAKES MONEY AND FULFILS NOTHING. KILL-SWITCHED.
+  // ══════════════════════════════════════════════════════════════════════
+  // This route's header promises "the Stripe webhook flips status to PAID and
+  // broadcasts". No such branch exists. processStripeEvent handles exactly
+  // checkout.session.completed / invoice.paid / customer.subscription.
+  // {deleted,updated}, and its completed-session case reads
+  // `session.subscription` and does `if (!subId) break` BEFORE it ever looks at
+  // metadata.kind. A Checkout session created here is mode: "payment", so
+  // subscription is null and the handler returns immediately.
+  // `metadata.kind === "super_chat"` is written by this file and read by
+  // nothing.
+  //
+  // So an honest payer is charged up to $5,000 (or $5,750 on the mobile markup
+  // path) and the row stays PENDING forever: no paidAt, no Payment, no pinned
+  // broadcast, no creator accrual, no in-app refund. They are returned to
+  // `?sc=ok`, which nothing reads.
+  //
+  // The sibling merch rail has this EXACT shape and is already kill-switched
+  // behind MERCH_CHECKOUT_ENABLED, citing the same `if (!subId) break`. Super
+  // Chats shipped the same hole without the switch — and its USDC rail works,
+  // which is what made the gap easy to miss.
+  //
+  // Refused BEFORE the SuperChat row is created, deliberately: a gate placed
+  // after the insert would need to delete the row to avoid leaving a phantom
+  // PENDING tip in the creator's studio, and nothing in this pass deletes
+  // records. Writing the missing webhook branch is a real feature (fulfilment,
+  // idempotency against Stripe retries, refunds), not an audit fix — set
+  // SUPER_CHAT_CARD_ENABLED=1 only once processStripeEvent actually flips these
+  // rows to PAID. The USDC rail is unaffected and stays open.
+  if (body.method === "CARD" && process.env.SUPER_CHAT_CARD_ENABLED !== "1") {
+    return NextResponse.json(
+      {
+        error: "CARD_CHECKOUT_DISABLED",
+        detail:
+          "Card tips are temporarily unavailable. Nothing has been charged — " +
+          "use the USDC option instead.",
+      },
+      { status: 503 }
+    );
+  }
+
   const superChat = await prisma.superChat.create({
     data: {
       streamId,

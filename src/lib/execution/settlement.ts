@@ -497,6 +497,36 @@ export async function stillLandable(i: IntentRow): Promise<boolean> {
 }
 
 /**
+ * May a REQUEST-PATH caller release this intent's lock?
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ *  HEIGHT ALONE IS NOT PROOF — THE SAME LESSON AS withdrawalStillLandable.
+ * ══════════════════════════════════════════════════════════════════════════
+ * stillLandable() answers "can these bytes land FROM NOW ON". It cannot answer
+ * "did they already land", and the ~60-90s window it watches expire is exactly
+ * the window in which a user can broadcast out-of-band. So once the blockhash
+ * dies, stillLandable() returns false and every request-path caller — cancel,
+ * and both of submit's failure branches — would release a lock for a trade
+ * that may already have executed and delivered tokens.
+ *
+ * The withdrawal side was hardened against precisely this; the intent side was
+ * left on the height test. Proving the second half needs a signature-history
+ * scan, which lives in the sweeper (sweepAbandoned already runs
+ * findLandedByMessageHash and recovers to SOURCE_SUBMITTED instead of
+ * releasing). So a request-path caller may release ONLY an intent with no
+ * deadline stamped — meaning no Solana transaction was ever built, so no
+ * signed bytes exist anywhere.
+ *
+ * Failure direction: the user waits for the sweeper rather than getting an
+ * instant release that can hand back money already spent. Both submit branches
+ * and the cancel route already render `released.ok === false` honestly ("your
+ * balance frees up automatically in about a minute").
+ */
+function requestPathMayRelease(i: IntentRow): boolean {
+  return i.lastValidBlockHeight === null || i.lastValidBlockHeight === undefined;
+}
+
+/**
  * Release a lock for an intent that never reached the chain.
  *
  * `toState` is a parameter because the caller knows why: a quote nobody signed
@@ -538,7 +568,11 @@ export const abandonIntent = async (
    *  today only the sweeper, which checks in bulk against one fetched head. */
   opts?: { blockHeightAlreadyChecked?: boolean }
 ): Promise<ResolveOutcome> => {
-  if (!opts?.blockHeightAlreadyChecked && (await stillLandable(i))) {
+  // The sweeper sets blockHeightAlreadyChecked AFTER comparing the batch head
+  // AND scanning the sender's history for a landed source tx. Any other caller
+  // is a request handler with neither, so it may only release an intent that
+  // never had a transaction built — see requestPathMayRelease.
+  if (!opts?.blockHeightAlreadyChecked && !requestPathMayRelease(i)) {
     return { ok: false, reason: "STILL_LANDABLE" };
   }
   return resolveIntent(
