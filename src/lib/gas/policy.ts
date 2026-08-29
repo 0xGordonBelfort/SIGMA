@@ -37,7 +37,16 @@
 //     paymaster is Base-only and Circle's does not cover BNB, so a single
 //     provider spanning all three means Pimlico or Alchemy. Robinhood Chain
 //     (4663) is new enough that support must be confirmed per-provider rather
-//     than assumed — see `assertPaymasterCoverage`.
+//     than assumed.
+//
+//     There is NO assertPaymasterCoverage() — an earlier version of this
+//     comment pointed at one. It has never existed in any commit, and nothing
+//     in this file or its callers verifies that a chain has a paymaster
+//     configured before a gas-sponsored path is taken. Confirming coverage is
+//     a manual dashboard step, per chain, and the failure mode when it is
+//     skipped is the one described two paragraphs up: the user silently pays,
+//     or the send fails outright. Written down rather than pointed at, because
+//     a named check a reader cannot find reads as a check that already ran.
 
 import { CHAINS, EVM_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 

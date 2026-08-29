@@ -245,9 +245,17 @@ import { isValidEthereum, isValidSolana } from "@/lib/wallets";
  * EVM addresses are stored LOWERCASE. This is load-bearing, not cosmetic: the
  * unique index on (caip2, address) is case-sensitive in Postgres, so storing a
  * checksummed `0xAbC…` for the same wallet a lowercase row already holds would
- * insert a DUPLICATE rather than conflict. EIP-55 casing is a display concern
- * only — see `displayEvmAddress`. Solana base58 is case-SIGNIFICANT and must
- * never be folded.
+ * insert a DUPLICATE rather than conflict. Solana base58 is case-SIGNIFICANT
+ * and must never be folded.
+ *
+ * EIP-55 casing WOULD be a display concern, except there is no display layer
+ * doing it: this comment used to say "see `displayEvmAddress`", and no such
+ * function exists in any commit. There is no EIP-55 checksumming anywhere in
+ * src — zero calls to getAddress/toChecksumAddress/checksumAddress — so EVM
+ * addresses render in the lowercase form stored here. That is a cosmetic gap,
+ * not a correctness one (lowercase is a valid address everywhere we send it),
+ * and it is left alone rather than fixed here because adding checksummed
+ * display changes what every address in the UI looks like.
  */
 export function canonicalAddress(chain: SigmaChain, address: string): string {
   const trimmed = address.trim();
