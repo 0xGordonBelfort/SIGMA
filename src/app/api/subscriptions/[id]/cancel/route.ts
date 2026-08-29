@@ -56,9 +56,10 @@ export async function POST(
       return NextResponse.json({ ok: true, subscription: sub });
     }
     try {
-      // Lazy import: @/lib/stripe throws at module load when
-      // STRIPE_SECRET_KEY is unset, and this route must still serve
-      // SOLANA cancels in that case.
+      // Lazy import to keep the Stripe SDK off the SOLANA cancel path. NOT
+      // because @/lib/stripe throws at module load without STRIPE_SECRET_KEY —
+      // it falls back to a placeholder key so modules load and env guards run;
+      // an unconfigured deploy fails at the first API call instead.
       const { stripe } = await import("@/lib/stripe");
       await stripe.subscriptions.update(sub.externalId, {
         cancel_at_period_end: true,

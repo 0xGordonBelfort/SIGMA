@@ -900,38 +900,105 @@ async function advanceWithdrawals(connection: Connection) {
           // not terminal. Give up only well past the signing window, and say
           // so — a dropped transaction and a lagging RPC look identical here.
           //
-          // ── STILL NOT RELEASING — BUT NO LONGER ONLY IN A LOG ──
-          // Holding the lock is the right direction and stays: nothing here can
-          // prove the transfer dead, and handing the balance back while those
-          // bytes sit in a mempool is the double-spend the message names. The
-          // user waiting for their own locked dollars is the cheap failure.
+          // ══════════════════════════════════════════════════════════════
+          //  THIS USED TO BE AN ABSORBING STATE. IT HELD THE LOCK FOREVER.
+          // ══════════════════════════════════════════════════════════════
+          // The comment here said "nothing here can prove the transfer dead"
+          // and marked the row NO_RECEIPT_NEEDS_OPERATOR. Both halves were
+          // wrong in the same way: there IS no operator route, and SUBMITTED
+          // has no other exit for an EVM row — TX_DROPPED below is gated on
+          // `lastValidBlockHeight !== null`, which is null for every EVM build,
+          // and the SIGNING sweep does not select SUBMITTED. So the user's
+          // whole withdrawal sat in USER_LOCKED permanently, unspendable and
+          // unrecoverable (reverse-undelivered-withdrawal.ts refuses a row with
+          // no settle transfer), with trial balance and custody both clean
+          // because the money never moved. One authenticated POST of any
+          // well-formed 32-byte hash reaches it — and so does an ordinary Privy
+          // broadcast that is evicted or replaced before being mined.
           //
-          // What was wrong is that the ONLY trace of this state was a
-          // console.error repeated on EVERY tick, forever — a stranded
-          // withdrawal was findable only by grepping sidecar output, and the
-          // repeat buried every other error behind it. There is no release path
-          // for these rows (the drop-release below is gated on
-          // lastValidBlockHeight !== null, which api/withdrawals/route.ts sets
-          // to null for every EVM build) and no operator route, so mark the row
-          // the way the two sibling refusals below already do
-          // (TX_DOES_NOT_MATCH_BUILD, TX_ALREADY_SETTLED_ELSEWHERE): one query
-          // finds them. The STATE is untouched, so a receipt that shows up
-          // later still settles normally through the code below.
+          // The proof the old comment said did not exist is the one the SIGNING
+          // sweep 200 lines above already uses, and the revert branch below
+          // already calls with a SUBMITTED row: a timestamp-proven paged
+          // Transfer-log scan, plus pending-nonce == mined-nonce, plus an age
+          // floor. Releasing on that is not a double-spend risk — if the real
+          // transfer landed under a different hash, findLandedEvmTransfer finds
+          // it and this rebinds instead of releasing, exactly as the revert
+          // branch does.
           const ageMs = Date.now() - w.createdAt.getTime();
-          if (
-            ageMs > STUCK_AFTER_MS &&
-            w.failureCode !== "NO_RECEIPT_NEEDS_OPERATOR"
-          ) {
-            console.error(
-              `[withdrawals] ${w.id} has no receipt for ${w.txId} after ` +
-                `${Math.round(ageMs / 60000)}m — needs an operator. NOT releasing ` +
-                `the lock: the transaction may still be in a mempool, and giving ` +
-                `the balance back while it can still land would double-spend it.`
-            );
+          if (ageMs < EVM_ABANDON_MIN_AGE_MS) continue; // too young to judge
+
+          const noReceiptScan = await findLandedEvmTransfer(client, w, chain);
+          if (noReceiptScan.kind === "unprovable") continue; // logged; retry
+          if (noReceiptScan.kind === "found") {
+            // Our transfer DID land, under a hash the client never reported.
+            // Rebind and let the next tick settle it normally.
             await prisma.withdrawal.updateMany({
               where: { id: w.id, state: "SUBMITTED" },
-              data: { failureCode: "NO_RECEIPT_NEEDS_OPERATOR" },
+              data: { txId: noReceiptScan.hash, failureCode: null },
             });
+            console.warn(
+              `[withdrawals] ${w.id}: reported tx ${w.txId} has no receipt, but ` +
+                `a matching transfer ${noReceiptScan.hash} is on ${chain}. ` +
+                `Rebound; the lock was NOT released.`
+            );
+            continue;
+          }
+
+          // Nothing mined. Is anything of theirs still in flight?
+          const nrSenders = await prisma.wallet.findMany({
+            where: { userId: w.userId, caip2: w.caip2 },
+            select: { address: true },
+          });
+          let nrInFlight = false;
+          try {
+            for (const sender of nrSenders) {
+              const addr = sender.address as `0x${string}`;
+              const [pendingNonce, minedNonce] = await Promise.all([
+                client.getTransactionCount({ address: addr, blockTag: "pending" }),
+                client.getTransactionCount({ address: addr, blockTag: "latest" }),
+              ]);
+              if (pendingNonce > minedNonce) {
+                nrInFlight = true;
+                break;
+              }
+            }
+          } catch (e) {
+            console.warn(
+              `[withdrawals] ${w.id}: cannot read the sender's pending nonce on ` +
+                `${chain}; deferring rather than releasing`, e
+            );
+            continue;
+          }
+          if (nrInFlight) {
+            // Something of theirs is unmined. Mark it so a persistent case is
+            // findable by query, and wait — this is the mempool the old comment
+            // was right to be afraid of.
+            if (w.failureCode !== "NO_RECEIPT_NEEDS_OPERATOR") {
+              console.warn(
+                `[withdrawals] ${w.id}: no receipt for ${w.txId} after ` +
+                  `${Math.round(ageMs / 60000)}m and the sender has an unmined ` +
+                  `transaction in flight on ${chain}; holding the lock.`
+              );
+              await prisma.withdrawal.updateMany({
+                where: { id: w.id, state: "SUBMITTED" },
+                data: { failureCode: "NO_RECEIPT_NEEDS_OPERATOR" },
+              });
+            }
+            continue;
+          }
+
+          // Mined nothing, nothing pending, old enough that a broadcast would
+          // have resolved. Same proof, same flag, as the SIGNING sweep.
+          const nrRes = await releaseWithdrawal(
+            w as WithdrawalRow, ["SUBMITTED"], "FAILED", "TX_DROPPED",
+            undefined, { provenDead: true }
+          );
+          if (nrRes.ok) {
+            console.warn(
+              `[withdrawals] ${w.id}: reported tx ${w.txId} never landed on ` +
+                `${chain}, nothing pending from the sender, and the row is ` +
+                `${Math.round(ageMs / 60000)}m old; lock released`
+            );
           }
           continue;
         }

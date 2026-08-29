@@ -598,8 +598,11 @@ export async function POST(req: Request) {
       chainId: evmChainId,
     });
     builtMessageHash = createHash("sha256").update(payload).digest("hex");
-    // EVM has no blockhash deadline. quoteExpiresAt is the only clock, and the
-    // watcher's drop rule keys on receipt absence rather than a height.
+    // EVM has no blockhash deadline. quoteExpiresAt is the only clock. The
+    // watcher's TX_DROPPED rule is Solana-only (it is gated on exactly this
+    // column being non-null); an EVM row that never gets a receipt is released
+    // by the no-receipt branch instead, on a log scan + pending-nonce + age
+    // proof rather than a height.
     lastValidBlockHeight = null;
   }
 
@@ -610,13 +613,15 @@ export async function POST(req: Request) {
   // request on the same key to pass the replay check. The loser hit P2002 on
   // idempotencyKey and became an opaque 500.
   //
-  // ⚠️ THIS ANSWERS 409 AND NEVER HANDS BACK THE WINNER'S PAYLOAD. The
-  // asymmetry with the intent route is deliberate, not an oversight: that route
-  // may replay a payload because it asks lockExists() first. There is no
-  // equivalent gate here — neither the replay branch above nor
-  // /api/withdrawals/[id]/submit checks that a lock was ever posted (submit
-  // gates on state === "SIGNING" alone, submit/route.ts:238) — and the row is
-  // created BEFORE lockForWithdrawal runs. Replaying bytes from inside that
+  // ⚠️ THIS ANSWERS 409 AND NEVER HANDS BACK THE WINNER'S PAYLOAD, and that
+  // stays even though the replay branch above now DOES ask
+  // withdrawalLockExists() before replaying (an earlier round added it; this
+  // note used to claim neither path checked, which stopped being true three
+  // lines away). /api/withdrawals/[id]/submit still gates on
+  // state === "SIGNING" alone. The reason to keep refusing here is narrower
+  // than the old one: this handler selects only { state }, so it holds none of
+  // the payload, caip2 or quoteExpiresAt a replay would have to return, and the
+  // row is created BEFORE lockForWithdrawal runs — so a replay from inside that
   // window would hand out a signable transfer for a withdrawal with no ledger
   // lock. A 409 costs a retry; that costs custody.
   const withdrawalKeyConflict = async (

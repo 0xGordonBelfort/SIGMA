@@ -229,8 +229,13 @@ export async function cancelLiveStripeBilling(userId: string): Promise<void> {
   ].filter((x): x is string => !!x);
   if (externalIds.length === 0) return;
 
-  // Lazy import: @/lib/stripe throws at module load when STRIPE_SECRET_KEY is
-  // unset, and accounts with no live Stripe billing must still be deletable.
+  // Lazy import purely to keep the Stripe SDK out of this module's graph for
+  // the common case (no live billing). NOT because @/lib/stripe throws at load
+  // without STRIPE_SECRET_KEY — it cannot: stripe.ts falls back to a
+  // placeholder key precisely so modules load and env guards run, and nine
+  // other files import it at top level. The real unconfigured behaviour is a
+  // Stripe auth error at the FIRST API call, which is what makes the throw
+  // below fail closed before an account is destroyed.
   const { stripe } = await import("@/lib/stripe");
   for (const externalId of externalIds) {
     try {
