@@ -73,7 +73,25 @@ export function hasDedicatedMainnetRpc(): boolean {
  * Empty and unset must mean the same thing here.
  */
 export function watcherSolanaRpcUrl(): string {
+  // ⚠️ MAINNET VARIABLES FIRST. This used to read SOLANA_RPC_URL first, and
+  // that was wrong in the one configuration that actually ships.
+  //
+  // scripts/ops/run-sidecars.sh does `set -a; source .env; set +a`, which
+  // EXPORTS every variable in .env into the supervisor's own environment — and
+  // .env pins SOLANA_RPC_URL to DEVNET for the app's DEX. Children therefore
+  // INHERIT the devnet value whether or not the supervisor adds an explicit
+  // override to their env. Reading it first meant the watchers resolved devnet,
+  // assertSolanaCluster threw FATAL, and supervise() restarted them forever.
+  //
+  // Preferring the unambiguous mainnet names removes that: SOLANA_MAINNET_RPC_URL
+  // can only ever mean mainnet, whereas SOLANA_RPC_URL means "whatever this
+  // checkout points at", which is devnet by design. SOLANA_RPC_URL is still
+  // honoured after them so an operator can point a watcher at a specific
+  // endpoint — and if that value is devnet, assertSolanaCluster still refuses
+  // loudly at boot rather than scanning the wrong chain.
   for (const candidate of [
+    process.env.SOLANA_MAINNET_RPC_URL,
+    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL,
     process.env.SOLANA_RPC_URL,
     process.env.NEXT_PUBLIC_SOLANA_RPC_URL,
   ]) {

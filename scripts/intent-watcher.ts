@@ -353,10 +353,10 @@ async function advanceWithdrawals(connection: Connection) {
           // UNDER-counts the blocks that elapsed, fromBlock lands INSIDE the
           // row's lifetime, and the scan misses the transfer it exists to
           // find. The sweep then takes the "nothing was broadcast" branch and
-          // passes provenDead:true, which is the ONE flag that bypasses
-          // withdrawalStillLandable() — and that function returns `true` for
-          // every non-Solana chain (withdrawalSettlement.ts:273), so this scan
-          // is the whole protection. An under-covering window therefore hands
+          // passes provenDead:true, which is the ONE flag that bypasses the
+          // gate in releaseWithdrawal() — and that gate now refuses EVERY
+          // release it cannot prove (see withdrawalStillLandable), so this
+          // scan is the whole protection. An under-covering window therefore hands
           // the balance back for USDC that already left: the double-spend this
           // block exists to prevent, reached through the block itself.
           //

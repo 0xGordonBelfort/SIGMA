@@ -60,8 +60,27 @@ export type LandedMatch = {
   failed: boolean;
 };
 
-/** How far back through a wallet's history to look. One page, newest first. */
-const SCAN_LIMIT = 50;
+/** Signatures per page. getSignaturesForAddress caps at 1000. */
+const PAGE_LIMIT = 1000;
+/**
+ * Hard ceiling on pages walked per wallet.
+ *
+ * ── WHY THIS IS PAGED AT ALL, AND WHY RUNNING OUT IS NOT "NOTHING LANDED" ──
+ * This read ONE page of 50 and returned null the moment it ran off the end.
+ * Exhausting a page is INDISTINGUISHABLE from reaching back past the row, and
+ * both produced the same `null` that both callers convert straight into a
+ * release with `provenDead: true`. So the whole protection was defeatable for
+ * about six cents: broadcast the real transfer out-of-band, then send ~60
+ * self-transfers from the same wallet. Every entry on the page is then newer
+ * than the row, the `break` never fires, nothing matches, and the lock is
+ * returned for money that has already left.
+ *
+ * Now the loop pages until it can PROVE it has read back past the row's own
+ * creation time, and if it cannot within this budget it THROWS rather than
+ * reporting absence. Same discipline as the EVM branch of advanceWithdrawals,
+ * which proves its window from block timestamps and defers otherwise.
+ */
+const MAX_PAGES = 20;
 /**
  * Clock slack when deciding a signature is too old to be ours.
  *
@@ -75,8 +94,10 @@ const CLOCK_SLACK_MS = 2 * 60_000;
  * Look for a transaction, in these wallets' recent history, whose message is
  * byte-identical to the one we built.
  *
- * Returns null only when the scan COMPLETED and found nothing.
- * Throws LandedScanUnavailable when the chain could not be read.
+ * Returns null ONLY when the scan provably read back past `notBefore` and
+ * found nothing. Throws LandedScanUnavailable when the chain could not be
+ * read, OR when the page budget ran out before reaching that far — an
+ * incomplete scan is not evidence of absence.
  */
 export async function findLandedByMessageHash(
   connection: Connection,
@@ -97,40 +118,77 @@ export async function findLandedByMessageHash(
       continue;
     }
 
-    let signatures;
-    try {
-      signatures = await connection.getSignaturesForAddress(key, {
-        limit: SCAN_LIMIT,
-      });
-    } catch (e) {
-      throw new LandedScanUnavailable(e);
-    }
+    // Walk pages newest-first until we are provably older than the row.
+    let before: string | undefined;
+    let reachedFloor = false;
 
-    for (const entry of signatures) {
-      // Newest first, so once we are provably before the row existed, every
-      // remaining signature is older still.
-      if (entry.blockTime != null && entry.blockTime * 1000 < floorMs) break;
-
-      let landed;
+    for (let page = 0; page < MAX_PAGES && !reachedFloor; page++) {
+      let signatures;
       try {
-        landed = await connection.getTransaction(entry.signature, {
-          commitment: "confirmed",
-          maxSupportedTransactionVersion: 0,
+        signatures = await connection.getSignaturesForAddress(key, {
+          limit: PAGE_LIMIT,
+          ...(before ? { before } : {}),
         });
       } catch (e) {
         throw new LandedScanUnavailable(e);
       }
-      // Null here means the transaction is not fetchable at this commitment —
-      // it is NOT proof this signature is not ours, so treat it as unreadable
-      // rather than as a miss.
-      if (!landed) continue;
 
-      const hash = createHash("sha256")
-        .update(Buffer.from(landed.transaction.message.serialize()))
-        .digest("hex");
-      if (hash !== builtMessageHash) continue;
+      // A short page means this wallet's history simply ends here — that IS
+      // reaching the floor, because there is nothing older to read.
+      if (signatures.length === 0) {
+        reachedFloor = true;
+        break;
+      }
+      if (signatures.length < PAGE_LIMIT) reachedFloor = true;
 
-      return { signature: entry.signature, failed: landed.meta?.err != null };
+      for (const entry of signatures) {
+        // Newest first, so once we are provably before the row existed, every
+        // remaining signature is older still.
+        if (entry.blockTime != null && entry.blockTime * 1000 < floorMs) {
+          reachedFloor = true;
+          break;
+        }
+
+        let landed;
+        try {
+          landed = await connection.getTransaction(entry.signature, {
+            commitment: "confirmed",
+            maxSupportedTransactionVersion: 0,
+          });
+        } catch (e) {
+          throw new LandedScanUnavailable(e);
+        }
+        // Null means not fetchable at this commitment. That is NOT proof this
+        // signature is not ours — and this line used to `continue`, which
+        // silently downgraded an unreadable entry to a confirmed miss, while
+        // the comment above it said the opposite. An entry we cannot read is
+        // an unreadable SCAN.
+        if (!landed) {
+          throw new LandedScanUnavailable(
+            `signature ${entry.signature} is listed but not fetchable at ` +
+              `"confirmed"; cannot rule it out as ours`
+          );
+        }
+
+        const hash = createHash("sha256")
+          .update(Buffer.from(landed.transaction.message.serialize()))
+          .digest("hex");
+        if (hash !== builtMessageHash) continue;
+
+        return { signature: entry.signature, failed: landed.meta?.err != null };
+      }
+
+      before = signatures[signatures.length - 1]?.signature;
+      if (!before) reachedFloor = true;
+    }
+
+    // Budget exhausted without reading back past the row. We have NOT shown
+    // the transfer is absent, so we must not say so.
+    if (!reachedFloor) {
+      throw new LandedScanUnavailable(
+        `history for ${owner} did not reach back to ${notBefore.toISOString()} ` +
+          `within ${MAX_PAGES} pages; refusing to report absence`
+      );
     }
   }
 

@@ -221,10 +221,20 @@ WATCHER_SOLANA_RPC="${SOLANA_MAINNET_RPC_URL:-${NEXT_PUBLIC_SOLANA_MAINNET_RPC_U
 # committed configuration can start the money path unattended. A dedicated
 # endpoint is still strongly preferred — hence the warning below, which is now
 # about throughput rather than about starting at all.
+#
+# ⚠️ OMITTING THE OVERRIDE IS NOT ENOUGH — THE CHILD INHERITS .env.
+# The `set -a; source .env` above EXPORTS SOLANA_RPC_URL (devnet) into THIS
+# shell, so every child inherits it whether or not we add it here. An earlier
+# attempt at this fix only stopped passing the override and claimed the
+# watcher's own default would apply; it does not, and both money-path watchers
+# kept crash-looping on `FATAL: SOLANA_RPC_URL points at the WRONG CLUSTER`.
+# When we have no mainnet endpoint to supply we must actively UNSET the devnet
+# ones for the child, so watcherSolanaRpcUrl() falls through to public mainnet.
 WATCHER_ENV=(env)
 if [[ -n "$WATCHER_SOLANA_RPC" ]]; then
   WATCHER_ENV+=("SOLANA_RPC_URL=$WATCHER_SOLANA_RPC")
 else
+  WATCHER_ENV+=(-u SOLANA_RPC_URL -u NEXT_PUBLIC_SOLANA_RPC_URL)
   warn "SOLANA_MAINNET_RPC_URL is unset — the deposit/intent watchers will fall"
   warn "back to the PUBLIC mainnet endpoint, which is heavily rate-limited. They"
   warn "will start and be correct, but set a dedicated endpoint for real use:"

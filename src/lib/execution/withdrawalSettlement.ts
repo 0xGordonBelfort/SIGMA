@@ -46,7 +46,6 @@ import { prisma as sharedPrisma } from "@/lib/prisma";
 import { postTransfer } from "@/lib/ledger/postTransfer";
 import { externalWorldAccount, userAccount } from "@/lib/ledger/accounts";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
-import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
@@ -272,29 +271,34 @@ export async function withdrawalStillLandable(
 ): Promise<boolean> {
   if (!w.caip2.startsWith("solana:")) return true;
   const lvbh = w.lastValidBlockHeight;
-  if (lvbh === null || lvbh === undefined) return true;
-  // ⚠️ NO SOLANA_RPC_URL FALLBACK — the comparison is cluster-specific and
-  // .env pins that variable to DEVNET for the app's own DEX. A devnet height
-  // against a mainnet deadline makes this gate inert in the one direction that
-  // costs money. Same trap, same reasoning, as stillLandable() in settlement.ts.
-  try {
-    const res = await fetch(mainnetRpcUrl(), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getBlockHeight",
-        params: [{ commitment: "confirmed" }],
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
-    const json = (await res.json()) as { result?: number };
-    if (typeof json.result !== "number") return true;
-    return BigInt(json.result) <= lvbh;
-  } catch {
-    return true;
-  }
+  // No deadline stamped means no transaction was ever authored for this row,
+  // so there are no signed bytes in anyone's hands and releasing is safe. This
+  // is the ONLY case a request-path caller may release on Solana.
+  if (lvbh === null || lvbh === undefined) return false;
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  HEIGHT ALONE IS NOT PROOF. IT NEVER WAS.
+  // ══════════════════════════════════════════════════════════════════════
+  // This used to compare the chain head against lvbh and permit a release the
+  // moment the blockhash died. That answers "can these bytes land FROM NOW
+  // ON", which is not the question — the transfer may have landed INSIDE the
+  // window that just closed, which is exactly the case landedScan.ts exists
+  // for. The file header three screens up already stated the rule as "cannot
+  // land AND DID NOT ALREADY LAND"; this function only ever implemented the
+  // first half, so the header was a promise the code did not keep.
+  //
+  // Proving the second half needs a signature-history scan per wallet, which
+  // belongs in the sweeper (it has the Connection, the batch context and the
+  // budget), not in a request handler. So a request-path caller can no longer
+  // release a Solana row that has a deadline stamped: it gets STILL_LANDABLE,
+  // the row stays SIGNING, and advanceWithdrawals releases it once it has
+  // scanned. Same shape the EVM branch already had, now uniform.
+  //
+  // Failure direction: the user waits for the sweeper (seconds after expiry)
+  // instead of getting an instant release that can hand back money already
+  // spent. The withdrawal UI already renders that case — it reports
+  // balanceReleased:false and says the amount frees up shortly.
+  return true;
 }
 
 /**
