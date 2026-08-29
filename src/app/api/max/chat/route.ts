@@ -68,9 +68,20 @@ const MAX_HISTORY_ENTRIES = 40;
 const MAX_SPACE_CONTEXT_LEN = 500;
 
 /* ── Rate limiting ───────────────────────────────────────────────
- * In-memory guard against spam / runaway clients hammering the
- * LLM — every reply costs real per-token money, so this is the
- * spend bound, not just an abuse control. Keyed by userId (the
+ * ⚠️ THIS IS NOT A SPEND BOUND IN ANY DEPLOYED ENVIRONMENT.
+ * This comment used to say it was. Corrected 2026-08-28: the
+ * limiter is an in-process Map (src/lib/rateLimit.ts) and Sigma
+ * ships to Vercel, whose Node functions scale out to many
+ * concurrent instances, each with its OWN heap and its own copy
+ * of the bucket. The real ceiling is RATE_MAX_PER_WINDOW x
+ * instance_count, and instances multiply under exactly the
+ * concurrent load an abuser generates — so the cap loosens
+ * precisely when it should bite. Every reply costs real
+ * per-token Anthropic money, so treat this as best-effort abuse
+ * friction and assume NO enforced spend ceiling until a shared
+ * store lands. Tracked as an open risk: findings.ts F214.
+ *
+ * In-memory guard against spam / runaway clients. Keyed by userId (the
  * route is auth-gated, so every caller has one). Sliding window:
  * at most RATE_MAX_PER_WINDOW messages per RATE_WINDOW_MS; over
  * the cap returns 429 RATE_LIMITED with `retryAfterMs`.
@@ -78,9 +89,11 @@ const MAX_SPACE_CONTEXT_LEN = 500;
  * Mirrors the stage-chat limiter at
  * /api/streams/[id]/max-stage-chat (minus its dedupe half — 1:1
  * chat has no SpeechRecognition double-fire problem). Resets on
- * cold start and is per-process — a multi-instance deployment
- * needs a shared store (Redis) behind the same check; acceptable
- * trade-off for v1 if abuse becomes a problem.
+ * cold start and is per-process. The shared store (Redis
+ * INCR+EXPIRE or Upstash, behind the unchanged rateLimit()
+ * signature so no call site changes) is NOT a "when we go
+ * multi-instance" task — we are already multi-instance. It is
+ * blocked on infrastructure being provisioned, not on a decision.
  *
  * Why not the DB-count pattern from /api/clips: Max chat is never
  * persisted (no MaxChatMessage table — see the stage-chat route's

@@ -84,6 +84,20 @@ export const AUDIT_META = {
 
 export const FINDINGS: Finding[] = [
   {
+    id: "F214",
+    title: `In-process rate limiter is not a spend ceiling on Vercel — two Anthropic-billed routes are effectively unmetered`,
+    severity: "high",
+    category: "security",
+    area: "api-max",
+    status: "open",
+    disposition: "needs-infra",
+    description: `Found 2026-08-28 (audit round 8), NOT part of the 2026-08-07 sweep. src/lib/rateLimit.ts is an in-process Map, and its docblock justified that with an explicit premise: "Sigma's beta runs as ONE dev-server process — there is no horizontal scaling, no serverless fan-out, one Node heap", filing multi-instance under future work. That premise is false for every deployed environment. The app ships to Vercel (vercel.json declares 13 crons) and every route using the limiter declares runtime = "nodejs", so Vercel Node functions scale out to many concurrent instances, each with its own heap and its own copy of the bucket. The effective cap is therefore \`max\` x instance_count, and instances multiply under precisely the concurrent load an abuser generates — the cap loosens exactly when it is supposed to bite. For the social toggles the limiter mostly guards this is spam-shaped and cheap. For the two routes that bill a third party it is not: POST /api/max/chat (RATE_MAX_PER_WINDOW=20 per 5min) and POST /api/streams/[id]/max-stage-chat (MAX_PER_WINDOW=8 per 60s) both call Anthropic per request and both depend on a per-process window. max/chat's own docblock claimed the limiter "is the spend bound, not just an abuse control" — it is not, and that claim is what makes this a live risk rather than a documentation gap: a reader checks the file, sees a cap, and moves on. Until a shared store lands these two routes should be treated as having NO enforced spend ceiling.`,
+    file: "src/lib/rateLimit.ts",
+    lines: "1-45",
+    evidence: `vercel.json declares 13 cron entries (deployed Vercel app, not a single dev process); src/app/api/max/chat/route.ts and src/app/api/streams/[id]/max-stage-chat/route.ts both declare runtime = "nodejs" and both call Anthropic per request; neither persists a row (grep for prisma.*.create in max/chat returns nothing), so the /api/clips DB count() pattern that rateLimit.ts cites as the alternative is unavailable to them without adding a table.`,
+    dispositionNote: `Blocked on infrastructure, not on a decision or a code change. The fix is a shared store — Redis INCR+EXPIRE or Upstash — behind the EXISTING rateLimit() signature, so every call site stays untouched and this becomes a drop-in swap once a store exists. It cannot be fixed in application code alone: neither Max route persists a message row, so there is no countable record for a DB-backed limiter of the /api/clips kind without introducing a table purely for rate limiting. Same category of founder-provisioned item as SOLANA_MAINNET_RPC_URL. The docblocks in rateLimit.ts and BOTH Max routes were corrected 2026-08-28 to state the real behaviour, so the false "this is the spend bound" claim no longer misleads a reader — but correcting the comment does not close the exposure, and this entry stays OPEN until a shared store is provisioned.`,
+  },
+  {
     id: "F001",
     title: `Linked-account Supabase refresh tokens stored in plaintext`,
     severity: "high",

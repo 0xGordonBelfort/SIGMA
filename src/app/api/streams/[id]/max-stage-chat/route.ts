@@ -64,9 +64,17 @@ const CHANNEL = (streamId: string) => `stream:${streamId}:max-stage`;
  * In-memory guard against spam / duplicate rapid-fire messages
  * from stage members. Keyed by `${streamId}:${userId}` so each
  * speaker is limited per room (a host moderating multiple rooms
- * in parallel doesn't trip the same bucket). Resets on cold start
- * — acceptable trade-off for v1; a Redis-backed limiter is the
- * next iteration if abuse becomes a problem.
+ * in parallel doesn't trip the same bucket). Resets on cold start.
+ *
+ * ⚠️ NOT A SPEND CEILING. This route bills Anthropic per call and
+ * the bucket below is per-PROCESS. Sigma ships to Vercel, whose
+ * Node functions scale out to many concurrent instances, each
+ * holding its own copy — so the effective cap is MAX_PER_WINDOW x
+ * instance_count and it loosens under exactly the concurrent load
+ * it is meant to stop. A Redis-backed limiter is not "the next
+ * iteration if abuse becomes a problem"; it is the thing standing
+ * between this route and unmetered third-party spend, blocked on
+ * infrastructure. Tracked as an open risk: findings.ts F214.
  *
  * Two distinct constraints:
  *   • RATE   — at most MAX_PER_WINDOW messages per WINDOW_MS.
