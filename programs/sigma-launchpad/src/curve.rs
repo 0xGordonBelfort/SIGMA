@@ -1,5 +1,8 @@
 //! Bonding-curve math (pump.fun constant-product on virtual reserves) +
-//! merkle whitelist verification. All curve math is u128-checked and floors.
+//! merkle whitelist verification. All curve math is u128-checked. The forward
+//! helpers (`buy_tokens_out`, `sell_sol_out`, `fee_cut`) floor their division;
+//! the two INVERSES (`sol_in_for_tokens`, `gross_up`) round UP on purpose, so
+//! the SOL a clamped fill is charged can never fall short of what it costs.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::hash::hashv;
@@ -30,14 +33,19 @@ pub fn buy_tokens_out(
     let new_vs = vs
         .checked_add(sol_for_curve as u128)
         .ok_or(LaunchpadError::MathOverflow)?;
-    // new_vt = ceil(k / new_vs) so the curve never over-pays tokens.
+    // FLOOR, not a ceiling — `checked_div` truncates. Since `out = vt - new_vt`,
+    // flooring new_vt makes the fill up to one token base unit LARGER, and the
+    // caller stores vs+dsol / vt-out, so k shrinks by (k mod new_vs) per buy.
+    // The rounding therefore runs in the BUYER's favour, never the curve's.
+    // Deliberate (it matches pump.fun) and load-bearing: `sol_in_for_tokens`
+    // below is the exact inverse of THIS floor and is only safe because of it.
+    // Do not "fix" this to a real ceiling without changing that helper in
+    // lockstep — it would make the clamped-fill price under-deliver.
     let new_vt = k.checked_div(new_vs).ok_or(LaunchpadError::MathOverflow)?;
     let out = vt.checked_sub(new_vt).ok_or(LaunchpadError::MathOverflow)?;
     u64::try_from(out).map_err(|_| LaunchpadError::MathOverflow.into())
 }
 
-/// SOL out (gross, pre-fee) for a sell of `tokens_in` against the virtual
-/// reserves. sol_out = vs - k/(vt + dtok).
 /// Minimum `sol_for_curve` that buys AT LEAST `tokens_out` on this curve.
 ///
 /// The exact inverse of `buy_tokens_out`, which computes
@@ -89,6 +97,8 @@ pub fn gross_up(net: u64, bps: u16) -> Result<u64> {
     u64::try_from(g).map_err(|_| LaunchpadError::MathOverflow.into())
 }
 
+/// SOL out (gross, pre-fee) for a sell of `tokens_in` against the virtual
+/// reserves. sol_out = vs - k/(vt + dtok).
 pub fn sell_sol_out(
     virtual_sol: u64,
     virtual_token: u64,

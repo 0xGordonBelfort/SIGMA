@@ -261,27 +261,51 @@ export class DeBridgeProvider implements RouteProvider {
     const outUsdMicro = BigInt(Math.round(outUsd * 1_000_000));
     const inUsdMicro = BigInt(Math.round(inUsd * 1_000_000));
 
-    // TRUE decimals from the rail, never the caller's claim — min-out is
-    // derived from this and a wrong exponent is an unprotected swap that
-    // looks protected.
-    const buyDecimals = est.dstChainTokenOut?.decimals ?? intent.buy.decimals;
+    // ── THE RAIL'S OWN DECIMALS, OR NO QUOTE ──
+    // This fell back to `intent.buy.decimals`, which is `body.targetDecimals`
+    // straight off the request body (quote/route.ts) — so the sentence that
+    // used to sit here ("never the caller's claim") was false on exactly the
+    // branch it was written to defend, and the Relay twin already refuses
+    // (relay.ts). What buyDecimals governs is every figure a human reads: the
+    // quote panel divides estimatedOutRaw and minReceiveRaw by
+    // 10**buyDecimals, and the same number is persisted as
+    // Intent.buyDecimals — so the caller's guess echoed back as if the rail
+    // had confirmed it is a power-of-ten error in what the user is shown.
+    // (min-out itself is raw: minReceiveRaw below is outRaw minus slippage
+    // bps, and no exponent enters it.)
+    //
+    // Refusing costs at most this one route, and is unreachable for a
+    // well-formed reply: anything that got this far already carried
+    // dstChainTokenOut.amount > 0 and its approximateUsdValue.
+    const buyDecimals = est.dstChainTokenOut?.decimals;
+    if (typeof buyDecimals !== "number") return null;
 
     const costBps =
       inUsdMicro > 0n
         ? Number(((inUsdMicro - outUsdMicro) * 10_000n) / inUsdMicro)
         : 0;
 
-    // Footgun guard, not a liquidity opinion. Thin memecoins are the product,
-    // so a wide spread is expected and is surfaced rather than blocked — but a
-    // round trip that destroys more than half the value is far more likely a
-    // mispriced or honeypot token than a trade the user meant to make.
-    if (costBps > MAX_COST_BPS) {
-      return null;
-    }
+    // ── THE COST CEILING IS THE ROUTER'S, AND ONLY THE ROUTER'S ──
+    // This rail used to refuse over-ceiling routes here too, and the only way
+    // to refuse from quote() is to return null — which routeIntent() counts as
+    // a RAIL FAILURE (noteFailure; five strikes opens a 60s per-provider
+    // breaker and drops the rail out of `eligible` entirely, router.ts). So
+    // declining a price on thin tokens took deBridge out of the pool for pairs
+    // it was quoting perfectly well: exactly what router.ts's own comment says
+    // must not happen ("we are declining its price, which is not a rail
+    // failure and must not open a breaker").
+    //
+    // The router's per-quote filter applies the SAME MAX_COST_BPS exported
+    // from this file, to every rail, and records the real reason in
+    // `considered`. routeIntent() is this file's only caller, so nothing is
+    // offered to a user that was not offered before — the duplicate check only
+    // cost us the breaker. (The old text here also said "more than half the
+    // value"; the ceiling is 2500bps = a quarter.)
 
     // The on-chain floor. deBridge enforces `dstChainTokenOutAmount`, so this
     // is a real protection rather than an advisory number — a taker cannot
-    // fill below it. Derived from the rail's own decimals (see buyDecimals).
+    // fill below it. Raw units throughout — no exponent enters this floor;
+    // buyDecimals only formats it for display.
     const slippageDen = 10_000n;
     const minReceiveRaw =
       (outRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;

@@ -153,7 +153,24 @@ interface MaxStageChatDrawerProps {
    *  `isCreator` is a Privy TOKEN-creator wallet match, not the
    *  stream host. Gating on `isHost` would hide the back-channel
    *  from every real stage member and show it to a token creator who
-   *  is not on stage. Only StreamRoom passes `stageMember`. */
+   *  is not on stage. Only StreamRoom passes `stageMember`.
+   *
+   *  KNOWN GAP, and it is the receive half only. The route's own gate is
+   *  role-based (creator OR a host row with leftAt === null), not
+   *  surface-based, so a genuine cohost or speaker who opened the room from
+   *  the LaunchDetailModal mount can SEND private-mode messages — handleSend
+   *  renders their own row from the route's `{ private: true, userMessage }`
+   *  echo — but subscribes to no private topic, so OTHER stage members'
+   *  back-channel messages never reach them there. Fail-closed by design: the
+   *  cost is a stage member seeing a partial conversation on the audience
+   *  surface, never the audience seeing a private one.
+   *
+   *  Closing it means passing a SERVER-DERIVED on-stage flag from that mount,
+   *  which it cannot produce today: `isCreator` there is a Privy wallet match,
+   *  `joinRequests` is DEMO_MODE seed data, the modal fetches no stream
+   *  membership, and its streamId falls back to a synthesized
+   *  `sigma-live-<mint>` with no Stream row. Do NOT approximate it with
+   *  `isHost` — that is the inversion described above. */
   stageMember?: boolean;
   /** Pending join requests, newest first. Rendered as bubbles pinned
    *  to the top of the message list (host only). Empty / omitted hides

@@ -66,9 +66,14 @@ export type RouteQuote = {
   /**
    * The destination token's TRUE decimals, as reported by the rail.
    *
-   * Never trust a client-supplied value here: min-out is computed from it, and
-   * a wrong decimals figure is a power-of-ten error in the on-chain floor —
-   * i.e. an unprotected swap that looks protected.
+   * Never trust a client-supplied value here. min-out is NOT computed from it
+   * — minReceiveRaw is raw units (estimatedOutRaw minus the slippage bps) in
+   * both rails. What this governs is every figure a human reads: the quote
+   * panel divides estimatedOutRaw and minReceiveRaw by 10**buyDecimals, and
+   * the same number is persisted as Intent.buyDecimals and served by
+   * /api/intents/[id]. A caller's guess accepted here therefore shows the user
+   * a number the rail never agreed to. Both rails refuse the quote rather than
+   * fall back (relay.ts, debridge.ts).
    */
   buyDecimals: number;
   /** USD value of what is delivered, micro-USD. Rail-priced. */

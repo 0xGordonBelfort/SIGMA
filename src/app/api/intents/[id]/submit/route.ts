@@ -129,9 +129,22 @@ export async function POST(
   // Read the ledger rather than intent.lockTransferId — that column is a
   // denormalised mirror and can be null while the lock is genuinely committed.
   //
-  // Safe to refuse: the row keeps lastValidBlockHeight === null (only the
-  // broadcast below stamps it), which is exactly the case sweepAbandoned closes
-  // as ABANDONED_BEFORE_SIGNING (intent-watcher.ts:685-691). Nothing strands.
+  // Safe to refuse — but not by the route this comment used to claim. It said
+  // "the row keeps lastValidBlockHeight === null (only the broadcast below
+  // stamps it)". This route never writes that column at all, and the cited
+  // line range pointed into the EVM branch of advanceWithdrawals rather than
+  // sweepAbandoned.
+  //
+  // The column is stamped ONCE, at row create (intents/quote/route.ts, from
+  // `built.lastValidBlockHeight`). An EVM-source build sets it null (relay.ts),
+  // so those rows do hit sweepAbandoned's
+  // `lastValidBlockHeight === null && !lockExists` branch and close at once as
+  // ABANDONED_BEFORE_SIGNING. A SOLANA-source build always stamps a real height
+  // (debridge.ts, relay.ts), so that branch never fires for one: the row waits
+  // out the height gate, is scanned for a source transaction that landed
+  // anyway, and is then released with the same ABANDONED_BEFORE_SIGNING code.
+  // Slower, still terminal — provided the landed scan can read the chain, since
+  // it defers rather than releasing when it cannot (landedScan.ts).
   //
   // `detail` follows the shape of every sibling refusal in this file, but be
   // aware it is NOT what the user reads today: all three submit paths in

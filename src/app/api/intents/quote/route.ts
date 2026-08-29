@@ -324,7 +324,9 @@ export async function POST(req: Request) {
   // this floor.
   //
   // Do NOT rely on MAX_COST_BPS for that. It is real, and it is enforced in
-  // debridge.quote() — but it measures cost against what the user actually
+  // routeIntent() for every rail (no longer inside debridge.quote(), where
+  // refusing meant returning null and tripping that rail's breaker) — but it
+  // measures cost against what the user actually
   // SPENDS, not against the order size, and prependOperatingExpenses inflates
   // the input. A $4 order costing $1.07 is 26.9% of the order but only ~21% of
   // the $5.07 input, so it passes the 25% ceiling. Between roughly $4 and $5 a
@@ -463,8 +465,11 @@ export async function POST(req: Request) {
       // conditional in the same change, or every Solana buy will fail as a token
       // that does not exist.
       token: body.targetToken.toLowerCase(),
-      // A starting guess; the rail's reply overrides it before anything is
-      // persisted or used to compute a floor.
+      // Required by `Asset`, and read by nothing: both rails take the
+      // destination exponent from their own reply and refuse the quote when it
+      // is absent, so `body.targetDecimals` reaches no persisted field and no
+      // floor. Do NOT re-introduce a `?? intent.buy.decimals` fallback in a
+      // rail — that is exactly the defect this replaced.
       decimals: body.targetDecimals ?? 18,
     },
     slippageBps,
@@ -763,9 +768,11 @@ export async function POST(req: Request) {
       feeMicroUsd,
       buyCaip2: caip2For(body.targetChain),
       buyToken: intent.buy.token,
-      // TRUE decimals from the rail, not the client's claim. min-out is
-      // derived from this, so a wrong exponent here is an unprotected swap
-      // that looks protected.
+      // TRUE decimals from the rail, not the client's claim: both rails read
+      // it from their OWN reply and return null rather than fall back to
+      // `body.targetDecimals` (debridge.ts, relay.ts). It is the exponent
+      // every displayed amount is rendered with; buyMinRaw below is raw units
+      // and does not depend on it.
       buyDecimals: decision.best.buyDecimals,
       buyMinRaw: built.minReceiveRaw,
       providerOrderId: built.providerOrderId,

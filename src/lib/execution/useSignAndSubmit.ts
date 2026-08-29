@@ -208,8 +208,26 @@ export function useSignAndSubmit() {
             // was handled identically to "there is no sponsor": if the record
             // POST died before its DB write committed, the row stayed SIGNING
             // (submit's WRONG_STATE guard therefore does not refuse Path B) and
-            // the user's transaction was sent a second time. Privy sends these
-            // with sponsor: true, so the bytes on chain need not equal `raw`.
+            // the user's transaction was sent a second time.
+            //
+            // ⚠️ This used to end: "Privy sends these with sponsor: true, so
+            // the bytes on chain need not equal `raw`." Do NOT restore that
+            // sentence. It contradicts every other place that touches the
+            // sponsored path — /submit's sponsored branch, both binding
+            // branches in the watcher's advance(), and sweepAbandoned's landed
+            // scan all compare the LANDED message hash against
+            // `builtMessageHash`, which intents/quote/route.ts derives from
+            // these exact `raw` bytes. If sponsorship rewrote the message none
+            // of them could ever match, so every sponsored intent would land in
+            // NEEDS_REVIEW with its lock held and none would settle. The
+            // sponsored path is BUILT ON the message being unchanged; that is
+            // the thing to verify before NEXT_PUBLIC_SOLANA_SPONSOR is turned
+            // on anywhere (it is set in no environment today).
+            //
+            // The rule below does not depend on the answer, which is why it is
+            // written this way: once a signature exists, do not sign again.
+            // Identical bytes make the second broadcast a duplicate the chain
+            // rejects; different bytes make it a second real transfer.
             //
             // Only the broadcast may fall through. Once a signature exists this
             // path owns the outcome.

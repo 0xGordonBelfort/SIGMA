@@ -286,15 +286,37 @@ export function useQuickBuyTrade(target: QuickBuyTarget) {
           // Dismissing the wallet prompt is the single most likely thing a user
           // does. Give the money back now rather than leaving it committed for
           // up to 90 seconds with nothing on screen able to explain it.
+          //
+          // THE ROUTE DOES NOT ALWAYS RELEASE. When the bytes the user already
+          // signed can still land, abandonIntent refuses on purpose and the
+          // route answers { cancelled: false, pending: true } with its own
+          // sentence (src/app/api/intents/[id]/cancel/route.ts). Firing this
+          // and discarding the answer meant announcing "your balance has been
+          // released" on exactly that branch — telling the user their money is
+          // free while the lock is deliberately held, which is the one wrong
+          // direction here: they can re-arm a buy against funds that are still
+          // committed, and the trade they were told did not happen may land.
+          // So await it and let the server's sentence win when it sends one.
+          //
+          // The fallback is worded for the case where it is also used — a
+          // failed or unparseable cancel call — so it promises no release that
+          // may not have happened. The sweeper frees the lock either way.
+          let detail =
+            "That wasn't signed, so nothing was sent. Your balance is released " +
+            "as soon as the order can no longer land.";
           if (intentId) {
-            void fetch(`/api/intents/${intentId}/cancel`, {
+            const fromServer = await fetch(`/api/intents/${intentId}/cancel`, {
               method: "POST",
               credentials: "same-origin",
-            }).catch(() => {});
+            })
+              .then((r) => r.json() as Promise<{ detail?: string } | null>)
+              .then((b) => (typeof b?.detail === "string" ? b.detail : null))
+              .catch(() => null);
+            if (fromServer) {
+              detail = `That wasn't signed, so nothing was sent. ${fromServer}`;
+            }
           }
           const err = "SIGN_FAILED";
-          const detail =
-            "That wasn't signed, so nothing was sent. Your balance has been released.";
           setCrossChainError(detail);
           throw new QuickBuyError(err, detail, true);
         }

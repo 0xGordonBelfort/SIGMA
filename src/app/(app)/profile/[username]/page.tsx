@@ -552,7 +552,7 @@ export default async function ProfilePage({
             return (
               <div className="px-6 py-16 text-center text-ink-400">
                 {!canSeePosts ? (
-                  `This account is private. Follow @${user.username} to see their posts.`
+                  `This account is private. Only people already following @${user.username} can see their posts.`
                 ) : (
                   <>
                     {tab === "posts" && "No posts yet."}

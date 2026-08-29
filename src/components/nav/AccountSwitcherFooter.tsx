@@ -347,7 +347,21 @@ export function AccountSwitcherFooter({
       );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `Switch failed (${res.status})`);
+        // The stored refresh token is encrypted at rest with a key derived
+        // from SUPABASE_SERVICE_ROLE_KEY unless LINKED_ACCOUNT_TOKEN_KEY is
+        // set (src/lib/linkedAccountToken.ts), so rotating either one leaves
+        // existing links unreadable. That IS recoverable — adding the account
+        // again upserts a fresh token onto the same row — but only if the
+        // alert says so; the raw "INVALID_OR_EXPIRED_LINK" gave the user
+        // nothing to act on.
+        const expired =
+          data.detail === "TOKEN_UNREADABLE" ||
+          data.error === "INVALID_OR_EXPIRED_LINK";
+        throw new Error(
+          expired
+            ? "That link expired. Add the account again to reconnect it."
+            : (data.error ?? `Switch failed (${res.status})`)
+        );
       }
       // A switch changes the acting user exactly as much as a sign-out
       // does, so the same wipe applies — this is the path that leaked most

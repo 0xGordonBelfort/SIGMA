@@ -6,7 +6,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { blockedAuthorIdsFor } from "@/lib/posts";
+import { blockedAuthorIdsFor, visibleAuthorWhere } from "@/lib/posts";
 import { computeFeedScore } from "@/lib/feed/scoring";
 import { resolvePostGates } from "@/lib/creatorSubs";
 
@@ -70,6 +70,13 @@ export async function GET(req: Request) {
       ...(blockedAuthorIds.length
         ? { authorId: { notIn: blockedAuthorIds } }
         : {}),
+      // Protected accounts — same rule as the by-id surfaces
+      // (viewerMaySeePostsOf). Trending is a PUBLIC ranking served to
+      // signed-out callers, so it takes the strict reading: a protected
+      // account's post never appears here, not even for its own followers,
+      // who still see it on the profile and in For You. No follow list is
+      // consulted, so this costs no extra query.
+      ...visibleAuthorWhere(me?.id ?? null),
     },
     include: {
       author: {

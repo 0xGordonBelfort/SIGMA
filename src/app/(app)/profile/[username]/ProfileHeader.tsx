@@ -119,8 +119,13 @@ interface UserSummary {
  *  branches of /api/users/[username]/follow (POST, DELETE and PATCH). */
 function followFailureMessage(status: number, code?: string): string {
   if (status === 429) return "Slow down — try again in a moment.";
+  // No approval queue exists anywhere in the product: there is no
+  // FollowRequest model, no pending state, and no approve endpoint — the
+  // follow route simply refuses every NEW follow row against a private
+  // account. "They have to approve new followers" promised a flow that never
+  // arrives and left the user waiting for a notification nothing sends.
   if (code === "PROFILE_PRIVATE")
-    return "This account is private — they have to approve new followers.";
+    return "This account is private and isn't accepting new followers.";
   if (code === "BLOCKED") return "You can't follow this account.";
   if (code === "NOT_FOLLOWING")
     return "Follow this account first to set up reminders.";

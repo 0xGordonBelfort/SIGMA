@@ -384,8 +384,9 @@ async function advanceWithdrawals(connection: Connection) {
           // timestamp is the chain's. Require the window to start a further
           // 120s before createdAt so a modest skew cannot shave the beginning
           // of the row's lifetime off the scan. This only ever widens the
-          // window; the candidate filter further down still compares against
-          // createdAt itself, so nothing older is adopted.
+          // window; the candidate filter further down deliberately does NOT
+          // get the same slack — read the note there before "fixing" the
+          // asymmetry.
           const CLOCK_SKEW_SEC = 120n;
           const coverBeforeSec =
             BigInt(Math.floor(w.createdAt.getTime() / 1000)) - CLOCK_SKEW_SEC;
@@ -509,6 +510,27 @@ async function advanceWithdrawals(connection: Connection) {
           );
 
           // ── AND IT MUST HAVE HAPPENED AFTER THIS WITHDRAWAL EXISTED ──
+          //
+          // ── NO CLOCK_SKEW_SEC SLACK HERE, AND THAT IS THE POINT ──
+          // The scan WINDOW above widens by 120s for clock skew; this
+          // comparison does not, and the Solana sibling is not a precedent for
+          // adding it. landedScan.ts can afford CLOCK_SLACK_MS because it
+          // identifies its match by the sha256 of the message we built, which
+          // no other transaction carries — slack there only widens how far
+          // back it reads. Here the timestamp IS the identifier, so 120s of
+          // slack would let a PREVIOUS withdrawal of the same (chain,
+          // destination, amount) whose row never recorded a txId be adopted as
+          // this one's; the already-claimed check below only catches the case
+          // where that row DID record it.
+          //
+          // The cost of the choice, stated rather than implied: a transfer
+          // that IS ours but whose block timestamp precedes createdAt — this
+          // host's/the DB's clock running ahead of the chain's by more than
+          // the sign-and-broadcast delay — is skipped, `landed` stays null,
+          // and the release below runs with provenDead:true. That is the
+          // double-spend direction. If it ever fires in anger the answer is a
+          // tighter identifier (record the tx hash at broadcast), never slack
+          // on the only discriminator this scan has.
           // EVM payloads for the same (chain, destination, amount) are
           // byte-identical, so a PREVIOUS withdrawal's transfer looks exactly
           // like this one's. The block timestamp is the only thing that

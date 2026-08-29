@@ -209,10 +209,11 @@ export async function routeIntent(
     // Relay did. Enforcing here means any rail added later inherits it
     // without having to remember to.
     //
-    // deBridge still checks internally as well. Leaving that in place is
-    // deliberate: it is existing, working behaviour, and this change is meant
-    // to extend the guard to a rail that lacked one, not to relocate a guard
-    // that already works.
+    // deBridge no longer checks internally, and must not again: quote() can
+    // only refuse by returning null, and the branch above turns every null
+    // into noteFailure() — so its own ceiling was opening this rail's breaker
+    // for quotes it had answered correctly, defeating the invariant stated
+    // below. One ceiling, here, applied to every rail.
     //
     // ⚠️ FILTERED PER QUOTE, NOT CHECKED ON THE WINNER. Rejecting the trade
     // when `best.costBps` is over the ceiling would kill the whole quote even

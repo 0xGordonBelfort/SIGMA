@@ -281,6 +281,12 @@ function QuotePanel({
 }) {
   const out = Number(quote.estimatedOutRaw) / 10 ** quote.buyDecimals;
   const min = Number(quote.minReceiveRaw) / 10 ** quote.buyDecimals;
+  // What actually leaves the balance. lockForIntent reserves notional + Sigma
+  // fee and a settled order books the fee to the platform, so a panel that
+  // shows the notional alone under-states the charge by exactly the fee — and
+  // this is the surface a user reads before signing.
+  const totalSpendMicroUsd =
+    BigInt(quote.notionalMicroUsd) + BigInt(quote.sigmaFeeMicroUsd);
   // costBps is the round trip: what you spend versus what you get, in basis
   // points. The ROUTER accepts up to MAX_COST_BPS — 2500 by default, a quarter
   // of the value, overridable via DEBRIDGE_MAX_COST_BPS (src/lib/execution/
@@ -292,7 +298,11 @@ function QuotePanel({
 
   return (
     <div className="mt-3 space-y-1.5 rounded-xl border border-ink-700 bg-ink-900 p-3">
-      <Row label="You spend" value={usd(quote.notionalMicroUsd)} tone="text-white" />
+      <Row
+        label={`You spend (incl. ${quote.sigmaFeeLabel} Sigma fee)`}
+        value={usd(totalSpendMicroUsd)}
+        tone="text-white"
+      />
       <Row label="You receive (estimated)" value={`≈ ${out.toPrecision(6)}`} />
       <Row label="At least" value={min.toPrecision(6)} />
       <Row label="Worth about" value={usd(quote.outUsdMicro)} />
@@ -329,7 +339,7 @@ function QuotePanel({
             : "bg-green-500 text-black hover:bg-green-400"
         )}
       >
-        {busy ? "Waiting for your signature…" : `Confirm — spend ${usd(quote.notionalMicroUsd)}`}
+        {busy ? "Waiting for your signature…" : `Confirm — spend ${usd(totalSpendMicroUsd)}`}
       </button>
     </div>
   );

@@ -35,6 +35,7 @@ import {
   blockedAuthorIdsFor,
   feedPostInclude,
   shapePosts,
+  visibleAuthorWhere,
   type RepostedBy,
   type ShapedFeedPost,
 } from "@/lib/posts";
@@ -167,14 +168,35 @@ export async function buildForYouPage({
   const now = Date.now();
   const since = new Date(now - FEED_SCORE_WINDOW_DAYS * 86_400_000);
   const blockedIds = viewer ? await blockedAuthorIdsFor(viewer.id) : [];
+
+  // ── PROTECTED ACCOUNTS ARE FILTERED HERE, NOT ONLY BY ID ──
+  // `viewerMaySeePostsOf` gates the by-id surfaces and its docblock scopes
+  // itself to them — but this builder serves the SAME rows on the home page
+  // and to anonymous callers, so before this filter a private account's post
+  // reached strangers the moment it ranked. Same rule, as a query clause.
+  //
+  // The follow read moves OUT of the Promise.all because the filter needs it:
+  // an author the viewer already follows stays visible, so the candidate
+  // queries cannot start until the follow rows are in hand. One indexed
+  // select on the viewer's own rows ahead of two heavier ones.
+  const followingIds = viewer
+    ? (
+        await prisma.follow.findMany({
+          where: { followerId: viewer.id },
+          select: { followingId: true },
+        })
+      ).map((f) => f.followingId)
+    : [];
+  const followingSet = new Set(followingIds);
   const baseWhere = {
     parentPostId: null,
     createdAt: { gte: since },
     ...(blockedIds.length ? { authorId: { notIn: blockedIds } } : {}),
+    ...visibleAuthorWhere(viewer?.id ?? null, followingIds),
   };
   const include = feedPostInclude(viewer?.id ?? null);
 
-  const [topByScore, recencyTail, followingRows] = await Promise.all([
+  const [topByScore, recencyTail] = await Promise.all([
     prisma.post.findMany({
       where: baseWhere,
       orderBy: [{ feedScore: "desc" }, { createdAt: "desc" }],
@@ -187,15 +209,7 @@ export async function buildForYouPage({
       take: RECENCY_TAIL,
       select: feedScoringSelect,
     }),
-    viewer
-      ? prisma.follow.findMany({
-          where: { followerId: viewer.id },
-          select: { followingId: true },
-        })
-      : Promise.resolve([] as { followingId: string }[]),
   ]);
-  const followingIds = followingRows.map((f) => f.followingId);
-  const followingSet = new Set(followingIds);
 
   const candidates = new Map<string, PostRow>();
   for (const p of [...topByScore, ...recencyTail]) {
@@ -214,6 +228,10 @@ export async function buildForYouPage({
             ...(blockedIds.length
               ? { authorId: { notIn: blockedIds } }
               : {}),
+            // Mirrors `baseWhere`. A followed account reposting a PROTECTED
+            // account's post is the obvious way back around the filter above:
+            // the repost passes, and without this the original rides in on it.
+            ...visibleAuthorWhere(viewer?.id ?? null, followingIds),
           },
         },
         orderBy: { createdAt: "desc" },
@@ -359,8 +377,15 @@ export async function buildForYouPage({
   // `pageEntries` and looks each id up in `shapedById`, so the order this
   // query returns rows in is never read. `pageEntries` is deduped by post
   // id, so `pageIds` holds no duplicates. Filtering by id alone is
-  // sufficient — every id here already passed `baseWhere` (top-level,
-  // inside the window, author not blocked) in the query that produced it.
+  // sufficient — every id here already passed the same top-level and author
+  // filters in the query that produced it: `baseWhere` for the scored and
+  // recency candidates, the mirrored `post:` filter for repost-derived ids.
+  //
+  // ONE CLAUSE IS NOT SHARED, and re-imposing it here would be a bug:
+  // `baseWhere`'s `createdAt: { gte: since }` window. `followedReposts`
+  // applies that window to the REPOST row, not to the post it surfaces, so a
+  // repost made this week of a month-old post is in `pageEntries` by design —
+  // the repost is the event being ranked. This read must stay id-only.
   //
   // FAILURE DIRECTION: a post deleted between the two reads misses
   // `shapedById` and drops out of this page, where before it would have

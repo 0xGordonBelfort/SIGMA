@@ -14,6 +14,7 @@ import {
   blockedAuthorIdsFor,
   feedPostInclude,
   shapePosts,
+  visibleAuthorWhere,
 } from "@/lib/posts";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import {
@@ -57,6 +58,12 @@ export async function GET(req: Request) {
         ...(blockedAuthorIds.length
           ? { authorId: { notIn: blockedAuthorIds } }
           : {}),
+        // Protected accounts — same rule as the by-id surfaces
+        // (viewerMaySeePostsOf). The Clips tab is a discovery feed served to
+        // signed-out callers too, so it takes the strict reading: public
+        // authors plus the viewer's own clips, no follow list consulted.
+        // Followers still see those clips on the author's profile.
+        ...visibleAuthorWhere(me?.id ?? null),
       },
       orderBy: { createdAt: "desc" },
       take: limit,

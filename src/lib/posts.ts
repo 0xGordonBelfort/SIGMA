@@ -2,6 +2,7 @@
 // PostCard expects. Used by /api/posts, /api/posts/trending, /api/bookmarks,
 // and any server page that renders posts directly.
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import { getBadgesForUsers } from "@/lib/badges";
 import { listLiveKitParticipants } from "@/lib/livekit";
 
@@ -86,12 +87,48 @@ export async function blockedAuthorIdsFor(viewerId: string): Promise<string[]> {
 }
 
 /**
+ * Protected-account filter for FEED reads — the query-shaped twin of
+ * `viewerMaySeePostsOf` below, which only covers the by-id surfaces.
+ *
+ * Without it the gate was decorative: /api/posts (For You + the clips tab),
+ * the SSR /feed page and /api/posts/trending all serve the same rows, to
+ * anonymous callers included, and none of them looked at `isPrivate`. A
+ * protected account's post reached strangers the moment it ranked.
+ *
+ * Same rule as the helper below — public authors always, plus the viewer's
+ * own posts and any author passed in `alsoVisibleAuthorIds` (the accounts the
+ * viewer already follows; flipping the toggle is non-destructive, so historic
+ * follows keep their access). Callers that have no follow list handy pass
+ * none, which is the strict reading: protected posts stay out of that surface
+ * entirely. Over-hiding costs a card; under-hiding cannot be taken back.
+ *
+ * Always returns a single `OR` key so it can be spread into a `where` that
+ * already carries other clauses (they AND together). Do not spread it into a
+ * `where` that declares its own `OR`.
+ */
+export function visibleAuthorWhere(
+  viewerId: string | null,
+  alsoVisibleAuthorIds: string[] = []
+): Prisma.PostWhereInput {
+  const allowed = viewerId ? [viewerId, ...alsoVisibleAuthorIds] : [];
+  return {
+    OR: allowed.length
+      ? [{ author: { isPrivate: false } }, { authorId: { in: allowed } }]
+      : [{ author: { isPrivate: false } }],
+  };
+}
+
+/**
  * Protected-account read gate. `User.isPrivate` is a CONTENT toggle, not
  * merely the follow-request switch `POST /api/users/[username]/follow`
  * reads: GET /api/users/[username]/profile has hidden a private
  * account's posts from non-followers since the last audit round, and
  * this helper is that same rule for the surfaces that serve the post by
- * id. Readable by the author and by EXISTING followers (flipping the
+ * id. The FEEDS enforce it too, as a query filter rather than a per-post
+ * check — see `visibleAuthorWhere` above; that scoping line used to be the
+ * whole story, and the feeds serving the same rows unfiltered is what made
+ * this gate bypassable. Readable by the author and by EXISTING followers
+ * (flipping the
  * toggle is non-destructive, so historical follow rows keep their
  * access); everyone else, signed in or not, is refused.
  *

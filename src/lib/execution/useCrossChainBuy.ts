@@ -45,6 +45,14 @@ export type BuyQuote = {
   expiresAt: string;
   build: BuildResponse;
   notionalMicroUsd: string;
+  /** Sigma's own fee, charged ON TOP of the notional — not the rail's, which
+   *  is `feesMicroUsd`. lockForIntent reserves notional + fee and a settled
+   *  order books the fee to the platform account (settlement.ts), so it is
+   *  part of what the order costs and has to appear on the panel.
+   *  `sigmaFeeLabel` is the EFFECTIVE rate at this size ("2.00%"), already
+   *  computed server-side by crossChainFeeLabel — do not re-derive it. */
+  sigmaFeeMicroUsd: string;
+  sigmaFeeLabel: string;
   feesMicroUsd: string;
   minReceiveRaw: string;
   estimatedOutRaw: string;
@@ -124,6 +132,10 @@ export function useCrossChainBuy() {
             expiresAt: String(j.expiresAt),
           },
           notionalMicroUsd: String(q.notionalMicroUsd),
+          // Defaulted rather than asserted: a response that predates these
+          // fields must not put "undefined" into the panel's BigInt().
+          sigmaFeeMicroUsd: String(q.sigmaFeeMicroUsd ?? "0"),
+          sigmaFeeLabel: String(q.sigmaFeeLabel ?? "—"),
           feesMicroUsd: String(q.feesMicroUsd),
           minReceiveRaw: String(q.minReceiveRaw),
           estimatedOutRaw: String(q.estimatedOutRaw),

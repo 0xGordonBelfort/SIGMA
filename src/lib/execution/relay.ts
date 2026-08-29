@@ -155,10 +155,18 @@ function relayHexToBytes(hex: unknown): Buffer {
 
 
 /* ── UPSTREAM TIMEOUTS ────────────────────────────────────────────
- * Every fetch on this rail is a money path with a user or the intent
- * watcher waiting behind it. Without a signal, a hung TCP connection
- * holds the request until the platform's own limit — an unbounded
- * wait on a third party we do not control.
+ * Every HTTP fetch this file makes ITSELF is a money path with a user
+ * or the intent watcher waiting behind it. Without a signal, a hung
+ * TCP connection holds the request until the platform's own limit —
+ * an unbounded wait on a third party we do not control.
+ *
+ * ⚠️ "Every fetch on this rail" would be too strong, and this header
+ * used to say it. build() also makes Solana RPC calls through
+ * @solana/web3.js — getAddressLookupTable, once per entry in
+ * `addressLookupTableAddresses`, and getLatestBlockhash — and those
+ * carry no signal, because the bound would have to be threaded
+ * through the Connection rather than a fetch call. They are still
+ * unbounded. See the note on BUILD_TIMEOUT_MS below.
  *
  * Sizing is from the in-repo precedents, NOT from estLatencyMs:
  * that value is `(timeEstimate ?? 30) * 1000`, the BRIDGE FILL time,
@@ -178,6 +186,20 @@ function relayHexToBytes(hex: unknown): Buffer {
  * breaker (see router.ts).
  */
 const QUOTE_TIMEOUT_MS = 8_000;
+/**
+ * ⚠️ NOT WIRED TO ANYTHING. Declared with its siblings, never referenced.
+ *
+ * The only HTTP fetch inside build() is `this.fetchQuote(intent)`, which
+ * already carries QUOTE_TIMEOUT_MS. What build() does that nothing bounds is
+ * its @solana/web3.js traffic: `connection.getAddressLookupTable` once per
+ * lookup-table address, then `connection.getLatestBlockhash`. Binding those
+ * means giving the Connection a custom `fetch`, not adding a signal at a call
+ * site, so it is a real change rather than a one-liner and has not been made.
+ *
+ * Kept, rather than deleted, so the value survives with the reasoning: 12s is
+ * the pool-discovery precedent named above. Do not read its presence as proof
+ * build() is covered — it is not.
+ */
 const BUILD_TIMEOUT_MS = 12_000;
 const STATUS_TIMEOUT_MS = 15_000;
 

@@ -1218,7 +1218,22 @@ pub struct Buy<'info> {
     /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
-    /// PRESALE_FIXED only — per-contributor record.
+    /// Per-contributor record — WRITTEN by PRESALE_FIXED only, but CREATED on
+    /// every launch mode. `init_if_needed` is an ACCOUNT CONSTRAINT: Anchor runs
+    /// it before the handler and cannot see `launch_mode`, so a FairLaunch /
+    /// PresaleWhitelist buy initialises this PDA too, at the buyer's expense
+    /// (8 + Contribution::INIT_SPACE = 82 bytes ≈ 0.00146 SOL rent), and the
+    /// curve branch never writes it — it is left zeroed (market/user =
+    /// Pubkey::default, amount = 0, bump = 0). Once per (market, buyer), not per
+    /// buy: the PDA is reused after the first. No instruction in this program
+    /// closes a Contribution, so that rent is unrecoverable, and a buyer funded
+    /// for exactly `sol_in` + tx fee fails their FIRST buy on the rent, not on
+    /// anything the error text names. `claim_presale` can never reach one of
+    /// these rows (WrongMode, then `has_one = user` vs a default pubkey).
+    /// The real fix is `Option<Account<'info, Contribution>>`, but that changes
+    /// the IDL and the account ORDINALS `buildBuyInstruction` /
+    /// `bigRedVaultKeys` emit (src/lib/solana/programs.ts), so it is gated on a
+    /// redeploy, not a source edit. Do not read this slot as presale-only.
     #[account(
         init_if_needed,
         payer = user,

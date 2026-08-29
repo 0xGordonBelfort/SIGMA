@@ -118,12 +118,25 @@ export async function POST(req: Request) {
   // api/wallets/link's create commits and its separate promote UPDATE does not —
   // the list offers Sell and this route refuses it.
   //
-  // The refusal stays: nothing is built and nothing is signed, and a fallback
-  // here would not even help, because the client signs from its own first linked
-  // EVM wallet rather than the owner this route returns (useSellPosition in
-  // src/lib/execution/usePositions.ts). What was actually broken is the message —
-  // the client renders `detail ?? error` verbatim, and "NO_WALLET_ON_CHAIN" is
-  // not something to show a person.
+  // The refusal stays: nothing is built and nothing is signed. But NOT for the
+  // reason this comment used to give. It said a fallback "would not even help,
+  // because the client signs from its own first linked EVM wallet rather than
+  // the owner this route returns" — and the same change that wrote that
+  // sentence rewrote the client to do the opposite. useSellPosition now matches
+  // `q.owner` against the linked wallets and refuses to sign when none matches
+  // (see "SIGN FROM THE WALLET THE SERVER BUILT FOR" in
+  // src/lib/execution/usePositions.ts). The `owner` this route returns IS the
+  // address that signs, so a fallback here would in fact be signable.
+  //
+  // Keeping the refusal is therefore a CHOICE, not a consequence: it is the
+  // conservative half of the divergence, and it costs the user a relink rather
+  // than a signature. Closing the divergence means making both sides pick the
+  // same wallet — change this query and the `find(isPrimary) ?? onChain[0]` in
+  // api/positions/route.ts in one commit, or neither.
+  //
+  // What was actually broken is the message — the client renders
+  // `detail ?? error` verbatim, and "NO_WALLET_ON_CHAIN" is not something to
+  // show a person.
   const wallet = await prisma.wallet.findFirst({
     where: { userId: user.id, caip2: caip2For(body.chain), isPrimary: true },
     select: { address: true },

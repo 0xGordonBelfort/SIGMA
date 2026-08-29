@@ -5,6 +5,12 @@
 // throwing: a room the server doesn't back (demo cohort frats, fixture
 // mints, signed-out benches → 401/403/404) simply stays on the local demo
 // layer, which is the platform's honest split.
+//
+// A 429 (the GET limiter, 40/min per USER across every open room), a 5xx or
+// a transport error is NOT that answer — it says nothing about whether the
+// room has a backend. fetchRoomMessages returns ROOM_FETCH_RETRY for those,
+// because collapsing them into `null` made one throttled mount fetch look
+// exactly like a demo room and pinned the whole mount to the local layer.
 
 import type { ChatMessageVM } from "./store";
 
@@ -24,16 +30,32 @@ export interface RoomFetchResult {
   messages: ServerRoomMessage[];
 }
 
+/** A read that failed for a reason that says NOTHING about whether the room
+ *  has a server backend: the shared GET limiter (429), a server fault (5xx),
+ *  or a transport error. Distinct from `null`, which means "no backend here"
+ *  (401/403/404) and is a permanent answer for this mount. Callers must retry
+ *  on this rather than drop the room onto the local demo layer. */
+export const ROOM_FETCH_RETRY = "retry" as const;
+
+export type RoomFetchOutcome =
+  | RoomFetchResult
+  | null
+  | typeof ROOM_FETCH_RETRY;
+
 export async function fetchRoomMessages(
   roomKey: string,
   after?: string | null
-): Promise<RoomFetchResult | null> {
+): Promise<RoomFetchOutcome> {
   try {
     const qs = after ? `?after=${encodeURIComponent(after)}` : "";
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(roomKey)}/messages${qs}`,
       { cache: "no-store" }
     );
+    // requireUser runs BEFORE the limiter in the route, so a 429 here is only
+    // ever a signed-in user who has too many rooms open — a verdict about the
+    // rate, never about this room.
+    if (res.status === 429 || res.status >= 500) return ROOM_FETCH_RETRY;
     if (!res.ok) return null;
     const data = (await res.json()) as {
       ok?: boolean;
@@ -43,7 +65,9 @@ export async function fetchRoomMessages(
     if (!data.ok || !Array.isArray(data.messages)) return null;
     return { admin: data.admin === true, messages: data.messages };
   } catch {
-    return null;
+    // Transport failure (offline, aborted navigation, JSON parse) — same
+    // class as a 5xx, and just as wrong to read as "this room is a demo room".
+    return ROOM_FETCH_RETRY;
   }
 }
 

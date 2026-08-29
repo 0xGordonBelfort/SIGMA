@@ -123,8 +123,13 @@ pub mod prediction_escrow {
         Ok(())
     }
 
-    /// Create a market. `duration_secs` in [5min, 24h]; betting closes a small
-    /// buffer before `resolves_at`. A flat SOL create fee → platform wallet.
+    /// Create a market. `duration_secs` in [MIN_DURATION_SECS, MAX_DURATION_SECS]
+    /// = [5 min, 7 days] (constants.rs); betting closes a small buffer before
+    /// `resolves_at`. A flat SOL create fee → platform wallet.
+    /// ⚠️ SOURCE bound only. The build currently DEPLOYED still enforces the old
+    /// 24h cap, so the app clamps to DEPLOYED_MAX_DURATION_SEC = 86_400
+    /// (src/lib/predictions/duration.ts) until this program is redeployed —
+    /// raise that constant only together with the redeploy.
     #[allow(clippy::too_many_arguments)]
     pub fn create_market(
         ctx: Context<CreateMarket>,

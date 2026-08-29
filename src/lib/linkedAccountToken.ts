@@ -23,6 +23,19 @@
 //       reads, but NOT against compromise of the service-role key itself
 //       (that key already grants full DB access). Set LINKED_ACCOUNT_TOKEN_KEY
 //       to close that gap.
+//
+//       ROTATION COST — and d1 is what every row written today uses, because
+//       LINKED_ACCOUNT_TOKEN_KEY ships EMPTY in .env.example and is set in no
+//       env file. Rotating SUPABASE_SERVICE_ROLE_KEY (an ordinary security
+//       action) therefore makes every stored envelope undecryptable at once.
+//       That is neither data loss nor a stuck account, and the repair needs
+//       no ops step: decryptRefreshToken returns null, the switch route 401s
+//       and LEAVES THE ROW ALONE, and re-adding the account in the switcher
+//       upserts a fresh token onto that same row (the upsert in
+//       src/app/api/me/linked-accounts/route.ts). One re-link per affected
+//       account, and nothing else in the product reads this column. Plan the
+//       rotation with that in mind rather than discovering it from support
+//       tickets.
 //   neither → the value is stored as plaintext, i.e. exactly today's
 //       behaviour. Failing closed here would 500 every "add account" on a
 //       deploy that has neither key — a self-inflicted outage of a working

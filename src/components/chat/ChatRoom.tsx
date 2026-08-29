@@ -70,6 +70,7 @@ import {
   type ChatMessageVM,
 } from "@/lib/chat/store";
 import {
+  ROOM_FETCH_RETRY,
   fetchRoomMessages,
   isServerMessageId,
   moderateRoomMessage,
@@ -818,19 +819,46 @@ export function ChatRoom({
     let stop = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     (async () => {
+      // ── A THROTTLED MOUNT IS NOT AN UNBACKED ROOM ──
+      // `serverOkRef === false` is not just "no sync": handleSend skips
+      // sendRoomMessage on it, so every later message stays on this device
+      // and reaches nobody. One 429 from the 40/min read limiter (4 open
+      // rooms polling at 6s already sit at the cap) used to buy exactly
+      // that, for the whole mount, with nothing on screen saying so.
+      //
+      // ROOM_FETCH_RETRY leaves the flag UNRESOLVED and starts the poll
+      // instead: lastServerIdRef is still null, so the next tick issues the
+      // identical full fetch the mount would have. Only a real `null`
+      // (401/403/404) settles the room onto the local layer.
       const first = await fetchRoomMessages(roomKey);
       if (stop) return;
-      if (!first) {
+      if (first === null) {
         serverOkRef.current = false;
         return;
       }
-      serverOkRef.current = true;
-      mergeServerBatch(first.messages);
+      if (first !== ROOM_FETCH_RETRY) {
+        serverOkRef.current = true;
+        mergeServerBatch(first.messages);
+      }
       timer = setInterval(async () => {
         // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
         if (document.visibilityState !== "visible") return;
         const inc = await fetchRoomMessages(roomKey, lastServerIdRef.current);
-        if (!stop && inc) mergeServerBatch(inc.messages);
+        if (stop || inc === ROOM_FETCH_RETRY) return;
+        if (!inc) {
+          // A null AFTER a confirmed sync is a blip on a live room — ignored
+          // exactly as before. A null while the flag is still unresolved is
+          // the throttled mount finally answering "no backend": settle it and
+          // stop polling, so a demo room that happened to be throttled does
+          // not poll forever.
+          if (serverOkRef.current === null) {
+            serverOkRef.current = false;
+            if (timer) clearInterval(timer);
+          }
+          return;
+        }
+        serverOkRef.current = true;
+        mergeServerBatch(inc.messages);
       }, 6000);
     })();
     return () => {

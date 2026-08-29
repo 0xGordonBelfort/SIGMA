@@ -2,12 +2,26 @@
 //! the launchpad. See SIGMA_DEX_SPEC.md.
 //!
 //! ⚠️ TEST-ONLY DUPLICATE of `sigma-dex` (crate `sigma-dex-testonly`, lib
-//! `sigma_dex_testonly`). Byte-identical to the audited DEX EXCEPT
-//! `constants::LAUNCHPAD_PROGRAM_ID`, which trusts the bigred fork so Big Red
-//! firing can be exercised on a LOCAL validator. `declare_id` is kept equal to
-//! the real DEX id so it deploys at the address the fork CPIs (reusing the real
-//! DEX deploy keypair on localnet only). The real `programs/sigma-dex` is NEVER
-//! modified or redeployed. Do not ship this crate.
+//! `sigma_dex_testonly`), so Big Red firing can be exercised on a LOCAL
+//! validator. `declare_id` is kept equal to the real DEX id so it deploys at the
+//! address the fork CPIs (reusing the real DEX deploy keypair on localnet only).
+//! The real `programs/sigma-dex` is NEVER modified or redeployed. Do not ship
+//! this crate.
+//!
+//! ⚠️ NOT byte-identical to the audited DEX — it was branched 2026-07-01 and has
+//! not tracked it since. `diff -u programs/sigma-dex/src programs/sigma-dex-testonly/src`
+//! is the authority; as of 2026-08-29 errors/events/math/state match and the
+//! differences are:
+//!   1. `constants::LAUNCHPAD_PROGRAM_ID` — repointed at sigma-launchpad-bigred
+//!      so the fork's `migrate → seed_pool` CPI is accepted here. INTENTIONAL;
+//!      it is the whole reason this crate exists.
+//!   2. `InitializeConfig` — this twin has NO `program_data` upgrade-authority
+//!      constraint. The real DEX gained one after this file was branched. So
+//!      tests/big-red.ts, which calls `initializeConfig` with no `programData`,
+//!      passes BECAUSE of the drift: a green localnet run is NOT coverage of the
+//!      shipped config-init guard. Re-sync this struct before using this crate
+//!      to validate anything about config init.
+//! Keep this list in step with the diff, or delete this twin and regenerate it.
 //!
 //! ── FIRST DRAFT — untested, for devnet. Audit + legal before mainnet. ──
 //! The Pool PDA ["pool", token_mint] holds the SOL reserves as lamports

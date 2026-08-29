@@ -32,8 +32,26 @@
 // An RPC that cannot answer is NOT evidence of absence; saying "nothing landed"
 // after a failed scan is precisely the conclusion that releases money which has
 // already left. Every transport failure therefore THROWS `LandedScanUnavailable`
-// and the caller defers. The cost of deferring is that a user waits for the
-// next sweep; the cost of guessing is a double-spend.
+// and the caller defers. The cost of guessing is a double-spend, so deferring
+// is the right direction and stays.
+//
+// ⚠️ BUT THE COST OF DEFERRING IS NOT "a user waits for the next sweep", which
+// is what this line used to say. Nothing bounds how many sweeps it can cost.
+// The watcher re-runs this scan for the same row every INTENT_POLL_MS (8s), so
+// a condition that PERSISTS holds that user's lock indefinitely and reprints
+// the same warn every 8 seconds forever. Two such conditions are reachable in
+// the shipping configuration: the public mainnet-beta endpoint rate-limiting a
+// walk of up to MAX_PAGES, and a non-archival node answering `getTransaction`
+// with null for a listed signature old enough to be outside its ledger — which
+// the block below deliberately treats as an unreadable scan, not a miss.
+// scripts/ops/run-sidecars.sh already warns at boot when SOLANA_MAINNET_RPC_URL
+// is unset, because that is exactly the configuration in which the watchers get
+// the public endpoint. Treat that warning as load-bearing, not cosmetic.
+//
+// The EVM sibling in advanceWithdrawals hit the same shape and marks the row
+// (NO_RECEIPT_NEEDS_OPERATOR) so a stuck one is findable by query instead of by
+// grepping sidecar output. Intents have no equivalent yet. Deliberately not
+// added here: it is a write on a money row, and this module is the read half.
 
 import { Connection, PublicKey } from "@solana/web3.js";
 import { createHash } from "node:crypto";
