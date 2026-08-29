@@ -300,11 +300,19 @@ async function handleMarketCreated(
   await prisma.tokenLaunch.upsert({
     where: { mint: ev.mint },
     update: {
+      // ── IMMUTABLE ON-CHAIN FACTS ONLY ──
+      // The lifecycle fields (status, liveAt, presaleEndsAt) are deliberately
+      // NOT patched here; they move through the guarded transitions below.
+      // This branch runs on every RE-SEEN MarketCreated, and re-seeing one is
+      // routine: catch-up walks getSignaturesForAddress newest-first and only
+      // reverses within a page, so a create and its later graduate can arrive
+      // in the wrong order, and noteUnhandled() pulls the cursor back below
+      // old slots to replay them. Writing status: "LIVE" unconditionally
+      // therefore walked GRADUATED rows BACKWARDS — re-opening a finished
+      // launch, re-stamping its 10-day presale deadline, and flipping pricing
+      // off the AMM pool back onto the frozen curve reserves.
       creatorAddress: ev.creator,
       kind: ev.launchType === "pump_max" ? "PUMP_MAX" : "FAIR_LAUNCH",
-      status: "LIVE",
-      liveAt: now,
-      presaleEndsAt,
       createTxHash: txHash,
     },
     create: {
@@ -327,6 +335,27 @@ async function handleMarketCreated(
       community: { create: { gateMint: ev.mint } },
     },
   });
+
+  // ── PENDING -> LIVE, AND ONLY THAT DIRECTION ──
+  // Guarded so a replay cannot regress a GRADUATED (or FAILED) row. `liveAt`
+  // rides along inside the same guard, so it records the first flip rather than
+  // the most recent replay.
+  await prisma.tokenLaunch.updateMany({
+    where: { mint: ev.mint, status: "PENDING" },
+    data: { status: "LIVE", liveAt: now },
+  });
+
+  // ── THE RAISE DEADLINE IS STAMPED ONCE ──
+  // Separate statement, guarded on null rather than on status: the clock starts
+  // when the raise opens and must not be pushed out by a re-seen create — that
+  // would silently extend a live raise (and, after graduation, resurrect a
+  // deadline for a launch that no longer has one).
+  if (presaleEndsAt) {
+    await prisma.tokenLaunch.updateMany({
+      where: { mint: ev.mint, presaleEndsAt: null },
+      data: { presaleEndsAt },
+    });
+  }
 
   // Audit-trail back-link on the GrindedMint pool — lets ops verify
   // "this claimed mint was used in this tx".
@@ -461,7 +490,21 @@ async function handleGraduated(
   console.log(
     `[indexer] Graduated mint=${ev.mint} totalSol=${ev.totalSol} sig=${txHash}`
   );
-  await prisma.tokenLaunch.update({
+  // ── updateMany, NOT update: A MISSING ROW MUST NOT WEDGE THE INDEXER ──
+  // `update` throws P2025 when no row matches, which processTx turns into
+  // handlerFailed -> noteUnhandled(slot) -> the cursor is PULLED BACK below
+  // that slot and cursorCeiling() caps every future advance at floor - 1. The
+  // floor is never cleared, and a replay cannot succeed because the row still
+  // will not exist — so one Graduated event for an unknown mint permanently
+  // stops ALL launchpad indexing, for every token.
+  //
+  // Failure direction, chosen deliberately (checklist G): a missed graduation
+  // flag on ONE mint we never saw created costs that mint's status field; a
+  // wedged cursor costs every other launch's trades, prices and lifecycle
+  // indefinitely. The miss is made LOUD rather than silent so it is
+  // recoverable — this is not a case where swallowing is acceptable, only one
+  // where throwing is worse.
+  const flipped = await prisma.tokenLaunch.updateMany({
     where: { mint: ev.mint },
     data: {
       status: "GRADUATED",
@@ -469,6 +512,14 @@ async function handleGraduated(
       graduateTxHash: txHash,
     },
   });
+  if (flipped.count === 0) {
+    console.error(
+      `[indexer] Graduated for mint=${ev.mint} (sig=${txHash}) matched NO ` +
+        `TokenLaunch row — its MarketCreated was never indexed. The graduation ` +
+        `is NOT recorded for this mint; everything else keeps indexing. Needs ` +
+        `an operator to backfill the row and re-run this signature.`
+    );
+  }
 }
 
 /* ── sigma-dex swap indexing ─────────────────────────────────── */
