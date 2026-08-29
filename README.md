@@ -114,7 +114,7 @@ Backed by Postgres + broadcast over Supabase Realtime channels (`chat:{streamId}
 ### Express realtime server → Railway / Fly / Render
 - Long-running process, can't go on Vercel functions
 - Deploy the `server/` folder as its own service
-- Set `INTERNAL_API_KEY` (or reuse `SUPABASE_SERVICE_ROLE_KEY`) — must match the value the Next.js app sends in the `x-internal-key` header
+- Set `INTERNAL_API_KEY` to a **dedicated random secret** (`openssl rand -hex 32`) — must match the value the Next.js app sends in the `x-internal-key` header. **Do not reuse `SUPABASE_SERVICE_ROLE_KEY`**: it bypasses every row-level-security policy in the database, so using it as a plain HTTP bearer means any proxy log or sidecar compromise yields full database access. The sidecar no longer accepts it as a fallback and logs a loud warning if the two values match.
 - Point `NEXT_PUBLIC_REALTIME_SERVER_URL` at the deployed URL
 
 ### Database
