@@ -616,12 +616,79 @@ function isValidUrl(s: string): boolean {
 
 /** Serialize a TokenLaunch row for the wire — BigInt → string so
  *  the response is valid JSON (BigInt isn't JSON-serializable). */
+/**
+ * The PUBLIC view of a launch.
+ *
+ * This was `{ ...row, <bigint fixups> }`, and GET below is fully anonymous —
+ * no session, no check, just ?mint=<base58>. So every column on TokenLaunch
+ * was readable by anyone who knew a mint, including things that are not the
+ * token's public identity:
+ *
+ *   agentDepositAddress      a unique wallet address, straight out of the DB
+ *   bigRedTargetMcapUsd      the market cap the creator's buyback is aimed at
+ *   bigRedMode               and how it is configured to fire
+ *   agentPersonality/Skills  the creator's agent configuration
+ *   agentRevenueSharePct     their revenue split
+ *   agentBuybackPct, agentPaused, agentLastRunAt   operational state
+ *   createdById              an internal user id
+ *   whitelistBondingCurve, bondingMaxDays, customGraduationAt,
+ *   bondingGraduationFiredAt, degenStateAt          internal scheduling
+ *
+ * An ALLOWLIST rather than a denylist, matching PUBLIC_USER_SELECT and the
+ * hosts projection in the streams routes: a column added to TokenLaunch later
+ * is private by default and has to be named here to become public. A denylist
+ * would leak every future column exactly the way this spread did.
+ *
+ * Deliberately KEPT public: the curve state and price aggregates (all of it is
+ * readable on chain anyway and the cards need it), the socials, the media, the
+ * feature flags a card renders, and the agent's buyback/burn TOTALS, which are
+ * the product's own advertised stats. Its deposit address and its config are
+ * not the same thing as its results.
+ *
+ * NOT justified as front-running protection, despite bigRedTargetMcapUsd
+ * looking like it: bigRed.ts:10-13 says the buyback is a non-executing stub,
+ * so there is nothing to front-run today. It is withheld because a creator's
+ * configured trigger is theirs, not because a trade turns on it.
+ */
 function serializeLaunch(
   row: Awaited<ReturnType<typeof prisma.tokenLaunch.findUnique>>
 ) {
   if (!row) return null;
   return {
-    ...row,
+    id: row.id,
+    mint: row.mint,
+    creatorAddress: row.creatorAddress,
+    name: row.name,
+    ticker: row.ticker,
+    tagline: row.tagline,
+    description: row.description,
+    imageUrl: row.imageUrl,
+    bannerUrl: row.bannerUrl,
+    imageMediaType: row.imageMediaType,
+    bannerMediaType: row.bannerMediaType,
+    twitterUrl: row.twitterUrl,
+    telegramUrl: row.telegramUrl,
+    websiteUrl: row.websiteUrl,
+    kind: row.kind,
+    status: row.status,
+    liveAt: row.liveAt,
+    presaleEndsAt: row.presaleEndsAt,
+    launchOpensAt: row.launchOpensAt,
+    graduatedAt: row.graduatedAt,
+    createTxHash: row.createTxHash,
+    graduateTxHash: row.graduateTxHash,
+    holderCount: row.holderCount,
+    degenMode: row.degenMode,
+    degenUntil: row.degenUntil,
+    degenState: row.degenState,
+    tokenizedAgent: row.tokenizedAgent,
+    agentName: row.agentName,
+    cashback: row.cashback,
+    pairUsdc: row.pairUsdc,
+    bigRedButton: row.bigRedButton,
+    goldenHour: row.goldenHour,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
     virtualSolLamports: row.virtualSolLamports.toString(),
     virtualTokenRaw: row.virtualTokenRaw.toString(),
     raisedLamports: row.raisedLamports.toString(),
