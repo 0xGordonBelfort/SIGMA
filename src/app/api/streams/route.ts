@@ -94,7 +94,32 @@ export async function GET() {
     orderBy: { startedAt: "desc" },
     take: 50,
   });
-  return NextResponse.json({ streams });
+
+  // ── A GATED ROOM'S PLAYBACK URL DOES NOT BELONG IN A PUBLIC DIRECTORY ──
+  // This route is unauthenticated and lists 50 rooms at a time, and it selects
+  // hlsUrl. The by-id route was hardened to withhold that from callers outside
+  // a room's gate; the directory was not, so the same live-video URL for a
+  // private, token-gated or subscriber-only space was still one list request
+  // away — which makes the by-id gate decorative for anyone willing to read
+  // this response instead.
+  //
+  // The gate FLAGS stay, deliberately: a viewer has to be able to see what a
+  // room requires in order to be asked for it, and the surrounding comment
+  // already makes that distinction for the token gate. Only the playback URL
+  // is withheld.
+  //
+  // Deliberately a FLAG CHECK, not checkStreamAccess: evaluating the real gate
+  // costs a token-balance RPC per room per caller, which on a 50-row public
+  // directory is the amplification the community-gate TTL exists to avoid.
+  // Withholding on "is this room gated at all" needs no session and no RPC, and
+  // for a gated room the answer is the same either way — the entitled viewer
+  // gets the URL from the by-id route, which does run the real gate.
+  const listed = streams.map((s) =>
+    s.requestAccessRequired || s.subscriberGateEnabled || s.tokenGateEnabled
+      ? { ...s, hlsUrl: null }
+      : s
+  );
+  return NextResponse.json({ streams: listed });
 }
 
 const CreateSchema = z.object({

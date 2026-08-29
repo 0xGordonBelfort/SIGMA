@@ -281,10 +281,17 @@ function QuotePanel({
 }) {
   const out = Number(quote.estimatedOutRaw) / 10 ** quote.buyDecimals;
   const min = Number(quote.minReceiveRaw) / 10 ** quote.buyDecimals;
-  // What actually leaves the balance. lockForIntent reserves notional + Sigma
-  // fee and a settled order books the fee to the platform, so a panel that
-  // shows the notional alone under-states the charge by exactly the fee — and
-  // this is the surface a user reads before signing.
+  // The charge as this panel can state it: notional + Sigma fee. Showing the
+  // notional alone under-stated it by exactly the fee, and this is the surface
+  // a user reads before signing.
+  //
+  // ⚠️ IT IS NOT EXACTLY WHAT lockForIntent RESERVES, and the previous version
+  // of this comment claimed it was. The lock is taken against `actualInRaw` —
+  // what the RAIL says it needs — which deBridge can inflate above the notional
+  // via prependOperatingExpenses. So the reserved amount can exceed this figure
+  // by the rail's operating expense. The quote response does not carry that
+  // number, so this panel cannot show it without a new field; stating the
+  // known-low figure as if it were exact is what had to stop.
   const totalSpendMicroUsd =
     BigInt(quote.notionalMicroUsd) + BigInt(quote.sigmaFeeMicroUsd);
   // costBps is the round trip: what you spend versus what you get, in basis
