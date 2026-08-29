@@ -34,8 +34,10 @@
 //    to find the restrict relations. The delete raises Postgres 23503 after
 //    Stripe has already been cancelled.
 //
-//  • PREDICTION ROWS ARE onDelete: Restrict TOO, so they must be cleared in the
-//    same transaction or the delete simply throws.
+//  • PREDICTION ROWS ARE onDelete: Restrict TOO. They are BLOCKED when any
+//    wager exists — clearing them used to delete every OTHER user's bets on a
+//    market this account created, plus the market those bets settle against.
+//    Only a market nobody bet on is cleared in the delete transaction.
 //
 //  • AND SO ARE AUCTION LISTINGS AND BIDS. There are FIVE restrict foreign keys
 //    to User; this list originally accounted for three. Auction.sellerUserId
@@ -134,6 +136,38 @@ export async function accountDeletionBlocker(
     };
   }
 
+  // ── PREDICTION HISTORY IS OTHER PEOPLE'S MONEY, NOT JUST THIS USER'S ──
+  // deleteUserWithRestrictRelations used to CLEAR the prediction relations to
+  // satisfy their RESTRICT constraints, and one of the two deleteMany clauses
+  // was `{ market: { createdById: userId } }` — that is every bet by EVERY
+  // OTHER USER on any market this account created. It then deleted the market
+  // rows those bets settle against. So one person deleting their account
+  // destroyed strangers' parimutuel positions and the record their claim
+  // depends on, silently, inside the same transaction.
+  //
+  // Blocked rather than cleared, exactly like withdrawals and auctions above.
+  // A market with NO bets is nobody's money and is still cleared in the delete
+  // transaction, which is why this only refuses when wagers actually exist.
+  const [ownBets, marketsWithBets] = await Promise.all([
+    prisma.predictionBet.count({ where: { userId } }),
+    prisma.predictionMarket.count({
+      where: { createdById: userId, bets: { some: {} } },
+    }),
+  ]);
+  if (ownBets > 0 || marketsWithBets > 0) {
+    return {
+      error: "HAS_PREDICTION_HISTORY",
+      detail:
+        marketsWithBets > 0
+          ? "This account created prediction markets that other people have " +
+            "wagered on. Those bets and the markets they settle against have " +
+            "to be retained, so the account cannot be deleted while they exist."
+          : "This account has prediction bets that have to be retained, and " +
+            "the database refuses the delete while they exist.",
+      status: 409,
+    };
+  }
+
   return null;
 }
 
@@ -211,18 +245,27 @@ export async function cancelLiveStripeBilling(userId: string): Promise<void> {
 /**
  * Delete the user row plus the relations Postgres will not cascade.
  *
- * Bets go before markets so the market cascade cannot trip PredictionBet's
- * Restrict on outcome rows. One transaction: a partial cleanup would leave the
- * account half-dismantled and still present.
+ * ⚠️ THIS MAY ONLY EVER DELETE ROWS THAT ARE THIS ACCOUNT'S ALONE.
+ * It used to clear `predictionBet` with
+ * `{ OR: [{ userId }, { market: { createdById: userId } }] }` — the second
+ * clause being every bet by every OTHER user on a market this account created —
+ * and then delete those markets. accountDeletionBlocker now refuses the whole
+ * deletion when any wager exists, so what remains here is the genuinely empty
+ * case: markets this account created that nobody ever bet on.
+ *
+ * One transaction: a partial cleanup would leave the account half-dismantled
+ * and still present.
  */
 export async function deleteUserWithRestrictRelations(
   userId: string
 ): Promise<void> {
   await prisma.$transaction([
-    prisma.predictionBet.deleteMany({
-      where: { OR: [{ userId }, { market: { createdById: userId } }] },
+    prisma.predictionMarket.deleteMany({
+      // Belt to the blocker's braces: `bets: { none: {} }` means this cannot
+      // remove a market anyone has money in, even if the precondition is ever
+      // bypassed or a bet lands between the check and this transaction.
+      where: { createdById: userId, bets: { none: {} } },
     }),
-    prisma.predictionMarket.deleteMany({ where: { createdById: userId } }),
     prisma.user.delete({ where: { id: userId } }),
   ]);
 }

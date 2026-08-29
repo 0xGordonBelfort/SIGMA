@@ -1127,9 +1127,30 @@ async function advanceWithdrawals(connection: Connection) {
         continue;
       }
 
-      // Not found (or still processing). Only give up once the chain is
-      // provably past the point where these bytes could still land — the same
-      // rule the sweeper uses, for the same reason.
+      // ── "STILL PROCESSING" IS NOT "NOT FOUND", AND ONLY ONE OF THEM IS DEAD ──
+      // This branch used to take BOTH: anything that was not confirmed or
+      // finalized fell through to the release, and the release's own comment
+      // then justified provenDead with "getSignatureStatuses ran with
+      // searchTransactionHistory above and did not find it". That is false when
+      // `st` is non-null — the cluster DID find the signature and it is sitting
+      // in a block. The two reads can also disagree across a load-balanced
+      // endpoint (the deposit watcher documents exactly that hazard for this
+      // cluster, and the default is the shared public one), so a lagging
+      // backend saying "processed" while a fresh one reports a higher height
+      // released a lock for a transfer that then rooted: USDC gone, dollars
+      // handed back, and a permanent custody shortfall that halts nothing
+      // because checkCustody sits outside solvencyBlock. The row is FAILED by
+      // then, and the confirm pass selects SUBMITTED, so nothing re-examines it.
+      //
+      // The intent sibling in this same file already gets this right — it
+      // returns on any status that is not confirmed/finalized and only releases
+      // inside `if (!s)`. Deferring costs one 8s tick, after which the status
+      // is either confirmed (settle) or genuinely absent (release, correctly).
+      if (st) continue;
+
+      // Not found. Only give up once the chain is provably past the point where
+      // these bytes could still land — the same rule the sweeper uses, for the
+      // same reason.
       if (w.lastValidBlockHeight !== null) {
         const h = BigInt(await connection.getBlockHeight("confirmed"));
         if (h > w.lastValidBlockHeight) {

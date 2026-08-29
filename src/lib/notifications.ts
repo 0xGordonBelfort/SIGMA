@@ -105,6 +105,52 @@ export async function createNotification(input: CreateNotificationInput) {
   // Don't notify yourself.
   if (input.recipientId === input.actorId) return null;
 
+  // ══════════════════════════════════════════════════════════════════════════
+  //  A BLOCK STOPS EVERY NOTIFICATION, NOT THE FOUR THAT REMEMBERED TO CHECK.
+  // ══════════════════════════════════════════════════════════════════════════
+  // The block gate was enforced per-route, and only some routes enforced it:
+  // replies, likes, follows and DMs each ran their own bidirectional
+  // prisma.block lookup, while reposts (api/posts/[id]/repost), quote-posts
+  // (api/posts) and @-mention fan-out did not. A blocked account could
+  // therefore keep ringing the blocker's bell indefinitely — repost, un-repost,
+  // repost again — with its live handle and avatar rendered in the victim's
+  // notifications, and the only remedy was a global preference switch that
+  // mutes everyone.
+  //
+  // Enforcing it HERE rather than adding three more per-route checks is the
+  // point: this is the single funnel every notification passes through, so a
+  // route added next month inherits the rule instead of being the fourth one
+  // that forgot. It costs one indexed lookup per notification, on a path that
+  // already does a preference read and a write.
+  //
+  // Bidirectional, matching the sibling routes: neither party's block lets the
+  // other reach them. Degrades CLOSED — a lookup failure suppresses the
+  // notification rather than delivering one the block should have stopped;
+  // losing a bell row is recoverable, a harassment vector is what this exists
+  // to prevent.
+  if (input.actorId) {
+    const actorId = input.actorId;
+    try {
+      const blocked = await prisma.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: input.recipientId, blockedId: actorId },
+            { blockerId: actorId, blockedId: input.recipientId },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blocked) return null;
+    } catch (e) {
+      console.error(
+        `[notifications] block lookup failed for ${input.type} ` +
+          `${actorId} -> ${input.recipientId}; suppressing the notification`,
+        e
+      );
+      return null;
+    }
+  }
+
   const col = PREF_COLUMN[input.type];
   if (col) {
     const prefs = await prisma.user.findUnique({
@@ -151,13 +197,46 @@ async function createNotificationsBatch(args: {
   const ids = [...new Set(args.recipientIds)].filter((id) => id !== args.actorId);
   if (ids.length === 0) return;
 
+  // Same rule as createNotification, set-wise: one indexed lookup per page
+  // rather than one per recipient. A block severs follows in both directions,
+  // so this is belt-and-braces for the follower fan-outs — but fanoutCallout
+  // and any future set-wise caller do not necessarily start from a follow edge,
+  // and the whole point of the sibling change is that the gate lives with the
+  // write rather than with whoever remembered it. Degrades CLOSED.
   let recipients = ids;
+  try {
+    const blocks = await prisma.block.findMany({
+      where: {
+        OR: [
+          { blockerId: { in: ids }, blockedId: args.actorId },
+          { blockerId: args.actorId, blockedId: { in: ids } },
+        ],
+      },
+      select: { blockerId: true, blockedId: true },
+    });
+    if (blocks.length > 0) {
+      const barred = new Set<string>();
+      for (const b of blocks) {
+        barred.add(b.blockerId === args.actorId ? b.blockedId : b.blockerId);
+      }
+      recipients = recipients.filter((id) => !barred.has(id));
+      if (recipients.length === 0) return;
+    }
+  } catch (e) {
+    console.error(
+      `[notifications] block lookup failed for a ${args.type} fan-out of ` +
+        `${ids.length} recipient(s); suppressing the batch`,
+      e
+    );
+    return;
+  }
+
   const col = PREF_COLUMN[args.type];
   if (col) {
     // Pref columns are non-nullable booleans, so "opted in" is `true` — the
     // same test createNotification makes one recipient at a time.
     const optedIn = await prisma.user.findMany({
-      where: { id: { in: ids }, [col]: true } as any,
+      where: { id: { in: recipients }, [col]: true } as any,
       select: { id: true },
     });
     recipients = optedIn.map((u) => u.id);
