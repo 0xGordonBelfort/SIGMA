@@ -38,6 +38,64 @@ pub fn buy_tokens_out(
 
 /// SOL out (gross, pre-fee) for a sell of `tokens_in` against the virtual
 /// reserves. sol_out = vs - k/(vt + dtok).
+// ── PORTED FROM programs/sigma-launchpad/src/curve.rs ──
+// The fork was branched before the curve-exhaustion overcharge fix and
+// never received these two helpers, so its buy() clamped tokens_out
+// without re-deriving what to charge. Kept byte-identical to the
+// original so the two curves cannot drift.
+/// SOL out (gross, pre-fee) for a sell of `tokens_in` against the virtual
+/// reserves. sol_out = vs - k/(vt + dtok).
+/// Minimum `sol_for_curve` that buys AT LEAST `tokens_out` on this curve.
+///
+/// The exact inverse of `buy_tokens_out`, which computes
+/// `out = vt - floor(k / (vs + sol))`. Solving for the smallest `sol`:
+///   target_vt = vt - out
+///   new_vs    = ceil(k / target_vt)      // so floor(k/new_vs) <= target_vt
+///   sol       = new_vs - vs
+/// Rounding UP is what makes it safe: it can only ever deliver slightly MORE
+/// than `tokens_out`, never less, so no caller can be short-changed by it.
+pub fn sol_in_for_tokens(
+    virtual_sol: u64,
+    virtual_token: u64,
+    tokens_out: u64,
+) -> Result<u64> {
+    let vs = virtual_sol as u128;
+    let vt = virtual_token as u128;
+    let out = tokens_out as u128;
+    let target_vt = vt.checked_sub(out).ok_or(LaunchpadError::MathOverflow)?;
+    // Draining the virtual reserve entirely has no finite price; the caller
+    // clamps to real_token_reserves, which is always strictly below vt.
+    require!(target_vt > 0, LaunchpadError::MathOverflow);
+    let k = vs.checked_mul(vt).ok_or(LaunchpadError::MathOverflow)?;
+    let new_vs = k
+        .checked_add(target_vt - 1)
+        .ok_or(LaunchpadError::MathOverflow)?
+        .checked_div(target_vt)
+        .ok_or(LaunchpadError::MathOverflow)?;
+    let sol = new_vs.checked_sub(vs).ok_or(LaunchpadError::MathOverflow)?;
+    u64::try_from(sol).map_err(|_| LaunchpadError::MathOverflow.into())
+}
+
+/// Smallest fee-INCLUSIVE amount whose net (after `fee_cut`) is at least `net`.
+///
+/// `buy` is quoted gross: the user names a total and the fee comes out of it.
+/// So reducing the curve leg on a clamped fill also has to reduce the fee, or
+/// the fee stays sized to a trade that did not happen.
+pub fn gross_up(net: u64, bps: u16) -> Result<u64> {
+    let denom = (BPS_DENOMINATOR as u128)
+        .checked_sub(bps as u128)
+        .ok_or(LaunchpadError::MathOverflow)?;
+    require!(denom > 0, LaunchpadError::MathOverflow);
+    let g = (net as u128)
+        .checked_mul(BPS_DENOMINATOR as u128)
+        .ok_or(LaunchpadError::MathOverflow)?
+        .checked_add(denom - 1)
+        .ok_or(LaunchpadError::MathOverflow)?
+        .checked_div(denom)
+        .ok_or(LaunchpadError::MathOverflow)?;
+    u64::try_from(g).map_err(|_| LaunchpadError::MathOverflow.into())
+}
+
 pub fn sell_sol_out(
     virtual_sol: u64,
     virtual_token: u64,

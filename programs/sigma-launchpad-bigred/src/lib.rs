@@ -281,11 +281,33 @@ pub mod sigma_launchpad_bigred {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token, m.real_token_reserves)
         };
-        let fee = curve::fee_cut(sol_in, trade_fee_bps)?;
-        let sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut fee = curve::fee_cut(sol_in, trade_fee_bps)?;
+        let mut sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         let mut tokens_out = curve::buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
+        // ── CLAMPING THE TOKENS MUST ALSO CLAMP THE CHARGE ──
+        // This fork was branched before the original fixed exactly this, and
+        // the fix never came across: tokens_out was capped at the curve's
+        // remaining supply while the FULL sol_in was still taken — the excess
+        // landing in real_sol_reserves and later swept into the DEX pool as LP
+        // the buyer owns no share of. Silent, unbounded in the buyer's own
+        // sol_in, and reachable on the GRADUATING buy of every launch, because
+        // the curve exhausts deterministically at the graduation threshold.
+        //
+        // NOT gated on launch type, deliberately. An earlier attempt to scope
+        // the equivalent cap to fair launches re-enabled the overcharge for
+        // whitelist launches; the curve branch is the curve branch whatever
+        // opened it. (The PresaleFixed branch above already does the
+        // equivalent with `sol_in.min(remaining)`.)
+        //
+        // So invert the curve for the clamped amount and charge only that.
+        // `.min(sol_in)` is belt-and-braces — the inverse is ceiling-rounded
+        // and could otherwise exceed what the user authorised.
         if tokens_out > curve_tokens_left {
             tokens_out = curve_tokens_left; // never over-sell the curve
+            let needed = curve::sol_in_for_tokens(virtual_sol, virtual_token, tokens_out)?;
+            let charged = curve::gross_up(needed, trade_fee_bps)?.min(sol_in);
+            fee = curve::fee_cut(charged, trade_fee_bps)?;
+            sol_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         }
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
@@ -370,7 +392,12 @@ pub mod sigma_launchpad_bigred {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
             is_buy: true,
-            sol_amount: sol_in,
+            // What was ACTUALLY taken, not what was offered. On a clamped
+            // graduating buy these differ, and the indexer reads this field
+            // straight into raisedLamports/volume.
+            sol_amount: sol_for_curve
+                .checked_add(fee)
+                .ok_or(LaunchpadError::MathOverflow)?,
             token_amount: tokens_out,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
