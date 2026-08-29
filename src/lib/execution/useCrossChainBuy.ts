@@ -117,8 +117,10 @@ export function useCrossChainBuy() {
             chain: j.chain as SigmaChain,
             kind: j.kind as BuildResponse["kind"],
             payload: String(j.payload),
-            to: j.to as `0x${string}` | undefined,
-            value: j.value as string | undefined,
+            // `to` / `value` were read here and were ALWAYS undefined: the
+            // quote route sends neither, because BuiltRoute has no such
+            // fields. Reading a key the server never writes and casting it to
+            // a hex-address type is a phantom that typechecks perfectly.
             expiresAt: String(j.expiresAt),
           },
           notionalMicroUsd: String(q.notionalMicroUsd),

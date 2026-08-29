@@ -58,16 +58,43 @@ import { solanaSponsorshipEnabled } from "@/lib/gas/policy";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import type { SigmaChain } from "@/lib/wallets/chains";
 
-/** What the server hands the client after building a route. */
+/**
+ * What the server hands the client after building a route.
+ *
+ * `to` and `value` used to be declared here as "EVM only". The server has no
+ * way to send them: BuiltRoute (types.ts) carries neither field, and the quote
+ * route returns only intentId/chain/kind/payload/expiresAt/quote. So the EVM
+ * branch that consumed them could only ever reach its own "EVM build is
+ * missing `to`" error. Declaring optional fields nothing can populate is a
+ * contract that reads as supported and is not.
+ *
+ * NOT deleted because "evm-tx never happens" — it is produced, by relay.ts:329
+ * and debridge.ts:415, whenever the sell chain is not Solana. It is
+ * unreachable only because quote/route.ts:324 hardcodes
+ * `const sellChain: SigmaChain = "solana"`, which that file says out loud at
+ * :419. The moment that stops being hardcoded, this path comes alive.
+ *
+ * RESTORING IT IS NOT RE-ADDING A CLIENT BRANCH. The break is upstream:
+ * relay.ts:325 VALIDATES that Relay returned a `to`, throws without one, and
+ * then returns a BuiltRoute with nowhere to put it. Reviving EVM sells means
+ * adding to/value to BuiltRoute, carrying them through the quote response, and
+ * only then handling them here. The Privy bridge half already exists and is
+ * kept: sendEvmSmartWalletTransaction, with its chain-scoped client and
+ * per-chain paymaster selection, is provided by PrivySdkHost and is now
+ * without a caller in this file — deliberately left in place, since deleting
+ * working Privy plumbing is a separate decision from removing a phantom
+ * contract.
+ *
+ * (The WITHDRAWAL path is unrelated and untouched: useWithdraw.ts has its own
+ * "solana-tx" | "evm-tx" contract and withdrawals/route.ts:597 really does
+ * send EVM calls. That one works.)
+ */
 export type BuildResponse = {
   intentId: string;
   chain: SigmaChain;
   kind: "solana-tx" | "evm-tx";
   /** 0x-prefixed hex. Solana: serialized unsigned VersionedTransaction. */
   payload: string;
-  /** EVM only. */
-  to?: `0x${string}`;
-  value?: string;
   expiresAt: string;
 };
 
@@ -209,53 +236,19 @@ export function useSignAndSubmit() {
           return txId;
         }
 
-        // ── EVM: Privy smart wallet, sponsored by its paymaster ──
-        //
-        // sendTransaction on the smart-wallet client wraps the call in a
-        // UserOperation, has the embedded EOA sign it as the account owner, and
-        // the bundler submits it. The paymaster pays gas, so the user needs no
-        // ETH/BNB. Our backend is not in the signing path at all here — it is
-        // told the resulting hash so it can track the intent.
-        if (!smartWalletReady) {
-          setState({
-            phase: "error",
-            message:
-              "SMART_WALLET_UNAVAILABLE — the SDK chunk has not published a " +
-              "smart-wallet client yet, or this user has none provisioned",
-          });
-          return null;
-        }
-        if (!build.to) {
-          setState({ phase: "error", message: "EVM build is missing `to`" });
-          return null;
-        }
-
-        // ── THE CLIENT IS CHAIN-SCOPED. SELECT THE CHAIN EXPLICITLY. ──
-        // `useSmartWallets().client` is bound to whatever chain it defaulted
-        // to. Calling sendTransaction on it for a BNB or Robinhood intent
-        // would submit the UserOperation on the WRONG CHAIN — to an address
-        // that means something different there, if it means anything at all.
-        // getClientForChain is the correct API and it also ensures the right
-        // per-chain paymaster is used, since the paymaster URL is configured
-        // per chain in the Privy dashboard.
-        const evmChainId = CHAINS[build.chain].evmChainId;
-        if (evmChainId === null) {
-          setState({ phase: "error", message: `NOT_AN_EVM_CHAIN:${build.chain}` });
-          return null;
-        }
-        // Chain selection and the missing-paymaster refusal both live in the
-        // bridge now, because getClientForChain is a Privy hook value.
-        const hash = await sendEvmSmartWalletTransaction({
-          evmChainId,
-          to: build.to,
-          data: build.payload as `0x${string}`,
-          value: BigInt(build.value ?? "0"),
+        // ── ANY NON-SOLANA KIND IS REFUSED, LOUDLY ──
+        // The EVM branch that stood here could only ever fail: it needed
+        // `build.to`, and nothing upstream can send one (see BuildResponse).
+        // Refusing explicitly is the honest version of what it already did,
+        // and it fails in the same direction — the intent stays in SIGNING,
+        // nothing is broadcast, and the sweeper reclaims the lock.
+        setState({
+          phase: "error",
+          message:
+            `UNSUPPORTED_BUILD_KIND:${build.kind} — cross-chain sells are ` +
+            `Solana-source only today. Nothing was broadcast.`,
         });
-
-        setState({ phase: "submitting" });
-        await notifySubmitted(build.intentId, hash);
-        setState({ phase: "submitted", txId: hash });
-        return hash;
+        return null;
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         setState({ phase: "error", message });
