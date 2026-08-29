@@ -701,6 +701,28 @@ pub struct InitializeConfig<'info> {
     pub config: Account<'info, Config>,
     #[account(mut)]
     pub payer: Signer<'info>,
+    // ── ONLY THE UPGRADE AUTHORITY MAY CLAIM THIS CONFIG ──
+    // Without this, the config PDA is claimable by whoever calls first after a
+    // fresh deploy: they name themselves `authority` and `platform_wallet`, which is
+    // a total takeover of the fee stream needing no exploit — just being
+    // earlier. The window is small by hand and reliably winnable by a bot
+    // watching for the deploy transaction.
+    //
+    // Binding it to the BPF upgrade authority needs no new secret: whoever can
+    // upgrade the program is already trusted with strictly more power than
+    // this instruction grants. The ProgramData account is bound by its OWN
+    // derivation — the PDA of [program_id] under the BPF upgradeable loader —
+    // so a caller cannot substitute another program's ProgramData on which
+    // THEY are the upgrade authority.
+    //
+    // Three sibling programs already carried this; these two were missed.
+    #[account(
+        seeds = [crate::ID.as_ref()],
+        seeds::program = anchor_lang::solana_program::bpf_loader_upgradeable::ID,
+        bump,
+        constraint = program_data.upgrade_authority_address == Some(payer.key()) @ EscrowError::Unauthorized,
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
 }
 

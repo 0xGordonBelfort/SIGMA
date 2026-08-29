@@ -35,7 +35,10 @@ export type WithdrawState =
 
 export type WithdrawResult =
   | { ok: true; txId: string; withdrawalId: string }
-  | { ok: false; error: string; detail?: string };
+  /** `balanceReleased: false` means the server HELD the lock — the amount is
+   *  still reserved and an immediate retry will be refused. Surfaced so the UI
+   *  can say so instead of assuming a rejection always frees the balance. */
+  | { ok: false; error: string; detail?: string; balanceReleased?: boolean };
 
 type BuildResponse = {
   withdrawalId: string;
@@ -152,13 +155,23 @@ export function useWithdraw() {
           }
         );
         const subBody = (await sub.json().catch(() => null)) as
-          | { txId?: string; error?: string; detail?: string }
+          | {
+              txId?: string;
+              error?: string;
+              detail?: string;
+              balanceReleased?: boolean;
+            }
           | null;
 
         if (!sub.ok || !subBody?.txId) {
           const error = subBody?.error ?? `SUBMIT_FAILED_${sub.status}`;
           setState({ phase: "error", message: error, detail: subBody?.detail });
-          return { ok: false, error, detail: subBody?.detail };
+          return {
+            ok: false,
+            error,
+            detail: subBody?.detail,
+            balanceReleased: subBody?.balanceReleased,
+          };
         }
 
         setState({ phase: "submitted", txId: subBody.txId });

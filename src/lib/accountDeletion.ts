@@ -185,3 +185,40 @@ export async function deleteUserWithRestrictRelations(
     prisma.user.delete({ where: { id: userId } }),
   ]);
 }
+
+/**
+ * Delete the Supabase auth user, so the login cannot re-provision the account.
+ *
+ * ── WITHOUT THIS, "PERMANENTLY DELETE" IS NOT PERMANENT ──
+ * getCurrentUser lazily creates a User row for any valid Supabase session it
+ * does not recognise. So deleting only the Prisma row leaves the target holding
+ * a working session that mints a BRAND NEW, unfrozen account on their next page
+ * load — and if the account had been frozen, deleting it UNDOES the freeze. The
+ * self-serve route always did this as its step (c); the admin path was
+ * harmonized onto the shared preconditions but never got the credential
+ * teardown, so the operator saw a success toast for a removal that undid itself.
+ *
+ * Returns the orphaned auth id instead of throwing. By the time this runs the
+ * Prisma row is already gone and cannot be restored, so failing the request
+ * would report "delete failed" for a deletion that mostly succeeded. The caller
+ * surfaces the id for ops.
+ */
+export async function deleteSupabaseAuthUser(
+  supabaseId: string | null
+): Promise<{ orphanedAuthUser: string | null }> {
+  if (!supabaseId) return { orphanedAuthUser: null };
+  try {
+    const { supabaseAdmin } = await import("@/lib/supabase/server");
+    const { error } = await supabaseAdmin.auth.admin.deleteUser(supabaseId);
+    if (error) throw error;
+    return { orphanedAuthUser: null };
+  } catch (err) {
+    console.error(
+      `[accountDeletion] ORPHANED SUPABASE AUTH USER ${supabaseId} — the ` +
+        `Prisma row is deleted but auth.admin.deleteUser failed. That login ` +
+        `can still re-provision a fresh account:`,
+      err
+    );
+    return { orphanedAuthUser: supabaseId };
+  }
+}

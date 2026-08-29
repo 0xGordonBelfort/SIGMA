@@ -15,6 +15,7 @@ import { requireAdmin, FOUNDER_EMAIL } from "@/lib/admin";
 import {
   accountDeletionBlocker,
   cancelLiveStripeBilling,
+  deleteSupabaseAuthUser,
   deleteUserWithRestrictRelations,
 } from "@/lib/accountDeletion";
 
@@ -141,6 +142,8 @@ export async function DELETE(
   // Cascades on Post / Like / Repost / Bookmark / Follow / etc are set up at
   // the schema level. The prediction relations are onDelete: Restrict and are
   // cleared inside the same transaction — without that the delete throws.
+  // Capture the auth id BEFORE the row goes — it is only on the User row.
+  const supabaseId = target.supabaseId ?? null;
   try {
     await deleteUserWithRestrictRelations(id);
   } catch (err) {
@@ -155,5 +158,15 @@ export async function DELETE(
       { status: 500 }
     );
   }
-  return NextResponse.json({ ok: true });
+  // ── AND THE CREDENTIAL, OR THE DELETE UNDOES ITSELF ──
+  // getCurrentUser re-provisions a User row for any valid Supabase session it
+  // does not recognise, so leaving the auth user alive means the target's next
+  // page load mints a fresh, unfrozen account on the same login. The H6 pass
+  // harmonized this route onto the shared PRECONDITIONS but stopped short of
+  // the teardown the self-serve route has always done.
+  const { orphanedAuthUser } = await deleteSupabaseAuthUser(supabaseId);
+  return NextResponse.json({
+    ok: true,
+    ...(orphanedAuthUser ? { orphanedAuthUser } : {}),
+  });
 }

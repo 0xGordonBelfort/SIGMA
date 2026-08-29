@@ -281,7 +281,11 @@ pub mod sigma_launchpad_bigred {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token, m.real_token_reserves)
         };
-        let mut fee = curve::fee_cut(sol_in, trade_fee_bps)?;
+        // The amount the fee is actually charged ON. Equals sol_in on a normal
+        // buy, and the CLAMPED total on a curve-exhausting one — see below.
+        // Every downstream slice of the fee must use this, not sol_in.
+        let mut fee_base = sol_in;
+        let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
         let mut sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         let mut tokens_out = curve::buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
         // ── CLAMPING THE TOKENS MUST ALSO CLAMP THE CHARGE ──
@@ -306,7 +310,8 @@ pub mod sigma_launchpad_bigred {
             tokens_out = curve_tokens_left; // never over-sell the curve
             let needed = curve::sol_in_for_tokens(virtual_sol, virtual_token, tokens_out)?;
             let charged = curve::gross_up(needed, trade_fee_bps)?.min(sol_in);
-            fee = curve::fee_cut(charged, trade_fee_bps)?;
+            fee_base = charged;
+            fee = curve::fee_cut(fee_base, trade_fee_bps)?;
             sol_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         }
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
@@ -330,8 +335,18 @@ pub mod sigma_launchpad_bigred {
             // remainder so creator_slice + treasury_cut == fee for ANY
             // trade_fee_bps (never underflows, never double-pays). Disabled =>
             // creator_slice = 0 => byte-identical to the original (all → treasury).
+            //
+            // ⚠️ `fee_base`, NOT `sol_in` — and the difference is the whole
+            // point of the sentence above. The overcharge fix re-bases `fee`
+            // onto the CLAMPED amount on a curve-exhausting buy, so a slice
+            // still taken from sol_in is a slice of a LARGER base than the fee
+            // it is carved out of. `.min(fee)` then silently swallows the
+            // overflow and hands the creator the ENTIRE fee, leaving the
+            // platform treasury with zero on exactly the graduating trade
+            // where the fee is largest. "The SAME base as `fee`" has to stay
+            // literally true, so it is now the same variable.
             let creator_slice = if ctx.accounts.market.big_red_enabled {
-                curve::fee_cut(sol_in, CREATOR_FEE_BPS)?.min(fee)
+                curve::fee_cut(fee_base, CREATOR_FEE_BPS)?.min(fee)
             } else {
                 0
             };
@@ -1111,6 +1126,28 @@ pub struct InitializeConfig<'info> {
     pub config: Account<'info, Config>,
     #[account(mut)]
     pub payer: Signer<'info>,
+    // ── ONLY THE UPGRADE AUTHORITY MAY CLAIM THIS CONFIG ──
+    // Without this, the config PDA is claimable by whoever calls first after a
+    // fresh deploy: they name themselves `authority` and `platform_treasury`, which is
+    // a total takeover of the fee stream needing no exploit — just being
+    // earlier. The window is small by hand and reliably winnable by a bot
+    // watching for the deploy transaction.
+    //
+    // Binding it to the BPF upgrade authority needs no new secret: whoever can
+    // upgrade the program is already trusted with strictly more power than
+    // this instruction grants. The ProgramData account is bound by its OWN
+    // derivation — the PDA of [program_id] under the BPF upgradeable loader —
+    // so a caller cannot substitute another program's ProgramData on which
+    // THEY are the upgrade authority.
+    //
+    // Three sibling programs already carried this; these two were missed.
+    #[account(
+        seeds = [crate::ID.as_ref()],
+        seeds::program = anchor_lang::solana_program::bpf_loader_upgradeable::ID,
+        bump,
+        constraint = program_data.upgrade_authority_address == Some(payer.key()) @ LaunchpadError::Unauthorized,
+    )]
+    pub program_data: Account<'info, ProgramData>,
     pub system_program: Program<'info, System>,
 }
 

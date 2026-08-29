@@ -11,6 +11,7 @@ import { PUBLIC_USER_SELECT } from "@/lib/streams/publicUser";
 import { projectHostPublishPermission } from "@/lib/streams/hostPermissions";
 import { endLiveKitRoom } from "@/lib/livekit";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import { checkStreamAccess } from "@/lib/streams/access";
 
 export async function GET(
   _: Request,
@@ -87,21 +88,48 @@ export async function GET(
   if (isHost) return NextResponse.json({ stream });
 
   // Host-private: the Max co-pilot seed prompt, the LiveKit egress handle, and
-  // the super-chat payout override. Everything else on the row (gate flags,
-  // hlsUrl, pinnedState, charityWalletAddress) is advertised to viewers by
-  // design — don't redact those or the room stops hydrating.
+  // the super-chat payout override. Never leave the host branch.
   const {
     coPilotContext: _coPilotContext,
     egressId: _egressId,
     superChatReceiverWallet: _superChatReceiverWallet,
     ...publicStream
   } = stream;
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  A GATED ROOM'S CONTENT IS NOT PUBLIC JUST BECAUSE ITS METADATA IS.
+  // ══════════════════════════════════════════════════════════════════════
+  // The redaction above used to be the whole story, under a comment saying
+  // "gate flags, hlsUrl, pinnedState … advertised to viewers by design". That
+  // is right for an UNGATED space and wrong for every other kind: hlsUrl is
+  // the live video, replayUrl is the finished recording, and pinnedState is
+  // the room's pinned layout. Handing those to an anonymous caller makes a
+  // subscriber-only space — a paid product — readable by anyone who fetches a
+  // URL, and does the same for token-gated and request-access rooms.
+  //
+  // src/lib/streams/access.ts states the rule this route was missing:
+  // "Anything else that exposes room-private data has to run them too,
+  // otherwise a viewer who was 403'd out of the join can still reach the
+  // room's contents through the side door." The chat, super-chats and
+  // pinned-state routes all obey it; this one, the widest of them, did not.
+  //
+  // The metadata deliberately STAYS public. The client renders the gate wall
+  // itself from this payload — title, creator, and which gate applies — so
+  // 404ing or 403ing the whole route would replace "subscribe to watch" with
+  // a dead page. Only the content fields are withheld.
+  const access = await checkStreamAccess(id, viewer);
+  const gatedStream = access.ok
+    ? publicStream
+    : { ...publicStream, hlsUrl: null, replayUrl: null, pinnedState: null };
   // Pending invites / speak requests are the host's moderation queue. A
   // non-host sees only their OWN row, which is all the client needs for its
   // "hand raised" / "invite pending" state.
   return NextResponse.json({
+    /** False when the caller is outside this room's gate: the content fields
+     *  above are withheld and the client should render its gate wall. */
+    contentGated: !access.ok,
     stream: {
-      ...publicStream,
+      ...gatedStream,
       coHostInvites: viewerId
         ? stream.coHostInvites.filter((i) => i.invitedUserId === viewerId)
         : [],

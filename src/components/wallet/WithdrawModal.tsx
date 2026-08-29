@@ -452,12 +452,28 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
         "Privy has not finished loading your Solana wallet. Wait a moment and try again, or sign out and back in.",
       INVALID_DESTINATION: "That does not look like a valid Solana address.",
     };
-    setError(friendly[res.error] ?? res.detail ?? res.error);
-    // BROADCAST_REJECTED released the lock server-side, so review is retryable.
-    // Anything we cannot classify is treated as retryable ONLY because every
-    // path above either never broadcast or released; a genuinely ambiguous
-    // post-broadcast state is recovered by the watcher's sweep, which scans for
-    // the transfer before releasing anything.
+    // ── SAY WHETHER THE MONEY CAME BACK, RATHER THAN ASSUMING IT DID ──
+    // This used to assert "BROADCAST_REJECTED released the lock server-side,
+    // so review is retryable". That stopped being true when the release paths
+    // were gated: a rejection is NOT proof the transaction is dead (a lagging
+    // node or a transient RPC error leaves signable bytes the user still
+    // holds), so the server now HOLDS the lock and reports
+    // balanceReleased:false. Retrying immediately then failed a second time
+    // with INSUFFICIENT_BALANCE — telling the user their balance was too small
+    // when it was their own previous attempt holding it.
+    //
+    // Holding the lock is correct. What was wrong is the client claiming
+    // otherwise, so the message now follows the server's own answer.
+    const heldByPriorAttempt = res.balanceReleased === false;
+    setError(
+      heldByPriorAttempt
+        ? "That didn't go through, and the amount is still reserved while we " +
+            "confirm it didn't reach the network. It frees up automatically in " +
+            "about a minute — try again then."
+        : friendly[res.error] ?? res.detail ?? res.error
+    );
+    // Back to review either way: with the lock held the retry is refused
+    // cleanly, and the sweeper releases it once it has scanned the chain.
     setStep("review");
   }, [reviewAssetAmount, chain, recipient, withdraw, wallet, ledger]);
 
