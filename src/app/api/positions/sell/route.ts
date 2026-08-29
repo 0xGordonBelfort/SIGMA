@@ -9,6 +9,7 @@ import {
 } from "@/lib/execution/sameChainSwap";
 import {
   caip2For,
+  CHAINS,
   isNativeEvmToken,
   isValidAddressFor,
   SIGMA_CHAINS,
@@ -58,6 +59,35 @@ export async function POST(req: Request) {
     body = BodySchema.parse(await req.json());
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  A SELL IS ONLY AN EXIT IF SOMETHING CREDITS THE PROCEEDS.
+  // ══════════════════════════════════════════════════════════════════════
+  // This route deliberately never touches the ledger (see the header): the
+  // stablecoin lands in the user's own wallet and the DEPOSIT WATCHER credits
+  // it. That second half does not exist on a chain the watcher does not scan.
+  // hyperevm is moneyEnabled — buyable, and positions on it are real — but is
+  // deliberately outside DEPOSIT_CHAINS, so this swap would convert a visible
+  // token into dollars the balance never learns about. The watcher cold-starts
+  // 1,000 blocks back (~16 min on 999), so enabling the chain later does not
+  // credit them retroactively either.
+  //
+  // Failure direction, stated: refusing costs a WAIT — the position is
+  // untouched and sellable the moment the chain is watched. Allowing it costs
+  // the money. The registry flag, not this route, is the place to change it.
+  if (!CHAINS[body.chain].depositsWatched) {
+    return NextResponse.json(
+      {
+        error: "CHAIN_NOT_DEPOSIT_WATCHED",
+        chain: body.chain,
+        detail:
+          `Selling on ${CHAINS[body.chain].label} is paused: proceeds there ` +
+          `can't be credited to your balance yet, so the swap would leave the ` +
+          `dollars stranded. Your position is untouched.`,
+      },
+      { status: 409 }
+    );
   }
 
   if (!isValidAddressFor(body.chain, body.token)) {

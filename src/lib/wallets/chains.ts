@@ -55,6 +55,29 @@ type ChainMeta = {
    * time only after its deposit watcher and paymaster are verified.
    */
   readonly moneyEnabled: boolean;
+  /**
+   * ⚠️ THE DEPOSIT GATE — A DIFFERENT SWITCH FROM moneyEnabled, ON PURPOSE.
+   *
+   * true  = the deposit watcher scans this chain, so stablecoin arriving in a
+   *         user's wallet here becomes ledger balance.
+   * false = NOTHING credits it. The funds sit in the user's own wallet,
+   *         invisible to the USD balance, and enabling the chain later does
+   *         not pick them up: the watcher cold-starts EVM_COLD_START_LOOKBACK
+   *         = 1,000 blocks back, which is ~16 minutes on HyperEVM.
+   *
+   * hyperevm is moneyEnabled AND deposit-unwatched at the same time, and that
+   * combination is deliberate (founder 2026-08-28): its quoter, router and
+   * WHYPE are proven on chain, so balances, quotes, swaps, cross-chain buys
+   * and withdrawals are real — but its public RPC caps filtered getLogs at
+   * 1,000 blocks, so a deposit watcher that fell behind could never catch up.
+   *
+   * This flag exists because that distinction was previously enforced ONLY by
+   * an env var with a default, read by a different process (see
+   * DEPOSIT_WATCHED_CHAINS below and scripts/usdc-deposit-watcher.ts). Any
+   * route whose correctness depends on the proceeds being credited must read
+   * this, not moneyEnabled.
+   */
+  readonly depositsWatched: boolean;
 };
 
 // ⚠︎ UNVERIFIED: the Solana mainnet genesis hash below is transcribed, not
@@ -74,6 +97,7 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     nativeSymbol: "SOL",
     explorerTxUrl: "https://explorer.solana.com/tx/",
     moneyEnabled: true,
+    depositsWatched: true,
   },
   base: {
     caip2: "eip155:8453",
@@ -84,6 +108,7 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     nativeSymbol: "ETH",
     explorerTxUrl: "https://basescan.org/tx/",
     moneyEnabled: true,
+    depositsWatched: true,
   },
   bsc: {
     caip2: "eip155:56",
@@ -94,6 +119,7 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     nativeSymbol: "BNB",
     explorerTxUrl: "https://bscscan.com/tx/",
     moneyEnabled: true,
+    depositsWatched: true,
   },
   // Robinhood Chain — Arbitrum Orbit L2, mainnet since 2026-07-01.
   // VERIFIED against the chain itself, not a docs page:
@@ -112,6 +138,7 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     nativeSymbol: "ETH",
     explorerTxUrl: "https://explorer.mainnet.chain.robinhood.com/tx/",
     moneyEnabled: true,
+    depositsWatched: true,
   },
   // Ethereum mainnet. VERIFIED against the chain, not a docs page:
   //   eth_chainId -> 0x1 == 1
@@ -135,6 +162,9 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     // when its cursor fell behind — `npm run verify:money-ready -- ethereum`
     // and the lag column in status.sh are the early warning.
     moneyEnabled: true,
+    // In DEPOSIT_CHAINS since 2026-08-28: the archive probe PASSED (4,750 logs
+    // at -50,000 blocks), which is exactly why this is true and 999 is not.
+    depositsWatched: true,
   },
   // ⚠️ THE SLUG IS "hyperevm", NOT "hyperliquid", AND THAT IS DELIBERATE.
   //
@@ -173,6 +203,14 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     // ~16 minutes of history; a deposit watcher on it cannot catch up after
     // any interruption, and that failure is unrecoverable rather than noisy.
     moneyEnabled: true,
+    // ⛔ THE ONE FALSE IN THIS FILE, AND THE REASON THIS FIELD EXISTS.
+    // Nothing credits stablecoin that lands on 999: the deposit watcher does
+    // not scan it (see the note above and scripts/usdc-deposit-watcher.ts),
+    // and it is the ONLY writer of deposit credits. So a same-chain sell here
+    // would turn a visible token into dollars the ledger never learns about,
+    // which /api/positions/sell now refuses. Flip this to true in the SAME
+    // change that adds "hyperevm" to DEPOSIT_CHAINS — never separately.
+    depositsWatched: false,
   },
 } as const;
 
@@ -208,6 +246,19 @@ export const EVM_CHAINS: readonly SigmaChain[] = SIGMA_CHAINS.filter(
 /** Chains whose money rails are proven end-to-end. See ChainMeta.moneyEnabled. */
 export const MONEY_CHAINS: readonly SigmaChain[] = SIGMA_CHAINS.filter(
   (c) => CHAINS[c].moneyEnabled
+);
+
+/**
+ * Chains the deposit watcher scans. See ChainMeta.depositsWatched.
+ *
+ * NOT the same set as MONEY_CHAINS, and the difference IS the point: hyperevm
+ * is in MONEY_CHAINS and not in this one. Joined with "," this is the deposit
+ * watcher's DEPOSIT_CHAINS DEFAULT, so the process that credits and the routes
+ * that depend on crediting start from one list; an env override that disagrees
+ * is warned about at watcher boot rather than silently accepted.
+ */
+export const DEPOSIT_WATCHED_CHAINS: readonly SigmaChain[] = SIGMA_CHAINS.filter(
+  (c) => CHAINS[c].depositsWatched
 );
 
 export function caip2For(chain: SigmaChain): string {

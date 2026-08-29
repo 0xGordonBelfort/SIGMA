@@ -288,7 +288,13 @@ async function getJson<T>(url: string): Promise<T | null> {
 }
 
 /** A pair is usable only if it is on a chain we serve, names a real base
- *  token, and clears the liquidity floor. */
+ *  token, and clears the board rules below: symbol length, the LP
+ *  signature, supply plausibility, 24h flow, stablecoins.
+ *
+ *  There is NO liquidity floor. This docblock claimed one for a while,
+ *  which is exactly the sentence that would talk the next reader into
+ *  re-adding the floor the founder removed — read the note at the top of
+ *  this file before touching that. */
 function normalize(pair: DsPair): NormalizedToken | null {
   const chain = pair.chainId;
   if (!isChain(chain)) return null;
@@ -377,9 +383,33 @@ async function search(query: string): Promise<DsPair[]> {
   return Array.isArray(data?.pairs) ? data.pairs : [];
 }
 
-/** Trending token addresses, grouped by chain, from the boosts board.
- *  Gives the sweep something that actually moves between runs. */
-async function trendingAddresses(): Promise<Map<Chain, string[]>> {
+/** ⚠️ THIS IS DEXSCREENER'S PAID PROMOTION BOARD, NOT A TRENDING BOARD.
+ *
+ *  `/token-boosts/top/v1` ranks by `totalAmount` — the number of Boosts
+ *  someone PAID DexScreener for. Verified live 2026-08-29: 30 rows,
+ *  totalAmount descending (500, 500, 500, 500, 500, 500, 300, 200, 130,
+ *  100 …), and not one market figure anywhere in the payload (its keys are
+ *  chainId, description, header, icon, links, openGraph, tokenAddress,
+ *  totalAmount, url). A token is on this list because it was promoted, not
+ *  because it moved.
+ *
+ *  It stays because it is the only source of NEW addresses between runs —
+ *  SEED_QUERIES is a fixed list, so without it the sweep can only re-price
+ *  the same tokens forever. It buys DISCOVERY, and that is all it buys:
+ *
+ *    • The boost RANK is discarded. The caller merges these addresses into
+ *      the same pool as the seed results, and the board is ordered by
+ *      volume / market cap / change (/api/market-tokens SORTS, and
+ *      TokensPanel.view) — never by what anyone paid.
+ *    • Every address still passes normalize() here and boardRuleViolation()
+ *      in the sweep, so a paid token gets no exemption from the symbol, LP,
+ *      supply-plausibility or dormancy rules.
+ *
+ *  ⚠️ Do not call these rows "trending" anywhere, and do not try to label
+ *  them boosted at the read site either: MarketToken has no column to carry
+ *  the flag, so provenance is gone the moment a row is upserted. Showing it
+ *  honestly needs a schema field, not a guess from the figures. */
+async function boostedAddresses(): Promise<Map<Chain, string[]>> {
   const out = new Map<Chain, string[]>();
   const data = await getJson<Array<{ chainId?: string; tokenAddress?: string }>>(
     `${API}/token-boosts/top/v1`
@@ -484,15 +514,21 @@ export async function fetchMarketTokens(): Promise<NormalizedToken[]> {
     }
   };
 
-  // 1. Trending — real movement, refreshed by the vendor continuously.
-  const trending = await trendingAddresses();
-  for (const [, addresses] of trending) {
+  // 1. PAID BOOSTS — discovery only, never a ranking. These addresses were
+  //    promoted on DexScreener (see boostedAddresses): they enter the same
+  //    pool as the seed results, clear the same guards, and the board sorts
+  //    by volume/cap/change — so a boost buys a look, not a position.
+  const boosted = await boostedAddresses();
+  for (const [, addresses] of boosted) {
     consider(await pairsForTokens(addresses));
     await sleep(REQUEST_SPACING_MS);
   }
 
   // 2. Seed queries — depth and guaranteed per-chain coverage, so a quiet
-  //    trending board never leaves Base or BNB empty.
+  //    boosts board never leaves Base or BNB empty. One live sample
+  //    2026-08-29: the boosts list carried solana(24), robinhood(4),
+  //    bsc(2) and nothing else — Base, Ethereum and HyperEVM came entirely
+  //    from the seeds below.
   for (const chain of CHAINS) {
     for (const query of SEED_QUERIES[chain]) {
       consider(await search(query));

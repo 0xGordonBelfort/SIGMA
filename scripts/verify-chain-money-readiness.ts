@@ -241,7 +241,8 @@ async function main() {
   if (blocking.length === 0) {
     console.log(`  GO — nothing blocking. Set CHAINS.${arg}.moneyEnabled = true.`);
     console.log(`  Then: confirm the Privy paymaster for chain ${CHAINS[arg].evmChainId},`);
-    console.log(`  add "${arg}" to DEPOSIT_CHAINS, and restart the deposit watcher.`);
+    console.log(`  add "${arg}" to DEPOSIT_CHAINS, set CHAINS.${arg}.depositsWatched = true`);
+    console.log(`  in the SAME change, and restart the deposit watcher.`);
   } else {
     console.log(`  NO-GO — ${blocking.length} blocking check(s). Do NOT flip moneyEnabled.`);
     process.exitCode = 1;

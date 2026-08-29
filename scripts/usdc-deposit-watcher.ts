@@ -60,6 +60,7 @@ import {
 import { assetFor, isFastWithdraw } from "../src/lib/ledger/assets";
 import {
   CHAINS,
+  DEPOSIT_WATCHED_CHAINS,
   SIGMA_CHAINS,
   caip2For,
   type SigmaChain,
@@ -1998,7 +1999,12 @@ async function main() {
   // archive probe (4,750 logs at -50,000 blocks), which is why it is here and
   // 999 is not. The lag column in status.sh is the early warning either way.
   const enabled = (
-    process.env.DEPOSIT_CHAINS ?? "solana,base,bsc,robinhood,ethereum"
+    // Derived, not typed twice: CHAINS[c].depositsWatched is what the APP
+    // believes about crediting (/api/positions/sell refuses a sell on a chain
+    // whose proceeds nothing would credit), and this is the process that does
+    // the crediting. Today this joins to exactly the literal it replaced,
+    // "solana,base,bsc,robinhood,ethereum" — hyperevm is the only false.
+    process.env.DEPOSIT_CHAINS ?? DEPOSIT_WATCHED_CHAINS.join(",")
   )
     .split(",")
     .map((c) => c.trim())
@@ -2012,6 +2018,31 @@ async function main() {
     });
 
   console.log(`[watcher] chains: ${enabled.join(", ")}`);
+
+  // ── DRIFT BETWEEN THE ENV LIST AND THE REGISTRY FLAG, SAID OUT LOUD ──
+  // The flag and this env var are set in different files by different people,
+  // and a mismatch is silent in both directions:
+  //   • scanned but flag false  — the app keeps refusing sells there (a wait)
+  //   • flag true but unscanned — deposits and sell proceeds credit NOWHERE
+  // WARN, never refuse to start: refusing would take the other chains' deposit
+  // crediting down over a one-line config disagreement, which is the direction
+  // that costs money rather than time.
+  for (const c of enabled) {
+    if (!CHAINS[c].depositsWatched) {
+      console.error(
+        `[watcher] ⚠️ scanning ${c}, but CHAINS.${c}.depositsWatched is false — ` +
+          `the app still refuses sells there. Flip it in src/lib/wallets/chains.ts.`
+      );
+    }
+  }
+  for (const c of DEPOSIT_WATCHED_CHAINS) {
+    if (!enabled.includes(c)) {
+      console.error(
+        `[watcher] ⚠️ CHAINS.${c}.depositsWatched is true but ${c} is NOT in ` +
+          `DEPOSIT_CHAINS — nothing will credit deposits or sell proceeds there.`
+      );
+    }
+  }
 
   // ── CLUSTER CHECK FIRST, BEFORE THE LEASE ──
   // A watcher pointed at the wrong network must fail immediately, without

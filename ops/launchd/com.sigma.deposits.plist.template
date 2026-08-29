@@ -65,10 +65,18 @@
     <string>__ETHEREUM_RPC_URL__</string>
     <key>HYPEREVM_RPC_URL</key>
     <string>__HYPEREVM_RPC_URL__</string>
-    <!-- Which chains this agent credits. Empty = the script's own default
-         ("solana,base,bsc,robinhood"). Ethereum and HyperEVM are NOT in that
-         default: both ship moneyEnabled:false and must be enabled
-         deliberately, after `npm run verify:money-ready -- <chain>` says GO. -->
+    <!-- Which chains this agent credits. Empty = the script's own default,
+         derived from CHAINS[c].depositsWatched in src/lib/wallets/chains.ts,
+         which today is "solana,base,bsc,robinhood,ethereum".
+         HyperEVM is the one chain left out, and it is NOT moneyEnabled:false —
+         it was money-enabled on 2026-08-28 (founder), so withdrawals and
+         cross-chain buys DO run against it. It is excluded because its public
+         RPC caps filtered getLogs at 1,000 blocks (~16 min at 0.98s blocks),
+         so a watcher that fell behind could never catch up. Adding it here
+         WITHOUT also setting depositsWatched:true leaves the app refusing
+         sells on it; this agent prints a warning naming both. Do it after
+         `npm run verify:money-ready -- hyperevm` says GO and HYPEREVM_RPC_URL
+         points at a paid archive endpoint. -->
     <key>DEPOSIT_CHAINS</key>
     <string>__DEPOSIT_CHAINS__</string>
     <key>DATABASE_URL</key>
