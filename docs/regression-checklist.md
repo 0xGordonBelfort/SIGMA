@@ -22,6 +22,8 @@ broke something specific, and the check named would have caught it.
 | 8 | Chat receivers → gated GET | **That GET returns the OLDEST 100.** Past 100 messages the window can never hold the id the signal names. Inbound chat died. | **E** — read what the endpoint returns |
 | 9 | Layout handlers → refetch | Left two casting the payload, claiming "not persisted" — both **are** in `PinnedStateSnapshot`. | **F** — verify the property before asserting it |
 
+| 10 | The phantom-docblock detector itself | Three versions reported "nothing found" while missing both known phantoms. See the meta-lesson. | **A** — a detector must find its own known positives first |
+
 Near-misses I caught myself, same shapes: returning `cur` instead of `base` (8);
 901-block pages against a 1000 cap (D); a third chat receiver the finding never
 named (C).
@@ -99,7 +101,33 @@ Prefer the direction that costs a wait over the one that costs money or access
 
 ## The meta-lesson
 
-Every one of the nine was **asserting before checking**. Not one needed more
-code to prevent — each needed one `grep`, one `sed -n`, or one test fed the real
-value. The cost asymmetry is the point: a bug that has existed for months costs
-less than a fix that breaks something working today.
+Every one of the nine was **asserting before checking**.
+
+An earlier draft of this file said "not one needed more code to prevent". That
+framing is wrong, and the correction matters because it is the difference
+between a rule that generalises and one that does not.
+
+It is true that each of the nine needed only a `grep`, a `sed -n`, or a test fed
+the real value. It is NOT true that the lesson is "less code" — because the tool
+written to catch this very failure, `scripts/ops/find-phantom-docblocks.py`, is
+more code, and it reported a clean bill of health **three times** before it
+worked:
+
+| version | why it found nothing | what it missed |
+|---|---|---|
+| v1 | required the name be written as a call `name(` | `checkpointNewSolanaAddress:` has a colon; `auto_finalize` has neither |
+| v2 | required a name of >= 14 characters | `auto_finalize` is 13 |
+| v3 | applied the snake_case pattern only to `.rs` | `auto_finalize` is named in TypeScript comments |
+
+Each version would have been reported as "swept, nothing systemic found". The
+detector built to catch assert-before-checking exhibited it three times in a
+row — which is why it now asserts it can find its two known phantoms before it
+prints anything, and why **check A applies to tooling as hard as to fixes**: a
+detector that cannot find the bug it was built for is worse than no detector,
+because it converts an unknown into a false all-clear.
+
+So: the lesson is **verify before asserting**, full stop. More code is fine.
+Unverified code is not, and that includes the code that verifies.
+
+The cost asymmetry is still the reason to care: a bug that has existed for
+months costs less than a fix that breaks something working today.
