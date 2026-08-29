@@ -24,11 +24,72 @@ function looksLikeMint(s: string): boolean {
 }
 
 export async function GET() {
+  // ── PROJECT, NEVER `include` A WHOLE ROW ──
+  // This used to be a bare `include`, which ships EVERY Stream scalar and
+  // every StreamHost scalar to any caller. That published, for every live
+  // stream:
+  //   superChatReceiverWallet / charityWalletAddress — where a host's money
+  //     is sent, and a ready-made target for a spoofed "pay here" message;
+  //   coPilotContext — the host's private AI co-pilot instructions;
+  //   egressId, roomName, pinnedState, recordingUrl — internal plumbing;
+  //   and via `hosts: { include: … }`, StreamHost.mutedAt — who has been
+  //     force-muted, for every live room at once.
+  //
+  // That last one is the sharp part, because the sibling route ALREADY says
+  // so: GET /api/streams/[id] projects hosts explicitly and its comment
+  // (streams/[id]/route.ts:30-34) states that an `include` there "would
+  // publish 'who has been force-muted in this space' to anyone who can guess
+  // a stream id". The reasoning was written down, and the directory route —
+  // which needs no guessing at all, it lists every live stream — kept the
+  // `include`.
+  //
+  // Check C before narrowing: GET /api/streams has ZERO in-app readers. The
+  // only reference to this path is NewStreamComposer.tsx:1020, which is the
+  // POST below; every live-directory consumer (LiveSpacesGrid,
+  // LiveSpacesModule) reads /api/streams/live instead. So no rendered surface
+  // can regress, and nothing in the UI moves.
   const streams = await prisma.stream.findMany({
     where: { status: "LIVE" },
-    include: {
+    select: {
+      id: true,
+      title: true,
+      description: true,
+      mode: true,
+      status: true,
+      backgroundUrl: true,
+      thumbnailUrl: true,
+      hlsUrl: true,
+      spaceType: true,
+      peakListenerCount: true,
+      recordingEnabled: true,
+      requestAccessRequired: true,
+      subscriberGateEnabled: true,
+      superChatsEnabled: true,
+      // The token gate is advertised on purpose — a viewer has to be able to
+      // see what they must hold. The RECEIVER wallets are not part of that.
+      tokenGateEnabled: true,
+      tokenGateChain: true,
+      tokenGateMint: true,
+      tokenGateMinAmount: true,
+      showTradingViewDefault: true,
+      startedAt: true,
+      scheduledFor: true,
+      createdAt: true,
+      creatorId: true,
       creator: { select: PUBLIC_USER_SELECT },
-      hosts: { include: { user: { select: PUBLIC_USER_SELECT } } },
+      // Same projection as streams/[id], and for the same stated reason:
+      // mutedAt is moderation state and does not belong in a public list.
+      hosts: {
+        select: {
+          id: true,
+          streamId: true,
+          userId: true,
+          slot: true,
+          joinedAt: true,
+          leftAt: true,
+          user: { select: PUBLIC_USER_SELECT },
+        },
+      },
     },
     orderBy: { startedAt: "desc" },
     take: 50,
