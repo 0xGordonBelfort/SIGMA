@@ -10,10 +10,13 @@
 //   (b) Delete the Prisma user row. Schema cascades cover the content
 //       graph (posts, follows, DMs, payments, affiliates, orgs, …) but
 //       PredictionMarket.createdBy and PredictionBet.user are
-//       onDelete: Restrict, so those rows are removed explicitly in
-//       the same transaction. Bets on the user's own markets go first
-//       so the market cascade can't trip PredictionBet's Restrict on
-//       outcome rows.
+//       onDelete: Restrict. Those are NOT removed here: step (0)'s
+//       blocker refuses the whole deletion when the account holds bets
+//       or created a market anyone wagered on. This used to clear them,
+//       and the clause that did it — `{ market: { createdById } }` —
+//       deleted every OTHER user's bets on those markets along with the
+//       markets their claims settle against. Only a market with no bets
+//       at all is removed in the transaction.
 //   (c) Delete the Supabase auth user. If this fails after (b), the
 //       Prisma row is already gone and can't be restored — log loudly
 //       and still return ok, surfacing the orphaned auth id for ops.

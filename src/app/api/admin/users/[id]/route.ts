@@ -140,8 +140,11 @@ export async function DELETE(
   }
 
   // Cascades on Post / Like / Repost / Bookmark / Follow / etc are set up at
-  // the schema level. The prediction relations are onDelete: Restrict and are
-  // cleared inside the same transaction — without that the delete throws.
+  // the schema level. The prediction relations are onDelete: Restrict, and are
+  // NOT cleared for you: bets, and markets anyone has wagered on, are refused
+  // up front by accountDeletionBlocker above (HAS_PREDICTION_HISTORY), because
+  // clearing them used to delete OTHER users' bets and the markets those bets
+  // settle against. Only a market nobody bet on is removed in the transaction.
   // Capture the auth id BEFORE the row goes — it is only on the User row.
   const supabaseId = target.supabaseId ?? null;
   try {
