@@ -13,6 +13,7 @@ import {
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import { lockForIntent, lockExists } from "@/lib/execution/settlement";
+import { solvencyBlock } from "@/lib/ledger/reconcile";
 import { caip2For, CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
@@ -706,6 +707,63 @@ export async function POST(req: Request) {
       {
         error: "CUSTODY_PREFLIGHT_UNAVAILABLE",
         detail: `Couldn't check your ${CHAINS[sellChain].label} balance just now. Nothing was charged — please try again shortly.`,
+      },
+      { status: 503 }
+    );
+  }
+
+  // ── THE SECOND PLACE VALUE LEAVES ──
+  // /api/withdrawals refuses before taking a lock when the ledger fails its
+  // own consistency check (withdrawals/route.ts:187). This route takes a lock
+  // too, and then real custody is spent on the source chain and bridged — so
+  // it is an exit in exactly the same sense, and it was not gated.
+  //
+  // The claim that it was gated is written down in scripts/intent-watcher.ts:
+  // "the halt is enforced where value actually leaves — /api/withdrawals calls
+  // solvencyBlock()". That sentence is why the gap survived: it names ONE exit
+  // and reads as though it enumerated them all. Corrected there too.
+  //
+  // Placement is deliberate on both sides. AFTER the dryRun return above, so a
+  // price preview still works during an accounting incident — a quote moves
+  // nothing. BEFORE lockForIntent, because once the lock is posted the money
+  // is committed and refusing is no longer free. Same 503 shape as the
+  // withdrawal path so a client already handling LEDGER_UNHEALTHY needs no
+  // change.
+  //
+  // solvencyBlock is the LOCAL gate on purpose (reconcile.ts:267-277): two
+  // indexed queries, no RPC. The custody check is excluded there precisely so
+  // an RPC outage cannot block money that is perfectly well backed.
+  const unhealthy = await solvencyBlock();
+  if (unhealthy) {
+    console.error(
+      `[intents/quote] REFUSED — ${unhealthy.check}: ${unhealthy.detail}`
+    );
+    // The row already exists (created above) and already carries a signable
+    // payload, so returning 503 without moving it would leave exactly the
+    // lockless SIGNING row that 0dd6a83 closed — this refusal is a third
+    // instance of the same shape as the custody-preflight catch below. Flip it
+    // terminally for the same reason, and best-effort for the same reason:
+    // the replay guard and the /submit lock gate both refuse it anyway, and
+    // the sweeper closes it as ABANDONED_BEFORE_SIGNING, so a failed
+    // bookkeeping write must never turn this 503 into a 500.
+    await prisma.crossChainIntent
+      .updateMany({
+        where: { id: row.id, state: "SIGNING" },
+        data: {
+          state: "FAILED",
+          failureCode: "LEDGER_UNHEALTHY",
+          terminalAt: new Date(),
+        },
+      })
+      .catch(() => {});
+    return NextResponse.json(
+      {
+        error: "LEDGER_UNHEALTHY",
+        detail:
+          "Trading is paused: the ledger failed an internal consistency " +
+          "check. This is deliberate — funds are not at risk, but nothing " +
+          "moves until it is explained.",
+        check: unhealthy.check,
       },
       { status: 503 }
     );

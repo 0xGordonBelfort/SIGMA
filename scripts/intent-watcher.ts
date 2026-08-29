@@ -206,8 +206,12 @@ async function tick(connection: Connection) {
  * Run the ledger health check on a slow timer and say what it found.
  *
  * Deliberately does NOT throw or exit on a CRITICAL finding. The halt is
- * enforced where value actually leaves — /api/withdrawals calls solvencyBlock()
- * before it takes a lock — and killing the watcher would be actively harmful:
+ * enforced where value actually leaves, which is BOTH exits: /api/withdrawals
+ * (route.ts:187) and /api/intents/quote, each calling solvencyBlock() before
+ * it takes a lock. An earlier version of this sentence named only the
+ * withdrawal route, and that reading — one exit, stated as though it were all
+ * of them — is why the intent path went ungated. Killing the watcher would be
+ * actively harmful:
  * it is what releases abandoned locks and settles confirmed transfers, so
  * stopping it during an accounting incident would strand user funds on top of
  * whatever went wrong.
