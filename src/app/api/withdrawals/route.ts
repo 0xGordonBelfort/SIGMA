@@ -29,7 +29,10 @@ import {
 } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { createPublicClient, http } from "viem";
-import { lockForWithdrawal } from "@/lib/execution/withdrawalSettlement";
+import {
+  lockForWithdrawal,
+  withdrawalLockExists,
+} from "@/lib/execution/withdrawalSettlement";
 import { solvencyBlock } from "@/lib/ledger/reconcile";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
@@ -162,6 +165,28 @@ export async function POST(req: Request) {
       existing.state !== "SIGNING" ||
       existing.quoteExpiresAt.getTime() < Date.now()
     ) {
+      return NextResponse.json(
+        { error: "WITHDRAWAL_STALE_RETRY", state: existing.state },
+        { status: 409 }
+      );
+    }
+    // ── AND ONLY IF THE MONEY WAS ACTUALLY RESERVED ──
+    // The row is created BEFORE lockForWithdrawal runs, and only a lock that
+    // RETURNS {ok:false} rolls it forward to FAILED — a lock that THROWS (a
+    // transaction timeout, a dropped pooled connection, write-conflict
+    // exhaustion) leaves a SIGNING row with a payload and no lock. Replaying
+    // those bytes hands out a signable transfer for a withdrawal nothing
+    // reserved: /submit has no lock gate either, so it would broadcast, and
+    // resolveWithdrawal returns {ok:true, transferId:null} on settle — real
+    // USDC leaves custody while USER_AVAILABLE is never debited, and the
+    // sidecar logs it as a successful settlement.
+    //
+    // This file's own comment further down already named that hazard and closed
+    // only the key-conflict arm of it. This is the same check the intent submit
+    // route makes (`lockExists` -> NOT_RESERVED), on the branch that was left
+    // open. Reading the LEDGER, not lockTransferId, for the reason
+    // withdrawalLockExists documents.
+    if (!(await withdrawalLockExists(existing.id))) {
       return NextResponse.json(
         { error: "WITHDRAWAL_STALE_RETRY", state: existing.state },
         { status: 409 }

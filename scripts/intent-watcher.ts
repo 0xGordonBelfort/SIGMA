@@ -1075,6 +1075,11 @@ async function advance(
     providerOrderId: string | null;
     sourceTxId: string | null;
     builtMessageHash: string | null;
+    /** Solana only: the height past which the signed bytes cannot land. Already
+     *  present on the rows tick() fetches (a bare findMany, no select) — it was
+     *  simply missing from this type, which is why the dropped-tx case below
+     *  had nothing to reason about. */
+    lastValidBlockHeight: bigint | null;
     lockTransferId: string | null;
     settleTransferId: string | null;
     createdAt: Date;
@@ -1104,7 +1109,63 @@ async function advance(
         searchTransactionHistory: true,
       });
       const s = st.value[0];
-      if (!s) return; // not visible yet; try again next tick
+      if (!s) {
+        // ══════════════════════════════════════════════════════════════════
+        //  NOT VISIBLE IS ONLY TEMPORARY UNTIL THE BLOCKHASH DIES.
+        // ══════════════════════════════════════════════════════════════════
+        // This was a bare `return`, so a signature that NEVER landed — the
+        // ordinary Solana congestion outcome, where the blockhash expires
+        // before inclusion — parked the row in SOURCE_SUBMITTED permanently.
+        // Nothing else could move it: sweepAbandoned selects SIGNING only,
+        // /cancel refuses anything past SIGNING, and checkStuckOperations
+        // counts PARTIAL and BRIDGE_PENDING but not this state. The user's
+        // whole reservation (notional + fee) stayed in USER_LOCKED with no
+        // path back and no log line — silent, and on live mainnet money.
+        //
+        // The withdrawal sibling already handles exactly this as TX_DROPPED
+        // (see advanceWithdrawals): once the chain head passes
+        // lastValidBlockHeight, an unfound signature cannot land later, so the
+        // bytes are provably dead and the lock is safe to return.
+        //
+        // searchTransactionHistory is on above, so "not found" here is a real
+        // absence rather than a short lookback. Failure direction: if the
+        // height read fails we simply retry next tick, which is the previous
+        // behaviour — this can only ever release LESS eagerly than the chain
+        // allows, never more.
+        if (intent.lastValidBlockHeight !== null) {
+          let head: bigint | null = null;
+          try {
+            head = BigInt(await connection.getBlockHeight("confirmed"));
+          } catch (e) {
+            console.warn(
+              `[intents] ${intent.id}: cannot read block height to judge a ` +
+                `missing signature; retrying next tick`, e
+            );
+            return;
+          }
+          if (head > intent.lastValidBlockHeight) {
+            const res = await abandonIntent(
+              intent,
+              ["SOURCE_SUBMITTED"],
+              "FAILED",
+              "SOURCE_TX_DROPPED",
+              undefined,
+              // Height compared right here, and the signature is provably
+              // absent from history — the same proof the withdrawal
+              // TX_DROPPED path relies on.
+              { blockHeightAlreadyChecked: true }
+            );
+            if (res.ok) {
+              console.warn(
+                `[intents] ${intent.id}: source tx ${intent.sourceTxId} never ` +
+                  `landed and its blockhash has expired; lock released`
+              );
+            }
+            return;
+          }
+        }
+        return; // still landable, or no deadline to judge it by — retry
+      }
       if (s.err) {
         // ══════════════════════════════════════════════════════════════════
         //  BIND THE SIGNATURE BEFORE REFUNDING ANYTHING.

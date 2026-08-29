@@ -281,10 +281,20 @@ export async function checkCustody(
 
 export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Finding[]> {
   const cutoff = new Date(Date.now() - STUCK_AFTER_MS);
-  const [partial, bridging, submitted] = await Promise.all([
+  const [partial, bridging, sourceSubmitted, submitted] = await Promise.all([
     db.crossChainIntent.count({ where: { state: "PARTIAL" } }),
     db.crossChainIntent.count({
       where: { state: "BRIDGE_PENDING", createdAt: { lt: cutoff } },
+    }),
+    // SOURCE_SUBMITTED was NOT counted here, and that blindness is what let a
+    // dropped Solana source tx hold a user's lock indefinitely without anything
+    // noticing: the watcher returned silently on an unfound signature, the
+    // sweeper only selects SIGNING, and this list only knew about PARTIAL and
+    // BRIDGE_PENDING. The watcher now releases that case as SOURCE_TX_DROPPED,
+    // and this counts what is left so a row that outlives the window is visible
+    // by query rather than by reading sidecar output.
+    db.crossChainIntent.count({
+      where: { state: "SOURCE_SUBMITTED", createdAt: { lt: cutoff } },
     }),
     db.withdrawal.count({ where: { state: "SUBMITTED", createdAt: { lt: cutoff } } }),
   ]);
@@ -312,6 +322,19 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
             `${bridging} intent(s) BRIDGE_PENDING for over 30 minutes — taker ` +
             `liquidity may have dried up on that route.`,
           data: { count: bridging },
+        }
+  );
+  out.push(
+    sourceSubmitted === 0
+      ? { severity: "OK", check: "intents_source_submitted", detail: "none stuck" }
+      : {
+          severity: "WARN",
+          check: "intents_source_submitted",
+          detail:
+            `${sourceSubmitted} intent(s) SOURCE_SUBMITTED for over 30 minutes — ` +
+            `the source transaction was reported but has neither confirmed nor ` +
+            `been judged dead. The lock is still held.`,
+          data: { count: sourceSubmitted },
         }
   );
   out.push(

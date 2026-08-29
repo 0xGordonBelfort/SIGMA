@@ -610,7 +610,25 @@ export async function shapePosts(
             title: linkedStream.title,
             backgroundUrl: linkedStream.backgroundUrl,
             status: linkedStream.status,
-            recordingUrl: linkedStream.recordingUrl,
+            // ── A GATED ROOM'S REPLAY IS THE SAME PAID CONTENT AS ITS STREAM ──
+            // Going live auto-creates a PUBLIC timeline post for the space, so
+            // this serializer reaches every feed reader — and it was handing
+            // out the finished recording's unsigned CDN URL for
+            // subscriber-gated, token-gated and request-access rooms. That
+            // defeated the gate on /streams and on both stream APIs, and did it
+            // perversely: the entitled audience lost the replay on the
+            // directory while everyone else kept it here.
+            //
+            // Flag check for the same reason the directory uses one — the real
+            // gate costs a token-balance RPC per row, and this shapes every
+            // post in a feed page. An entitled viewer watches the replay from
+            // the room itself.
+            recordingUrl:
+              linkedStream.requestAccessRequired ||
+              linkedStream.subscriberGateEnabled ||
+              linkedStream.tokenGateEnabled
+                ? null
+                : linkedStream.recordingUrl,
             recordingEnabled: linkedStream.recordingEnabled,
             hosts: linkedStream.hosts.map((h: any) => h.user),
             scheduledFor: linkedStream.scheduledFor
