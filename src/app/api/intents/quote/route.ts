@@ -30,12 +30,16 @@ import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 //
 // Two conversions happen here rather than on the client, deliberately:
 //
-//  1. SOL → USD. Quick Buy's amount is denominated in SOL (see
-//     src/lib/quickbuy.ts: `amountSol`), but a cross-chain buy is funded from
-//     the USD balance. Doing the conversion server-side keeps ONE oracle
-//     (fetchSolUsd, 60s cached) as the source of truth and stops a client
-//     proposing its own exchange rate — which would otherwise be a way to
-//     spend more of the ledger than the UI displayed.
+//  1. SOL → USD, FOR AN `amountSol` BODY ONLY. Quick Buy's amount is
+//     denominated in SOL (see src/lib/quickbuy.ts: `amountSol`), but a
+//     cross-chain buy is funded from the USD balance. Doing the conversion
+//     server-side keeps ONE oracle (fetchSolUsd, 60s cached) as the source of
+//     truth and stops a client proposing its own exchange rate — which would
+//     otherwise be a way to spend more of the ledger than the UI displayed.
+//     An `amountMicroUsd` body states the notional directly: there is no rate
+//     to propose, so there is nothing to defend, and such an order is NOT
+//     refused when the oracle is unreachable. The fetch lives inside the
+//     branch that needs it — see the conversion site below.
 //
 //  2. Slippage %, → bps, clamped. The client may request; it may not exceed
 //     the server's ceiling.
@@ -241,23 +245,43 @@ export async function POST(req: Request) {
     });
   }
 
-  // ── SOL → micro-USD, server-side ──
-  let solUsd: number;
-  try {
-    solUsd = await fetchSolUsd();
-  } catch {
-    // Refuse rather than fall back to a stale constant. points.ts can afford a
-    // fallback rate because it is scoring; sizing a real trade cannot.
-    return NextResponse.json({ error: "ORACLE_UNAVAILABLE",
-        detail:
-          "Couldn't get a reliable price just now. Nothing was charged — try again shortly." }, { status: 503 });
+  // ── SOL → micro-USD, SERVER-SIDE, AND ONLY WHEN THERE IS SOL TO CONVERT ──
+  // The comment on this block already said "a dollar amount needs no oracle at
+  // all — it IS the notional", and the fetch above it ran unconditionally and
+  // 503'd the request when CoinGecko was down. So an `amountMicroUsd` order —
+  // what portfolio/CrossChainBuy.tsx sends, and what useQuickBuyTrade sends
+  // whenever opts.amountMicroUsd is set — was refused by an oracle it never
+  // used. The true sentence was sitting above code that contradicted it.
+  //
+  // FAIL-CLOSED IS UNCHANGED WHERE IT EARNS ITS KEEP: a SOL-denominated order
+  // still refuses rather than guessing a rate. points.ts can afford a fallback
+  // constant because it is scoring; sizing a real trade cannot.
+  //
+  // Every OTHER use of solUsd in this route is reporting, not sizing — the
+  // dryRun response, the intent row's `quote` JSON, and the real response —
+  // and no caller reads any of them (QuickBuyQuote in useQuickBuyTrade.ts and
+  // BuyQuote in useCrossChainBuy.ts both omit the field; the row's JSON is
+  // only ever read for `payload`, at the replay branch above). On a dollar
+  // order it is honestly null, because no conversion happened. Do NOT
+  // "restore" it with a best-effort fetch: that puts a 4s upstream deadline
+  // back on a path with no use for the answer.
+  let solUsd: number | null = null;
+  let notionalMicroUsd: bigint;
+  if (body.amountMicroUsd != null) {
+    notionalMicroUsd = BigInt(body.amountMicroUsd);
+  } else {
+    let rate: number;
+    try {
+      rate = await fetchSolUsd();
+    } catch {
+      return NextResponse.json({ error: "ORACLE_UNAVAILABLE",
+          detail:
+            "Couldn't get a reliable price just now. Nothing was charged — try again shortly." }, { status: 503 });
+    }
+    solUsd = rate;
+    // Round DOWN: never size a trade larger than the oracle supports.
+    notionalMicroUsd = BigInt(Math.floor(body.amountSol! * rate * 1_000_000));
   }
-  // Round DOWN: never size a trade larger than the oracle supports.
-  // A dollar amount needs no oracle at all — it IS the notional.
-  const notionalMicroUsd =
-    body.amountMicroUsd != null
-      ? BigInt(body.amountMicroUsd)
-      : BigInt(Math.floor(body.amountSol! * solUsd * 1_000_000));
   // ── WHY THIS IS $2 AND NOT $5 ──
   // The original $5 existed because deBridge DLN charges a FIXED protocol fee
   // per order — measured ~$1.08 on this route — which swallows a small trade:
