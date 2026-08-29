@@ -27,8 +27,10 @@
 // credited. Never re-introduce a metadata- or address-round-trip here.
 //
 // ── SINGLE WRITER ──
-// This process takes a Postgres advisory lock per chain and exits if it cannot
-// get one. Two watchers on one chain is not a performance problem, it is a
+// This process takes ONE durable WatcherLease row for the whole watcher — not
+// an advisory lock, and not one per chain; this comment claimed both long
+// after the advisory-lock design was abandoned. It exits if another instance
+// holds the lease. Two watchers is not a performance problem, it is a
 // fund-loss problem: one instance's reorg rewind gets clobbered by the other's
 // forward cursor write, and the deposits the first one reversed are then never
 // re-scanned or re-credited. See acquireChainLocks().
@@ -293,66 +295,41 @@ const PROMOTE_BATCH = 500;
  */
 const MAX_PROMOTE_ATTEMPTS = 5;
 
-/* ────────────────────── single-writer advisory lock ────────────────────── */
+/* ─────────────────────── single-writer LEASE ───────────────────────────── */
 
-/**
- * Namespace for pg_try_advisory_lock's two-int form. ASCII "SDWP" — sigma
- * deposit watcher — so the lock is identifiable in pg_locks and cannot collide
- * with another subsystem that picks a small integer.
- */
-
-/**
- * The lock is SESSION-scoped, so it must be taken on a connection that is not
- * shared, not recycled, and not multiplexed. A separate client pinned to
- * connection_limit=1 gives us that; the app's pooled DATABASE_URL does not.
- */
-/** Backend pid at the moment the locks were taken. See assertStillLeader(). */
-
-/**
- * Pick the connection the advisory lock lives on.
+/*
+ * CORRECTED 2026-08-29. Everything that used to sit here described a design
+ * this file does not have.
  *
- * DATABASE_URL points at Supabase's PgBouncer in TRANSACTION pooling mode
- * (`pgbouncer=true`, port 6543). A session-level advisory lock taken through a
- * transaction pooler lands on whichever server backend happened to serve that
- * statement and is then returned to the pool — the lock is real but attached to
- * a connection we will never see again, so every later statement runs unlocked
- * while believing it is protected. That is strictly worse than no lock at all,
- * so we refuse to start rather than pretend.
+ * The watcher once took a SESSION-scoped pg_try_advisory_lock, and that
+ * approach was abandoned — acquireChainLocks() explains why in its body:
+ * advisory locks die with their session, Prisma pools and reconnects, so the
+ * lock silently vanished while the process kept running and the liveness check
+ * killed the watcher within a tick or two, every time. It was replaced by a
+ * durable WatcherLease row reclaimed by expiry.
  *
- * DIRECT_URL is the natural fallback and is used only HERE, never for ledger
- * writes: that host is AAAA-only (IPv6), which is why src/lib/ledger has a
- * standing rule against it — Vercel has no IPv6 egress. A sidecar is not
- * Vercel, but if the host running this watcher has no IPv6 either, set
- * DEPOSIT_LOCK_DATABASE_URL to a reachable direct connection instead.
+ * The CODE was replaced. The documentation was not. What stood here was:
+ *   - a docblock for a pg_try_advisory_lock namespace constant that no longer
+ *     exists,
+ *   - a docblock about pinning the lock to a non-multiplexed session, for a
+ *     client that no longer exists,
+ *   - a docblock for a backend-pid variable that no longer exists,
+ *   - and resolveLockUrl(), a whole function about PgBouncer transaction
+ *     pooling and DIRECT_URL that had ZERO callers anywhere in the repo.
+ *
+ * All deleted. Three orphaned docblocks with no functions under them are how a
+ * reader concludes the file does something it stopped doing — and this one
+ * would have had them chasing a DEPOSIT_LOCK_DATABASE_URL that nothing reads.
  */
-function resolveLockUrl(): string {
-  const explicit = process.env.DEPOSIT_LOCK_DATABASE_URL;
-  const raw = explicit ?? process.env.DIRECT_URL ?? process.env.DATABASE_URL;
-  if (!raw) {
-    throw new Error(
-      "FATAL: no database URL for the watcher's advisory lock. Set " +
-        "DEPOSIT_LOCK_DATABASE_URL (or DIRECT_URL) to a DIRECT postgres " +
-        "connection."
-    );
-  }
-  const url = new URL(raw);
-  const pooled = url.searchParams.get("pgbouncer") === "true" || url.port === "6543";
-  if (pooled && !explicit) {
-    throw new Error(
-      "FATAL: the only database URL available points at a transaction-mode " +
-        "connection pooler, where a session advisory lock cannot be held. Set " +
-        "DEPOSIT_LOCK_DATABASE_URL to a DIRECT connection (port 5432) before " +
-        "running the deposit watcher."
-    );
-  }
-  // Prisma's own pool must not multiplex this client either.
-  url.searchParams.delete("pgbouncer");
-  url.searchParams.set("connection_limit", "1");
-  return url.toString();
-}
 
 /**
- * Take one advisory lock per enabled chain, or exit.
+ * Take the single watcher lease, or exit.
+ *
+ * NOT one lock per chain, whatever the name says: LEASE_NAME is the constant
+ * string "usdc-deposit-watcher", so one instance holds the watcher outright.
+ * The `chains` argument is used for reporting, not for scoping the election.
+ * The name is left alone deliberately — renaming an election on a money path
+ * to satisfy a comment is the wrong direction.
  *
  * WHY THIS IS NOT OPTIONAL: the idempotency keys make most concurrent paths
  * safe (two instances crediting the same deposit both derive the same
@@ -415,14 +392,15 @@ async function acquireChainLocks(chains: SigmaChain[]): Promise<void> {
 
 
 /**
- * Confirm we are still the same postgres session that took the locks.
+ * Confirm we still hold the lease.
  *
- * Advisory locks die with their session. If Prisma silently reconnected — a
- * network blip, a server-side idle timeout — the locks are gone and another
- * instance may already be running, so continuing to write the cursor is exactly
- * the race the lock exists to prevent. Re-calling pg_try_advisory_lock is NOT a
- * liveness test (advisory locks are re-entrant per session and would just
- * increment our own counter), so compare the backend pid instead.
+ * This docblock used to describe comparing postgres BACKEND PIDS, because
+ * advisory locks die with their session — reasoning that belonged to the
+ * design this file no longer uses. There is no pid here. The check reads the
+ * WatcherLease row and confirms this process is still the holder, which is
+ * what makes the lease durable across the reconnects that killed the advisory
+ * lock: a dropped connection is not a lost lease, and the body below is
+ * careful to keep those two things apart.
  */
 async function assertStillLeader(): Promise<void> {
   if (!LEASE_HOLDER) return;
@@ -630,7 +608,8 @@ async function touchCursorChecked(key: string) {
 /**
  * Move the cursor — forward OR backward — only if it is still where we left it.
  *
- * Belt and braces behind the advisory lock: if our postgres session ever died
+ * Belt and braces behind the LEASE (not "the advisory lock", which is what
+ * this said — there has not been one for some time): if we ever lost the lease
  * unnoticed and a second instance rewound the cursor for a reorg, an
  * unconditional upsert here would drag it back over the rewind and strand every
  * reversal without its re-credit. A compare-and-swap turns that into a logged
@@ -2032,7 +2011,8 @@ async function main() {
     : null;
   if (connection) await assertSolanaCluster(connection);
 
-  // One writer per chain.
+  // One writer, full stop — a single lease for the whole watcher, not one per
+  // chain. (This said "One writer per chain." See acquireChainLocks.)
   await acquireChainLocks(enabled);
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {
