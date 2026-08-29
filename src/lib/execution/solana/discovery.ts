@@ -42,27 +42,30 @@ import {
   type PoolState,
   type Priced,
 } from "./venues";
+import { mainnetRpcUrl, hasDedicatedMainnetRpc } from "@/lib/solana/mainnetRpc";
 
 /**
- * Mainnet, always.
+ * Mainnet, always — delegated to @/lib/solana/mainnetRpc.
  *
- * Identical preference to custodyReader.ts and debridge.ts, for the identical
- * reason: SOLANA_RPC_URL is pinned to DEVNET in .env for the app's own DEX, so
- * mainnet paths cannot share it, and flipping it would break the DEX instead.
+ * This copy was already CORRECT (no SOLANA_RPC_URL fallback, unlike the four
+ * that were), so this is not a bug fix. It is here because mainnetRpc.ts names
+ * "the in-house aggregator's pool reads" in its caller list, and that was not
+ * true while this file resolved the endpoint itself. Delegating makes the
+ * claim true and removes the last place the preference could drift.
  */
 function rpcUrl(): string {
-  return (
-    process.env.SOLANA_MAINNET_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
-    "https://api.mainnet-beta.solana.com"
-  );
+  return mainnetRpcUrl();
 }
 
-/** True when a real mainnet endpoint is configured rather than the public one. */
+/**
+ * True when a real mainnet endpoint is configured rather than the public one.
+ *
+ * NOTE: no callers repo-wide today. Kept as a delegation rather than deleted
+ * because it is the natural pair to rpcUrl() and costs nothing; if it is still
+ * unused next time someone reads this, delete it.
+ */
 export function hasDedicatedRpc(): boolean {
-  return Boolean(
-    process.env.SOLANA_MAINNET_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL
-  );
+  return hasDedicatedMainnetRpc();
 }
 
 type RpcOpts = { retries?: number };

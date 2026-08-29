@@ -23,6 +23,7 @@ import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
 import { assetFor, rawToMicroUsd } from "@/lib/ledger/assets";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import type { SigmaChain } from "@/lib/wallets/chains";
+import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
 const ERC20_BALANCE_ABI = [
   {
@@ -65,19 +66,15 @@ async function assertMainnet(connection: Connection): Promise<void> {
   clusterChecked = true;
 }
 
-function solanaRpcUrl(): string {
-  return (
-    // A DEDICATED MAINNET VARIABLE, FIRST.
-    // SOLANA_RPC_URL is pinned to DEVNET in .env for the app's own DEX, so the
-    // mainnet-only paths cannot simply share it — and telling an operator to
-    // flip it to mainnet would silently break the DEX instead. Set
-    // SOLANA_MAINNET_RPC_URL and both clusters coexist.
-    process.env.SOLANA_MAINNET_RPC_URL ??
-    process.env.SOLANA_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-    "https://api.mainnet-beta.solana.com"
-  );
-}
+// Mainnet RPC comes from @/lib/solana/mainnetRpc — see the import.
+//
+// This file used to carry its own resolver that ended
+// `?? SOLANA_RPC_URL ?? NEXT_PUBLIC_SOLANA_RPC_URL ?? <public mainnet>`.
+// That trailing devnet pair is precisely what mainnetRpc.ts exists to forbid:
+// .env pins SOLANA_RPC_URL to DEVNET for the app's own launchpad and DEX, so
+// on any host where it is set, this money path silently resolved to the wrong
+// cluster. Four copies of that resolver had drifted apart; this is one of them.
+
 
 /**
  * Total stablecoin held by these addresses on this chain, in micro-USD.
@@ -94,7 +91,7 @@ export async function readOnChainCustody(
   const asset = assetFor(chain);
 
   if (chain === "solana") {
-    const connection = new Connection(solanaRpcUrl(), "confirmed");
+    const connection = new Connection(mainnetRpcUrl(), "confirmed");
     await assertMainnet(connection);
     const mint = new PublicKey(asset.address);
     let total = 0n;

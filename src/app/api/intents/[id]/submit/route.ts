@@ -5,6 +5,7 @@ import { Connection, VersionedTransaction } from "@solana/web3.js";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { abandonIntent, lockExists } from "@/lib/execution/settlement";
+import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 import { chainForCaip2 } from "@/lib/wallets/chains";
 
 // POST /api/intents/[id]/submit — BROADCAST ONLY. This route never signs.
@@ -281,13 +282,11 @@ export async function POST(
   // SOLANA_MAINNET_RPC_URL for exactly this reason, each with the reason
   // written out. This route was the one money path that did not, so the
   // preference is now identical across all three.
-  const rpc =
-    process.env.SOLANA_MAINNET_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
-    process.env.SOLANA_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-    "https://api.mainnet-beta.solana.com";
-  const connection = new Connection(rpc, "confirmed");
+  // Mainnet only — see @/lib/solana/mainnetRpc. The inline resolver that used
+  // to sit here ended `?? SOLANA_RPC_URL ?? NEXT_PUBLIC_SOLANA_RPC_URL`, and
+  // .env pins SOLANA_RPC_URL to DEVNET for the app's own DEX. Broadcasting a
+  // mainnet-destined transaction there fails on "Blockhash not found" at best.
+  const connection = new Connection(mainnetRpcUrl(), "confirmed");
 
   let signature: string;
   try {

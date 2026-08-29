@@ -5,6 +5,7 @@ import { Connection, VersionedTransaction } from "@solana/web3.js";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { releaseWithdrawal } from "@/lib/execution/withdrawalSettlement";
+import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
 // POST /api/withdrawals/[id]/submit — BROADCAST ONLY. Never signs.
 //
@@ -55,29 +56,15 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-function solanaRpcUrl(): string {
-  return (
-    // ⚠️ A DEDICATED MAINNET VARIABLE, FIRST — this path moves REAL money.
-    //
-    // src/lib/ledger/assets.ts:23 records that the Solana dollar in this
-    // ledger is MAINNET, Circle-native USDC. But .env pins SOLANA_RPC_URL to
-    // DEVNET for the app's own launchpad/DEX, so reading it first built and
-    // broadcast every Solana withdrawal against a chain where the user's USDC
-    // account does not exist — the mainnet balance never moves while the
-    // ledger has already reserved it.
-    //
-    // Identical preference and identical reason as debridge.ts:71,
-    // custodyReader.ts:75 and the intents submit route. This is the fourth
-    // place the same devnet pin has reached a money path; flipping
-    // SOLANA_RPC_URL to mainnet instead would silently break the DEX, which
-    // is exactly why the dedicated variable exists.
-    process.env.SOLANA_MAINNET_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL ??
-    process.env.SOLANA_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-    "https://api.mainnet-beta.solana.com"
-  );
-}
+// Mainnet RPC comes from @/lib/solana/mainnetRpc — see the import.
+//
+// This file used to carry its own resolver that ended
+// `?? SOLANA_RPC_URL ?? NEXT_PUBLIC_SOLANA_RPC_URL ?? <public mainnet>`.
+// That trailing devnet pair is precisely what mainnetRpc.ts exists to forbid:
+// .env pins SOLANA_RPC_URL to DEVNET for the app's own launchpad and DEX, so
+// on any host where it is set, this money path silently resolved to the wrong
+// cluster. Four copies of that resolver had drifted apart; this is one of them.
+
 
 export async function POST(
   req: Request,
@@ -196,7 +183,7 @@ export async function POST(
     );
   }
 
-  const connection = new Connection(solanaRpcUrl(), "confirmed");
+  const connection = new Connection(mainnetRpcUrl(), "confirmed");
   let signature: string;
   try {
     // skipPreflight false so an obviously-doomed transaction fails here with a
