@@ -142,15 +142,21 @@ async function resolveAccess(
   }
   // ⚠️ COST NOTE, because this path is no longer rare. /c/[mint] gates the PAGE
   // on access.allowed rather than on membership, so a gate-passing non-member
-  // mounts ChatRoom and polls this endpoint every 6s — and each of those polls
-  // now re-runs the gate, which is 1-2 getParsedTokenAccountsByOwner calls per
-  // wallet. Members and admins still short-circuit above and never touch the
-  // RPC, which is what the old comment here claimed for "polling" in general.
-  // Accepted deliberately: the gate fails closed (gate.ts), a non-member's
-  // holdings genuinely can change between polls, and caching an authorization
-  // answer is a bigger change than the hole it would optimise. If this becomes
-  // a rate-limit problem the fix is a short server-side TTL on the gate result,
-  // NOT restoring a short-circuit.
+  // mounts ChatRoom and polls this endpoint every 6s. Members and admins
+  // short-circuit above and never touch the RPC.
+  //
+  // That poll used to re-run the gate EVERY time — 1-2
+  // getParsedTokenAccountsByOwner per wallet, i.e. 10-20 RPC calls a minute per
+  // open tab, scaling linearly with concurrent viewers. The remedy this note
+  // originally prescribed is now implemented: checkCommunityAccessForUser
+  // memoises the answer per (user, mint, threshold) for 30s, so a poll costs
+  // the chain nothing for 29 of every 30 seconds. The short-circuit that note
+  // ruled out is still NOT restored — balanceRaw must stay the max across
+  // wallets because /c/[mint] renders it.
+  //
+  // Freshness is bounded both ways by that TTL, and error-derived denials are
+  // never cached, so the gate still fails closed on a flaky node. The JOIN
+  // endpoint passes `fresh: true` because it writes a persistent membership.
   const access = await checkCommunityAccessForUser({
     userId,
     gateMint: community.gateMint,
@@ -212,6 +218,22 @@ export async function GET(
   } catch {
     return bad("UNAUTHORIZED", 401);
   }
+
+  // ── THE READ PATH IS RATE LIMITED TOO ──
+  // Only POST was. ChatRoom polls this every 6s per open room, and for a
+  // gate-passing non-member each poll used to reach the chain; the gate now
+  // has a 30s TTL (see checkCommunityAccessForUser) but the DB work per poll
+  // is still real. 40/min leaves comfortable headroom for a few rooms open at
+  // once — a single room is 10/min — while bounding a client that spins.
+  //
+  // Same per-instance caveat as every other rateLimit() call in this repo:
+  // on Vercel the counter is per lambda instance, so this reduces the ceiling
+  // rather than enforcing a global one.
+  const rl = rateLimit(`rooms:read:${user.id}`, {
+    max: 40,
+    windowMs: 60 * 1000,
+  });
+  if (!rl.ok) return rateLimited(rl.retryAfterMs);
 
   const access = await resolveAccess(ref, user.id, false);
   if (!access.ok) return bad(access.error, access.status);

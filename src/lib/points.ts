@@ -351,7 +351,7 @@ export const POINTS_PLAYBOOK: { action: string; value: number; description: stri
   },
 ];
 
-export async function computePointsForUser(
+async function computePointsForUserUncached(
   userId: string,
   // { applyMultiplier: false } → multiplier-free total. REQUIRED for the
   // halving snapshot / any redemption math — see the RECORDED LIMITATION
@@ -532,6 +532,61 @@ export async function computePointsForUser(
       tradingDiamonds) *
     diamondMultiplier
   );
+}
+
+/* ─────────────────────── single-user result cache ──────────────────────── */
+
+/**
+ * One user's points, memoised for a few seconds.
+ *
+ * ── WHY ──
+ * This is not a cheap read. One call fans out to ~12 parallel aggregates plus
+ * computeGatedEngagementPoints, which is two raw-SQL passes over EVERY Like,
+ * Repost, quote, reply, StreamHeart and MarketEngagement the user has ever
+ * RECEIVED, each row carrying an EXISTS anti-farm probe — so its cost grows
+ * with the account's lifetime engagement and never comes back down.
+ *
+ * And it sat uncached on a hot path: GET /api/users/[username]/profile (the
+ * mini-profile sheet that opens on any username tap in a live room) called it
+ * per request, with no cache and no rate limit. Popular accounts got
+ * permanently slower, and the same account tapped by fifty viewers recomputed
+ * fifty times. The app layout already wrapped its own call in a 60s
+ * unstable_cache; every other caller paid full price.
+ *
+ * ── THE WINDOW (checklist G) ──
+ * 30s, and points are display values — a badge count and a leaderboard rank.
+ * The failure direction is a slightly stale number for at most half a minute,
+ * never a wrong authorization or a wrong balance for redemption math. Admin
+ * gifts (POST /api/points/gift) show up within the same window.
+ *
+ * `applyMultiplier` is part of the key: the multiplier-free total required for
+ * halving-snapshot / redemption math must never be served from an entry
+ * computed WITH the 2x, or vice versa.
+ *
+ * Per-process, like every other cache in this repo: on Vercel each instance
+ * keeps its own map, so this cuts load rather than capping it.
+ */
+const POINTS_TTL_MS = 30_000;
+const POINTS_CACHE_MAX = 5_000;
+const pointsCache = new Map<string, { at: number; value: number }>();
+
+export async function computePointsForUser(
+  userId: string,
+  opts?: { applyMultiplier?: boolean }
+): Promise<number> {
+  const key = `${userId}:${opts?.applyMultiplier === false ? "raw" : "mult"}`;
+  const hit = pointsCache.get(key);
+  if (hit && Date.now() - hit.at < POINTS_TTL_MS) return hit.value;
+
+  const value = await computePointsForUserUncached(userId, opts);
+
+  if (pointsCache.size >= POINTS_CACHE_MAX) {
+    // Map preserves insertion order, so the first key is the oldest write.
+    const oldest = pointsCache.keys().next();
+    if (!oldest.done) pointsCache.delete(oldest.value);
+  }
+  pointsCache.set(key, { at: Date.now(), value });
+  return value;
 }
 
 /**
