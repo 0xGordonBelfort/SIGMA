@@ -90,7 +90,7 @@ export function UserManager() {
         body: JSON.stringify({ action: "freeze" }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(humanizeError(data.error));
+      if (!res.ok) throw new Error(data.detail ?? humanizeError(data.error));
       setUsers((prev) =>
         prev.map((x) =>
           x.id === u.id ? { ...x, frozenAt: new Date().toISOString() } : x
@@ -112,7 +112,7 @@ export function UserManager() {
         body: JSON.stringify({ action: "unfreeze" }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(humanizeError(data.error));
+      if (!res.ok) throw new Error(data.detail ?? humanizeError(data.error));
       setUsers((prev) =>
         prev.map((x) => (x.id === u.id ? { ...x, frozenAt: null } : x))
       );
@@ -140,7 +140,7 @@ export function UserManager() {
         method: "DELETE",
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(humanizeError(data.error));
+      if (!res.ok) throw new Error(data.detail ?? humanizeError(data.error));
       setUsers((prev) => prev.filter((x) => x.id !== u.id));
     } catch (e) {
       alert((e as Error).message);

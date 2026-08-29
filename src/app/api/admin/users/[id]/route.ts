@@ -4,10 +4,19 @@
 // Both are gated to admins. Two extra invariants:
 //   - The founder cannot freeze or delete themselves (prevents lockout).
 //   - The acting admin cannot freeze themselves either.
+//
+// DELETE additionally runs the SAME preconditions as self-serve deletion —
+// balance, withdrawal history, in-flight Vault scan, live Stripe billing — from
+// src/lib/accountDeletion.ts. It previously ran none of them.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireAdmin, FOUNDER_EMAIL } from "@/lib/admin";
+import {
+  accountDeletionBlocker,
+  cancelLiveStripeBilling,
+  deleteUserWithRestrictRelations,
+} from "@/lib/accountDeletion";
 
 const PatchSchema = z.object({
   action: z.enum(["freeze", "unfreeze"]),
@@ -95,8 +104,56 @@ export async function DELETE(
     );
   }
 
-  // Cascades on Post / Like / Repost / Bookmark / Follow / etc are set
-  // up at the schema level — Prisma walks them automatically.
-  await prisma.user.delete({ where: { id } });
+  // ── THE SAME PRECONDITIONS AS SELF-SERVE DELETION ──
+  // This was a bare prisma.user.delete(). Being an admin does not change what
+  // destroying a funded row does to the ledger: the wallet rows cascade, the
+  // LedgerAccount legs do not (ownerId has no FK), and the custody reconciler
+  // then reports a CRITICAL SHORTFALL on every pass forever — which also trips
+  // solvencyBlock() and halts withdrawals platform-wide. See
+  // src/lib/accountDeletion.ts for the full list and why none of it is
+  // ceremony. An admin who needs the account gone settles the balance first.
+  const blocked = await accountDeletionBlocker(id);
+  if (blocked) {
+    return NextResponse.json(
+      { error: blocked.error, detail: blocked.detail },
+      { status: blocked.status }
+    );
+  }
+
+  // Stop live billing BEFORE the row goes, and fail closed if we cannot: a
+  // deleted user with a live Stripe subscription is billed with no DB record
+  // and no cancellation path.
+  try {
+    await cancelLiveStripeBilling(id);
+  } catch (err) {
+    console.error(`[admin/users] Stripe cancel failed for ${id}:`, err);
+    return NextResponse.json(
+      {
+        error: "STRIPE_CANCEL_FAILED",
+        detail:
+          "Could not cancel this account's live Stripe billing, so nothing " +
+          "was deleted. Try again once Stripe is reachable.",
+      },
+      { status: 502 }
+    );
+  }
+
+  // Cascades on Post / Like / Repost / Bookmark / Follow / etc are set up at
+  // the schema level. The prediction relations are onDelete: Restrict and are
+  // cleared inside the same transaction — without that the delete throws.
+  try {
+    await deleteUserWithRestrictRelations(id);
+  } catch (err) {
+    console.error(`[admin/users] delete failed for ${id}:`, err);
+    return NextResponse.json(
+      {
+        error: "DELETE_FAILED",
+        detail:
+          "The database refused the delete. Nothing was removed; the server " +
+          "log has the constraint that blocked it.",
+      },
+      { status: 500 }
+    );
+  }
   return NextResponse.json({ ok: true });
 }

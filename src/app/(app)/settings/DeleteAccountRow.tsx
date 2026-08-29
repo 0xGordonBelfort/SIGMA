@@ -88,7 +88,14 @@ function DeleteAccountModal({
         if (data.error === "CONFIRM_MISMATCH") {
           throw new Error("The handle you typed doesn't match your account.");
         }
-        throw new Error(data.error ?? `Delete failed (${res.status})`);
+        // `detail` first: the refusals that block deletion (a balance still to
+        // withdraw, retained withdrawal history, a settling Vault scan) each
+        // carry a sentence explaining what to do. Falling straight through to
+        // `error` showed the raw code — "LEDGER_BALANCE_NONZERO" — which tells
+        // the user nothing actionable.
+        throw new Error(
+          data.detail ?? data.error ?? `Delete failed (${res.status})`
+        );
       }
       // Account is gone — clear the now-orphaned session cookie and
       // land on the public home page (same flow as the sign-out

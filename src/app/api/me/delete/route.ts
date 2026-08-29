@@ -23,10 +23,13 @@
 //   (d) Response tells the client to sign out and hard-navigate home.
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { userBalances } from "@/lib/ledger/accounts";
+import {
+  accountDeletionBlocker,
+  cancelLiveStripeBilling,
+  deleteUserWithRestrictRelations,
+} from "@/lib/accountDeletion";
 
 const BodySchema = z.object({
   // Must equal the current username — typed confirmation gate.
@@ -49,147 +52,41 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "CONFIRM_MISMATCH" }, { status: 400 });
   }
 
-  // Block deletion while a real-value Vault award is in flight. A PENDING
-  // scan may hold a reserved cNFT mid-delivery; deleting the user cascades
-  // its DiamondVaultScan ledger (reservedAssetId / reservedTxSigs) away and
-  // orphans the asset with no breadcrumb for the reconcile sweeper. Ask the
-  // user to wait — PENDING scans settle or refund within the sweeper window.
-  const pendingScans = await prisma.diamondVaultScan.count({
-    where: { userId: user.id, status: "PENDING" },
-  });
-  if (pendingScans > 0) {
-    return NextResponse.json(
-      { error: "VAULT_SCAN_IN_PROGRESS" },
-      { status: 409 }
-    );
-  }
-
-  // ── THE USD LEDGER MUST BE EMPTY, AND THE CHECK MUST PRECEDE STRIPE ──
-  // LedgerAccount.ownerId has NO foreign key, while Wallet.userId is ON DELETE
-  // CASCADE. So deleting a funded user destroys the deposit-address rows and
-  // leaves the USER_AVAILABLE and EXTERNAL_WORLD legs standing.
-  //
-  // checkCustody (src/lib/ledger/reconcile.ts) builds its address list from
-  // wallet rows, so the funded address stops being read while
-  // LedgerChainCustody still reports the believed amount. The divergence then
-  // exceeds CUSTODY_EPSILON_MICRO_USD on every pass, FOREVER: a CRITICAL
-  // SHORTFALL alarm, /api/ledger/reconcile permanently 503, and the
-  // intent-watcher printing its incident banner. The one alarm that means
-  // "double credit, missed reversal, or theft" is left permanently on for a
-  // benign cause — which is worse than no alarm, because the real one can no
-  // longer be seen.
-  //
-  // Deliberately NOT fixed by zeroing or deleting LedgerAccount rows: that
-  // destroys the audit trail this ledger exists to keep, and this engagement
-  // forbids deleting records besides. The user withdraws first.
-  const balances = await userBalances(user.id);
-  if (balances.available !== 0n || balances.pending !== 0n || balances.locked !== 0n) {
-    return NextResponse.json(
-      {
-        error: "LEDGER_BALANCE_NONZERO",
-        detail:
-          "You still have a balance. Withdraw it first — deleting the account " +
-          "now would leave the funds unreachable.",
-      },
-      { status: 409 }
-    );
-  }
-
-  // ── AND NO WITHDRAWAL ROWS, FOR A CONSTRAINT PRISMA CANNOT SEE ──
-  // Withdrawal.userId carries ON DELETE RESTRICT, but that constraint lives
-  // only in prisma/sql/006-withdrawals.sql:135 — `schema.prisma` declares
-  // Withdrawal.userId as a bare String with no relation. So it is invisible to
-  // Prisma AND to anyone reading the schema to work out which restrict
-  // relations this route has to clear, which is exactly how it was missed.
-  //
-  // The consequence is ordered badly: step (a) below cancels the user's Stripe
-  // subscription IMMEDIATELY (not at period end), then step (b)'s
-  // `DELETE FROM "User"` hits Postgres 23503 and rolls back. The account
-  // survives with its paid subscription destroyed, no refund path, and it fails
-  // identically on every retry. Rows are never deleted anywhere in src/, so a
-  // terminal CONFIRMED withdrawal counts forever.
+  // ── PRECONDITIONS, SHARED WITH THE ADMIN DELETE PATH ──
+  // These used to live inline here and nowhere else, which is exactly how
+  // /api/admin/users/[id] DELETE ended up performing the same destruction with
+  // none of them. src/lib/accountDeletion.ts holds the full reasoning for each:
+  // an in-flight Vault scan orphans a reserved cNFT; a non-zero USD balance
+  // permanently pins the custody reconciler to CRITICAL SHORTFALL (wallet rows
+  // cascade, LedgerAccount legs do not) which in turn halts every withdrawal;
+  // and withdrawal history hits an ON DELETE RESTRICT that exists only in
+  // prisma/sql/006-withdrawals.sql, invisible to Prisma.
   //
   // Checked BEFORE Stripe so billing is never destroyed for a deletion that
-  // cannot succeed.
-  const withdrawalCount = await prisma.withdrawal.count({
-    where: { userId: user.id },
-  });
-  if (withdrawalCount > 0) {
+  // then refuses.
+  const blocked = await accountDeletionBlocker(user.id);
+  if (blocked) {
     return NextResponse.json(
-      {
-        error: "HAS_WITHDRAWALS",
-        detail:
-          "This account has withdrawal history that has to be retained. " +
-          "Contact support to close it.",
-      },
-      { status: 409 }
+      { error: blocked.error, detail: blocked.detail },
+      { status: blocked.status }
     );
   }
 
-  // (a) Stop live Stripe billing first.
-  const stripeSubs = await prisma.subscription.findMany({
-    where: {
-      userId: user.id,
-      method: "STRIPE",
-      externalId: { not: null },
-      status: { in: ["ACTIVE", "GRACE_PERIOD", "PAST_DUE"] },
-    },
-    select: { externalId: true },
-  });
-  const ownedOrgs = await prisma.organization.findMany({
-    where: {
-      ownerId: user.id,
-      stripeSubscriptionId: { not: null },
-      status: { in: ["PENDING_PAYMENT", "ACTIVE", "PAST_DUE"] },
-    },
-    select: { stripeSubscriptionId: true },
-  });
-  const externalIds = [
-    ...stripeSubs.map((s) => s.externalId),
-    ...ownedOrgs.map((o) => o.stripeSubscriptionId),
-  ].filter((x): x is string => !!x);
-
-  if (externalIds.length > 0) {
-    try {
-      // Lazy import: @/lib/stripe throws at module load when
-      // STRIPE_SECRET_KEY is unset, and accounts with no live Stripe
-      // billing must still be deletable in that case.
-      const { stripe } = await import("@/lib/stripe");
-      for (const externalId of externalIds) {
-        try {
-          await stripe.subscriptions.cancel(externalId);
-        } catch (err) {
-          // An already-gone sub is fine — the goal (no future billing)
-          // is met. Anything else aborts the whole deletion.
-          if ((err as { code?: string }).code !== "resource_missing") {
-            throw err;
-          }
-        }
-      }
-    } catch (err) {
-      // Fail closed: if Stripe might still bill this account, nothing
-      // gets deleted.
-      console.error("[me/delete] Stripe cancel failed:", err);
-      return NextResponse.json(
-        { error: "STRIPE_CANCEL_FAILED" },
-        { status: 502 }
-      );
-    }
+  // (a) Stop live Stripe billing first. Fail closed: if Stripe might still
+  // bill this account, nothing gets deleted.
+  try {
+    await cancelLiveStripeBilling(user.id);
+  } catch (err) {
+    console.error("[me/delete] Stripe cancel failed:", err);
+    return NextResponse.json(
+      { error: "STRIPE_CANCEL_FAILED" },
+      { status: 502 }
+    );
   }
 
   // (b) Restrict-relation cleanup + user row, atomically.
   try {
-    await prisma.$transaction([
-      prisma.predictionBet.deleteMany({
-        where: {
-          OR: [{ userId: user.id }, { market: { createdById: user.id } }],
-        },
-      }),
-      prisma.predictionMarket.deleteMany({
-        where: { createdById: user.id },
-      }),
-      prisma.user.delete({ where: { id: user.id } }),
-    ]);
+    await deleteUserWithRestrictRelations(user.id);
   } catch (err) {
     console.error("[me/delete] prisma delete failed:", err);
     return NextResponse.json({ error: "DELETE_FAILED" }, { status: 500 });
