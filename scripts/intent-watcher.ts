@@ -1122,49 +1122,128 @@ async function advance(
         // whole reservation (notional + fee) stayed in USER_LOCKED with no
         // path back and no log line — silent, and on live mainnet money.
         //
-        // The withdrawal sibling already handles exactly this as TX_DROPPED
-        // (see advanceWithdrawals): once the chain head passes
-        // lastValidBlockHeight, an unfound signature cannot land later, so the
-        // bytes are provably dead and the lock is safe to return.
+        // ⚠️ BUT THE ABSENCE OF *THIS* SIGNATURE IS NOT THE ABSENCE OF *OUR*
+        // TRANSACTION, AND THE FIRST VERSION OF THIS BRANCH CONFLATED THEM.
         //
-        // searchTransactionHistory is on above, so "not found" here is a real
-        // absence rather than a short lookback. Failure direction: if the
-        // height read fails we simply retry next tick, which is the previous
-        // behaviour — this can only ever release LESS eagerly than the chain
-        // allows, never more.
-        if (intent.lastValidBlockHeight !== null) {
-          let head: bigint | null = null;
-          try {
-            head = BigInt(await connection.getBlockHeight("confirmed"));
-          } catch (e) {
-            console.warn(
-              `[intents] ${intent.id}: cannot read block height to judge a ` +
-                `missing signature; retrying next tick`, e
-            );
-            return;
-          }
-          if (head > intent.lastValidBlockHeight) {
-            const res = await abandonIntent(
-              intent,
-              ["SOURCE_SUBMITTED"],
-              "FAILED",
-              "SOURCE_TX_DROPPED",
-              undefined,
-              // Height compared right here, and the signature is provably
-              // absent from history — the same proof the withdrawal
-              // TX_DROPPED path relies on.
-              { blockHeightAlreadyChecked: true }
-            );
-            if (res.ok) {
-              console.warn(
-                `[intents] ${intent.id}: source tx ${intent.sourceTxId} never ` +
-                  `landed and its blockhash has expired; lock released`
-              );
-            }
-            return;
-          }
+        // `sourceTxId` is not always something we produced. On the sponsored
+        // path Privy broadcasts and /submit records whatever string the client
+        // reported — that route's own docblock says so, and calls it safe on
+        // the grounds that "recording a signature settles NOTHING... the lock
+        // stays held until it passes". Releasing here on `!s` broke exactly
+        // that promise: sign the quote, broadcast the REAL bytes out-of-band
+        // (tokens deliver), then POST a signature of 64 random bytes. It is
+        // absent from the chain because it never existed, the height passes,
+        // and the full reservation — notional AND fee — came back. Tokens and
+        // balance, both kept, once per order.
+        //
+        // The withdrawal sibling this was copied from does not have that hole:
+        // a Solana Withdrawal.txId can only be sendRawTransaction's return
+        // value or a signature the landed scan itself found, because that
+        // route accepts no client-supplied Solana signature at all. The proof
+        // does not transfer, so it is re-established here directly.
+        //
+        // So the reported signature is only the TRIGGER. The proof is the same
+        // one sweepAbandoned uses: re-derive the message hash of each recent
+        // transaction in the user's own wallet history and ask whether OUR
+        // bytes are there under any signature. Only an affirmative, complete
+        // scan that found nothing releases the lock.
+        //
+        // Note the read order. The height is fetched BEFORE the scan, so the
+        // deadline is proven first and absence is sampled after it — reversed,
+        // a transaction landing in the last valid slot between the two reads
+        // would be judged dead.
+        if (intent.lastValidBlockHeight === null) return; // no deadline to judge by
+        let head: bigint | null = null;
+        try {
+          head = BigInt(await connection.getBlockHeight("confirmed"));
+        } catch (e) {
+          console.warn(
+            `[intents] ${intent.id}: cannot read block height to judge a ` +
+              `missing signature; retrying next tick`, e
+          );
+          return;
         }
-        return; // still landable, or no deadline to judge it by — retry
+        if (head <= intent.lastValidBlockHeight) return; // still landable
+
+        if (!intent.builtMessageHash) {
+          // Nothing to identify our transaction by, so absence can never be
+          // shown. Hold the lock and escalate — the same call the reverted
+          // branch below makes for the same reason.
+          await prisma.crossChainIntent.updateMany({
+            where: { id: intent.id, state: "SOURCE_SUBMITTED" },
+            data: { state: "NEEDS_REVIEW", failureCode: "NO_BUILT_HASH_TO_BIND" },
+          });
+          console.error(
+            `[intents] ${intent.id}: reported signature is absent from the ` +
+              `chain but the row has no builtMessageHash to prove OUR bytes ` +
+              `never landed. Lock held; needs review.`
+          );
+          return;
+        }
+
+        const senders = await prisma.wallet.findMany({
+          where: { userId: intent.userId, caip2: intent.sellCaip2 },
+          select: { address: true },
+        });
+        let landed;
+        try {
+          landed = await findLandedByMessageHash(
+            connection,
+            senders.map((s) => s.address),
+            intent.builtMessageHash,
+            intent.createdAt
+          );
+        } catch (e) {
+          if (e instanceof LandedScanUnavailable) {
+            console.warn(
+              `[intents] ${intent.id}: reported signature is absent, but the ` +
+                `chain could not be scanned for our built transaction; ` +
+                `deferring rather than releasing`, e
+            );
+            return;
+          }
+          throw e;
+        }
+        if (landed) {
+          // Our bytes DID land — under a signature other than the one reported.
+          // Correct the record and return: next tick the existing success and
+          // reverted branches take over, and each re-derives the hash itself,
+          // so this only replaces an unverified claim with a proven signature.
+          // Deliberately NOT released either way: a success means custody moved
+          // and a revert is the refund path's business, not this one's.
+          await prisma.crossChainIntent.updateMany({
+            where: { id: intent.id, state: "SOURCE_SUBMITTED" },
+            data: { sourceTxId: landed.signature },
+          });
+          console.warn(
+            `[intents] ${intent.id}: reported signature ${intent.sourceTxId} ` +
+              `is not on chain, but OUR transaction landed as ` +
+              `${landed.signature} (failed=${landed.failed}). Rebound; the ` +
+              `lock was NOT released.`
+          );
+          return;
+        }
+
+        // Complete scan, our message hash nowhere in the sender's history, and
+        // the blockhash is dead. The bytes provably never landed.
+        const res = await abandonIntent(
+          intent,
+          ["SOURCE_SUBMITTED"],
+          "FAILED",
+          "SOURCE_TX_DROPPED",
+          undefined,
+          // Both halves of the contract are satisfied above: the head was
+          // compared for this row, and the sender's history was scanned for a
+          // landed source tx. Neither alone would be enough.
+          { blockHeightAlreadyChecked: true }
+        );
+        if (res.ok) {
+          console.warn(
+            `[intents] ${intent.id}: source transaction never landed and its ` +
+              `blockhash has expired; lock released`
+          );
+        }
+        return;
       }
       if (s.err) {
         // ══════════════════════════════════════════════════════════════════

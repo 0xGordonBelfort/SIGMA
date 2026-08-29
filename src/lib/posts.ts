@@ -35,6 +35,7 @@ import {
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { resolvePostGates } from "@/lib/creatorSubs";
+import { isGatedRoom, resolveEntitledReplays } from "@/lib/streams/replayAccess";
 
 /** Attribution for a feed entry that surfaced via someone's repost —
  *  drives the "X reposted" line above the card. */
@@ -310,6 +311,12 @@ export async function shapePosts(
       })
     : [];
   const streamById = new Map(streams.map((s) => [s.id, s]));
+
+  // Which gated rooms' replays THIS viewer is actually entitled to. Two
+  // batched queries for the whole page, none at all when no linked room is
+  // gated. See src/lib/streams/replayAccess.ts for what it can and cannot
+  // answer — token gates are not resolvable at list scale and stay withheld.
+  const entitledReplays = await resolveEntitledReplays(me?.id ?? null, streams);
 
   // For each LIVE stream, ask LiveKit who's currently in the room so we can
   // render the listener count + a stacked avatar group on the timeline card.
@@ -619,14 +626,21 @@ export async function shapePosts(
             // perversely: the entitled audience lost the replay on the
             // directory while everyone else kept it here.
             //
-            // Flag check for the same reason the directory uses one — the real
-            // gate costs a token-balance RPC per row, and this shapes every
-            // post in a feed page. An entitled viewer watches the replay from
-            // the room itself.
+            // ⚠️ THE FIRST VERSION OF THIS GATE WAS FLAGS-ONLY, AND THE
+            // COMMENT HERE CLAIMED "an entitled viewer watches the replay from
+            // the room itself". THAT SURFACE DOES NOT EXIST — no component
+            // under src/components/stream renders a VOD player and
+            // loadStreamRoomData never reads recordingUrl — so the gate went
+            // from leaking the replay to everyone straight to withholding it
+            // from everyone, the paying subscribers included, and the Σ Clip
+            // button with it.
+            //
+            // So the entitlement is resolved for real, page-batched, above.
+            // Still withheld from genuine holders of a TOKEN-gated room: that
+            // one needs a wallet RPC per row, which does not belong in a feed
+            // render. Stated as a gap, not papered over — see replayAccess.ts.
             recordingUrl:
-              linkedStream.requestAccessRequired ||
-              linkedStream.subscriberGateEnabled ||
-              linkedStream.tokenGateEnabled
+              isGatedRoom(linkedStream) && !entitledReplays.has(linkedStream.id)
                 ? null
                 : linkedStream.recordingUrl,
             recordingEnabled: linkedStream.recordingEnabled,

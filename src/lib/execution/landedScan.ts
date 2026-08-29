@@ -123,9 +123,24 @@ export async function findLandedByMessageHash(
   builtMessageHash: string,
   notBefore: Date
 ): Promise<LandedMatch | null> {
-  if (owners.length === 0 || !builtMessageHash) return null;
+  // ── AN EMPTY OWNER LIST IS NOT A SCAN THAT FOUND NOTHING ──
+  // This used to `return null` here, which every caller reads as "provably
+  // absent" and answers by releasing the lock. All three callers build `owners`
+  // from `prisma.wallet.findMany({ userId, caip2 })`, so a user whose wallet row
+  // for that chain is missing produced a confident absence from zero RPC calls —
+  // the one input under which this function cannot have looked at anything.
+  // Same conclusion when every address is unparseable below. Failure direction:
+  // throwing strands the row (visible to checkStuckOperations) instead of
+  // handing back a balance whose funds may have left custody.
+  if (!builtMessageHash) {
+    throw new LandedScanUnavailable("no builtMessageHash to identify ours by");
+  }
+  if (owners.length === 0) {
+    throw new LandedScanUnavailable("no candidate sender addresses to scan");
+  }
   const floorMs = notBefore.getTime() - CLOCK_SLACK_MS;
 
+  let scannedAny = false;
   for (const owner of owners) {
     let key: PublicKey;
     try {
@@ -135,6 +150,7 @@ export async function findLandedByMessageHash(
       // here — skip rather than fail the whole check.
       continue;
     }
+    scannedAny = true;
 
     // Walk pages newest-first until we are provably older than the row.
     let before: string | undefined;
@@ -210,5 +226,11 @@ export async function findLandedByMessageHash(
     }
   }
 
+  if (!scannedAny) {
+    throw new LandedScanUnavailable(
+      `none of the ${owners.length} candidate address(es) is a Solana address; ` +
+        `nothing was scanned, so absence is unproven`
+    );
+  }
   return null;
 }

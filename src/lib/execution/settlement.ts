@@ -564,14 +564,20 @@ export const abandonIntent = async (
   toState: IntentState,
   failureCode: string,
   db?: Db,
-  /** Set by a caller that has ALREADY compared the chain head for this row —
-   *  today only the sweeper, which checks in bulk against one fetched head. */
+  /** Set by a caller that has ALREADY compared the chain head for this row AND
+   *  scanned for a landed source tx. Two watcher paths qualify: sweepAbandoned
+   *  (SIGNING, bulk head) and the SOURCE_TX_DROPPED branch of advance(). */
   opts?: { blockHeightAlreadyChecked?: boolean }
 ): Promise<ResolveOutcome> => {
-  // The sweeper sets blockHeightAlreadyChecked AFTER comparing the batch head
-  // AND scanning the sender's history for a landed source tx. Any other caller
-  // is a request handler with neither, so it may only release an intent that
-  // never had a transaction built — see requestPathMayRelease.
+  // ⚠️ THE FLAG NAMES ONLY HALF OF WHAT IT ASSERTS, AND THE HALF IT OMITS IS
+  // THE ONE THAT COSTS MONEY. A caller may set it only after comparing the
+  // chain head for this row AND scanning the sender's history for a source tx
+  // that already landed. The height proves the future; the scan proves the
+  // past. Setting it on the height alone is how SOURCE_TX_DROPPED shipped a
+  // release that a client could trigger with a signature it invented.
+  //
+  // Any other caller is a request handler with neither, so it may only release
+  // an intent that never had a transaction built — see requestPathMayRelease.
   if (!opts?.blockHeightAlreadyChecked && !requestPathMayRelease(i)) {
     return { ok: false, reason: "STILL_LANDABLE" };
   }

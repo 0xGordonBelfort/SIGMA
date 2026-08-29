@@ -23,6 +23,11 @@ import {
   demoRoomTitle,
 } from "@/components/launchpad/liveSpaces";
 import { getBadgesForUsers } from "@/lib/badges";
+import {
+  isGatedRoom,
+  resolveEntitledReplays,
+  type ReplayGateRoom,
+} from "@/lib/streams/replayAccess";
 import type { StreamTokenRole } from "@prisma/client";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import type {
@@ -80,25 +85,23 @@ const LISTENER_SAMPLE_CAP = 5;
 type LiveRow = Awaited<ReturnType<typeof fetchLive>>[number];
 
 /**
- * Does this room restrict who may watch it?
+ * "Is this room gated, and if so may THIS viewer play it?"
  *
- * Any of the three gates the app enforces elsewhere — request-access, the
- * subscriber gate, or the token gate. Deliberately reads the FLAGS rather than
- * calling checkStreamAccess: the real gate costs a token-balance RPC per room
- * per viewer, and this module builds every card on the directory page. The
- * flags need no session and no network, and for a gated room the answer is the
- * same either way — an entitled viewer gets the playback URL from
- * GET /api/streams/[id], which runs the real gate.
+ * ⚠️ THE FLAGS ALONE ARE NOT THE ANSWER, THOUGH THIS MODULE ONCE SAID THEY
+ * WERE. The removed comment here justified a flags-only check by claiming "an
+ * entitled viewer gets the playback URL from GET /api/streams/[id], which runs
+ * the real gate". That route does run the real gate and does return the URL —
+ * and no client in the app plays it (`contentGated` has no consumer, and no
+ * component under src/components/stream renders a VOD player). So the paying
+ * audience of a gated room lost the stream AND the replay on the one surface
+ * that shows them, while the leak the flag check closed was real.
+ *
+ * The gate therefore stays, and entitlement is resolved for real — batched for
+ * the whole page, no per-room RPC. See src/lib/streams/replayAccess.ts, which
+ * also states the one case it cannot answer at this scale (token gates).
  */
-function isGatedRoom(s: {
-  requestAccessRequired?: boolean | null;
-  subscriberGateEnabled?: boolean | null;
-  tokenGateEnabled?: boolean | null;
-}): boolean {
-  return Boolean(
-    s.requestAccessRequired || s.subscriberGateEnabled || s.tokenGateEnabled
-  );
-}
+const playable = (s: ReplayGateRoom, entitled: Set<string>): boolean =>
+  !isGatedRoom(s) || entitled.has(s.id);
 
 function fetchLive() {
   return prisma.stream.findMany({
@@ -361,7 +364,8 @@ function toLiveCard(
   mintByStream: Map<string, string>,
   tokenByMint: Map<string, LiveStreamToken>,
   badgeMap: Map<string, UserBadge[]>,
-  engagement: Map<string, { hearts: number; diamonds: number }>
+  engagement: Map<string, { hearts: number; diamonds: number }>,
+  entitled: Set<string>
 ): LiveStreamCardVM {
   const host = s.hosts[0]?.user ?? s.creator;
   const mint = mintByStream.get(s.id);
@@ -407,11 +411,10 @@ function toLiveCard(
     // SUBSCRIBER_ONLY — was playing for free in the directory, and the .m3u8 is
     // an unsigned public CDN path readable straight out of the payload.
     //
-    // Flag check, not checkStreamAccess, for the same reason the list route
-    // gives: the real gate costs a token-balance RPC per room per viewer, and
-    // this renders every room on the page. An entitled viewer still gets the
-    // URL from the by-id route, which does run the real gate.
-    videoUrl: isGatedRoom(s) ? undefined : s.hlsUrl ?? undefined,
+    // Entitlement is resolved for real (page-batched) rather than assumed away
+    // — see `playable`. Holders of a TOKEN-gated room are the one case still
+    // withheld here, because that answer costs a wallet RPC per room.
+    videoUrl: playable(s, entitled) ? s.hlsUrl ?? undefined : undefined,
     // Still video frame for VIDEO cards (else the cover graphic).
     thumbnailUrl: s.thumbnailUrl ?? null,
   };
@@ -747,7 +750,10 @@ function demoReplayCards(): ReplayCardVM[] {
   });
 }
 
-export async function getLivePageData(): Promise<LivePageData> {
+export async function getLivePageData(
+  /** Who is looking. Null = signed out, which is entitled to nothing gated. */
+  viewerId: string | null = null
+): Promise<LivePageData> {
   const [liveResult, recordingsResult] = await Promise.allSettled([
     fetchLive(),
     fetchRecordings(),
@@ -795,10 +801,25 @@ export async function getLivePageData(): Promise<LivePageData> {
   // the guard means ~0 writes once peaks stabilize).
   await capturePeaks(liveRows, listeners);
 
+  // Which gated rooms on this page THIS viewer may actually play. At most two
+  // batched queries, and none when the page has no gated room.
+  const entitled = await resolveEntitledReplays(viewerId, [
+    ...liveRows,
+    ...recordingRows,
+  ]);
+
   const rawLiveCards: LiveStreamCardVM[] = [
     ...demoLiveCards(),
     ...liveRows.map((s) =>
-      toLiveCard(s, listeners, tokens.mintByStream, tokens.tokenByMint, badgeMap, engagement)
+      toLiveCard(
+        s,
+        listeners,
+        tokens.mintByStream,
+        tokens.tokenByMint,
+        badgeMap,
+        engagement,
+        entitled
+      )
     ),
   ];
 
@@ -834,10 +855,10 @@ export async function getLivePageData(): Promise<LivePageData> {
           avatarUrl: host.avatarUrl ?? null,
           badges: badgeMap.get(host.id),
         },
-        // Gated rooms keep their replay private too — the finished recording
-        // of a subscriber-only space is the same paid content as the live
-        // stream. See isGatedRoom.
-        recordingUrl: isGatedRoom(s) ? null : s.recordingUrl ?? null,
+        // A gated room's replay is the same paid content as its live stream, so
+        // it is withheld from everyone the gate excludes — and served to the
+        // subscribers, approved viewers and hosts it does not. See `playable`.
+        recordingUrl: playable(s, entitled) ? s.recordingUrl ?? null : null,
         thumbnailUrl: s.thumbnailUrl ?? null,
         mode: s.mode,
         // Recording length for the clip editor's scrub bar (endedAt − startedAt).
@@ -883,7 +904,7 @@ export async function getLivePageData(): Promise<LivePageData> {
         token: null,
         showTradingViewDefault: false,
         isBridge: false,
-        videoUrl: isGatedRoom(s) ? undefined : s.recordingUrl ?? undefined,
+        videoUrl: playable(s, entitled) ? s.recordingUrl ?? undefined : undefined,
         thumbnailUrl: s.thumbnailUrl ?? null,
         isLive: false,
       };
