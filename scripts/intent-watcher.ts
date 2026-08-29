@@ -252,6 +252,330 @@ async function maybeReconcile() {
 /* ───────────────────────────── withdrawals ─────────────────────────────── */
 
 /**
+ * Did THIS withdrawal's ERC20 transfer actually land on chain?
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ *  ONE SCAN, TWO CALLERS — BECAUSE THE ASYMMETRY WAS THE BUG.
+ * ══════════════════════════════════════════════════════════════════════════
+ * This was inline in the SIGNING sweep only. The SUBMITTED confirm path had
+ * no equivalent, so its revert branch released a lock on the strength of four
+ * fields (to, calldata, value, sender) that are IDENTICAL for any two
+ * withdrawals of the same (chain, destination, amount) — and identical for a
+ * deliberately under-gassed decoy the user authors themselves. Reporting that
+ * decoy's hash returned the balance in full while the real transfer, already
+ * broadcast, had taken the USDC.
+ *
+ * A revert proves that ONE HASH moved nothing. It does not prove the
+ * withdrawal's value stayed. Only this scan answers that, so both callers run
+ * it before releasing.
+ *
+ * It reads Transfer LOGS, which the EVM emits only for transfers that
+ * SUCCEEDED — a reverted call produces none. So a `found` here is always real
+ * value that left, never the decoy being asked about.
+ *
+ * Failure direction: anything that cannot be proven returns `unprovable` and
+ * the caller DEFERS. Saying "nothing landed" after a scan that could not read
+ * the chain is the conclusion that hands back money which already left.
+ */
+type EvmScanResult =
+  | { kind: "found"; hash: `0x${string}` }
+  | { kind: "none" }
+  | { kind: "unprovable" };
+
+async function findLandedEvmTransfer(
+  client: ReturnType<typeof createPublicClient>,
+  w: {
+    id: string;
+    userId: string;
+    caip2: string;
+    asset: string;
+    destination: string;
+    amountRaw: bigint;
+    createdAt: Date;
+  },
+  chain: SigmaChain
+): Promise<EvmScanResult> {
+  let landed: `0x${string}` | null = null;
+  try {
+        const latest = await client.getBlockNumber();
+
+        // ── THE WINDOW IS ANCHORED TO THE ROW, NOT TO CHAIN HEAD ──
+        // A flat `latest - 2000` was justified by the 90s signing window but
+        // measured from the head AT SCAN TIME, and nothing bounds how long a
+        // SIGNING row waits to be scanned (no age filter, take: 200, every
+        // RPC error defers, and the sidecar dies with the laptop). Measured
+        // live, 2000 blocks on Robinhood Chain is 201 SECONDS — of which up
+        // to 90 are gone before the row is even eligible. One sleep, one
+        // sidecar restart or a two-minute RPC blip and a transfer that DID
+        // land falls outside the window; the sweep then takes the "nothing
+        // was broadcast" branch and credits the user back money that has
+        // already left the chain.
+        //
+        // Block time is MEASURED rather than assumed — no per-chain constant
+        // to drift — but a measurement is a STARTING POINT, not a proof of
+        // coverage; the timestamp check below is what actually bounds the
+        // window. The range is paged, because the HyperEVM public
+        // endpoint caps filtered eth_getLogs at 1,000 blocks (documented at
+        // evmRpc.ts:81). Asking for 2,000 there threw
+        // "query exceeds max block range 1000" on EVERY sweep, a JSON-RPC
+        // error viem never retries, so those rows deferred forever and their
+        // locks were never released at all.
+        const REF_SPAN = 500n;
+        const refNumber = latest > REF_SPAN ? latest - REF_SPAN : 0n;
+        const [headBlock, refBlock] = await Promise.all([
+          client.getBlock({ blockNumber: latest }),
+          client.getBlock({ blockNumber: refNumber }),
+        ]);
+        const spanBlocks = latest - refNumber;
+        const spanSec = Number(headBlock.timestamp - refBlock.timestamp);
+        const secPerBlock =
+          spanBlocks > 0n && spanSec > 0 ? spanSec / Number(spanBlocks) : 1;
+        const elapsedSec = Math.max(
+          0,
+          (Date.now() - w.createdAt.getTime()) / 1000
+        );
+        // ══════════════════════════════════════════════════════════════
+        //  THE RATE IS A GUESS. THE BLOCK TIMESTAMP IS A FACT.
+        // ══════════════════════════════════════════════════════════════
+        // secPerBlock is measured over the last 500 blocks, and those 500
+        // blocks are not this row's lifetime. When the recent sample is
+        // SLOWER than the chain was while the row waited — a congestion
+        // spike, a halted-then-resumed sequencer, or the `: 1` fallback
+        // above landing on a ~0.1s/block chain — `elapsedSec / secPerBlock`
+        // UNDER-counts the blocks that elapsed, fromBlock lands INSIDE the
+        // row's lifetime, and the scan misses the transfer it exists to
+        // find. The sweep then takes the "nothing was broadcast" branch and
+        // passes provenDead:true, which is the ONE flag that bypasses the
+        // gate in releaseWithdrawal() — and that gate now refuses EVERY
+        // release it cannot prove (see withdrawalStillLandable), so this
+        // scan is the whole protection. An under-covering window therefore hands
+        // the balance back for USDC that already left: the double-spend this
+        // block exists to prevent, reached through the block itself.
+        //
+        // +120 blocks of margin does not close it. The shortfall scales with
+        // the row's age; the margin is a constant.
+        //
+        // So the rate only PROPOSES a starting point. Coverage is PROVEN by
+        // reading fromBlock's own timestamp and requiring it to predate the
+        // row, doubling back until it does. One extra getBlock in the common
+        // case (a 2s/block chain covers a 200s-old row on the first try);
+        // more only when the rate lied, which is exactly when it matters.
+        const PAGE_BLOCKS = 900n;
+        const MAX_PAGES = 24;
+        // The scan range is INCLUSIVE of both ends, so a span of N blocks is
+        // N+1 blocks and needs ceil((N+1)/PAGE_BLOCKS) pages. 21,599 is the
+        // largest span that still fits in MAX_PAGES pages — writing
+        // PAGE_BLOCKS * MAX_PAGES here spans one block too many and trips the
+        // page belt below on every scan that reaches the ceiling.
+        const MAX_SCAN_BLOCKS = PAGE_BLOCKS * BigInt(MAX_PAGES) - 1n;
+        let blocksBack = BigInt(Math.ceil(elapsedSec / secPerBlock) + 120);
+        if (blocksBack > MAX_SCAN_BLOCKS) blocksBack = MAX_SCAN_BLOCKS;
+        let fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
+        // Three clocks meet here: w.createdAt is the DATABASE clock
+        // (@default(now())), Date.now() above is this host's, and the block
+        // timestamp is the chain's. Require the window to start a further
+        // 120s before createdAt so a modest skew cannot shave the beginning
+        // of the row's lifetime off the scan. This only ever widens the
+        // window; the candidate filter further down deliberately does NOT
+        // get the same slack — read the note there before "fixing" the
+        // asymmetry.
+        const CLOCK_SKEW_SEC = 120n;
+        const coverBeforeSec =
+          BigInt(Math.floor(w.createdAt.getTime() / 1000)) - CLOCK_SKEW_SEC;
+        let covered = fromBlock === 0n; // genesis predates every row
+        // Bounded by construction: the first estimate is >= 120 blocks and
+        // each miss doubles, so the 21,599 ceiling is reached in ~8 hops. The
+        // hop cap is structural insurance — no future edit to the clamp can
+        // spin here, and running out of hops falls through to the same DEFER.
+        for (let hop = 0; hop < 16 && !covered; hop++) {
+          const startBlock = await client.getBlock({ blockNumber: fromBlock });
+          if (startBlock.timestamp <= coverBeforeSec) {
+            covered = true;
+            break;
+          }
+          if (blocksBack >= MAX_SCAN_BLOCKS) break; // page budget exhausted
+          blocksBack *= 2n;
+          if (blocksBack > MAX_SCAN_BLOCKS) blocksBack = MAX_SCAN_BLOCKS;
+          fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
+          covered = fromBlock === 0n;
+        }
+        // DEFER rather than release on an incomplete scan. Saying "no
+        // transfer found" after a window that does not reach back to the row
+        // is exactly the conclusion that hands back money which already left.
+        // FAILURE DIRECTION, DELIBERATELY CHOSEN: firing wrongly costs the
+        // user a lock held longer (and an ops log line); failing to fire
+        // costs the ledger a real double-spend. On a ~0.1s/block chain the
+        // 21,599-block ceiling is ~36 minutes, so a row abandoned longer than
+        // that will sit here permanently and needs an operator — which is the
+        // same trade the page cap already made, now made honestly.
+        if (!covered) {
+          console.warn(
+            `[withdrawals] ${w.id}: cannot prove a scan window covering its ` +
+              `lifetime on ${chain} within ${MAX_PAGES} log pages ` +
+              `(${MAX_SCAN_BLOCKS} blocks back is still newer than the row); ` +
+              `deferring rather than releasing on an incomplete scan. Needs ` +
+              `ops if this persists.`
+          );
+          return { kind: "unprovable" };
+        }
+        // Belt to the proof's braces: MAX_SCAN_BLOCKS is what bounds the loop
+        // above, so this can only fire if someone tunes one constant and not
+        // the other.
+        // PAGE_BLOCKS is the page SIZE, so a page spans
+        // [start, start + PAGE_BLOCKS - 1] — 900 blocks exactly. Writing it
+        // as `start + PAGE_BLOCKS` spans 901, which still clears the
+        // documented 1,000 cap but is the kind of off-by-one that stops
+        // clearing it the moment someone tunes the constant. (Caught by
+        // asserting page sizes rather than eyeballing the loop.)
+        const pages = Number((latest - fromBlock) / PAGE_BLOCKS) + 1;
+        if (pages > MAX_PAGES) {
+          console.warn(
+            `[withdrawals] ${w.id}: would need ${pages} log pages to cover ` +
+              `its lifetime on ${chain}; deferring rather than releasing on an ` +
+              `incomplete scan. Needs ops if this persists.`
+          );
+          return { kind: "unprovable" };
+        }
+
+        // ── THE SENDER MUST BE THIS USER'S OWN WALLET ──
+        // Matching on (asset, to, value) alone adopts ANY transfer of the
+        // right size to the right address — including one sent by a
+        // completely unrelated party, which is not evidence that OUR
+        // withdrawal was broadcast. Constraining `from` to the user's own
+        // wallets on this chain makes the log specific to them.
+        //
+        // Read straight from the Wallet table rather than resolveWallet:
+        // src/lib/wallets/resolve.ts keeps `server-only`, which throws
+        // outside a React Server Component and would kill this sidecar at
+        // startup (the same trap router.ts documents at its top).
+        const wallets = await prisma.wallet.findMany({
+          where: { userId: w.userId, caip2: w.caip2 },
+          select: { address: true },
+        });
+        if (wallets.length === 0) {
+          console.warn(
+            `[withdrawals] ${w.id}: no wallet on ${w.caip2} for its owner; ` +
+              `cannot identify a broadcast transfer, deferring rather than releasing`
+          );
+          return { kind: "unprovable" };
+        }
+        const senders = new Set(wallets.map((x) => x.address.toLowerCase()));
+
+        const transferEvent = {
+          type: "event",
+          name: "Transfer",
+          inputs: [
+            { name: "from", type: "address", indexed: true },
+            { name: "to", type: "address", indexed: true },
+            { name: "value", type: "uint256", indexed: false },
+          ],
+        } as const;
+        // Paged under the smallest documented cap. Seeded from the first
+        // call and concatenated so the element type — and its decoded
+        // `args` — is INFERRED; a hand-written Log<> annotation erases the
+        // event typing and loses args entirely.
+        const pageAt = (from: bigint, to: bigint) =>
+          client.getLogs({
+            address: w.asset as `0x${string}`,
+            event: transferEvent,
+            args: { to: w.destination as `0x${string}` },
+            fromBlock: from,
+            toBlock: to,
+          });
+        const lastOf = (start: bigint) => {
+          const end = start + PAGE_BLOCKS - 1n;
+          return end > latest ? latest : end;
+        };
+        let logs = await pageAt(fromBlock, lastOf(fromBlock));
+        for (
+          let start = fromBlock + PAGE_BLOCKS;
+          start <= latest;
+          start += PAGE_BLOCKS
+        ) {
+          logs = logs.concat(await pageAt(start, lastOf(start)));
+        }
+        const candidates = logs.filter(
+          (l) =>
+            l.args?.value === w.amountRaw &&
+            typeof l.args?.from === "string" &&
+            senders.has((l.args.from as string).toLowerCase())
+        );
+
+        // ── AND IT MUST HAVE HAPPENED AFTER THIS WITHDRAWAL EXISTED ──
+        //
+        // ── NO CLOCK_SKEW_SEC SLACK HERE, AND THAT IS THE POINT ──
+        // The scan WINDOW above widens by 120s for clock skew; this
+        // comparison does not, and the Solana sibling is not a precedent for
+        // adding it. landedScan.ts can afford CLOCK_SLACK_MS because it
+        // identifies its match by the sha256 of the message we built, which
+        // no other transaction carries — slack there only widens how far
+        // back it reads. Here the timestamp IS the identifier, so 120s of
+        // slack would let a PREVIOUS withdrawal of the same (chain,
+        // destination, amount) whose row never recorded a txId be adopted as
+        // this one's; the already-claimed check below only catches the case
+        // where that row DID record it.
+        //
+        // The cost of the choice, stated rather than implied: a transfer
+        // that IS ours but whose block timestamp precedes createdAt — this
+        // host's/the DB's clock running ahead of the chain's by more than
+        // the sign-and-broadcast delay — is skipped, `landed` stays null,
+        // and the release below runs with provenDead:true. That is the
+        // double-spend direction. If it ever fires in anger the answer is a
+        // tighter identifier (record the tx hash at broadcast), never slack
+        // on the only discriminator this scan has.
+        // EVM payloads for the same (chain, destination, amount) are
+        // byte-identical, so a PREVIOUS withdrawal's transfer looks exactly
+        // like this one's. The block timestamp is the only thing that
+        // separates them. Read only when there is a candidate (rare), so
+        // this costs nothing on the common empty path — and no invented
+        // per-chain block-time constant is involved.
+        // ── AND A TRANSFER A SIBLING ALREADY OWNS IS NOT A CANDIDATE ──
+        // The ownership check used to sit AFTER this loop and `continue` the
+        // whole withdrawal, which turned a duplicate into a permanent hang.
+        // The client's idempotency key buckets on 10s (useWithdraw.ts), so a
+        // retry 10s later opens a SECOND row with the same chain, destination
+        // and amount — byte-identical calldata, indistinguishable transfers.
+        // Whichever row settled recorded the hash; the other one found that
+        // hash, saw it was taken, gave up, and did so again on every tick
+        // forever. Nothing else selects SIGNING (the request path refuses all
+        // EVM rows, and checkStuckOperations counts SUBMITTED, not SIGNING),
+        // so the user's dollars sat in USER_LOCKED with no path back and no
+        // alarm — trial balance and per-chain custody both stay correct,
+        // because the settled sibling booked the only real EXTERNAL_WORLD leg.
+        //
+        // Skipping instead of surrendering is what the enumeration is for: if
+        // the user really did broadcast twice there are two transfers here,
+        // and this row takes the one its sibling did not. If every candidate
+        // is spoken for, then every transfer on chain is already accounted to
+        // some withdrawal, this row's value never left, and the release below
+        // is correct rather than a double-spend.
+        for (const cand of candidates) {
+          const blk = await client.getBlock({ blockNumber: cand.blockNumber });
+          if (Number(blk.timestamp) * 1000 < w.createdAt.getTime()) continue;
+          const owner = await prisma.withdrawal.findFirst({
+            where: { txId: cand.transactionHash, id: { not: w.id } },
+            select: { id: true },
+          });
+          if (owner) {
+            console.warn(
+              `[withdrawals] ${w.id}: transfer ${cand.transactionHash} is ` +
+                `already claimed by withdrawal ${owner.id}; trying the next ` +
+                `candidate rather than deferring this row forever.`
+            );
+            continue;
+          }
+          landed = cand.transactionHash;
+          break;
+        }
+  } catch (e) {
+    // An RPC that cannot answer is NOT evidence of absence. Defer.
+    console.warn(`[withdrawals] ${w.id}: cannot scan ${chain} for a landed transfer; deferring`, e);
+    return { kind: "unprovable" };
+  }
+  return landed ? { kind: "found", hash: landed } : { kind: "none" };
+}
+
+/**
  * Drive withdrawals to a terminal state.
  *
  *   SIGNING   → EXPIRED   (never signed; give the balance back)
@@ -268,6 +592,11 @@ async function advanceWithdrawals(connection: Connection) {
   // ── (1) Sweep the unsigned ──
   const stale = await prisma.withdrawal.findMany({
     where: { state: "SIGNING", quoteExpiresAt: { lt: new Date() } },
+    // Oldest first, like the SUBMITTED pass below. With two sibling rows for
+    // the same (chain, destination, amount) the scan cannot tell their
+    // transfers apart, so the row that has waited longest should get first
+    // claim rather than whichever order Postgres happened to return.
+    orderBy: { createdAt: "asc" },
     take: BATCH,
   });
 
@@ -303,268 +632,17 @@ async function advanceWithdrawals(connection: Connection) {
           continue;
         }
         const client = createPublicClient({ transport: http(evmRpcUrl(chain)) });
-        let landed: `0x${string}` | null = null;
-        try {
-          const latest = await client.getBlockNumber();
-
-          // ── THE WINDOW IS ANCHORED TO THE ROW, NOT TO CHAIN HEAD ──
-          // A flat `latest - 2000` was justified by the 90s signing window but
-          // measured from the head AT SCAN TIME, and nothing bounds how long a
-          // SIGNING row waits to be scanned (no age filter, take: 200, every
-          // RPC error defers, and the sidecar dies with the laptop). Measured
-          // live, 2000 blocks on Robinhood Chain is 201 SECONDS — of which up
-          // to 90 are gone before the row is even eligible. One sleep, one
-          // sidecar restart or a two-minute RPC blip and a transfer that DID
-          // land falls outside the window; the sweep then takes the "nothing
-          // was broadcast" branch and credits the user back money that has
-          // already left the chain.
-          //
-          // Block time is MEASURED rather than assumed — no per-chain constant
-          // to drift — but a measurement is a STARTING POINT, not a proof of
-          // coverage; the timestamp check below is what actually bounds the
-          // window. The range is paged, because the HyperEVM public
-          // endpoint caps filtered eth_getLogs at 1,000 blocks (documented at
-          // evmRpc.ts:81). Asking for 2,000 there threw
-          // "query exceeds max block range 1000" on EVERY sweep, a JSON-RPC
-          // error viem never retries, so those rows deferred forever and their
-          // locks were never released at all.
-          const REF_SPAN = 500n;
-          const refNumber = latest > REF_SPAN ? latest - REF_SPAN : 0n;
-          const [headBlock, refBlock] = await Promise.all([
-            client.getBlock({ blockNumber: latest }),
-            client.getBlock({ blockNumber: refNumber }),
-          ]);
-          const spanBlocks = latest - refNumber;
-          const spanSec = Number(headBlock.timestamp - refBlock.timestamp);
-          const secPerBlock =
-            spanBlocks > 0n && spanSec > 0 ? spanSec / Number(spanBlocks) : 1;
-          const elapsedSec = Math.max(
-            0,
-            (Date.now() - w.createdAt.getTime()) / 1000
-          );
-          // ══════════════════════════════════════════════════════════════
-          //  THE RATE IS A GUESS. THE BLOCK TIMESTAMP IS A FACT.
-          // ══════════════════════════════════════════════════════════════
-          // secPerBlock is measured over the last 500 blocks, and those 500
-          // blocks are not this row's lifetime. When the recent sample is
-          // SLOWER than the chain was while the row waited — a congestion
-          // spike, a halted-then-resumed sequencer, or the `: 1` fallback
-          // above landing on a ~0.1s/block chain — `elapsedSec / secPerBlock`
-          // UNDER-counts the blocks that elapsed, fromBlock lands INSIDE the
-          // row's lifetime, and the scan misses the transfer it exists to
-          // find. The sweep then takes the "nothing was broadcast" branch and
-          // passes provenDead:true, which is the ONE flag that bypasses the
-          // gate in releaseWithdrawal() — and that gate now refuses EVERY
-          // release it cannot prove (see withdrawalStillLandable), so this
-          // scan is the whole protection. An under-covering window therefore hands
-          // the balance back for USDC that already left: the double-spend this
-          // block exists to prevent, reached through the block itself.
-          //
-          // +120 blocks of margin does not close it. The shortfall scales with
-          // the row's age; the margin is a constant.
-          //
-          // So the rate only PROPOSES a starting point. Coverage is PROVEN by
-          // reading fromBlock's own timestamp and requiring it to predate the
-          // row, doubling back until it does. One extra getBlock in the common
-          // case (a 2s/block chain covers a 200s-old row on the first try);
-          // more only when the rate lied, which is exactly when it matters.
-          const PAGE_BLOCKS = 900n;
-          const MAX_PAGES = 24;
-          // The scan range is INCLUSIVE of both ends, so a span of N blocks is
-          // N+1 blocks and needs ceil((N+1)/PAGE_BLOCKS) pages. 21,599 is the
-          // largest span that still fits in MAX_PAGES pages — writing
-          // PAGE_BLOCKS * MAX_PAGES here spans one block too many and trips the
-          // page belt below on every scan that reaches the ceiling.
-          const MAX_SCAN_BLOCKS = PAGE_BLOCKS * BigInt(MAX_PAGES) - 1n;
-          let blocksBack = BigInt(Math.ceil(elapsedSec / secPerBlock) + 120);
-          if (blocksBack > MAX_SCAN_BLOCKS) blocksBack = MAX_SCAN_BLOCKS;
-          let fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
-          // Three clocks meet here: w.createdAt is the DATABASE clock
-          // (@default(now())), Date.now() above is this host's, and the block
-          // timestamp is the chain's. Require the window to start a further
-          // 120s before createdAt so a modest skew cannot shave the beginning
-          // of the row's lifetime off the scan. This only ever widens the
-          // window; the candidate filter further down deliberately does NOT
-          // get the same slack — read the note there before "fixing" the
-          // asymmetry.
-          const CLOCK_SKEW_SEC = 120n;
-          const coverBeforeSec =
-            BigInt(Math.floor(w.createdAt.getTime() / 1000)) - CLOCK_SKEW_SEC;
-          let covered = fromBlock === 0n; // genesis predates every row
-          // Bounded by construction: the first estimate is >= 120 blocks and
-          // each miss doubles, so the 21,599 ceiling is reached in ~8 hops. The
-          // hop cap is structural insurance — no future edit to the clamp can
-          // spin here, and running out of hops falls through to the same DEFER.
-          for (let hop = 0; hop < 16 && !covered; hop++) {
-            const startBlock = await client.getBlock({ blockNumber: fromBlock });
-            if (startBlock.timestamp <= coverBeforeSec) {
-              covered = true;
-              break;
-            }
-            if (blocksBack >= MAX_SCAN_BLOCKS) break; // page budget exhausted
-            blocksBack *= 2n;
-            if (blocksBack > MAX_SCAN_BLOCKS) blocksBack = MAX_SCAN_BLOCKS;
-            fromBlock = latest > blocksBack ? latest - blocksBack : 0n;
-            covered = fromBlock === 0n;
-          }
-          // DEFER rather than release on an incomplete scan. Saying "no
-          // transfer found" after a window that does not reach back to the row
-          // is exactly the conclusion that hands back money which already left.
-          // FAILURE DIRECTION, DELIBERATELY CHOSEN: firing wrongly costs the
-          // user a lock held longer (and an ops log line); failing to fire
-          // costs the ledger a real double-spend. On a ~0.1s/block chain the
-          // 21,599-block ceiling is ~36 minutes, so a row abandoned longer than
-          // that will sit here permanently and needs an operator — which is the
-          // same trade the page cap already made, now made honestly.
-          if (!covered) {
-            console.warn(
-              `[withdrawals] ${w.id}: cannot prove a scan window covering its ` +
-                `lifetime on ${chain} within ${MAX_PAGES} log pages ` +
-                `(${MAX_SCAN_BLOCKS} blocks back is still newer than the row); ` +
-                `deferring rather than releasing on an incomplete scan. Needs ` +
-                `ops if this persists.`
-            );
-            continue;
-          }
-          // Belt to the proof's braces: MAX_SCAN_BLOCKS is what bounds the loop
-          // above, so this can only fire if someone tunes one constant and not
-          // the other.
-          // PAGE_BLOCKS is the page SIZE, so a page spans
-          // [start, start + PAGE_BLOCKS - 1] — 900 blocks exactly. Writing it
-          // as `start + PAGE_BLOCKS` spans 901, which still clears the
-          // documented 1,000 cap but is the kind of off-by-one that stops
-          // clearing it the moment someone tunes the constant. (Caught by
-          // asserting page sizes rather than eyeballing the loop.)
-          const pages = Number((latest - fromBlock) / PAGE_BLOCKS) + 1;
-          if (pages > MAX_PAGES) {
-            console.warn(
-              `[withdrawals] ${w.id}: would need ${pages} log pages to cover ` +
-                `its lifetime on ${chain}; deferring rather than releasing on an ` +
-                `incomplete scan. Needs ops if this persists.`
-            );
-            continue;
-          }
-
-          // ── THE SENDER MUST BE THIS USER'S OWN WALLET ──
-          // Matching on (asset, to, value) alone adopts ANY transfer of the
-          // right size to the right address — including one sent by a
-          // completely unrelated party, which is not evidence that OUR
-          // withdrawal was broadcast. Constraining `from` to the user's own
-          // wallets on this chain makes the log specific to them.
-          //
-          // Read straight from the Wallet table rather than resolveWallet:
-          // src/lib/wallets/resolve.ts keeps `server-only`, which throws
-          // outside a React Server Component and would kill this sidecar at
-          // startup (the same trap router.ts documents at its top).
-          const wallets = await prisma.wallet.findMany({
-            where: { userId: w.userId, caip2: w.caip2 },
-            select: { address: true },
-          });
-          if (wallets.length === 0) {
-            console.warn(
-              `[withdrawals] ${w.id}: no wallet on ${w.caip2} for its owner; ` +
-                `cannot identify a broadcast transfer, deferring rather than releasing`
-            );
-            continue;
-          }
-          const senders = new Set(wallets.map((x) => x.address.toLowerCase()));
-
-          const transferEvent = {
-            type: "event",
-            name: "Transfer",
-            inputs: [
-              { name: "from", type: "address", indexed: true },
-              { name: "to", type: "address", indexed: true },
-              { name: "value", type: "uint256", indexed: false },
-            ],
-          } as const;
-          // Paged under the smallest documented cap. Seeded from the first
-          // call and concatenated so the element type — and its decoded
-          // `args` — is INFERRED; a hand-written Log<> annotation erases the
-          // event typing and loses args entirely.
-          const pageAt = (from: bigint, to: bigint) =>
-            client.getLogs({
-              address: w.asset as `0x${string}`,
-              event: transferEvent,
-              args: { to: w.destination as `0x${string}` },
-              fromBlock: from,
-              toBlock: to,
-            });
-          const lastOf = (start: bigint) => {
-            const end = start + PAGE_BLOCKS - 1n;
-            return end > latest ? latest : end;
-          };
-          let logs = await pageAt(fromBlock, lastOf(fromBlock));
-          for (
-            let start = fromBlock + PAGE_BLOCKS;
-            start <= latest;
-            start += PAGE_BLOCKS
-          ) {
-            logs = logs.concat(await pageAt(start, lastOf(start)));
-          }
-          const candidates = logs.filter(
-            (l) =>
-              l.args?.value === w.amountRaw &&
-              typeof l.args?.from === "string" &&
-              senders.has((l.args.from as string).toLowerCase())
-          );
-
-          // ── AND IT MUST HAVE HAPPENED AFTER THIS WITHDRAWAL EXISTED ──
-          //
-          // ── NO CLOCK_SKEW_SEC SLACK HERE, AND THAT IS THE POINT ──
-          // The scan WINDOW above widens by 120s for clock skew; this
-          // comparison does not, and the Solana sibling is not a precedent for
-          // adding it. landedScan.ts can afford CLOCK_SLACK_MS because it
-          // identifies its match by the sha256 of the message we built, which
-          // no other transaction carries — slack there only widens how far
-          // back it reads. Here the timestamp IS the identifier, so 120s of
-          // slack would let a PREVIOUS withdrawal of the same (chain,
-          // destination, amount) whose row never recorded a txId be adopted as
-          // this one's; the already-claimed check below only catches the case
-          // where that row DID record it.
-          //
-          // The cost of the choice, stated rather than implied: a transfer
-          // that IS ours but whose block timestamp precedes createdAt — this
-          // host's/the DB's clock running ahead of the chain's by more than
-          // the sign-and-broadcast delay — is skipped, `landed` stays null,
-          // and the release below runs with provenDead:true. That is the
-          // double-spend direction. If it ever fires in anger the answer is a
-          // tighter identifier (record the tx hash at broadcast), never slack
-          // on the only discriminator this scan has.
-          // EVM payloads for the same (chain, destination, amount) are
-          // byte-identical, so a PREVIOUS withdrawal's transfer looks exactly
-          // like this one's. The block timestamp is the only thing that
-          // separates them. Read only when there is a candidate (rare), so
-          // this costs nothing on the common empty path — and no invented
-          // per-chain block-time constant is involved.
-          for (const cand of candidates) {
-            const blk = await client.getBlock({ blockNumber: cand.blockNumber });
-            if (Number(blk.timestamp) * 1000 < w.createdAt.getTime()) continue;
-            landed = cand.transactionHash;
-            break;
-          }
-        } catch (e) {
-          // An RPC that cannot answer is NOT evidence of absence. Defer.
-          console.warn(`[withdrawals] ${w.id}: cannot scan for a landed transfer; deferring`, e);
-          continue;
-        }
+        // The scan lives in findLandedEvmTransfer so the confirm path below
+        // runs the SAME proof. Keeping it inline here is what let the two
+        // paths drift apart in the first place.
+        const scan = await findLandedEvmTransfer(client, w, chain);
+        if (scan.kind === "unprovable") continue; // reason already logged
+        const landed = scan.kind === "found" ? scan.hash : null;
         if (landed) {
-          // ── AND NO OTHER WITHDRAWAL MAY ALREADY OWN IT ──
-          // The belt to the timestamp's braces. One transfer settling two
-          // withdrawals destroys the user's money twice over and the surplus
-          // only WARNs, so this is checked even though the two filters above
-          // should already have made it impossible.
-          const owner = await prisma.withdrawal.findFirst({
-            where: { txId: landed, id: { not: w.id } },
-            select: { id: true },
-          });
-          if (owner) {
-            console.warn(
-              `[withdrawals] ${w.id}: transfer ${landed} is already claimed by ` +
-                `withdrawal ${owner.id} — not adopting it. Deferring release.`
-            );
-            continue;
-          }
+          // Ownership was settled inside the candidate loop — `landed` is by
+          // construction a transfer no other withdrawal has recorded. The
+          // conditional update below is still the thing that makes adoption
+          // atomic against a concurrent /submit on this same row.
           const claimed = await prisma.withdrawal.updateMany({
             where: { id: w.id, state: "SIGNING" },
             data: { state: "SUBMITTED", txId: landed },
@@ -822,8 +900,47 @@ async function advanceWithdrawals(connection: Connection) {
           continue;
         }
         if (receipt.status !== "success") {
-          // OUR transfer landed and reverted: positive on-chain evidence that
-          // no value moved and this hash can never succeed. Safe to release.
+          // ══════════════════════════════════════════════════════════════
+          //  A REVERT PROVES THIS HASH MOVED NOTHING. NOT THAT THE VALUE STAYED.
+          // ══════════════════════════════════════════════════════════════
+          // The binding above is real but it is not UNIQUE: `to`, the calldata,
+          // `value` and `from` are identical for any two withdrawals of the
+          // same (chain, destination, amount) — the built payload is a plain
+          // `transfer(destination, amount)` — and identical again for a decoy
+          // the user authors from their own wallet with too little gas. So the
+          // four fields matching says "this is a transfer of the right shape
+          // from the right wallet", not "this is the transfer we authored".
+          //
+          // Releasing on that alone was a user-triggerable double-spend: let
+          // Privy broadcast the real payload (the USDC leaves), never report
+          // its hash, and POST the decoy's instead. The receipt reverts, every
+          // field matches, and provenDead:true — the one flag that bypasses
+          // withdrawalStillLandable, which otherwise refuses EVERY EVM release
+          // — handed the whole lock back. The same decoy hash works again for
+          // every future withdrawal to the same address for the same amount.
+          //
+          // So ask the chain the question the revert cannot answer. The scan
+          // reads Transfer LOGS, which only a SUCCESSFUL transfer emits, so it
+          // can never re-find the reverted decoy — a hit is real value gone.
+          const scan = await findLandedEvmTransfer(client, w, chain);
+          if (scan.kind === "unprovable") continue; // logged; retry next tick
+          if (scan.kind === "found") {
+            // The value DID leave, under a different hash. Rebind and let the
+            // next tick settle it properly; releasing here would refund a
+            // transfer that completed.
+            await prisma.withdrawal.updateMany({
+              where: { id: w.id, state: "SUBMITTED" },
+              data: { txId: scan.hash },
+            });
+            console.warn(
+              `[withdrawals] ${w.id}: reported tx ${w.txId} reverted, but a ` +
+                `SUCCESSFUL matching transfer ${scan.hash} is on ${chain}. ` +
+                `Rebound to it; the lock was NOT released.`
+            );
+            continue;
+          }
+          // Reverted, and no successful transfer of ours exists on chain.
+          // Positive evidence that no value moved.
           const res = await releaseWithdrawal(
             w as WithdrawalRow, ["SUBMITTED"], "FAILED", "TX_REVERTED",
             undefined, { provenDead: true }

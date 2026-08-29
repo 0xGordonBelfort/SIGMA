@@ -281,7 +281,14 @@ export async function checkCustody(
 
 export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Finding[]> {
   const cutoff = new Date(Date.now() - STUCK_AFTER_MS);
-  const [partial, bridging, sourceSubmitted, submitted] = await Promise.all([
+  const [
+    partial,
+    bridging,
+    sourceSubmitted,
+    submitted,
+    intentsSigning,
+    withdrawalsSigning,
+  ] = await Promise.all([
     db.crossChainIntent.count({ where: { state: "PARTIAL" } }),
     db.crossChainIntent.count({
       where: { state: "BRIDGE_PENDING", createdAt: { lt: cutoff } },
@@ -297,6 +304,31 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
       where: { state: "SOURCE_SUBMITTED", createdAt: { lt: cutoff } },
     }),
     db.withdrawal.count({ where: { state: "SUBMITTED", createdAt: { lt: cutoff } } }),
+    // ── SIGNING PAST ITS QUOTE IS A STRANDED LOCK, NOT A USER STILL DECIDING ──
+    // These two were the blind spot behind the landed-scan strands. Both
+    // sweeps DEFER rather than release whenever the chain cannot be read or a
+    // sibling already owns the only matching transfer, and deferring is the
+    // right direction — but a condition that persists holds the lock forever
+    // and reprints the same warning every 8 seconds, where nothing but sidecar
+    // output shows it. landedScan.ts's own comment claimed a deferral was
+    // "visible to checkStuckOperations"; for the two SIGNING callers that was
+    // simply untrue until these counters existed.
+    //
+    // Past quoteExpiresAt AND older than the stuck window, a SIGNING row is by
+    // definition one the sweeper has looked at and failed to resolve — the
+    // quote can no longer be signed and no request path will touch it.
+    db.crossChainIntent.count({
+      where: {
+        state: "SIGNING",
+        quoteExpiresAt: { lt: cutoff },
+      },
+    }),
+    db.withdrawal.count({
+      where: {
+        state: "SIGNING",
+        quoteExpiresAt: { lt: cutoff },
+      },
+    }),
   ]);
 
   const out: Finding[] = [];
@@ -347,6 +379,33 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
             `${submitted} withdrawal(s) SUBMITTED for over 30 minutes without ` +
             `confirming. The lock is still held and the user is waiting.`,
           data: { count: submitted },
+        }
+  );
+  out.push(
+    intentsSigning === 0
+      ? { severity: "OK", check: "intents_signing_stranded", detail: "none stuck" }
+      : {
+          severity: "WARN",
+          check: "intents_signing_stranded",
+          detail:
+            `${intentsSigning} intent(s) still SIGNING well past their quote — ` +
+            `the sweeper has declined to release them (most likely it cannot ` +
+            `scan the chain for a landed source transaction). The lock is held.`,
+          data: { count: intentsSigning },
+        }
+  );
+  out.push(
+    withdrawalsSigning === 0
+      ? { severity: "OK", check: "withdrawals_signing_stranded", detail: "none stuck" }
+      : {
+          severity: "WARN",
+          check: "withdrawals_signing_stranded",
+          detail:
+            `${withdrawalsSigning} withdrawal(s) still SIGNING well past their ` +
+            `quote — the sweeper has declined to release them (an unscannable ` +
+            `chain, or a duplicate whose transfer a sibling row owns). The ` +
+            `lock is held and nothing else selects this state.`,
+          data: { count: withdrawalsSigning },
         }
   );
   return out;

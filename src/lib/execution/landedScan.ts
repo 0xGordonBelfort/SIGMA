@@ -50,8 +50,10 @@
 //
 // The EVM sibling in advanceWithdrawals hit the same shape and marks the row
 // (NO_RECEIPT_NEEDS_OPERATOR) so a stuck one is findable by query instead of by
-// grepping sidecar output. Intents have no equivalent yet. Deliberately not
-// added here: it is a write on a money row, and this module is the read half.
+// grepping sidecar output. This module still writes no marker of its own —
+// deliberately: it is a read half, and a marker is a write on a money row.
+// What closes the visibility gap instead is checkStuckOperations, which now
+// counts every state these deferrals leave a row parked in.
 
 import { Connection, PublicKey } from "@solana/web3.js";
 import { createHash } from "node:crypto";
@@ -130,8 +132,12 @@ export async function findLandedByMessageHash(
   // for that chain is missing produced a confident absence from zero RPC calls —
   // the one input under which this function cannot have looked at anything.
   // Same conclusion when every address is unparseable below. Failure direction:
-  // throwing strands the row (visible to checkStuckOperations) instead of
-  // handing back a balance whose funds may have left custody.
+  // throwing strands the row instead of handing back a balance whose funds may
+  // have left custody. checkStuckOperations counts all three callers' stranded
+  // states — intents_source_submitted for the dropped-tx branch, and
+  // intents_signing_stranded / withdrawals_signing_stranded for the two SIGNING
+  // sweeps — so a persistent deferral is findable by query. It was NOT, for the
+  // two SIGNING callers, when this comment first claimed it.
   if (!builtMessageHash) {
     throw new LandedScanUnavailable("no builtMessageHash to identify ours by");
   }
