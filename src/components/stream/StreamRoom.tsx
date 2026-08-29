@@ -313,6 +313,13 @@ export function StreamRoom({
           open={maxChatOpen}
           onClose={() => setMaxChatOpen(false)}
           streamId={streamId}
+          // THE stage surface. This mount is already inside the
+          // `isHost ?` branch — the server-derived on-stage flag from
+          // loadStreamRoomData (creator OR host-roster member) — so it
+          // is the one place that may subscribe to the private
+          // back-channel topic. The audience-facing mount in
+          // LaunchDetailModal.tsx:1658 deliberately does not pass this.
+          stageMember
           currentUser={{
             id: currentUser.id,
             username: currentUser.username,
