@@ -79,6 +79,27 @@ const LISTENER_SAMPLE_CAP = 5;
 
 type LiveRow = Awaited<ReturnType<typeof fetchLive>>[number];
 
+/**
+ * Does this room restrict who may watch it?
+ *
+ * Any of the three gates the app enforces elsewhere — request-access, the
+ * subscriber gate, or the token gate. Deliberately reads the FLAGS rather than
+ * calling checkStreamAccess: the real gate costs a token-balance RPC per room
+ * per viewer, and this module builds every card on the directory page. The
+ * flags need no session and no network, and for a gated room the answer is the
+ * same either way — an entitled viewer gets the playback URL from
+ * GET /api/streams/[id], which runs the real gate.
+ */
+function isGatedRoom(s: {
+  requestAccessRequired?: boolean | null;
+  subscriberGateEnabled?: boolean | null;
+  tokenGateEnabled?: boolean | null;
+}): boolean {
+  return Boolean(
+    s.requestAccessRequired || s.subscriberGateEnabled || s.tokenGateEnabled
+  );
+}
+
 function fetchLive() {
   return prisma.stream.findMany({
     where: { status: "LIVE" },
@@ -375,7 +396,22 @@ function toLiveCard(
     diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : engagement.get(s.id)?.diamonds ?? 0,
     // Per-card HLS preview (prod): the LiveKit egress webhook fills Stream.hlsUrl;
     // undefined until egress is configured, so the card just shows its cover.
-    videoUrl: s.hlsUrl ?? undefined,
+    //
+    // ── AND NEVER FOR A GATED ROOM ──
+    // This is the surface users actually load. /api/streams/[id] withholds this
+    // URL from callers outside a room's gate, and /api/streams does the same for
+    // its list — but BOTH of those fixes missed the page: getLivePageData reads
+    // the rows directly, and LiveHero autoplays this URL while LiveCard
+    // hover-plays it. So a subscriber-only space — a product the creator
+    // charges USDC for, and which /api/streams/[id]/token refuses with
+    // SUBSCRIBER_ONLY — was playing for free in the directory, and the .m3u8 is
+    // an unsigned public CDN path readable straight out of the payload.
+    //
+    // Flag check, not checkStreamAccess, for the same reason the list route
+    // gives: the real gate costs a token-balance RPC per room per viewer, and
+    // this renders every room on the page. An entitled viewer still gets the
+    // URL from the by-id route, which does run the real gate.
+    videoUrl: isGatedRoom(s) ? undefined : s.hlsUrl ?? undefined,
     // Still video frame for VIDEO cards (else the cover graphic).
     thumbnailUrl: s.thumbnailUrl ?? null,
   };
@@ -798,7 +834,10 @@ export async function getLivePageData(): Promise<LivePageData> {
           avatarUrl: host.avatarUrl ?? null,
           badges: badgeMap.get(host.id),
         },
-        recordingUrl: s.recordingUrl ?? null,
+        // Gated rooms keep their replay private too — the finished recording
+        // of a subscriber-only space is the same paid content as the live
+        // stream. See isGatedRoom.
+        recordingUrl: isGatedRoom(s) ? null : s.recordingUrl ?? null,
         thumbnailUrl: s.thumbnailUrl ?? null,
         mode: s.mode,
         // Recording length for the clip editor's scrub bar (endedAt − startedAt).
@@ -844,7 +883,7 @@ export async function getLivePageData(): Promise<LivePageData> {
         token: null,
         showTradingViewDefault: false,
         isBridge: false,
-        videoUrl: s.recordingUrl ?? undefined,
+        videoUrl: isGatedRoom(s) ? undefined : s.recordingUrl ?? undefined,
         thumbnailUrl: s.thumbnailUrl ?? null,
         isLive: false,
       };

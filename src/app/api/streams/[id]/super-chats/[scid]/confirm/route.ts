@@ -145,51 +145,42 @@ export async function POST(
   }
 
   // ══════════════════════════════════════════════════════════════════════
-  //  BIND THE PAYER. THIS WAS THE ONE USDC RAIL THAT DID NOT.
+  //  NO PAYER BINDING HERE, AND THAT IS A KNOWN, DELIBERATE GAP.
   // ══════════════════════════════════════════════════════════════════════
-  // verifyUsdcTransfers checks only that the RECIPIENTS were credited, unless
-  // it is given a `fromWallet` — and its own docblock says why that matters:
-  // "a public treasury-crediting signature can't be replayed by a different
-  // account as their own payment". Three sibling rails pass it; this one did
-  // not, so ANY unclaimed on-chain transfer that credited the expected
-  // recipient could be presented here and would mint a PAID super chat, with a
-  // pinned broadcast and a creator payable, for a tipper who paid nothing.
-  // claimUsdcSignature stops the SAME signature being reused twice; it does
-  // nothing about a signature the caller never paid for in the first place.
+  // verifyUsdcTransfers can bind a `fromWallet` (it requires that wallet to
+  // have SIGNED the tx), and three sibling USDC rails pass one. This one does
+  // not, so it verifies only that the expected RECIPIENTS were credited. An
+  // unclaimed on-chain transfer to those recipients can therefore be presented
+  // by someone who did not pay for it — claimUsdcSignature stops the SAME
+  // signature being spent twice, but not a signature the caller never funded.
   //
-  // Bound to the sender's own registered wallets, matching the siblings. Any
-  // one of them may be the signer — a user can tip from either their embedded
-  // or their external wallet — so this tries each and accepts the first that
-  // verifies, exactly like the dex/boosts verifier.
+  // ⚠️ A BINDING WAS ADDED HERE AND HAD TO BE REVERTED. It bound to the
+  // sender's registered wallets, copying the siblings. That broke the rail
+  // OUTRIGHT: those siblings sign with the PRIVY EMBEDDED wallet, so their
+  // binding is satisfied by construction, while this rail signs with the
+  // connected PHANTOM extension — which this file's own first line has always
+  // said ("The client signs and submits the transfer with the connected
+  // Phantom/MetaMask wallet"). The Phantom key is never written to
+  // embeddedWalletAddress or walletAddress by any surface in the app, so every
+  // genuine tip was refused — AFTER the transfer had already landed on chain,
+  // leaving the tipper's USDC gone and the row PENDING forever. Worse than the
+  // hole it closed.
   //
-  // KNOWN COST, stated rather than discovered later: a tip paid from a wallet
-  // that is NOT linked to the account is now refused. That is the same rule the
-  // other three USDC rails already impose, and the alternative is accepting a
-  // payment nobody can attribute. The refusal says which wallet to link.
-  const senderWallets = [user.embeddedWalletAddress, user.walletAddress].filter(
-    (w): w is string => !!w && w.trim().length > 0
-  );
-  if (senderWallets.length === 0) {
-    return NextResponse.json(
-      {
-        error: "NO_LINKED_WALLET",
-        detail:
-          "Link the wallet you paid from before confirming this tip — we can " +
-          "only credit a payment we can attribute to your account.",
-      },
-      { status: 409 }
-    );
-  }
-
+  // THE REAL FIX IS A FEATURE, NOT A GUARD: the connected external wallet has
+  // to be registered against the account first (the Wallet table exists but its
+  // only writer hard-codes provider PRIVY_EMBEDDED, and the connect surface
+  // persists to localStorage only). Once an external wallet is a first-class
+  // linked wallet, this route can bind to it exactly like the siblings do.
+  // Binding to a payer the CLIENT declares would be theatre — an attacker
+  // replaying a stranger's transfer would simply declare that stranger.
+  //
+  // Exposure while this stands: the Solana config is devnet
+  // (NEXT_PUBLIC_SOLANA_NETWORK), so no real funds are reachable today; this
+  // becomes real money the moment that flag flips, and it should be closed
+  // before it does.
   let verified: boolean;
   try {
-    verified = false;
-    for (const payer of senderWallets) {
-      if (await verifyUsdcTransfers(txHash, expected, payer)) {
-        verified = true;
-        break;
-      }
-    }
+    verified = await verifyUsdcTransfers(txHash, expected);
   } catch {
     // Fail closed — an RPC outage must never mint a PAID super chat.
     return NextResponse.json(
