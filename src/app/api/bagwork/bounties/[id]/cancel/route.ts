@@ -5,7 +5,13 @@ import { prisma } from "@/lib/prisma";
 import { isAdminUser } from "@/lib/admin";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { DEMO_MODE } from "@/lib/demoMode";
-import { isBagworkEscrowConfigured, verifyBountyProgramTx } from "@/lib/bagwork/escrow";
+import {
+  isBagworkEscrowConfigured,
+  verifyBountyProgramTx,
+  deriveBountyEscrow,
+  BAGWORK_ESCROW_PROGRAM_ID,
+} from "@/lib/bagwork/escrow";
+import { getConnection } from "@/lib/solanaConfig";
 
 export const dynamic = "force-dynamic";
 
@@ -97,6 +103,46 @@ export async function POST(
   const onChainFunded = isBagworkEscrowConfigured() && !!b.depositTxSig;
   let refundTxSig: string | null = null;
   const needsRefund = b.escrowStatus === "FUNDED";
+
+  // ── AN "UNFUNDED" ROW MAY STILL HAVE MONEY ON CHAIN ──
+  // needsRefund is decided purely from the DB mirror, and that mirror can be
+  // wrong in the one direction that costs the poster: create_bounty starts
+  // custody atomically, but verifyBountyDeposit can fail transiently —
+  // getParsedTransaction returns null on a lagging RPC, or getConnection
+  // throws — leaving the row UNFUNDED with depositTxSig null while the escrow
+  // vault is funded.
+  //
+  // Cancelling then CLOSED the recovery route: GET .../escrow refuses a row
+  // that is not OPEN, and BountyCard only renders Fund now / Cancel while
+  // OPEN. The funds are not lost — the program lets the poster call refund
+  // unilaterally — but only from outside the product, which is not a recovery
+  // path anyone will find.
+  //
+  // So ask the chain before believing the mirror. A read failure does NOT
+  // block the cancel: an unreachable RPC is not evidence of a deposit, and
+  // refusing on it would strand every cancel behind an outage.
+  if (!needsRefund && isBagworkEscrowConfigured()) {
+    try {
+      const vault = deriveBountyEscrow(id);
+      const info = await getConnection().getAccountInfo(vault, "confirmed");
+      if (info && info.owner.equals(BAGWORK_ESCROW_PROGRAM_ID)) {
+        return NextResponse.json(
+          {
+            error: "DEPOSIT_LANDED",
+            message:
+              "A deposit for this bounty is already on chain. Refresh and confirm it — cancelling now would strand the funds.",
+          },
+          { status: 409 }
+        );
+      }
+    } catch (e) {
+      console.warn(
+        `[bagwork/cancel] could not check the escrow vault for ${id}; ` +
+          `allowing the cancel rather than blocking on an RPC failure.`,
+        e
+      );
+    }
+  }
 
   if (needsRefund && onChainFunded) {
     if (!body.signature) return NextResponse.json({ error: "SIGNATURE_REQUIRED" }, { status: 400 });
