@@ -26,6 +26,13 @@
 // 3. Firing is idempotent per pass: an alert that trips is either
 //    re-armed (repeat) or moved to TRIGGERED in the same update that
 //    writes the notification, so a crashed sweep cannot double-notify.
+// 4. A repeat alert fires on the CROSSING, not on the level. `repeat` used
+//    to mean "re-arm immediately", so a token parked past the threshold
+//    notified on every five-minute sweep, forever — 288 rows a day from
+//    one alert. It now means "notify again on the NEXT crossing": the trip
+//    STANDS (triggeredAt stays set while the row is ARMED) until the value
+//    retreats back past the threshold by REARM_BAND_FRACTION, and only
+//    then can the alert fire again.
 
 import { prisma } from "@/lib/prisma";
 import { broadcastNotification } from "@/lib/notifications";
@@ -113,11 +120,45 @@ export function crosses(
   return direction === "ABOVE" ? value >= threshold : value <= threshold;
 }
 
+/**
+ * How far back past the threshold a value must retreat before a fired repeat
+ * alert re-arms.
+ *
+ * Relative to the threshold so it scales from a $0.00004 memecoin to a $9B
+ * market cap. Without a band, edge detection alone is not enough: a price
+ * wandering across a round number re-crosses on alternate sweeps and notifies
+ * 144 times a day instead of 288.
+ */
+export const REARM_BAND_FRACTION = 0.005;
+
+/**
+ * Has a fired repeat alert's condition cleared far enough to arm again?
+ *
+ * Deliberately NOT `!crosses()`. `crosses` is inclusive on both sides, so the
+ * plain negation re-arms on a tick sitting a hair the other side of the
+ * threshold — which is the chatter this band exists to stop. With a zero
+ * threshold (legal for CHANGE_24H) the band is zero and this degenerates to
+ * the exact strict complement of `crosses`: no gap, no overlap.
+ */
+export function hasReset(
+  value: number,
+  direction: AlertDirection,
+  threshold: number
+): boolean {
+  const band = Math.abs(threshold) * REARM_BAND_FRACTION;
+  return direction === "ABOVE" ? value < threshold - band : value > threshold + band;
+}
+
 export type SweepResult = {
   scanned: number;
   /** Skipped because the subject had no usable value, or was stale. */
   skipped: number;
   fired: number;
+  /** Repeat alerts whose standing trip was cleared this pass because the
+   *  value retreated past the threshold. They can notify again on the next
+   *  crossing. Reported so a sweep that fires 0 and re-arms 0 for hours is
+   *  distinguishable from one that is quietly stuck. */
+  rearmed: number;
   errors: number;
 };
 
@@ -129,7 +170,7 @@ export type SweepResult = {
  * users are watching the same token.
  */
 export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
-  const out: SweepResult = { scanned: 0, skipped: 0, fired: 0, errors: 0 };
+  const out: SweepResult = { scanned: 0, skipped: 0, fired: 0, rearmed: 0, errors: 0 };
 
   const armed = await prisma.alert.findMany({
     where: { status: "ARMED", subjectKind: "TOKEN" },
@@ -142,6 +183,9 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
       direction: true,
       threshold: true,
       repeat: true,
+      // The standing trip. For a repeat row this is the edge state: set
+      // means "already fired and not yet re-armed".
+      triggeredAt: true,
     },
   });
   out.scanned = armed.length;
@@ -164,6 +208,9 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
   // refuse to evaluate — "checked and had no data" and "never checked"
   // are different states and the UI distinguishes them.
   const checkedIds: string[] = [];
+  // Repeat rows whose trip has cleared this pass; batched into one write
+  // after the loop for the same reason lastCheckedAt is.
+  const rearmIds: string[] = [];
 
   for (const a of armed) {
     checkedIds.push(a.id);
@@ -189,7 +236,31 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
       out.skipped++;
       continue;
     }
-    if (!crosses(value, a.direction as AlertDirection, threshold)) continue;
+    const dir = a.direction as AlertDirection;
+
+    // ── EDGE-TRIGGERING, and it is the whole reason `repeat` is survivable ──
+    // A repeat alert fires on the CROSSING, not on the level. The fire below
+    // re-arms the row in the SAME update that stamps triggeredAt, so before
+    // this gate a token parked past the threshold re-fired on every sweep:
+    // 288 notifications a day, per alert, for as long as the level held, and
+    // the Notification table grew without bound.
+    //
+    // triggeredAt is the only state this needs and it already exists. While a
+    // repeat row is ARMED with triggeredAt set, a trip is STANDING: it cannot
+    // fire again until the value retreats past the threshold by
+    // REARM_BAND_FRACTION, at which point the trip is cleared after the loop
+    // and the NEXT crossing notifies.
+    //
+    // Failure direction (checklist G): a re-arm that never happens costs the
+    // user a REPEAT notification — the first one still landed, the row still
+    // reports as checked, and re-arming from the panel or the bell clears the
+    // trip. Firing on the level instead floods the bell forever. This guard
+    // fails toward the wait.
+    if (a.repeat && a.triggeredAt) {
+      if (hasReset(value, dir, threshold)) rearmIds.push(a.id);
+      continue;
+    }
+    if (!crosses(value, dir, threshold)) continue;
 
     try {
       // Rule 3: the status flip and the notification land together, so a
@@ -200,9 +271,15 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
         // disarming it) may have moved this row since the scan.
         const fresh = await tx.alert.findUnique({
           where: { id: a.id },
-          select: { status: true },
+          select: { status: true, repeat: true, triggeredAt: true },
         });
         if (!fresh || fresh.status !== "ARMED") return null;
+        // Two passes CAN overlap: the route runs on a */5 cron and also
+        // accepts a manual admin GET. The gate above read a snapshot taken
+        // before this transaction; this re-read is the one that decides, so a
+        // trip stamped since the scan blocks the second fire instead of
+        // double-notifying.
+        if (fresh.repeat && fresh.triggeredAt) return null;
 
         // ── THE OBSERVED VALUE MUST NEVER BE ABLE TO ROLL BACK THE TRIGGER ──
         // triggeredValue is Decimal(20,12), i.e. eight integer digits, so a
@@ -264,6 +341,20 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
       where: { id: { in: checkedIds } },
       data: { lastCheckedAt: now },
     });
+  }
+
+  if (rearmIds.length) {
+    // Clear the standing trip so the next crossing can notify. Scoped to rows
+    // that are STILL armed and STILL repeating: the owner may have muted the
+    // alert or turned repeat off while this pass was running, and the sweep
+    // must not quietly undo either. triggeredValue goes with triggeredAt —
+    // PATCH clears them as a pair, and a recorded value with no time is a
+    // half-record the panel cannot render.
+    const res = await prisma.alert.updateMany({
+      where: { id: { in: rearmIds }, status: "ARMED", repeat: true },
+      data: { triggeredAt: null, triggeredValue: null },
+    });
+    out.rearmed = res.count;
   }
 
   return out;

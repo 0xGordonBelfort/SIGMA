@@ -141,13 +141,25 @@ export async function POST(req: Request) {
     },
   });
   if (existing) {
-    const rearmed =
-      existing.status === "ARMED"
-        ? existing
-        : await prisma.alert.update({
-            where: { id: existing.id },
-            data: { status: "ARMED" },
-          });
+    // Pressing "Set alert" is an explicit "watch this again" gesture, so it
+    // CLEARS any standing trip — the same reset PATCH {status:"ARMED"} does at
+    // /api/alerts/[id]. Without this, a repeat alert that has already fired
+    // stays edge-blocked (see rule 4 in src/lib/alerts.ts) and re-arming from
+    // the bell would silently do nothing.
+    //
+    // It also fixes a pre-existing rough edge on the DISABLED path, which
+    // re-armed to ARMED while leaving "fired at 14:02" attached to a row that
+    // is once again merely watching.
+    const needsReset =
+      existing.status !== "ARMED" ||
+      existing.triggeredAt !== null ||
+      existing.triggeredValue !== null;
+    const rearmed = needsReset
+      ? await prisma.alert.update({
+          where: { id: existing.id },
+          data: { status: "ARMED", triggeredAt: null, triggeredValue: null },
+        })
+      : existing;
     return NextResponse.json({ alert: { id: rearmed.id }, deduped: true });
   }
 

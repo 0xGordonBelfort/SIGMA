@@ -132,7 +132,11 @@ export function AlertsPanel({ chip }: { chip: string }) {
               </span>
               <span className="truncate text-[10.5px] leading-none text-ink-400 tabular-nums">
                 {condition(a)}
-                {a.repeat && !fired ? " · repeats" : ""}
+                {a.repeat && !fired
+                  ? a.triggeredAt
+                    ? " · repeats once it clears"
+                    : " · repeats"
+                  : ""}
               </span>
             </span>
 
