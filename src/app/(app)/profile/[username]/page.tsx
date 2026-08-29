@@ -296,20 +296,43 @@ export default async function ProfilePage({
         })
       : [];
 
+  // Privacy gate — `isPrivate` is a CONTENT toggle, not merely the
+  // follow-request switch the follow API reads. GET
+  // /api/users/[username]/profile already hides a private account's
+  // posts from non-followers (that route's own comment says so and its
+  // code does it); this page is the SAME content on a bigger surface —
+  // 30 posts plus the pinned one plus the Replies and Media tabs — so
+  // leaving it open made the mini-profile gate decorative. Header and
+  // counts stay visible on purpose: that is the protected-account
+  // convention the mini-profile route chose, and this gate covers the
+  // post-backed tabs only for the same reason.
+  //
+  // `viewerFollow` is the row already fetched in the Promise.all above
+  // (followerId = me, followingId = this profile), so this costs no
+  // extra query. Same rule as viewerMaySeePostsOf() in @/lib/posts,
+  // resolved from data we are already holding.
+  const canSeePosts = !user.isPrivate || isOwner || !!viewerFollow;
+  const visibleRows: typeof postsRows = canSeePosts ? postsRows : [];
+  const visiblePinnedRow = canSeePosts ? pinnedRow : null;
+
   // Drop the pinned post from the chronological list (it renders
   // separately at the top) and trim back down to the page size.
   const chronologicalRows = (
-    pinnedRow ? postsRows.filter((p) => p.id !== pinnedRow.id) : postsRows
+    visiblePinnedRow
+      ? visibleRows.filter((p) => p.id !== visiblePinnedRow.id)
+      : visibleRows
   ).slice(0, POSTS_PAGE_SIZE);
 
   // One shapePosts pass covers the pinned post + the timeline, so the
   // batched stream/badge/reaction lookups inside run once, not twice.
   const shapedAll = await shapePosts(
-    pinnedRow ? [pinnedRow, ...chronologicalRows] : chronologicalRows,
+    visiblePinnedRow
+      ? [visiblePinnedRow, ...chronologicalRows]
+      : chronologicalRows,
     me
   );
-  const shapedPinned = pinnedRow ? shapedAll[0] ?? null : null;
-  const posts = pinnedRow ? shapedAll.slice(1) : shapedAll;
+  const shapedPinned = visiblePinnedRow ? shapedAll[0] ?? null : null;
+  const posts = visiblePinnedRow ? shapedAll.slice(1) : shapedAll;
 
   /* ── DEMO_MODE fixture overlay for an EMPTY real account ─────────────
    *
@@ -363,7 +386,11 @@ export default async function ProfilePage({
   // their own timeline, not a stranger's. Only when the real query came back
   // empty for that tab.
   const demoPosts =
-    posts.length === 0 && !shapedPinned && tab !== "callouts" && tab !== "holdings"
+    canSeePosts &&
+    posts.length === 0 &&
+    !shapedPinned &&
+    tab !== "callouts" &&
+    tab !== "holdings"
       ? demoProfilePosts(
           {
             id: user.id,
@@ -500,7 +527,7 @@ export default async function ProfilePage({
           // Removed in production once real recordings populate
           // the DB. See src/lib/fake-ended-spaces.ts.
           const mockEndedPosts =
-            tab === "posts" && DEMO_MODE
+            canSeePosts && tab === "posts" && DEMO_MODE
               ? buildFakeEndedPosts({
                   id: user.id,
                   username: user.username,
@@ -524,9 +551,15 @@ export default async function ProfilePage({
           if (renderable.length === 0 && !shapedPinned) {
             return (
               <div className="px-6 py-16 text-center text-ink-400">
-                {tab === "posts" && "No posts yet."}
-                {tab === "replies" && "No replies yet."}
-                {tab === "media" && "No photos or videos yet."}
+                {!canSeePosts ? (
+                  `This account is private. Follow @${user.username} to see their posts.`
+                ) : (
+                  <>
+                    {tab === "posts" && "No posts yet."}
+                    {tab === "replies" && "No replies yet."}
+                    {tab === "media" && "No photos or videos yet."}
+                  </>
+                )}
               </div>
             );
           }

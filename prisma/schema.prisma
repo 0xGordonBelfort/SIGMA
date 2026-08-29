@@ -64,10 +64,22 @@ model User {
   // un-loginable). Defaults to false; the seed in
   // `prisma/seed.ts` is the only thing that flips it to true.
   isSystemAI      Boolean   @default(false)
-  // Private profile — when true, no new follow rows can be created
-  // against this user (the follow API rejects with PROFILE_PRIVATE).
-  // Existing followers stay attached so flipping the toggle is non-
-  // destructive. Posts are still public; this only gates follow.
+  // Private profile — a CONTENT gate, not just a follow switch.
+  //   - No new follow rows can be created against this user (the follow
+  //     API rejects with PROFILE_PRIVATE). Existing followers stay
+  //     attached, so flipping the toggle is non-destructive and a
+  //     historical follower keeps their access.
+  //   - The author and those existing followers are the only readers of
+  //     this account's posts on the surfaces that serve them BY AUTHOR
+  //     or BY POST ID: GET /api/users/[username]/profile, the
+  //     /profile/[username] page, the /posts/[id] page and GET
+  //     /api/posts/[id]. Header and counts stay public on all of them.
+  //   - NOT yet enforced on the ranked/discovery feeds (For You,
+  //     trending, clips, bookmarks, notifications, /video). Those still
+  //     surface a private account's posts to non-followers — a known,
+  //     tracked gap, not a licence to treat the flag as follow-only.
+  // No settings control writes this today; PATCH /api/me is the only
+  // writer.
   isPrivate       Boolean   @default(false)
   // Account freeze — when frozenAt is non-null, getCurrentUser returns
   // null for this user so they're effectively signed out everywhere.

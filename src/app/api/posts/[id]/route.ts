@@ -6,6 +6,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
+import { viewerMaySeePostsOf } from "@/lib/posts";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 
 // Edit window for the body — server-side guard. The 3-dot menu also hides the
@@ -32,6 +33,17 @@ export async function GET(
   // locked post's body/media urls either (same fetch-layer rule as
   // shapePosts, applied to the bespoke serialization).
   const viewer = await getCurrentUser();
+
+  // Protected-account gate — `isPrivate` is a CONTENT toggle, and this
+  // endpoint is the same content addressed by id. Answering 404 rather
+  // than an empty post keeps the refusal indistinguishable from a
+  // deleted row and needs no new client branch: the only GET consumer,
+  // drafts/DraftsList.tsx:48-53, already treats !res.ok by leaving the
+  // quote unresolved. The author and existing followers are unaffected.
+  if (!(await viewerMaySeePostsOf(post.authorId, viewer?.id ?? null))) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   const { gatedIds, locked } = await resolvePostGates({
     viewerId: viewer?.id ?? null,
     posts: [{ id: post.id, authorId: post.authorId }],

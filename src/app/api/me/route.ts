@@ -163,8 +163,13 @@ const PatchSchema = z.object({
   notifFollowsLive: z.boolean().optional(),
   notifNewFollower: z.boolean().optional(),
 
-  // Privacy — when true, the follow API rejects new follow rows against
-  // this user. Existing followers stay attached.
+  // Privacy — a CONTENT gate. When true the follow API rejects new
+  // follow rows against this user AND the author-scoped read surfaces
+  // (the mini-profile endpoint, /profile/[username], /posts/[id] and
+  // GET /api/posts/[id]) serve this account's posts only to the author
+  // and to existing followers. Existing followers stay attached, so
+  // flipping it on is non-destructive. See the User.isPrivate block in
+  // prisma/schema.prisma for the surfaces NOT yet covered.
   isPrivate: z.boolean().optional(),
 });
 

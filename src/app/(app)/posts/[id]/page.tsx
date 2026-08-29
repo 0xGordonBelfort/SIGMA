@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { shapePosts } from "@/lib/posts";
+import { shapePosts, viewerMaySeePostsOf } from "@/lib/posts";
 import { PostCard } from "@/components/post/PostCard";
 import { CommentThread } from "./CommentThread";
 
@@ -75,6 +75,16 @@ export default async function PostDetailPage({
     }),
   ]);
   if (!postRow) notFound();
+
+  // Protected-account gate — the human-visible half of the same rule
+  // GET /api/posts/[id] applies. Closing the JSON route while leaving
+  // the permalink page open would gate nothing: this page is server-
+  // rendered, so the post body ships inside the HTML. The whole page
+  // 404s rather than showing a locked card, because unlike the profile
+  // page there is no public header here worth keeping.
+  if (!(await viewerMaySeePostsOf(postRow.authorId, me?.id ?? null))) {
+    notFound();
+  }
 
   // One shapePosts pass covers the post + every reply, so the batched
   // stream/quoted-post/badge/reaction lookups inside run once, not twice.

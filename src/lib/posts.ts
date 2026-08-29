@@ -85,6 +85,61 @@ export async function blockedAuthorIdsFor(viewerId: string): Promise<string[]> {
   );
 }
 
+/**
+ * Protected-account read gate. `User.isPrivate` is a CONTENT toggle, not
+ * merely the follow-request switch `POST /api/users/[username]/follow`
+ * reads: GET /api/users/[username]/profile has hidden a private
+ * account's posts from non-followers since the last audit round, and
+ * this helper is that same rule for the surfaces that serve the post by
+ * id. Readable by the author and by EXISTING followers (flipping the
+ * toggle is non-destructive, so historical follow rows keep their
+ * access); everyone else, signed in or not, is refused.
+ *
+ * Takes an authorId rather than a pre-selected row on purpose: callers
+ * keep their `author` select — and therefore their response shape —
+ * exactly as it is, at the cost of one indexed primary-key lookup.
+ *
+ * FAILS CLOSED in both directions. If the isPrivate read throws we
+ * cannot prove the account is public, and if the follow read throws we
+ * cannot prove the viewer is a follower. Over-hiding costs a reload and
+ * is visible to the reader; under-hiding publishes a protected
+ * account's post to a stranger and cannot be taken back.
+ */
+export async function viewerMaySeePostsOf(
+  authorId: string,
+  viewerId: string | null
+): Promise<boolean> {
+  if (viewerId && viewerId === authorId) return true;
+
+  let isPrivate: boolean;
+  try {
+    const author = await prisma.user.findUnique({
+      where: { id: authorId },
+      select: { isPrivate: true },
+    });
+    // A missing author row means the caller's post row is orphaned; the
+    // caller's own not-found path handles it. Treat it as public here so
+    // this helper never invents a 404 of its own.
+    isPrivate = author?.isPrivate ?? false;
+  } catch {
+    isPrivate = true;
+  }
+  if (!isPrivate) return true;
+  if (!viewerId) return false;
+
+  try {
+    const follow = await prisma.follow.findUnique({
+      where: {
+        followerId_followingId: { followerId: viewerId, followingId: authorId },
+      },
+      select: { followerId: true },
+    });
+    return !!follow;
+  } catch {
+    return false;
+  }
+}
+
 export interface ShapedPost {
   id: string;
   body: string | null;
