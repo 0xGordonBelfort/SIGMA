@@ -1826,6 +1826,13 @@ async function pollSolanaWallet(
   // consumes the one fresh poll.
   if (cursor.fresh) {
     const newest = page[0];
+    // Leadership re-checked immediately before the write, like the two EVM
+    // cursor writes. The docblock on assertStillLeaderOrDie says "every cursor
+    // write is now immediately preceded by this check"; these two Solana writes
+    // were not, and Solana is the home chain that funds every cross-chain
+    // intent. A tick draining a backlog runs for minutes, so the session can
+    // drop mid-tick and a demoted process would otherwise still move the cursor.
+    await assertStillLeaderOrDie();
     await writeCursorRow(key, BigInt(newest.slot), newest.signature);
     console.log(
       `[solana] ${address}: cold start — checkpointed at ${newest.signature} ` +
@@ -1854,7 +1861,8 @@ async function pollSolanaWallet(
         mint,
         address,
         userId,
-        s
+        s,
+        ata.toBase58()
       );
       // ── DO NOT CHECKPOINT PAST A SIGNATURE WE COULD NOT READ ──
       //
@@ -1877,6 +1885,9 @@ async function pollSolanaWallet(
         return;
       }
     }
+    // Same rule as the cold-start checkpoint above: prove leadership, then move
+    // the cursor. This one advances once per credited signature.
+    await assertStillLeaderOrDie();
     await writeCursorRow(key, BigInt(s.slot), s.signature);
   }
 }
@@ -1939,7 +1950,9 @@ async function creditSolanaSignature(
   mint: string,
   address: string,
   userId: string,
-  s: ConfirmedSignatureInfo
+  s: ConfirmedSignatureInfo,
+  /** The owner's ASSOCIATED token account — the only account we credit. */
+  ataAddress: string
 ): Promise<"processed" | "rpc-unavailable"> {
   const tx = await connection.getTransaction(s.signature, {
     commitment: "confirmed",
@@ -1965,6 +1978,47 @@ async function creditSolanaSignature(
       continue;
     }
     if (p.owner !== address) continue;
+
+    // ── AND IT MUST BE THE ATA, NOT MERELY AN ACCOUNT THIS OWNER CONTROLS ──
+    // Owner identity alone credited ANY token account the wallet owns, but the
+    // two systems that answer for that money read only the ATA: custodyReader
+    // derives getAssociatedTokenAddressSync and reads that one account, and the
+    // withdrawal builder spends from exactly that ATA. A deposit swept into a
+    // secondary token account was therefore credited as dollars the platform
+    // can neither see in custody nor move on a withdrawal — a permanent
+    // shortfall in the reconciler, and a balance the user can spend elsewhere.
+    // The signature is discovered by scanning the ATA's history, so a
+    // transaction only has to TOUCH the ATA to get here; the balance that
+    // changed need not be the account that was scanned.
+    //
+    // Failure direction, chosen deliberately: if the account keys cannot be
+    // resolved we CREDIT anyway and shout, because failing to credit a real
+    // deposit is money the user sent and cannot see, which is worse than the
+    // asymmetry this check exists to close.
+    let creditedAccount: string | null = null;
+    try {
+      creditedAccount =
+        tx.transaction.message
+          .getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses })
+          .get(p.accountIndex)
+          ?.toBase58() ?? null;
+    } catch (e) {
+      console.warn(
+        `[solana] ${s.signature}: cannot resolve account keys to check the ` +
+          `ATA; crediting on owner match alone`, e
+      );
+    }
+    if (creditedAccount !== null && creditedAccount !== ataAddress) {
+      console.warn(
+        `[solana] ${s.signature}: +${
+          BigInt(p.uiTokenAmount.amount) -
+          BigInt(pre.find((b) => b.accountIndex === p.accountIndex)?.uiTokenAmount.amount ?? "0")
+        } raw landed in ${creditedAccount}, which is owned by ${address} but is ` +
+          `NOT its ATA (${ataAddress}). Not credited: custody cannot see it and ` +
+          `a withdrawal cannot spend it. Move it to the ATA to have it credited.`
+      );
+      continue;
+    }
 
     const before = pre.find((b) => b.accountIndex === p.accountIndex);
     const delta =

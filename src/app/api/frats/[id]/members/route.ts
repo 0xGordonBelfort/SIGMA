@@ -80,24 +80,35 @@ export async function PATCH(
   });
   const idByHandle = new Map(users.map((u) => [u.username.toLowerCase(), u.id]));
 
-  if (frat.payoutsEnabled) {
-    const badgeMap = await getBadgesForUsers([
-      user.id,
-      ...idByHandle.values(),
-    ]);
-    let verified = isSyndicateEligible(badgeMap.get(user.id) ?? []) ? 1 : 0;
-    for (const h of handles) {
-      const uid = idByHandle.get(h);
-      if (uid) {
-        if (isSyndicateEligible(badgeMap.get(uid) ?? [])) verified += 1;
-      } else if (isVerifiedHandle(h)) {
-        verified += 1; // demo-cast attestation; flag-off returns false
-      }
-    }
-    if (verified < PAYOUT_MIN_VERIFIED) {
-      return bad("PAYOUTS_NEEDS_3_VERIFIED", 422);
+  // ── ELIGIBILITY IS COMPUTED FOR EVERY EDIT, NOT ONLY WHEN THE FLAG IS ON ──
+  // It used to run inside `if (frat.payoutsEnabled)`, which made the flag a
+  // one-way switch the moment anything could clear it: DELETE (a member
+  // leaving) turns it off, and with the recount skipped for a payouts-off frat
+  // there was no code path in the repo that could ever turn it back on —
+  // `payoutsEnabled: true` is written in exactly one place, frat creation.
+  //
+  // Computing it always makes the column the derived truth it is meant to be.
+  // This does not silently unlock a new capability: FratProfile already renders
+  // payouts as available on `payoutsEnabled || verified >= PAYOUT_MIN_VERIFIED`,
+  // so a qualifying roster showed unlocked either way. The refusal below is
+  // unchanged — a creator with payouts on still cannot edit their way under the
+  // threshold.
+  const badgeMap = await getBadgesForUsers([user.id, ...idByHandle.values()]);
+  let verified = isSyndicateEligible(badgeMap.get(user.id) ?? []) ? 1 : 0;
+  for (const h of handles) {
+    const uid = idByHandle.get(h);
+    if (uid) {
+      if (isSyndicateEligible(badgeMap.get(uid) ?? [])) verified += 1;
+    } else if (isVerifiedHandle(h)) {
+      verified += 1; // demo-cast attestation; flag-off returns false
     }
   }
+  if (frat.payoutsEnabled && verified < PAYOUT_MIN_VERIFIED) {
+    return bad("PAYOUTS_NEEDS_3_VERIFIED", 422);
+  }
+  // handles excludes the FOUNDER row, which the sync below preserves.
+  const qualifies =
+    verified >= PAYOUT_MIN_VERIFIED && handles.length + 1 >= MIN_MEMBERS;
 
   // Replace-all sync (keep the FOUNDER row) — same discipline as the
   // launchpad whitelist: a resubmit is authoritative, no drift.
@@ -113,6 +124,12 @@ export async function PATCH(
         role: "MEMBER" as const,
       })),
     });
+    if (qualifies !== frat.payoutsEnabled) {
+      await tx.frat.update({
+        where: { id },
+        data: { payoutsEnabled: qualifies },
+      });
+    }
     return tx.frat.findUniqueOrThrow({
       where: { id },
       include: {

@@ -33,8 +33,11 @@ export async function POST(req: Request) {
   // the Node heap (readUploadedFile's req.formData()) and streams it into a
   // public bucket, so an unlimited loop here is the cheapest way for one
   // account to run up unbounded S3 storage and egress, with no cleanup path.
-  // Same cap and reasoning as /api/upload/post-media and /api/launchpad/upload,
-  // which are the OTHER 64 MB routes; these two were the ones without it.
+  // Same cap and reasoning as /api/upload/post-media, the other 64 MB route,
+  // and as /api/launchpad/upload, which carries the same limiter at a smaller
+  // ceiling (15 MB images / 30 MB video). These two were the 64 MB routes with
+  // no limiter at all. Several small-image upload routes still have none —
+  // lower value per request, not zero.
   const gate = rateLimit(`upload:clip-take:${user.id}`, {
     max: 40,
     windowMs: 10 * 60_000,

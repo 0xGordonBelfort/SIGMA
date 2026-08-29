@@ -31,6 +31,11 @@
 //  • PREDICTION ROWS ARE onDelete: Restrict TOO, so they must be cleared in the
 //    same transaction or the delete simply throws.
 //
+//  • AND SO ARE AUCTION LISTINGS AND BIDS. There are FIVE restrict foreign keys
+//    to User; this list originally accounted for three. Auction.sellerUserId
+//    and AuctionBid.bidderUserId are blocked above rather than cleared, because
+//    a bid is financial history in a market other people took part in.
+//
 //  • A LIVE STRIPE SUBSCRIPTION KEEPS BILLING A USER WHO NO LONGER EXISTS.
 //
 //  • A PENDING VAULT SCAN may hold a reserved cNFT mid-delivery; cascading its
@@ -89,6 +94,36 @@ export async function accountDeletionBlocker(
       detail:
         "This account has withdrawal history that has to be retained, and the " +
         "database refuses the delete while it exists.",
+      status: 409,
+    };
+  }
+
+  // ── AUCTION HISTORY IS THE OTHER ON DELETE RESTRICT, AND IT WAS MISSED ──
+  // The database has FIVE restrict foreign keys to User, not three.
+  // PredictionBet and PredictionMarket are cleared inside the delete
+  // transaction; Withdrawal is blocked above. Auction.sellerUserId and
+  // AuctionBid.bidderUserId are neither
+  // (prisma/migrations/20260727000000_backfill_missing_schema_objects) — so a
+  // user who had ever placed ONE bid reached prisma.user.delete and took a
+  // Postgres 23503, AFTER cancelLiveStripeBilling had already cancelled their
+  // live subscription immediately and irreversibly. They lost the membership
+  // they were paying for, kept the account, and every retry did it again.
+  // That is verbatim the failure this module's header describes for withdrawal
+  // history — the same trap, two relations nobody had enumerated.
+  //
+  // Blocked rather than deleted, for the same reason as withdrawals: a bid is
+  // financial history in a market other people participated in. Removing it
+  // would rewrite an auction's record to let one account disappear.
+  const [auctionsSold, bidsPlaced] = await Promise.all([
+    prisma.auction.count({ where: { sellerUserId: userId } }),
+    prisma.auctionBid.count({ where: { bidderUserId: userId } }),
+  ]);
+  if (auctionsSold > 0 || bidsPlaced > 0) {
+    return {
+      error: "HAS_AUCTION_HISTORY",
+      detail:
+        "This account has auction listings or bids that have to be retained, " +
+        "and the database refuses the delete while they exist.",
       status: 409,
     };
   }

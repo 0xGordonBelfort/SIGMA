@@ -21,10 +21,14 @@
 //     lost track of money. This is the halt condition: see haltsWithdrawals().
 //
 //  2. CACHE DRIFT. LedgerAccount.balanceMicroUsd is a cached aggregate; the
-//     journal (LedgerEntry) is the truth. They are kept in step by a trigger,
-//     so a divergence means the trigger failed or someone wrote the column
-//     directly. Also a halt condition — a wrong cache is what every balance
-//     check in the app actually reads.
+//     journal (LedgerEntry) is the truth. They are kept in step by postTransfer
+//     alone — its guarded UPDATE runs in the SAME transaction as the createMany
+//     that writes the entries. NOT by a trigger: 003-ledger.sql defines exactly
+//     two (LedgerEntry_no_update, LedgerEntry_balanced) and neither touches this
+//     column. That matters when the alarm fires, because it says where to look —
+//     a divergence means a write reached the column outside postTransfer, not a
+//     trigger to go and repair. Also a halt condition: a wrong cache is what
+//     every balance check in the app actually reads.
 //
 //  3. CUSTODY. What the ledger believes it holds per chain, against the real
 //     on-chain balance of the deposit addresses. THE DIRECTION MATTERS and the
@@ -246,13 +250,30 @@ export async function checkCustody(
   //     claim for a transaction that never landed; crediting it would mask a
   //     real shortfall of exactly that size. The residual is a one-tick window
   //     per order, not a 30-minute one.
-  //   • NEEDS_REVIEW is excluded for the same reason — it is reached precisely
-  //     when the binding FAILED.
+  //   • NEEDS_REVIEW SPLITS, and a blanket exclusion was wrong in the other
+  //     direction. Five of its six writers fire on SOURCE_SUBMITTED, when the
+  //     binding FAILED — those must stay out, for the reason above. The sixth
+  //     (RAIL_FAILED_NEEDS_REVIEW) fires from OPEN_STATES, which a row reaches
+  //     only AFTER the message hash matched: the source transaction is proven,
+  //     the stablecoin is proven gone, and the branch posts no ledger legs at
+  //     all. Excluding those made every rail failure produce a CRITICAL
+  //     shortfall of exactly the order size — permanently, since nothing moves
+  //     a NEEDS_REVIEW row — which 503s the monitor endpoint the same way the
+  //     PARTIAL bug did, just from the opposite mistake.
   //
-  // Before adding a state here, open resolveIntent and check whether its `kind`
-  // is in the branch that debits EXTERNAL_WORLD. If it is, it does not belong.
+  // THE TEST, stated so it does not have to be re-derived: a state belongs here
+  // when the source transaction is PROVEN landed AND no EXTERNAL_WORLD debit
+  // has been posted for it. Do not reach for resolveIntent's `kind` — these
+  // rows never go through resolveIntent at all (all six NEEDS_REVIEW writers
+  // are bare updateMany calls), so "it has no debiting kind" is true of the
+  // masking rows as well and answers nothing.
   const inFlight = await db.crossChainIntent.findMany({
-    where: { state: { in: ["BRIDGE_PENDING", "DEST_PENDING"] } },
+    where: {
+      OR: [
+        { state: { in: ["BRIDGE_PENDING", "DEST_PENDING"] } },
+        { state: "NEEDS_REVIEW", failureCode: "RAIL_FAILED_NEEDS_REVIEW" },
+      ],
+    },
     select: { sellCaip2: true, sellRaw: true, sellDecimals: true },
   });
   const escrowedByCaip2 = new Map<string, bigint>();

@@ -34,11 +34,28 @@ export async function GET(
 ) {
   const { id } = await params;
 
+  const viewer = await getCurrentUser().catch(() => null);
+
+  // ── THE GATE ITSELF IS THE EXPENSIVE PART, AND THIS IS A POLLING ROUTE ──
+  // For a token-gated room checkStreamAccess loops the viewer's wallets calling
+  // walletHoldsSplMint, which has no cache of any kind — straight to
+  // getParsedTokenAccountsByOwner every call. Both chat clients were switched
+  // to signal-only broadcasts that re-read this route, so ONE message in a
+  // gated room makes every viewer issue an uncached Solana RPC round-trip. POST
+  // was limited; GET, the one that fans out, was not. The community gate solved
+  // the identical problem with a TTL cache and wrote down why; until the stream
+  // gate gets one, this bounds the fan-out per viewer.
+  const bucket = viewer?.id ?? "anon";
+  const gate = rateLimit(`stream:chat:read:${bucket}`, {
+    max: 240,
+    windowMs: 60_000,
+  });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   // The transcript is room-private content: a private / token-gated /
   // subscriber-only space must not leak it to a caller who would be 403'd
   // out of the join itself. checkStreamAccess is a no-op for ungated
   // rooms, so public spaces stay readable without a session.
-  const viewer = await getCurrentUser().catch(() => null);
   const access = await checkStreamAccess(id, viewer);
   if (!access.ok) {
     return NextResponse.json(access.body, { status: access.status });

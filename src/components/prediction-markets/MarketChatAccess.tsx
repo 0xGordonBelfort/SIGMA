@@ -195,9 +195,17 @@ export interface CreatorChatSubject {
   /** The FRAT branch key — the founder's handle (null → comments). */
   creatorHandle: string | null;
   creatorAvatarUrl?: string | null;
-  /** Comments room key — `m-<marketId>` for markets, `c-<mint>` for a
-   *  pre-sale (the launch's ONE community room, shared with /c/[mint]
-   *  and the token modal, so the timeline and modal read one room). */
+  /** Comments room key — `m-<marketId>` for markets, `p-<mint>` for a
+   *  pre-sale. Every surface passing the SAME key reads one room, which is the
+   *  point of the field.
+   *
+   *  ⚠️ NOT `c-<mint>`. This said so for both producers, and it was the
+   *  instruction that produced the bug: c-<mint> is the launch's token-gated
+   *  COMMUNITY room, which 403s every pre-sale buyer (their purchase is
+   *  escrowed, so they hold none of the token) and drops ChatRoom onto
+   *  device-local storage with nothing surfaced. Worse, one dock binding fed
+   *  both this field and the gated community ChatRoom mount, so "fixing" it in
+   *  place removed that room's server-side gate. Two rooms, two keys. */
   commentsRoomKey: string;
   /** Room name shown by ChatRoom's chrome. Default "Comments". */
   commentsRoomName?: string;

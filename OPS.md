@@ -142,3 +142,31 @@ than useless — it would read as a fix while changing nothing about the multipl
 
 Interim mitigations that need no code: set hard monthly spend caps in the
 Anthropic and ElevenLabs dashboards, and alert on them.
+
+---
+
+## solvencyBlock aggregates the whole journal on every money request (index owed)
+
+`solvencyBlock()` runs inline in front of **both** money exits —
+`POST /api/withdrawals` and `POST /api/intents/quote` — and it reads two SQL
+views, `LedgerTrialBalance` and `LedgerBalanceDrift`. Both aggregate over the
+full, append-only `LedgerEntry` table. There is no index supporting either
+aggregation, so the cost of each money request grows linearly with the total
+number of ledger entries ever written, and the entry count only ever increases.
+
+**Why it is not urgent today:** the table is small, and the check is two
+queries rather than an RPC round-trip — which is exactly why the custody check
+was deliberately left *out* of `solvencyBlock` (an RPC outage must not stop
+payouts). Nothing here is wrong; it is a curve, not a defect.
+
+**Why it is worth writing down:** the failure mode at scale is a *halt*, not a
+slowdown. If the aggregation gets slow enough to time out, `solvencyBlock`
+throws, and the two exits refuse with `LEDGER_UNHEALTHY` — the safe direction,
+but a full outage of withdrawals and cross-chain buys triggered by table size
+alone, with no code change to blame.
+
+**The fix is a migration, which this pass could not apply:** a covering index on
+`LedgerEntry (accountId, amountMicroUsd)` for the drift view, and a materialized
+or incrementally-maintained trial balance rather than a full scan per request.
+Until then, watch the p99 of both money endpoints, and treat a rising floor on
+them as this item rather than as an application regression.

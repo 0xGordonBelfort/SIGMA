@@ -168,7 +168,13 @@ export interface TerminalApiToken {
   // coin community (Pump.fun "Coin Communities" style)
   community?: {
     members: number;
-    /** Minimum token balance to join/chat; 0 = open to any holder. */
+    /** Minimum holding to join/chat, in RAW BASE UNITS (the launch's 6
+     *  decimals) exactly as /api/terminal/board serves it off
+     *  Community.minHoldRaw. 0 = open to any holder.
+     *
+     *  ⚠️ The VM field it maps to (`communityMinHold`) is whole tokens — the
+     *  mapper below divides. Reading this as a token balance is what published
+     *  "Hold >= 1B $TICKER" for a creator who asked for 1,000. */
     minHold?: number | null;
   } | null;
 

@@ -54,6 +54,18 @@ const POLL_MS = intFromEnv("INTENT_POLL_MS", 8_000);
 /** How long an intent may sit unfilled before it is escalated, not reversed. */
 const STUCK_AFTER_MS = intFromEnv("INTENT_STUCK_AFTER_MS", 30 * 60_000);
 const BATCH = 200;
+
+/**
+ * How long an EVM withdrawal must have existed before its lock may be released
+ * on "nothing landed".
+ *
+ * Not a tuning knob — a correctness one. EVM transactions have no expiry, so
+ * absence from the logs cannot distinguish "never broadcast" from "still in a
+ * mempool", and the quote TTL (90s) is far shorter than an underpriced
+ * transfer can idle. Deferring costs a held lock that is counted by
+ * checkStuckOperations; releasing early costs a double-spend of real custody.
+ */
+const EVM_ABANDON_MIN_AGE_MS = 15 * 60_000;
 /**
  * How often to reconcile. NOT every tick.
  *
@@ -674,8 +686,71 @@ async function advanceWithdrawals(connection: Connection) {
           }
           continue;
         }
-        // The paged log scan above IS the proof of absence, so this release is
-        // allowed to skip the gate in releaseWithdrawal.
+        // ══════════════════════════════════════════════════════════════
+        //  ON EVM, "NOT MINED" IS NOT "DEAD" — THERE IS NO DEADLINE.
+        // ══════════════════════════════════════════════════════════════
+        // The log scan answers "has it been mined", never "can it still be
+        // mined". A Solana row has lastValidBlockHeight, so the chain itself
+        // eventually says no; EVM has no equivalent, which
+        // withdrawalStillLandable states outright and is why it refuses EVERY
+        // EVM release unless provenDead bypasses it. Passing that flag on an
+        // empty log scan therefore claimed a proof the scan cannot give: a
+        // transfer Privy broadcast (that is the premise of this whole block —
+        // the client gets a hash and the POST back to /submit can be lost) sits
+        // in the mempool while the 90s quote lapses, and on Ethereum at a
+        // modest priority fee that is ordinary, not exotic. The balance went
+        // back and the transfer then mined.
+        //
+        // The SUBMITTED branch below refuses exactly this release for exactly
+        // this reason and holds the lock instead. Two branches, one risk, one
+        // conclusion each — this is the one that was wrong.
+        //
+        // So two more facts before releasing, and both are cheap:
+        //   1. NOTHING OF THEIRS IS IN FLIGHT. pending nonce == latest nonce
+        //      means this node sees no unmined transaction from that wallet.
+        //   2. IT IS OLD ENOUGH TO HAVE RESOLVED. A live broadcast mines or is
+        //      dropped well inside this window; the 90s quote TTL is not a
+        //      meaningful wait on a congested chain.
+        // Either one unreadable, or either one unsatisfied, DEFERS. That costs
+        // a held lock, which checkStuckOperations now counts
+        // (withdrawals_signing_stranded); guessing costs a double-spend.
+        if (Date.now() - w.createdAt.getTime() < EVM_ABANDON_MIN_AGE_MS) {
+          continue; // too young to distinguish "never sent" from "still pending"
+        }
+        const evmSenders = await prisma.wallet.findMany({
+          where: { userId: w.userId, caip2: w.caip2 },
+          select: { address: true },
+        });
+        let inFlight = false;
+        try {
+          for (const s of evmSenders) {
+            const addr = s.address as `0x${string}`;
+            const [pendingNonce, minedNonce] = await Promise.all([
+              client.getTransactionCount({ address: addr, blockTag: "pending" }),
+              client.getTransactionCount({ address: addr, blockTag: "latest" }),
+            ]);
+            if (pendingNonce > minedNonce) {
+              inFlight = true;
+              break;
+            }
+          }
+        } catch (e) {
+          console.warn(
+            `[withdrawals] ${w.id}: cannot read the sender's pending nonce on ` +
+              `${chain}; deferring rather than releasing`, e
+          );
+          continue;
+        }
+        if (inFlight) {
+          console.warn(
+            `[withdrawals] ${w.id}: the sender has an unmined transaction in ` +
+              `flight on ${chain}; deferring rather than releasing a lock its ` +
+              `transfer may still consume.`
+          );
+          continue;
+        }
+        // Mined nothing, nothing pending, and old enough that a broadcast would
+        // have resolved. THAT is the proof releaseWithdrawal's flag asserts.
         const res = await releaseWithdrawal(
           w as WithdrawalRow, ["SIGNING"], "EXPIRED", "ABANDONED_BEFORE_SIGNING",
           undefined, { provenDead: true }
