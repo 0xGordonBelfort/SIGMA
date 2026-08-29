@@ -39,7 +39,11 @@ export interface LpPositionVM {
   ticker: string;
   /** "r,g,b" tint for the paired avatar stack. */
   colorRgb: string;
-  valueUsd: number;
+  /** USD value of the position. NULL when /api/portfolio/lp could not reach
+   *  the SOL/USD oracle — the position is real, its dollar value is unknown.
+   *  Renders "—" (lib/portfolio/format's formatUsd already maps null to an em
+   *  dash) and makes the net-worth total unknown; never a fabricated $0. */
+  valueUsd: number | null;
   /** Share of the pool, as a percent (e.g. 0.42). */
   sharePct: number;
   feesEarnedUsd: number;

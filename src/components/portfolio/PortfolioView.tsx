@@ -282,8 +282,15 @@ export function PortfolioView({
     if (tokensUsd === 0) return 0;
     return tokens.reduce((s, t) => s + t.valueUsd * t.change24hPct, 0) / tokensUsd;
   }, [tokens, tokensUsd]);
-  const lpUsd = useMemo(
-    () => viewData.lpPositions.reduce((s, p) => s + p.valueUsd, 0),
+  // null = at least one LP position could not be valued (oracle down). Folding
+  // it in as 0 would shorten net worth by the whole LP leg while the headline
+  // still read like a complete figure — the same failure the liquid leg above
+  // already refuses.
+  const lpUsd = useMemo<number | null>(
+    () =>
+      viewData.lpPositions.some((p) => p.valueUsd == null)
+        ? null
+        : viewData.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0), 0),
     [viewData.lpPositions]
   );
   const diamondsUsd = viewData.collectiblesValueUsd;
@@ -293,9 +300,11 @@ export function PortfolioView({
   // back to.
   const positionsTerm = live ? positionsUsd : 0;
   // Unknown SOL price -> unknown net worth. Better an em dash than a number
-  // that is wrong by the whole SOL leg.
+  // that is wrong by the whole SOL leg. Same rule for an unvalued LP leg: the
+  // oracle can fail for /api/portfolio/lp in a window where the client's own
+  // solUsd read succeeded, so the two are checked separately.
   const total: number | null =
-    liquidUsd == null
+    liquidUsd == null || lpUsd == null
       ? null
       : liquidUsd + tokensUsd + lpUsd + diamondsUsd + positionsTerm;
 
@@ -326,6 +335,12 @@ export function PortfolioView({
   if (live && solUsd == null) {
     incomplete.push("the live SOL price, which couldn't be loaded");
   }
+  if (lpUsd == null) {
+    // Without this the hero can show a bare "—" with no reason attached, in the
+    // one case where the client's own oracle read succeeded and only the LP
+    // route's did not.
+    incomplete.push("the value of your LP positions, which couldn't be priced");
+  }
   if (live && unvaluedPositions > 0) {
     incomplete.push(
       `${unvaluedPositions} position${unvaluedPositions === 1 ? "" : "s"} we couldn't value`
@@ -336,7 +351,7 @@ export function PortfolioView({
   const segments = [
     { key: "tokens" as const, label: "Tokens", usd: tokensUsd },
     { key: "liquid" as const, label: "USD + SOL", usd: liquidUsd ?? 0 },
-    { key: "lp" as const, label: "LP", usd: lpUsd },
+    { key: "lp" as const, label: "LP", usd: lpUsd ?? 0 },
     { key: "diamonds" as const, label: "Diamonds", usd: diamondsUsd },
     { key: "positions" as const, label: "Other chains", usd: positionsTerm },
   ]

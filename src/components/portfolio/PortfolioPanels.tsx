@@ -786,19 +786,31 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
 }
 
 export function LiquidityPanel({ data }: { data: PortfolioData }) {
-  const totalValue = data.lpPositions.reduce((s, p) => s + p.valueUsd, 0);
+  // ONE unvalued position makes all three ROLL-UPS unknowable: summing it as 0
+  // understates the total, and a value-weighted APR and a "largest pool" are
+  // both undefined without every weight. They degrade to "—" together rather
+  // than one of them quietly answering off a partial set.
+  const anyUnvalued = data.lpPositions.some((p) => p.valueUsd == null);
+  const totalValue: number | null = anyUnvalued
+    ? null
+    : data.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
   const totalFees = data.lpPositions.reduce((s, p) => s + p.feesEarnedUsd, 0);
   // Value-weighted blended APR — the honest way to roll up per-pool rates.
-  const blendedApr =
-    totalValue > 0
-      ? data.lpPositions.reduce((s, p) => s + p.valueUsd * p.aprPct, 0) / totalValue
+  const blendedApr: number | null = anyUnvalued
+    ? null
+    : totalValue != null && totalValue > 0
+      ? data.lpPositions.reduce((s, p) => s + (p.valueUsd ?? 0) * p.aprPct, 0) /
+        totalValue
       : 0;
   // Computed, not lpPositions[0] — the real /api/portfolio/lp sorts by value but
   // this panel must not depend on that to name the biggest pool.
-  const largest = data.lpPositions.reduce<LpPositionVM | null>(
-    (best, p) => (best == null || p.valueUsd > best.valueUsd ? p : best),
-    null
-  );
+  const largest = anyUnvalued
+    ? null
+    : data.lpPositions.reduce<LpPositionVM | null>(
+        (best, p) =>
+          best == null || (p.valueUsd ?? 0) > (best.valueUsd ?? 0) ? p : best,
+        null
+      );
   return (
     <section>
       <SectionHeader
@@ -821,14 +833,14 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
           />
           <PnlCell
             label="Blended APR"
-            value={`${blendedApr.toFixed(1)}%`}
+            value={blendedApr == null ? "—" : `${blendedApr.toFixed(1)}%`}
             sub="value-weighted"
             valueClass="text-green-400"
           />
           <PnlCell
             label="Largest pool"
             value={`$${largest?.ticker ?? "—"}`}
-            sub={formatUsd(largest?.valueUsd ?? 0)}
+            sub={formatUsd(largest?.valueUsd ?? null)}
           />
         </div>
       ) : null}

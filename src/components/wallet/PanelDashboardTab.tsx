@@ -47,11 +47,14 @@ interface LpPosition {
   poolId: string; // launch mint of the pool — doubles as the share mint
   ticker: string;
   colorRgb: string; // "r,g,b" tint for the initial dot
-  valueUsd: number;
+  // null = /api/portfolio/lp could not reach the SOL/USD oracle. The position
+  // is real; its dollar value is unknown and reads "—", never "$0.00".
+  valueUsd: number | null;
   sharePct: number;
 }
 
-function fmtUsd(n: number): string {
+function fmtUsd(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return "—";
   return `$${n.toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,

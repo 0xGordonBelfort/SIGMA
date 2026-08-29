@@ -2938,7 +2938,9 @@ type DockAuditData = {
    *  re-run was resetting the drawer's detail view every ~60s). */
   liquidSol: number;
   liquidUsdc: number;
-  lpUsd: number;
+  /** null = LP positions exist but could not be priced (oracle down). Makes the
+   *  dock total "—" and hides the LP chip, rather than under-reporting. */
+  lpUsd: number | null;
   launched: DockAuditLaunched[];
   markets: LivePredictionCardData[];
   listings: DiamondBundleVM[];
@@ -3279,19 +3281,22 @@ function DockDevAuditBody({
             const j = (await r.json()) as { tokens?: TokenHoldingVM[] };
             return j.tokens ?? [];
           }, [] as TokenHoldingVM[]),
-          safe(async () => {
+          safe<number | null>(async () => {
             if (!walletOk) return 0;
             const r = await fetch(
               `/api/portfolio/lp?owner=${encodeURIComponent(c.wallet)}`
             );
             if (!r.ok) return 0;
             const j = (await r.json()) as {
-              lpPositions?: { valueUsd?: number }[];
+              lpPositions?: { valueUsd?: number | null }[];
             };
-            return (j.lpPositions ?? []).reduce(
-              (s, p) => s + (p.valueUsd ?? 0),
-              0
-            );
+            const rows = j.lpPositions ?? [];
+            // The route sends valueUsd: null when the SOL/USD oracle is down.
+            // `?? 0` swallowed that into a zero that BOTH hid the LP chip and
+            // silently shortened the net-worth total. null keeps it unknown.
+            return rows.some((p) => p.valueUsd == null)
+              ? null
+              : rows.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
           }, 0),
           safe(async () => {
             if (!walletOk) return { sol: 0, usdc: 0 };
@@ -3414,7 +3419,9 @@ function DockDevAuditBody({
   const liquidUsd =
     data ? (solUsd != null ? data.liquidSol * solUsd + data.liquidUsdc : null) : null;
   const total =
-    data && liquidUsd != null ? liquidUsd + tokensUsd + data.lpUsd : null;
+    data && liquidUsd != null && data.lpUsd != null
+      ? liquidUsd + tokensUsd + data.lpUsd
+      : null;
   // Hero performance line: Σ units × series, aligned by index.
   const perfSeries = useMemo(() => {
     if (!data) return null;
@@ -3886,7 +3893,7 @@ function DockDevAuditBody({
                   <span>liquid {liquidUsd == null ? "—" : formatCompactUsd(liquidUsd)}</span>
                   <span className="text-ink-700">·</span>
                   <span>tokens {formatCompactUsd(tokensUsd)}</span>
-                  {data.lpUsd > 0 && (
+                  {data.lpUsd != null && data.lpUsd > 0 && (
                     <>
                       <span className="text-ink-700">·</span>
                       <span>LP {formatCompactUsd(data.lpUsd)}</span>

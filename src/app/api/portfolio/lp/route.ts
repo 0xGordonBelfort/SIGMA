@@ -44,7 +44,10 @@ export async function GET(req: Request) {
   if (launches.length === 0) return NextResponse.json({ lpPositions: [] });
 
   const conn = getConnection();
-  const solUsd = await fetchSolUsd().catch(() => 0);
+  // Oracle down = the dollar value is UNKNOWN, not zero. null propagates into
+  // valueUsd below (USD-first law: "—", never a fabricated $0). The position
+  // itself is still real and still listed — sharePct needs no oracle.
+  const solUsd = await fetchSolUsd().catch(() => null);
   const lpPositions: LpPositionVM[] = [];
 
   for (const l of launches) {
@@ -76,12 +79,17 @@ export async function GET(req: Request) {
       if (!p || p.lpSupply === 0n) continue;
 
       const share = Number(walletLp) / Number(p.lpSupply);
-      const solSideUsd = (Number(p.solReserves) / 1e9) * (solUsd || 0);
+      const solSideUsd =
+        solUsd == null ? null : (Number(p.solReserves) / 1e9) * solUsd;
       lpPositions.push({
         poolId: l.mint,
         ticker: l.ticker,
         colorRgb: tintFor(l.mint),
-        valueUsd: share * solSideUsd * 2, // both legs ≈ equal value in an AMM
+        // Both legs ≈ equal value in an AMM. null when the oracle was down:
+        // the LP balance and pool share are on-chain facts we still publish,
+        // the USD figure is not, and $0 would understate the portfolio
+        // headline while reading like an answer.
+        valueUsd: solSideUsd == null ? null : share * solSideUsd * 2,
         sharePct: share * 100,
         feesEarnedUsd: 0,
         aprPct: 0,
@@ -91,6 +99,8 @@ export async function GET(req: Request) {
     }
   }
 
-  lpPositions.sort((a, b) => b.valueUsd - a.valueUsd);
+  // Unvalued positions sort last. With the oracle down every value is null,
+  // the comparator is a no-op, and rows keep DB order — no NaN ordering.
+  lpPositions.sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
   return NextResponse.json({ lpPositions });
 }
