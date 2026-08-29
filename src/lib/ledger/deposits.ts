@@ -71,19 +71,24 @@ export type CreditOutcome =
 /**
  * Credit an observed deposit to USER_PENDING.
  *
- * ── ROBINHOOD CHAIN IS DELIBERATELY DIFFERENT ──
- * Deposits on chains with a fast withdrawal path are promoted to
- * USER_AVAILABLE by finalizeDeposit(). Robinhood Chain deposits are NOT: its
- * canonical exit to L1 is Arbitrum's 7-day fraud-proof challenge period, so
- * that value cannot back a trade on Solana within any trading timescale.
- * Treating it as spendable would mean the platform fronts the liquidity for
- * up to a week on every such deposit, unfunded.
+ * Every deposit lands here first and is promoted to USER_AVAILABLE by
+ * finalizeDeposit() once it reaches finality. That applies to EVERY chain
+ * today, Robinhood included.
  *
- * They are therefore credited and HELD in USER_PENDING, visible to the user as
- * a Robinhood-Chain balance, spendable only for Robinhood-Chain activity. This
- * is a product decision as much as a technical one and it is the honest
- * default; overriding it is a treasury choice about fronting liquidity, not a
- * code change to make casually.
+ * ── THIS DOCBLOCK USED TO SAY THE OPPOSITE, AND IT WAS STALE ──
+ * It described Robinhood Chain deposits as "credited and HELD in USER_PENDING",
+ * never promoted, because its canonical exit to L1 is Arbitrum's 7-day
+ * fraud-proof challenge period. That premise was corrected in assets.ts: the
+ * canonical bridge is not the only way out. Chain 4663 is a supported deBridge
+ * DLN chain and DLN is an intent network filled by takers who front the
+ * destination liquidity, verified live in both directions — so the 7-day window
+ * is the taker's problem, not ours, and the value is mobile on a trading
+ * timescale.
+ *
+ * isFastWithdraw() consequently returns true for every chain, which makes the
+ * hold branch in finalizeDeposit() dormant rather than dead: flipping that
+ * function back to false for a chain is the documented one-line circuit
+ * breaker if DLN fills start failing there.
  */
 export async function creditDepositPending(
   o: DepositObservation
@@ -159,8 +164,10 @@ export async function creditDepositPending(
 /**
  * Promote a finalized deposit from USER_PENDING to USER_AVAILABLE.
  *
- * Idempotent on its own key, and a no-op for chains where value is not freely
- * withdrawable (see the note on creditDepositPending).
+ * Idempotent on its own key. The `held` early-return below is the circuit
+ * breaker described on creditDepositPending: isFastWithdraw() is true for every
+ * chain today, so it fires for none of them, and it exists so that flipping one
+ * chain back to false immediately stops promoting its deposits to spendable.
  */
 export async function finalizeDeposit(
   o: DepositObservation

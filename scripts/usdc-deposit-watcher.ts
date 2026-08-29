@@ -120,9 +120,17 @@ class LeaseLostError extends Error {
  *               exactly why the two are combined with a min() rather than the
  *               tag simply replacing the depth.
  *  • Robinhood— Arbitrum Orbit; docs state deposits confirm within ~10 min.
- *               Deposits here are never promoted to spendable (7-day L1 exit —
- *               see assets.ts), so the promote pass is skipped outright and
- *               `final` is unused on this chain.
+ *               Promoted to spendable at `final` like every other chain, and
+ *               `final` IS used here.
+ *               ⚠️ This entry used to say deposits are "never promoted to
+ *               spendable" and that "the promote pass is skipped outright and
+ *               `final` is unused on this chain". That stopped being true when
+ *               isFastWithdraw() was corrected to return true for every chain:
+ *               Robinhood exits via deBridge DLN (verified live in both
+ *               directions), and the 7-day canonical bridge is the fallback,
+ *               not the normal path. See the isFastWithdraw docblock in
+ *               assets.ts — flipping it back to false for a chain is still the
+ *               one-line circuit breaker, and doing so re-arms the skip below.
  */
 const CONFIRMATIONS: Record<SigmaChain, { pending: bigint; final: bigint }> = {
   solana: { pending: 1n, final: 32n },
@@ -1477,13 +1485,22 @@ async function promoteFinalizedEvm(
   client: EvmClient,
   head: bigint
 ) {
-  // Robinhood Chain deposits are credited and HELD in USER_PENDING forever —
-  // its canonical L1 exit is Arbitrum's 7-day fraud-proof window, so that value
-  // cannot back cross-chain spending (see assets.ts / isFastWithdraw). Running
-  // the pass anyway would call finalizeDeposit on every Robinhood deposit ever
-  // made, on every poll, each returning `held` without posting a `fin:`
-  // transfer — so the NOT EXISTS filter never shrinks the queue and the batch
-  // fills with rows that can never leave it.
+  // ── DORMANT CIRCUIT BREAKER, NOT A LIVE SKIP ──
+  // isFastWithdraw() returns true for EVERY chain today, so this returns for
+  // none of them and Robinhood is promoted like the rest. It is kept because
+  // it is the other half of that one-line breaker: if DLN fills start failing
+  // on a chain and isFastWithdraw is flipped back to false for it, this stops
+  // the promote pass immediately.
+  //
+  // Why the guard has to exist at all when it does fire: without it,
+  // finalizeDeposit would be called on every deposit on that chain, on every
+  // poll, each returning `held` without posting a `fin:` transfer — so the
+  // NOT EXISTS filter never shrinks the queue and the batch fills with rows
+  // that can never leave it.
+  //
+  // ⚠️ The comment here previously asserted Robinhood deposits "are credited
+  // and HELD in USER_PENDING forever". They are not, and have not been since
+  // isFastWithdraw was corrected — see assets.ts.
   if (!isFastWithdraw(chain)) return;
 
   const gate = await finalizedHeadFor(chain, client, head);

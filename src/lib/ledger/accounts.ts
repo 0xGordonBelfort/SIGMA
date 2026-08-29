@@ -98,11 +98,17 @@ async function ensureAccount(args: EnsureArgs): Promise<string> {
  *
  * USER_PENDING is CHAIN-SCOPED and the others are not, deliberately:
  *  • USER_AVAILABLE / USER_LOCKED are the unified balance — the product.
- *  • USER_PENDING holds value that is not yet spendable, and some of it (all
- *    Robinhood Chain value, which has a 7-day L1 exit) is held indefinitely.
+ *  • USER_PENDING holds value that is not yet spendable: deposits that have
+ *    been seen but have not reached finality on their own chain.
  *    A single un-scoped pending bucket let one chain's reorg reversal consume
- *    another chain's held funds and silently confiscate them — the global
- *    trial balance stayed at zero, so nothing alarmed.
+ *    another chain's pending funds and silently confiscate them — the global
+ *    trial balance stayed at zero, so nothing alarmed. That reasoning is
+ *    unchanged and is why the scoping stays.
+ *
+ * ⚠️ This used to add "and some of it (all Robinhood Chain value, which has a
+ * 7-day L1 exit) is held indefinitely". That is no longer true — isFastWithdraw
+ * returns true for every chain, so Robinhood deposits are promoted like any
+ * other once final. See the docblock on creditDepositPending.
  */
 export function userAccount(
   userId: string,
