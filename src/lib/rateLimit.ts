@@ -1,25 +1,41 @@
 // Shared in-memory sliding-window rate limiter.
 //
-// ── Why in-memory (and the single-process caveat) ────────────────
-// Sigma's beta runs as ONE dev-server process on devnet — there is
-// no horizontal scaling, no serverless fan-out, one Node heap. So a
-// plain in-process Map is a correct, zero-dependency limiter here:
-// every request for a given user hits the same bucket. This mirrors
-// the two limiters already in the codebase — /api/max/chat and
-// /api/streams/[id]/max-stage-chat — both of which chose in-memory
-// sliding windows for exactly this reason. (/api/clips instead uses
-// a DB `count()` because clips are persisted rows it can count; the
-// social toggles here are not something we want to add a table just
-// to count, so the in-memory window is the right tool.)
+// ── Why in-memory, and the caveat that is ALREADY LIVE ───────────
+// CORRECTION 2026-08-28. This block used to open with "Sigma's beta
+// runs as ONE dev-server process — there is no horizontal scaling,
+// no serverless fan-out, one Node heap", and then described
+// multi-instance as a FUTURE problem. That premise is false for the
+// deployed app, and it was the whole justification for the design.
 //
-// LIMITATION: state is per-process and resets on cold start. A
-// multi-instance / serverless deployment would let a user's calls
-// land on different processes, each with its own window, multiplying
-// the effective cap by the instance count. When Sigma goes
-// multi-instance, swap the Map for a shared store (Redis
-// INCR+EXPIRE, or Upstash) behind THIS SAME `rateLimit()` signature
-// — every call site stays untouched. See `swap for a shared store`
-// note at the bottom.
+// Sigma ships to Vercel: vercel.json declares 13 crons, every route
+// here declares runtime = "nodejs", and Vercel Node functions scale
+// out to many concurrent instances, each with its OWN heap and its
+// own copy of the Map below. So the caveat is not something to
+// handle "when Sigma goes multi-instance" — it is the live
+// behaviour of every deployed environment today.
+//
+// WHAT THAT ACTUALLY COSTS: a user's calls land on whichever
+// instance the platform picks, so the effective cap is
+// `max` x instance_count, and instances multiply precisely under the
+// concurrent load an abuser generates — the cap loosens exactly when
+// it is supposed to bite. For the social toggles this file mostly
+// guards that is spam-shaped and cheap. For the two endpoints that
+// spend real third-party money it is not:
+//   /api/max/chat  and  /api/streams/[id]/max-stage-chat  both bill
+//   Anthropic per call and both rely on a per-process window.
+// Neither persists a row, so there is no /api/clips-style DB
+// `count()` available to them without a new table.
+//
+// THE FIX IS A SHARED STORE, and it is not something this file can
+// do alone: Redis INCR+EXPIRE or Upstash behind THIS SAME
+// `rateLimit()` signature, so every call site stays untouched. That
+// needs infrastructure to be provisioned. Until it is, treat these
+// caps as best-effort-per-instance, NOT as a spend ceiling.
+//
+// (/api/clips is genuinely different and stays as it is: clips are
+// persisted rows, so it counts them in the DB and is correct across
+// instances already. It is the pattern to copy where a countable row
+// exists, which for the two Max endpoints it does not.)
 //
 // ── Semantics ────────────────────────────────────────────────────
 // Sliding window keyed by a caller-supplied string. Callers build
