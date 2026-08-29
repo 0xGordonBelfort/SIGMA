@@ -83,6 +83,39 @@ Prefer the direction that costs a wait over the one that costs money or access
 — and say which you chose. (#3 chose wrongly; the deposit-watcher and
 `stillLandable` fixes chose deliberately and said so.)
 
+### H. A comment that answers your question is not evidence. Open the code.
+
+Check F covers WRITING a false justification. This is the other half: READING
+one. It is the single most productive check in the file, added after round 9,
+where the comment was the defect more often than the code was.
+
+The shape is always the same — **a true-sounding sentence that answers the exact
+question a reader was about to ask.** That is worse than silence, because
+silence invites a check and a confident sentence ends one. None of these is a
+phantom function; every one is a claim that reads as verified.
+
+| the sentence | what was actually true | what it cost |
+|---|---|---|
+| `parseEventsFromLogs`: "Same `Program data:` walk as …" | that parser had NO invoke-stack scoping at all | any program in a tx could forge launchpad events into the DB |
+| schema: "0 == any holder (effectively open to holders)" | 0 means "must hold >= 1 base unit"; `gateMint` is non-nullable | the room-chat gate was short-circuited for the DEFAULT case |
+| `intent-watcher`: "enforced where value actually leaves — /api/withdrawals" | there are TWO exits | cross-chain intents took a lock with no solvency check |
+| `streams/[id]`: explains why `include` leaks `mutedAt` | the DIRECTORY route still used `include` | host wallets, AI context and force-mute state published |
+| `useCrossChainBuy` + `CrossChainBuy`: "MAX_COST_BPS defaults to 5000" | it is 2500 | user-facing disclosure understated protection 2x |
+| `rateLimit.ts`: "ONE dev-server process, no serverless fan-out" | ships to Vercel, heap per instance | no real spend ceiling on two Anthropic-billed routes |
+| deposit watcher: an entire advisory-lock design, in 8 places | a durable lease row; advisory locks were ABANDONED | 3 orphaned docblocks with no functions under them, and a dead `resolveLockUrl()` throwing about an env var nothing reads |
+
+Two tells worth grepping for directly:
+
+- **"Same as X" / "like X does" / "see X".** An equivalence claim is a fact
+  about two files. Open the other one. Three of the seven were this.
+- **A docblock with no function under it.** If the identifier it documents does
+  not exist, the design it describes probably does not either.
+
+And the standing rule that follows: when you correct the code, correct the
+sentence in the same commit. A fix does not survive a reader who trusts the old
+comment — every fix in round 9 that removed a boundary violation also had to
+remove the sentence that explained the boundary was already there.
+
 ---
 
 ## Before any fix lands
@@ -94,6 +127,7 @@ Prefer the direction that costs a wait over the one that costs money or access
 5. What produced the other side of the comparison? *(B)*
 6. Can adjacent code undo my guard? *(D)*
 7. Which direction does it fail, and is that the cheap one? *(G)*
+8. Is a comment the only reason I believe this is already handled? *(H — open it)*
 
 `npx tsc --noEmit` is necessary and proves none of the above.
 
@@ -131,3 +165,38 @@ Unverified code is not, and that includes the code that verifies.
 
 The cost asymmetry is still the reason to care: a bug that has existed for
 months costs less than a fix that breaks something working today.
+
+---
+
+## The gate's blind spot (added after round 9)
+
+Round 9 ran every finding through an A-G gate before it was allowed to land,
+and the gate earned its place: it blocked a chat-cursor fix that would have
+live-locked any busy room, an `update` -> `updateMany` that would have turned a
+self-healing retry into permanent silent loss, and a deposit-watcher "fix" that
+was a verbatim revert of a money fix from six hours earlier.
+
+It is still not a spec.
+
+Of the gate's approved specs that were implemented, **three were wrong in ways
+that would have caused harm**:
+
+| the spec | what it would have done |
+|---|---|
+| guard the curve overcharge cap on `launchType === "fair_launch"` | re-enabled a 97.9% overcharge for whitelist launches |
+| gate the presale-raise sweep on `kind === "PUMP_MAX"` | overwritten every whitelist launch's real raise with 0, on every sweep |
+| reject when `best.costBps` exceeds the ceiling | killed the whole quote when a compliant rail was sitting right behind the winner |
+
+Two more carried claims that were simply false ("keeps more rows" — it is a
+dedup, same count, different winner; "wins only when both legs are absent" —
+measured, an absent INPUT leg wins by $99.30).
+
+The pattern: **a gate screens WHETHER to land a change. It does not screen
+whether the change is right.** All five were caught the same way — by opening
+the Rust or the schema instead of trusting the label in the finding. Two of
+them were the same trap twice (a two-value DB enum standing in for a
+three-variant on-chain enum).
+
+So: treat gate output as a proposal, not an instruction. The implementer still
+owes every check in this file, and a spec that survived review is not evidence
+— it is the same true-sounding sentence as check H, wearing a different hat.
