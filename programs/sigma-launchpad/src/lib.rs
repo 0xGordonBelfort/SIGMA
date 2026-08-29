@@ -11,6 +11,29 @@
 //! Graduation is finalize-and-reserve: it locks the curve, reserves the LP SOL +
 //! tokens, and emits `Graduated`. The actual pool open is a CPI into the Sigma
 //! DEX program (built next) — wired via the `migrate` seam.
+//!
+//! ══════════════════════════════════════════════════════════════════════════
+//!  ⛔ MAINNET BLOCKER: A SUB-TARGET PresaleFixed RAISE CANNOT BE REFUNDED.
+//! ══════════════════════════════════════════════════════════════════════════
+//! `buy` accepts PresaleFixed contributions while `contributed < target`, and
+//! the ONLY exits are `graduate` (which requires `total_contrib >= target`) and
+//! `claim_presale` (which requires status == Graduated). This program exposes
+//! eight instructions and NONE of them refunds. So a raise that stops short of
+//! its target is terminal: contributors can neither claim tokens nor recover
+//! SOL, and their lamports stay in the Market PDA permanently.
+//!
+//! The app makes this worse by implying otherwise — it stamps a 10-day
+//! `presaleEndsAt` on every pump_max launch, which reads as a deadline after
+//! which something happens. Nothing happens; the chain has no deadline and no
+//! refund window. src/lib/pump-max.ts records the same gap ("the on-chain
+//! deadline + refund-all enforcement is a separate (pre-mainnet) program
+//! change").
+//!
+//! DELIBERATELY NOT FIXED HERE. A refund path is new program surface — an
+//! instruction, a deadline field, and a per-contributor accounting rule — not
+//! a correction to existing logic, and it cannot be exercised on this pass
+//! (source-only, no deploys). It is recorded here rather than only in a
+//! TypeScript comment so it is in front of whoever deploys this program.
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;

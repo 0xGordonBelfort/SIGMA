@@ -345,6 +345,20 @@ pub mod prediction_escrow {
                     Err(_) => None, // hard void on stale / low-confidence
                 }
             }
+            // ⛔ MAINNET NOTE — THE CREATOR IS THE ORACLE HERE, WITH NO BOND.
+            // `resolver` is set to the creator at create_market and
+            // `host_outcome` is caller-supplied, so for Host and Community
+            // markets the creator alone names the winning side: they can bet
+            // heavily, then resolve their own way and take the pot minus fees.
+            // There is no dispute period, no bond and no independent oracle.
+            //
+            // This is the DOCUMENTED design for host-resolved markets, not an
+            // oversight, which is why it is annotated rather than changed —
+            // adding a bond or challenge window is a product decision with its
+            // own economics, and it contradicts the project's stated UMA-style
+            // "creator has NO special power" intent, so the two need
+            // reconciling before mainnet rather than being silently picked
+            // between here. Pyth-resolved markets are unaffected.
             Resolution::Host | Resolution::Community => {
                 require_keys_eq!(ctx.accounts.signer.key(), resolver, EscrowError::Unauthorized);
                 Some(host_outcome.ok_or(EscrowError::MissingOutcome)?)
