@@ -133,6 +133,10 @@ function fetchRecordings() {
  *  gated on the video pipeline, so this returns [] until clips are seeded/recorded. */
 function fetchClips() {
   return prisma.clip.findMany({
+    // Same protected-account rule as GET /api/clips and the /clips page — the
+    // third reader of this model, and the one that publishes into a discovery
+    // row on /streams.
+    where: { author: { isPrivate: false } },
     include: { author: true },
     orderBy: [{ views: "desc" }, { createdAt: "desc" }],
     take: 8,

@@ -30,6 +30,12 @@ function relTime(d: Date): string {
 /** Read real clips for the reel and shape them into the MockClip VM. */
 async function realClips(): Promise<MockClip[]> {
   const rows = await prisma.clip.findMany({
+    // Same protected-account rule as GET /api/clips. This page renders the
+    // SAME ClipReel the API feeds, so without it the two disagreed: the dock
+    // and nav reel hid a protected account's clip while /clips rendered it,
+    // video URL and author identity included. Direct predicate because a
+    // clip's postId is nullable, so the post-side filter cannot reach it.
+    where: { author: { isPrivate: false } },
     // Explicit select (mirrors GET /api/clips): a bare findMany selects
     // every column the generated client knows, which both drags the
     // editPayload render jobs (up to 64KB per clip) into the RSC payload

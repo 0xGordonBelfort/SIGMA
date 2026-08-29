@@ -70,14 +70,21 @@ model User {
   //     attached, so flipping the toggle is non-destructive and a
   //     historical follower keeps their access.
   //   - The author and those existing followers are the only readers of
-  //     this account's posts on the surfaces that serve them BY AUTHOR
-  //     or BY POST ID: GET /api/users/[username]/profile, the
-  //     /profile/[username] page, the /posts/[id] page and GET
-  //     /api/posts/[id]. Header and counts stay public on all of them.
-  //   - NOT yet enforced on the ranked/discovery feeds (For You,
-  //     trending, clips, bookmarks, notifications, /video). Those still
-  //     surface a private account's posts to non-followers — a known,
-  //     tracked gap, not a licence to treat the flag as follow-only.
+  //     this account's posts. Header and counts stay public everywhere.
+  //     Enforced two ways: viewerMaySeePostsOf on the by-id surfaces
+  //     (GET /api/posts/[id], the /posts/[id] page, quote creation,
+  //     reply creation, bookmark creation) and visibleAuthorWhere as a
+  //     query filter on the list surfaces (For You, trending, the
+  //     Following feed incl. its reposts, the clips tab, quoted-post
+  //     embeds, replies on a thread, bookmarks, and the three Clip
+  //     readers, which key on Clip.authorId because postId is nullable).
+  //     Both live in src/lib/posts.ts; that file is the authority, and
+  //     this list has been wrong in BOTH directions before — verify
+  //     against the code before trusting it.
+  //   - STILL NOT enforced, deliberately recorded rather than implied:
+  //     the /video page, and GET /api/notifications (whose post preview
+  //     only ever reaches someone the protected account contacted
+  //     directly, so it is a gap in form rather than a live leak).
   // No settings control writes this today; PATCH /api/me is the only
   // writer.
   isPrivate       Boolean   @default(false)

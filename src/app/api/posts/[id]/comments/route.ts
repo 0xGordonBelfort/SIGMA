@@ -53,9 +53,11 @@ export async function GET(
   // as a query filter; the viewer is resolved before the fetch so a signed-in
   // reader still sees their own replies. The `where` declares no OR of its
   // own, so the spread is safe (see visibleAuthorWhere's contract).
-  const gateViewer = await getCurrentUser().catch(() => null);
+  // Resolved once and reused by the subscriber redaction below — this used to
+  // be read after the fetch, which is why the gate could not use it.
+  const viewer = await getCurrentUser().catch(() => null);
   const rows = await prisma.post.findMany({
-    where: { parentPostId: id, ...visibleAuthorWhere(gateViewer?.id ?? null) },
+    where: { parentPostId: id, ...visibleAuthorWhere(viewer?.id ?? null) },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
       author: {
@@ -81,7 +83,6 @@ export async function GET(
   // Subscriber-only redaction — replies are top-level-PUBLIC by
   // creation rule, but the fetch layer doesn't trust that: any
   // SUBSCRIBERS reply row (e.g. a future backfill) redacts here too.
-  const viewer = await getCurrentUser();
   const { locked } = await resolvePostGates({
     viewerId: viewer?.id ?? null,
     posts: comments.map((c) => ({ id: c.id, authorId: c.authorId })),
