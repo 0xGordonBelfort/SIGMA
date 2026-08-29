@@ -19,7 +19,8 @@
 // ── WHAT THIS SCREEN MUST SAY, AND WHY ──
 // Asking for a price RESERVES the money (the quote route locks funds before
 // returning), the route's cost can legitimately be enormous (MAX_COST_BPS
-// defaults to 5000 — half the value), and placing the order needs ~0.02 SOL of
+// defaults to 2500 — a quarter of the value; this comment said 5000 long after
+// the ceiling was tightened), and placing the order needs ~0.02 SOL of
 // rent that the USD balance does not cover. A user who confirms without knowing
 // those three things has not really agreed to this trade.
 

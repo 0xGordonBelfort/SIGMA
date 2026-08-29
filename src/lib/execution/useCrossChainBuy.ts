@@ -21,7 +21,9 @@
 // signature — the price, the fees, the minimum received and the route's cost in
 // basis points are all discarded. You cannot disclose what you have thrown away,
 // and this trade is not one a user should confirm blind: MAX_COST_BPS defaults
-// to 5000, so the rail will accept a route that destroys half the value.
+// to 2500, so a route may still cost a quarter of the trade and be accepted.
+// (This said 5000 — "half the value" — long after the ceiling was tightened to
+// 2500. The number in a comment is as capable of going stale as a docblock.)
 //
 // It also carries a live footgun for this surface: on a cross-chain target it
 // builds an inner Solana trade against the real mainnet USDC mint, and forwards

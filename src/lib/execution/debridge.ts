@@ -89,7 +89,11 @@ export function solanaRpcUrl(): string {
  *  above the minimum) while refusing the ones that destroy most of the trade.
  *  The UI shows the exact figure either way, so this is the backstop rather
  *  than the disclosure. */
-const MAX_COST_BPS = Number(process.env.DEBRIDGE_MAX_COST_BPS ?? 2_500); // 25%
+// Exported so routeIntent can apply the SAME ceiling to every rail — it was
+// enforced only inside this file, so Relay had no ceiling at all. The env var
+// keeps its DEBRIDGE_ prefix for compatibility with any deployment that already
+// sets it; the value is rail-agnostic despite the name.
+export const MAX_COST_BPS = Number(process.env.DEBRIDGE_MAX_COST_BPS ?? 2_500); // 25%
 
 /**
  * deBridge's internal chain ids.

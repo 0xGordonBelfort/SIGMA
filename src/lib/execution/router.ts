@@ -29,7 +29,7 @@
 // possible because deBridge DLN covers all four (verified against the live API,
 // including a real Solana→Robinhood quote at 100.000000 USDC → 99.920016 USDG).
 
-import { DeBridgeProvider } from "@/lib/execution/debridge";
+import { DeBridgeProvider, MAX_COST_BPS } from "@/lib/execution/debridge";
 import type {
   ProviderId,
   RouteProvider,
@@ -201,6 +201,41 @@ export async function routeIntent(
       continue;
     }
     noteSuccess(id);
+
+    // ── THE COST CEILING BELONGS TO THE ROUTER, NOT TO ONE RAIL ──
+    // MAX_COST_BPS was applied only inside debridge.quote(), so Relay — the
+    // rail that usually WINS — had no ceiling at all. A route that destroyed
+    // most of the trade was refused if deBridge offered it and accepted if
+    // Relay did. Enforcing here means any rail added later inherits it
+    // without having to remember to.
+    //
+    // deBridge still checks internally as well. Leaving that in place is
+    // deliberate: it is existing, working behaviour, and this change is meant
+    // to extend the guard to a rail that lacked one, not to relocate a guard
+    // that already works.
+    //
+    // ⚠️ FILTERED PER QUOTE, NOT CHECKED ON THE WINNER. Rejecting the trade
+    // when `best.costBps` is over the ceiling would kill the whole quote even
+    // when a cheaper, compliant rail was sitting right behind it — costBps and
+    // netMicroUsd are different metrics, so the winner on net is not
+    // necessarily the cheapest. Dropping the offending quote lets the
+    // compliant one win, and only an empty list becomes NO_ROUTE.
+    //
+    // Recorded in `considered` with its real net AND the reason, because that
+    // array is persisted on the intent row and returned to the client — a
+    // refusal with no server-side explanation is how these become unfalsifiable
+    // later. noteSuccess still fires: the rail answered correctly, we are
+    // declining its price, which is not a rail failure and must not open a
+    // breaker.
+    if (quote.costBps > MAX_COST_BPS) {
+      considered.push({
+        provider: id,
+        netMicroUsd: quote.netMicroUsd,
+        rejected: `cost ${quote.costBps}bps exceeds the ${MAX_COST_BPS}bps ceiling`,
+      });
+      continue;
+    }
+
     considered.push({ provider: id, netMicroUsd: quote.netMicroUsd });
     quotes.push(quote);
   }
