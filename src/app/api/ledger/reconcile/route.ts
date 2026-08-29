@@ -62,8 +62,22 @@ export async function GET(req: Request) {
   }
 
   if (report.halt) {
+    // ⚠️ report.halt is ANY CRITICAL, and only two of them actually close the
+    // money paths. solvencyBlock() — the gate /api/withdrawals and
+    // /api/intents/quote call — runs the trial balance and the cache drift and
+    // nothing else; a custody shortfall is CRITICAL but deliberately outside
+    // it, because an RPC outage must not stop payouts. This line said
+    // "withdrawals halted" for all of them. The sidecar's twin was corrected;
+    // this one is the copy that logs to the endpoint an operator pages on.
+    const blocking = report.findings.some(
+      (f) =>
+        f.severity === "CRITICAL" &&
+        (f.check === "trial_balance" || f.check === "balance_drift")
+    );
     console.error(
-      "[reconcile] CRITICAL — withdrawals halted:",
+      blocking
+        ? "[reconcile] CRITICAL — withdrawals and quotes are HALTED by solvencyBlock:"
+        : "[reconcile] CRITICAL — the money paths remain OPEN (nothing here is a check solvencyBlock runs); act on this yourself:",
       report.findings.filter((f) => f.severity === "CRITICAL").map((f) => f.detail)
     );
   }

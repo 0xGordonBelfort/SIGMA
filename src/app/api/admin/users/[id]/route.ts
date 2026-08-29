@@ -109,8 +109,10 @@ export async function DELETE(
   // This was a bare prisma.user.delete(). Being an admin does not change what
   // destroying a funded row does to the ledger: the wallet rows cascade, the
   // LedgerAccount legs do not (ownerId has no FK), and the custody reconciler
-  // then reports a CRITICAL SHORTFALL on every pass forever — which also trips
-  // solvencyBlock() and halts withdrawals platform-wide. See
+  // then reports a CRITICAL SHORTFALL on every pass forever. That does NOT
+  // halt withdrawals — checkCustody is deliberately outside solvencyBlock, so
+  // the exits stay open and the one alarm that means theft is pinned red for a
+  // benign cause, which is worse than a refusal, not safer. See
   // src/lib/accountDeletion.ts for the full list and why none of it is
   // ceremony. An admin who needs the account gone settles the balance first.
   const blocked = await accountDeletionBlocker(id);

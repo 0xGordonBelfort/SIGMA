@@ -14,6 +14,7 @@ import {
   blockedAuthorIdsFor,
   feedPostInclude,
   shapePosts,
+  viewerMaySeePostsOf,
   visibleAuthorWhere,
 } from "@/lib/posts";
 import { buildForYouPage } from "@/lib/feed/scoring";
@@ -175,6 +176,15 @@ export async function POST(req: Request) {
       select: { authorId: true },
     });
     if (!quoted) {
+      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    }
+    // ── AND THE CALLER MUST BE ALLOWED TO READ IT ──
+    // Existence was the only check, so anyone holding a post id could quote a
+    // PROTECTED account's post — the same id GET /api/posts/[id] refuses them
+    // with a 404 — and then read the body back out of their own embed. Same
+    // answer as that route, for the same reason: never confirm that a post
+    // they may not see exists.
+    if (!(await viewerMaySeePostsOf(quoted.authorId, user.id))) {
       return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
     }
     quotedAuthorId = quoted.authorId;

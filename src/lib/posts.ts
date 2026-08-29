@@ -426,9 +426,23 @@ export async function shapePosts(
   const quotedIds = rows
     .map((p) => p.quotedPostId)
     .filter((s: any): s is string => !!s);
+  // ── AN EMBED IS A REPUBLICATION, SO IT ANSWERS TO THE SAME GATE ──
+  // This fetched quoted rows by id with NO author predicate, so a protected
+  // account's body and media rode into every enforced surface on someone
+  // else's public post: For You, trending, the quoter's profile, /posts/[id].
+  // It also handed out a bypass — GET /api/posts/[id] refuses a stranger with
+  // a 404 via viewerMaySeePostsOf, but that stranger could quote the same id
+  // and have the app render the content back to them.
+  //
+  // Deliberately the STRICT form (public authors, plus the viewer's own): the
+  // shaper has no follow list in hand, and this helper's own rule is that
+  // over-hiding costs a reload while under-hiding cannot be taken back. A
+  // dropped row simply shapes `quotedPost` to null, which PostCard already
+  // renders as a plain post with no embed. The repost twin of this hole is
+  // closed in feed/scoring.ts and in the Following feed.
   const quotedRows = quotedIds.length
     ? await prisma.post.findMany({
-        where: { id: { in: quotedIds } },
+        where: { id: { in: quotedIds }, ...visibleAuthorWhere(me?.id ?? null) },
         include: {
           author: {
             select: { id: true, username: true, displayName: true, avatarUrl: true },

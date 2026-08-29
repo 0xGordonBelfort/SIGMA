@@ -61,8 +61,10 @@ export async function POST(req: Request) {
   // none of them. src/lib/accountDeletion.ts holds the full reasoning for each:
   // an in-flight Vault scan orphans a reserved cNFT; a non-zero USD balance
   // permanently pins the custody reconciler to CRITICAL SHORTFALL (wallet rows
-  // cascade, LedgerAccount legs do not) which in turn halts every withdrawal;
-  // and withdrawal history hits an ON DELETE RESTRICT that exists only in
+  // cascade, LedgerAccount legs do not) — which does NOT halt withdrawals,
+  // because checkCustody is deliberately outside solvencyBlock, so the exits
+  // stay open with the theft alarm stuck on for a benign cause; and withdrawal
+  // history hits an ON DELETE RESTRICT that exists only in
   // prisma/sql/006-withdrawals.sql, invisible to Prisma.
   //
   // Checked BEFORE Stripe so billing is never destroyed for a deletion that
