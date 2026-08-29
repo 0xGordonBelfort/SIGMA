@@ -664,7 +664,29 @@ export function useSigma(): UseSigmaApi {
         // readQuoteInputs is the file's own market+fee reader (used by quoteBuy
         // just below) — reuse it rather than re-deriving either value here.
         const { market, feeBps } = await readQuoteInputs(mint);
-        {
+        // ── THE CAP IS A CURVE CAP. A FIXED-RAISE PRESALE IS NOT ON THE CURVE.
+        // lib.rs:195-229 handles LaunchMode::PresaleFixed and RETURNS before
+        // any curve code: it applies its own correct cap (sol_in.min(remaining)
+        // against fixed_raise_target) and touches only total_contributed and
+        // real_sol_reserves. virtual_sol, virtual_token and real_token_reserves
+        // therefore keep their create-time values for the market's whole life,
+        // so maxUsefulSolIn returns a CONSTANT here — 86_124_983_848 lamports
+        // (86.124983848 SOL) for the shipped constants (INIT_VIRTUAL_SOL 30
+        // SOL, INIT_VIRTUAL_TOKEN 1.073B, CURVE_TOKENS 793.1M, fee 130bps).
+        // Applying it silently truncated every larger contribution: a 100 SOL
+        // contribution was sent as 86.12 and the rest was never charged, while
+        // the program itself would have accepted the whole amount.
+        //
+        // GUARD ON launchMode, NOT launchType. LaunchMode has THREE variants
+        // (state.rs:5-12) — FairLaunch=0, PresaleFixed=1, PresaleWhitelist=2 —
+        // and marketDecode collapses them to two ("fair_launch" when the byte
+        // is 0, otherwise "pump_max"). PresaleWhitelist is a real bonding-curve
+        // launch, just merkle-gated (its gate is at lib.rs:233, AFTER the
+        // PresaleFixed return), so it consumes curve reserves and still needs
+        // this cap. Skipping on launchType !== "fair_launch" would have turned
+        // the overcharge back on for it.
+        const LAUNCH_MODE_PRESALE_FIXED = 1;
+        if (market.launchMode !== LAUNCH_MODE_PRESALE_FIXED) {
           const cap = maxUsefulSolIn(market, feeBps);
           if (cap !== null && cap < lamports) {
             console.warn(
