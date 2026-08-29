@@ -104,6 +104,31 @@ phantom function; every one is a claim that reads as verified.
 | `rateLimit.ts`: "ONE dev-server process, no serverless fan-out" | ships to Vercel, heap per instance | no real spend ceiling on two Anthropic-billed routes |
 | deposit watcher: an entire advisory-lock design, in 8 places | a durable lease row; advisory locks were ABANDONED | 3 orphaned docblocks with no functions under them, and a dead `resolveLockUrl()` throwing about an env var nothing reads |
 
+**H2 — a TRUE sentence can be the defect, when its implication is wrong.**
+
+Added 2026-08-29, after three of these in a row in a HANDOFF written by the
+same person who had just committed check H. None was false. Each landed wrong
+on a skim:
+
+| written | read as | actually |
+|---|---|---|
+| "mitigated" | handled | mitigated client-side, unfixed on chain |
+| "no client-side mitigation" | a gap someone should close | unguardable client-side *by construction* — an on-chain authority check belongs on chain |
+| "unfixed on chain" | exploitable right now | the programs are DEVNET-ONLY; zero live exposure |
+
+The third is the sharpest: every row of that table implicitly screamed *act
+now*, and none of them could be acted on, because there was no mainnet surface
+to act on. The urgency was never stated — it was inferred, and it was wrong.
+
+So the test is not only "is this sentence true?" but **"what will a reader in a
+hurry DO with it?"** Status tables, commit subjects and handoffs get this check
+harder than code does, because nothing runs `tsc` on a summary and the reader
+is by definition skimming.
+
+And the corollary, which is where these three came from: a fact worth keeping
+("this harm is ours to cause") must not be allowed to manufacture a priority it
+does not have. Carry the fact; state the exposure separately.
+
 Two tells worth grepping for directly:
 
 - **"Same as X" / "like X does" / "see X".** An equivalence claim is a fact
