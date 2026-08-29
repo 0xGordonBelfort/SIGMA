@@ -125,6 +125,14 @@ hurry DO with it?"** Status tables, commit subjects and handoffs get this check
 harder than code does, because nothing runs `tsc` on a summary and the reader
 is by definition skimming.
 
+This is compression, not carelessness — which is why it recurred three times to
+someone actively watching for it. `"mitigated client-side, unfixed on chain"` is
+six words and `"mitigated"` is one; a table cell rewards the one, and the
+qualifier is the first thing compression drops. The format selects for the
+failure. So the rule has to be followable WHILE compressing: **put the qualifier
+inside the cell, never in prose near it** — the cell is what gets read and the
+prose is what gets skipped.
+
 And the corollary, which is where these three came from: a fact worth keeping
 ("this harm is ours to cause") must not be allowed to manufacture a priority it
 does not have. Carry the fact; state the exposure separately.
