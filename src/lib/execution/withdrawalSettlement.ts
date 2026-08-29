@@ -16,7 +16,7 @@
 //   USER_LOCKED    → USER_AVAILABLE  (release)
 //
 // ══════════════════════════════════════════════════════════════════════════
-//  THE SAME TWO RULES AS settlement.ts, FOR THE SAME REASONS.
+//  THE SAME THREE RULES AS settlement.ts, FOR THE SAME REASONS.
 // ══════════════════════════════════════════════════════════════════════════
 // USER_LOCKED is ONE aggregate account per user, not one per withdrawal. So
 // giving each outcome its own idempotency key would let a double release
@@ -30,6 +30,12 @@
 //  2. The ledger post happens ONLY IF a guarded state flip won. A rowcount of
 //     0 means another writer resolved this withdrawal and we post nothing.
 //
+//  3. NO RELEASE WITHOUT PROOF THE TRANSFER IS DEAD. The lock is only returned
+//     once the chain says the authored transfer cannot land and did not already
+//     land. That gate lives in releaseWithdrawal() — see its docblock for the
+//     user-triggerable double-spend it closes, and why putting it in the
+//     callers instead does not work.
+//
 // The keys are namespaced `wlock:`/`wunlock:` rather than reusing `lock:`/
 // `unlock:` — cuid()s do not collide across tables in practice, but a shared
 // prefix would make a collision silently consume the other table's lock rather
@@ -40,6 +46,7 @@ import { prisma as sharedPrisma } from "@/lib/prisma";
 import { postTransfer } from "@/lib/ledger/postTransfer";
 import { externalWorldAccount, userAccount } from "@/lib/ledger/accounts";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
+import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
@@ -51,6 +58,9 @@ export type WithdrawalRow = {
   amountMicroUsd: bigint;
   lockTransferId: string | null;
   settleTransferId: string | null;
+  /** Solana only: the height past which the built bytes can no longer land.
+   *  Null on EVM, which has no blockhash deadline — see releaseWithdrawal. */
+  lastValidBlockHeight: bigint | null;
 };
 
 /** Throw rather than default. A withdrawal whose chain we cannot name must not
@@ -142,7 +152,9 @@ export async function withdrawalLockExists(
 
 export type ResolveOutcome =
   | { ok: true; transferId: string | null }
-  | { ok: false; reason: "ALREADY_RESOLVED" };
+  | { ok: false; reason: "ALREADY_RESOLVED" }
+  /** The transfer can still land (or we cannot prove it cannot). Lock held. */
+  | { ok: false; reason: "STILL_LANDABLE" };
 
 type ReleaseKind =
   /** The stablecoin left custody — the transfer confirmed on chain. */
@@ -239,20 +251,102 @@ export const settleWithdrawal = (
   );
 
 /**
+ * Can the transfer this withdrawal authored still land?
+ *
+ * FAILS CLOSED in every unknown: an RPC that will not answer, a row with no
+ * deadline, or any EVM row returns `true` (treat as landable) so the lock is
+ * kept rather than released on a guess. The cost of a false "still landable" is
+ * that the user waits for the sweeper; the cost of a false "safe" is that the
+ * ledger hands the money back for a transfer that then confirms.
+ *
+ * ── WHY EVERY EVM ROW IS "LANDABLE" HERE ──
+ * EVM has no blockhash deadline, and Privy BROADCASTS before /submit is ever
+ * called — so by the time any request-path caller wants to release, the
+ * transfer may already be mined. Nothing cheap can prove otherwise. The only
+ * caller that legitimately releases an EVM row is the sweeper, which pages the
+ * Transfer logs for the built (asset, to, value, from) and only then concludes
+ * absence; it says so with `provenDead`.
+ */
+export async function withdrawalStillLandable(
+  w: Pick<WithdrawalRow, "caip2" | "lastValidBlockHeight">
+): Promise<boolean> {
+  if (!w.caip2.startsWith("solana:")) return true;
+  const lvbh = w.lastValidBlockHeight;
+  if (lvbh === null || lvbh === undefined) return true;
+  // ⚠️ NO SOLANA_RPC_URL FALLBACK — the comparison is cluster-specific and
+  // .env pins that variable to DEVNET for the app's own DEX. A devnet height
+  // against a mainnet deadline makes this gate inert in the one direction that
+  // costs money. Same trap, same reasoning, as stillLandable() in settlement.ts.
+  try {
+    const res = await fetch(mainnetRpcUrl(), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getBlockHeight",
+        params: [{ commitment: "confirmed" }],
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const json = (await res.json()) as { result?: number };
+    if (typeof json.result !== "number") return true;
+    return BigInt(json.result) <= lvbh;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Give the balance back for a withdrawal that never reached the chain.
  *
  * `toState` is a parameter because the caller knows why: a build nobody signed
  * is EXPIRED, a broadcast the network rejected is FAILED. Both must release.
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ *  THE LANDABILITY GATE LIVES HERE, NOT IN THE CALLERS
+ * ══════════════════════════════════════════════════════════════════════════
+ * settlement.ts learned this on the intent side and withdrawals never got the
+ * same treatment: `advanceWithdrawals` checked the chain before releasing, but
+ * the gate lived only in the sweeper, so every other release path bypassed it —
+ * and two of them are reachable by the user on demand:
+ *
+ *   1. POST /api/withdrawals            -> balance LOCKED, transfer authored
+ *   2. EVM: Privy broadcasts it immediately and the transfer confirms
+ *   3. wait out the 90s quote TTL (the attacker controls the clock)
+ *   4. POST /api/withdrawals/:id/submit -> QUOTE_EXPIRED released the lock
+ *   5. the USDC is gone AND the balance is whole again. Repeat.
+ *
+ * The Solana variant is BROADCAST_REJECTED: a transient rejection (a lagging
+ * node, "Blockhash not found") is not proof the bytes are dead, and the user
+ * still holds them.
+ *
+ * Relying on the sweeper as the backstop does not work either, and that is the
+ * subtle half: releasing moves the row OUT of `SIGNING`, which is the only
+ * state the sweeper selects. The bad release deletes its own safety net.
+ *
+ * So it is enforced here, where a release cannot happen without it. Refusing is
+ * safe: the row stays SIGNING and the sweeper releases the lock the moment it
+ * can prove the transfer is dead, so the user waits rather than loses the
+ * protection.
  */
-export const releaseWithdrawal = (
+export const releaseWithdrawal = async (
   w: WithdrawalRow,
   expect: WithdrawalState[],
   toState: Extract<WithdrawalState, "EXPIRED" | "FAILED">,
   failureCode: string,
-  db?: Db
-) =>
-  resolveWithdrawal(
+  db?: Db,
+  /** Set by a caller that has ALREADY proven on chain that nothing landed —
+   *  today only the sweeper (paged EVM Transfer logs, or a Solana history scan
+   *  plus the height comparison). */
+  opts?: { provenDead?: boolean }
+): Promise<ResolveOutcome> => {
+  if (!opts?.provenDead && (await withdrawalStillLandable(w))) {
+    return { ok: false, reason: "STILL_LANDABLE" };
+  }
+  return resolveWithdrawal(
     w,
     { kind: "WITHDRAWAL_RELEASE", expect, toState, failureCode },
     db
   );
+};

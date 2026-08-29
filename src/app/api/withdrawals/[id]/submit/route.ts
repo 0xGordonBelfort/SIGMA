@@ -96,11 +96,28 @@ export async function POST(
     );
   }
   if (w.quoteExpiresAt.getTime() < Date.now()) {
-    // MUST release. Writing EXPIRED directly would move the row out of
-    // SIGNING — the only state the sweeper selects — leaving the funds
-    // committed with no code path able to return them.
-    await releaseWithdrawal(w, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
-    return NextResponse.json({ error: "QUOTE_EXPIRED" }, { status: 409 });
+    // Attempt the release — but it is GATED, and on this path it usually must
+    // refuse. "The quote expired" is never on its own evidence that the
+    // transfer is dead: the 90s TTL and a Solana blockhash (~60-90s) overlap by
+    // design, and on EVM Privy has ALREADY broadcast before this route is ever
+    // called. Releasing here unconditionally was a user-triggerable
+    // double-spend — see releaseWithdrawal's docblock.
+    //
+    // Writing EXPIRED directly is still wrong for the original reason: it moves
+    // the row out of SIGNING, the only state the sweeper selects, leaving the
+    // funds committed with no code path able to return them. A refused release
+    // leaves the row exactly where the sweeper will find it.
+    const released = await releaseWithdrawal(w, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
+    return NextResponse.json(
+      {
+        error: "QUOTE_EXPIRED",
+        balanceReleased: released.ok,
+        detail: released.ok
+          ? "This withdrawal expired before it was submitted, so the amount was returned to your balance. Start a new one to try again."
+          : "This withdrawal expired before it was submitted. The amount stays reserved until we can confirm the transfer did not go through — that usually takes about a minute.",
+      },
+      { status: 409 }
+    );
   }
 
   // ── Branch on the WITHDRAWAL'S CHAIN, never on the request body's shape ──
@@ -197,11 +214,19 @@ export async function POST(
     // browser console shows only the status, so the one string saying WHY the
     // chain refused would otherwise be visible nowhere on the server.
     console.error(`[withdrawals] ${id} broadcast rejected:`, e);
-    // MUST release, or the balance stays committed forever and every retry
-    // commits more of it.
-    await releaseWithdrawal(w, ["SIGNING"], "FAILED", "BROADCAST_REJECTED");
+    // Release, but GATED — a rejection is not proof the transaction is dead.
+    // A lagging node, a transient RPC error or a "Blockhash not found" all
+    // leave bytes the user already holds and can re-broadcast to any public
+    // RPC; releasing on that alone hands back money that then leaves. If the
+    // gate refuses, the row stays SIGNING and the sweeper returns the lock once
+    // the blockhash is provably dead, so nothing is stranded either way.
+    const released = await releaseWithdrawal(w, ["SIGNING"], "FAILED", "BROADCAST_REJECTED");
     return NextResponse.json(
-      { error: "BROADCAST_REJECTED", detail: String(e).slice(0, 300) },
+      {
+        error: "BROADCAST_REJECTED",
+        detail: String(e).slice(0, 300),
+        balanceReleased: released.ok,
+      },
       { status: 502 }
     );
   }

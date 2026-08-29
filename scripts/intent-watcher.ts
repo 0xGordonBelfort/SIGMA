@@ -39,6 +39,10 @@ import {
   settleWithdrawal,
   type WithdrawalRow,
 } from "../src/lib/execution/withdrawalSettlement";
+import {
+  findLandedByMessageHash,
+  LandedScanUnavailable,
+} from "../src/lib/execution/landedScan";
 import { runReconciliation } from "../src/lib/ledger/reconcile";
 import { readOnChainCustody } from "../src/lib/ledger/custodyReader";
 import type { ProviderId } from "../src/lib/execution/types";
@@ -473,8 +477,11 @@ async function advanceWithdrawals(connection: Connection) {
           }
           continue;
         }
+        // The paged log scan above IS the proof of absence, so this release is
+        // allowed to skip the gate in releaseWithdrawal.
         const res = await releaseWithdrawal(
-          w as WithdrawalRow, ["SIGNING"], "EXPIRED", "ABANDONED_BEFORE_SIGNING"
+          w as WithdrawalRow, ["SIGNING"], "EXPIRED", "ABANDONED_BEFORE_SIGNING",
+          undefined, { provenDead: true }
         );
         if (res.ok) console.log(`[withdrawals] ${w.id} expired unsigned (nothing on chain); lock released`);
         continue;
@@ -489,11 +496,70 @@ async function advanceWithdrawals(connection: Connection) {
       if (w.lastValidBlockHeight !== null && head <= w.lastValidBlockHeight) {
         continue; // still landable — do NOT give the money back yet
       }
+
+      // ══════════════════════════════════════════════════════════════════
+      //  AND THE HEIGHT ONLY PROVES THE FUTURE. ASK WHETHER IT ALREADY LANDED.
+      // ══════════════════════════════════════════════════════════════════
+      // Past lastValidBlockHeight the bytes cannot land FROM NOW ON. They could
+      // still have landed INSIDE the window: the user signs, broadcasts
+      // out-of-band to any public RPC, never calls /submit, and the row sits in
+      // SIGNING while the USDC genuinely leaves. Releasing on the height alone
+      // gives that balance back — the same double-spend the EVM branch above
+      // scans to prevent, which this branch never did.
+      //
+      // The signature is unknown to us (we never saw it), so the transfer is
+      // identified by re-deriving the message hash of each recent transaction in
+      // the sender's own history and comparing it to what we built.
+      if (w.builtMessageHash) {
+        const senders = await prisma.wallet.findMany({
+          where: { userId: w.userId, caip2: w.caip2 },
+          select: { address: true },
+        });
+        let landed;
+        try {
+          landed = await findLandedByMessageHash(
+            connection,
+            senders.map((s) => s.address),
+            w.builtMessageHash,
+            w.createdAt
+          );
+        } catch (e) {
+          if (e instanceof LandedScanUnavailable) {
+            console.warn(
+              `[withdrawals] ${w.id}: cannot scan for a landed transfer; ` +
+                `deferring rather than releasing`, e
+            );
+            continue;
+          }
+          throw e;
+        }
+        if (landed && !landed.failed) {
+          // It DID land and it succeeded. The dollars left custody; recover the
+          // lost submit instead of releasing, and let the confirm loop settle it.
+          const claimed = await prisma.withdrawal.updateMany({
+            where: { id: w.id, state: "SIGNING" },
+            data: { state: "SUBMITTED", txId: landed.signature },
+          });
+          if (claimed.count > 0) {
+            console.log(
+              `[withdrawals] ${w.id} was broadcast out-of-band as ` +
+                `${landed.signature} but never submitted — recovered to ` +
+                `SUBMITTED instead of releasing.`
+            );
+          }
+          continue;
+        }
+      }
+
       const res = await releaseWithdrawal(
         w as WithdrawalRow,
         ["SIGNING"],
         "EXPIRED",
-        "ABANDONED_BEFORE_SIGNING"
+        "ABANDONED_BEFORE_SIGNING",
+        undefined,
+        // Height compared above AND the sender's history scanned: nothing
+        // landed, or what landed failed and burned its signature.
+        { provenDead: true }
       );
       if (res.ok) {
         console.log(`[withdrawals] ${w.id} expired unsigned; lock released`);
@@ -558,33 +624,97 @@ async function advanceWithdrawals(connection: Connection) {
           }
           continue;
         }
-        if (receipt.status !== "success") {
-          const res = await releaseWithdrawal(
-            w as WithdrawalRow, ["SUBMITTED"], "FAILED", "TX_REVERTED"
-          );
-          if (res.ok) console.log(`[withdrawals] ${w.id} reverted on ${chain}; lock released`);
-          continue;
-        }
+        // ══════════════════════════════════════════════════════════════════
+        //  BIND FIRST. BOTH OUTCOMES MOVE MONEY.
+        // ══════════════════════════════════════════════════════════════════
+        // `txId` here is whatever the CLIENT reported to /submit — Privy
+        // broadcasts EVM sends and hands back only a hash, so there was no
+        // pre-broadcast binding and this route's own docblock says the watcher
+        // is where it happens.
+        //
+        // It used to happen only on the success path. The revert branch sat
+        // ABOVE it and released the lock on any hash whose receipt was not a
+        // success — so reporting the hash of ANY failed transaction, from any
+        // wallet, returned the balance in full while the real transfer (already
+        // broadcast by Privy, already mined) had taken the USDC. Same defect as
+        // the intent revert-refund, on the withdrawal side: a refund path that
+        // skips the check its sibling settle path enforces.
+        //
+        // The binding therefore runs BEFORE the outcome is read, and gates both.
         const tx = await client.getTransaction({ hash: w.txId as `0x${string}` });
         const expected = JSON.parse(w.payload ?? "{}") as {
           to?: string; data?: string; value?: string;
         };
+        // ── AND THE SENDER MUST BE THIS USER'S OWN WALLET ──
+        // to/input/value alone are NOT specific to this withdrawal. The
+        // calldata is a plain `transfer(destination, amount)`, so anyone can
+        // author a byte-identical call from any wallet — including one funded
+        // with nothing, so it reverts on purpose. Matching only the three
+        // fields therefore still accepted a stranger's failed transfer as
+        // "ours, and dead", which is the release the binding above exists to
+        // prevent. The SIGNING sweep constrains `from` to the user's wallets
+        // for exactly this reason (see "THE SENDER MUST BE THIS USER'S OWN
+        // WALLET" there); the confirm path did not.
+        const senderRows = await prisma.wallet.findMany({
+          where: { userId: w.userId, caip2: w.caip2 },
+          select: { address: true },
+        });
+        const ownSenders = new Set(
+          senderRows.map((s) => s.address.toLowerCase())
+        );
         const matches =
           !!expected.to &&
           tx.to?.toLowerCase() === expected.to.toLowerCase() &&
           tx.input.toLowerCase() === (expected.data ?? "").toLowerCase() &&
-          tx.value === BigInt(expected.value ?? "0");
+          tx.value === BigInt(expected.value ?? "0") &&
+          typeof tx.from === "string" &&
+          ownSenders.has(tx.from.toLowerCase());
         if (!matches) {
           // The user (or something acting as them) submitted a hash for a
           // DIFFERENT transaction. Settling would book dollars against a
-          // transfer we never authored.
+          // transfer we never authored; RELEASING would hand back dollars for
+          // one that may well have landed. Do neither.
           console.error(
             `[withdrawals] ${w.id}: landed tx ${w.txId} does not match the built ` +
-              `call — refusing to settle. Needs an operator.`
+              `call — refusing to settle or release. Needs an operator.`
           );
           await prisma.withdrawal.updateMany({
             where: { id: w.id, state: "SUBMITTED" },
             data: { failureCode: "TX_DOES_NOT_MATCH_BUILD" },
+          });
+          continue;
+        }
+        if (receipt.status !== "success") {
+          // OUR transfer landed and reverted: positive on-chain evidence that
+          // no value moved and this hash can never succeed. Safe to release.
+          const res = await releaseWithdrawal(
+            w as WithdrawalRow, ["SUBMITTED"], "FAILED", "TX_REVERTED",
+            undefined, { provenDead: true }
+          );
+          if (res.ok) console.log(`[withdrawals] ${w.id} reverted on ${chain}; lock released`);
+          continue;
+        }
+        // ── AND NO OTHER WITHDRAWAL MAY ALREADY OWN THIS TRANSFER ──
+        // Two withdrawals for the same (chain, destination, amount) build
+        // BYTE-IDENTICAL calldata from the same wallet, so every field checked
+        // above matches both — and `Withdrawal.txId` is indexed, not unique.
+        // Reporting one real transfer's hash against both therefore settled
+        // both, debiting USER_LOCKED twice for one on-chain movement. The
+        // SIGNING sweep guards this ("AND NO OTHER WITHDRAWAL MAY ALREADY OWN
+        // IT"); the confirm path did not.
+        const claimedBy = await prisma.withdrawal.findFirst({
+          where: { txId: w.txId, id: { not: w.id }, state: "CONFIRMED" },
+          select: { id: true },
+        });
+        if (claimedBy) {
+          console.error(
+            `[withdrawals] ${w.id}: transfer ${w.txId} is already settled by ` +
+              `withdrawal ${claimedBy.id} — refusing to settle it twice. Needs ` +
+              `an operator.`
+          );
+          await prisma.withdrawal.updateMany({
+            where: { id: w.id, state: "SUBMITTED" },
+            data: { failureCode: "TX_ALREADY_SETTLED_ELSEWHERE" },
           });
           continue;
         }
@@ -606,11 +736,19 @@ async function advanceWithdrawals(connection: Connection) {
       if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
         if (st.err) {
           // It landed and reverted. Nothing left custody, so give it back.
+          //
+          // Safe to skip the landability gate: this signature is OURS — the
+          // Solana submit path verifies builtMessageHash against the signed
+          // bytes and then broadcasts them itself, so txId cannot be a hash the
+          // client chose (unlike the EVM path above). A recorded, reverted
+          // signature is positive evidence the attempt is dead and unreplayable.
           const res = await releaseWithdrawal(
             w as WithdrawalRow,
             ["SUBMITTED"],
             "FAILED",
-            "TX_REVERTED"
+            "TX_REVERTED",
+            undefined,
+            { provenDead: true }
           );
           if (res.ok) {
             console.log(`[withdrawals] ${w.id} reverted on chain (${w.txId}); lock released`);
@@ -633,11 +771,16 @@ async function advanceWithdrawals(connection: Connection) {
       if (w.lastValidBlockHeight !== null) {
         const h = BigInt(await connection.getBlockHeight("confirmed"));
         if (h > w.lastValidBlockHeight) {
+          // getSignatureStatuses ran with searchTransactionHistory above and
+          // did not find it, and the blockhash is now dead — so these bytes
+          // neither landed nor can. Height compared here, hence provenDead.
           const res = await releaseWithdrawal(
             w as WithdrawalRow,
             ["SUBMITTED"],
             "FAILED",
-            "TX_DROPPED"
+            "TX_DROPPED",
+            undefined,
+            { provenDead: true }
           );
           if (res.ok) {
             console.log(
@@ -667,12 +810,17 @@ async function sweepAbandoned(connection: Connection) {
   if (stale.length === 0) return;
 
   // ── THE CLOCK DOES NOT DECIDE WHEN A TRANSACTION IS DEAD. THE CHAIN DOES. ──
-  // `quoteExpiresAt` is 30s; a Solana blockhash is landable for ~60-90s. An
+  // `quoteExpiresAt` is 90s (QUOTE_TTL_MS in intents/quote/route.ts) and a
+  // Solana blockhash is landable for ~60-90s, so the two windows overlap. An
   // earlier version released the lock on the wall clock alone, so a user could
   // sign, let the quote lapse, get their balance back, and THEN submit the
   // still-valid bytes to any public RPC — the trade executes, custody drops,
-  // and the ledger has already refunded them. Releasing only once the chain is
-  // provably past the transaction's last valid height closes that window.
+  // and the ledger has already refunded them.
+  //
+  // The height comparison below closes the FORWARD half of that window only.
+  // It cannot speak for the window that already elapsed, which is why each row
+  // is also scanned for a source transaction that landed inside it — see the
+  // block in the loop.
   let head: bigint | null = null;
   try {
     head = BigInt(await connection.getBlockHeight("confirmed"));
@@ -694,6 +842,66 @@ async function sweepAbandoned(connection: Connection) {
         });
         continue;
       }
+
+      // ══════════════════════════════════════════════════════════════════
+      //  THE HEIGHT ONLY PROVES THE FUTURE. ASK WHETHER IT ALREADY LANDED.
+      // ══════════════════════════════════════════════════════════════════
+      // Passing lastValidBlockHeight proves these bytes cannot land FROM NOW
+      // ON. It says nothing about the ~60-90s window that just closed, and the
+      // whole point of that window is that the user could broadcast in it. A
+      // user who signs, sends the real order straight to a public RPC and never
+      // calls /submit leaves this row in SIGNING with the USDC genuinely gone —
+      // and this sweep then handed the balance back. Either the DLN order fills
+      // (tokens delivered AND balance restored) or it refunds to their own
+      // wallet, where the deposit watcher credits it a second time.
+      //
+      // The EVM withdrawal sweep already scans the chain before releasing for
+      // exactly this reason; intents never did. We have no signature — the user
+      // never told us — so the transaction is identified by re-deriving the
+      // message hash of each recent transaction in their own wallet history.
+      const sellChain = chainForCaip2(intent.sellCaip2);
+      if (sellChain === "solana" && intent.builtMessageHash) {
+        const senders = await prisma.wallet.findMany({
+          where: { userId: intent.userId, caip2: intent.sellCaip2 },
+          select: { address: true },
+        });
+        let landed;
+        try {
+          landed = await findLandedByMessageHash(
+            connection,
+            senders.map((s) => s.address),
+            intent.builtMessageHash,
+            intent.createdAt
+          );
+        } catch (e) {
+          if (e instanceof LandedScanUnavailable) {
+            console.warn(
+              `[intents] ${intent.id}: cannot scan for a landed source tx; ` +
+                `deferring rather than releasing`, e
+            );
+            continue;
+          }
+          throw e;
+        }
+        if (landed && !landed.failed) {
+          // The source transaction succeeded. Custody has already moved and
+          // there IS an order on the rail — recover the lost submit and let
+          // advance() drive it, instead of refunding money that left.
+          const claimed = await prisma.crossChainIntent.updateMany({
+            where: { id: intent.id, state: "SIGNING" },
+            data: { state: "SOURCE_SUBMITTED", sourceTxId: landed.signature },
+          });
+          if (claimed.count > 0) {
+            console.log(
+              `[intents] ${intent.id} was broadcast out-of-band as ` +
+                `${landed.signature} but never submitted — recovered to ` +
+                `SOURCE_SUBMITTED instead of releasing the lock.`
+            );
+          }
+          continue;
+        }
+      }
+
       const res = await abandonIntent(
         intent,
         ["SIGNING"],
@@ -761,8 +969,68 @@ async function advance(
       const s = st.value[0];
       if (!s) return; // not visible yet; try again next tick
       if (s.err) {
-        // The source transaction failed outright. No stablecoin left the
-        // wallet, so the lock must be returned in full.
+        // ══════════════════════════════════════════════════════════════════
+        //  BIND THE SIGNATURE BEFORE REFUNDING ANYTHING.
+        // ══════════════════════════════════════════════════════════════════
+        // On the sponsored path `sourceTxId` is a signature the CLIENT handed
+        // us — Privy broadcast, so /submit never saw the bytes and recorded
+        // whatever it was told. The success path below re-fetches the landed
+        // transaction and compares ITS message hash to `builtMessageHash`
+        // precisely because of that.
+        //
+        // This branch did not, and it is the branch that hands money back: a
+        // caller could broadcast the real order out-of-band (the tokens
+        // deliver), then report ANY confirmed-with-error signature — one from
+        // an unrelated wallet, deliberately made to fail — and the full
+        // reservation was credited straight back to USER_AVAILABLE. Tokens and
+        // balance, both kept, once per order.
+        //
+        // So the same binding runs first, and a signature that is not ours
+        // refunds nothing.
+        if (!intent.builtMessageHash) {
+          // Every Solana intent is built as a solana-tx and stamped at quote
+          // time, so a null here is anomalous rather than routine — and without
+          // it there is nothing to bind against. Hold the lock.
+          await prisma.crossChainIntent.updateMany({
+            where: { id: intent.id, state: "SOURCE_SUBMITTED" },
+            data: { state: "NEEDS_REVIEW", failureCode: "NO_BUILT_HASH_TO_BIND" },
+          });
+          console.error(
+            `[intents] ${intent.id}: reported a reverted signature but the row ` +
+              `has no builtMessageHash to bind it to. Lock held; needs review.`
+          );
+          return;
+        }
+        const revertedTx = await connection.getTransaction(intent.sourceTxId, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        });
+        // Visible in statuses but not yet fetchable. Retry next tick rather
+        // than refunding on an unverified claim.
+        if (!revertedTx) return;
+        const revertedHash = createHash("sha256")
+          .update(Buffer.from(revertedTx.transaction.message.serialize()))
+          .digest("hex");
+        if (revertedHash !== intent.builtMessageHash) {
+          await prisma.crossChainIntent.updateMany({
+            where: { id: intent.id, state: "SOURCE_SUBMITTED" },
+            data: {
+              state: "NEEDS_REVIEW",
+              failureCode: "SIGNATURE_DOES_NOT_MATCH_INTENT",
+            },
+          });
+          console.error(
+            `[intents] ${intent.id}: reported reverted signature ` +
+              `${intent.sourceTxId} landed a DIFFERENT transaction (message hash ` +
+              `${revertedHash.slice(0, 16)} != built ` +
+              `${intent.builtMessageHash.slice(0, 16)}). Refusing to refund — ` +
+              `the real source transaction may have succeeded. Lock held.`
+          );
+          return;
+        }
+
+        // It is ours, and it reverted. No stablecoin left the wallet, so the
+        // lock must be returned in full.
         await abandonIntent(
           intent,
           ["SOURCE_SUBMITTED"],
