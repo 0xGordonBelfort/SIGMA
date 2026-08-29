@@ -80,35 +80,35 @@ export async function PATCH(
   });
   const idByHandle = new Map(users.map((u) => [u.username.toLowerCase(), u.id]));
 
-  // ── ELIGIBILITY IS COMPUTED FOR EVERY EDIT, NOT ONLY WHEN THE FLAG IS ON ──
-  // It used to run inside `if (frat.payoutsEnabled)`, which made the flag a
-  // one-way switch the moment anything could clear it: DELETE (a member
-  // leaving) turns it off, and with the recount skipped for a payouts-off frat
-  // there was no code path in the repo that could ever turn it back on —
-  // `payoutsEnabled: true` is written in exactly one place, frat creation.
+  // ── PAYOUTS IS AN OPT-IN. THIS ROUTE MAY ONLY EVER REFUSE, NEVER GRANT. ──
+  // A previous pass computed eligibility for every edit and wrote the result
+  // back, reasoning that the flag should be "derived truth". It is not: it is
+  // written exactly once, at frat creation, from the founder's own choice
+  // (POST /api/frats), and there is no toggle route. Deriving it therefore
+  // switched payouts ON for creators who never asked — and then their next
+  // roster edit hit the refusal below, which only applies to payouts frats.
+  // Turning a capability on for someone is not a documentation fix.
   //
-  // Computing it always makes the column the derived truth it is meant to be.
-  // This does not silently unlock a new capability: FratProfile already renders
-  // payouts as available on `payoutsEnabled || verified >= PAYOUT_MIN_VERIFIED`,
-  // so a qualifying roster showed unlocked either way. The refusal below is
-  // unchanged — a creator with payouts on still cannot edit their way under the
-  // threshold.
-  const badgeMap = await getBadgesForUsers([user.id, ...idByHandle.values()]);
-  let verified = isSyndicateEligible(badgeMap.get(user.id) ?? []) ? 1 : 0;
-  for (const h of handles) {
-    const uid = idByHandle.get(h);
-    if (uid) {
-      if (isSyndicateEligible(badgeMap.get(uid) ?? [])) verified += 1;
-    } else if (isVerifiedHandle(h)) {
-      verified += 1; // demo-cast attestation; flag-off returns false
+  // ⚠️ OWED, NOT FIXED HERE: because DELETE (a member leaving) can clear the
+  // flag and nothing can set it, payoutsEnabled is one-way. Restoring it needs
+  // a founder-facing toggle that does not exist — src/app/api/frats/[id] is
+  // GET-only. That is a missing route, not something to paper over by inferring
+  // consent from a roster edit.
+  if (frat.payoutsEnabled) {
+    const badgeMap = await getBadgesForUsers([user.id, ...idByHandle.values()]);
+    let verified = isSyndicateEligible(badgeMap.get(user.id) ?? []) ? 1 : 0;
+    for (const h of handles) {
+      const uid = idByHandle.get(h);
+      if (uid) {
+        if (isSyndicateEligible(badgeMap.get(uid) ?? [])) verified += 1;
+      } else if (isVerifiedHandle(h)) {
+        verified += 1; // demo-cast attestation; flag-off returns false
+      }
+    }
+    if (verified < PAYOUT_MIN_VERIFIED) {
+      return bad("PAYOUTS_NEEDS_3_VERIFIED", 422);
     }
   }
-  if (frat.payoutsEnabled && verified < PAYOUT_MIN_VERIFIED) {
-    return bad("PAYOUTS_NEEDS_3_VERIFIED", 422);
-  }
-  // handles excludes the FOUNDER row, which the sync below preserves.
-  const qualifies =
-    verified >= PAYOUT_MIN_VERIFIED && handles.length + 1 >= MIN_MEMBERS;
 
   // Replace-all sync (keep the FOUNDER row) — same discipline as the
   // launchpad whitelist: a resubmit is authoritative, no drift.
@@ -124,12 +124,6 @@ export async function PATCH(
         role: "MEMBER" as const,
       })),
     });
-    if (qualifies !== frat.payoutsEnabled) {
-      await tx.frat.update({
-        where: { id },
-        data: { payoutsEnabled: qualifies },
-      });
-    }
     return tx.frat.findUniqueOrThrow({
       where: { id },
       include: {

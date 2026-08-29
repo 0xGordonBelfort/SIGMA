@@ -250,16 +250,24 @@ export async function checkCustody(
   //     claim for a transaction that never landed; crediting it would mask a
   //     real shortfall of exactly that size. The residual is a one-tick window
   //     per order, not a 30-minute one.
-  //   • NEEDS_REVIEW SPLITS, and a blanket exclusion was wrong in the other
-  //     direction. Five of its six writers fire on SOURCE_SUBMITTED, when the
-  //     binding FAILED — those must stay out, for the reason above. The sixth
-  //     (RAIL_FAILED_NEEDS_REVIEW) fires from OPEN_STATES, which a row reaches
-  //     only AFTER the message hash matched: the source transaction is proven,
-  //     the stablecoin is proven gone, and the branch posts no ledger legs at
-  //     all. Excluding those made every rail failure produce a CRITICAL
-  //     shortfall of exactly the order size — permanently, since nothing moves
-  //     a NEEDS_REVIEW row — which 503s the monitor endpoint the same way the
-  //     PARTIAL bug did, just from the opposite mistake.
+  //   • NEEDS_REVIEW IS EXCLUDED, AND CREDITING IT WAS TRIED AND REVERTED.
+  //     Five of its six writers fire on SOURCE_SUBMITTED, when the binding
+  //     FAILED — those must stay out for the reason above. The sixth
+  //     (RAIL_FAILED_NEEDS_REVIEW) fires from OPEN_STATES, so its source
+  //     transaction IS proven and the stablecoin IS gone, and a previous pass
+  //     therefore credited it. That was wrong for the second half of its life:
+  //     when the rail returns the funds to the user's own wallet the deposit
+  //     watcher credits them as an ordinary deposit, so `actual` AND `believed`
+  //     both rise — and the escrow credit, which nothing clears, then counts
+  //     the same money a second time, forever. That is the PARTIAL bug from the
+  //     other side.
+  //
+  //     Neither answer is right for the whole lifetime and no signal on the row
+  //     says which half it is in, so the honest move is not to fabricate a
+  //     credit at all: these rows are excluded, and any shortfall finding
+  //     REPORTS the unresolved rail-failure exposure alongside it (below), so
+  //     an operator sees the likely explanation instead of a number silently
+  //     absorbed in either direction.
   //
   // THE TEST, stated so it does not have to be re-derived: a state belongs here
   // when the source transaction is PROVEN landed AND no EXTERNAL_WORLD debit
@@ -268,12 +276,7 @@ export async function checkCustody(
   // are bare updateMany calls), so "it has no debiting kind" is true of the
   // masking rows as well and answers nothing.
   const inFlight = await db.crossChainIntent.findMany({
-    where: {
-      OR: [
-        { state: { in: ["BRIDGE_PENDING", "DEST_PENDING"] } },
-        { state: "NEEDS_REVIEW", failureCode: "RAIL_FAILED_NEEDS_REVIEW" },
-      ],
-    },
+    where: { state: { in: ["BRIDGE_PENDING", "DEST_PENDING"] } },
     select: { sellCaip2: true, sellRaw: true, sellDecimals: true },
   });
   const escrowedByCaip2 = new Map<string, bigint>();
@@ -281,6 +284,22 @@ export async function checkCustody(
     escrowedByCaip2.set(
       i.sellCaip2,
       (escrowedByCaip2.get(i.sellCaip2) ?? 0n) + spentMicroUsd(i)
+    );
+  }
+
+  // Not credited — reported. See the NEEDS_REVIEW note above: the money left
+  // custody for certain, but whether the rail has since returned it is exactly
+  // what nobody knows until an operator looks. Surfacing the figure lets a
+  // shortfall be recognised without the reconciler pretending to know.
+  const railStuck = await db.crossChainIntent.findMany({
+    where: { state: "NEEDS_REVIEW", failureCode: "RAIL_FAILED_NEEDS_REVIEW" },
+    select: { sellCaip2: true, sellRaw: true, sellDecimals: true },
+  });
+  const railStuckByCaip2 = new Map<string, bigint>();
+  for (const i of railStuck) {
+    railStuckByCaip2.set(
+      i.sellCaip2,
+      (railStuckByCaip2.get(i.sellCaip2) ?? 0n) + spentMicroUsd(i)
     );
   }
 
@@ -313,12 +332,14 @@ export async function checkCustody(
     // In-flight value is gone from the wallet and not yet booked out, so it is
     // counted as still held. Anything short BEYOND it is a real divergence.
     const escrowed = escrowedByCaip2.get(row.caip2) ?? 0n;
+    const railStuckMicro = railStuckByCaip2.get(row.caip2) ?? 0n;
     const divergence = actual + escrowed - believedMicro;
     const asset = assetFor(chain);
     const base = {
       believed_micro_usd: believedMicro.toString(),
       actual_micro_usd: actual.toString(),
       in_flight_micro_usd: escrowed.toString(),
+      rail_failed_needs_review_micro_usd: railStuckMicro.toString(),
       divergence_micro_usd: divergence.toString(),
       addresses: addresses.length,
     };
@@ -330,8 +351,14 @@ export async function checkCustody(
         detail:
           `SHORTFALL of ${-divergence} µUSD in ${asset.symbol} on ${chain}: the ` +
           `ledger claims ${believedMicro} but the deposit addresses hold ` +
-          `${actual}${escrowed > 0n ? ` plus ${escrowed} in flight` : ""}. We ` +
-          `owe more than we hold. This does NOT halt withdrawals by itself — ` +
+          `${actual}${escrowed > 0n ? ` plus ${escrowed} in flight` : ""}. ` +
+          (railStuckMicro > 0n
+            ? `${railStuckMicro} µUSD of that is very likely explained by ` +
+              `intent(s) in NEEDS_REVIEW / RAIL_FAILED_NEEDS_REVIEW, whose ` +
+              `source transaction landed but which have no ledger resolution ` +
+              `yet — check those first. `
+            : "") +
+          `We owe more than we hold. This does NOT halt withdrawals by itself — ` +
           `checkCustody is deliberately not in solvencyBlock (an RPC outage ` +
           `must not stop payouts), so the money paths stay open and an ` +
           `operator has to act.`,

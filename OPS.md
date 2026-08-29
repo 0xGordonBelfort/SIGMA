@@ -149,10 +149,16 @@ Anthropic and ElevenLabs dashboards, and alert on them.
 
 `solvencyBlock()` runs inline in front of **both** money exits —
 `POST /api/withdrawals` and `POST /api/intents/quote` — and it reads two SQL
-views, `LedgerTrialBalance` and `LedgerBalanceDrift`. Both aggregate over the
-full, append-only `LedgerEntry` table. There is no index supporting either
-aggregation, so the cost of each money request grows linearly with the total
-number of ledger entries ever written, and the entry count only ever increases.
+views, `LedgerTrialBalance` and `LedgerBalanceDrift`.
+
+Only ONE of them grows with journal volume, and it is worth being precise
+because the wrong half is the tempting one to optimise:
+
+- `LedgerTrialBalance` scans **`LedgerAccount`**, not `LedgerEntry`
+  (003-ledger.sql). Its row count is bounded by users x kinds x chains. It is
+  not the problem.
+- `LedgerBalanceDrift` joins each account against a `SUM` over **`LedgerEntry`**,
+  the append-only journal, which only ever grows. That is the curve.
 
 **Why it is not urgent today:** the table is small, and the check is two
 queries rather than an RPC round-trip — which is exactly why the custody check
@@ -165,8 +171,15 @@ throws, and the two exits refuse with `LEDGER_UNHEALTHY` — the safe direction,
 but a full outage of withdrawals and cross-chain buys triggered by table size
 alone, with no code change to blame.
 
-**The fix is a migration, which this pass could not apply:** a covering index on
-`LedgerEntry (accountId, amountMicroUsd)` for the drift view, and a materialized
-or incrementally-maintained trial balance rather than a full scan per request.
+**The fix is a migration, which this pass could not apply.** Note that
+`LedgerEntry (accountId, createdAt)` already exists (004-multichain-tables.sql),
+so the grouping key is indexed and this is not a sequential scan — but the drift
+view sums
+`CASE WHEN "direction" = 'DEBIT' THEN "amountMicroUsd" ELSE -"amountMicroUsd" END`,
+so an index-only scan needs **`direction` and `amountMicroUsd` in the index**,
+e.g. `LedgerEntry (accountId) INCLUDE (direction, amountMicroUsd)`. The real
+answer at scale is not an index at all but an incrementally-maintained drift
+check — the journal is append-only, so a per-account running total can be kept
+rather than re-summed on every money request.
 Until then, watch the p99 of both money endpoints, and treat a rising floor on
 them as this item rather than as an application regression.

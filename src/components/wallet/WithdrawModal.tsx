@@ -468,8 +468,10 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
     setError(
       heldByPriorAttempt
         ? "That didn't go through, and the amount is still reserved while we " +
-            "confirm it didn't reach the network. It frees up automatically in " +
-            "about a minute — try again then."
+            "confirm it didn't reach the network. It frees up automatically " +
+            "once we've checked — usually about a minute on Solana, and up to " +
+            "15 minutes on the other chains, which have no transaction expiry " +
+            "to check against."
         : friendly[res.error] ?? res.detail ?? res.error
     );
     // Back to review either way: with the lock held the retry is refused

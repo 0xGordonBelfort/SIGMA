@@ -663,6 +663,23 @@ async function advanceWithdrawals(connection: Connection) {
           continue;
         }
         const client = createPublicClient({ transport: http(evmRpcUrl(chain)) });
+        // ── THE CHEAP FACT FIRST, BECAUSE THE SCAN IS NOT CHEAP ──
+        // A row younger than EVM_ABANDON_MIN_AGE_MS cannot be released no
+        // matter what the scan says, and the sweep has no age predicate: it
+        // re-selects every expired-quote SIGNING row on every 8s tick. Running
+        // the scan first meant ~100 full paged eth_getLogs walks per abandoned
+        // row instead of one, against the public multi-tenant endpoints this
+        // repo has already been burned by twice (see evmRpc.ts). Worse, it is
+        // self-reinforcing: any RPC error makes the scan return `unprovable`
+        // and defer, so load caused by the extra scans blocks the very release
+        // the age gate is waiting to permit.
+        //
+        // Recovering a lost /submit is not urgent — the transfer is on chain
+        // either way and the confirm path settles it once the row moves — so
+        // there is nothing lost by not scanning a row we could not act on.
+        if (Date.now() - w.createdAt.getTime() < EVM_ABANDON_MIN_AGE_MS) {
+          continue; // too young to distinguish "never sent" from "still pending"
+        }
         // The scan lives in findLandedEvmTransfer so the confirm path below
         // runs the SAME proof. Keeping it inline here is what let the two
         // paths drift apart in the first place.
@@ -714,9 +731,6 @@ async function advanceWithdrawals(connection: Connection) {
         // Either one unreadable, or either one unsatisfied, DEFERS. That costs
         // a held lock, which checkStuckOperations now counts
         // (withdrawals_signing_stranded); guessing costs a double-spend.
-        if (Date.now() - w.createdAt.getTime() < EVM_ABANDON_MIN_AGE_MS) {
-          continue; // too young to distinguish "never sent" from "still pending"
-        }
         const evmSenders = await prisma.wallet.findMany({
           where: { userId: w.userId, caip2: w.caip2 },
           select: { address: true },

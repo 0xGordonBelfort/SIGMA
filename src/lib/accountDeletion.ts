@@ -16,10 +16,16 @@
 //    EXTERNAL_WORLD legs remain. checkCustody() builds its address list from
 //    wallet rows, so the funded address stops being read while
 //    LedgerChainCustody still reports the believed amount: a CRITICAL SHORTFALL
-//    on every pass, forever. /api/ledger/reconcile 503s permanently and
-//    solvencyBlock() halts every withdrawal. The one alarm that means "double
-//    credit, missed reversal, or theft" is left stuck on for a benign cause,
-//    which is worse than no alarm because the real one can no longer be seen.
+//    on every pass, forever, and /api/ledger/reconcile 503s permanently. The
+//    one alarm that means "double credit, missed reversal, or theft" is left
+//    stuck on for a benign cause, which is worse than no alarm because the real
+//    one can no longer be seen.
+//
+//    (This used to add "and solvencyBlock() halts every withdrawal". It does
+//    not: solvencyBlock runs the trial balance and the cache drift only —
+//    checkCustody is deliberately outside it, because an RPC outage must not
+//    stop payouts. The exits stay OPEN under a custody shortfall, which makes
+//    the blinded alarm worse, not better.)
 //
 //  • WITHDRAWAL HISTORY MAKES THE DELETE FAIL HALFWAY. Withdrawal.userId is ON
 //    DELETE RESTRICT, but that constraint exists only in
