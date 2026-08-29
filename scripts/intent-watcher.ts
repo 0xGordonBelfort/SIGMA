@@ -43,6 +43,7 @@ import {
   findLandedByMessageHash,
   LandedScanUnavailable,
 } from "../src/lib/execution/landedScan";
+import { watcherSolanaRpcUrl } from "../src/lib/solana/mainnetRpc";
 import { runReconciliation } from "../src/lib/ledger/reconcile";
 import { readOnChainCustody } from "../src/lib/ledger/custodyReader";
 import type { ProviderId } from "../src/lib/execution/types";
@@ -1353,12 +1354,10 @@ async function main() {
     });
   }
 
-  const connection = new Connection(
-    process.env.SOLANA_RPC_URL ??
-      process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-      "https://api.mainnet-beta.solana.com",
-    "confirmed"
-  );
+  // Empty must mean unset — see watcherSolanaRpcUrl(). The `??` chain that used
+  // to sit here accepted the supervisor's empty-string override and threw on
+  // `new Connection("")`, crash-looping this watcher forever.
+  const connection = new Connection(watcherSolanaRpcUrl(), "confirmed");
   await assertSolanaCluster(connection);
 
   for (;;) {

@@ -157,10 +157,11 @@ if [[ -z "$WATCHER_SOLANA_RPC" ]]; then
       Fix, then re-run this script:
         SOLANA_MAINNET_RPC_URL=https://<your-mainnet-endpoint>   # in .env
 
-      Until then the watchers still run under `npm run sidecars`, but they
-      will NOT survive a reboot — and while they are down, deposits that
-      have already landed on chain are simply not credited, with no error
-      anywhere.
+      Until then the watchers still run under `npm run sidecars` — on the
+      PUBLIC mainnet endpoint, which is correct but heavily rate-limited —
+      and they will NOT survive a reboot. While they are down, deposits
+      that have already landed on chain are simply not credited, with no
+      error anywhere.
 
 SKIP
 else

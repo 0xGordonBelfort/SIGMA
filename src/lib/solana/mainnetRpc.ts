@@ -52,3 +52,32 @@ export function hasDedicatedMainnetRpc(): boolean {
     process.env.SOLANA_MAINNET_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL
   );
 }
+
+/**
+ * The endpoint the SIDECAR watchers should connect to.
+ *
+ * Different rule from mainnetRpcUrl() on purpose: scripts/ops/run-sidecars.sh
+ * deliberately hands the watchers a MAINNET endpoint through SOLANA_RPC_URL,
+ * overriding the devnet value .env pins for the app's own DEX. So that variable
+ * IS the supervisor's channel here and is read first, and a standalone run that
+ * inherits the devnet value is caught loudly by assertSolanaCluster at boot.
+ *
+ * ── WHY THIS IS NOT A `??` CHAIN ──
+ * `??` falls through on null/undefined ONLY. The supervisor exported the
+ * override unconditionally, so with SOLANA_MAINNET_RPC_URL unset the watchers
+ * received SOLANA_RPC_URL="" — an empty string, which is not nullish. It
+ * therefore won the chain, never reached the working public-mainnet default,
+ * and `new Connection("")` threw at boot. Both money-path watchers then
+ * crash-looped under supervise() forever, which meant REAL deposits that had
+ * landed on chain were never credited and locked balances were never released.
+ * Empty and unset must mean the same thing here.
+ */
+export function watcherSolanaRpcUrl(): string {
+  for (const candidate of [
+    process.env.SOLANA_RPC_URL,
+    process.env.NEXT_PUBLIC_SOLANA_RPC_URL,
+  ]) {
+    if (candidate && candidate.trim()) return candidate.trim();
+  }
+  return mainnetRpcUrl();
+}

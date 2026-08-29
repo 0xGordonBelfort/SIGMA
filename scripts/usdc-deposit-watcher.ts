@@ -65,6 +65,7 @@ import {
   type SigmaChain,
 } from "../src/lib/wallets/chains";
 import { evmRpcUrl } from "../src/lib/wallets/evmRpc";
+import { watcherSolanaRpcUrl } from "../src/lib/solana/mainnetRpc";
 
 const prisma = new PrismaClient();
 
@@ -2001,13 +2002,12 @@ async function main() {
   // misconfigured process could win the lease, hold it for its TTL, and block
   // a correctly-configured one from taking over.
   const solanaEnabled = enabled.includes("solana");
+  // Empty must mean unset — see watcherSolanaRpcUrl(). The `??` chain that used
+  // to sit here accepted the supervisor's empty-string override and threw on
+  // `new Connection("")`, crash-looping this watcher forever — with the
+  // consequence that landed mainnet USDC deposits were never credited.
   const connection = solanaEnabled
-    ? new Connection(
-        process.env.SOLANA_RPC_URL ??
-          process.env.NEXT_PUBLIC_SOLANA_RPC_URL ??
-          "https://api.mainnet-beta.solana.com",
-        "confirmed"
-      )
+    ? new Connection(watcherSolanaRpcUrl(), "confirmed")
     : null;
   if (connection) await assertSolanaCluster(connection);
 

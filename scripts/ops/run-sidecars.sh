@@ -184,10 +184,30 @@ supervise() {
 # assert the cluster at boot and refuse to start, so the failure is loud rather
 # than silent; this supplies the right endpoint so they do not have to.
 WATCHER_SOLANA_RPC="${SOLANA_MAINNET_RPC_URL:-${NEXT_PUBLIC_SOLANA_MAINNET_RPC_URL:-}}"
-if [[ -z "$WATCHER_SOLANA_RPC" ]]; then
-  warn "SOLANA_MAINNET_RPC_URL is unset — the deposit/intent watchers will refuse"
-  warn "to start (they verify the cluster genesis at boot). Set it to a MAINNET"
-  warn "endpoint, e.g. SOLANA_MAINNET_RPC_URL=https://api.mainnet-beta.solana.com"
+#
+# ── THE OVERRIDE IS OMITTED WHEN EMPTY, NEVER PASSED AS "" ──
+# This used to launch both watchers with `env SOLANA_RPC_URL="$WATCHER_SOLANA_RPC"`
+# unconditionally. With SOLANA_MAINNET_RPC_URL unset that exported an EMPTY
+# STRING, and an empty string is not nullish: it beat the watchers' own
+# `?? "https://api.mainnet-beta.solana.com"` default, so they constructed
+# `new Connection("")`, threw at boot, and were restarted by supervise() every
+# few seconds forever. The visible symptom was a restart loop; the invisible one
+# was that REAL mainnet USDC deposits which had already landed were never
+# credited, and locked withdrawal/intent balances were never released.
+#
+# Passing the variable only when it has a value lets the watchers fall through
+# to their working public-mainnet default (rate-limited but CORRECT), so the
+# committed configuration can start the money path unattended. A dedicated
+# endpoint is still strongly preferred — hence the warning below, which is now
+# about throughput rather than about starting at all.
+WATCHER_ENV=(env)
+if [[ -n "$WATCHER_SOLANA_RPC" ]]; then
+  WATCHER_ENV+=("SOLANA_RPC_URL=$WATCHER_SOLANA_RPC")
+else
+  warn "SOLANA_MAINNET_RPC_URL is unset — the deposit/intent watchers will fall"
+  warn "back to the PUBLIC mainnet endpoint, which is heavily rate-limited. They"
+  warn "will start and be correct, but set a dedicated endpoint for real use:"
+  warn "  SOLANA_MAINNET_RPC_URL=https://<your-provider>"
 fi
 
 # ── GRADUATION KEEPER ARMING ───────────────────────────────────────────────
@@ -313,7 +333,7 @@ fi
 # already arrived on chain.
 if (( ! DEPOSITS_RUNNING )); then
   supervise "deposits" "$DEPOSITS_LOG" "$ROOT_DIR" \
-    env SOLANA_RPC_URL="$WATCHER_SOLANA_RPC" npm run --silent watch:deposits &
+    "${WATCHER_ENV[@]}" npm run --silent watch:deposits &
   _pid=$!
   CHILD_PIDS+=("$_pid")
   info "deposit-watcher supervisor pid=$_pid → $DEPOSITS_LOG"
@@ -321,7 +341,7 @@ fi
 
 if (( ! INTENTS_RUNNING )); then
   supervise "intents" "$INTENTS_LOG" "$ROOT_DIR" \
-    env SOLANA_RPC_URL="$WATCHER_SOLANA_RPC" npm run --silent watch:intents &
+    "${WATCHER_ENV[@]}" npm run --silent watch:intents &
   _pid=$!
   CHILD_PIDS+=("$_pid")
   info "intent-watcher supervisor pid=$_pid → $INTENTS_LOG"
