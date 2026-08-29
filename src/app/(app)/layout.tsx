@@ -100,7 +100,11 @@ const getLayoutLinkedAccounts = unstable_cache(
       return await m.findMany({
         where: { ownerId: userId },
         orderBy: { lastUsedAt: "desc" },
-        include: {
+        // select, not include — this helper's result is persisted in the
+        // Next data cache; an include drags every linked account's
+        // session-capable refreshToken out of Postgres into that cache.
+        select: {
+          id: true,
           linked: {
             select: {
               id: true,

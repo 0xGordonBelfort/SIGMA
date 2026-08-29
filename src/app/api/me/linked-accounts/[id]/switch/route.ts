@@ -5,16 +5,21 @@
 // reloads after a 200 response — once cookies flip, getCurrentUser()
 // resolves to the linked account on every subsequent request.
 //
-// Reciprocity: when account A switches into B, we also create a
-// reverse LinkedAccount row pointing B → A (with B's NEW refresh
-// token) so the user can switch back from B without re-auth. We use
-// the previous session's existing refresh token, captured before the
-// cookie swap.
+// NO reverse link is created — see the long note further down this file.
+// (An earlier version did, which silently handed account B a session-
+// capable credential for account A without A's consent.)
+//
+// The stored token is encrypted at rest (src/lib/linkedAccountToken.ts):
+// decrypt before handing it to Supabase, re-encrypt the rotated one.
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import {
+  decryptRefreshToken,
+  encryptRefreshToken,
+} from "@/lib/linkedAccountToken";
 
 function linkedModel() {
   const m = (prisma as any).linkedAccount;
@@ -48,6 +53,21 @@ export async function POST(
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
 
+  // Decrypt the stored token. Rows written before encryption-at-rest carry
+  // no envelope prefix and come back verbatim, so old links keep working and
+  // are re-encrypted by the rotation write below.
+  const plainRefreshToken = decryptRefreshToken(row.refreshToken);
+  if (!plainRefreshToken) {
+    // Unreadable envelope = the key that wrote this row is absent or has
+    // changed. Fail the switch so the user re-links with a password. The row
+    // is left ALONE — never delete a credential row on a read error, and
+    // never hand ciphertext to Supabase.
+    return NextResponse.json(
+      { error: "INVALID_OR_EXPIRED_LINK", detail: "TOKEN_UNREADABLE" },
+      { status: 401 }
+    );
+  }
+
   const sb = await createServerSupabase();
 
   // Trade the stored refresh token for a fresh session on the linked
@@ -58,7 +78,7 @@ export async function POST(
   try {
     const { data, error } = await sb.auth.setSession({
       access_token: "expired",
-      refresh_token: row.refreshToken,
+      refresh_token: plainRefreshToken,
     });
     if (error || !data?.session) {
       switchError = error?.message ?? "SWITCH_FAILED";
@@ -81,7 +101,7 @@ export async function POST(
   await m.update({
     where: { id: row.id },
     data: {
-      refreshToken: newRefreshToken,
+      refreshToken: encryptRefreshToken(newRefreshToken),
       lastUsedAt: new Date(),
     },
   });

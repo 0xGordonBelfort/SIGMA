@@ -1113,8 +1113,11 @@ model StreamReminder {
 // linked account is stored so the switch endpoint can mint a new
 // access token + cookie pair on demand.
 //
-// Refresh tokens are stored as plaintext for now — a follow-up
-// migration should encrypt them at rest with a server-side key.
+// Refresh tokens are ENCRYPTED AT REST in application code before they are
+// written — see src/lib/linkedAccountToken.ts. The column type is unchanged
+// (TEXT): the value is a self-describing "sgenc.<ver>.…" envelope. A value
+// WITHOUT that prefix is a legacy plaintext row; it is still accepted on
+// read and re-encrypted on its next rotation, so no backfill is required.
 // ──────────────────────────────────────────────────────────
 model LinkedAccount {
   id           String   @id @default(cuid())

@@ -9,14 +9,18 @@
 //           Does NOT switch into the account — that's a separate call
 //           to /switch so the UX can wait for an explicit tap.
 //
-// Refresh tokens are stored plaintext for now; encrypt at rest in a
-// follow-up migration.
+// Refresh tokens are ENCRYPTED AT REST before they reach the database —
+// see src/lib/linkedAccountToken.ts. No migration was needed: the column
+// stays TEXT and holds a self-describing "sgenc.<ver>.…" envelope. Rows
+// written before this landed carry no prefix, are still accepted on read,
+// and re-encrypt on their next rotation in ./[id]/switch/route.ts.
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@supabase/supabase-js";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { encryptRefreshToken } from "@/lib/linkedAccountToken";
 
 /** Returns the prisma model accessor or null when the client hasn't
  *  been regenerated against the new schema yet. Lets the API degrade
@@ -71,7 +75,11 @@ export async function GET() {
   const rows = await m.findMany({
     where: { ownerId: me.id },
     orderBy: { lastUsedAt: "desc" },
-    include: {
+    // select, not include: an include drags the session-capable
+    // refreshToken column into this handler for no reason.
+    select: {
+      id: true,
+      lastUsedAt: true,
       linked: {
         select: {
           id: true,
@@ -179,6 +187,9 @@ export async function POST(req: Request) {
   // Upsert by (ownerId, linkedUserId) — re-adding the same account
   // refreshes the stored refresh token + lastUsedAt instead of
   // erroring on the unique constraint.
+  // Encrypt once, use for both branches. Together with the rotation write
+  // in ./[id]/switch/route.ts this is the ONLY path a token enters the table.
+  const storedToken = encryptRefreshToken(data.session.refresh_token);
   const row = await m.upsert({
     where: {
       ownerId_linkedUserId: {
@@ -187,13 +198,13 @@ export async function POST(req: Request) {
       },
     },
     update: {
-      refreshToken: data.session.refresh_token,
+      refreshToken: storedToken,
       lastUsedAt: new Date(),
     },
     create: {
       ownerId: me.id,
       linkedUserId: linkedUser.id,
-      refreshToken: data.session.refresh_token,
+      refreshToken: storedToken,
     },
   });
 
