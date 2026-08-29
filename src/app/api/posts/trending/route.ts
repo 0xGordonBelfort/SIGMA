@@ -12,8 +12,41 @@ import { resolvePostGates } from "@/lib/creatorSubs";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const cursor = Number(url.searchParams.get("cursor") ?? 0); // page index
-  const limit = Math.min(50, Number(url.searchParams.get("limit") ?? 20));
+  // ── BOTH PAGE MATH INPUTS ARE CLAMPED: THEY MULTIPLY ──
+  // These two feed `.slice(cursor * limit, cursor * limit + limit)` further
+  // down, so a bad value is not just a bad bound — it is a bad PRODUCT.
+  // Measured against the 200-row candidate window this route selects:
+  //   ?limit=-1      Math.min(50, -1) is -1, so slice(0, -1) means "all but
+  //                  the last" -> 199 posts, roughly 4x the 50 cap, on the
+  //                  heaviest payload we serve (full post + author + counts
+  //                  + media, not scalar columns).
+  //   ?limit=abc     NaN -> slice(NaN, NaN) -> [], a silently empty trending
+  //                  feed returned as HTTP 200.
+  //   ?cursor=-1     slice(-20, 0) -> [], likewise empty.
+  //   ?cursor=abc    NaN -> [] again.
+  //
+  // The DB read above is take: 200 and fixed, so this was never an unbounded
+  // query — the ceiling is the candidate window, not the table. The defect is
+  // that the advertised 50 cap is not the real one.
+  //
+  // Ordering is safe for slice: the array is sorted by score DESC with a
+  // createdAt DESC tie-break immediately before it, so slice(0, n) really is
+  // the top n rather than the oldest n.
+  //
+  // Cap stays 50 — both callers (FeedPanel limit=20, TrendingModule limit=8)
+  // sit under it, so no caller changes behaviour. cursor floors at 0 so a
+  // malformed page index serves page 1 instead of an empty feed; nextCursor
+  // below multiplies these too, and needs finite values to be meaningful.
+  const rawCursor = Number(url.searchParams.get("cursor") ?? 0); // page index
+  const rawLimit = Number(url.searchParams.get("limit") ?? 20);
+  const cursor = Math.max(
+    0,
+    Number.isFinite(rawCursor) ? Math.trunc(rawCursor) : 0
+  );
+  const limit = Math.min(
+    50,
+    Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20)
+  );
   const me = await getCurrentUser();
 
   const since = new Date();
