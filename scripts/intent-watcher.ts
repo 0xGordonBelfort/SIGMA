@@ -280,6 +280,64 @@ async function maybeReconcile() {
 /* ───────────────────────────── withdrawals ─────────────────────────────── */
 
 /**
+ * Does this withdrawal's sender still have an unmined transaction in flight?
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ *  THIS MUST BE READ *BEFORE* THE LOG SCAN, NOT AFTER.
+ * ══════════════════════════════════════════════════════════════════════════
+ * findLandedEvmTransfer snapshots the chain head ONCE on entry and clamps every
+ * page to it, so it answers "was this mined at or before block N". Running it
+ * first and the nonce second left a window: a transfer included in a block
+ * produced between the two reads is outside the scan's horizon AND already
+ * counted by `blockTag: "latest"`, so the scan says "nothing landed" and the
+ * nonce says "nothing pending" — both individually true, jointly wrong — and
+ * the lock is released for USDC that just left. On an 8s tick against a scan
+ * that spans several RPC round trips, that window is seconds wide and retried
+ * every tick, not an instant coincidence.
+ *
+ * Reading the nonce FIRST closes it in both directions: a transaction pending
+ * at this moment reports pending > mined and we hold, and a transaction that
+ * mines after this moment falls inside the later scan's window, because the
+ * scan takes its head snapshot afterwards.
+ *
+ * The two reads are also SEQUENTIAL, mined first. Under Promise.all a `mined`
+ * resolved after inclusion could pair with a `pending` resolved before it and
+ * report equality for a transaction that is in flight. Mined-then-pending can
+ * only ever err toward reporting flight, which holds the lock.
+ */
+async function evmSenderHasPending(
+  client: ReturnType<typeof createPublicClient>,
+  w: { id: string; userId: string; caip2: string },
+  chain: SigmaChain
+): Promise<"in-flight" | "clear" | "unreadable"> {
+  const senders = await prisma.wallet.findMany({
+    where: { userId: w.userId, caip2: w.caip2 },
+    select: { address: true },
+  });
+  try {
+    for (const sender of senders) {
+      const addr = sender.address as `0x${string}`;
+      const minedNonce = await client.getTransactionCount({
+        address: addr,
+        blockTag: "latest",
+      });
+      const pendingNonce = await client.getTransactionCount({
+        address: addr,
+        blockTag: "pending",
+      });
+      if (pendingNonce > minedNonce) return "in-flight";
+    }
+  } catch (e) {
+    console.warn(
+      `[withdrawals] ${w.id}: cannot read the sender's pending nonce on ` +
+        `${chain}; deferring rather than releasing`, e
+    );
+    return "unreadable";
+  }
+  return "clear";
+}
+
+/**
  * Did THIS withdrawal's ERC20 transfer actually land on chain?
  *
  * ══════════════════════════════════════════════════════════════════════════
@@ -583,14 +641,34 @@ async function findLandedEvmTransfer(
         for (const cand of candidates) {
           const blk = await client.getBlock({ blockNumber: cand.blockNumber });
           if (Number(blk.timestamp) * 1000 < w.createdAt.getTime()) continue;
+          // ── A CLAIM ONLY COUNTS IF THE CLAIMANT ACTUALLY SETTLED ──
+          // This used to skip a candidate whose hash ANY sibling row had
+          // recorded, in any state. But `txId` on an EVM row is whatever the
+          // client POSTed to /submit — unverified, any well-formed 32 bytes —
+          // so a user could open a $1 decoy withdrawal, report the REAL
+          // transfer's hash on it, and make this scan report "nothing landed"
+          // for the real row. That is a release of a transfer that genuinely
+          // left custody: the exact double-spend the scan exists to prevent,
+          // reached through the scan.
+          //
+          // CONFIRMED is the state that cannot be faked into: reaching it
+          // requires the confirm path's to/input/value/from binding against the
+          // real receipt, so a decoy of a different amount fails with
+          // TX_DOES_NOT_MATCH_BUILD and never claims anything. It also still
+          // covers the duplicate-withdrawal case this skip was added for, where
+          // the sibling that settled is CONFIRMED by definition.
           const owner = await prisma.withdrawal.findFirst({
-            where: { txId: cand.transactionHash, id: { not: w.id } },
+            where: {
+              txId: cand.transactionHash,
+              id: { not: w.id },
+              state: "CONFIRMED",
+            },
             select: { id: true },
           });
           if (owner) {
             console.warn(
               `[withdrawals] ${w.id}: transfer ${cand.transactionHash} is ` +
-                `already claimed by withdrawal ${owner.id}; trying the next ` +
+                `already settled by withdrawal ${owner.id}; trying the next ` +
                 `candidate rather than deferring this row forever.`
             );
             continue;
@@ -680,6 +758,10 @@ async function advanceWithdrawals(connection: Connection) {
         if (Date.now() - w.createdAt.getTime() < EVM_ABANDON_MIN_AGE_MS) {
           continue; // too young to distinguish "never sent" from "still pending"
         }
+        // Liveness BEFORE the scan — see evmSenderHasPending for why the order
+        // is load-bearing rather than stylistic.
+        const sigFlight = await evmSenderHasPending(client, w, chain);
+        if (sigFlight !== "clear") continue; // in flight, or unreadable: hold
         // The scan lives in findLandedEvmTransfer so the confirm path below
         // runs the SAME proof. Keeping it inline here is what let the two
         // paths drift apart in the first place.
@@ -688,7 +770,8 @@ async function advanceWithdrawals(connection: Connection) {
         const landed = scan.kind === "found" ? scan.hash : null;
         if (landed) {
           // Ownership was settled inside the candidate loop — `landed` is by
-          // construction a transfer no other withdrawal has recorded. The
+          // construction a transfer no other withdrawal has SETTLED (a merely
+          // reported txId no longer counts; see the note there). The
           // conditional update below is still the thing that makes adoption
           // atomic against a concurrent /submit on this same row.
           const claimed = await prisma.withdrawal.updateMany({
@@ -722,47 +805,18 @@ async function advanceWithdrawals(connection: Connection) {
         // this reason and holds the lock instead. Two branches, one risk, one
         // conclusion each — this is the one that was wrong.
         //
-        // So two more facts before releasing, and both are cheap:
-        //   1. NOTHING OF THEIRS IS IN FLIGHT. pending nonce == latest nonce
-        //      means this node sees no unmined transaction from that wallet.
-        //   2. IT IS OLD ENOUGH TO HAVE RESOLVED. A live broadcast mines or is
+        // So two more facts are established BEFORE the scan runs, in that
+        // order, above:
+        //   1. IT IS OLD ENOUGH TO HAVE RESOLVED. A live broadcast mines or is
         //      dropped well inside this window; the 90s quote TTL is not a
         //      meaningful wait on a congested chain.
+        //   2. NOTHING OF THEIRS IS IN FLIGHT (evmSenderHasPending). Read
+        //      BEFORE the scan on purpose — the scan freezes its head snapshot
+        //      on entry, so a transfer mined after that snapshot would be
+        //      invisible to it while already counted by a later nonce read.
         // Either one unreadable, or either one unsatisfied, DEFERS. That costs
         // a held lock, which checkStuckOperations now counts
         // (withdrawals_signing_stranded); guessing costs a double-spend.
-        const evmSenders = await prisma.wallet.findMany({
-          where: { userId: w.userId, caip2: w.caip2 },
-          select: { address: true },
-        });
-        let inFlight = false;
-        try {
-          for (const s of evmSenders) {
-            const addr = s.address as `0x${string}`;
-            const [pendingNonce, minedNonce] = await Promise.all([
-              client.getTransactionCount({ address: addr, blockTag: "pending" }),
-              client.getTransactionCount({ address: addr, blockTag: "latest" }),
-            ]);
-            if (pendingNonce > minedNonce) {
-              inFlight = true;
-              break;
-            }
-          }
-        } catch (e) {
-          console.warn(
-            `[withdrawals] ${w.id}: cannot read the sender's pending nonce on ` +
-              `${chain}; deferring rather than releasing`, e
-          );
-          continue;
-        }
-        if (inFlight) {
-          console.warn(
-            `[withdrawals] ${w.id}: the sender has an unmined transaction in ` +
-              `flight on ${chain}; deferring rather than releasing a lock its ` +
-              `transfer may still consume.`
-          );
-          continue;
-        }
         // Mined nothing, nothing pending, and old enough that a broadcast would
         // have resolved. THAT is the proof releaseWithdrawal's flag asserts.
         const res = await releaseWithdrawal(
@@ -927,6 +981,29 @@ async function advanceWithdrawals(connection: Connection) {
           const ageMs = Date.now() - w.createdAt.getTime();
           if (ageMs < EVM_ABANDON_MIN_AGE_MS) continue; // too young to judge
 
+          // Liveness BEFORE the scan. See evmSenderHasPending — reading them
+          // the other way round leaves a window in which a transfer that mines
+          // mid-check is invisible to both proofs.
+          const nrFlight = await evmSenderHasPending(client, w, chain);
+          if (nrFlight === "unreadable") continue;
+          if (nrFlight === "in-flight") {
+            // Something of theirs is unmined. Mark it so a persistent case is
+            // findable by query, and wait — this is the mempool the branch is
+            // right to be afraid of.
+            if (w.failureCode !== "NO_RECEIPT_NEEDS_OPERATOR") {
+              console.warn(
+                `[withdrawals] ${w.id}: no receipt for ${w.txId} after ` +
+                  `${Math.round(ageMs / 60000)}m and the sender has an unmined ` +
+                  `transaction in flight on ${chain}; holding the lock.`
+              );
+              await prisma.withdrawal.updateMany({
+                where: { id: w.id, state: "SUBMITTED" },
+                data: { failureCode: "NO_RECEIPT_NEEDS_OPERATOR" },
+              });
+            }
+            continue;
+          }
+
           const noReceiptScan = await findLandedEvmTransfer(client, w, chain);
           if (noReceiptScan.kind === "unprovable") continue; // logged; retry
           if (noReceiptScan.kind === "found") {
@@ -941,49 +1018,6 @@ async function advanceWithdrawals(connection: Connection) {
                 `a matching transfer ${noReceiptScan.hash} is on ${chain}. ` +
                 `Rebound; the lock was NOT released.`
             );
-            continue;
-          }
-
-          // Nothing mined. Is anything of theirs still in flight?
-          const nrSenders = await prisma.wallet.findMany({
-            where: { userId: w.userId, caip2: w.caip2 },
-            select: { address: true },
-          });
-          let nrInFlight = false;
-          try {
-            for (const sender of nrSenders) {
-              const addr = sender.address as `0x${string}`;
-              const [pendingNonce, minedNonce] = await Promise.all([
-                client.getTransactionCount({ address: addr, blockTag: "pending" }),
-                client.getTransactionCount({ address: addr, blockTag: "latest" }),
-              ]);
-              if (pendingNonce > minedNonce) {
-                nrInFlight = true;
-                break;
-              }
-            }
-          } catch (e) {
-            console.warn(
-              `[withdrawals] ${w.id}: cannot read the sender's pending nonce on ` +
-                `${chain}; deferring rather than releasing`, e
-            );
-            continue;
-          }
-          if (nrInFlight) {
-            // Something of theirs is unmined. Mark it so a persistent case is
-            // findable by query, and wait — this is the mempool the old comment
-            // was right to be afraid of.
-            if (w.failureCode !== "NO_RECEIPT_NEEDS_OPERATOR") {
-              console.warn(
-                `[withdrawals] ${w.id}: no receipt for ${w.txId} after ` +
-                  `${Math.round(ageMs / 60000)}m and the sender has an unmined ` +
-                  `transaction in flight on ${chain}; holding the lock.`
-              );
-              await prisma.withdrawal.updateMany({
-                where: { id: w.id, state: "SUBMITTED" },
-                data: { failureCode: "NO_RECEIPT_NEEDS_OPERATOR" },
-              });
-            }
             continue;
           }
 
