@@ -558,8 +558,14 @@ pub mod prediction_escrow {
     /// dust (floor remainders + unclaimed stakes) to the platform wallet and
     /// close the Market PDA, reclaiming rent. Closing makes remaining Positions
     /// unclaimable — only callable past CLAIM_GRACE_SECS so winners have had
-    /// ample time. For USDC, the caller must also close the vault token account
-    /// in the same tx (see CloseMarket notes).
+    /// ample time.
+    ///
+    /// SOL ONLY. A USDC market is REFUSED (UsdcVaultWouldStrand): closing the
+    /// Market PDA destroys the vault's signing authority, so any USDC still in
+    /// it would be unreachable forever. This line previously said the caller
+    /// "must also close the vault token account in the same tx" — CloseMarket
+    /// has no vault, token-program or platform-token account to do that with,
+    /// so the instruction could not honour its own instruction.
     ///
     /// NOTE (auditor): confirm the product wants forfeiture of unclaimed winnings
     /// vs. an indefinitely-open claim. This is the only path that touches funds
@@ -580,11 +586,32 @@ pub mod prediction_escrow {
         // entire lamport balance (rent reserve + any dust/unclaimed) to the
         // platform wallet and zeroes the account — nothing to do in the handler.
         //
-        // USDC: the Market PDA holds no lamports beyond rent; the funds live in
-        // the vault token account. NOTE (Rust dev): add a `close_account` CPI
-        // (authority = market PDA signer seeds) here to drain the USDC vault to
-        // the platform token account and reclaim its rent. Left out of this draft
-        // to avoid guessing the SPL close-account wiring.
+        // ══════════════════════════════════════════════════════════════════
+        //  USDC: REFUSE. CLOSING WOULD STRAND THE VAULT FOREVER.
+        // ══════════════════════════════════════════════════════════════════
+        // The Market PDA holds no lamports beyond rent for a USDC market — the
+        // funds live in a separate vault token account whose AUTHORITY is this
+        // PDA. `close = platform_wallet` zeroes the PDA, so after this
+        // instruction nothing can ever sign for that vault again: every USDC
+        // still in it (floor dust, and any entire unclaimed winner payout)
+        // becomes permanently unreachable. That is not a dust write-off, it is
+        // destroying user funds, and it is irreversible.
+        //
+        // The handler used to be a bare `Ok(())` under a NOTE asking a Rust dev
+        // to add a close_account CPI "left out of this draft". A NOTE does not
+        // stop the instruction: the draft SUCCEEDED and stranded the vault.
+        //
+        // Refusing is the fail-closed direction (checklist G): the cost is that
+        // a USDC market's rent stays unreclaimed and its row stays open — and
+        // an open market is one whose winners can still CLAIM. The cost of
+        // proceeding is unrecoverable user money. The drain path needs the
+        // vault, platform-token and token-program accounts on CloseMarket plus
+        // a close_account CPI signed by the market seeds; that is a deliberate
+        // change with an IDL bump, not something to guess at inside a guard.
+        require!(
+            !matches!(m.currency, Currency::Usdc),
+            EscrowError::UsdcVaultWouldStrand
+        );
         Ok(())
     }
 }

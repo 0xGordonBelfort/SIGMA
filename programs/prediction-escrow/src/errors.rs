@@ -50,4 +50,6 @@ pub enum EscrowError {
     MathOverflow,
     #[msg("Market not eligible to close yet")]
     NotCloseable,
+    #[msg("USDC markets cannot be closed until the vault is drained by a vault-aware close instruction")]
+    UsdcVaultWouldStrand,
 }
