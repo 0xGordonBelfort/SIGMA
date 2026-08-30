@@ -61,9 +61,20 @@ export interface SigmaPool {
   dexFeeBps: number;
 }
 
-/** Synchronous SOL→USD fallback for client-side math (deposit-amount → USD
- *  conversion in the Add Liquidity modal) while the live oracle price from
- *  useSolUsd() hasn't loaded yet — consumers render `price ?? MOCK_SOL_USD`. */
+/** A fixed SOL/USD figure for the DEMO liquidity fixtures below.
+ *
+ *  ⚠️ DO NOT USE THIS AS AN ORACLE FALLBACK. This docblock used to instruct
+ *  "consumers render `price ?? MOCK_SOL_USD`", which is the exact expression
+ *  useSolUsd.ts:11-13 names as the pattern the USD-first rules forbid, and
+ *  usdDisplay.ts states the rule it breaks: oracle down → the figure is
+ *  WITHHELD, never fabricated. Two live modules were giving opposite
+ *  instructions; this is the one that was wrong.
+ *
+ *  When the live price is null the correct behaviour is an em-dash plus a
+ *  disabled action — not a constant that silently reads as a real quote.
+ *  This value exists only so the DEMO_MODE pool fixtures have a plausible
+ *  number; getSigmaPools() returns [] outside DEMO_MODE, so nothing in
+ *  production renders it. */
 export const MOCK_SOL_USD = 152;
 
 export interface SigmaPosition {

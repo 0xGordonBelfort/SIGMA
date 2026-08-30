@@ -218,6 +218,10 @@ export function PurchaseDexBoostsModal({
      open gate — see the hooks-rule note there.) */
   const purchase = async () => {
     if (!ticker || safeQty <= 0 || busy) return;
+    // Same gate at the call site, not just on the button: the button is the
+    // only caller today, but a disabled attribute is a UI affordance and this
+    // function spends money.
+    if (liveSolUsd == null) return;
     setBusy(true);
     setError(null);
     try {
@@ -740,7 +744,13 @@ export function PurchaseDexBoostsModal({
                 <button
                   type="button"
                   onClick={purchase}
-                  disabled={!ticker || safeQty <= 0 || busy}
+                  // FAIL CLOSED (founder 2026-08-30). The cost line above
+                  // renders "—" when liveSolUsd is null, but this predicate had
+                  // no oracle term, so the user could confirm a purchase whose
+                  // price was literally an em-dash while real lamports moved.
+                  // Boosts are ALWAYS priced in SOL, so the rate is always
+                  // required here — there is no currency branch to scope this to.
+                  disabled={!ticker || safeQty <= 0 || busy || liveSolUsd == null}
                   className="h-11 w-full rounded-xl bg-gradient-to-r from-amber-300 to-yellow-500 text-[15px] font-extrabold text-black transition hover:from-amber-200 hover:to-yellow-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {busy ? (

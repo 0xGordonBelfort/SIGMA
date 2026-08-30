@@ -15,6 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { Bell, Loader2, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatAlertCondition } from "@/lib/alerts/format";
 import {
   createAlert,
   deleteAlert,
@@ -243,9 +244,12 @@ export function AlertAnchor({
                                 : "bg-ink-600"
                           )}
                         />
+                        {/* Was a bare `{a.threshold}` with no unit, so
+                            "Price ≥ 0.05" and "24h change ≥ 10" rendered
+                            identically in form. One shared formatter now
+                            serves this list and AlertsPanel. */}
                         <span className="min-w-0 flex-1 truncate tabular-nums">
-                          {METRIC_LABEL[a.metric]}{" "}
-                          {a.direction === "ABOVE" ? "≥" : "≤"} {a.threshold}
+                          {formatAlertCondition(a)}
                         </span>
                         <button
                           type="button"

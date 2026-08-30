@@ -79,8 +79,29 @@ interface Row {
 }
 
 function toVM(r: Row, viewerId: string | null, badges: BadgeMap, solUsd: number | null): BountyVM {
-  const storedUsd = r.rewardUsd != null ? Number(r.rewardUsd) : null;
-  const usd = storedUsd ?? estimateRewardUsd(r.currency, r.rewardRaw, r.rewardDecimals, solUsd);
+  // RE-PRICED ON READ (founder 2026-08-30). This used to read
+  // `storedUsd ?? estimate(...)` — the create-time snapshot WON and the live
+  // conversion only ran when the snapshot was null, so a SOL bounty's headline
+  // dollar figure was frozen at the rate it was posted at and never moved
+  // again. usdDisplay.ts:9-10 requires conversion through the LIVE oracle,
+  // never a stale rate, and a months-old snapshot presented as the current
+  // value is exactly the stale figure that rule exists to prevent.
+  //
+  // The reward ITSELF is untouched: currency, rewardRaw and rewardDecimals are
+  // the escrowed amount and are not re-denominated. Only the dollar figure the
+  // reader sees is refreshed.
+  //
+  // Order is now live-first, and there is deliberately NO fallback to the
+  // snapshot: with the oracle down, `estimateRewardUsd` returns null for SOL
+  // and the surfaces withhold the figure. Falling back would put the stale
+  // number back on screen at precisely the moment we cannot verify it.
+  // (USDC is face value and never depends on the oracle; TOKEN rewards have no
+  // price feed here and were already null.)
+  //
+  // Bounty.rewardUsd is still WRITTEN at create time and is left in place —
+  // it is the historical record of what the poster funded, which is a
+  // different question from what the reward is worth now.
+  const usd = estimateRewardUsd(r.currency, r.rewardRaw, r.rewardDecimals, solUsd);
 
   const activeClaims = r.claims.filter((c) => c.status === "ACTIVE").length;
   const submittedClaims = r.claims.filter((c) => c.status === "SUBMITTED").length;

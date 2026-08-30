@@ -611,7 +611,16 @@ export function PostBountyModal({
   const insufficient =
     balance != null && receipt != null && balance < receipt.amount + (escrowParams?.mint ? 0 : 0.01);
   const confirmsOk = confirmLegal && confirmSpec;
-  const canFire = phase === "review" && confirmsOk && !!bountyId && !!escrowParams;
+  // FAIL CLOSED (founder 2026-08-30). Fund mode (`fundBounty`) opens directly
+  // at step 3, bypassing the step2Valid check that incidentally protected the
+  // create path — so with the oracle down the CTA could read "Escrow the
+  // escrowed reward & post" and still sign a real deposit.
+  // Scoped to SOL: a USDC or meme-coin bounty is denominated in its own units
+  // and needs no rate, and gating those would block a flow the oracle has no
+  // bearing on.
+  const priceReady = token.currency !== "SOL" || solUsd != null;
+  const canFire =
+    phase === "review" && confirmsOk && !!bountyId && !!escrowParams && priceReady;
 
   /* ── render ──────────────────────────────────────────────────────────── */
 
@@ -963,8 +972,28 @@ export function PostBountyModal({
                           {receipt.winners > 1 ? (
                             <div className="px-4 py-3">
                               <div className="mb-1 text-[10px] font-bold uppercase tracking-[0.16em] text-ink-500">Per winner</div>
+                              {/* USD-FIRST (founder 2026-08-30). This printed
+                                  the native per-winner figure ("≈ 1.6667 SOL")
+                                  directly under a headline stated in dollars,
+                                  mixing both denominations on one card. The
+                                  dollar is now the figure; the native amount
+                                  stays as the muted settlement detail, because
+                                  it IS what each winner receives on chain.
+                                  Token rewards keep their count as the
+                                  headline — for those the count is the reward. */}
                               <div className="text-[13px] font-bold tabular-nums text-white">
-                                ≈ {(receipt.amount / receipt.winners).toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
+                                {receipt.usd != null ? (
+                                  <>
+                                    ≈ ${(receipt.usd / receipt.winners).toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                                    <span className="ml-1.5 font-mono font-normal text-ink-400">
+                                      {(receipt.amount / receipt.winners).toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    ≈ {(receipt.amount / receipt.winners).toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
+                                  </>
+                                )}
                                 <span className="ml-1.5 font-normal text-ink-400">× {receipt.winners} winners, equal split</span>
                               </div>
                             </div>
@@ -985,8 +1014,27 @@ export function PostBountyModal({
                               {readWindowSigner()?.address ? shortAddr(readWindowSigner()!.address) : "No wallet connected"}
                             </span>
                             {balance != null ? (
+                              // USD-FIRST (founder 2026-08-30): the wallet
+                              // balance printed raw SOL two lines under a
+                              // dollar headline. It now leads with dollars
+                              // when the rate is known, keeping the native
+                              // figure muted beside it — a balance is the one
+                              // number where hiding the settlement amount
+                              // entirely would be unhelpful, since it is what
+                              // the wallet actually holds.
                               <span className={cn("font-mono text-[12px] tabular-nums", insufficient ? "font-bold text-rose-300" : "text-ink-400")}>
-                                {balance.toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
+                                {solUsd != null && receipt.symbol === "SOL" ? (
+                                  <>
+                                    ${(balance * solUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                                    <span className="ml-1.5 text-ink-500">
+                                      {balance.toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    {balance.toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
+                                  </>
+                                )}
                               </span>
                             ) : null}
                           </div>

@@ -396,6 +396,28 @@ export function BountyCard({
                   {r.symbol}
                 </span>
               </>
+            ) : r.currency === "SOL" ? (
+              // USD-FIRST FALLBACK (founder 2026-08-30). This branch used to
+              // render `r.compact` + `r.symbol` — i.e. "3.5 SOL" — in the same
+              // big green slot the dollar figure occupies, so an oracle outage
+              // silently swapped the denomination of the headline rather than
+              // withholding it. No trading surface does that: TradeViewV2 and
+              // DockSemiExpanded both render an em-dash rather than the SOL
+              // figure they already hold.
+              //
+              // Only SOL withholds. USDC and meme-coin rewards fall through to
+              // the count below, because for those the COUNT IS THE REWARD
+              // (PostBountyModal:253-256) — withholding it would hide the
+              // actual prize, not protect the reader from a bad conversion.
+              <>
+                <span
+                  className="shrink-0 font-mono text-[17px] font-extrabold leading-none text-ink-500"
+                  title="Live price unavailable"
+                >
+                  —
+                </span>
+                <span className="font-mono text-[11px] font-bold text-ink-400">{r.symbol}</span>
+              </>
             ) : (
               <>
                 <span

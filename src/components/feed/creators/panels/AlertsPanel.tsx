@@ -21,27 +21,12 @@ import {
   type AlertRow,
 } from "@/components/alerts/useAlerts";
 import { PanelEmpty, PanelNotice } from "./PanelShared";
+import { formatAlertCondition } from "@/lib/alerts/format";
 
-const METRIC_LABEL: Record<AlertRow["metric"], string> = {
-  PRICE: "Price",
-  MARKET_CAP: "Market cap",
-  CHANGE_24H: "24h change",
-};
-
+// Delegates to the shared formatter so this panel and the bell's armed list
+// cannot drift apart again — they already had.
 function condition(a: AlertRow): string {
-  const unit = a.metric === "CHANGE_24H" ? "%" : "$";
-  const arrow = a.direction === "ABOVE" ? "≥" : "≤";
-  const n = Number(a.threshold);
-  const shown = Number.isFinite(n) ? trimZeros(n) : "—";
-  return a.metric === "CHANGE_24H"
-    ? `${METRIC_LABEL[a.metric]} ${arrow} ${shown}${unit}`
-    : `${METRIC_LABEL[a.metric]} ${arrow} ${unit}${shown}`;
-}
-
-function trimZeros(n: number): string {
-  // Thresholds are Decimal(20,12); printing all twelve places would make
-  // "$0.05" read as "$0.050000000000".
-  return String(Number(n.toFixed(12)));
+  return formatAlertCondition(a);
 }
 
 function relative(iso: string | null): string {

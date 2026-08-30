@@ -285,10 +285,17 @@ export function CreatePredictionComposer({
     return question.trim();
   }, [type, comparator, thresholdValid, thresholdNum, activeAsset.label, durationSec, question]);
 
+  // FAIL CLOSED (founder 2026-08-30). The create fee is a REAL on-chain
+  // lamport transfer to config.platform_wallet (prediction-escrow lib.rs:
+  // 163-173, `if config.create_fee_lamports > 0 { system_program::transfer(…) }`).
+  // Without an oracle term the copy degraded from "~$X to create" to "small
+  // create fee" and the market was still created and the fee still paid — a
+  // charge the creator was never shown a number for.
   const canSubmit = useMemo(() => {
+    if (composerSolUsd == null) return false;
     if (type === "price") return thresholdValid;
     return question.trim().length >= QUESTION_MIN;
-  }, [type, thresholdValid, question]);
+  }, [type, thresholdValid, question, composerSolUsd]);
 
   function onFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0] ?? null;
