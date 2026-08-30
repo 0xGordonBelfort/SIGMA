@@ -288,6 +288,7 @@ export function DiamondsView({
             the three-way menu; "Create Listing" is the same vault.openList
             call it always was. */}
         <MarketplaceCreateMenu
+          canCreateAuction={canCreateAuctions}
           onAction={(action) => {
             if (action === "listing") {
               vault.openList(null); // fresh pick, no pre-selection

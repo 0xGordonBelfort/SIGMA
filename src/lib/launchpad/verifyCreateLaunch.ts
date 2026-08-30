@@ -62,6 +62,13 @@ export async function verifyCreateLaunch(opts: {
   try {
     tx = await getConnection().getParsedTransaction(sig, {
       maxSupportedTransactionVersion: 0,
+      // "confirmed", NOT the default. getParsedTransaction defaults to
+      // FINALIZED, and the client only waits for confirmed before POSTing
+      // (useSigma.ts:512 confirmTransaction on a "confirmed" Connection).
+      // Finalization is ~13 further slots, so with the default this returned
+      // null for essentially every fresh launch — NOT_FOUND — and the route
+      // 400'd CREATE_TX_UNVERIFIED on a create that had genuinely succeeded.
+      commitment: "confirmed",
     });
   } catch (err) {
     // An RPC outage is NOT a failed launch. The caller keeps the row PENDING
@@ -71,7 +78,12 @@ export async function verifyCreateLaunch(opts: {
       reason: `RPC_ERROR:${err instanceof Error ? err.message : "unknown"}`,
     };
   }
-  if (!tx) return { ok: false, reason: "NOT_FOUND" };
+  // A signature the node cannot see YET is not a failed launch. Report it with
+  // the RPC_ERROR prefix so the caller takes the soft path (write PENDING, let
+  // the indexer reconcile) instead of rejecting the create outright. Hard-
+  // failing here is the false-negative direction, and a false negative strands
+  // a launch whose money already moved.
+  if (!tx) return { ok: false, reason: "RPC_ERROR:NOT_VISIBLE_YET" };
   if (tx.meta?.err) return { ok: false, reason: "TX_FAILED" };
 
   const keys = tx.transaction.message.accountKeys;

@@ -314,10 +314,26 @@ export async function runFairLaunchPipeline(
     } catch (e) {
       metadataFailed =
         e instanceof PipelineError ? e.message : (e as Error).message;
-      // A 4xx is a rejection, not a blip — retrying sends the identical body
-      // and gets the identical answer. Only a transport/5xx failure is worth
-      // another attempt.
-      if (e instanceof PipelineError && e.code.startsWith("HTTP_4")) break;
+      // Stop early only on rejections that a retry cannot change. This used to
+      // test `code.startsWith("HTTP_4")`, which never matched: postMetadata
+      // sets code to `body?.error ?? HTTP_${status}` and every 4xx this route
+      // emits carries a semantic error string, so the HTTP_ form only appears
+      // for a non-JSON body. The break was dead and every deterministic
+      // rejection burned all three attempts.
+      //
+      // Listed explicitly rather than by status class, because
+      // CREATE_TX_UNVERIFIED must NOT be in this set: the commonest cause is
+      // the node not seeing the signature yet, and the backoff is exactly what
+      // lets a chain-verified LIVE row still land.
+      const TERMINAL = new Set([
+        "UNAUTHORIZED",
+        "BAD_JSON",
+        "VALIDATION_FAILED",
+        "LAUNCH_LIVE",
+        "MINT_CLAIMED_BY_OTHER",
+        "MINT_NOT_CLAIMED",
+      ]);
+      if (e instanceof PipelineError && TERMINAL.has(e.code)) break;
     }
   }
 

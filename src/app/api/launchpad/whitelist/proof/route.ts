@@ -42,11 +42,19 @@ export async function GET(req: Request) {
   if (!BASE58.test(mint) || !BASE58.test(wallet)) {
     return NextResponse.json({ error: "BAD_PARAMS" }, { status: 400 });
   }
-  const limit = rateLimit(`whitelist:proof:${wallet}`, {
+  // Two buckets. Keying on the wallet ALONE is trivially bypassed — the caller
+  // picks the wallet — so a per-MINT bucket bounds the total work any single
+  // launch can be made to do regardless of how many wallets are cycled through.
+  const perWallet = rateLimit(`whitelist:proof:w:${wallet}`, {
     max: 120,
     windowMs: 10 * 60 * 1000,
   });
-  if (!limit.ok) return rateLimited(limit.retryAfterMs);
+  if (!perWallet.ok) return rateLimited(perWallet.retryAfterMs);
+  const perMint = rateLimit(`whitelist:proof:m:${mint}`, {
+    max: 600,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!perMint.ok) return rateLimited(perMint.retryAfterMs);
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },

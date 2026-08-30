@@ -31,9 +31,15 @@ const ACTIONS: {
 
 export function MarketplaceCreateMenu({
   onAction,
+  canCreateAuction = true,
   className,
 }: {
   onAction: (action: MarketplaceCreateAction) => void;
+  /** Auctions are subscriber-gated. When false the item is shown DISABLED with
+   *  the reason, rather than hidden or — worse — live but inert: AuctionsView
+   *  now checks the same entitlement before opening, so an ungated item would
+   *  simply do nothing when clicked. */
+  canCreateAuction?: boolean;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -77,23 +83,32 @@ export function MarketplaceCreateMenu({
         >
           {ACTIONS.map((a) => {
             const Icon = a.icon;
+            const blocked = a.key === "auction" && !canCreateAuction;
             return (
               <button
                 key={a.key}
                 type="button"
                 role="menuitem"
+                disabled={blocked}
+                title={blocked ? "Creating auctions needs an active subscription." : undefined}
                 onClick={() => {
+                  if (blocked) return;
                   setOpen(false);
                   onAction(a.key);
                 }}
-                className="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-white/[0.08]"
+                className={cn(
+                  "flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors",
+                  blocked ? "cursor-not-allowed opacity-45" : "hover:bg-white/[0.08]"
+                )}
               >
                 <span className="mt-0.5 shrink-0 text-green-400">
                   <Icon size={16} strokeWidth={2} />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[13.5px] font-bold text-white">{a.label}</span>
-                  <span className="block text-[11.5px] text-ink-400">{a.hint}</span>
+                  <span className="block text-[11.5px] text-ink-400">
+                    {blocked ? "Needs an active subscription" : a.hint}
+                  </span>
                 </span>
               </button>
             );

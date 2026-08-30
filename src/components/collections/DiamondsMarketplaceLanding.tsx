@@ -498,6 +498,11 @@ export function DiamondsMarketplaceLanding({
   // True while the rail is showing the DEMO_MODE seed rather than rows that
   // came back from /api/auctions — drives the "sample data" hint below.
   const [aRowsAreDemo, setARowsAreDemo] = useState(DEMO_MODE);
+  // Same derivation for collections. Real rows carry demo:false from the
+  // loader; the DEMO_MODE cohort carries demo:true. Deriving from the rows
+  // themselves (rather than a separate flag) means the label cannot drift
+  // out of step with what is actually rendered.
+  const rowsAreDemo = rows.length === 0 || rows.some((r) => r.demo);
 
   // REAL collections (GET /api/collections). Same shape and same rule as the
   // auctions rail directly below: real rows win, the DEMO_MODE seed is only a
@@ -585,7 +590,16 @@ export function DiamondsMarketplaceLanding({
     );
   }, []);
 
+  // Optimistic mint counter — DEMO ROWS ONLY.
+  //
+  // This bumps `minted` in local state with no server call. On a sample row
+  // that is the intended toy behaviour. On a REAL collection it is a display
+  // fiction about someone's live drop: the progress bar and the "x/y minted"
+  // figure would climb on a mint that never happened, and revert on reload.
+  // There is no mint endpoint yet, so the honest behaviour for a real row is
+  // to do nothing.
   const onMint = useCallback((c: CollectionVM) => {
+    if (!c.demo) return;
     setRows((rs) =>
       rs.map((r) => (r.id === c.id && r.status === "LIVE" && r.minted < r.supply ? { ...r, minted: r.minted + 1 } : r))
     );
@@ -687,7 +701,14 @@ export function DiamondsMarketplaceLanding({
       <div className="w-full pb-4">
         <div className="mb-3 mt-8 flex items-baseline gap-2.5">
           <h2 className="text-[17px] font-extrabold tracking-tight text-white">Collections</h2>
-          <span className="text-[11px] text-ink-500">sortable · every row hearts + shares like a card · sample data</span>
+          {/* "sample data" was UNCONDITIONAL. Now that /api/collections can
+              return real rows, that static label called a creator's genuine
+              drop fake — the same defect the auctions hint two sections down
+              was already fixed for. Derived from the rows on screen. */}
+          <span className="text-[11px] text-ink-500">
+            sortable · every row hearts + shares like a card
+            {rowsAreDemo ? " · sample data" : ""}
+          </span>
         </div>
         <div className="overflow-x-auto">
         <table className="w-full min-w-[1040px] border-collapse">

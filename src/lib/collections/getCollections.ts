@@ -96,6 +96,12 @@ function effectiveStatus(r: Row): CollectionVM["status"] {
   if (r.minted >= r.supply) return "SOLD_OUT";
   const now = Date.now();
   if (r.mintStartsAt && now < r.mintStartsAt.getTime()) return "UPCOMING";
+  // A CLOSED window is reported as SOLD_OUT even when supply remains. That is
+  // the least-wrong of the three states CollectionVM has — there is no ENDED —
+  // and it is terminal, which is the property the card's pill needs. Recorded
+  // rather than glossed: a drop that closed with unsold supply is not
+  // literally sold out, and adding an ENDED state would be the honest fix if
+  // this ever needs to read precisely.
   if (r.mintEndsAt && now >= r.mintEndsAt.getTime()) return "SOLD_OUT";
   return "LIVE";
 }
