@@ -52,11 +52,21 @@ const FIELD =
 const LABEL =
   "mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-ink-400";
 
+// CARD COLOUR — cosmetic only.
+//
+// ⚠️ The STORED values are still "gold" / "blue" / "green" because they key
+// into the shared TIERS styling table that Auction.tier and the diamond cards
+// also use; changing them would be a data migration for a label. What changed
+// is the LABELS, because this picker sits in a modal opened from the Diamond
+// Marketplace and previously read "Gold / Blue / Green" — the exact tier
+// vocabulary of the platform's diamond collection, where those names mean
+// rarity, odds and supply. A creator could reasonably have read "Gold" as
+// "make this a gold diamond". It is a card colour and nothing more.
 const TIER_SWATCHES: { key: "gold" | "blue" | "green" | null; label: string }[] = [
-  { key: null, label: "Mystery" },
-  { key: "gold", label: "Gold" },
-  { key: "blue", label: "Blue" },
-  { key: "green", label: "Green" },
+  { key: null, label: "Violet" },
+  { key: "gold", label: "Amber" },
+  { key: "blue", label: "Azure" },
+  { key: "green", label: "Jade" },
 ];
 
 const DURATIONS = [
@@ -345,7 +355,7 @@ export function CreateCollectionModal({
                 />
               </div>
               <div>
-                <label className={LABEL}>Tone</label>
+                <label className={LABEL}>Card colour</label>
                 <div className="flex flex-wrap gap-2">
                   {TIER_SWATCHES.map((t) => (
                     <button
@@ -361,6 +371,10 @@ export function CreateCollectionModal({
                     </button>
                   ))}
                 </div>
+                <p className="mt-1 text-[11px] text-ink-500">
+                  Cosmetic only — this is your card&apos;s colour, not a
+                  diamond tier.
+                </p>
               </div>
               <div>
                 <label className={LABEL} htmlFor="col-glyph">Glyph</label>

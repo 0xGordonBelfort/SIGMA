@@ -24,9 +24,18 @@ const ACTIONS: {
   hint: string;
   icon: typeof Tag;
 }[] = [
-  { key: "listing", label: "Create Listing", hint: "Sell a collectible you hold", icon: Tag },
-  { key: "auction", label: "Create Auction", hint: "Run a timed bidding board", icon: Gavel },
-  { key: "collection", label: "Create Collection", hint: "Launch a new NFT drop", icon: Layers },
+  // The hints carry a distinction the labels alone do not.
+  //
+  // Listing and Auction act on DIAMONDS — the platform's own pre-minted
+  // collection, with its fixed tiers, odds and supply. A user never mints new
+  // diamonds; they list and auction the ones they hold.
+  //
+  // Create Collection is the opposite: the user's OWN NFT collection, on their
+  // chosen chain. It lives on this menu because the marketplace is where
+  // collections surface, not because it has anything to do with diamonds.
+  { key: "listing", label: "Create Listing", hint: "Sell a diamond you hold", icon: Tag },
+  { key: "auction", label: "Create Auction", hint: "Auction a diamond you hold", icon: Gavel },
+  { key: "collection", label: "Create Collection", hint: "Launch your own NFT collection", icon: Layers },
 ];
 
 export function MarketplaceCreateMenu({
