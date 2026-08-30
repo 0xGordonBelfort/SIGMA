@@ -58,6 +58,7 @@ import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import {
   LAUNCH_MODE_FAIR_LAUNCH,
   LAUNCH_MODE_PRESALE_FIXED,
+  LAUNCH_MODE_PRESALE_WHITELIST,
   ZERO_WHITELIST_ROOT,
   buildBuyInstruction,
   buildClaimPresaleInstruction,
@@ -221,6 +222,34 @@ export interface SigmaTxResult {
 /** Optional slippage guard for `buy`. The value reaches the chain as
  *  the `min_tokens_out` instruction arg — the program rejects fills
  *  below it with SlippageExceeded. */
+/** The merkle proof for `wallet` on `mint`, or [] when the launch is not
+ *  gated (or the lookup fails — the program is the arbiter either way). */
+async function fetchWhitelistProof(
+  mint: string,
+  wallet: string
+): Promise<Uint8Array[]> {
+  try {
+    const res = await fetch(
+      `/api/launchpad/whitelist/proof?mint=${encodeURIComponent(mint)}&wallet=${encodeURIComponent(wallet)}`,
+      { cache: "no-store" }
+    );
+    if (!res.ok) return [];
+    const body = (await res.json()) as { proof?: unknown };
+    if (!Array.isArray(body.proof)) return [];
+    return body.proof
+      .filter((h): h is string => typeof h === "string")
+      .map((hex) => {
+        const out = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) {
+          out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+      });
+  } catch {
+    return [];
+  }
+}
+
 export interface BuyOpts {
   minTokensOut?: bigint;
   /** Execution preferences for THIS buy (priority fee, MEV). Omitted, the
@@ -319,7 +348,13 @@ export interface UseSigmaApi {
   /** Sigma Presale creation — create_launch(PresaleFixed). The mint
    *  Keypair must be the full keypair (not just the pubkey): the
    *  program requires the mint to co-sign account initialization. */
-  createPumpMax: (mint: Keypair) => Promise<SigmaTxResult>;
+  /** Presale creation. Pass a 32-byte merkle root to create the launch as
+   *  PresaleWhitelist (the program then enforces the allowlist in `buy`);
+   *  omit it for a plain PresaleFixed raise. */
+  createPumpMax: (
+    mint: Keypair,
+    whitelistRoot?: Uint8Array | null
+  ) => Promise<SigmaTxResult>;
 
   /** Fair Launch creation — create_launch(FairLaunch) + an optional
    *  atomic first buy appended to the same transaction. Pass `0` to
@@ -571,7 +606,11 @@ export function useSigma(): UseSigmaApi {
     async (
       mintKeypair: Keypair,
       mode: number,
-      firstBuySol: number
+      firstBuySol: number,
+      /** 32-byte merkle root. Required for PresaleWhitelist; ignored by the
+       *  program for every other mode (lib.rs:174-179 stores zeros unless the
+       *  mode is PresaleWhitelist). */
+      whitelistRoot: Uint8Array = ZERO_WHITELIST_ROOT
     ): Promise<SigmaTxResult> => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
@@ -582,7 +621,7 @@ export function useSigma(): UseSigmaApi {
           mint,
           creator,
           mode,
-          whitelistRoot: ZERO_WHITELIST_ROOT,
+          whitelistRoot,
         }),
       ];
       // Optional atomic first buy (fair launch only) — appended to the
@@ -627,9 +666,33 @@ export function useSigma(): UseSigmaApi {
     [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
   );
 
+  // WHITELIST WIRED (founder 2026-08-30). This used to hardcode
+  // LAUNCH_MODE_PRESALE_FIXED with a zeroed root, so the creator-facing
+  // "Whitelist-Only Bonding Curve" could never select the on-chain variant
+  // that enforces it — LAUNCH_MODE_PRESALE_WHITELIST had zero call sites in
+  // the entire repo.
+  //
+  // The enforcement was already deployed: `buy` verifies a merkle proof
+  // against Market.whitelist_root whenever launch_mode == PresaleWhitelist
+  // (lib.rs:255-262), and create_launch stores that root (lib.rs:174-179).
+  // src/lib/launchpad/whitelist.ts:11-18 asserted the opposite — that the
+  // program has no allowlist check and would "need" the exact mechanism it
+  // already has — and audit findings.ts:249,375 closed the gap as unfixable
+  // in TypeScript on that false premise. It was always fixable in TypeScript;
+  // this is the fix.
+  //
+  // Verified against the deployed bytecode: the ProgramData at 3oh7… hashes to
+  // 0e1028c3f3d2c9f8, matching the HEAD build recorded in DEPLOY_DEVNET.md.
   const createPumpMax = useCallback(
-    (mint: Keypair): Promise<SigmaTxResult> =>
-      createLaunch(mint, LAUNCH_MODE_PRESALE_FIXED, 0),
+    (mint: Keypair, whitelistRoot?: Uint8Array | null): Promise<SigmaTxResult> =>
+      whitelistRoot
+        ? createLaunch(
+            mint,
+            LAUNCH_MODE_PRESALE_WHITELIST,
+            0,
+            whitelistRoot
+          )
+        : createLaunch(mint, LAUNCH_MODE_PRESALE_FIXED, 0),
     [createLaunch]
   );
 
@@ -711,9 +774,17 @@ export function useSigma(): UseSigmaApi {
         treasury,
         solIn: lamports,
         minTokensOut: opts.minTokensOut ?? 0n,
-        // Fair launches / fixed presales take an empty proof; the
-        // PresaleWhitelist merkle-proof path is a follow-up.
-        proof: [],
+        // WHITELIST PROOF (founder 2026-08-30). A FairLaunch or PresaleFixed
+        // market takes an empty proof; a PresaleWhitelist market REJECTS one
+        // (lib.rs:255-262 verifies against Market.whitelist_root), so now that
+        // the create path can actually select that mode, the buy path must be
+        // able to prove membership or every gated buy fails NotWhitelisted.
+        //
+        // Fetched rather than derived: the membership set lives server-side.
+        // A failure here yields an empty proof, which is exactly right — an
+        // ungated market ignores it, and a gated one refuses on chain rather
+        // than on our say-so.
+        proof: await fetchWhitelistProof(mint.toBase58(), user.toBase58()),
       });
       const signature = await sendInstructions(
         [...setupIxs, ix],

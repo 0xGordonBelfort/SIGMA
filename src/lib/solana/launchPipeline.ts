@@ -29,8 +29,10 @@
 import { Keypair } from "@solana/web3.js";
 import type { UseSigmaApi } from "./useSigma";
 import { TxError } from "./useSigma";
+import { buildWhitelistRoot, toHex } from "@/lib/launchpad/merkleWhitelist";
 
 export type LaunchPipelineStep =
+  | "building-whitelist"
   | "claiming-mint"
   | "uploading-image"
   | "uploading-banner"
@@ -209,17 +211,46 @@ export async function runFairLaunchPipeline(
   // The FULL mint Keypair goes through (not just the pubkey): the
   // program's create_launch initializes the mint account, so the mint
   // must PARTIAL-SIGN the transaction (same as the e2e script's
-  // `.signers([mintKp])`). useSigma maps the kind to the on-chain
-  // LaunchMode byte (FAIR_LAUNCH → FairLaunch, PUMP_MAX →
-  // PresaleFixed) with a zeroed whitelist_root — wiring a real merkle
-  // root for PresaleWhitelist launches is a follow-up.
+  // `.signers([mintKp])`).
+  //
+  // LaunchMode mapping: FAIR_LAUNCH → FairLaunch. PUMP_MAX → PresaleWhitelist
+  // when the creator supplied an allowlist, otherwise PresaleFixed. The
+  // whitelist branch was a documented "follow-up" for months on the false
+  // premise that the program had no allowlist check; it has had one all along
+  // (lib.rs:255-262), so the root is now built and passed for real.
+  let whitelistRoot: Uint8Array | null = null;
+  // Persisted alongside the launch so the proof endpoint rebuilds the EXACT
+  // leaf set that went into the on-chain root, which is immutable.
+  let whitelistWallets: { handle: string; wallet: string }[] = [];
+  if (input.kind === "PUMP_MAX" && input.whitelist?.handles?.length) {
+    onStep?.("building-whitelist");
+    const resolved = await resolveWhitelistWallets(input.whitelist.handles);
+    // Refuse rather than silently shrink the allowlist. Signing a root that
+    // omits people the creator listed is invisible until those buyers are
+    // rejected on chain, and the root cannot be changed afterwards —
+    // create_launch writes whitelist_root once and no instruction updates it.
+    if (resolved.unresolved.length > 0) {
+      throw new PipelineError({
+        step: "building-whitelist",
+        code: "WHITELIST_UNRESOLVED",
+        message:
+          `Couldn't find a wallet for: ${resolved.unresolved
+            .map((u) => "@" + u.handle)
+            .join(", ")}. Remove them or ask them to connect a wallet — the ` +
+          `allowlist is fixed at creation and can't be edited later.`,
+      });
+    }
+    whitelistRoot = await buildWhitelistRoot(resolved.wallets.map((w) => w.wallet));
+    whitelistWallets = resolved.wallets;
+  }
+
   onStep?.("signing-tx");
   let result;
   try {
     if (input.kind === "FAIR_LAUNCH") {
       result = await sigma.createFairLaunch(mintKeypair, input.firstBuySol);
     } else {
-      result = await sigma.createPumpMax(mintKeypair);
+      result = await sigma.createPumpMax(mintKeypair, whitelistRoot);
     }
   } catch (e) {
     if (e instanceof TxError) {
@@ -279,6 +310,8 @@ export async function runFairLaunchPipeline(
       communityMinHoldRaw: input.communityMinHoldRaw,
       launchTimerHours: input.launchTimerHours,
       createTxSig: result.signature,
+      whitelistWallets,
+      whitelistRoot: whitelistRoot ? toHex(whitelistRoot) : null,
     });
   } catch (e) {
     // Deliberately NOT rethrown: the coin is on chain and the user's money has
@@ -388,6 +421,10 @@ interface MetadataPayload {
    *  the route verifies it on chain and writes the row LIVE instead of
    *  PENDING. Omitted → the route keeps its original PENDING behaviour. */
   createTxSig?: string;
+  /** Resolved leaf set for a whitelist presale — frozen with the root. */
+  whitelistWallets?: { handle: string; wallet: string }[];
+  /** Hex of the 32-byte root actually signed into create_launch. */
+  whitelistRoot?: string | null;
   mint: string;
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   name: string;
@@ -472,6 +509,40 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
 
 /* ── Errors + helpers ────────────────────────────────────────── */
 
+/** @handles → wallets, via the server (a client cannot read other users'
+ *  addresses). Used only on the whitelist presale path. */
+async function resolveWhitelistWallets(handles: string[]): Promise<{
+  wallets: { handle: string; wallet: string }[];
+  unresolved: { handle: string; reason: string }[];
+}> {
+  let res: Response;
+  try {
+    res = await fetch("/api/launchpad/whitelist/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ handles }),
+    });
+  } catch (e) {
+    throw new PipelineError({
+      step: "building-whitelist",
+      code: "NETWORK",
+      message: `Network error resolving the whitelist: ${(e as Error).message}`,
+    });
+  }
+  if (!res.ok) {
+    const body = await safeJson(res);
+    throw new PipelineError({
+      step: "building-whitelist",
+      code: body?.error ?? `HTTP_${res.status}`,
+      message: "Couldn't resolve the whitelist handles.",
+    });
+  }
+  return (await res.json()) as {
+    wallets: { handle: string; wallet: string }[];
+    unresolved: { handle: string; reason: string }[];
+  };
+}
+
 export class PipelineError extends Error {
   step: LaunchPipelineStep;
   code: string;
@@ -530,6 +601,8 @@ export function describeStep(step: LaunchPipelineStep): string {
       return "Uploading banner…";
     case "writing-metadata":
       return "Saving metadata…";
+    case "building-whitelist":
+      return "Building the allowlist…";
     case "signing-tx":
       return "Sign the on-chain create transaction…";
     case "complete":

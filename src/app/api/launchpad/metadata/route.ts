@@ -63,6 +63,8 @@ interface MetadataPostBody {
   /** Confirmed create_launch signature from the chain-first pipeline.
    *  Optional: absent keeps the original PENDING behaviour. */
   createTxSig?: string;
+  whitelistWallets?: { handle: string; wallet: string }[];
+  whitelistRoot?: string | null;
   mint: string;
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   name: string;
@@ -539,6 +541,13 @@ export async function POST(req: Request) {
           // LIVE only on a chain-verified create; PENDING otherwise, exactly
           // as before, so the indexer still owns the un-verified path.
           status: chainVerified ? "LIVE" : "PENDING",
+          // Hex of the root actually signed into create_launch, when this is a
+          // whitelist presale. Lets the proof endpoint prove it is serving
+          // against the same tree the chain holds instead of assuming it.
+          whitelistRoot:
+            typeof body.whitelistRoot === "string" && body.whitelistRoot.trim()
+              ? body.whitelistRoot.trim()
+              : null,
           ...(chainVerified
             ? {
                 createTxHash: claimedSig,
@@ -634,11 +643,26 @@ export async function POST(req: Request) {
         const idByName = new Map(
           users.map((u) => [u.username.toLowerCase(), u.id] as const)
         );
+        // The client sends the wallet each handle resolved to at create time
+        // — the exact leaves that went into the on-chain merkle root. Stored
+        // so the proof endpoint can rebuild THAT set rather than re-resolving
+        // usernames later and silently producing a different tree.
+        const walletByHandle = new Map(
+          (Array.isArray(body.whitelistWallets) ? body.whitelistWallets : [])
+            .filter(
+              (w): w is { handle: string; wallet: string } =>
+                !!w &&
+                typeof w.handle === "string" &&
+                typeof w.wallet === "string"
+            )
+            .map((w) => [w.handle.trim().toLowerCase(), w.wallet.trim()])
+        );
         await tx.launchWhitelistEntry.createMany({
           data: whitelistHandles.map((username) => ({
             mint: body.mint,
             username,
             userId: idByName.get(username) ?? null,
+            wallet: walletByHandle.get(username) ?? null,
           })),
           skipDuplicates: true,
         });

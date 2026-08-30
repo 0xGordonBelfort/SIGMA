@@ -777,6 +777,24 @@ export function CreateAuctionModal({
                         </div>
                       ) : null}
 
+                      {/* SOL auctions record bids and nothing else. Told to
+                          the SELLER here and to the bidder in BidModal, at the
+                          two moments each of them decides. settle.ts moves no
+                          lamports for a SOL auction and /[id]/claim only
+                          stamps claimedAt — there is no payment path and no
+                          way to oblige either side. */}
+                      {currency === "SOL" ? (
+                        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+                          <Info size={15} className="mt-0.5 shrink-0 text-amber-400" />
+                          <p className="min-w-0 break-words text-[12px] leading-relaxed text-amber-200">
+                            A SOL auction records signed bids — it does not move
+                            funds and does not escrow your item. You&apos;ll need
+                            to settle with the winner directly. Diamond auctions
+                            do transfer balance automatically.
+                          </p>
+                        </div>
+                      ) : null}
+
                       {/* Receipt card — WithdrawModal grammar */}
                       <div className="overflow-hidden rounded-2xl border border-ink-700 bg-ink-900/40 divide-y divide-ink-700/70">
                         <div className="flex items-center gap-3 px-4 py-3">

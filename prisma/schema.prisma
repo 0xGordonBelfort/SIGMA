@@ -2670,6 +2670,12 @@ model TokenLaunch {
   // (UI + API) only. Hard on-chain enforcement requires the program to
   // gain an allowlist check (e.g. a merkle root on the Market account).
   whitelistBondingCurve    Boolean   @default(false)
+
+  /// Hex of the 32-byte merkle root actually passed to create_launch, when
+  /// this launch was created as PresaleWhitelist. Null for every other mode.
+  /// Kept so the proof endpoint can prove it is serving proofs against the
+  /// same tree the chain holds, rather than assuming it.
+  whitelistRoot String?
   // Hard cap on the bonding period, in days. The launch auto-graduates
   // at min(liveAt + bondingMaxDays, customGraduationAt) regardless of
   // curve progress. Defaults to 30 per spec.
@@ -2777,6 +2783,18 @@ model LaunchWhitelistEntry {
   // Resolved User.id when the handle mapped to a registered user at
   // creation. Null when unknown-at-creation; re-resolvable by username.
   userId   String?
+
+  /// The Solana wallet this handle resolved to AT CREATION — the exact leaf
+  /// that went into the on-chain merkle root.
+  ///
+  /// Load-bearing: Market.whitelist_root is written once by create_launch and
+  /// no instruction can update it, so the membership set is frozen the moment
+  /// the launch is signed. Rebuilding the tree later from usernames would
+  /// silently GROW the set the first time an unresolved handle registers an
+  /// account, and every proof derived from that larger tree would fail against
+  /// the immutable root. Storing the leaf is what keeps proof and root
+  /// describing the same set forever.
+  wallet   String?
   user     User?   @relation("WhitelistedLaunches", fields: [userId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())

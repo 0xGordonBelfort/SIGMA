@@ -8,14 +8,31 @@
 //
 // ⚠️ ENFORCEMENT BOUNDARY — read before trusting this for security:
 //
-//   • Buyer allowlist: the deployed `sigma` program's `buy` instruction
-//     does NOT check a per-wallet allowlist. Buys are client-signed and
-//     sent straight to the program (see useSigma.buy). The check here +
-//     /api/launchpad/whitelist/check gate the PRODUCT (UI disables the
-//     buy, API refuses to bless it) but cannot stop a determined user
-//     from submitting the buy tx directly. Hard enforcement needs the
-//     program to gain an allowlist check (e.g. a merkle root committed
-//     on the Market account, verified in `buy`).
+//   • Buyer allowlist: ENFORCED ON CHAIN as of 2026-08-30.
+//
+//     ⚠️ THIS USED TO SAY the deployed program's `buy` does NOT check a
+//     per-wallet allowlist, and that hard enforcement "needs the program to
+//     gain an allowlist check (e.g. a merkle root committed on the Market
+//     account, verified in `buy`)". That was false, and false in the
+//     direction that closed a real finding: the program has had exactly that
+//     mechanism all along. `buy` verifies a merkle proof against
+//     Market.whitelist_root whenever launch_mode == PresaleWhitelist
+//     (programs/sigma-launchpad/src/lib.rs:255-262), and create_launch stores
+//     the root (lib.rs:174-179). src/app/audit/findings.ts:249 and :375 both
+//     cite this paragraph as the reason the gap was "not fixable in
+//     TypeScript" — it always was.
+//
+//     What was actually missing was the CLIENT: useSigma.createPumpMax
+//     hardcoded LAUNCH_MODE_PRESALE_FIXED with a zeroed root, and
+//     LAUNCH_MODE_PRESALE_WHITELIST had zero call sites in the repo. Both are
+//     now wired (src/lib/launchpad/merkleWhitelist.ts builds the tree,
+//     /api/launchpad/whitelist/resolve maps handles to leaves at create, and
+//     /api/launchpad/whitelist/proof serves the buy-side proof).
+//
+//     The advisory check here and /whitelist/check remain useful as a UI
+//     affordance — they explain the refusal before the wallet does — but the
+//     program is now the arbiter, so a determined user submitting the buy tx
+//     directly is rejected on chain with NotWhitelisted.
 //
 //   • Forced graduation: there is no instruction in this repo to
 //     finalize a launch on the creator's behalf.

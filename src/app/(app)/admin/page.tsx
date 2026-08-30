@@ -34,6 +34,7 @@ import { LiveBadge } from "@/components/ui/LiveBadge";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { MAX_AI_USERNAME } from "@/lib/max/identity";
 import { PointsPlaybook } from "./_components/PointsPlaybook";
+import { PredictionMarketManager } from "./PredictionMarketManager";
 import { DistributePointsPanel } from "./_components/DistributePointsPanel";
 import { ToolsButton } from "./_components/ToolsButton";
 import { CollapsibleCard } from "./_components/CollapsibleCard";
@@ -448,6 +449,31 @@ export default async function FounderDashboard() {
         }
       >
         <PointsPlaybook />
+      </CollapsibleCard>
+
+      {/* ── Prediction markets ──────────────────────────────
+          MOUNTED 2026-08-30. This component existed, fetched its own data,
+          and was imported by NOTHING — so the approve/reject surface behind
+          /api/admin/prediction-markets/[id] was unreachable and the
+          moderation queue was invisible.
+
+          Read what it can and cannot do. A user-created market is an ON-CHAIN
+          parimutuel escrow: PredictionMarketsPageLayout signs create_market
+          first and only then mirrors a row with status OPEN
+          (predictions/escrow/markets/route.ts:230). That market is live and
+          bettable on chain from the signature onward, so it CANNOT be
+          pre-moderated — routing the mirror to SUGGESTED would hide it from
+          the feed while leaving it fully bettable, which is worse than
+          showing it. What this surface gives back is POST-HOC control: see
+          every market, edit it, and reject one that shouldn't be promoted.
+          Genuine pre-moderation needs the create path itself to be gated,
+          which is a product decision, not a wiring one. */}
+      <CollapsibleCard
+        title="Prediction markets"
+        subtitle="Review, edit and reject markets. On-chain markets are live from creation — this is post-hoc moderation, not an approval gate."
+        accent="brand"
+      >
+        <PredictionMarketManager />
       </CollapsibleCard>
 
       {/* ── Max AI · Co-Pilot ───────────────────────────────

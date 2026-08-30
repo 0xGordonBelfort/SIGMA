@@ -517,7 +517,12 @@ export function BidModal({
             Anti-snipe: bids in the final <span className="font-bold text-amber-300">2 minutes</span> push the clock
             back to 2 minutes.{" "}
             {isSol
-              ? "Bids are wallet-signed (a small network fee applies); the winner settles at claim."
+              // HONEST COPY (founder 2026-08-30). This said "the winner settles
+              // at claim", describing a payment path that does not exist:
+              // settle.ts moves no lamports for a SOL auction and
+              // /[id]/claim only stamps claimedAt. There is no code anywhere
+              // that charges the winner or obliges the seller to deliver.
+              ? "Bids are wallet-signed messages, not payments — no SOL moves now or at claim, and Sigma can't make the seller deliver. Treat winning as an introduction, and settle with them directly."
               : auction.kind === "LOOT_BOX"
                 ? "Diamond bids lock your balance while you lead and release the instant you're outbid."
                 : "Diamond bids lock your balance while you lead and release the instant you're outbid. Win, and your diamonds go to the seller — Sigma doesn't escrow the item."}
