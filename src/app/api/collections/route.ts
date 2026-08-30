@@ -111,6 +111,27 @@ export async function POST(req: Request) {
     );
   }
 
+  // ⚠️ COMPRESSION IS A SOLANA PRIMITIVE. cNFTs are state compression plus a
+  // Bubblegum merkle tree; there is no equivalent on Ethereum or on Robinhood
+  // Chain (an Arbitrum Orbit EVM L2), where the standard is ERC-721.
+  //
+  // Enforced HERE and not only in the modal: the modal hides the control and
+  // resets the flag, but a direct API caller has neither, and a persisted
+  // `compressed: true` on an EVM row would tell every downstream reader — the
+  // adapter, the catalog, the marketplace — that a compressed asset exists on
+  // a chain that cannot hold one. A matching CHECK backs this in the database.
+  if (body.compressed && body.chain && body.chain !== "SOLANA") {
+    return NextResponse.json(
+      {
+        error: "COMPRESSION_UNSUPPORTED",
+        chain: body.chain,
+        message:
+          "Compressed NFTs are Solana-only. Items on this chain mint as standard NFTs.",
+      },
+      { status: 400 }
+    );
+  }
+
   // A chain we cannot act on is refused at CREATE rather than discovered at
   // mint time. The create flow should not offer one either (it reads the same
   // readiness), but a direct API caller can still ask, and letting the row

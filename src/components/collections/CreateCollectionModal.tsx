@@ -141,6 +141,15 @@ export function CreateCollectionModal({
     };
   }, [onClose, busy]);
 
+  // Compression follows the chain. Without this a creator could tick the box
+  // while Solana is selected, switch to Ethereum, and submit compressed:true —
+  // the control would be hidden but the STATE would still be set, which is the
+  // same hole one layer down. Solana keeps cNFTs as the default (that is the
+  // substrate the diamond vault already uses); every EVM chain is forced false.
+  useEffect(() => {
+    setCompressed(chain === "SOLANA");
+  }, [chain]);
+
   /* ── derived ── */
   const isSol = currency === "SOL";
   // A SOL price needs the live rate to become lamports. Diamonds never do, so
@@ -426,16 +435,33 @@ export function CreateCollectionModal({
                   Up to {MAX_SUPPLY.toLocaleString()} items.
                 </p>
               </div>
-              <label className="flex cursor-pointer items-center gap-2.5">
-                <input
-                  type="checkbox" checked={compressed}
-                  onChange={(e) => setCompressed(e.target.checked)}
-                  className="h-4 w-4 accent-green-500"
-                />
-                <span className="text-[13px] text-ink-200">
-                  Compressed items (cNFT)
-                </span>
-              </label>
+              {/* ⚠️ SOLANA ONLY, AND THIS IS A LOGIC GATE, NOT A DISPLAY ONE.
+                  Compressed NFTs are a Solana primitive: state compression +
+                  Bubblegum merkle trees. They do not exist on Ethereum or on
+                  Robinhood Chain (an Arbitrum Orbit EVM L2), where the standard
+                  is ERC-721 and there is nothing to compress.
+                  This checkbox previously rendered unconditionally — including
+                  with NO chain chosen — so a creator could tick "compressed"
+                  on an Ethereum drop and the flag would be persisted. The
+                  effect stays in sync via the effect below, so the STORED value
+                  can never disagree with the chain either. */}
+              {chain === "SOLANA" ? (
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox" checked={compressed}
+                    onChange={(e) => setCompressed(e.target.checked)}
+                    className="h-4 w-4 accent-green-500"
+                  />
+                  <span className="text-[13px] text-ink-200">
+                    Compressed items (cNFT)
+                  </span>
+                </label>
+              ) : chain !== null ? (
+                <p className="text-[12px] text-ink-400">
+                  Items are minted as standard NFTs (ERC-721) on{" "}
+                  {CHAIN_LABEL[chain]}.
+                </p>
+              ) : null}
               <div>
                 <label className={LABEL}>Chain</label>
                 <div className="flex flex-wrap gap-2">
