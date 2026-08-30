@@ -1,0 +1,185 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser, getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { getCollections, toRawUnits } from "@/lib/collections/getCollections";
+import { COLLECTIONS_ONCHAIN } from "@/lib/collections/onchainConfig";
+import type { CollectionCurrency } from "@/lib/collections/types";
+
+export const dynamic = "force-dynamic";
+
+// GET /api/collections — the Collections board.
+export async function GET() {
+  const user = await getCurrentUser();
+  const collections = await getCollections(user?.id ?? null);
+  return NextResponse.json({ collections });
+}
+
+// Ceiling mirrors the auctions create route: JS number precision (≪ 2^53)
+// plus sanity, not an Int32 guard — mintPrice is BigInt in the column.
+const MAX_AMOUNT = 1e15;
+
+// Supply ceiling. 100k is well above the Diamonds cohort's published 20k and
+// keeps `supply` inside Int32 with room for the minted counter to chase it.
+const MAX_SUPPLY = 100_000;
+
+const CreateSchema = z.object({
+  name: z.string().trim().min(3).max(48),
+  // Uppercased before validation so a lowercase submission is corrected, not
+  // rejected — the modal already uppercases on change, but a direct API call
+  // shouldn't 400 on a cosmetic difference.
+  symbol: z
+    .string()
+    .trim()
+    .transform((s) => s.toUpperCase())
+    .pipe(z.string().regex(/^[A-Z0-9]{2,10}$/, "symbol must be 2-10 letters or digits")),
+  description: z.string().trim().max(2000).optional(),
+  bannerUrl: z.string().url().max(600).optional(),
+  avatarUrl: z.string().url().max(600).optional(),
+  glyph: z.string().trim().max(8).default("◆"),
+  tier: z.enum(["gold", "blue", "green"]).nullable().default(null),
+  currency: z.enum(["SOL", "DIAMONDS"]),
+  mintPrice: z.number().nonnegative().finite().max(MAX_AMOUNT),
+  supply: z.number().int().positive().max(MAX_SUPPLY),
+  compressed: z.boolean().default(true),
+  /** Minutes from now until the mint opens. 0 = open immediately (LIVE). */
+  startsInMins: z.number().int().min(0).max(60 * 24 * 90).default(0),
+  /** Mint window length in minutes. */
+  durationMins: z.number().int().min(15).max(60 * 24 * 90).default(60 * 24 * 7),
+  // `verified` is deliberately NOT accepted — it is the platform's curation
+  // check. Accepting it from the client would let any caller mint the trust
+  // mark, which is exactly the mistake Auction.assetId documents.
+  // `minted`, `onChain`, `collectionMint`, `merkleTree` and `createTxSig` are
+  // likewise server/confirm-owned and are not part of the create contract.
+});
+
+/** URL-safe slug base. Falls back to "collection" when a name is entirely
+ *  non-latin, so the uniquifier below always has something to append to. */
+function slugify(name: string): string {
+  const base = name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return base || "collection";
+}
+
+export async function POST(req: Request) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  let body: z.infer<typeof CreateSchema>;
+  try {
+    body = CreateSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  const currency = body.currency as CollectionCurrency;
+
+  // A SOL mint price must be at least one lamport once converted, or the
+  // price rounds to 0 and the drop is silently free. Zero is allowed
+  // explicitly (a free mint is a real thing) — this only rejects a value
+  // that is positive on screen but zero in base units.
+  const mintPriceRaw = toRawUnits(body.mintPrice, currency);
+  if (body.mintPrice > 0 && mintPriceRaw <= 0n) {
+    return NextResponse.json(
+      { error: "PRICE_TOO_LOW", message: "That mint price rounds to zero." },
+      { status: 400 }
+    );
+  }
+
+  const limit = rateLimit(`collections:create:${user.id}`, {
+    max: 10,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!limit.ok) return rateLimited(limit.retryAfterMs);
+
+  const now = Date.now();
+  const mintStartsAt = new Date(now + body.startsInMins * 60_000);
+  const mintEndsAt = new Date(mintStartsAt.getTime() + body.durationMins * 60_000);
+  const status = body.startsInMins === 0 ? "LIVE" : "UPCOMING";
+
+  // Slug uniqueness: retry on the unique violation rather than SELECT-then-
+  // INSERT. The check-then-write form is a TOCTOU race against the unique
+  // index — the same race /api/orgs still has, which surfaces as an unhandled
+  // P2002 500. Here a collision just takes the next suffix.
+  const base = slugify(body.name);
+  let created: { id: string; slug: string } | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const slug = attempt === 0 ? base : `${base}-${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      created = await prisma.collection.create({
+        data: {
+          slug,
+          name: body.name,
+          symbol: body.symbol,
+          description: body.description ?? null,
+          bannerUrl: body.bannerUrl ?? null,
+          avatarUrl: body.avatarUrl ?? null,
+          glyph: body.glyph,
+          tier: body.tier,
+          currency,
+          mintPrice: mintPriceRaw,
+          supply: body.supply,
+          minted: 0,
+          status,
+          mintStartsAt,
+          mintEndsAt,
+          compressed: body.compressed,
+          // The chain leg has not run. Both stay at their defaults until
+          // /api/collections/[id]/confirm verifies a signature, and every
+          // consumer reads `onChain` rather than inferring from a mint
+          // address that is still null here.
+          onChain: false,
+          mintAuthority: null,
+          createdById: user.id,
+        },
+        select: { id: true, slug: true },
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as { code?: string })?.code;
+      if (code === "P2002") continue; // slug collision — try the next suffix
+      console.error(
+        "[collections] create failed:",
+        err instanceof Error ? err.message : err
+      );
+      return NextResponse.json(
+        { error: "DB_NOT_READY", message: "Collections aren't provisioned yet." },
+        { status: 503 }
+      );
+    }
+  }
+
+  if (!created) {
+    console.error("[collections] slug collision exhausted:", lastErr);
+    return NextResponse.json(
+      { error: "SLUG_COLLISION", message: "Couldn't find a free URL for that name. Try a different one." },
+      { status: 409 }
+    );
+  }
+
+  return NextResponse.json({
+    ok: true,
+    collectionId: created.id,
+    slug: created.slug,
+    // The client uses this to decide whether to walk the wallet through a
+    // create-collection signature or land straight on the done pane. It is
+    // read from the server flag so the client cannot opt itself into a chain
+    // leg the deployment has not enabled.
+    onchain: {
+      enabled: COLLECTIONS_ONCHAIN,
+      status: COLLECTIONS_ONCHAIN ? "SIGNATURE_REQUIRED" : "OFF",
+    },
+  });
+}
