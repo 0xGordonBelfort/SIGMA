@@ -437,7 +437,14 @@ export function FratRoom({
     void fetch(`/api/frats/${encodeURIComponent(id)}/members`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ members: next.map((m) => m.handle) }),
+      // FOUNDER rows are excluded: the server keeps that row itself and skips
+      // only the founder's CURRENT username, so echoing a renamed founder's
+      // FROZEN roster handle back made the rebuild try to recreate it as a
+      // MEMBER row and 500 on @@unique([fratId, handle]) — every roster save
+      // failing for exactly the person R108 handed the Manage button to.
+      body: JSON.stringify({
+        members: next.filter((m) => !m.founder).map((m) => m.handle),
+      }),
     })
       .then(async (res) => {
         if (res.ok) return;

@@ -110,6 +110,27 @@ export async function PATCH(
     }
   }
 
+  // ── AN EXISTING ROW'S BINDING IS PRESERVED, NEVER RE-DERIVED ──
+  // This rebuilt every row's userId from the submitted handle via
+  // User.username. But FratMember.handle is frozen at roster time while
+  // usernames are freely changeable, so the handle the client echoes back is
+  // the OLD one — and re-resolving it does two wrong things at once: the
+  // renamed member no longer resolves, so their row is recreated UNBOUND and
+  // they are silently ejected (chat authz and ?mine=1 both match on userId),
+  // and if anyone has since claimed that freed handle, the row is bound to the
+  // STRANGER — handing them read and write on a private frat room plus a
+  // public roster listing under their own live name and avatar.
+  //
+  // So the prior binding wins for any handle already on the roster, and the
+  // username lookup is used only for handles that are genuinely new.
+  const priorRows = await prisma.fratMember.findMany({
+    where: { fratId: id },
+    select: { handle: true, userId: true },
+  });
+  const priorUserId = new Map(
+    priorRows.map((r) => [r.handle.toLowerCase(), r.userId])
+  );
+
   // Replace-all sync (keep the FOUNDER row) — same discipline as the
   // launchpad whitelist: a resubmit is authoritative, no drift.
   const updated = await prisma.$transaction(async (tx) => {
@@ -120,7 +141,9 @@ export async function PATCH(
       data: handles.map((h) => ({
         fratId: id,
         handle: h,
-        userId: idByHandle.get(h) ?? null,
+        userId: priorUserId.has(h)
+          ? priorUserId.get(h) ?? null
+          : idByHandle.get(h) ?? null,
         role: "MEMBER" as const,
       })),
     });

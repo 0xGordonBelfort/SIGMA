@@ -671,11 +671,29 @@ async function findLandedEvmTransfer(
           // because a settled row's txId came through the receipt binding.
           const owner = await prisma.withdrawal.findFirst({
             where: {
-              txId: cand.transactionHash,
+              // Case-insensitive, like every other hash comparison here: the
+              // /submit route stores the client's string verbatim, so a
+              // mixed-case hash for the same transaction would otherwise slip
+              // past both ownership guards.
+              txId: { equals: cand.transactionHash, mode: "insensitive" },
               id: { not: w.id },
               OR: [
                 { state: "CONFIRMED" },
                 {
+                  // ⚠️ userId IS PART OF THE TEST, and leaving it out was a
+                  // hole, not a simplification. caip2/asset/destination/
+                  // amountRaw are public facts OF THE TRANSFER, so a row
+                  // belonging to a DIFFERENT user matches all four — while the
+                  // candidate itself was matched on `from ∈ this user's
+                  // wallets`, and Wallet is @@unique([caip2, address]), so that
+                  // row provably cannot own the transfer. It can never adopt it
+                  // (the sender filter excludes it) and never settle it (the
+                  // confirm binding fails). Without this line, anyone could
+                  // open a same-amount withdrawal to the same address, POST the
+                  // victim's hash to /submit — unverified, by that route's own
+                  // admission — and make the victim's scan report "nothing
+                  // landed", releasing a lock whose USDC had left.
+                  userId: w.userId,
                   caip2: w.caip2,
                   asset: w.asset,
                   destination: w.destination,
@@ -1186,7 +1204,11 @@ async function advanceWithdrawals(connection: Connection) {
         // SIGNING sweep guards this ("AND NO OTHER WITHDRAWAL MAY ALREADY OWN
         // IT"); the confirm path did not.
         const claimedBy = await prisma.withdrawal.findFirst({
-          where: { txId: w.txId, id: { not: w.id }, state: "CONFIRMED" },
+          where: {
+            txId: { equals: w.txId, mode: "insensitive" },
+            id: { not: w.id },
+            state: "CONFIRMED",
+          },
           select: { id: true },
         });
         if (claimedBy) {
