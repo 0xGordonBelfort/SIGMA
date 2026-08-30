@@ -30,6 +30,10 @@ function mintLabel(c: CollectionVM): string {
   if (c.currency !== "SOL")
     return `◆ ${Math.round(c.mintPrice).toLocaleString("en-US")}`;
   const rate = readSolUsdSync();
+  // A USD-priced collection needs no rate — mintPriceUsd IS dollars. Checked
+  // first because such a row stores 0 in the legacy lamports column, so the
+  // native path below would render "$0.00" for a drop that costs $25.
+  if (c.mintPriceUsd != null) return `$${c.mintPriceUsd.toFixed(2)}`;
   return rate != null ? `$${(c.mintPrice * rate).toFixed(2)}` : "—";
 }
 function shareLine(c: CollectionVM) {

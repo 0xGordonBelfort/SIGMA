@@ -107,11 +107,14 @@ export function TrendingCueCard({
             ) : null}
           </button>
           <span className="ml-auto font-mono text-[11px] font-extrabold text-white">
-            {c.currency === "SOL"
-              ? tcSolUsd != null
-                ? `$${(c.mintPrice * tcSolUsd).toFixed(2)}`
-                : "—"
-              : `◆ ${formatCompactAmount(c.mintPrice)}`}
+            {/* USD price first — see MintingCueCard for why. */}
+            {c.mintPriceUsd != null
+              ? `$${c.mintPriceUsd.toFixed(2)}`
+              : c.currency === "SOL"
+                ? tcSolUsd != null
+                  ? `$${(c.mintPrice * tcSolUsd).toFixed(2)}`
+                  : "—"
+                : `◆ ${formatCompactAmount(c.mintPrice)}`}
           </span>
           <span className="-mr-1">
             <CollectionShareMenu collection={c} />

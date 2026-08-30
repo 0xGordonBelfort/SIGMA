@@ -70,6 +70,10 @@ function mediaStyle(tier: CollectionVM["tier"]): React.CSSProperties {
 function mintLabel(c: CollectionVM, solUsd: number | null): string {
   if (c.currency !== "SOL")
     return `◆ ${Math.round(c.mintPrice).toLocaleString("en-US")}`;
+  // A USD-priced collection needs no rate — mintPriceUsd IS dollars. Checked
+  // first because such a row stores 0 in the legacy lamports column, so the
+  // native path below would render "$0.00" for a drop that costs $25.
+  if (c.mintPriceUsd != null) return `$${c.mintPriceUsd.toFixed(2)}`;
   return solUsd != null ? `$${(c.mintPrice * solUsd).toFixed(2)}` : "—";
 }
 
@@ -107,9 +111,17 @@ export function CollectionCard({
         className="relative aspect-square w-full overflow-hidden rounded-xl border border-ink-700 transition-shadow duration-200 group-hover:shadow-[0_18px_44px_-16px_rgba(0,0,0,0.85)]"
         style={mediaStyle(c.tier)}
       >
-        {c.bannerUrl ? (
+        {/* THE GRAPHIC FRONTS THE CARD, not the banner.
+            avatarUrl is the collection's main graphic — the image the creator
+            supplies specifically for "what people see when browsing" — while
+            bannerUrl is the wide hero on the collection's own page. This card
+            rendered the banner, which meant a page-shaped image was being
+            letterboxed into a square tile.
+            bannerUrl stays as the fallback for rows created before the graphic
+            became a required field; the glyph remains the last resort. */}
+        {c.avatarUrl || c.bannerUrl ? (
           <img
-            src={c.bannerUrl}
+            src={c.avatarUrl ?? c.bannerUrl ?? undefined}
             alt=""
             aria-hidden
             loading="lazy"

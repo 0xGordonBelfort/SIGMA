@@ -30,6 +30,7 @@ const COLLECTION_SELECT = {
   tier: true,
   currency: true,
   mintPrice: true,
+  mintPriceMicroUsd: true,
   supply: true,
   minted: true,
   status: true,
@@ -59,6 +60,7 @@ type Row = {
   tier: string | null;
   currency: string;
   mintPrice: bigint;
+  mintPriceMicroUsd: bigint | null;
   supply: number;
   minted: number;
   status: string;
@@ -122,6 +124,7 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
     id: r.id,
     slug: r.slug,
     name: r.name,
+    symbol: r.symbol,
     description: r.description,
     bannerUrl: r.bannerUrl,
     avatarUrl: r.avatarUrl,
@@ -129,6 +132,9 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
     tier: (r.tier as CollectionVM["tier"]) ?? null,
     currency,
     mintPrice: toDisplay(r.mintPrice, currency),
+    // No oracle call: micro-USD is already dollars, just scaled.
+    mintPriceUsd:
+      r.mintPriceMicroUsd != null ? Number(r.mintPriceMicroUsd) / 1_000_000 : null,
     supply: r.supply,
     minted: r.minted,
     status: derived,

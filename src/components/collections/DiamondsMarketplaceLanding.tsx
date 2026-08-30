@@ -51,6 +51,10 @@ function fmtSolUsdCell(v: number | undefined, solUsd: number | null): string {
 function fmtPrice(c: CollectionVM, solUsd: number | null): string {
   if (c.currency !== "SOL")
     return `◆ ${Math.round(c.mintPrice).toLocaleString("en-US")}`;
+  // A USD-priced collection needs no rate — mintPriceUsd IS dollars. Checked
+  // first because such a row stores 0 in the legacy lamports column, so the
+  // native path below would render "$0.00" for a drop that costs $25.
+  if (c.mintPriceUsd != null) return `$${c.mintPriceUsd.toFixed(2)}`;
   return solUsd != null ? `$${(c.mintPrice * solUsd).toFixed(2)}` : "—";
 }
 

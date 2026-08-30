@@ -53,12 +53,16 @@ export function MintingCueCard({
   const rawBadges = c.creator.badges ?? [];
   const hasGold = rawBadges.some((b) => b.goldCheck || b.kind === "FOUNDER" || b.kind === "ORG");
   const displayBadges = rawBadges.filter((b) => b.kind !== "DELTA" || hasGold);
+  // mintPriceUsd IS dollars and needs no rate; a USD-priced row stores 0 in
+  // the legacy lamports column, so the native branch would print "$0.00".
   const price =
-    c.currency === "SOL"
-      ? mcSolUsd != null
-        ? `$${(c.mintPrice * mcSolUsd).toFixed(2)}`
-        : "—"
-      : `◆ ${Math.round(c.mintPrice).toLocaleString()}`;
+    c.mintPriceUsd != null
+      ? `$${c.mintPriceUsd.toFixed(2)}`
+      : c.currency === "SOL"
+        ? mcSolUsd != null
+          ? `$${(c.mintPrice * mcSolUsd).toFixed(2)}`
+          : "—"
+        : `◆ ${Math.round(c.mintPrice).toLocaleString()}`;
 
   return (
     <article className="group w-[316px] shrink-0 transition-transform duration-200 ease-out will-change-transform hover:-translate-y-1">

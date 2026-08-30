@@ -116,6 +116,8 @@ export function CreateCollectionModal({
   const [symbol, setSymbol] = useState("");
   const [description, setDescription] = useState("");
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  /** The marketplace-front graphic. Distinct from the banner and REQUIRED. */
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [glyph, setGlyph] = useState("◆");
   const [tier, setTier] = useState<"gold" | "blue" | "green" | null>(null);
 
@@ -180,7 +182,10 @@ export function CreateCollectionModal({
   const nameOk = name.trim().length >= 3 && name.trim().length <= NAME_MAX;
   const symbolOk = /^[A-Za-z0-9]{2,10}$/.test(symbol.trim());
   const descOk = description.length <= DESC_MAX;
-  const step1Valid = nameOk && symbolOk && descOk;
+  // Both images gate step 1. "No collection without its page" is only true if
+  // the page's art cannot be skipped, and a validation that lives only on the
+  // server would let a creator fill three screens before being told.
+  const step1Valid = nameOk && symbolOk && descOk && !!avatarUrl && !!bannerUrl;
 
   // A free mint is legitimate, so 0 passes. Anything above 0 must survive the
   // conversion — a dollar figure so small it rounds to zero lamports would
@@ -223,6 +228,7 @@ export function CreateCollectionModal({
           symbol: symbol.trim().toUpperCase(),
           description: description.trim() || undefined,
           bannerUrl: bannerUrl ?? undefined,
+          avatarUrl: avatarUrl ?? undefined,
           glyph,
           tier,
           currency,
@@ -342,17 +348,37 @@ export function CreateCollectionModal({
                 <p className="mt-1 text-[11px] text-ink-500">2–10 letters or digits.</p>
               </div>
               <div>
-                <label className={LABEL}>Cover art</label>
+                <label className={LABEL}>Main graphic</label>
                 {/* Reuses the bounty-graphic upload route deliberately: it is
                     the generic authenticated image endpoint (ImageDropzone's
                     own default), and adding a near-identical
                     /api/upload/collection-art would be a second thing to keep
                     in sync with no behavioural difference. */}
+                {/* TWO IMAGES, TWO JOBS, BOTH REQUIRED.
+                    The GRAPHIC is what fronts the collection everywhere it is
+                    browsed — the marketplace grid, the carousel, the cue card.
+                    The BANNER is the wide hero on the collection's own profile
+                    page. A collection ships with a page, and a page with no art
+                    is not a page, so neither is optional. */}
+                <ImageDropzone
+                  value={avatarUrl}
+                  onChange={setAvatarUrl}
+                  label="Add the main graphic"
+                />
+                <p className="mt-1 text-[11px] text-ink-500">
+                  Shown on the front of your collection everywhere it&apos;s browsed.
+                </p>
+              </div>
+              <div>
+                <label className={LABEL}>Banner</label>
                 <ImageDropzone
                   value={bannerUrl}
                   onChange={setBannerUrl}
-                  label="Add cover art"
+                  label="Add a banner"
                 />
+                <p className="mt-1 text-[11px] text-ink-500">
+                  The wide hero on your collection&apos;s page.
+                </p>
               </div>
               <div>
                 <label className={LABEL}>Card colour</label>

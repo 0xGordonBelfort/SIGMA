@@ -37,8 +37,16 @@ const CreateSchema = z.object({
     .transform((s) => s.toUpperCase())
     .pipe(z.string().regex(/^[A-Z0-9]{2,10}$/, "symbol must be 2-10 letters or digits")),
   description: z.string().trim().max(2000).optional(),
-  bannerUrl: z.string().url().max(600).optional(),
-  avatarUrl: z.string().url().max(600).optional(),
+  // BOTH REQUIRED. A collection ships with a community + profile page, and a
+  // page with no art is not a page — "no collection without its page" is only
+  // enforceable if the art cannot be omitted. avatarUrl is the graphic that
+  // fronts the collection wherever it is browsed; bannerUrl is the page hero.
+  //
+  // Note these were optional until now, so this DOES tighten the contract for
+  // any direct API caller. That is intended: the alternative is collections
+  // that exist with no page to send anyone to.
+  bannerUrl: z.string().url().max(600),
+  avatarUrl: z.string().url().max(600),
   // .min(1) matters: a zod .default() only fires when the key is UNDEFINED, so
   // an explicit "" would sail through and store an empty glyph — which is the
   // card's fallback art when there is no banner.
@@ -177,8 +185,8 @@ export async function POST(req: Request) {
           name: body.name,
           symbol: body.symbol,
           description: body.description ?? null,
-          bannerUrl: body.bannerUrl ?? null,
-          avatarUrl: body.avatarUrl ?? null,
+          bannerUrl: body.bannerUrl,
+          avatarUrl: body.avatarUrl,
           glyph: body.glyph,
           tier: body.tier,
           currency,

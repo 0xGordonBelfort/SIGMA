@@ -55,10 +55,17 @@ type RoomRef =
   | { kind: "community"; mint: string }
   | { kind: "presale"; mint: string }
   | { kind: "frat"; fratId: string }
-  | { kind: "market"; marketId: string };
+  | { kind: "market"; marketId: string }
+  | { kind: "collection"; collectionId: string };
 
 function parseRoomKey(roomKey: string): RoomRef | null {
   if (roomKey.length > 128) return null;
+  // ⚠️ ORDER MATTERS: "col-" must be tested BEFORE "c-", because "col-abc"
+  // also startsWith("c-") and would otherwise be parsed as the community room
+  // for a mint literally named "ol-abc".
+  if (roomKey.startsWith("col-")) {
+    return { kind: "collection", collectionId: roomKey.slice(4) };
+  }
   if (roomKey.startsWith("c-")) {
     return { kind: "community", mint: roomKey.slice(2) };
   }
@@ -111,6 +118,20 @@ async function resolveAccess(
     // yet. The GATED conversation for a launch is its community room (c-<mint>)
     // and that is unaffected.
     return { ok: true, admin: false };
+  }
+
+  if (ref.kind === "collection") {
+    const collection = await prisma.collection.findUnique({
+      where: { id: ref.collectionId },
+      select: { id: true, createdById: true },
+    });
+    if (!collection) return { ok: false, status: 404, error: "NOT_FOUND" };
+    // OPEN, and this is a decision rather than an omission. The natural gate
+    // is "holds an item from this collection", which reads the Mint catalog —
+    // and no mint adapter is wired, so that catalog is empty for every
+    // collection. A holder gate today would refuse everyone, the creator
+    // included. It lands with minting, keyed off Mint rows.
+    return { ok: true, admin: collection.createdById === userId };
   }
 
   if (ref.kind === "frat") {
