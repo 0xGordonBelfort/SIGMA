@@ -263,6 +263,10 @@ model User {
   auctionBids     AuctionBid[]  @relation("AuctionBidder")
   auctionsWon     Auction[]     @relation("AuctionWinner")
 
+  // 🖼 Collections — creator-launched NFT collections + their hearts
+  collections        Collection[]      @relation("CollectionCreator")
+  collectionHearts   CollectionHeart[] @relation("UserCollectionHearts")
+
   // Multi-chain wallets (Solana + EVM). THE source of truth for addresses.
   // `embeddedWalletAddress` / `walletAddress` above are retained as deprecated
   // read-only mirrors of the primary Solana row — see prisma/sql/001-wallet.sql
@@ -3358,6 +3362,122 @@ model AuctionBid {
   @@index([auctionId, createdAt])
   @@index([bidderUserId, createdAt])
 }
+
+/// A creator-launched NFT collection — the entity behind the Collections tab
+/// on /diamonds and the Diamond Marketplace's "Create Collection" action.
+///
+/// Shape follows `Auction` (the sibling marketplace entity): BigInt base-unit
+/// prices, a nullable string `tier` tone, a status enum, and a creator
+/// relation. `src/lib/collections/serialize.ts` converts a row to the
+/// `CollectionVM` the cards already render, so the display units (SOL, whole
+/// diamonds) live in the serializer and never in the column.
+///
+/// ⚠️ The on-chain leg is FEATURE-FLAGGED. `COLLECTIONS_ONCHAIN` (off by
+/// default) decides whether create also mints a Metaplex collection NFT and a
+/// Bubblegum merkle tree. While it is off, `collectionMint` / `merkleTree` /
+/// `createTxSig` stay null and `onChain` stays false — a row with onChain
+/// false is a real, listable DB collection with NO chain reference, and any
+/// consumer that needs an on-chain asset MUST check `onChain` first.
+model Collection {
+  id     String @id @default(cuid())
+  /// URL key. Lowercased, unique — the /diamonds routes address by it.
+  slug   String @unique
+  name   String
+  /// Ticker-style short code, uppercase (e.g. "PUMPS"). Not unique: two
+  /// creators may legitimately pick the same symbol, and the mint (when the
+  /// chain leg is on) is what actually disambiguates.
+  symbol String
+
+  description String?
+  /// Banner art (S3). Glyph on the tier tone is the fallback when null.
+  bannerUrl   String?
+  avatarUrl   String?
+  glyph       String  @default("◆")
+  /// Media tone — "gold" | "blue" | "green" | null (violet mystery tone).
+  /// Same convention as Auction.tier; NOT a DiamondTier enum, because null
+  /// is a meaningful fourth state the tier union cannot express.
+  tier        String?
+
+  currency CollectionCurrency
+  /// Base units — lamports for SOL, whole diamonds for DIAMONDS. Never a
+  /// display float; the serializer divides.
+  mintPrice BigInt
+  supply    Int
+  minted    Int                @default(0)
+  status    CollectionStatus   @default(UPCOMING)
+
+  /// LIVE → mint-window end. UPCOMING → launch time. SOLD_OUT → null.
+  /// The VM's single `clockIso` is derived from these by the serializer.
+  mintStartsAt DateTime?
+  mintEndsAt   DateTime?
+
+  /// Denormalized engagement counters (CollectionHeart is the ledger).
+  hearts   Int     @default(0)
+  diamonds Int     @default(0)
+  /// Platform-granted curation check. Operator-set only — the create route
+  /// never accepts it from the client.
+  verified Boolean @default(false)
+
+  /// ── On-chain (all null while COLLECTIONS_ONCHAIN is off) ──
+  /// True once a chain leg has actually confirmed. Read this, not the
+  /// presence of collectionMint, before treating the row as on-chain.
+  onChain        Boolean @default(false)
+  /// Metaplex collection NFT mint address.
+  collectionMint String? @unique
+  /// Bubblegum merkle tree for compressed mints.
+  merkleTree     String?
+  /// Whether items mint as compressed NFTs (Bubblegum) or classic.
+  compressed     Boolean @default(true)
+  /// Update/mint authority as created. Recorded so the vault scanner and the
+  /// airdrop metrics can tell a platform-authority collection from a
+  /// creator-authority one without an RPC round-trip.
+  mintAuthority  String?
+  /// Set when the creator revokes mint authority post-create (matching the
+  /// token-create pattern, where create_launch revokes in-instruction).
+  authorityRevokedAt DateTime?
+  /// The confirmed create signature. Unique so a replayed confirm cannot
+  /// attach one signature to two collections.
+  createTxSig    String? @unique
+
+  createdById String
+  createdBy   User   @relation("CollectionCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  collectionHearts CollectionHeart[]
+
+  @@index([status, mintEndsAt])
+  @@index([createdById, createdAt])
+  @@index([status, createdAt])
+}
+
+/// One heart per user per collection, with a rolling cooldown enforced by the
+/// route. Mirrors BountyHeart / CalloutHeart so the earn rules stay uniform.
+model CollectionHeart {
+  id           String @id @default(cuid())
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User       @relation("UserCollectionHearts", fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([collectionId, createdAt])
+  @@index([userId, createdAt])
+}
+
+enum CollectionCurrency {
+  SOL
+  DIAMONDS
+}
+
+enum CollectionStatus {
+  UPCOMING
+  LIVE
+  SOLD_OUT
+}
+
 
 model Bounty {
   id String @id @default(cuid())
