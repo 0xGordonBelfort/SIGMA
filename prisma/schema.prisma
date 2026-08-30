@@ -3457,6 +3457,24 @@ model Collection {
   /// attach one signature to two collections.
   createTxSig    String? @unique
 
+  /// ── Chain deployment ────────────────────────────────────────────────
+  /// Which chain this collection's contract lives on. NULL for a collection
+  /// created before multi-chain minting, and for one that has not chosen a
+  /// chain yet — a null chain is a DB-only collection, exactly like onChain
+  /// false, and no adapter will act on it.
+  chain           MintChain?
+  /// EVM contract address (checksummed) or the Solana collection mint.
+  contractAddress String?
+  /// The deploy transaction hash / signature. Unique so a replayed confirm
+  /// cannot attach one deploy to two collections.
+  deployTx        String?                @unique
+  /// ⚠️ NOT the same thing as `status` above. `status` is the MINT WINDOW
+  /// (UPCOMING / LIVE / SOLD_OUT) that the board renders; this is where the
+  /// CONTRACT is in its deployment lifecycle. They move independently — a
+  /// DEPLOYED collection can still be UPCOMING. Named deployStatus rather
+  /// than status precisely so the two can never be confused at a call site.
+  deployStatus    CollectionDeployStatus @default(NOT_DEPLOYED)
+
   createdById String
   createdBy   User   @relation("CollectionCreator", fields: [createdById], references: [id], onDelete: Cascade)
 
@@ -3464,7 +3482,10 @@ model Collection {
   updatedAt DateTime @updatedAt
 
   collectionHearts CollectionHeart[]
+  mints            Mint[]
 
+  @@index([chain, contractAddress])
+  @@index([id, status])
   @@index([status, mintEndsAt])
   @@index([createdById, createdAt])
   @@index([status, createdAt])
@@ -3483,6 +3504,121 @@ model CollectionHeart {
 
   @@index([collectionId, createdAt])
   @@index([userId, createdAt])
+}
+
+/// A minted NFT — THE unified catalog, one row per item regardless of chain.
+///
+/// Everything that needs to know "what has been minted" reads this and only
+/// this: the diamond vault, the scanner, the airdrop metrics, the marketplace.
+/// Chain-specific tables are for chain-specific concerns; the moment two
+/// surfaces answer "what do I own" from two different tables they drift, and
+/// the answer a user sees depends on which page they opened.
+model Mint {
+  id           String     @id @default(cuid())
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  chain        MintChain
+
+  /// EVM: the ERC-721 token id, held as a DECIMAL STRING because a uint256
+  /// does not fit in BigInt's Postgres mapping (int8). Null on Solana.
+  tokenId     String?
+  /// Solana: the mint address (base58). Null on EVM.
+  /// Exactly one of tokenId / mintAddress is set — enforced by a CHECK in
+  /// prisma/sql, keyed on `chain`, because Prisma cannot express it.
+  mintAddress String?
+
+  /// The wallet that received the item. A raw address, not a User relation:
+  /// a mint can land in a wallet we have never seen, and refusing to record
+  /// it would put a hole in the catalog this table exists to be.
+  ownerWallet String
+  mintedAt    DateTime   @default(now())
+
+  /// What the minter was charged, in MICRO-USD (1e6), matching the ledger's
+  /// unit everywhere else in this schema.
+  ///
+  /// ⚠️ NAMED `...MicroUsd`, NOT `priceUsdAtMint`. A `Usd` suffix over a
+  /// micro-USD integer is the unit lie this codebase keeps paying for; the
+  /// name states the unit so a reader cannot divide by the wrong power of ten.
+  priceMicroUsdAtMint BigInt
+  /// The GAS SLICE of that price, in micro-USD — the part folded invisibly
+  /// into the figure the user saw. Kept separately so margin is measurable
+  /// after the fact without re-deriving it from the oracle.
+  gasMicroUsdAtMint   BigInt?
+
+  status MintStatus @default(PENDING)
+  /// Chain tx hash / signature. Unique: one transaction mints one catalog row.
+  txHash String?    @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([collectionId, status])
+  @@index([chain, mintAddress])
+  @@index([ownerWallet, mintedAt])
+}
+
+/// Internal gas accounting. NOT user-facing, and nothing that renders to a
+/// user may read it.
+///
+/// The product rule is that the user sees ONE USD number with gas folded in.
+/// That only stays honest if someone can check, afterwards, what the gas
+/// actually cost against what was charged — otherwise a quoting buffer that
+/// has drifted out of date is invisible until it has been wrong for a month.
+/// `marginImpact` is that check: quoted minus actual, signed, in micro-USD.
+model GasLedger {
+  id    String    @id @default(cuid())
+  /// Chain tx hash / signature this cost belongs to.
+  txId  String    @unique
+  chain MintChain
+
+  /// Raw chain units: wei (EVM) or lamports (Solana).
+  nativeGasUsed  BigInt
+  nativeGasPrice BigInt
+
+  /// Actual cost in micro-USD at the rate observed when the tx landed.
+  usdValueAtTx BigInt
+  /// What we folded into the user's figure, micro-USD. Null for a tx whose
+  /// gas was not quoted through the pricing layer (a legacy or manual path).
+  quotedMicroUsd BigInt?
+  /// quotedMicroUsd - usdValueAtTx, in micro-USD. SIGNED: negative means the
+  /// quote under-covered and the platform absorbed the difference, which is
+  /// the condition the buffer exists to prevent and the number to watch.
+  marginImpact BigInt
+
+  /// What produced this tx — "mint" / "swap" / "tip" / … Free-form on purpose:
+  /// a new surface should be able to record its gas without a migration.
+  surface String?
+
+  createdAt DateTime @default(now())
+
+  @@index([chain, createdAt])
+  @@index([surface, createdAt])
+}
+
+/// The chains that support minting today.
+///
+/// A DELIBERATE SUBSET of SigmaChain (src/lib/wallets/chains.ts), not a rival
+/// registry: that type also carries base, bnb and hyperevm, which have wallet
+/// and ledger support but no mint adapter. src/lib/mint/chains.ts holds the
+/// only mapping between the two — if this enum and SigmaChain ever need to be
+/// related anywhere else, go through that module rather than re-deriving it.
+enum MintChain {
+  ETHEREUM
+  ROBINHOOD
+  SOLANA
+}
+
+enum CollectionDeployStatus {
+  NOT_DEPLOYED
+  DEPLOYING
+  DEPLOYED
+  FAILED
+}
+
+enum MintStatus {
+  PENDING
+  CONFIRMED
+  FAILED
 }
 
 enum CollectionCurrency {
