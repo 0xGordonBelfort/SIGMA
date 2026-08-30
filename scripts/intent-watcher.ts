@@ -1169,6 +1169,31 @@ async function advanceWithdrawals(connection: Connection) {
           // So ask the chain the question the revert cannot answer. The scan
           // reads Transfer LOGS, which only a SUCCESSFUL transfer emits, so it
           // can never re-find the reverted decoy — a hit is real value gone.
+          // ── THE THIRD RELEASE SITE, AND IT HAD ONE THIRD OF THE PROOF ──
+          // provenDead is passed in exactly three places; the SIGNING sweep and
+          // the no-receipt branch each establish an age floor and
+          // evmSenderHasPending BEFORE scanning, and this one did neither. The
+          // commit that fixed the read order said it fixed "both release
+          // paths" — it counted two. The scan here predates evmSenderHasPending
+          // and never picked it up.
+          //
+          // Without them the branch is exploitable, not merely racy: a user can
+          // keep one mined-but-REVERTED transaction whose calldata matches the
+          // built transfer byte for byte (the docblock above already names that
+          // decoy), let Privy broadcast the REAL transfer, report the decoy's
+          // hash, and have the scan — which only ever proves "nothing mined at
+          // or before the head snapshot it froze on entry" — report nothing
+          // while the real transfer is still in the mempool. Losing that race
+          // costs nothing (the scan finds the transfer and rebinds), so it is
+          // simply retried. The two guards make it deterministic the other way.
+          //
+          // The SUBMITTED selector has no age predicate of its own, so a
+          // seconds-old row reaches here.
+          if (Date.now() - w.createdAt.getTime() < EVM_ABANDON_MIN_AGE_MS) {
+            continue; // too young to tell a dead attempt from a pending one
+          }
+          const revFlight = await evmSenderHasPending(client, w, chain);
+          if (revFlight !== "clear") continue; // in flight, or unreadable: hold
           const scan = await findLandedEvmTransfer(client, w, chain);
           if (scan.kind === "unprovable") continue; // logged; retry next tick
           if (scan.kind === "found") {

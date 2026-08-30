@@ -141,9 +141,12 @@ export async function PATCH(
       data: handles.map((h) => ({
         fratId: id,
         handle: h,
-        userId: priorUserId.has(h)
-          ? priorUserId.get(h) ?? null
-          : idByHandle.get(h) ?? null,
+        // A REAL prior binding wins (that is the point — never re-derive an
+        // identity from a handle that may have changed hands). A NULL one does
+        // NOT: those rows are teammates named before they signed up, and the
+        // username lookup is the only path that ever binds them. Preserving
+        // null too would have frozen them unbindable forever.
+        userId: priorUserId.get(h) ?? idByHandle.get(h) ?? null,
         role: "MEMBER" as const,
       })),
     });

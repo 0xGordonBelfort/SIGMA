@@ -1,11 +1,20 @@
 // Analytics view — likes, reposts, comments, bookmarks for a single post.
-// Open to anyone (so reposts / quotes can read counts), with a deeper
-// breakdown surfaced to the author.
+// Open to anyone who may READ the post, with a deeper breakdown surfaced to
+// the author.
+//
+// ⚠️ "Open to anyone" used to be literal, and that made this the one by-id
+// surface the protected-account gate never reached: /posts/[id] and
+// GET /api/posts/[id] both 404 a stranger via viewerMaySeePostsOf, while this
+// page served the same post's author, its exact timestamp and its four
+// engagement counts to any signed-in user who had the id. Body and media were
+// never here, so it was metadata rather than content — but it is the same rule,
+// missed on the ninth surface.
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Heart, Repeat2, MessageCircle, Bookmark } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
+import { viewerMaySeePostsOf } from "@/lib/posts";
 import { Card } from "@/components/ui/Card";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +43,10 @@ export default async function PostAnalyticsPage({
     },
   });
   if (!post) notFound();
+  // Same answer, and the same 404 shape, as the permalink and the by-id route.
+  if (!(await viewerMaySeePostsOf(post.authorId, me?.id ?? null))) {
+    notFound();
+  }
 
   const isAuthor = me?.id === post.authorId;
 
