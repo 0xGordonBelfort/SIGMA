@@ -60,10 +60,16 @@ export function AuctionsView({
   canLoot,
   viewerId,
   search: externalSearch = "",
+  createNonce = 0,
 }: {
   canCreate: boolean;
   canLoot: boolean;
   viewerId: string | null;
+  /** Bumped by the /diamonds toolbar's "Create Auction" action to open the
+   *  create modal from outside this component. A NONCE, not a boolean, so a
+   *  second request after a dismissal still fires — a boolean would already be
+   *  true and the effect would not re-run. */
+  createNonce?: number;
   /** The /diamonds header's persistent "Search diamonds…" box — ANDs with the
    *  board's own toolbar search (the DiamondsMarketplaceLanding pattern). */
   search?: string;
@@ -76,6 +82,11 @@ export function AuctionsView({
   const [flash, setFlash] = useState<string | null>(null);
   const [bidding, setBidding] = useState<AuctionVM | null>(null);
   const [creating, setCreating] = useState(false);
+
+  // Nonce 0 is the initial render — never auto-open on mount.
+  useEffect(() => {
+    if (createNonce > 0) setCreating(true);
+  }, [createNonce]);
 
   function say(msg: string) {
     setFlash(msg);

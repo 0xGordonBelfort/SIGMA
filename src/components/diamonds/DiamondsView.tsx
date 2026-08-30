@@ -17,7 +17,7 @@
 // the live bidding surface, and a buy settles through the shared diamond account — a
 // play-money debit under the demo market, real wallet SOL + cNFT delivery once the grid
 // is the on-chain one (isDiamondsOnchain()).
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Gem, Search, Plus } from "lucide-react";
 import { DiamondBundleCard } from "./DiamondBundleCard";
@@ -40,6 +40,8 @@ import { useVaultScan } from "./useVaultScan";
 import { AuctionsView } from "@/components/auctions/AuctionsView";
 import { DiamondsMarketplaceLanding } from "@/components/collections/DiamondsMarketplaceLanding";
 import { MyListings } from "./MyListings";
+import { MarketplaceCreateMenu } from "./MarketplaceCreateMenu";
+import { CreateCollectionModal } from "@/components/collections/CreateCollectionModal";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import {
   DiamondBrowseToolbar,
@@ -85,6 +87,20 @@ export function DiamondsView({
       ? tabParam
       : "diamonds"
   );
+  // "Create Auction" from the toolbar menu lives on the auctions tab. A nonce
+  // (not a boolean) so a second request re-opens the modal after the first was
+  // dismissed — a boolean would already be true and fire no effect.
+  const [auctionCreateNonce, setAuctionCreateNonce] = useState(0);
+  const [collectionOpen, setCollectionOpen] = useState(false);
+
+  // Deep link from the left-nav Create menu: /diamonds?create=collection.
+  // Read once on mount — the param is intentionally NOT stripped here because
+  // this view does not own the router history the way LaunchpadPageLayout
+  // does; the modal simply closes and the stale param opens nothing further.
+  const createParam = searchParams.get("create");
+  useEffect(() => {
+    if (createParam === "collection") setCollectionOpen(true);
+  }, [createParam]);
   /** The persistent header-row search — filters the active tab's content
    *  (Collections landing, Diamonds browse grid, Auctions board). */
   const [globalSearch, setGlobalSearch] = useState("");
@@ -262,15 +278,24 @@ export function DiamondsView({
             />
           </label>
         )}
-        <button
-          type="button"
-          onClick={() => vault.openList(null)} // fresh pick, no pre-selection
-          title="List a collectible for sale"
-          className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-        >
-          <Plus size={16} />
-          List
-        </button>
+        {/* Was a single-purpose "List". The marketplace's other two create
+            actions had no entry point on this surface, so the button is now
+            the three-way menu; "Create Listing" is the same vault.openList
+            call it always was. */}
+        <MarketplaceCreateMenu
+          onAction={(action) => {
+            if (action === "listing") {
+              vault.openList(null); // fresh pick, no pre-selection
+            } else if (action === "auction") {
+              // The auctions board owns the create modal, so hop to the tab
+              // and bump the nonce it watches.
+              setTab("auctions");
+              setAuctionCreateNonce((n) => n + 1);
+            } else {
+              setCollectionOpen(true);
+            }
+          }}
+        />
       </div>
 
       {/* Collections — the full landing: Diamonds rail + Collections
@@ -365,7 +390,7 @@ export function DiamondsView({
         </div>
       )}
 
-      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} />}
+      {tab === "auctions" && <AuctionsView canCreate={canCreateAuctions} canLoot={canLootAuctions} viewerId={viewerId} search={globalSearch} createNonce={auctionCreateNonce} />}
 
       {/* The Vault tab is the one surface that overran the 1440x790 viewport
           (measured: 740px of composition against 602px of column). It is fitted
@@ -401,6 +426,11 @@ export function DiamondsView({
         onConfirm={onBuyConfirm}
         onClose={() => setBuyTarget(null)}
       />
+      {/* Create Collection — from the toolbar's "+" menu. Unmounted while
+          closed so each open starts from a clean step 1. */}
+      {collectionOpen && (
+        <CreateCollectionModal onClose={() => setCollectionOpen(false)} />
+      )}
       {/* List flow: header "List" button (no pre-select) + a Vault win's "List on Market"
           (pre-selected to the won tier via listTier). */}
       <DiamondListModal

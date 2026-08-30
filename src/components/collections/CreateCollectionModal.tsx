@@ -1,0 +1,560 @@
+"use client";
+
+// Collections — CREATE COLLECTION, three beats mirroring CreateAuctionModal
+// and PostBountyModal exactly.
+//
+//   Step 1 · Details — name, symbol, cover art + glyph, tier tone, description.
+//   Step 2 · Mint    — currency (SOL / diamonds), mint price, supply,
+//                      compressed toggle, when it opens, how long it runs.
+//   Step 3 · Create  — the receipt (name, symbol, price, supply, window),
+//                      then a CTA that names the action.
+//
+// USD-FIRST, DISPLAY ONLY (founder 2026-08-30):
+//   A SOL-priced drop is TYPED and SHOWN in dollars and converted to SOL at
+//   create time via the live rate — the same shape CreateAuctionModal:223-241
+//   uses. The SETTLEMENT ASSET IS UNCHANGED: the column stores lamports and a
+//   minter pays SOL. Only the figure the creator reads is a dollar.
+//   Diamonds keep their count, because the count IS the price.
+//
+//   And it FAILS CLOSED: with the rate unavailable, `priceReady` is false, the
+//   review CTA is disabled, and the footer says why. Rendering an em-dash
+//   while leaving the button live is the exact fail-open shape the create
+//   surfaces were just audited for.
+//
+// ON-CHAIN:
+//   The create response carries `onchain.enabled` from the server flag
+//   (COLLECTIONS_ONCHAIN, off everywhere today). While it is off the DB row IS
+//   the collection and the done pane says so in plain words rather than
+//   claiming a mint that did not happen. Nothing here fabricates a signature.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  X,
+  Loader2,
+  CheckCircle2,
+  Info,
+  ArrowRight,
+  ArrowLeft,
+  Image as ImageIcon,
+  Gem,
+  Coins,
+  CalendarClock,
+  Layers,
+  AlertTriangle,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
+import type { CollectionCurrency } from "@/lib/collections/types";
+
+const FIELD =
+  "h-11 w-full rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-sm text-white placeholder:text-ink-500 transition-colors focus:border-green-400/50 focus:outline-none";
+const LABEL =
+  "mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-ink-400";
+
+const TIER_SWATCHES: { key: "gold" | "blue" | "green" | null; label: string }[] = [
+  { key: null, label: "Mystery" },
+  { key: "gold", label: "Gold" },
+  { key: "blue", label: "Blue" },
+  { key: "green", label: "Green" },
+];
+
+const DURATIONS = [
+  { label: "24h", m: 24 * 60 },
+  { label: "3d", m: 3 * 24 * 60 },
+  { label: "7d", m: 7 * 24 * 60 },
+  { label: "14d", m: 14 * 24 * 60 },
+  { label: "30d", m: 30 * 24 * 60 },
+];
+
+const STARTS = [
+  { label: "Now", m: 0 },
+  { label: "In 1h", m: 60 },
+  { label: "In 24h", m: 24 * 60 },
+  { label: "In 7d", m: 7 * 24 * 60 },
+];
+
+// Mirrors the server's MAX_SUPPLY. Kept in sync deliberately: a client that
+// allows more than the route does produces a 400 the user cannot act on.
+const MAX_SUPPLY = 100_000;
+const NAME_MAX = 48;
+const SYMBOL_MAX = 10;
+const DESC_MAX = 2000;
+
+type Phase = "review" | "creating" | "done";
+
+export function CreateCollectionModal({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated?: () => void;
+}) {
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+
+  // Step 1
+  const [name, setName] = useState("");
+  const [symbol, setSymbol] = useState("");
+  const [description, setDescription] = useState("");
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  const [glyph, setGlyph] = useState("◆");
+  const [tier, setTier] = useState<"gold" | "blue" | "green" | null>(null);
+
+  // Step 2
+  const [currency, setCurrency] = useState<CollectionCurrency>("SOL");
+  const [price, setPrice] = useState("");
+  const [supply, setSupply] = useState("");
+  const [compressed, setCompressed] = useState(true);
+  const [startsInMins, setStartsInMins] = useState(0);
+  const [durationMins, setDurationMins] = useState(7 * 24 * 60);
+
+  // Step 3
+  const [phase, setPhase] = useState<Phase>("review");
+  const [error, setError] = useState<string | null>(null);
+  const [doneSlug, setDoneSlug] = useState<string | null>(null);
+  const [doneOnchain, setDoneOnchain] = useState(false);
+  const createdRef = useRef(false);
+
+  const { price: solUsd } = useSolUsd();
+  const busy = phase === "creating";
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
+    document.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [onClose, busy]);
+
+  /* ── derived ── */
+  const isSol = currency === "SOL";
+  // A SOL price needs the live rate to become lamports. Diamonds never do, so
+  // a diamond drop is unaffected by an oracle outage — gating it on solUsd
+  // would be a guard that blocks a flow it has no business blocking.
+  const priceReady = !isSol || (solUsd != null && solUsd > 0);
+
+  const priceNum = Number(price);
+  const supplyNum = Number(supply);
+
+  /** Typed figure (dollars for SOL drops) → native units. */
+  const toNative = useCallback(
+    (n: number): number | null =>
+      isSol ? (solUsd != null && solUsd > 0 ? n / solUsd : null) : n,
+    [isSol, solUsd]
+  );
+
+  const nameOk = name.trim().length >= 3 && name.trim().length <= NAME_MAX;
+  const symbolOk = /^[A-Za-z0-9]{2,10}$/.test(symbol.trim());
+  const descOk = description.length <= DESC_MAX;
+  const step1Valid = nameOk && symbolOk && descOk;
+
+  // A free mint is legitimate, so 0 passes. Anything above 0 must survive the
+  // conversion — a dollar figure so small it rounds to zero lamports would
+  // create a "priced" drop that is silently free.
+  const priceValid =
+    price.trim() === "" ||
+    (Number.isFinite(priceNum) &&
+      priceNum >= 0 &&
+      (priceNum === 0 || (toNative(priceNum) ?? 0) > 0));
+  const supplyValid =
+    Number.isFinite(supplyNum) &&
+    Number.isInteger(supplyNum) &&
+    supplyNum > 0 &&
+    supplyNum <= MAX_SUPPLY;
+  const step2Valid = priceValid && supplyValid && priceReady;
+
+  const nativePrice = price.trim() === "" ? 0 : (toNative(priceNum) ?? 0);
+
+  const priceLabel = useMemo(() => {
+    if (price.trim() === "" || priceNum === 0) return "Free mint";
+    if (isSol) {
+      // The figure the creator reads is the dollar they typed. The SOL number
+      // underneath is deliberately NOT rendered as the headline — it is the
+      // settlement detail, shown muted on the receipt only.
+      return `$${priceNum.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+    }
+    return `${priceNum.toLocaleString()} diamonds`;
+  }, [price, priceNum, isSol]);
+
+  const submit = useCallback(async () => {
+    if (createdRef.current) return;
+    setPhase("creating");
+    setError(null);
+    try {
+      const res = await fetch("/api/collections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          symbol: symbol.trim().toUpperCase(),
+          description: description.trim() || undefined,
+          bannerUrl: bannerUrl ?? undefined,
+          glyph,
+          tier,
+          currency,
+          // Native units — the server converts to base units. Settlement
+          // asset unchanged; only the INPUT was denominated in dollars.
+          mintPrice: nativePrice,
+          supply: supplyNum,
+          compressed,
+          startsInMins,
+          durationMins,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(
+          typeof data?.message === "string"
+            ? data.message
+            : "Couldn't create the collection."
+        );
+        setPhase("review");
+        return;
+      }
+      createdRef.current = true;
+      setDoneSlug(typeof data?.slug === "string" ? data.slug : null);
+      setDoneOnchain(Boolean(data?.onchain?.enabled));
+      setPhase("done");
+      onCreated?.();
+    } catch {
+      setError("Network error — nothing was created. Try again.");
+      setPhase("review");
+    }
+  }, [
+    name, symbol, description, bannerUrl, glyph, tier, currency,
+    nativePrice, supplyNum, compressed, startsInMins, durationMins, onCreated,
+  ]);
+
+  return (
+    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4">
+      <button
+        type="button"
+        aria-hidden
+        tabIndex={-1}
+        onClick={() => !busy && onClose()}
+        className="absolute inset-0 cursor-default bg-black/70 backdrop-blur-sm"
+      />
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-label="Create collection"
+        className="relative flex max-h-[90vh] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-800 shadow-[0_40px_100px_-20px_rgba(0,0,0,0.9)]"
+      >
+        <header className="flex shrink-0 items-center gap-2 border-b border-ink-700 px-5 py-4">
+          <Layers size={16} className="shrink-0 text-green-400" />
+          <h2 className="min-w-0 flex-1 truncate text-[15px] font-bold tracking-tight text-white">
+            {phase === "done" ? "Collection created" : "Create collection"}
+          </h2>
+          {phase !== "done" && (
+            <span className="shrink-0 font-mono text-[11px] text-ink-400">
+              Step {step} of 3
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => !busy && onClose()}
+            aria-label="Close"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {phase === "done" ? (
+            <div className="flex flex-col items-center gap-3 py-6 text-center">
+              <CheckCircle2 size={34} className="text-green-400" />
+              <p className="text-[15px] font-bold text-white">{name.trim()} is live</p>
+              <p className="max-w-[38ch] text-[13px] leading-relaxed text-ink-300">
+                {doneOnchain
+                  ? "The collection is on the board and its on-chain record is being created."
+                  : "The collection is on the board and open for mints. It has no on-chain record yet — on-chain collections are behind a feature flag that is currently off."}
+              </p>
+              {doneSlug && (
+                <code className="rounded-lg bg-ink-900 px-2.5 py-1 font-mono text-[11px] text-ink-300">
+                  /{doneSlug}
+                </code>
+              )}
+            </div>
+          ) : step === 1 ? (
+            <div className="flex flex-col gap-4">
+              <div>
+                <label className={LABEL} htmlFor="col-name">Name</label>
+                <input
+                  id="col-name" className={FIELD} value={name} maxLength={NAME_MAX}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Pump Collective S1"
+                />
+              </div>
+              <div>
+                <label className={LABEL} htmlFor="col-symbol">Symbol</label>
+                <input
+                  id="col-symbol" className={cn(FIELD, "uppercase")} value={symbol}
+                  maxLength={SYMBOL_MAX}
+                  onChange={(e) => setSymbol(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+                  placeholder="PUMPS"
+                />
+                <p className="mt-1 text-[11px] text-ink-500">2–10 letters or digits.</p>
+              </div>
+              <div>
+                <label className={LABEL}>Cover art</label>
+                {/* Reuses the bounty-graphic upload route deliberately: it is
+                    the generic authenticated image endpoint (ImageDropzone's
+                    own default), and adding a near-identical
+                    /api/upload/collection-art would be a second thing to keep
+                    in sync with no behavioural difference. */}
+                <ImageDropzone
+                  value={bannerUrl}
+                  onChange={setBannerUrl}
+                  label="Add cover art"
+                />
+              </div>
+              <div>
+                <label className={LABEL}>Tone</label>
+                <div className="flex flex-wrap gap-2">
+                  {TIER_SWATCHES.map((t) => (
+                    <button
+                      key={t.label} type="button" onClick={() => setTier(t.key)}
+                      className={cn(
+                        "h-9 rounded-xl border px-3 text-[12px] font-bold transition-colors",
+                        tier === t.key
+                          ? "border-green-400/60 bg-green-400/10 text-green-300"
+                          : "border-ink-700 bg-ink-900 text-ink-400 hover:text-white"
+                      )}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className={LABEL} htmlFor="col-glyph">Glyph</label>
+                <input
+                  id="col-glyph" className={cn(FIELD, "w-24")} value={glyph} maxLength={8}
+                  onChange={(e) => setGlyph(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className={LABEL} htmlFor="col-desc">Description</label>
+                <textarea
+                  id="col-desc" rows={3} maxLength={DESC_MAX} value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className={cn(FIELD, "h-auto py-2.5")}
+                  placeholder="What's in the drop, and who it's for."
+                />
+              </div>
+            </div>
+          ) : step === 2 ? (
+            <div className="flex flex-col gap-4">
+              <div>
+                <label className={LABEL}>Priced in</label>
+                <div className="flex gap-2">
+                  {(["SOL", "DIAMONDS"] as const).map((c) => (
+                    <button
+                      key={c} type="button" onClick={() => setCurrency(c)}
+                      className={cn(
+                        "inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border text-[13px] font-bold transition-colors",
+                        currency === c
+                          ? "border-green-400/60 bg-green-400/10 text-green-300"
+                          : "border-ink-700 bg-ink-900 text-ink-400 hover:text-white"
+                      )}
+                    >
+                      {c === "SOL" ? <Coins size={14} /> : <Gem size={14} />}
+                      {c === "SOL" ? "SOL" : "Diamonds"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className={LABEL} htmlFor="col-price">
+                  Mint price {isSol ? "(USD)" : "(diamonds)"}
+                </label>
+                <div className="relative">
+                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-ink-500">
+                    {isSol ? "$" : "◆"}
+                  </span>
+                  <input
+                    id="col-price" inputMode="decimal" value={price}
+                    disabled={!priceReady}
+                    onChange={(e) => setPrice(e.target.value.replace(/[^\d.]/g, ""))}
+                    className={cn(FIELD, "pl-8", !priceReady && "opacity-50")}
+                    placeholder={priceReady ? (isSol ? "25" : "1800") : "—"}
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-ink-500">
+                  {!priceReady
+                    ? "Live price unavailable — pricing is paused."
+                    : isSol
+                      ? "Settles in SOL at the live rate. Leave blank for a free mint."
+                      : "Leave blank for a free mint."}
+                </p>
+              </div>
+              <div>
+                <label className={LABEL} htmlFor="col-supply">Supply</label>
+                <input
+                  id="col-supply" inputMode="numeric" value={supply}
+                  onChange={(e) => setSupply(e.target.value.replace(/[^\d]/g, "").slice(0, 6))}
+                  className={FIELD} placeholder="500"
+                />
+                <p className="mt-1 text-[11px] text-ink-500">
+                  Up to {MAX_SUPPLY.toLocaleString()} items.
+                </p>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2.5">
+                <input
+                  type="checkbox" checked={compressed}
+                  onChange={(e) => setCompressed(e.target.checked)}
+                  className="h-4 w-4 accent-green-500"
+                />
+                <span className="text-[13px] text-ink-200">
+                  Compressed items (cNFT)
+                </span>
+              </label>
+              <div>
+                <label className={LABEL}>Opens</label>
+                <div className="flex flex-wrap gap-2">
+                  {STARTS.map((s) => (
+                    <button
+                      key={s.label} type="button" onClick={() => setStartsInMins(s.m)}
+                      className={cn(
+                        "h-9 rounded-xl border px-3 text-[12px] font-bold transition-colors",
+                        startsInMins === s.m
+                          ? "border-green-400/60 bg-green-400/10 text-green-300"
+                          : "border-ink-700 bg-ink-900 text-ink-400 hover:text-white"
+                      )}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className={LABEL}>Mint window</label>
+                <div className="flex flex-wrap gap-2">
+                  {DURATIONS.map((d) => (
+                    <button
+                      key={d.label} type="button" onClick={() => setDurationMins(d.m)}
+                      className={cn(
+                        "h-9 rounded-xl border px-3 text-[12px] font-bold transition-colors",
+                        durationMins === d.m
+                          ? "border-green-400/60 bg-green-400/10 text-green-300"
+                          : "border-ink-700 bg-ink-900 text-ink-400 hover:text-white"
+                      )}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <div className="rounded-xl border border-ink-700 bg-ink-900 p-4">
+                <Row label="Collection" value={name.trim()} />
+                <Row label="Symbol" value={symbol.trim().toUpperCase()} />
+                <Row label="Mint price" value={priceLabel} />
+                {isSol && priceNum > 0 && priceReady && (
+                  <Row
+                    label="Settles as"
+                    muted
+                    value={`${nativePrice.toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL`}
+                  />
+                )}
+                <Row label="Supply" value={supplyNum.toLocaleString()} />
+                <Row label="Items" value={compressed ? "Compressed (cNFT)" : "Classic"} />
+                <Row
+                  label="Window"
+                  value={`${STARTS.find((s) => s.m === startsInMins)?.label ?? "Now"} · ${
+                    DURATIONS.find((d) => d.m === durationMins)?.label ?? ""
+                  }`}
+                />
+              </div>
+              <div className="flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/60 p-3">
+                <Info size={14} className="mt-0.5 shrink-0 text-ink-400" />
+                <p className="text-[12px] leading-relaxed text-ink-300">
+                  This creates the collection on Sigma. On-chain collection
+                  minting is behind a feature flag that is currently off, so no
+                  transaction is signed and nothing leaves your wallet.
+                </p>
+              </div>
+              {error && (
+                <div className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-3">
+                  <AlertTriangle size={14} className="mt-0.5 shrink-0 text-red-300" />
+                  <p className="text-[12px] text-red-200">{error}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {phase !== "done" && (
+          <footer className="flex shrink-0 items-center gap-2 border-t border-ink-700 px-5 py-3.5">
+            {step > 1 && (
+              <button
+                type="button" disabled={busy}
+                onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-ink-700 px-3 text-[13px] font-bold text-ink-300 transition hover:text-white disabled:opacity-50"
+              >
+                <ArrowLeft size={14} /> Back
+              </button>
+            )}
+            <div className="flex-1" />
+            {step < 3 ? (
+              <button
+                type="button"
+                disabled={step === 1 ? !step1Valid : !step2Valid}
+                onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-green-500 px-4 text-[13px] font-extrabold text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Continue <ArrowRight size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                // Fail CLOSED: the price gate is part of the disable
+                // predicate, not just the label. A cost the creator cannot
+                // read must not be a cost they can commit to.
+                disabled={busy || !step1Valid || !step2Valid}
+                onClick={submit}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-green-500 px-4 text-[13px] font-extrabold text-black transition hover:bg-green-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {busy ? (
+                  <><Loader2 size={14} className="animate-spin" /> Creating…</>
+                ) : (
+                  <><ImageIcon size={14} /> Create collection</>
+                )}
+              </button>
+            )}
+          </footer>
+        )}
+
+        {phase === "done" && (
+          <footer className="flex shrink-0 items-center justify-end border-t border-ink-700 px-5 py-3.5">
+            <button
+              type="button" onClick={onClose}
+              className="inline-flex h-10 items-center rounded-xl bg-green-500 px-4 text-[13px] font-extrabold text-black transition hover:bg-green-400"
+            >
+              Done
+            </button>
+          </footer>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Row({ label, value, muted }: { label: string; value: string; muted?: boolean }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-1.5">
+      <span className="text-[11px] font-bold uppercase tracking-wide text-ink-400">
+        {label}
+      </span>
+      <span className={cn("text-right text-[13px] font-semibold", muted ? "text-ink-400" : "text-white")}>
+        {value}
+      </span>
+    </div>
+  );
+}

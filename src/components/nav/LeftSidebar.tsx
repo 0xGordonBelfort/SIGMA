@@ -89,6 +89,7 @@ import {
   Coins,
   Flame,
   TrendingUp,
+  Layers,
   Megaphone,
   Wallet,
   Gem,
@@ -916,6 +917,7 @@ const CREATE_OPTIONS = [
   { key: "presale", label: "Create Pre-sale", icon: Flame },
   { key: "prediction", label: "Create Prediction Market", icon: TrendingUp },
   { key: "callout", label: "Create Callout", icon: Megaphone },
+  { key: "collection", label: "Create Collection", icon: Layers },
 ] as const;
 
 function CreateMenu() {
@@ -993,7 +995,15 @@ function CreateMenu() {
                     // and every contract option) / the prediction
                     // suggest drawer. This is the exact surface the old
                     // top-right Create button opened.
-                    router.push(`/launchpad?create=${opt.key}`);
+                    // Collections live on the Diamond Marketplace, not the
+                    // Terminal — route them to their own home so there is one
+                    // mount of the modal rather than two. Every other kind is
+                    // a launchpad composer.
+                    router.push(
+                      opt.key === "collection"
+                        ? "/diamonds?create=collection"
+                        : `/launchpad?create=${opt.key}`
+                    );
                   }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-semibold text-ink-100 hover:bg-white/[0.08] hover:text-white transition-colors text-left"
                 >
