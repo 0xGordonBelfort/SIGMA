@@ -1442,11 +1442,19 @@ model Alert {
   @@index([userId, createdAt])
   // The sweep's access path: armed rows, grouped by subject.
   @@index([status, subjectKind, subjectId])
-  // NOTE: there is deliberately no @@unique on
-  // ([userId, subjectKind, subjectId, metric, direction, threshold]) yet, so
-  // POST /api/alerts' dedupe is application-level check-then-act only and
-  // concurrent identical creates can both win. Adding that constraint is the
-  // real fix; it needs a migration AND a de-dup of existing rows first.
+  // The dedupe constraint on
+  // ([userId, subjectKind, subjectId, metric, direction, threshold]) EXISTS as
+  // "Alert_active_condition_key" and lives in prisma/sql/2026-08-30-indexes.sql,
+  // not here. Prisma cannot express it: it is PARTIAL, scoped to
+  // `WHERE status IN ('ARMED','DISABLED')`.
+  //
+  // ⚠️ The predicate is load-bearing, not a nicety. POST /api/alerts dedupes
+  // with that same status filter, and src/lib/alerts.ts parks a fired
+  // non-repeat alert at TRIGGERED. An UNCONDITIONAL @@unique would be stricter
+  // than the application: re-arming a fired alert would findFirst-miss the
+  // TRIGGERED row, reach the uncaught prisma.alert.create in the route, and
+  // surface P2002 as a 500. Do not "simplify" this into an @@unique here — and
+  // note `prisma db push` would DROP the partial index it cannot see.
 }
 
 // ──────────────────────────────────────────────────────────
@@ -2732,6 +2740,15 @@ model TokenLaunch {
   //     (whitelistBondingCurve, status)
   @@index([status, kind, volume24hUsd])
   @@index([status, kind, createdAt])
+  // ⚠️ Neither of the two above serves /api/terminal/board's default (trending)
+  // tab: it filters on `status` alone and orders by volume24hUsd/createdAt, but
+  // `kind` sits in position 2 of both, so neither can emit ordered rows. The
+  // index that does — "TokenLaunch_board_trending_idx", (status, volume24hUsd
+  // DESC NULLS LAST, createdAt DESC) — lives in
+  // prisma/sql/2026-08-30-indexes.sql. Prisma CANNOT express it: it can say
+  // `sort: Desc` but not nulls placement, and Postgres defaults DESC to NULLS
+  // FIRST. Declaring it here would build the WRONG index under the same name,
+  // and `prisma db push` would then silently replace the correct one with it.
   @@index([createdById])
   @@index([degenState, degenUntil])
   @@index([whitelistBondingCurve, status])
@@ -3804,6 +3821,15 @@ model LedgerEntry {
 
   @@index([transferId])
   @@index([accountId, createdAt])
+  // "LedgerEntry_drift_covering_idx" — (accountId) INCLUDE (direction,
+  // amountMicroUsd) — lives in prisma/sql/2026-08-30-indexes.sql. Prisma cannot
+  // express INCLUDE/covering indexes. It serves the per-account aggregate in the
+  // "LedgerBalanceDrift" view, which solvencyBlock runs in front of BOTH money
+  // exits (POST /api/withdrawals and POST /api/intents/quote), so the sum runs on
+  // every money request. It is ADDITIVE to @@index([accountId, createdAt]), not a
+  // duplicate: that one shares the leading key but carries neither summed column,
+  // so it cannot serve an index-only scan. Neither makes the other redundant.
+  // ⚠️ `prisma db push` would DROP the index it cannot see.
 }
 
 /// Watcher checkpoint, one row per chain.
