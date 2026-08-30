@@ -1,8 +1,16 @@
 // /api/launchpad/metadata — off-chain metadata writer for token
-// launches. The client POSTs here BEFORE signing the on-chain
-// create tx so the row exists in PENDING status. The indexer
-// worker later flips it to LIVE when it observes the on-chain
-// confirmation.
+// launches.
+//
+// CHAIN-FIRST (founder 2026-08-30). The client now signs create_launch FIRST
+// and POSTs here with the resulting signature; this route verifies that
+// signature on chain (verifyCreateLaunch) and writes the row straight to LIVE,
+// stamping createTxHash / liveAt / creatorAddress.
+//
+// Without a signature the original behaviour is unchanged — the row is written
+// PENDING and the indexer worker flips it to LIVE when it observes the
+// on-chain confirmation. That path still matters, because the indexer is a
+// hand-run sidecar (scripts/sigma-indexer.ts) that appears in NONE of
+// vercel.json's crons, which is why a launch could sit PENDING indefinitely.
 //
 // Two methods:
 //   • POST  — create a new pending TokenLaunch row. Requires
@@ -26,6 +34,7 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { verifyCreateLaunch } from "@/lib/launchpad/verifyCreateLaunch";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { degenWindowMs } from "@/lib/launchpad/degen";
@@ -51,6 +60,9 @@ function normalizeMediaType(v: unknown): MediaType | null {
 }
 
 interface MetadataPostBody {
+  /** Confirmed create_launch signature from the chain-first pipeline.
+   *  Optional: absent keeps the original PENDING behaviour. */
+  createTxSig?: string;
   mint: string;
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   name: string;
@@ -442,6 +454,45 @@ export async function POST(req: Request) {
   // Editing a row you already own stays allowed even if its mint predates
   // pool tracking — otherwise this check would lock creators out of their own
   // existing drafts.
+  // ── CHAIN-FIRST verification (founder 2026-08-30) ────────────────────
+  // The pipeline now signs create_launch BEFORE this POST and sends the
+  // signature. When it is present we confirm on chain that the launch really
+  // landed for THIS mint, and the row is written LIVE rather than PENDING —
+  // which is also what stops a launch lingering in PENDING when the indexer
+  // sidecar (scripts/sigma-indexer.ts, absent from vercel.json) is not running.
+  //
+  // A signature is a CLAIM until verified: without this check any client could
+  // POST an arbitrary string and have its row marked live.
+  //
+  // Absent signature keeps the original behaviour (PENDING, indexer flips it),
+  // so any other caller and any in-flight older client still work.
+  const claimedSig =
+    typeof body.createTxSig === "string" && body.createTxSig.trim()
+      ? body.createTxSig.trim()
+      : null;
+  let verifiedCreator: string | null = null;
+  let chainVerified = false;
+  if (claimedSig) {
+    const check = await verifyCreateLaunch({
+      signature: claimedSig,
+      mint: body.mint,
+      creatorWallet: null,
+    });
+    if (check.ok) {
+      chainVerified = true;
+      verifiedCreator = check.creatorAddress;
+    } else if (check.reason.startsWith("RPC_ERROR")) {
+      // An RPC outage is not a failed launch. Fall through and write PENDING;
+      // the indexer reconciles. Never reject a launch that already happened.
+      console.warn("[launchpad/metadata] create verify RPC error:", check.reason);
+    } else {
+      return NextResponse.json(
+        { error: "CREATE_TX_UNVERIFIED", reason: check.reason },
+        { status: 400 }
+      );
+    }
+  }
+
   const ownsExisting = existing?.createdById === user.id;
   const claimed = ownsExisting
     ? null
@@ -485,7 +536,16 @@ export async function POST(req: Request) {
           telegramUrl: body.telegramUrl || null,
           websiteUrl: body.websiteUrl || null,
           createdById: user.id,
-          status: "PENDING",
+          // LIVE only on a chain-verified create; PENDING otherwise, exactly
+          // as before, so the indexer still owns the un-verified path.
+          status: chainVerified ? "LIVE" : "PENDING",
+          ...(chainVerified
+            ? {
+                createTxHash: claimedSig,
+                liveAt: new Date(),
+                creatorAddress: verifiedCreator,
+              }
+            : {}),
           degenMode: !!body.degenMode,
           degenUntil,
           // Arm the lifecycle now; the cron mints + opens the window once

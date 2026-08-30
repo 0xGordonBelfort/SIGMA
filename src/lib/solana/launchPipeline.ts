@@ -2,10 +2,17 @@
 //
 //   1. Claim a pre-grinded sigma-suffix mint from /api/mint/grinded
 //   2. Upload the token graphic to S3 via /api/launchpad/upload
-//   3. POST metadata to /api/launchpad/metadata (creates a PENDING
-//      TokenLaunch row keyed by mint)
-//   4. Call useSigma.createFairLaunch(mint, firstBuySol) to sign +
+//   3. Call useSigma.createFairLaunch(mint, firstBuySol) to sign +
 //      send the on-chain create tx
+//   4. POST metadata to /api/launchpad/metadata WITH that signature,
+//      which the route verifies on chain and writes the row LIVE
+//
+// CHAIN-FIRST (founder 2026-08-30). Steps 3 and 4 used to run the other way
+// round, and that ordering was the defect: a closed wallet prompt left a
+// PENDING TokenLaunch and a Community row with no mint on chain, publicly
+// listed by /api/launchpad/live, with no compensating delete anywhere.
+// Now the only way to lose is a token on chain with no DB row — which the
+// indexer's MarketCreated handler already writes, so it self-heals.
 //
 // We split this out of the form component so:
 //   • the form only knows about "give me a function to call on
@@ -124,6 +131,9 @@ export interface BigRedConfig {
 }
 
 export interface LaunchPipelineResult {
+  /** Non-null when the on-chain create SUCCEEDED but the metadata POST did
+   *  not. The launch exists; its details will be filled in by the indexer. */
+  metadataFailed?: string | null;
   mint: string;
   signature: string;
   imageUrl: string | null;
@@ -195,32 +205,7 @@ export async function runFairLaunchPipeline(
     bannerMediaType = up.mediaType;
   }
 
-  // ── Step 3: metadata write ────────────────────────────────
-  onStep?.("writing-metadata");
-  await postMetadata({
-    mint: mintPubkey.toBase58(),
-    kind: input.kind,
-    name: input.name,
-    ticker: input.ticker,
-    tagline: input.tagline,
-    description: input.description,
-    imageUrl,
-    imageMediaType,
-    bannerUrl,
-    bannerMediaType,
-    twitterUrl: input.socials.twitter,
-    telegramUrl: input.socials.telegram,
-    websiteUrl: input.socials.website,
-    degenMode: input.degenMode,
-    features: input.features,
-    bigRed: input.bigRed,
-    whitelist: input.whitelist,
-    agent: input.agent,
-    communityMinHoldRaw: input.communityMinHoldRaw,
-    launchTimerHours: input.launchTimerHours,
-  });
-
-  // ── Step 4: sign + send on-chain create ───────────────────
+  // ── Step 3: sign + send on-chain create ───────────────────
   // The FULL mint Keypair goes through (not just the pubkey): the
   // program's create_launch initializes the mint account, so the mint
   // must PARTIAL-SIGN the transaction (same as the e2e script's
@@ -252,12 +237,64 @@ export async function runFairLaunchPipeline(
     });
   }
 
+  // ── Step 4: metadata write, AFTER the chain confirmed ─────
+  // CHAIN-FIRST (founder 2026-08-30). This POST used to run BEFORE the
+  // signature, which meant a closed wallet prompt left a PENDING TokenLaunch
+  // and a Community row with no mint on chain — publicly listed, with no
+  // compensating delete anywhere in src/, forever.
+  //
+  // The signature rides along so the route can VERIFY the launch on chain and
+  // write the row straight to LIVE. Templates: /api/predictions/escrow/markets
+  // re-reads the Market PDA before persisting, and /api/dex/boosts reads the
+  // payment off chain and prices it server-side.
+  //
+  // The failure direction is now strictly better. Before: a DB row with no
+  // token, which nothing reconciles. After: a token with no DB row — and the
+  // indexer's MarketCreated handler already writes exactly that row, so the
+  // launch self-heals instead of stranding. `metadataFailed` is surfaced to
+  // the caller so the UI can say the coin exists and its details will follow,
+  // rather than reporting a create failure for a launch that succeeded.
+  let metadataFailed: string | null = null;
+  try {
+    onStep?.("writing-metadata");
+    await postMetadata({
+      mint: mintPubkey.toBase58(),
+      kind: input.kind,
+      name: input.name,
+      ticker: input.ticker,
+      tagline: input.tagline,
+      description: input.description,
+      imageUrl,
+      imageMediaType,
+      bannerUrl,
+      bannerMediaType,
+      twitterUrl: input.socials.twitter,
+      telegramUrl: input.socials.telegram,
+      websiteUrl: input.socials.website,
+      degenMode: input.degenMode,
+      features: input.features,
+      bigRed: input.bigRed,
+      whitelist: input.whitelist,
+      agent: input.agent,
+      communityMinHoldRaw: input.communityMinHoldRaw,
+      launchTimerHours: input.launchTimerHours,
+      createTxSig: result.signature,
+    });
+  } catch (e) {
+    // Deliberately NOT rethrown: the coin is on chain and the user's money has
+    // moved. Throwing here would report a failed launch that actually
+    // succeeded, and the retry it invites cannot re-create an `init`ed mint.
+    metadataFailed =
+      e instanceof PipelineError ? e.message : (e as Error).message;
+  }
+
   onStep?.("complete");
   return {
     mint: result.mint,
     signature: result.signature,
     imageUrl,
     bannerUrl,
+    metadataFailed,
   };
 }
 
@@ -347,6 +384,10 @@ async function uploadMedia(
 }
 
 interface MetadataPayload {
+  /** The confirmed create_launch signature. Present on the chain-first path;
+   *  the route verifies it on chain and writes the row LIVE instead of
+   *  PENDING. Omitted → the route keeps its original PENDING behaviour. */
+  createTxSig?: string;
   mint: string;
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   name: string;

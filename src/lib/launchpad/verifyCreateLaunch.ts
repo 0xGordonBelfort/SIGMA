@@ -1,0 +1,105 @@
+import "server-only";
+
+// Server-side verification that a `create_launch` transaction really landed
+// for a given mint, signed by a given creator.
+//
+// WHY: the launch pipeline is now CHAIN-FIRST — the wallet signs
+// create_launch, and only then does the client POST its metadata. That POST
+// carries the signature, and this is what stops the signature being a claim.
+// Without it a client could POST any string and have its row marked LIVE.
+//
+// Shape follows verifySolTransfer in src/lib/solana.ts: parsed transaction,
+// hard-fail on anything missing, no optimistic branches.
+
+import { PublicKey } from "@solana/web3.js";
+import { getConnection } from "@/lib/solanaConfig";
+import { SIGMA_PROGRAM_ID, isSigmaConfigured } from "@/lib/solana/programs";
+
+export type CreateLaunchCheck =
+  | { ok: true; creatorAddress: string }
+  | { ok: false; reason: string };
+
+/**
+ * Confirm `signature` is a successful transaction that invoked the Sigma
+ * launchpad program with `mint` among its accounts.
+ *
+ * Deliberately does NOT decode the instruction data to assert the discriminator
+ * is create_launch specifically. The mint account is `init` in create_launch,
+ * so a second transaction can never re-create the same mint — the combination
+ * of "this signature succeeded", "it touched the Sigma program", and "this mint
+ * is in its account list" is only satisfiable by that mint's creation, and the
+ * mint itself is single-use (the grinded-mint pool nulls the secret on claim).
+ * Decoding the discriminator from a parsed tx means matching against inner
+ * instructions and base58 data blobs, which is more surface for a false
+ * NEGATIVE — and a false negative here strands a launch that really happened.
+ */
+export async function verifyCreateLaunch(opts: {
+  signature: string;
+  mint: string;
+  /** When supplied, the tx must ALSO be signed by this wallet. */
+  creatorWallet?: string | null;
+}): Promise<CreateLaunchCheck> {
+  const sig = opts.signature?.trim();
+  const mint = opts.mint?.trim();
+  if (!sig || !mint) return { ok: false, reason: "MISSING_ARGS" };
+  // SIGMA_PROGRAM_ID falls back to PublicKey.default when the env var is
+  // unset or invalid, so it is ALWAYS truthy — isSigmaConfigured() is the real
+  // check, and without it this would happily verify against the zero address.
+  if (!isSigmaConfigured()) {
+    return { ok: false, reason: "PROGRAM_NOT_CONFIGURED" };
+  }
+
+  let mintKey: PublicKey;
+  try {
+    mintKey = new PublicKey(mint);
+  } catch {
+    return { ok: false, reason: "BAD_MINT" };
+  }
+
+  let tx;
+  try {
+    tx = await getConnection().getParsedTransaction(sig, {
+      maxSupportedTransactionVersion: 0,
+    });
+  } catch (err) {
+    // An RPC outage is NOT a failed launch. The caller keeps the row PENDING
+    // and the indexer still reconciles it — never mark it failed from here.
+    return {
+      ok: false,
+      reason: `RPC_ERROR:${err instanceof Error ? err.message : "unknown"}`,
+    };
+  }
+  if (!tx) return { ok: false, reason: "NOT_FOUND" };
+  if (tx.meta?.err) return { ok: false, reason: "TX_FAILED" };
+
+  const keys = tx.transaction.message.accountKeys;
+
+  const touchesMint = keys.some((k) => k.pubkey.equals(mintKey));
+  if (!touchesMint) return { ok: false, reason: "MINT_NOT_IN_TX" };
+
+  const programKey = SIGMA_PROGRAM_ID;
+  const invokesProgram =
+    keys.some((k) => k.pubkey.equals(programKey)) ||
+    (tx.meta?.innerInstructions ?? []).some((g) =>
+      g.instructions.some(
+        (i) => "programId" in i && i.programId.equals(programKey)
+      )
+    );
+  if (!invokesProgram) return { ok: false, reason: "PROGRAM_NOT_IN_TX" };
+
+  // The fee payer is the creator: create_launch's `creator` is a mut Signer and
+  // pays the rent for market/mint/vault_token.
+  const signer = keys.find((k) => k.signer && !k.pubkey.equals(mintKey));
+  if (!signer) return { ok: false, reason: "NO_SIGNER" };
+  const creatorAddress = signer.pubkey.toBase58();
+
+  if (opts.creatorWallet) {
+    const claimed = opts.creatorWallet.trim();
+    const signedByClaimed = keys.some(
+      (k) => k.signer && k.pubkey.toBase58() === claimed
+    );
+    if (!signedByClaimed) return { ok: false, reason: "WRONG_SIGNER" };
+  }
+
+  return { ok: true, creatorAddress };
+}

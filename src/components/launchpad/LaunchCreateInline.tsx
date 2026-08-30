@@ -283,6 +283,7 @@ export function LaunchCreateInline({
   const [success, setSuccess] = useState<{
     mint: string;
     signature: string;
+    metadataFailed?: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -587,7 +588,14 @@ export function LaunchCreateInline({
         setCurrentStep
       );
 
-      setSuccess({ mint: result.mint, signature: result.signature });
+      setSuccess({
+        mint: result.mint,
+        signature: result.signature,
+        // Chain-first: the coin is on chain even when the metadata POST
+        // failed. Say so, rather than reporting a failed launch that
+        // succeeded — the indexer fills the row in from MarketCreated.
+        metadataFailed: result.metadataFailed ?? null,
+      });
 
       if (onSubmit) {
         try {
@@ -1509,8 +1517,20 @@ export function LaunchCreateInline({
                 isPresale ? "text-blue-200" : "text-green-200"
               )}
             >
-              <Sparkles size={13} /> Coin created. Curve is live.
+              <Sparkles size={13} />{" "}
+              {/* PresaleFixed has no curve — lib.rs:218-252 returns before any
+                  curve code and sell() is disabled for it — so the old
+                  "Curve is live" copy was wrong for exactly half the launches
+                  this component creates. */}
+              {isPresale ? "Presale created." : "Coin created. Curve is live."}
             </div>
+            {success.metadataFailed && (
+              <div className="text-[11px] leading-relaxed text-amber-200">
+                Your coin is on chain and its transaction confirmed — but its
+                name, art and links didn&apos;t save. They&apos;ll be picked up
+                automatically; nothing needs re-creating.
+              </div>
+            )}
             <div className="text-[10.5px] font-mono text-white/80 break-all">
               mint: {success.mint}
             </div>
