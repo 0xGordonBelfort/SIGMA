@@ -228,12 +228,27 @@ async function fetchWhitelistProof(
   mint: string,
   wallet: string
 ): Promise<Uint8Array[]> {
+  const url =
+    `/api/launchpad/whitelist/proof?mint=${encodeURIComponent(mint)}` +
+    `&wallet=${encodeURIComponent(wallet)}`;
   try {
-    const res = await fetch(
-      `/api/launchpad/whitelist/proof?mint=${encodeURIComponent(mint)}&wallet=${encodeURIComponent(wallet)}`,
-      { cache: "no-store" }
-    );
-    if (!res.ok) return [];
+    let res = await fetch(url, { cache: "no-store" });
+    // A 429 or 5xx here is indistinguishable from "not gated" once it becomes
+    // an empty proof, and an empty proof makes a GATED buy fail on chain as
+    // NotWhitelisted with nothing explaining why. One retry costs a moment and
+    // removes the transient case.
+    if (res.status === 429 || res.status >= 500) {
+      await new Promise((r) => setTimeout(r, 600));
+      res = await fetch(url, { cache: "no-store" });
+    }
+    if (!res.ok) {
+      console.warn(
+        "[whitelist] proof lookup failed:",
+        res.status,
+        "— sending an empty proof; a gated market will reject this buy on chain."
+      );
+      return [];
+    }
     const body = (await res.json()) as { proof?: unknown };
     if (!Array.isArray(body.proof)) return [];
     return body.proof

@@ -502,7 +502,11 @@ export function DiamondsMarketplaceLanding({
   // loader; the DEMO_MODE cohort carries demo:true. Deriving from the rows
   // themselves (rather than a separate flag) means the label cannot drift
   // out of step with what is actually rendered.
-  const rowsAreDemo = rows.length === 0 || rows.some((r) => r.demo);
+  // `rows.length === 0` deliberately does NOT count as demo: an empty board in
+  // production would otherwise print "sample data" directly above "No
+  // collections listed yet", and the same on first paint before the fetch
+  // resolves. Only actual sample rows carry demo:true.
+  const rowsAreDemo = rows.some((r) => r.demo);
 
   // REAL collections (GET /api/collections). Same shape and same rule as the
   // auctions rail directly below: real rows win, the DEMO_MODE seed is only a

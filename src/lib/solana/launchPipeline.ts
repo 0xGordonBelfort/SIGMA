@@ -321,10 +321,15 @@ export async function runFairLaunchPipeline(
       // for a non-JSON body. The break was dead and every deterministic
       // rejection burned all three attempts.
       //
-      // Listed explicitly rather than by status class, because
-      // CREATE_TX_UNVERIFIED must NOT be in this set: the commonest cause is
-      // the node not seeing the signature yet, and the backoff is exactly what
-      // lets a chain-verified LIVE row still land.
+      // Listed explicitly rather than by status class.
+      //
+      // CREATE_TX_UNVERIFIED IS terminal now. It was excluded on the grounds
+      // that the commonest cause was the node not seeing the signature yet —
+      // but that case is no longer reported as a rejection at all: the
+      // verifier returns RPC_ERROR:NOT_VISIBLE_YET and the route takes its
+      // soft 200/PENDING path. Every remaining producer is deterministic
+      // (BAD_MINT, TX_FAILED, MINT_DID_NOT_SIGN, PROGRAM_NOT_INVOKED,
+      // WRONG_SIGNER, …), so retrying only burns backoff and rate-limit slots.
       const TERMINAL = new Set([
         "UNAUTHORIZED",
         "BAD_JSON",
@@ -332,6 +337,7 @@ export async function runFairLaunchPipeline(
         "LAUNCH_LIVE",
         "MINT_CLAIMED_BY_OTHER",
         "MINT_NOT_CLAIMED",
+        "CREATE_TX_UNVERIFIED",
       ]);
       if (e instanceof PipelineError && TERMINAL.has(e.code)) break;
     }

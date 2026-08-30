@@ -42,19 +42,29 @@ export async function GET(req: Request) {
   if (!BASE58.test(mint) || !BASE58.test(wallet)) {
     return NextResponse.json({ error: "BAD_PARAMS" }, { status: 400 });
   }
-  // Two buckets. Keying on the wallet ALONE is trivially bypassed — the caller
-  // picks the wallet — so a per-MINT bucket bounds the total work any single
-  // launch can be made to do regardless of how many wallets are cycled through.
-  const perWallet = rateLimit(`whitelist:proof:w:${wallet}`, {
+  // ⚠️ NO SHARED PER-MINT BUCKET HERE — deliberately, and NOT like the sibling.
+  //
+  // /whitelist/check bounds a sweep with a per-mint bucket because an attacker
+  // there varies the WALLET against one allowlist, and the worst outcome is a
+  // probe answered slowly. This route is different in both respects: `mint` is
+  // an attacker-chosen query param, and the client turns any non-OK response
+  // into an EMPTY proof, which a gated market rejects on chain as
+  // NotWhitelisted. A shared bucket on this path is therefore a lever for
+  // making every genuine buyer of one launch fail — the exact outcome this
+  // file's header calls an unbuyable launch. An earlier revision added one;
+  // it was a guard that created the risk it was meant to bound.
+  //
+  // A merkle proof is not a secret (see the header), so there is no membership
+  // bit to protect that would justify paying that price.
+  //
+  // What IS bounded: anonymous volume per source, and per caller-chosen wallet.
+  const ip =
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ipGate = rateLimit(`whitelist:proof:ip:${ip}`, {
     max: 120,
-    windowMs: 10 * 60 * 1000,
+    windowMs: 60_000,
   });
-  if (!perWallet.ok) return rateLimited(perWallet.retryAfterMs);
-  const perMint = rateLimit(`whitelist:proof:m:${mint}`, {
-    max: 600,
-    windowMs: 10 * 60 * 1000,
-  });
-  if (!perMint.ok) return rateLimited(perMint.retryAfterMs);
+  if (!ipGate.ok) return rateLimited(ipGate.retryAfterMs);
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },
@@ -66,6 +76,16 @@ export async function GET(req: Request) {
     // PresaleFixed, so answer with one rather than 404ing a legitimate buy.
     return NextResponse.json({ gated: false, proof: [] });
   }
+
+  // Charged only from here, i.e. only for GATED launches. buy() calls this
+  // unconditionally, so billing before the check above would let every
+  // ordinary buy on any mint drain a bucket it has no reason to touch — the
+  // same placement reasoning check/route.ts:96-104 documents.
+  const walletGate = rateLimit(`whitelist:proof:w:${wallet}`, {
+    max: 240,
+    windowMs: 60_000,
+  });
+  if (!walletGate.ok) return rateLimited(walletGate.retryAfterMs);
 
   const entries = await prisma.launchWhitelistEntry.findMany({
     where: { mint },
