@@ -68,6 +68,41 @@ Until step 1 is done the endpoint answers `503 WEBHOOK_SECRET_NOT_CONFIGURED`
 and logs the fix once per process — which is the honest state, not a
 regression.
 
+## Rotation log — `SIGMA_INTERNAL_TOKEN`, 2026-08-30
+
+Rotated because the value was among those exposed by `.env.bak-orgs-badges`
+(committed in `b4e8700`, since purged from git history — see below). Recorded
+by SHA-256 fingerprint; the values themselves are not written down anywhere.
+
+| State | sha256 (first 16) | Length |
+| --- | --- | --- |
+| **REVOKED** (pre-2026-08-30) | `b9b30344432a99f9` | 49 |
+| **ACTIVE** (2026-08-30) | `9f2e31d3bdba80c0` | 48 |
+
+Holders updated in the same pass — local `.env`, plus all four Vercel entries
+(`sigma` and `sigma-beta`, each Production + Preview), then both projects
+redeployed so the running instances picked it up.
+
+**Why this rotation could not strand a caller.** Vercel bakes env at build
+time, so a running deployment keeps the old value until it is redeployed —
+updating the variable is therefore inert, not a cutover, and the cutover is the
+redeploy. On top of that, every cron route accepts `SIGMA_INTERNAL_TOKEN` **or**
+`CRON_SECRET` (`src/lib/cronAuth.ts:63`), and `CRON_SECRET` was deliberately
+left untouched, so those routes stayed authenticated throughout. The one route
+that accepts the internal token alone —
+`src/app/api/subscriptions/usdc/payment-failed` — falls back to admin-user auth
+and has no automated in-repo caller. The only script reading the variable is
+`scripts/publish-hls.ts:37`, which reads local `.env` and so rotated with it.
+
+⚠️ `CRON_SECRET` was NOT rotated in this pass. It was exposed by the same file
+and is still the fallback credential on ~14 cron routes; rotating it is a
+larger job because `vercel.json`'s cron entries send it as the bearer.
+
+⚠️ The `sigma` project also carries a lowercase `cron_secret` in Production
+alongside `CRON_SECRET`. Nothing in `src/` reads it (env lookups are
+case-sensitive). It was left in place rather than removed — confirm it is
+vestigial before deleting.
+
 ## Deploy-environment checklist
 
 Presence in local `.env` says nothing about the deploy env. Confirm in Vercel:
