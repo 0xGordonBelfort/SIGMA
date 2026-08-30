@@ -731,7 +731,9 @@ export async function computePointsForUsers(
   for (const r of referrals)
     add(r.referrerId, r._count._all * POINTS.REFERRAL);
 
-  // Hearts sent — milestone-bucketed (every 25 hearts = 2 points).
+  // Hearts sent — milestone-bucketed (every 25 hearts earns
+  // POINTS.HEARTS_SENT_PER_25, currently 1; both this batch path and the
+  // single-user path read the constant, so do not restate the number here).
   for (const r of heartsSent) {
     const hearts = r._sum.count ?? 0;
     add(r.senderId, Math.floor(hearts / 25) * POINTS.HEARTS_SENT_PER_25);

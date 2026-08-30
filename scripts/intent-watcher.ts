@@ -1170,7 +1170,9 @@ async function advanceWithdrawals(connection: Connection) {
           // reads Transfer LOGS, which only a SUCCESSFUL transfer emits, so it
           // can never re-find the reverted decoy — a hit is real value gone.
           // ── THE THIRD RELEASE SITE, AND IT HAD ONE THIRD OF THE PROOF ──
-          // provenDead is passed in exactly three places; the SIGNING sweep and
+          // provenDead is passed at three EVM sites (six in all, counting the
+          // Solana ones, which are proven by blockhash height and a
+          // message-hash scan instead); of the EVM three, the SIGNING sweep and
           // the no-receipt branch each establish an age floor and
           // evmSenderHasPending BEFORE scanning, and this one did neither. The
           // commit that fixed the read order said it fixed "both release
