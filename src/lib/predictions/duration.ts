@@ -8,15 +8,18 @@
 //
 // • DEPLOYED_MAX_DURATION_SEC — what the DEPLOYED prediction-escrow
 //   program actually enforces (constants.rs MAX_DURATION_SECS; create
-//   aborts with InvalidDuration past it). The program source already
-//   carries the 7-day bound, but until that build is REDEPLOYED the
-//   chain still refuses anything over 24h — and offering a duration the
-//   chain will refuse means the user signs, pays the tx fee, and the
-//   create fails.
+//   aborts with InvalidDuration past it). Offering a duration the chain will
+//   refuse means the user signs, pays the tx fee, and the create fails.
 //
-// The composer + API therefore honor min(policy, deployed). After the
-// program redeploy, flip DEPLOYED_MAX_DURATION_SEC to 604_800 — the
-// slider scale, snapping, presets and server clamp all follow from it.
+// AS OF 2026-08-30 THE TWO AGREE AT 7 DAYS. The redeploy this gap was waiting
+// for has happened and was verified rather than assumed — see the note on
+// DEPLOYED_MAX_DURATION_SEC below. The pair is kept rather than collapsed into
+// one constant because the gap can reopen: the next time the policy moves
+// ahead of a deployed build, min(policy, deployed) is what stops the composer
+// offering something the chain rejects.
+//
+// The composer + API honor min(policy, deployed); the slider scale, snapping,
+// presets and server clamp all follow from it.
 // Import-safe from client AND server code (pure data).
 
 export const MIN_DURATION_SEC = 300; // 5 minutes (program MIN_DURATION_SECS)

@@ -61,6 +61,21 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+
+  // CREATOR ONLY. This returns every trait image URL and every rarity weight —
+  // the unreleased art and the exact odds of a collection that has not dropped
+  // yet. Public, it would let anyone pre-compute the rarity table (and lift
+  // the art) before mint. The generated PREVIEW is a separate, deliberately
+  // public read; the recipe is not.
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const owned = await ownedCollection(id, user.id);
+  if (owned.err) return owned.err;
+
   const layers = await prisma.traitLayer.findMany({
     where: { collectionId: id },
     orderBy: { zIndex: "asc" },
@@ -179,6 +194,12 @@ export async function PUT(
         },
       });
     }
+  }, {
+    // 50 layers x 500 values is 25,000 rows of nested creates, comfortably
+    // past Prisma's default 5s interactive-transaction timeout. The sibling
+    // generate route already passes one; this route writing far more rows
+    // without it was the oversight.
+    timeout: 120_000,
   });
 
   const spec = body.layers.map((l) => ({

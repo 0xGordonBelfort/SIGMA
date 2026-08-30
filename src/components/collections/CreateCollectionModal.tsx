@@ -159,6 +159,15 @@ export function CreateCollectionModal({
   // same hole one layer down. Solana keeps cNFTs as the default (that is the
   // substrate the diamond vault already uses); every EVM chain is forced false.
   useEffect(() => {
+    // ONLY when a chain is actually chosen. This previously ran on mount with
+    // chain === null and forced compressed to FALSE for the default no-chain
+    // path — the only path this deployment can complete end to end — while the
+    // render gate shows no control at all for that case. The creator lost a
+    // choice they were never offered, the stored default silently flipped from
+    // true, and the receipt asserted "Classic" regardless.
+    // A chainless collection has no chain to contradict, which is exactly why
+    // the DB CHECK permits compressed=true there.
+    if (chain === null) return;
     setCompressed(chain === "SOLANA");
   }, [chain]);
 
@@ -266,8 +275,14 @@ export function CreateCollectionModal({
       setPhase("review");
     }
   }, [
-    name, symbol, description, bannerUrl, glyph, tier, currency,
-    nativePrice, supplyNum, compressed, startsInMins, durationMins, onCreated,
+    // avatarUrl and chain were MISSING. The memoized closure kept whichever
+    // values were current at the last dep change, so a creator who went back
+    // and swapped only the main graphic sent the OLD one — silently, with the
+    // create succeeding and the replaced image fronting the collection
+    // everywhere. Same class of bug for chain.
+    name, symbol, description, bannerUrl, avatarUrl, glyph, tier, currency,
+    chain, nativePrice, supplyNum, compressed, startsInMins, durationMins,
+    onCreated,
   ]);
 
   return (
@@ -501,7 +516,14 @@ export function CreateCollectionModal({
                   Items are minted as standard NFTs (ERC-721) on{" "}
                   {CHAIN_LABEL[chain]}.
                 </p>
-              ) : null}
+              ) : (
+                /* No chain chosen: the substrate is undecided, so say that
+                   rather than rendering nothing while the receipt quietly
+                   asserts one. */
+                <p className="text-[12px] text-ink-400">
+                  Pick a chain to choose how items are minted.
+                </p>
+              )}
               <div>
                 <label className={LABEL}>Chain</label>
                 <div className="flex flex-wrap gap-2">
@@ -578,7 +600,10 @@ export function CreateCollectionModal({
                   <Row label="Chain" muted value={CHAIN_LABEL[chain]} />
                 )}
                 <Row label="Supply" value={supplyNum.toLocaleString()} />
-                <Row label="Items" value={compressed ? "Compressed (cNFT)" : "Classic"} />
+                {/* Only claim a substrate once a chain decides one. */}
+                {chain !== null && (
+                  <Row label="Items" value={compressed ? "Compressed (cNFT)" : "Classic"} />
+                )}
                 <Row
                   label="Window"
                   value={`${STARTS.find((s) => s.m === startsInMins)?.label ?? "Now"} · ${

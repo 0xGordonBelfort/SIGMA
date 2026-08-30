@@ -2216,7 +2216,8 @@ model PredictionMarket {
   pythFeedId      String?
   comparator      PredictionComparator?
   thresholdUsd    Decimal?              @db.Decimal(20, 6)
-  durationSeconds Int? // 300..86400 (5min..24h) — the create slider
+  durationSeconds Int? // 300..604800 (5min..7d) — the create slider. Bound
+  // lives in src/lib/predictions/duration.ts, never as a literal here.
 
   // Parimutuel pools, base units of `currency` (lamports / USDC 1e6).
   poolYesRaw BigInt @default(0)

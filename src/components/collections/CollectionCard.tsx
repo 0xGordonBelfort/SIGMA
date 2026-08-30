@@ -18,6 +18,7 @@
 // diamond metric explodes, one diamond flies to the left-nav PTS counter and
 // one to the creator's avatar.
 
+import Link from "next/link";
 import { Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TIERS } from "@/lib/diamonds/tiers";
@@ -171,7 +172,24 @@ export function CollectionCard({
       <div className="flex flex-1 flex-col px-0.5">
         {/* 1 — title line, kebab under the media's bottom-right corner */}
         <div className="flex items-start gap-1.5">
-          <h3 className="min-w-0 flex-1 truncate text-[15px] font-extrabold leading-snug text-white">{c.name}</h3>
+          {/* The collection's page had NO inbound link anywhere in the product,
+              which makes "no collection without its page" only half true — the
+              page existed and nothing could reach it.
+              The TITLE links rather than the whole card: this article already
+              contains a heart button and a share menu, and wrapping it would
+              swallow both.
+              Demo rows are NOT linked — they have no row behind them, so the
+              page would 404. */}
+          {c.demo ? (
+            <h3 className="min-w-0 flex-1 truncate text-[15px] font-extrabold leading-snug text-white">{c.name}</h3>
+          ) : (
+            <Link
+              href={`/collections/${c.slug}`}
+              className="min-w-0 flex-1 truncate text-[15px] font-extrabold leading-snug text-white hover:underline"
+            >
+              {c.name}
+            </Link>
+          )}
           <span className="-mr-1 -mt-0.5 shrink-0">
             <CollectionShareMenu collection={c} />
           </span>

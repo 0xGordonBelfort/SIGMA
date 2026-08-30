@@ -75,7 +75,14 @@ export async function POST(
   const layers = await prisma.traitLayer.findMany({
     where: { collectionId: id },
     orderBy: { zIndex: "asc" },
-    include: { values: true },
+    // ⚠️ VALUES MUST BE ORDERED, and this is a correctness requirement rather
+    // than tidiness. pickWeighted walks the array in order and subtracts
+    // weights until the RNG draw is consumed, so the SAME seed against the
+    // same values in a different order selects a different value. Postgres
+    // does not promise a row order without ORDER BY, so an unordered read made
+    // "same seed → same collection" — the property the whole engine is built
+    // on — quietly untrue. Matches the ordering /traits GET already used.
+    include: { values: { orderBy: { name: "asc" } } },
   });
   if (layers.length === 0) {
     return NextResponse.json(
