@@ -7,7 +7,8 @@
 //   market type toggle (Crypto Price vs Live / Social)
 //     → price:  asset (SOL / BTC) + comparator (≥ / ≤) + threshold (USD)
 //     → social: the question
-//   → DURATION SLIDER (5 min → 24 h, log-scaled)
+//   → DURATION SLIDER (5 min → 7 days, log-scaled — the ceiling comes from
+//     src/lib/predictions/duration.ts, never a literal here)
 //   → currency (SOL / USDC)
 //   → optional graphic
 //   → review & sign

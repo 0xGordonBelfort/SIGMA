@@ -24,10 +24,22 @@ export const MIN_DURATION_SEC = 300; // 5 minutes (program MIN_DURATION_SECS)
 /** Product policy ceiling: 7 days (founder 2026-08-24). */
 export const POLICY_MAX_DURATION_SEC = 7 * 24 * 3600; // 604_800
 
-/** What the deployed program enforces TODAY. Flip to
- *  POLICY_MAX_DURATION_SEC after prediction-escrow redeploys with the
- *  7-day MAX_DURATION_SECS. */
-export const DEPLOYED_MAX_DURATION_SEC = 86_400; // 24h
+/** What the deployed program enforces TODAY.
+ *
+ *  FLIPPED TO 7 DAYS 2026-08-30 — the redeploy this constant was waiting for
+ *  has happened, and it was verified rather than assumed:
+ *
+ *    • prediction-escrow HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1 was
+ *      redeployed on devnet at slot 490287432 (DEPLOY_DEVNET.md section 0).
+ *    • Its ProgramData bytecode was hashed over RPC and matches the HEAD
+ *      build exactly (sha256 588952df16de6274).
+ *    • That HEAD build's constants.rs:15 carries
+ *      `MAX_DURATION_SECS: i64 = 604_800`.
+ *
+ *  So the chain now accepts up to 7 days, and offering it no longer means the
+ *  user signs, pays a fee and watches the create abort with InvalidDuration —
+ *  which is the failure this ceiling existed to prevent. */
+export const DEPLOYED_MAX_DURATION_SEC = 604_800; // 7 days
 
 /** The bound every duration input actually uses. */
 export const MAX_DURATION_SEC = Math.min(
