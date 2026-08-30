@@ -3419,7 +3419,25 @@ model Collection {
   currency CollectionCurrency
   /// Base units — lamports for SOL, whole diamonds for DIAMONDS. Never a
   /// display float; the serializer divides.
+  ///
+  /// ⚠️ LEGACY FOR CHAIN-NATIVE PRICING. This column encodes the price in a
+  /// unit that depends on `currency`, which stopped being coherent the moment
+  /// a collection could live on Ethereum or Robinhood: lamports mean nothing
+  /// there. Prefer `mintPriceMicroUsd` below for anything new.
   mintPrice BigInt
+
+  /// THE price, in micro-USD (1e6) — chain-agnostic and authoritative.
+  ///
+  /// The product rule is that every figure a user sees is USD and the chain is
+  /// a backend detail. A price stored in lamports contradicts that at the
+  /// storage layer: it forces every reader to know which chain a drop is on
+  /// before it can say what the drop costs, and it cannot express an Ethereum
+  /// drop at all.
+  ///
+  /// When set, this WINS and `mintPrice`/`currency` are ignored for pricing.
+  /// Null on rows created before multi-chain minting, which keep the legacy
+  /// lamports path — additive, so nothing is rewritten.
+  mintPriceMicroUsd BigInt?
   supply    Int
   minted    Int                @default(0)
   status    CollectionStatus   @default(UPCOMING)
