@@ -12,6 +12,8 @@ import { unstable_cache } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { rawToNumber, displayCompact } from "./format";
+import { estimateRewardUsd } from "./reward";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { demoTopEarners, demoHighestOpen, demoRecentPayouts } from "./demo";
 import type { HighestOpenVM, RecentPayoutVM, TopEarnerVM } from "./types";
 
@@ -136,19 +138,52 @@ export async function getTopBountyEarners(limit = 8): Promise<TopEarnerVM[]> {
 
 // ── Highest-value open bounties (right-rail "Top open" panel) ──
 async function fetchHighestOpen(limit: number): Promise<HighestOpenVM[]> {
+  // RE-PRICED, like the board (src/lib/bagwork/getBounties.ts). This is a LIVE
+  // "highest-value open bounties" rail, so a SOL bounty frozen at the rate it
+  // was posted at is the same stale figure that was fixed there — and having
+  // the rail and the board disagree about the same bounty is worse than either
+  // being stale alone.
+  //
+  // Contrast the payouts list below, which deliberately KEEPS the stored
+  // value: that is a historical record of what someone was paid, and
+  // re-pricing a past payout at today's rate would be the wrong answer.
+  //
+  // Over-fetch then re-rank in JS: ordering by the stored column while
+  // displaying a live figure would put the rail in a visibly wrong order for
+  // SOL bounties. The DB sort stays as a cheap pre-filter.
   const rows = await prisma.bounty.findMany({
     where: { status: "OPEN", escrowStatus: "FUNDED" },
     orderBy: [{ rewardUsd: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
-    take: limit,
-    select: { id: true, title: true, rewardUsd: true, rewardRaw: true, rewardDecimals: true, rewardSymbol: true },
+    take: Math.max(limit * 4, 24),
+    select: {
+      id: true, title: true, rewardUsd: true, rewardRaw: true,
+      rewardDecimals: true, rewardSymbol: true, currency: true,
+    },
   });
-  return rows.map((r) => ({
-    id: r.id,
-    title: r.title,
-    rewardUsd: r.rewardUsd != null ? Number(r.rewardUsd) : null,
-    rewardCompact: displayCompact(r.rewardRaw, r.rewardDecimals),
-    rewardSymbol: r.rewardSymbol,
-  }));
+
+  let solUsd: number | null = null;
+  try {
+    solUsd = await fetchSolUsd();
+  } catch {
+    // Oracle down: SOL rows price to null and sort last, exactly as a
+    // never-priced row already does. Never a stale substitute.
+  }
+
+  return rows
+    .map((r) => ({
+      id: r.id,
+      title: r.title,
+      rewardUsd: estimateRewardUsd(
+        r.currency,
+        r.rewardRaw,
+        r.rewardDecimals,
+        solUsd
+      ),
+      rewardCompact: displayCompact(r.rewardRaw, r.rewardDecimals),
+      rewardSymbol: r.rewardSymbol,
+    }))
+    .sort((a, b) => (b.rewardUsd ?? -1) - (a.rewardUsd ?? -1))
+    .slice(0, limit);
 }
 
 const getHighestOpenCached = unstable_cache(() => fetchHighestOpen(6), ["bagwork-highest-open"], { revalidate: 60 });
@@ -185,6 +220,9 @@ async function fetchRecentPayouts(limit: number): Promise<RecentPayoutVM[]> {
     username: r.claimer.username,
     displayName: r.claimer.displayName,
     avatarUrl: r.claimer.avatarUrl,
+    // STORED ON PURPOSE — see fetchHighestOpen. This is what the claimer was
+    // actually paid at the time; re-pricing a settled payout at today's rate
+    // would restate history.
     amountUsd: r.rewardUsd != null ? Number(r.rewardUsd) : null,
     amountCompact: displayCompact(r.rewardRaw, r.rewardDecimals),
     symbol: r.rewardSymbol,
