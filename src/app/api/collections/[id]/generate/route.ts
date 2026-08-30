@@ -1,0 +1,201 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { requireUser, getCurrentUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { generateCollection, type LayerSpec } from "@/lib/mint/traits/generate";
+
+export const dynamic = "force-dynamic";
+
+// Run the generator, or read the result.
+//
+//   POST — generate the full collection from its trait layers and persist it.
+//   GET  — the preview grid (paged), rarest first.
+//
+// ── WHAT "GENERATED" MEANS HERE ──
+// Trait assignment, rarity and rank. NOT images. Assigning 10,000 pieces is
+// ~25ms of arithmetic; compositing 10,000 PNGs is minutes of work that cannot
+// live in a request, so GeneratedItem.imageUrl stays null until a renderer
+// fills it. The response says so rather than letting a UI imply the art exists.
+
+const PostSchema = z.object({
+  /** Same seed + same layers → same collection, so a creator who regenerates a
+   *  preview gets back the art they were shown. Omitted, one is derived from
+   *  the collection id so a repeat POST is still reproducible. */
+  seed: z.number().int().min(0).max(2 ** 31 - 1).optional(),
+});
+
+/** Stable seed from the collection id — deterministic, and never Math.random(),
+ *  which would make "regenerate" mean "roll again" even when nothing changed. */
+function seedFrom(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+
+  // Generation is the most expensive thing a creator can ask for on this
+  // surface, and it writes up to `supply` rows.
+  const limit = rateLimit(`collections:generate:${user.id}`, {
+    max: 10,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!limit.ok) return rateLimited(limit.retryAfterMs);
+
+  let body: z.infer<typeof PostSchema>;
+  try {
+    body = PostSchema.parse(await req.json().catch(() => ({})));
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  const collection = await prisma.collection.findUnique({
+    where: { id },
+    select: { id: true, createdById: true, supply: true, name: true },
+  });
+  if (!collection) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (collection.createdById !== user.id) {
+    return NextResponse.json({ error: "NOT_YOURS" }, { status: 403 });
+  }
+
+  const layers = await prisma.traitLayer.findMany({
+    where: { collectionId: id },
+    orderBy: { zIndex: "asc" },
+    include: { values: true },
+  });
+  if (layers.length === 0) {
+    return NextResponse.json(
+      { error: "NO_LAYERS", message: "Add trait layers before generating." },
+      { status: 409 }
+    );
+  }
+
+  const spec: LayerSpec[] = layers.map((l) => ({
+    name: l.name,
+    zIndex: l.zIndex,
+    required: l.required,
+    values: l.values.map((v) => ({
+      name: v.name,
+      imageUrl: v.imageUrl,
+      weight: v.weight,
+    })),
+  }));
+
+  const seed = body.seed ?? seedFrom(id);
+  const result = generateCollection({ layers: spec, supply: collection.supply, seed });
+
+  if (!result.ok) {
+    // The engine's `detail` is written for a creator to act on ("these layers
+    // can make 144 unique pieces, but 10,000 were requested…"), so it is passed
+    // through rather than flattened into a generic failure.
+    return NextResponse.json(
+      {
+        error: result.reason,
+        message: result.detail,
+        maxCombinations: result.maxCombinations ?? null,
+      },
+      { status: 409 }
+    );
+  }
+
+  // Replace any previous run. This clears GeneratedItem rows for THIS
+  // collection only — the creator's own unminted draft output, regenerated on
+  // request. It is guarded below so it can never touch a collection whose
+  // pieces have been minted.
+  const minted = await prisma.mint.count({ where: { collectionId: id } });
+  if (minted > 0) {
+    return NextResponse.json(
+      {
+        error: "ALREADY_MINTED",
+        message: `${minted.toLocaleString()} pieces from this collection have already been minted. Regenerating would change the traits of art that is already on chain.`,
+      },
+      { status: 409 }
+    );
+  }
+
+  const rows = result.pieces.map((p) => ({
+    collectionId: id,
+    index: p.index,
+    traits: p.traits,
+    rarityScore: p.rarityScore,
+    rarityRank: p.rarityRank,
+  }));
+
+  await prisma.$transaction(async (tx) => {
+    await tx.generatedItem.deleteMany({ where: { collectionId: id } });
+    // Chunked: a single createMany of 10,000+ rows risks the parameter limit,
+    // and the whole thing is inside one transaction so a failure part-way
+    // cannot leave a half-generated collection.
+    const CHUNK = 1000;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      await tx.generatedItem.createMany({ data: rows.slice(i, i + CHUNK) });
+    }
+  }, { timeout: 120_000 });
+
+  return NextResponse.json({
+    ok: true,
+    generated: rows.length,
+    seed,
+    maxCombinations: result.maxCombinations,
+    // Stated rather than implied: assignment is done, art is not.
+    imagesRendered: false,
+    note: "Traits, rarity and ranking are generated. Item images are composited separately.",
+  });
+}
+
+export async function GET(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const { searchParams } = new URL(req.url);
+  const take = Math.min(Math.max(Number(searchParams.get("take") ?? 60), 1), 200);
+  const skip = Math.max(Number(searchParams.get("skip") ?? 0), 0);
+
+  const viewer = await getCurrentUser();
+  const [total, items] = await Promise.all([
+    prisma.generatedItem.count({ where: { collectionId: id } }),
+    prisma.generatedItem.findMany({
+      where: { collectionId: id },
+      // Rarest first — the ordering a preview grid is actually read in.
+      orderBy: { rarityRank: "asc" },
+      skip,
+      take,
+      select: {
+        index: true,
+        traits: true,
+        rarityScore: true,
+        rarityRank: true,
+        imageUrl: true,
+      },
+    }),
+  ]);
+
+  return NextResponse.json({
+    total,
+    skip,
+    take,
+    items: items.map((i) => ({
+      index: i.index,
+      traits: i.traits,
+      rarityRank: i.rarityRank,
+      rarityScore: Number(i.rarityScore.toFixed(4)),
+      imageUrl: i.imageUrl,
+    })),
+    signedIn: !!viewer,
+  });
+}

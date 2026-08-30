@@ -3501,6 +3501,8 @@ model Collection {
 
   collectionHearts CollectionHeart[]
   mints            Mint[]
+  traitLayers      TraitLayer[]
+  generatedItems   GeneratedItem[]
 
   @@index([chain, contractAddress])
   @@index([id, status])
@@ -3522,6 +3524,99 @@ model CollectionHeart {
 
   @@index([collectionId, createdAt])
   @@index([userId, createdAt])
+}
+
+/// One layer of a generative collection — Background, Body, Eyes, and so on.
+///
+/// Layers composite in `zIndex` order, lowest first, so Background sits at 0
+/// and an overlay accessory sits highest. The order is data, not convention:
+/// the generator and any future image compositor both read it, and a wrong
+/// z-index is the difference between a hat on a head and a hat behind it.
+model TraitLayer {
+  id           String     @id @default(cuid())
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  name   String
+  zIndex Int
+
+  /// When false the generator may leave this layer empty on a piece, which is
+  /// how "no accessory" becomes a legitimate — and often rare — outcome.
+  /// A required layer always contributes exactly one value.
+  required Boolean @default(true)
+
+  values TraitValue[]
+
+  createdAt DateTime @default(now())
+
+  /// One layer name per collection, and one z-index per collection: two layers
+  /// sharing a z-index composite in undefined order.
+  @@unique([collectionId, name])
+  @@unique([collectionId, zIndex])
+  @@index([collectionId, zIndex])
+}
+
+/// One option within a layer — "Blue Background", "Gold Chain".
+model TraitValue {
+  id      String     @id @default(cuid())
+  layerId String
+  layer   TraitLayer @relation(fields: [layerId], references: [id], onDelete: Cascade)
+
+  name     String
+  imageUrl String
+
+  /// RELATIVE selection weight, not a percentage. A value with weight 10 is
+  /// ten times as likely as one with weight 1, and the generator normalises
+  /// across whatever the layer happens to contain — so a creator can add a
+  /// value later without restating every other weight.
+  ///
+  /// Must be > 0: a zero-weight value can never be selected, and silently
+  /// carrying an unselectable option is worse than refusing it.
+  weight Int @default(1)
+
+  createdAt DateTime @default(now())
+
+  @@unique([layerId, name])
+  @@index([layerId])
+}
+
+/// One generated (not yet minted) piece.
+///
+/// ⚠️ DISTINCT FROM `Mint`, deliberately. This is the OUTPUT OF GENERATION —
+/// a trait assignment with a rarity score, existing before anything touches a
+/// chain. `Mint` is the catalog of what actually got minted. Collapsing them
+/// would mean either pretending generated art is minted, or losing the
+/// generation result the moment a mint fails.
+model GeneratedItem {
+  id           String     @id @default(cuid())
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  /// 0-based position in the collection.
+  index Int
+
+  /// The assignment: { layerName: valueName }. JSON because the layer set is
+  /// per-collection and cannot be columns.
+  traits Json
+
+  /// Sum over traits of (total items / items sharing that trait) — the
+  /// standard rarity score. Higher is rarer. Stored because it is expensive to
+  /// recompute across a 10k collection on every read.
+  rarityScore Float
+  /// 1 = rarest. Assigned after the whole collection is generated, since
+  /// rarity is only knowable once every piece exists.
+  rarityRank  Int
+
+  /// The composited image, once one has been rendered. NULL is the normal
+  /// state right after generation — assignment is instant, compositing 10k
+  /// images is a batch job.
+  imageUrl    String?
+  metadataUrl String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([collectionId, index])
+  @@index([collectionId, rarityRank])
 }
 
 /// A minted NFT — THE unified catalog, one row per item regardless of chain.
