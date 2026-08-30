@@ -606,7 +606,7 @@ function DefaultContent({ context }: { context: SharedLaunchRailContext }) {
         <ComparisonCard
           icon={<Flame size={14} className="text-green-300" />}
           title="Sigma Presale"
-          chips={["Creation fee applies", "Fixed graduation target", "10 / 21 / 69 split"]}
+          chips={["No creation fee", "Fixed graduation target", "10 / 21 / 69 split"]}
           blurb="Project-grade raise. Curve fills at its graduation target → 10% platform, 21% creator, 69% locked LP."
         />
       </div>

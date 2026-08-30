@@ -63,7 +63,7 @@ export interface LaunchPipelineInput {
   firstBuySol: number;
   /** Discriminator — fair launches go through this same pipeline,
    *  Sigma Presales go through the PUMP_MAX branch (no first buy,
-   *  3 SOL creation fee). PUMP_MAX is the on-chain enum value
+   *  no creation fee — create_launch charges nothing). PUMP_MAX is the enum value
    *  preserved across the frontend rebrand. */
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   /** Creator opted into Degen Mode. Persisted on the metadata row so

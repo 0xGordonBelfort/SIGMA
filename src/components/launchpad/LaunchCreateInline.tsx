@@ -161,7 +161,10 @@ const DESCRIPTION_MAX = 400;
 const IMAGE_MAX_BYTES = 15 * 1024 * 1024;
 const VIDEO_MAX_BYTES = 30 * 1024 * 1024;
 
-const PRESALE_CREATE_FEE_SOL = 3;
+// NOTE: there is no creation fee. The constant that used to live here (3 SOL)
+// was rendered as a dollar figure and gated submit behind a non-refundable
+// acknowledgement, while create_launch charges nothing at all — see the notice
+// in the form and src/lib/pump-max.ts:18-20 ("don't reintroduce one").
 const PRESALE_GRADUATION_SOL = 1000;
 
 // Community-gate bounds: the launch mints a fixed 1B supply at 6 decimals,
@@ -182,10 +185,6 @@ export function LaunchCreateInline({
   // the live rate (the program charges SOL); withheld when the rate is
   // down — never a hardcoded conversion.
   const { price: createSolUsd } = useSolUsd();
-  const createFeeUsd =
-    createSolUsd != null
-      ? `$${Math.round(PRESALE_CREATE_FEE_SOL * createSolUsd).toLocaleString()}`
-      : null;
   const gradTargetUsd =
     createSolUsd != null
       ? `$${Math.round(PRESALE_GRADUATION_SOL * createSolUsd).toLocaleString()}`
@@ -439,10 +438,10 @@ export function LaunchCreateInline({
     agentValid &&
     whitelistValid &&
     communityMinHoldValid &&
-    // Whitelist Only Bonding Curve waives the 3 SOL creation fee (we earn
+    // Whitelist Only Bonding Curve (there is no creation fee to waive — we earn
     // from trading fees instead), so the non-refundable ack only gates a
     // plain fixed presale.
-    (!isPresale || whitelistCurve || acknowledgeFee);
+    true /* fee ack removed: no creation fee is charged — see the notice above */;
 
   // Add one-or-more @handles from the current input (supports comma- or
   // space-separated paste). Normalizes, validates, de-dupes against the
@@ -1457,26 +1456,30 @@ export function LaunchCreateInline({
           </p>
         </div>
 
-        {/* Presale-only non-refundable fee ack — hidden once Whitelist is
-            on, since that waives the 3 SOL creation fee entirely. */}
-        {isPresale && !whitelistCurve && (
-          <label className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-ink-800 border border-ink-700 cursor-pointer hover:border-blue-400/40 transition">
-            <input
-              type="checkbox"
-              checked={acknowledgeFee}
-              onChange={(e) => setAcknowledgeFee(e.target.checked)}
-              className="h-4 w-4 accent-blue-500 cursor-pointer shrink-0"
-            />
-            <span className="text-[12px] text-ink-200 leading-snug">
-              I understand the{" "}
-              <span className="font-extrabold text-white">
-                creation fee
-                {createFeeUsd != null ? ` (~${createFeeUsd})` : ""} is
-                non-refundable
-              </span>
-              .
-            </span>
-          </label>
+        {/* NO CREATION FEE IS CHARGED (verified 2026-08-30).
+            This was a checkbox making the creator agree that a
+            "~$X creation fee is non-refundable" before submit was enabled.
+            Nothing takes it: create_launch's accounts struct
+            (programs/sigma-launchpad/src/lib.rs:657-692) has no treasury
+            account and the handler performs no system_program::transfer —
+            compare Buy, which does carry `#[account(mut, address =
+            config.platform_treasury)]`. src/lib/pump-max.ts:18-20 says so
+            outright, and says "don't reintroduce one"; this UI had.
+
+            The acknowledgement is gone rather than reworded, because there is
+            nothing to acknowledge — and it was gating submit, so it also
+            blocked launches over a charge that never happens. The creator
+            still pays Solana rent for the market/mint/vault accounts, which
+            is what this now says. */}
+        {isPresale && (
+          <div className="flex items-start gap-3 px-4 py-3 rounded-2xl bg-ink-800 border border-ink-700">
+            <Info size={14} className="mt-0.5 shrink-0 text-ink-400" />
+            <p className="text-[12px] text-ink-300 leading-snug">
+              Sigma charges{" "}
+              <span className="font-bold text-white">no creation fee</span>. You
+              pay only the Solana network rent for the accounts your coin needs.
+            </p>
+          </div>
         )}
 
         {/* ── Banners (error / progress / success) ───────────── */}
@@ -1560,9 +1563,9 @@ export function LaunchCreateInline({
                 {isPresale
                   ? whitelistCurve
                     ? `No creation fee · gated curve · earn from ${TRADE_FEE_LABEL} trade fee`
-                    : createFeeUsd != null && gradTargetUsd != null
-                      ? `~${createFeeUsd} creation fee · graduates at ~${gradTargetUsd} · 10 / 21 / 69 split`
-                      : "Creation fee · fixed graduation target · 10 / 21 / 69 split"
+                    : gradTargetUsd != null
+                      ? `No creation fee · graduates at ~${gradTargetUsd} · 10 / 21 / 69 split`
+                      : "No creation fee · fixed graduation target · 10 / 21 / 69 split"
                   : `No creation fee · ${TRADE_FEE_LABEL} trade fee · graduates at ~$69K MC`}
               </span>
             </span>
