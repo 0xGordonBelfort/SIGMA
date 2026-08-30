@@ -992,13 +992,17 @@ export function PostBountyModal({
                                   Token rewards keep their count as the
                                   headline — for those the count is the reward. */}
                               <div className="text-[13px] font-bold tabular-nums text-white">
+                                {/* Same tightening as the balance below: the
+                                    muted native amount is gone. A SOL split we
+                                    cannot price is withheld; a TOKEN split
+                                    keeps its count, because for a meme-coin
+                                    bounty the count IS the reward. */}
                                 {receipt.usd != null ? (
                                   <>
                                     ≈ ${(receipt.usd / receipt.winners).toLocaleString("en-US", { maximumFractionDigits: 2 })}
-                                    <span className="ml-1.5 font-mono font-normal text-ink-400">
-                                      {(receipt.amount / receipt.winners).toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
-                                    </span>
                                   </>
+                                ) : receipt.symbol === "SOL" ? (
+                                  <>—</>
                                 ) : (
                                   <>
                                     ≈ {(receipt.amount / receipt.winners).toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
@@ -1033,13 +1037,21 @@ export function PostBountyModal({
                               // entirely would be unhelpful, since it is what
                               // the wallet actually holds.
                               <span className={cn("font-mono text-[12px] tabular-nums", insufficient ? "font-bold text-rose-300" : "text-ink-400")}>
-                                {solUsd != null && receipt.symbol === "SOL" ? (
-                                  <>
-                                    ${(balance * solUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })}
-                                    <span className="ml-1.5 text-ink-500">
-                                      {balance.toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL
-                                    </span>
-                                  </>
+                                {/* NO NATIVE FIGURE, not even muted. The
+                                    previous version kept a small "3.5 SOL"
+                                    beside the dollars on the grounds that a
+                                    BALANCE is the one number where withholding
+                                    is unhelpful. The rule tightened: no raw
+                                    SOL reaches the eye on any surface, so the
+                                    dollar figure is the whole answer. A SOL
+                                    balance we cannot price is withheld rather
+                                    than shown natively. */}
+                                {receipt.symbol === "SOL" ? (
+                                  solUsd != null ? (
+                                    <>${(balance * solUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })}</>
+                                  ) : (
+                                    <>—</>
+                                  )
                                 ) : (
                                   <>
                                     {balance.toLocaleString("en-US", { maximumFractionDigits: 4 })} {receipt.symbol}
@@ -1053,7 +1065,11 @@ export function PostBountyModal({
 
                       {insufficient ? (
                         <p className="text-[11.5px] font-semibold text-rose-300">
-                          Your wallet balance looks short for this deposit{escrowParams?.mint ? "" : " (plus a small network fee)"}.
+                          {/* The "(plus a small network fee)" tail is gone:
+                              network cost is folded into the figure, and
+                              naming it separately is the line item the rule
+                              removes. */}
+                          Your wallet balance looks short for this deposit.
                         </p>
                       ) : null}
 

@@ -449,7 +449,17 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
         "Withdrawals are paused while an internal consistency check is investigated. Your funds are safe.",
       NO_WALLET_ON_CHAIN: "No Sigma wallet on that chain yet.",
       INSUFFICIENT_SOL_FOR_FEE:
-        "You need a small amount of SOL in this wallet to pay the network fee.",
+        // NAMES NO NATIVE TOKEN. The rule is that a user never learns they
+        // must acquire or hold one — so this no longer says "you need SOL".
+        //
+        // ⚠️ IT DOES NOT REMOVE THE REQUIREMENT. Without gas sponsorship the
+        // wallet genuinely cannot pay, and this branch still fires; wording it
+        // away would be a lie that leaves the user stuck with no explanation.
+        // What actually retires this branch is enabling sponsorship
+        // (NEXT_PUBLIC_SOLANA_SPONSOR / NEXT_PUBLIC_EVM_SPONSOR, both off —
+        // see src/lib/gas/policy.ts), after which the platform fronts the fee
+        // and recovers it inside the USD figure.
+        "This payment can't go through from this wallet right now. Nothing was charged — try again shortly, or contact support.",
       NO_SOLANA_WALLET:
         "Privy has not finished loading your Solana wallet. Wait a moment and try again, or sign out and back in.",
       INVALID_DESTINATION: "That does not look like a valid Solana address.",

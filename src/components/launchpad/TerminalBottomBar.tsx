@@ -335,8 +335,12 @@ export function TerminalBottomBar({
           />
           <span className="h-3 w-px bg-white/10" />
           <BottomStat label="24h Vol" value="$619.2M" />
-          <span className="h-3 w-px bg-white/10" />
-          <BottomStat label="Gas" value="0.002" />
+          {/* The "Gas 0.002" stat is gone. It was a hardcoded native figure
+              with no unit and no dollar value — a raw SOL amount presented as
+              a headline stat, which the USD rule forbids outright. There is no
+              USD equivalent to put here either: it was never computed from
+              anything, so replacing it with a converted figure would just be
+              inventing a different number. */}
           <span className="hidden h-3 w-px bg-white/10 xl:block" />
           <span className="hidden xl:inline">
             <BottomStat label="TPS" value="1,803" />

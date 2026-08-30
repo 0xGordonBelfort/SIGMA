@@ -28,7 +28,7 @@ import {
 } from "@/lib/diamonds/demoCohort";
 import { type DiamondItemVM } from "@/lib/collections/demoDiamonds";
 import { demoAuctions } from "@/lib/auctions/demo";
-import { auctionCurrencyGlyph, formatBid } from "@/lib/auctions/format";
+import { auctionCurrencyGlyph, formatBidUsd } from "@/lib/auctions/format";
 import type { AuctionVM } from "@/lib/auctions/types";
 import type { CollectionVM } from "@/lib/collections/types";
 import { MintingCueCard } from "./MintingCueCard";
@@ -133,6 +133,9 @@ function AuctionCueCard({
    *  the Auctions tab (the real board) instead. */
   onOpenAuctions?: () => void;
 }) {
+  // Own subscription rather than a prop: useSolUsd shares ONE module-level
+  // cache and one 60s refresh across every consumer, so N cards cost one fetch.
+  const { price: cardSolUsd } = useSolUsd();
   const t = a.tier ? TIERS[a.tier] : null;
   const media: React.CSSProperties = t
     ? { background: t.cardBg }
@@ -177,7 +180,15 @@ function AuctionCueCard({
           style={{ filter: "drop-shadow(0 1px 6px rgba(0,0,0,0.95))", textShadow: "0 0 10px rgba(74,222,128,0.4)" }}
           title="Current bid"
         >
-          {auctionCurrencyGlyph(a.currency)} {formatBid(a.currentBid, a.currency)}
+          {/* USD, never the native bid. This rendered "◎ 48.5" — a raw SOL
+              figure with the SOL glyph — on the live auctions rail, which the
+              rule forbids outright. formatBidUsd already existed beside
+              formatBid and withholds with an em-dash when the rate is down;
+              the rail was simply calling the wrong one. The glyph is kept only
+              for DIAMONDS, where ◆ denotes a platform unit rather than a
+              chain-native token. */}
+          {a.currency === "DIAMONDS" ? `${auctionCurrencyGlyph(a.currency)} ` : ""}
+          {formatBidUsd(a.currentBid, a.currency, cardSolUsd)}
           <span className="text-[8px] font-bold uppercase tracking-wider text-ink-400">bid</span>
         </span>
         {/* share kebab — bottom-right on hover */}

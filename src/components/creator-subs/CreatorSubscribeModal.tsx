@@ -280,7 +280,7 @@ export function CreatorSubscribeModal({
       // "You need ~0.0000 SOL" was the tell that it was being read as one.
       if (wallet.solBalance !== null && wallet.solBalance < solNeeded) {
         throw new Error(
-          "You need a small amount of SOL in your Sigma Wallet to cover network fees for this payment."
+          "This payment can't go through from this wallet right now. Nothing was charged — try again shortly, or contact support."
         );
       }
 

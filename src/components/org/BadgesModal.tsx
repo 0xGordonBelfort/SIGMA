@@ -649,7 +649,7 @@ export function BadgesModal({
           (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL
         ) {
           throw new Error(
-            "You need a small amount of SOL in your Sigma Wallet to cover network fees for this payment."
+            "This payment can't go through from this wallet right now. Nothing was charged — try again shortly, or contact support."
           );
         }
         tx.add(
@@ -662,7 +662,7 @@ export function BadgesModal({
         );
       } else if ((wallet.solBalance ?? 0) < USDC_FEE_FLOOR_SOL) {
         throw new Error(
-          "You need a small amount of SOL in your Sigma Wallet to pay the network fee."
+          "This payment can't go through from this wallet right now. Nothing was charged — try again shortly, or contact support."
         );
       }
       tx.add(
