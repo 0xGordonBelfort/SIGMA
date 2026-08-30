@@ -18,8 +18,8 @@
 // play-money debit under the demo market, real wallet SOL + cNFT delivery once the grid
 // is the on-chain one (isDiamondsOnchain()).
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { Gem, Search, Plus } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Gem, Search } from "lucide-react";
 import { DiamondBundleCard } from "./DiamondBundleCard";
 import { DiamondHero } from "./DiamondHero";
 import { DiamondBuyModal } from "./DiamondBuyModal";
@@ -81,6 +81,7 @@ export function DiamondsView({
   // auction detail's back link relies on this). Unknown/absent → the
   // default Diamonds tab, exactly as before.
   const searchParams = useSearchParams();
+  const router = useRouter();
   const tabParam = searchParams.get("tab");
   const [tab, setTab] = useState<DiamondTab>(
     tabParam === "market" || tabParam === "auctions" || tabParam === "vault"
@@ -94,13 +95,17 @@ export function DiamondsView({
   const [collectionOpen, setCollectionOpen] = useState(false);
 
   // Deep link from the left-nav Create menu: /diamonds?create=collection.
-  // Read once on mount — the param is intentionally NOT stripped here because
-  // this view does not own the router history the way LaunchpadPageLayout
-  // does; the modal simply closes and the stale param opens nothing further.
+  //
+  // The param IS stripped after it fires, matching LaunchpadPageLayout:829-830.
+  // Leaving it in the URL means the modal re-opens on any remount or back-nav
+  // to the same entry, and a refresh after dismissing it re-opens what the user
+  // just closed.
   const createParam = searchParams.get("create");
   useEffect(() => {
-    if (createParam === "collection") setCollectionOpen(true);
-  }, [createParam]);
+    if (createParam !== "collection") return;
+    setCollectionOpen(true);
+    router.replace("/diamonds", { scroll: false });
+  }, [createParam, router]);
   /** The persistent header-row search — filters the active tab's content
    *  (Collections landing, Diamonds browse grid, Auctions board). */
   const [globalSearch, setGlobalSearch] = useState("");

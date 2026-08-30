@@ -498,6 +498,35 @@ export function DiamondsMarketplaceLanding({
   // True while the rail is showing the DEMO_MODE seed rather than rows that
   // came back from /api/auctions — drives the "sample data" hint below.
   const [aRowsAreDemo, setARowsAreDemo] = useState(DEMO_MODE);
+
+  // REAL collections (GET /api/collections). Same shape and same rule as the
+  // auctions rail directly below: real rows win, the DEMO_MODE seed is only a
+  // fallback for a genuinely empty board.
+  //
+  // This closes the loop the create flow opened — a Collection row written by
+  // POST /api/collections had no reader anywhere, so a creator completed the
+  // modal, saw "is live", and their drop appeared on no surface in the app.
+  // The server VM is CollectionVM; the extra CohortCollectionVM metrics
+  // (floorSol / volume24hSol) are demo-only and simply absent on real rows,
+  // which the card already handles as optional.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/collections")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { collections?: CohortCollectionVM[] } | null) => {
+        if (cancelled || !d?.collections) return;
+        // The loader itself falls back to the demo cohort when the table is
+        // empty AND DEMO_MODE is on, so a non-empty payload is authoritative
+        // either way; `demo` on each row is what marks a sample.
+        if (d.collections.length > 0) setRows(d.collections);
+        else if (!DEMO_MODE) setRows([]);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     fetch("/api/auctions")

@@ -84,9 +84,12 @@ export function AuctionsView({
   const [creating, setCreating] = useState(false);
 
   // Nonce 0 is the initial render — never auto-open on mount.
+  // canCreate is checked here too: this is an escape hatch for the /diamonds
+  // toolbar menu, and without it that menu opened the create modal for users
+  // the in-board button (line ~265) correctly refuses.
   useEffect(() => {
-    if (createNonce > 0) setCreating(true);
-  }, [createNonce]);
+    if (createNonce > 0 && canCreate) setCreating(true);
+  }, [createNonce, canCreate]);
 
   function say(msg: string) {
     setFlash(msg);

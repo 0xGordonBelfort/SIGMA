@@ -37,7 +37,10 @@ const CreateSchema = z.object({
   description: z.string().trim().max(2000).optional(),
   bannerUrl: z.string().url().max(600).optional(),
   avatarUrl: z.string().url().max(600).optional(),
-  glyph: z.string().trim().max(8).default("◆"),
+  // .min(1) matters: a zod .default() only fires when the key is UNDEFINED, so
+  // an explicit "" would sail through and store an empty glyph — which is the
+  // card's fallback art when there is no banner.
+  glyph: z.string().trim().min(1).max(8).default("◆"),
   tier: z.enum(["gold", "blue", "green"]).nullable().default(null),
   currency: z.enum(["SOL", "DIAMONDS"]),
   mintPrice: z.number().nonnegative().finite().max(MAX_AMOUNT),

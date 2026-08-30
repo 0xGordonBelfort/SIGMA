@@ -1530,8 +1530,9 @@ export function LaunchCreateInline({
             {success.metadataFailed && (
               <div className="text-[11px] leading-relaxed text-amber-200">
                 Your coin is on chain and its transaction confirmed — but its
-                name, art and links didn&apos;t save. They&apos;ll be picked up
-                automatically; nothing needs re-creating.
+                name, art and links didn&apos;t save. Don&apos;t re-create it;
+                the coin exists. Send this mint to support to have the details
+                attached.
               </div>
             )}
             <div className="text-[10.5px] font-mono text-white/80 break-all">

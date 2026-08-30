@@ -618,7 +618,17 @@ export function PostBountyModal({
   // Scoped to SOL: a USDC or meme-coin bounty is denominated in its own units
   // and needs no rate, and gating those would block a flow the oracle has no
   // bearing on.
-  const priceReady = token.currency !== "SOL" || solUsd != null;
+  // Discriminate on receipt.symbol, NOT token.currency. In fund mode `token`
+  // is never derived from the bounty — it is initialised to SOL_OPTION and
+  // setToken is only wired to the step-2 picker, a step fund mode skips
+  // entirely — so token.currency is invariantly "SOL" there and this gate,
+  // whose comment claimed to be "scoped to SOL", actually applied to every
+  // currency. A poster funding a USDC or meme-coin bounty with the oracle down
+  // got a permanently disabled button for a rate that flow never needed.
+  // receipt.symbol is the same source amountLabel already uses for exactly
+  // this discrimination, and it is populated in both modes.
+  const priceReady =
+    receipt == null || receipt.symbol !== "SOL" || solUsd != null;
   const canFire =
     phase === "review" && confirmsOk && !!bountyId && !!escrowParams && priceReady;
 

@@ -65,6 +65,28 @@ export async function POST(req: Request) {
     return NextResponse.json({ wallets: [], unresolved: [] });
   }
 
+  // ⚠️ THIS ENDPOINT MAPS @handles TO WALLET ADDRESSES, so it must not become a
+  // general-purpose directory. requireUser alone would let any signed-in
+  // account bulk-resolve 200 handles per call and link real people to on-chain
+  // balances — an enumeration surface the app does not otherwise expose.
+  //
+  // The caller must therefore hold an unconsumed grinded mint, i.e. actually be
+  // mid-launch. That is cheap to check, cannot be forged (the pool marks
+  // claimedBy on hand-out), and is rate-limited above on top.
+  const claim = await prisma.grindedMint.findFirst({
+    where: { claimedBy: user.id },
+    select: { id: true },
+  });
+  if (!claim) {
+    return NextResponse.json(
+      {
+        error: "NOT_LAUNCHING",
+        message: "Start a launch before resolving a whitelist.",
+      },
+      { status: 403 }
+    );
+  }
+
   const users = await prisma.user.findMany({
     where: { username: { in: handles, mode: "insensitive" } },
     select: {

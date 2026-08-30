@@ -98,8 +98,11 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     id: "receive_like",
     category: "Engagement",
     label: "Receive a like",
+    // Derived like its three siblings. This was left at a literal 2 while
+    // points.ts pays POINTS.LIKE (=1) to the LIKER — the same drift the pass
+    // was meant to remove.
     description: "Your post gets a heart",
-    defaultValue: 2,
+    defaultValue: POINTS.LIKE,
     icon: <Sparkles size={13} />,
     wired: true,
   },

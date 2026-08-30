@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import {
   buildWhitelistProof,
   buildWhitelistRoot,
@@ -32,6 +33,20 @@ export async function GET(req: Request) {
   if (!mint || !wallet) {
     return NextResponse.json({ error: "MISSING_PARAMS" }, { status: 400 });
   }
+  // Shape-check both before touching the database. Unauthenticated by design
+  // (the gate must answer before a wallet signs in), which is exactly why it
+  // needs the same guards its sibling /whitelist/check has: without them any
+  // string reaches a findUnique and an unbounded caller can hammer a
+  // force-dynamic route that does two queries per hit.
+  const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  if (!BASE58.test(mint) || !BASE58.test(wallet)) {
+    return NextResponse.json({ error: "BAD_PARAMS" }, { status: 400 });
+  }
+  const limit = rateLimit(`whitelist:proof:${wallet}`, {
+    max: 120,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },

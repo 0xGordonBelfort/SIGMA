@@ -23,15 +23,17 @@ export type CreateLaunchCheck =
  * Confirm `signature` is a successful transaction that invoked the Sigma
  * launchpad program with `mint` among its accounts.
  *
- * Deliberately does NOT decode the instruction data to assert the discriminator
- * is create_launch specifically. The mint account is `init` in create_launch,
- * so a second transaction can never re-create the same mint — the combination
- * of "this signature succeeded", "it touched the Sigma program", and "this mint
- * is in its account list" is only satisfiable by that mint's creation, and the
- * mint itself is single-use (the grinded-mint pool nulls the secret on claim).
- * Decoding the discriminator from a parsed tx means matching against inner
- * instructions and base58 data blobs, which is more surface for a false
- * NEGATIVE — and a false negative here strands a launch that really happened.
+ * Deliberately does NOT decode the instruction discriminator. The check that
+ * carries the weight instead is that the MINT SIGNED: create_launch declares
+ * the mint `init`, so only its creation transaction can carry that signature,
+ * and the secret exists once (the grinded pool nulls it on claim). Combined
+ * with "the transaction succeeded" and "the Sigma program was invoked", that is
+ * only satisfiable by this mint's create_launch.
+ *
+ * Decoding the discriminator from a parsed transaction means matching base58
+ * data blobs across top-level and inner instructions, which is more surface for
+ * a false NEGATIVE — and a false negative here strands a launch that really
+ * happened, which is the worse direction to fail in.
  */
 export async function verifyCreateLaunch(opts: {
   signature: string;
@@ -74,18 +76,37 @@ export async function verifyCreateLaunch(opts: {
 
   const keys = tx.transaction.message.accountKeys;
 
-  const touchesMint = keys.some((k) => k.pubkey.equals(mintKey));
-  if (!touchesMint) return { ok: false, reason: "MINT_NOT_IN_TX" };
+  // THE MINT MUST HAVE SIGNED. This is the load-bearing check, and it is much
+  // stronger than "the mint appears in the account list": create_launch
+  // declares the mint `init` (lib.rs:670-677), so the transaction that creates
+  // it MUST carry the mint's own signature. Merely being referenced proves
+  // nothing — any buy, sell or unrelated transaction references a mint.
+  //
+  // Signing as the mint requires its secret key, which exists in exactly one
+  // place: the pre-ground pool, which hands it out once and nulls the column
+  // on claim (api/mint/grinded/route.ts:90-104). So a signature that satisfies
+  // this could only have come from that mint's creation.
+  const mintSigned = keys.some(
+    (k) => k.signer && k.pubkey.equals(mintKey)
+  );
+  if (!mintSigned) return { ok: false, reason: "MINT_DID_NOT_SIGN" };
 
+  // And the Sigma program must actually be INVOKED, not merely listed. A
+  // top-level instruction's programIdIndex resolves through accountKeys, so
+  // checking membership alone would pass for a transaction that names the
+  // program as a read-only account without ever calling it.
   const programKey = SIGMA_PROGRAM_ID;
+  const topLevel = tx.transaction.message.instructions ?? [];
   const invokesProgram =
-    keys.some((k) => k.pubkey.equals(programKey)) ||
+    topLevel.some(
+      (i) => "programId" in i && i.programId.equals(programKey)
+    ) ||
     (tx.meta?.innerInstructions ?? []).some((g) =>
       g.instructions.some(
         (i) => "programId" in i && i.programId.equals(programKey)
       )
     );
-  if (!invokesProgram) return { ok: false, reason: "PROGRAM_NOT_IN_TX" };
+  if (!invokesProgram) return { ok: false, reason: "PROGRAM_NOT_INVOKED" };
 
   // The fee payer is the creator: create_launch's `creator` is a mut Signer and
   // pays the rent for market/mint/vault_token.

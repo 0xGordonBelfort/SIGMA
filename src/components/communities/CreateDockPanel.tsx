@@ -229,7 +229,13 @@ export function FratCreateForm({
       setSubmitError(
         data?.error === "PAYOUTS_NEEDS_3_VERIFIED"
           ? `Payouts need ${PAYOUT_MIN_VERIFIED} Verified members registered.`
-          : "Couldn't create the frat — try again."
+          : // The route now 403s this when "Subscribers only" is on but the
+            // founder has no subscription product. Without its own branch the
+            // generic "try again" would send them round a loop that can never
+            // succeed, since retrying changes nothing.
+            data?.error === "CREATOR_SUBS_NOT_ENABLED"
+            ? "Turn on creator subscriptions in Settings before making this frat subscribers-only."
+            : "Couldn't create the frat — try again."
       );
     } catch {
       setSubmitError("Couldn't create the frat — check your connection.");

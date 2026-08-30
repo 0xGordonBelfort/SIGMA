@@ -267,11 +267,17 @@ export function CreateCollectionModal({
           {phase === "done" ? (
             <div className="flex flex-col items-center gap-3 py-6 text-center">
               <CheckCircle2 size={34} className="text-green-400" />
-              <p className="text-[15px] font-bold text-white">{name.trim()} is live</p>
+              <p className="text-[15px] font-bold text-white">
+                {name.trim()}{" "}
+                {startsInMins === 0 ? "is live" : "is scheduled"}
+              </p>
               <p className="max-w-[38ch] text-[13px] leading-relaxed text-ink-300">
+                {startsInMins === 0
+                  ? "The collection is on the board and open for mints."
+                  : "The collection is on the board. Minting opens at the time you set."}
                 {doneOnchain
-                  ? "The collection is on the board and its on-chain record is being created."
-                  : "The collection is on the board and open for mints. It has no on-chain record yet — on-chain collections are behind a feature flag that is currently off."}
+                  ? " Its on-chain record is being created."
+                  : " It has no on-chain record yet — on-chain collections are behind a feature flag that is currently off."}
               </p>
               {doneSlug && (
                 <code className="rounded-lg bg-ink-900 px-2.5 py-1 font-mono text-[11px] text-ink-300">

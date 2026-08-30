@@ -86,6 +86,32 @@ async function runResolve() {
   }
 
   let skippedNoPrice = 0;
+  let expired = 0;
+
+  // Retire a callout we cannot price once its resolve window has elapsed.
+  //
+  // Without this, an unpriceable row (a MARKET call, a zero baseline, a token
+  // the indexer has no cap for) is skipped forever while staying status OPEN.
+  // The query is `where status OPEN, orderBy createdAt asc, take 500`, so those
+  // permanent skips accumulate at the FRONT of the queue and eventually fill
+  // the whole page — starving every newer callout of a resolve pass. Marking
+  // them RESOLVED at the same deadline a priced callout would hit keeps the
+  // window bounded. No reward is written: they never earned one.
+  async function retireIfExpired(
+    c: { id: string; lastMultipleAwarded: number },
+    calledAtMs: number
+  ): Promise<boolean> {
+    if (Date.now() - calledAtMs < CALLOUT_RESOLVE_WINDOW_MS) return false;
+    const done = await prisma.callout.updateMany({
+      where: {
+        id: c.id,
+        status: "OPEN",
+        lastMultipleAwarded: c.lastMultipleAwarded,
+      },
+      data: { status: "RESOLVED", resolvedAt: new Date() },
+    });
+    return done.count > 0;
+  }
 
   let awardedRows = 0;
   let pointsAwarded = 0;
@@ -106,6 +132,7 @@ async function runResolve() {
         // rather than resolved on a number that does not apply.
         if (c.subjectKind !== "TOKEN") {
           skippedNoPrice++;
+          if (await retireIfExpired(c, calledAtMs)) expired++;
           continue;
         }
         const baseline = c.calledAtMarketCapUsd;
@@ -115,15 +142,25 @@ async function runResolve() {
         // row is skipped rather than awarded.
         if (!baseline || baseline <= 0 || current == null) {
           skippedNoPrice++;
+          if (await retireIfExpired(c, calledAtMs)) expired++;
           continue;
         }
         multiple = current / baseline;
       }
 
-      // Floor to the whole multiple, and never below 1 — a call that went DOWN
-      // is a 1× for reward purposes (the watermark only ever advances), which
-      // is what calloutRewardDelta already assumes.
-      const m = Math.max(1, Math.floor(multiple));
+      // Floor to the whole multiple, never below 1, and NEVER ABOVE
+      // CALLOUT_MAX_MULTIPLE. The cap matters more on real prices than it did
+      // on the simulated curve: simulateCalloutMultiple was itself capped at
+      // 50× (callouts.ts:80-81), so the old path could not exceed it, whereas
+      // current/baseline is unbounded — a token that genuinely 1000×'d, or one
+      // whose recorded baseline was a near-zero cap, would mint
+      // calloutRewardDelta all the way up with nothing to stop it.
+      // CALLOUT_MAX_MULTIPLE was already the resolve trigger below; it is now
+      // also the award ceiling, which is what "max multiple" always implied.
+      const m = Math.min(
+        CALLOUT_MAX_MULTIPLE,
+        Math.max(1, Math.floor(multiple))
+      );
 
       const updates: {
         lastMultipleAwarded?: number;
@@ -221,6 +258,9 @@ async function runResolve() {
     // missing baseline, or a token the indexer has no current cap for). A
     // silent skip reads as "everything was covered".
     skippedNoPrice,
+    // Unpriceable rows retired at their window deadline so they stop
+    // occupying the OPEN queue. Reported, not silent.
+    expired,
     priceSource: DEMO_MODE ? "SIMULATED_DEMO_CURVE" : "INDEXED_MARKET_CAP",
   });
 }

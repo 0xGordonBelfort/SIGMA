@@ -245,7 +245,10 @@ export async function runFairLaunchPipeline(
   }
 
   onStep?.("signing-tx");
-  let result;
+  // Typed rather than inferred: postMetadataOnce below closes over it, and an
+  // implicit `any` from a `let` with no initialiser breaks that closure's
+  // inference (TS7034).
+  let result: { signature: string; mint: string };
   try {
     if (input.kind === "FAIR_LAUNCH") {
       result = await sigma.createFairLaunch(mintKeypair, input.firstBuySol);
@@ -279,15 +282,46 @@ export async function runFairLaunchPipeline(
   // re-reads the Market PDA before persisting, and /api/dex/boosts reads the
   // payment off chain and prices it server-side.
   //
-  // The failure direction is now strictly better. Before: a DB row with no
-  // token, which nothing reconciles. After: a token with no DB row — and the
-  // indexer's MarketCreated handler already writes exactly that row, so the
-  // launch self-heals instead of stranding. `metadataFailed` is surfaced to
-  // the caller so the UI can say the coin exists and its details will follow,
-  // rather than reporting a create failure for a launch that succeeded.
+  // The failure direction is better but NOT self-healing, and the earlier
+  // version of this comment overstated it. scripts/sigma-indexer.ts does write
+  // a row from MarketCreated — but a PLACEHOLDER one (name "Token xxxxxxxx",
+  // ticker "TOKEN", no createdById, no whitelist entries, whitelistBondingCurve
+  // left false) and that script is a hand-run sidecar in none of vercel.json's
+  // crons. So a lost metadata POST loses the name, art, links AND — for a
+  // whitelist presale — the leaf set every buyer's proof is built from.
+  // Hence the retry below, and hence the banner says to contact support rather
+  // than claiming the details arrive on their own.
+  //
+  // RETRIED, following the in-repo template (src/lib/escrow/mirrorBet.ts:74-105,
+  // which retries 3× with backoff after ITS on-chain leg lands). The stakes are
+  // higher here than a missing display row: for a WHITELIST presale the
+  // LaunchWhitelistEntry rows are written by this POST, and
+  // /api/launchpad/whitelist/proof builds every buyer's proof from them. Lose
+  // this write and the market has a whitelist_root on chain that nobody can
+  // produce a proof against — an unbuyable launch, not merely an unlabelled one.
   let metadataFailed: string | null = null;
-  try {
-    onStep?.("writing-metadata");
+  const META_ATTEMPTS = 3;
+  const META_BACKOFF_MS = 1200;
+  for (let attempt = 0; attempt < META_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, META_BACKOFF_MS * attempt));
+    }
+    try {
+      onStep?.("writing-metadata");
+      await postMetadataOnce();
+      metadataFailed = null;
+      break;
+    } catch (e) {
+      metadataFailed =
+        e instanceof PipelineError ? e.message : (e as Error).message;
+      // A 4xx is a rejection, not a blip — retrying sends the identical body
+      // and gets the identical answer. Only a transport/5xx failure is worth
+      // another attempt.
+      if (e instanceof PipelineError && e.code.startsWith("HTTP_4")) break;
+    }
+  }
+
+  async function postMetadataOnce() {
     await postMetadata({
       mint: mintPubkey.toBase58(),
       kind: input.kind,
@@ -313,13 +347,11 @@ export async function runFairLaunchPipeline(
       whitelistWallets,
       whitelistRoot: whitelistRoot ? toHex(whitelistRoot) : null,
     });
-  } catch (e) {
-    // Deliberately NOT rethrown: the coin is on chain and the user's money has
-    // moved. Throwing here would report a failed launch that actually
-    // succeeded, and the retry it invites cannot re-create an `init`ed mint.
-    metadataFailed =
-      e instanceof PipelineError ? e.message : (e as Error).message;
   }
+  // A surviving failure is deliberately NOT rethrown: the coin is on chain and
+  // the user's money has moved. Throwing would report a failed launch that
+  // actually succeeded, and the retry it invites cannot re-create an `init`ed
+  // mint. It is surfaced as `metadataFailed` instead.
 
   onStep?.("complete");
   return {
@@ -447,13 +479,52 @@ interface MetadataPayload {
   launchTimerHours?: number;
 }
 
+/** The EXACT wire shape POST /api/launchpad/metadata reads.
+ *
+ *  Every key is REQUIRED here (optionality is expressed with `| undefined`)
+ *  so the body literal below must mention all of them. That is the point:
+ *  three fields were once added to MetadataPayload and to the call site but
+ *  not to the literal, and they were silently dropped — a literal with fewer
+ *  keys than its typed parameter is still assignable, so tsc said nothing.
+ *  With this type annotated on the literal, omitting a field is a build error. */
+interface MetadataWire {
+  mint: string;
+  kind: "FAIR_LAUNCH" | "PUMP_MAX";
+  name: string;
+  ticker: string;
+  tagline: string;
+  description: string | undefined;
+  imageUrl: string | undefined;
+  imageMediaType: LaunchMediaType | undefined;
+  bannerUrl: string | undefined;
+  bannerMediaType: LaunchMediaType | undefined;
+  twitterUrl: string | undefined;
+  telegramUrl: string | undefined;
+  websiteUrl: string | undefined;
+  degenMode: boolean | undefined;
+  tokenizedAgent: boolean | undefined;
+  cashback: boolean | undefined;
+  pairUsdc: boolean | undefined;
+  bigRedButton: boolean | undefined;
+  goldenHour: boolean | undefined;
+  bigRedMode: string | undefined;
+  bigRedTargetMcapUsd: number | undefined;
+  whitelistBondingCurve: boolean | undefined;
+  whitelistHandles: string[] | undefined;
+  customGraduationAt: string | undefined;
+  agentName: string | undefined;
+  agentPersonality: string | undefined;
+  agentSkills: string | undefined;
+  agentRevenueSharePct: number | undefined;
+  communityMinHoldRaw: string | undefined;
+  launchTimerHours: number | undefined;
+  createTxSig: string | undefined;
+  whitelistWallets: { handle: string; wallet: string }[] | undefined;
+  whitelistRoot: string | undefined;
+}
+
 async function postMetadata(payload: MetadataPayload): Promise<void> {
-  let res: Response;
-  try {
-    res = await fetch("/api/launchpad/metadata", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+  const wire: MetadataWire = {
         mint: payload.mint,
         kind: payload.kind,
         name: payload.name,
@@ -484,7 +555,28 @@ async function postMetadata(payload: MetadataPayload): Promise<void> {
         agentRevenueSharePct: payload.agent?.revenueSharePct,
         communityMinHoldRaw: payload.communityMinHoldRaw,
         launchTimerHours: payload.launchTimerHours,
-      }),
+        // THESE WERE MISSING. MetadataPayload declared createTxSig /
+        // whitelistWallets / whitelistRoot and the call site passed all three,
+        // but this literal enumerates the body field by field and did not
+        // include them — so they were dropped before the fetch and the route
+        // never saw a signature. tsc cannot catch it: a literal with FEWER
+        // keys than the typed parameter is still assignable.
+        //
+        // The effect was that chain-first verification silently did nothing
+        // (chainVerified always false → every row still PENDING) and the
+        // frozen whitelist set was never persisted. Adding a field to the type
+        // and the caller is not enough here; this serializer is the third site.
+    createTxSig: payload.createTxSig,
+    whitelistWallets: payload.whitelistWallets,
+    whitelistRoot: payload.whitelistRoot ?? undefined,
+  };
+
+  let res: Response;
+  try {
+    res = await fetch("/api/launchpad/metadata", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(wire),
     });
   } catch (e) {
     throw new PipelineError({

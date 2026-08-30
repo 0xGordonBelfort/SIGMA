@@ -79,17 +79,39 @@ type Row = {
   };
 };
 
-/** The VM carries ONE clock. Which column feeds it depends on the state:
- *  UPCOMING counts down to the mint opening, LIVE to the mint closing, and a
- *  SOLD_OUT drop has no clock left to run. */
-function clockFor(r: Row): string | null {
-  if (r.status === "UPCOMING") return r.mintStartsAt?.toISOString() ?? null;
-  if (r.status === "LIVE") return r.mintEndsAt?.toISOString() ?? null;
+/** The status a viewer should SEE, derived rather than read.
+ *
+ *  Collection.status is written once at create and no code path ever
+ *  transitions it — there is no cron, no mint handler, nothing. Trusting the
+ *  column would leave a drop reading "UPCOMING" forever after its window
+ *  opened, and "LIVE" forever after it closed or sold out.
+ *
+ *  Deriving it here makes the board correct without a scheduler. The column is
+ *  kept as the creator's declared intent; this is the effective state, and the
+ *  two only disagree because time passed.
+ *
+ *  SOLD_OUT wins over the clock: a drop that minted out is sold out even if
+ *  its window is still open. */
+function effectiveStatus(r: Row): CollectionVM["status"] {
+  if (r.minted >= r.supply) return "SOLD_OUT";
+  const now = Date.now();
+  if (r.mintStartsAt && now < r.mintStartsAt.getTime()) return "UPCOMING";
+  if (r.mintEndsAt && now >= r.mintEndsAt.getTime()) return "SOLD_OUT";
+  return "LIVE";
+}
+
+/** The VM carries ONE clock, driven by the EFFECTIVE status: UPCOMING counts
+ *  down to the mint opening, LIVE to the mint closing, SOLD_OUT has no clock
+ *  left to run. */
+function clockFor(r: Row, status: CollectionVM["status"]): string | null {
+  if (status === "UPCOMING") return r.mintStartsAt?.toISOString() ?? null;
+  if (status === "LIVE") return r.mintEndsAt?.toISOString() ?? null;
   return null;
 }
 
 function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null): CollectionVM {
   const currency = r.currency as CollectionCurrency;
+  const derived = effectiveStatus(r);
   return {
     id: r.id,
     slug: r.slug,
@@ -103,8 +125,8 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
     mintPrice: toDisplay(r.mintPrice, currency),
     supply: r.supply,
     minted: r.minted,
-    status: r.status as CollectionVM["status"],
-    clockIso: clockFor(r),
+    status: derived,
+    clockIso: clockFor(r, derived),
     hearts: r.hearts,
     diamonds: r.diamonds,
     // Operator-set curation check. The create route never accepts it from the
@@ -127,9 +149,15 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
 async function fetchRows(): Promise<Row[]> {
   return (await prisma.collection.findMany({
     // SOLD_OUT stays on the board — a sold-out drop is still a real listing
-    // and the card has a pill for it. Order: live drops first, then upcoming,
-    // then sold out, newest within each.
-    orderBy: [{ status: "asc" }, { createdAt: "desc" }],
+    // and the card has a pill for it.
+    //
+    // Ordered by createdAt ONLY. `status: "asc"` looked like "live first" but
+    // Postgres sorts an enum by DECLARATION order, and this one is declared
+    // (UPCOMING, LIVE, SOLD_OUT) — so it actually put unreleased drops above
+    // live ones. Ranking by status needs an explicit expression, not a lucky
+    // enum order; newest-first is the honest ordering until the board asks
+    // for something else.
+    orderBy: [{ createdAt: "desc" }],
     take: 60,
     select: COLLECTION_SELECT,
   })) as Row[];
