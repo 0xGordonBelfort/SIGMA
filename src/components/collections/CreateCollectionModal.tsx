@@ -76,6 +76,15 @@ const STARTS = [
 
 // Mirrors the server's MAX_SUPPLY. Kept in sync deliberately: a client that
 // allows more than the route does produces a 400 the user cannot act on.
+// Labels ONLY. A chain name is allowed in a picker, which is the user choosing
+// where their contract lives — it is never allowed in a price, a balance or a
+// headline, which is where the USD rule applies.
+const CHAIN_LABEL: Record<"ETHEREUM" | "ROBINHOOD" | "SOLANA", string> = {
+  SOLANA: "Solana",
+  ETHEREUM: "Ethereum",
+  ROBINHOOD: "Robinhood",
+};
+
 const MAX_SUPPLY = 100_000;
 const NAME_MAX = 48;
 const SYMBOL_MAX = 10;
@@ -105,6 +114,9 @@ export function CreateCollectionModal({
   const [price, setPrice] = useState("");
   const [supply, setSupply] = useState("");
   const [compressed, setCompressed] = useState(true);
+  /** null = a DB-only collection with no contract. The default, because that
+   *  is the only kind this deployment can currently create end to end. */
+  const [chain, setChain] = useState<"ETHEREUM" | "ROBINHOOD" | "SOLANA" | null>(null);
   const [startsInMins, setStartsInMins] = useState(0);
   const [durationMins, setDurationMins] = useState(7 * 24 * 60);
 
@@ -195,8 +207,13 @@ export function CreateCollectionModal({
           glyph,
           tier,
           currency,
-          // Native units — the server converts to base units. Settlement
-          // asset unchanged; only the INPUT was denominated in dollars.
+          chain: chain ?? undefined,
+          // THE price, in whole USD — chain-agnostic and authoritative.
+          // Under the USD-denominated rule the price is not a native amount
+          // that happens to be shown in dollars; it IS dollars, and the chain
+          // is a settlement detail. `mintPrice` below is sent only so legacy
+          // readers of the lamports column keep working.
+          priceUsd: isSol ? priceNum || 0 : undefined,
           mintPrice: nativePrice,
           supply: supplyNum,
           compressed,
@@ -394,7 +411,7 @@ export function CreateCollectionModal({
                   {!priceReady
                     ? "Live price unavailable — pricing is paused."
                     : isSol
-                      ? "Settles in SOL at the live rate. Leave blank for a free mint."
+                      ? "The price minters pay. Network costs are included — they never pay them separately. Leave blank for a free mint."
                       : "Leave blank for a free mint."}
                 </p>
               </div>
@@ -419,6 +436,29 @@ export function CreateCollectionModal({
                   Compressed items (cNFT)
                 </span>
               </label>
+              <div>
+                <label className={LABEL}>Chain</label>
+                <div className="flex flex-wrap gap-2">
+                  {([null, "SOLANA", "ETHEREUM", "ROBINHOOD"] as const).map((c) => (
+                    <button
+                      key={c ?? "none"} type="button" onClick={() => setChain(c)}
+                      className={cn(
+                        "h-9 rounded-xl border px-3 text-[12px] font-bold transition-colors",
+                        chain === c
+                          ? "border-green-400/60 bg-green-400/10 text-green-300"
+                          : "border-ink-700 bg-ink-900 text-ink-400 hover:text-white"
+                      )}
+                    >
+                      {c === null ? "No chain" : CHAIN_LABEL[c]}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-[11px] text-ink-500">
+                  {chain === null
+                    ? "The collection lives on Sigma with no contract. You can add one later."
+                    : "Minting isn't wired for any chain yet — creating with a chain will be refused until a contract is deployed."}
+                </p>
+              </div>
               <div>
                 <label className={LABEL}>Opens</label>
                 <div className="flex flex-wrap gap-2">
@@ -462,12 +502,14 @@ export function CreateCollectionModal({
                 <Row label="Collection" value={name.trim()} />
                 <Row label="Symbol" value={symbol.trim().toUpperCase()} />
                 <Row label="Mint price" value={priceLabel} />
-                {isSol && priceNum > 0 && priceReady && (
-                  <Row
-                    label="Settles as"
-                    muted
-                    value={`${nativePrice.toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL`}
-                  />
+                {/* The "Settles as N SOL" row is gone. It was correct when the
+                    price was a lamports amount shown in dollars; it is wrong
+                    now that the price IS dollars and the settlement asset
+                    depends on the chain — and under the platform rule a native
+                    figure has no business on a receipt at all. What a minter
+                    pays is the USD line above, network cost included. */}
+                {chain !== null && (
+                  <Row label="Chain" muted value={CHAIN_LABEL[chain]} />
                 )}
                 <Row label="Supply" value={supplyNum.toLocaleString()} />
                 <Row label="Items" value={compressed ? "Compressed (cNFT)" : "Classic"} />

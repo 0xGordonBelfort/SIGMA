@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { getCollections, toRawUnits } from "@/lib/collections/getCollections";
 import { COLLECTIONS_ONCHAIN } from "@/lib/collections/onchainConfig";
+import type { MintChain } from "@/lib/mint/chains";
+import { adapterFor } from "@/lib/mint/adapter";
 import type { CollectionCurrency } from "@/lib/collections/types";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +46,16 @@ const CreateSchema = z.object({
   tier: z.enum(["gold", "blue", "green"]).nullable().default(null),
   currency: z.enum(["SOL", "DIAMONDS"]),
   mintPrice: z.number().nonnegative().finite().max(MAX_AMOUNT),
+  /** Which chain the collection's contract lives on. Optional: omitted means
+   *  a DB-only collection, which is what every collection was before
+   *  multi-chain minting and remains a valid thing to create. */
+  chain: z.enum(["ETHEREUM", "ROBINHOOD", "SOLANA"]).optional(),
+  /** THE price, in whole USD. Chain-agnostic and authoritative — stored as
+   *  micro-USD. When present, `currency`/`mintPrice` are not used for pricing.
+   *
+   *  This is the field a USD-denominated product should be sending. The
+   *  lamports pair is kept only so pre-existing callers keep working. */
+  priceUsd: z.number().nonnegative().finite().max(MAX_AMOUNT).optional(),
   supply: z.number().int().positive().max(MAX_SUPPLY),
   compressed: z.boolean().default(true),
   /** Minutes from now until the mint opens. 0 = open immediately (LIVE). */
@@ -99,6 +111,24 @@ export async function POST(req: Request) {
     );
   }
 
+  // A chain we cannot act on is refused at CREATE rather than discovered at
+  // mint time. The create flow should not offer one either (it reads the same
+  // readiness), but a direct API caller can still ask, and letting the row
+  // through would produce a collection whose mint button can never work.
+  //
+  // NOTE this is why every chained create currently 409s: no adapter is wired
+  // (no contract source, no funded deployer). Omit `chain` for a DB-only
+  // collection, which is unaffected.
+  if (body.chain) {
+    const ready = adapterFor(body.chain as MintChain).readiness();
+    if (!ready.ready) {
+      return NextResponse.json(
+        { error: "CHAIN_NOT_READY", chain: body.chain, message: ready.reason },
+        { status: 409 }
+      );
+    }
+  }
+
   const limit = rateLimit(`collections:create:${user.id}`, {
     max: 10,
     windowMs: 10 * 60 * 1000,
@@ -132,6 +162,13 @@ export async function POST(req: Request) {
           tier: body.tier,
           currency,
           mintPrice: mintPriceRaw,
+          // Whole USD → micro-USD. Authoritative when present; the lamports
+          // column above stays for legacy readers.
+          mintPriceMicroUsd:
+            body.priceUsd != null
+              ? BigInt(Math.round(body.priceUsd * 1_000_000))
+              : null,
+          chain: (body.chain as MintChain | undefined) ?? null,
           supply: body.supply,
           minted: 0,
           status,
