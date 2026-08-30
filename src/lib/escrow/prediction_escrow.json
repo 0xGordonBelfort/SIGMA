@@ -268,12 +268,20 @@
     {
       "name": "close_market",
       "docs": [
-        "Authority-only janitor: after the long claim grace, sweep any residual",
-        "dust (floor remainders + unclaimed stakes) to the platform wallet and",
-        "close the Market PDA, reclaiming rent. Closing makes remaining Positions",
-        "unclaimable — only callable past CLAIM_GRACE_SECS so winners have had",
-        "ample time. For USDC, the caller must also close the vault token account",
-        "in the same tx (see CloseMarket notes).",
+        "Authority-only janitor: after the long claim grace, sweep whatever SOL is",
+        "left on the Market PDA to the platform wallet and close it, reclaiming",
+        "rent. Read that literally — it is NOT only floor dust: for a SOL market",
+        "the PDA's lamports ARE the pot, so an unclaimed WINNER's entire payout is",
+        "forfeited to the platform along with the remainders. Closing makes",
+        "remaining Positions unclaimable — only callable past CLAIM_GRACE_SECS",
+        "(90 days) so winners have had ample time.",
+        "",
+        "SOL ONLY. A USDC market is REFUSED (UsdcVaultWouldStrand): closing the",
+        "Market PDA destroys the vault's signing authority, so any USDC still in",
+        "it would be unreachable forever. This line previously said the caller",
+        "\"must also close the vault token account in the same tx\" — CloseMarket",
+        "has no vault, token-program or platform-token account to do that with,",
+        "so the instruction could not honour its own instruction.",
         "",
         "NOTE (auditor): confirm the product wants forfeiture of unclaimed winnings",
         "vs. an indefinitely-open claim. This is the only path that touches funds",
@@ -353,8 +361,13 @@
     {
       "name": "create_market",
       "docs": [
-        "Create a market. `duration_secs` in [5min, 24h]; betting closes a small",
-        "buffer before `resolves_at`. A flat SOL create fee → platform wallet."
+        "Create a market. `duration_secs` in [MIN_DURATION_SECS, MAX_DURATION_SECS]",
+        "= [5 min, 7 days] (constants.rs); betting closes a small buffer before",
+        "`resolves_at`. A flat SOL create fee → platform wallet.",
+        "⚠️ SOURCE bound only. The build currently DEPLOYED still enforces the old",
+        "24h cap, so the app clamps to DEPLOYED_MAX_DURATION_SEC = 86_400",
+        "(src/lib/predictions/duration.ts) until this program is redeployed —",
+        "raise that constant only together with the redeploy."
       ],
       "discriminator": [
         103,
@@ -511,6 +524,87 @@
           "name": "payer",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "program_data",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  241,
+                  122,
+                  200,
+                  24,
+                  73,
+                  53,
+                  122,
+                  36,
+                  76,
+                  32,
+                  30,
+                  169,
+                  2,
+                  58,
+                  144,
+                  15,
+                  211,
+                  214,
+                  181,
+                  18,
+                  54,
+                  50,
+                  145,
+                  116,
+                  243,
+                  46,
+                  47,
+                  108,
+                  117,
+                  209,
+                  180,
+                  228
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                2,
+                168,
+                246,
+                145,
+                78,
+                136,
+                161,
+                176,
+                226,
+                16,
+                21,
+                62,
+                247,
+                99,
+                174,
+                43,
+                0,
+                194,
+                185,
+                61,
+                22,
+                193,
+                36,
+                210,
+                192,
+                83,
+                122,
+                16,
+                4,
+                128,
+                0,
+                0
+              ]
+            }
+          }
         },
         {
           "name": "system_program",
@@ -1080,7 +1174,7 @@
     {
       "code": 6002,
       "name": "InvalidDuration",
-      "msg": "Duration must be between 5 minutes and 24 hours"
+      "msg": "Duration must be between 5 minutes and 7 days"
     },
     {
       "code": 6003,
@@ -1186,6 +1280,11 @@
       "code": 6023,
       "name": "NotCloseable",
       "msg": "Market not eligible to close yet"
+    },
+    {
+      "code": 6024,
+      "name": "UsdcVaultWouldStrand",
+      "msg": "USDC markets cannot be closed until the vault is drained by a vault-aware close instruction"
     }
   ],
   "types": [

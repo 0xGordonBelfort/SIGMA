@@ -116,6 +116,23 @@ export function deriveVault(market: PublicKey): [PublicKey, number] {
   );
 }
 
+/** The BPF upgradeable loader — owner of every upgradeable program's
+ *  ProgramData account. Not exported by @solana/web3.js's public surface, so
+ *  it is spelled out here exactly as scripts/devnet-smoke.ts does. */
+const BPF_LOADER_UPGRADEABLE = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111"
+);
+
+/** The program's own ProgramData account: PDA of [program_id] under the BPF
+ *  upgradeable loader. `initialize_config` reads it to prove the payer is the
+ *  program's UPGRADE AUTHORITY — see the account note on ixInitializeConfig. */
+export function deriveProgramData(): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [PREDICTION_ESCROW_PROGRAM_ID.toBuffer()],
+    BPF_LOADER_UPGRADEABLE
+  )[0];
+}
+
 function sideSeed(side: SideStr): Buffer {
   return Buffer.from(side === "YES" ? "yes" : "no");
 }
@@ -201,7 +218,19 @@ export function ixInitializeConfig(a: InitializeConfigArgs): TransactionInstruct
   ]);
   return new TransactionInstruction({
     programId: PREDICTION_ESCROW_PROGRAM_ID,
-    keys: [mut(config), signerMut(a.payer), ro(SystemProgram.programId)],
+    // ⚠️ program_data is REQUIRED and its POSITION is load-bearing (index 2,
+    // between payer and system_program). The program gained it in 25f779a3 so
+    // that only the program's UPGRADE AUTHORITY can initialize the config —
+    // it reads program_data.upgrade_authority_address and requires it to equal
+    // payer. This is a hand-rolled keys[] array, so nothing auto-resolves it:
+    // omit it and system_program binds positionally onto the program_data slot
+    // and fails AccountOwnedByWrongProgram (3007), not a missing-account error.
+    keys: [
+      mut(config),
+      signerMut(a.payer),
+      ro(deriveProgramData()),
+      ro(SystemProgram.programId),
+    ],
     data,
   });
 }
