@@ -57,7 +57,19 @@ export async function GET(req: Request) {
   // A merkle proof is not a secret (see the header), so there is no membership
   // bit to protect that would justify paying that price.
   //
-  // What IS bounded: anonymous volume per source, and per caller-chosen wallet.
+  // NOR a per-wallet bucket, for the same reason and it took two attempts to
+  // see it: the CALLER chooses `wallet`, so keying on it does not bound an
+  // abuser — it lets one target a specific victim. 240 requests naming a real
+  // member's address and that member's own buy 429s, empty-proofs, and fails
+  // on chain. A bucket keyed on anything the attacker supplies about the
+  // VICTIM is a targeting mechanism wearing a limiter's clothes.
+  //
+  // What remains is per-SOURCE volume. Honest about its limit: x-forwarded-for
+  // is client-supplied and rateLimit state is per-Vercel-instance, so this
+  // bounds accident and casual abuse, not a determined attacker. The real
+  // protection for the buy path is on the CLIENT — fetchWhitelistProof retries
+  // and reports rather than silently sending an empty proof — plus the fact
+  // that a proof is not a secret, so there is nothing here worth stealing.
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const ipGate = rateLimit(`whitelist:proof:ip:${ip}`, {
@@ -76,16 +88,6 @@ export async function GET(req: Request) {
     // PresaleFixed, so answer with one rather than 404ing a legitimate buy.
     return NextResponse.json({ gated: false, proof: [] });
   }
-
-  // Charged only from here, i.e. only for GATED launches. buy() calls this
-  // unconditionally, so billing before the check above would let every
-  // ordinary buy on any mint drain a bucket it has no reason to touch — the
-  // same placement reasoning check/route.ts:96-104 documents.
-  const walletGate = rateLimit(`whitelist:proof:w:${wallet}`, {
-    max: 240,
-    windowMs: 60_000,
-  });
-  if (!walletGate.ok) return rateLimited(walletGate.retryAfterMs);
 
   const entries = await prisma.launchWhitelistEntry.findMany({
     where: { mint },

@@ -488,8 +488,18 @@ export async function POST(req: Request) {
       // the indexer reconciles. Never reject a launch that already happened.
       console.warn("[launchpad/metadata] create verify RPC error:", check.reason);
     } else {
+      // `message` matters now that CREATE_TX_UNVERIFIED is TERMINAL in the
+      // pipeline's retry set: this is a one-shot, final error for the worst
+      // outcome on this path — mint on chain, money spent, whitelist entries
+      // lost — and postMetadata reads `message`, never `reason`. Without it
+      // the creator saw "Metadata write failed: " (res.statusText is "" over
+      // HTTP/2) with nothing separating MINT_DID_NOT_SIGN from TX_FAILED.
       return NextResponse.json(
-        { error: "CREATE_TX_UNVERIFIED", reason: check.reason },
+        {
+          error: "CREATE_TX_UNVERIFIED",
+          reason: check.reason,
+          message: `Couldn't verify the create transaction on chain (${check.reason}).`,
+        },
         { status: 400 }
       );
     }

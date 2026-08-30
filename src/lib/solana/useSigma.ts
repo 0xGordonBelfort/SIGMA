@@ -231,21 +231,44 @@ async function fetchWhitelistProof(
   const url =
     `/api/launchpad/whitelist/proof?mint=${encodeURIComponent(mint)}` +
     `&wallet=${encodeURIComponent(wallet)}`;
-  try {
-    let res = await fetch(url, { cache: "no-store" });
-    // A 429 or 5xx here is indistinguishable from "not gated" once it becomes
-    // an empty proof, and an empty proof makes a GATED buy fail on chain as
-    // NotWhitelisted with nothing explaining why. One retry costs a moment and
-    // removes the transient case.
-    if (res.status === 429 || res.status >= 500) {
-      await new Promise((r) => setTimeout(r, 600));
+  // Any failure here becomes an EMPTY proof, and an empty proof makes a GATED
+  // buy fail on chain as NotWhitelisted with nothing explaining why. So:
+  // retry transient failures — INCLUDING a rejected fetch (offline, reset,
+  // DNS), which an earlier version missed entirely by only branching on
+  // res.status — and always say what happened.
+  //
+  // The wait honours Retry-After when the server sends one: the route's
+  // buckets are 60s windows, so a fixed short delay could never clear a real
+  // 429 and just doubled load on an already-limited path.
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
       res = await fetch(url, { cache: "no-store" });
+    } catch {
+      res = null;
     }
-    if (!res.ok) {
+    if (res && res.ok) break;
+    if (attempt === 1) break;
+    const headerMs =
+      res?.headers.get("retry-after") != null
+        ? Number(res.headers.get("retry-after")) * 1000
+        : NaN;
+    // Cap the honoured wait: a full 60s window is longer than any buy click
+    // should block for, and past that the honest move is to report, not stall.
+    const waitMs = Number.isFinite(headerMs)
+      ? Math.min(headerMs, 3000)
+      : 600;
+    const transient = res == null || res.status === 429 || res.status >= 500;
+    if (!transient) break;
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  try {
+    if (!res || !res.ok) {
       console.warn(
         "[whitelist] proof lookup failed:",
-        res.status,
-        "— sending an empty proof; a gated market will reject this buy on chain."
+        res ? res.status : "network error",
+        "— sending an empty proof; a GATED market will reject this buy on chain " +
+          "as NotWhitelisted. If this launch is whitelist-gated, retry shortly."
       );
       return [];
     }
