@@ -10,6 +10,69 @@ deploy keypairs (backed up at `~/Documents/sigma-deploy-keypairs-backup-*`).
 
 ---
 
+## 0. Deploy log — DEVNET ONLY
+
+### 2026-08-30 — the four audit Anchor fixes went live on devnet
+
+Status: **deployed on devnet** (was "source-only"). Mainnet: still nothing —
+no program in this table has ever been deployed to mainnet-beta.
+
+| program | program id | deploy tx | slot | sha256 (first 16) |
+|---|---|---|---|---|
+| prediction-escrow | `HFdqwhtv6f4wFqWVyjS6Vx933TCvz1y3MXCZPQrLeLq1` | `2roqHwKCBh1LWnpsYwTFAwERunRKZmLogpsavMLJhooB621mEXwvRG1NQnakqjpdBqJTs6aesi4qYgPFpAqCuPFy` | 490287432 | `588952df16de6274` |
+| sigma-dex | `yF5dQ4Jh6zYZJG7Nfi6tfQJ1ohvSAqMzG4nXqdfvLfb` | `3tNagVk3frQLos1mqNXt9bmUg1ssR3U7gWcbR9JPJ9WrugGmefs8pQgPhqfdhsd3nGLA5yXwTB3iLgbTsAnFbKqQ` | 490287796 | `6d17273eefe81921` |
+| sigma-launchpad | `3oh7iNomCCoDbWnu9HxQxxKFhLduPihVKYnE2PT7C6jN` | `2wGyb5GxwDQCto19qSQ7SaNu8hLK7QRovwFUDCpKG8bpjJMxpcXjuoFFVVXxqZ9YFShYZivCB9Mo3KbGFgAPqz8g` | 490288123 | `0e1028c3f3d2c9f8` |
+
+Upgrade authority on all three: `HmvhvxnusrwAuFUu3CDL2cZfbFedsVWC8v5Y3ta8prbp`
+(unchanged by the deploy).
+
+**The unit of deployment is the PROGRAM, not the commit** — three deploys carry
+four fixes, and two fixes cannot be shipped separately:
+
+| fix | rides on |
+|---|---|
+| `72c04d2` escrow USDC fee recipient | prediction-escrow |
+| `475c2c1` escrow settle price | prediction-escrow — **cannot** be deployed apart from `72c04d2` |
+| `4d2fa8b` `initialize_config` authority | sigma-dex **and** sigma-launchpad (both halves) |
+| `a24b2e8` `buy()` clamped-fill price | sigma-launchpad — rides with `4d2fa8b`'s launchpad half |
+
+**Two programs needed `solana program extend` first.** The HEAD binaries
+outgrew their allocations (dex 390,744 → needs 451,576; launchpad 439,808 →
+needs 495,736); the deploy fails outright without it. Both were extended by
+150,000 bytes (additive — it grows the ProgramData account, ~1.04 SOL rent
+each). New allocations: dex 540,744, launchpad 589,808.
+
+Verification, all green:
+- Dump-and-hash, twice and independently — by hand and via
+  `SKIP_BUILD=1 ./scripts/verify-deployed-programs.sh`. All three report
+  `✓ MATCHES local build`.
+- `scripts/escrow-e2e.ts` on devnet, exit 0 — full lifecycle: create_market →
+  YES/NO bets → resolve → claim. `fee_total` 0.004 SOL is exactly 400bps
+  platform + 100bps creator on the 0.08 SOL pool.
+- `scripts/devnet-smoke.ts` on devnet, exit 0 — create_launch → buy 0.5 SOL
+  (treasury took exactly the 130bps fee, 0.0065 SOL) → sell half.
+
+⚠️ **`initialize_config` is NOT covered by either e2e script, and cannot be.**
+All three config PDAs already exist and the instruction is `#[account(init)]`,
+so it can never succeed again on these deployments — both scripts skip it by
+design. It was verified instead by simulating both client shapes against the
+newly deployed program:
+- old 3-account form → `AccountOwnedByWrongProgram (3007)`, `caused by account:
+  program_data` (system_program binds positionally onto the program_data slot);
+- fixed 4-account form → clears all account validation and reaches
+  `Allocate: account 9dwqCz… already in use`.
+
+That "already in use" is the pass condition here, and it is also why the
+`4d2fa8b` authority fix protects only a FRESH deploy: on devnet the configs
+were initialized long ago, so there is nothing left to front-run.
+
+⚠️ Not in this deploy: `61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW`
+(Big Red V2, own keypair id) matches none of the HEAD builds. It is a separate
+program and a separate decision — see the Big Red V2 notes. `3oh7…` is still
+running the ORIGINAL launchpad, not the fork.
+
+---
+
 ## 1. Verify what's actually deployed (dump-and-hash) — do this FIRST
 
 The assumption about what's live is stale. Find out before touching anything:
