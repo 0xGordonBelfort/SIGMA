@@ -30,6 +30,9 @@ export function fratFromServer(sf: SerializedFrat): FratVM {
       displayName: m.displayName,
       avatarUrl: m.avatarUrl,
       ...(m.founder ? { founder: true } : {}),
+      // Carried through so the room decides membership by ACCOUNT, not by the
+      // frozen roster handle — see the note in FratRoom.
+      userId: m.userId,
     })),
     ageDays: sf.ageDays,
     linkedMint: sf.linkedMint,
@@ -37,6 +40,7 @@ export function fratFromServer(sf: SerializedFrat): FratVM {
     ...(sf.payoutsEnabled ? { payoutsEnabled: true } : {}),
     bannerUrl: sf.bannerUrl,
     creatorHandle: sf.creatorHandle,
+    creatorId: sf.creatorId,
   };
 }
 

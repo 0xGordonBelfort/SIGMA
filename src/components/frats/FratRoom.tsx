@@ -312,14 +312,17 @@ export function FratRoom({
       // Viewer identity the way client components already read it
       // (NewMessageModal's /api/me recipe); signed-out/offline → null.
       let viewerHandle: string | null = null;
+      let viewerId: string | null = null;
       try {
         const res = await fetch("/api/me", { cache: "no-store" });
         if (res.ok) {
           const data = (await res.json()) as {
-            user?: { username?: unknown };
+            user?: { username?: unknown; id?: unknown };
           } | null;
           const u = data?.user?.username;
           viewerHandle = typeof u === "string" ? u.toLowerCase() : null;
+          const uid = data?.user?.id;
+          viewerId = typeof uid === "string" ? uid : null;
         }
       } catch {
         /* membership falls back to the demo/dev grants below. */
@@ -328,12 +331,28 @@ export function FratRoom({
       const seedCast = server.members;
       const overlay = loadFratMembers(server.id);
       const s = overlay ? { ...server, members: overlay } : server;
+      // ── IDENTITY IS THE USER ID; THE HANDLE IS ONLY A FALLBACK ──
+      // FratMember.handle is written once at roster time and never rewritten,
+      // and creatorHandle is the FOUNDER row's copy of it. Deriving ownership
+      // from that string meant a founder who renamed themselves in settings —
+      // a supported, unrestricted action — silently and permanently lost their
+      // own frat: `member` false hits the members-only wall before the room
+      // even renders, while the SERVER still treats them as creator
+      // (frat.creatorId) and happily accepts their mutations. Renamed ordinary
+      // members hit the same wall.
+      //
+      // The handle comparison stays as a FALLBACK, for rows the server could
+      // not resolve to an account (demo cast, teammates named before they
+      // signed up) and for the client-only demo frats, which carry no ids.
       const isCreator =
-        viewerHandle !== null &&
-        viewerHandle === (server.creatorHandle ?? "").toLowerCase();
+        (viewerId !== null && viewerId === (server.creatorId || null)) ||
+        (viewerHandle !== null &&
+          viewerHandle === (server.creatorHandle ?? "").toLowerCase());
       const inRoster =
-        viewerHandle !== null &&
-        s.members.some((m) => m.handle.toLowerCase() === viewerHandle);
+        (viewerId !== null &&
+          s.members.some((m) => m.userId !== null && m.userId === viewerId)) ||
+        (viewerHandle !== null &&
+          s.members.some((m) => m.handle.toLowerCase() === viewerHandle));
       // DEMO_MODE/dev keep the benches walkable, same grant as ever.
       const devGrant =
         DEMO_MODE || process.env.NODE_ENV === "development";

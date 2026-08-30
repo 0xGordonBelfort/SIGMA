@@ -314,6 +314,10 @@ function serializeVm(s: FratVM): SerializedFrat {
     imageUrl: s.imageUrl ?? null,
     bannerUrl: s.bannerUrl ?? null,
     creatorHandle: founder?.handle ?? "",
+    // Demo/local frats have no server rows, so there is no stable id to carry;
+    // the id-based ownership checks simply do not match, and these surfaces
+    // fall back to the handle comparison they always used.
+    creatorId: "",
     subscriberGated: s.subscriberGated === true,
     payoutsEnabled:
       s.payoutsEnabled ??
@@ -326,6 +330,7 @@ function serializeVm(s: FratVM): SerializedFrat {
       displayName: m.displayName,
       avatarUrl: m.avatarUrl ?? null,
       founder: m.founder === true,
+      userId: null,
     })),
   };
 }

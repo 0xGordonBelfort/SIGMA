@@ -24,6 +24,11 @@ export type SerializedFratMember = {
   displayName: string;
   avatarUrl: string | null;
   founder: boolean;
+  /** The registered account behind this row, when the handle resolved to one.
+   *  IDENTITY LIVES HERE, NOT IN `handle`: FratMember.handle is written once at
+   *  roster time and never rewritten, so a member who renames themselves keeps
+   *  a stale handle forever. Anything deciding who someone IS must compare this. */
+  userId: string | null;
 };
 
 export type SerializedFrat = {
@@ -33,6 +38,10 @@ export type SerializedFrat = {
   imageUrl: string | null;
   bannerUrl: string | null;
   creatorHandle: string;
+  /** The frat's owner, by id. `creatorHandle` is the FOUNDER row's frozen
+   *  handle and drifts the moment that person renames; this is Frat.creatorId,
+   *  which is also what every server-side admin check uses. */
+  creatorId: string;
   subscriberGated: boolean;
   payoutsEnabled: boolean;
   linkedMint: string | null;
@@ -50,6 +59,7 @@ export function serializeFrat(f: FratWithMembers): SerializedFrat {
     imageUrl: f.imageUrl,
     bannerUrl: f.bannerUrl,
     creatorHandle: founderRow?.handle ?? "",
+    creatorId: f.creatorId,
     subscriberGated: f.subscriberGated,
     payoutsEnabled: f.payoutsEnabled,
     linkedMint: f.linkedMint,
@@ -66,6 +76,7 @@ export function serializeFrat(f: FratWithMembers): SerializedFrat {
       displayName: m.user?.displayName || m.user?.username || m.handle,
       avatarUrl: m.user?.avatarUrl ?? null,
       founder: m.role === "FOUNDER",
+      userId: m.userId,
     })),
   };
 }

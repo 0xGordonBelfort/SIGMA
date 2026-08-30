@@ -641,27 +641,47 @@ async function findLandedEvmTransfer(
         for (const cand of candidates) {
           const blk = await client.getBlock({ blockNumber: cand.blockNumber });
           if (Number(blk.timestamp) * 1000 < w.createdAt.getTime()) continue;
-          // ── A CLAIM ONLY COUNTS IF THE CLAIMANT ACTUALLY SETTLED ──
-          // This used to skip a candidate whose hash ANY sibling row had
-          // recorded, in any state. But `txId` on an EVM row is whatever the
-          // client POSTed to /submit — unverified, any well-formed 32 bytes —
-          // so a user could open a $1 decoy withdrawal, report the REAL
-          // transfer's hash on it, and make this scan report "nothing landed"
-          // for the real row. That is a release of a transfer that genuinely
-          // left custody: the exact double-spend the scan exists to prevent,
-          // reached through the scan.
+          // ── WHOSE CLAIM ON THIS TRANSFER IS CREDIBLE? ──
+          // Two failures pull in opposite directions here, and a rule that
+          // fixes one by itself causes the other. Both have been shipped.
           //
-          // CONFIRMED is the state that cannot be faked into: reaching it
-          // requires the confirm path's to/input/value/from binding against the
-          // real receipt, so a decoy of a different amount fails with
-          // TX_DOES_NOT_MATCH_BUILD and never claims anything. It also still
-          // covers the duplicate-withdrawal case this skip was added for, where
-          // the sibling that settled is CONFIRMED by definition.
+          //  • SKIP ON ANY RECORDED txId, and a DECOY works: an EVM row's txId
+          //    is whatever the client POSTed to /submit, unverified, any
+          //    well-formed 32 bytes. A user opens a $1 decoy withdrawal,
+          //    reports the REAL transfer's hash on it, and this scan reports
+          //    "nothing landed" for the real row — releasing a lock whose USDC
+          //    genuinely left. The double-spend the scan exists to prevent.
+          //  • SKIP ONLY ON CONFIRMED, and a genuine DUPLICATE strands: two
+          //    rows for the same (chain, destination, amount) — which the
+          //    client's 10s idempotency bucket produces on an ordinary retry —
+          //    can both clear the age floor in ONE pass of this loop. Adoption
+          //    writes SUBMITTED, not CONFIRMED, and settlement happens in the
+          //    NEXT pass, so the first row is never CONFIRMED while the second
+          //    is deciding. Both adopt the same transfer; one settles and the
+          //    other parks in TX_ALREADY_SETTLED_ELSEWHERE forever, which is
+          //    the permanent USER_LOCKED strand R47 closed.
+          //
+          // The property that separates them is not the sibling's STATE, it is
+          // whether the sibling could own this transfer at all. The candidate
+          // was matched on `value === w.amountRaw` and `to === w.destination`,
+          // so a sibling built for a DIFFERENT amount or destination provably
+          // did not produce it, whatever hash it reports. A decoy is different
+          // by construction (it has to be, or it is just a duplicate — and a
+          // duplicate SHOULD block). CONFIRMED still blocks unconditionally,
+          // because a settled row's txId came through the receipt binding.
           const owner = await prisma.withdrawal.findFirst({
             where: {
               txId: cand.transactionHash,
               id: { not: w.id },
-              state: "CONFIRMED",
+              OR: [
+                { state: "CONFIRMED" },
+                {
+                  caip2: w.caip2,
+                  asset: w.asset,
+                  destination: w.destination,
+                  amountRaw: w.amountRaw,
+                },
+              ],
             },
             select: { id: true },
           });
@@ -770,8 +790,8 @@ async function advanceWithdrawals(connection: Connection) {
         const landed = scan.kind === "found" ? scan.hash : null;
         if (landed) {
           // Ownership was settled inside the candidate loop — `landed` is by
-          // construction a transfer no other withdrawal has SETTLED (a merely
-          // reported txId no longer counts; see the note there). The
+          // construction a transfer no other withdrawal has settled or could
+          // credibly own (see the note there). The
           // conditional update below is still the thing that makes adoption
           // atomic against a concurrent /submit on this same row.
           const claimed = await prisma.withdrawal.updateMany({

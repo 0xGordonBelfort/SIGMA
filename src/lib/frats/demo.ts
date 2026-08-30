@@ -24,6 +24,10 @@ export interface FratMemberVM {
   avatarUrl: string | null;
   /** The frat's founder (admin of the room). */
   founder?: boolean;
+  /** The registered account behind this row, when the server resolved one.
+   *  Absent on demo/local frats. Identity checks compare THIS, never `handle`:
+   *  a roster handle is frozen at write time and drifts when someone renames. */
+  userId?: string | null;
 }
 
 export interface FratVM {
@@ -60,6 +64,9 @@ export interface FratVM {
   payoutsEnabled?: boolean;
   /** The founder's @handle (server frats — admin = viewer matches). */
   creatorHandle?: string;
+  /** Frat.creatorId — the owner by id, as every server-side admin check uses.
+   *  Absent on demo/local frats, which fall back to creatorHandle. */
+  creatorId?: string;
 }
 
 // A group chat needs you + at least one other; the cap is generous —
