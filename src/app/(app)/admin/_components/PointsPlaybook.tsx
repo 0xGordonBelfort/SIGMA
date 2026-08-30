@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  POINTS,
   TRADE_DIAMONDS_PER_USD,
   SELL_DIAMONDS_PER_USD,
 } from "@/lib/points";
@@ -50,6 +51,15 @@ interface PointAction {
   defaultValue: number;
   unit?: string; // e.g. "/hr", "/$"
   icon: React.ReactNode;
+  /** Whether computePointsForUser actually pays this today.
+   *
+   *  Load-bearing honesty flag. Seven of these rows describe mechanics that
+   *  exist nowhere in the codebase — a founder tuning "Launch a token · 500"
+   *  is tuning a number no code reads, against an accrual that never fires
+   *  (points.ts has no launch term and never reads TokenLaunch at all).
+   *  Rows marked false render a "not wired" chip and a disabled input, so this
+   *  surface stops reading as authoritative about rates it cannot pay. */
+  wired: boolean;
 }
 
 // Default playbook — the rates we ship with. Anything the founder
@@ -62,24 +72,27 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     category: "Engagement",
     label: "Like a post",
     description: "Tap heart on another user's post",
-    defaultValue: 1,
+    defaultValue: POINTS.LIKE,
     icon: <Heart size={13} />,
+    wired: true,
   },
   {
     id: "comment_post",
     category: "Engagement",
     label: "Comment on a post",
     description: "Reply with text",
-    defaultValue: 5,
+    defaultValue: POINTS.COMMENT,
     icon: <MessageSquare size={13} />,
+    wired: true,
   },
   {
     id: "repost",
     category: "Engagement",
     label: "Repost",
     description: "Boost someone's content",
-    defaultValue: 3,
+    defaultValue: POINTS.REPOST,
     icon: <RotateCcw size={13} />,
+    wired: true,
   },
   {
     id: "receive_like",
@@ -88,6 +101,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     description: "Your post gets a heart",
     defaultValue: 2,
     icon: <Sparkles size={13} />,
+    wired: true,
   },
   // ── Streaming ──────────────────────────────────────────────
   {
@@ -98,6 +112,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     defaultValue: 50,
     unit: "/hr",
     icon: <Radio size={13} />,
+    wired: false,
   },
   {
     id: "attend_live",
@@ -107,6 +122,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     defaultValue: 10,
     unit: "/hr",
     icon: <Mic size={13} />,
+    wired: false,
   },
   {
     id: "super_chat",
@@ -116,6 +132,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     defaultValue: 25,
     unit: "/$",
     icon: <Award size={13} />,
+    wired: false,
   },
   // ── Predictions ────────────────────────────────────────────
   {
@@ -126,6 +143,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     defaultValue: 5,
     unit: "/$",
     icon: <Target size={13} />,
+    wired: false,
   },
   {
     id: "win_prediction",
@@ -134,6 +152,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     description: "Bet resolves in your favor",
     defaultValue: 100,
     icon: <Trophy size={13} />,
+    wired: false,
   },
   {
     id: "create_market",
@@ -142,6 +161,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     description: "Market successfully resolves",
     defaultValue: 200,
     icon: <Sparkles size={13} />,
+    wired: false,
   },
   // ── Creator Tokens ─────────────────────────────────────────
   {
@@ -151,6 +171,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     description: "Confirmed on-chain Fair Launch",
     defaultValue: 500,
     icon: <Coins size={13} />,
+    wired: false,
   },
   {
     id: "trade_sigma_token",
@@ -165,6 +186,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     defaultValue: TRADE_DIAMONDS_PER_USD,
     unit: "/$",
     icon: <Wallet size={13} />,
+    wired: true,
   },
   {
     id: "hold_token_7d",
@@ -173,6 +195,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
     description: "Diamond hands bonus, per token",
     defaultValue: 50,
     icon: <Users size={13} />,
+    wired: false,
   },
 ];
 
@@ -210,15 +233,18 @@ export function PointsPlaybook() {
   }
 
   function save() {
+    // NOT A SAVE. There is no PointsConfig table and no
+    // /api/admin/points-config route — this has always been a setTimeout plus
+    // a console.info, and the "Saved" tick was indistinguishable from a real
+    // write. The copy now says local-only instead of implying persistence.
     setSaving(true);
-    // Stub — real POST to /api/admin/points-config drops in here.
     window.setTimeout(() => {
       setSaving(false);
       setDirty(false);
       setSaved(true);
       // eslint-disable-next-line no-console
-      console.info("[PointsPlaybook] would persist:", values);
-    }, 700);
+      console.info("[PointsPlaybook] local only — not persisted:", values);
+    }, 400);
   }
 
   return (
@@ -261,7 +287,7 @@ export function PointsPlaybook() {
               <Check size={12} /> Saved
             </span>
           ) : (
-            "Rates apply instantly across the platform."
+            "Local only — no PointsConfig table exists yet. Wired rates come from src/lib/points.ts."
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -318,8 +344,21 @@ function PlaybookRow({
         {action.icon}
       </span>
       <div className="flex-1 min-w-0">
-        <div className="text-[13px] font-bold text-white truncate">
-          {action.label}
+        <div className="flex items-center gap-1.5">
+          <span className="text-[13px] font-bold text-white truncate">
+            {action.label}
+          </span>
+          {/* An unwired row has no accrual path anywhere in points.ts. Saying
+              so beside the rate is the difference between a playbook and a
+              wishlist. */}
+          {!action.wired && (
+            <span
+              title="No accrual path exists for this action yet — this rate pays nothing."
+              className="shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide bg-amber-400/15 text-amber-300"
+            >
+              Not wired
+            </span>
+          )}
         </div>
         <div className="text-[11px] text-ink-400 truncate mt-0.5">
           {action.description}
@@ -332,6 +371,8 @@ function PlaybookRow({
           min={0}
           step={1}
           value={value}
+          disabled={!action.wired}
+          title={action.wired ? undefined : "Nothing reads this value yet."}
           onChange={(e) => onChange(e.target.value)}
           className="w-full h-9 rounded-[10px] bg-ink-950 border border-ink-700/80 px-3 pr-12 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
         />

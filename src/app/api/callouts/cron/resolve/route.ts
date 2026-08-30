@@ -33,23 +33,22 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 async function runResolve() {
-  // Fail closed: the only price source today is the simulated demo
-  // curve. Off DEMO_MODE it must not award points, so leave every
-  // callout OPEN until a real price feed is wired in.
-  if (!DEMO_MODE) {
-    console.log(
-      "[callouts/resolve] skipped: real price feed not wired, demo mode off"
-    );
-    return NextResponse.json({
-      ok: true,
-      skipped: "REAL_PRICE_FEED_NOT_WIRED",
-      processed: 0,
-      awardedRows: 0,
-      pointsAwarded: 0,
-      resolved: 0,
-    });
-  }
-
+  // REAL PRICES (founder 2026-08-30). This used to no-op entirely off
+  // DEMO_MODE, so on beta every callout stayed OPEN forever while the cards
+  // still rendered an "Earned ◆ N" chip computed from the LIVE cap ratio — the
+  // display promised a climb the ledger never paid.
+  //
+  // The baseline was already being stored correctly: Callout.calledAtMarketCapUsd
+  // is written from the real TokenLaunch row at create time
+  // (callouts/route.ts:171-182). Nothing read it. The multiple now comes from
+  // that stored baseline against the indexer's current marketCapUsd, which is
+  // what `simulateCalloutMultiple`'s own docstring said to do
+  // ("Swap this out for currentMarketCap / calledAtMarketCap once real indexed
+  // prices are flowing").
+  //
+  // The seeded time curve is now reachable ONLY under DEMO_MODE. It is a
+  // deterministic xorshift of elapsed minutes — every call climbs regardless of
+  // price — and it was minting real CalloutReward rows into the points balance.
   const now = Date.now();
   const open = await prisma.callout.findMany({
     where: { status: "OPEN" },
@@ -58,11 +57,35 @@ async function runResolve() {
     select: {
       id: true,
       userId: true,
+      subjectKind: true,
+      subjectId: true,
       subjectName: true,
       createdAt: true,
       lastMultipleAwarded: true,
+      calledAtMarketCapUsd: true,
     },
   });
+
+  // One batched read of the current market caps for every TOKEN subject in
+  // this page — not a per-callout query inside the loop.
+  const tokenMints = Array.from(
+    new Set(open.filter((c) => c.subjectKind === "TOKEN").map((c) => c.subjectId))
+  );
+  const capByMint = new Map<string, number>();
+  if (tokenMints.length > 0) {
+    const launches = await prisma.tokenLaunch.findMany({
+      where: { mint: { in: tokenMints } },
+      select: { mint: true, marketCapUsd: true },
+    });
+    for (const l of launches) {
+      const cap = l.marketCapUsd == null ? null : Number(l.marketCapUsd);
+      // A null or non-finite cap is a REFUSAL to price, never a zero — the
+      // same rule the alerts engine states at lib/alerts.ts:102.
+      if (cap != null && Number.isFinite(cap) && cap > 0) capByMint.set(l.mint, cap);
+    }
+  }
+
+  let skippedNoPrice = 0;
 
   let awardedRows = 0;
   let pointsAwarded = 0;
@@ -71,8 +94,36 @@ async function runResolve() {
   for (const c of open) {
     try {
       const calledAtMs = c.createdAt.getTime();
-      const multiple = simulateCalloutMultiple(c.id, calledAtMs, now);
-      const m = Math.floor(multiple);
+
+      // DEMO_MODE keeps the seeded curve so the demo board still animates.
+      // Everything else is priced from real indexed data or is not priced.
+      let multiple: number;
+      if (DEMO_MODE) {
+        multiple = simulateCalloutMultiple(c.id, calledAtMs, now);
+      } else {
+        // MARKET calls measure from marketPriceCents, not a market cap, and
+        // there is no current-price feed for them here — they are left OPEN
+        // rather than resolved on a number that does not apply.
+        if (c.subjectKind !== "TOKEN") {
+          skippedNoPrice++;
+          continue;
+        }
+        const baseline = c.calledAtMarketCapUsd;
+        const current = capByMint.get(c.subjectId);
+        // Baseline 0 means the call was recorded with no cap on file (the
+        // column's default). A ratio against 0 is infinite, not a 1×, so the
+        // row is skipped rather than awarded.
+        if (!baseline || baseline <= 0 || current == null) {
+          skippedNoPrice++;
+          continue;
+        }
+        multiple = current / baseline;
+      }
+
+      // Floor to the whole multiple, and never below 1 — a call that went DOWN
+      // is a 1× for reward purposes (the watermark only ever advances), which
+      // is what calloutRewardDelta already assumes.
+      const m = Math.max(1, Math.floor(multiple));
 
       const updates: {
         lastMultipleAwarded?: number;
@@ -166,6 +217,11 @@ async function runResolve() {
     awardedRows,
     pointsAwarded,
     resolved,
+    // Reported, not swallowed: rows we declined to price (a MARKET call, a
+    // missing baseline, or a token the indexer has no current cap for). A
+    // silent skip reads as "everything was covered".
+    skippedNoPrice,
+    priceSource: DEMO_MODE ? "SIMULATED_DEMO_CURVE" : "INDEXED_MARKET_CAP",
   });
 }
 

@@ -29,6 +29,7 @@ import { getBadgesForUsers } from "@/lib/badges";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
 import { isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
 import { serializeFrat, type FratWithMembers } from "@/lib/frats/serialize";
+import { getCreatorSubSettings } from "@/lib/creatorSubs";
 
 export const dynamic = "force-dynamic";
 
@@ -105,6 +106,29 @@ export async function POST(req: Request) {
   const imageUrl = (body.imageUrl as string | null | undefined) ?? null;
   const bannerUrl = (body.bannerUrl as string | null | undefined) ?? null;
   const subscriberGated = body.subscriberGated === true;
+  // A frat may only advertise "subscribers only" if the founder actually HAS
+  // a subscription product. This was accepted as a bare boolean, so a creator
+  // with creator-subs switched off could ship a frat whose profile rendered
+  // the Subscribers badge and whose chat showed a subscribe wall that nobody
+  // could ever satisfy — the flag was a label with no product behind it.
+  //
+  // Same check, same error code, as the two sibling routes that already got
+  // this right: POST /api/posts:150-159 and POST /api/streams:226-234.
+  //
+  // Scope note, recorded rather than overstated: this makes the LABEL honest,
+  // it does not add a new access gate. Server-side frat room access is and
+  // remains roster-only (rooms/[roomKey]/messages/route.ts:116-128) — a
+  // non-member is already refused with MEMBERS_ONLY regardless of this flag,
+  // and `subscriberGated` gates the CLIENT join/subscribe wall in
+  // MarketChatAccess.tsx (which is still a localStorage demo grant). Enforcing
+  // it against existing roster members would lock a frat's own team out of
+  // their room, which is not what the toggle means.
+  if (subscriberGated) {
+    const settings = await getCreatorSubSettings(user.id);
+    if (!settings?.enabled) {
+      return NextResponse.json({ error: "CREATOR_SUBS_NOT_ENABLED" }, { status: 403 });
+    }
+  }
   const payoutsEnabled = body.payoutsEnabled === true;
 
   // ── Roster ──
