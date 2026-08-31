@@ -640,8 +640,13 @@ export function CreatePredictionComposer({
                     placeholder="Will the host hit 10k viewers this stream?"
                     className={cn(inputCls, "resize-none leading-relaxed")}
                   />
+                  {/* This line used to read "Resolved by you (the host) when
+                      time's up" — which is now the OPPOSITE of what happens,
+                      and it sat directly under the panel saying so. Host
+                      self-resolution is exactly the path that was removed. */}
                   <p className="text-[11px] text-ink-400 mt-1.5">
-                    Resolved by you (the host) when time's up — winners split the pot.
+                    Outcomes are proposed with a source, open to challenge, then settled — the
+                    host doesn&rsquo;t call their own market.
                   </p>
                 </div>
               )}
