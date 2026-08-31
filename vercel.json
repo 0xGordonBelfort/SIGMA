@@ -55,6 +55,10 @@
     {
       "path": "/api/predictions/cron/resolve",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/collections/cron/render",
+      "schedule": "* * * * *"
     }
   ]
 }

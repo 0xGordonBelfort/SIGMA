@@ -21,6 +21,8 @@ import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth";
 import { getCollectionBySlug } from "@/lib/collections/getCollections";
 import { CollectionCommunity } from "@/components/collections/CollectionCommunity";
+import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
+import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -103,6 +105,19 @@ export default async function CollectionProfilePage({
         />
         <Stat label="Status" value={c.status.replace("_", " ")} />
       </div>
+
+      {/* Render controls — creator only. Enqueues and polls; the button
+          never waits for the job. */}
+      {c.viewerIsCreator ? (
+        <div className="mt-6 px-4 sm:px-6">
+          <CollectionRenderPanel collectionId={c.id} />
+        </div>
+      ) : null}
+
+      {/* Items — paginated and lazy-loaded from the first render. A
+          10,000-piece collection must open as fast as a 40-piece one, so this
+          never asks for "all items". */}
+      <CollectionItemGrid collectionId={c.id} glyph={c.glyph} />
 
       <div className="mt-8 px-4 sm:px-6">
         <CollectionCommunity collectionId={c.id} name={c.name} />

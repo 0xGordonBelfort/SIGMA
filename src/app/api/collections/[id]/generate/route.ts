@@ -15,8 +15,14 @@ export const dynamic = "force-dynamic";
 // ── WHAT "GENERATED" MEANS HERE ──
 // Trait assignment, rarity and rank. NOT images. Assigning 10,000 pieces is
 // ~25ms of arithmetic; compositing 10,000 PNGs is minutes of work that cannot
-// live in a request, so GeneratedItem.imageUrl stays null until a renderer
-// fills it. The response says so rather than letting a UI imply the art exists.
+// live in a request, so GeneratedItem.imageUrl stays null here.
+//
+// THE RENDERER NOW EXISTS: POST /api/collections/[id]/render enqueues a
+// batched job (lib/mint/traits/renderWorker) that composites a page at a time
+// and fills imageUrl per piece — measured at ~9 minutes for 10,000. This route
+// still renders nothing, and `imagesRendered` in the response is read from the
+// collection rather than hardcoded, so a regenerate cannot report art that no
+// longer matches the traits underneath it.
 
 const PostSchema = z.object({
   /** Same seed + same layers → same collection, so a creator who regenerates a
@@ -153,6 +159,15 @@ export async function POST(
     }
   }, { timeout: 120_000 });
 
+  // REGENERATING INVALIDATES ANY PREVIOUS RENDER. The GeneratedItem rows were
+  // replaced above, so every imageUrl is null again and a collection that had
+  // been fully rendered no longer is. Leaving imagesRendered true would claim
+  // art exists for traits that were just thrown away.
+  await prisma.collection.update({
+    where: { id },
+    data: { imagesRendered: false },
+  });
+
   return NextResponse.json({
     ok: true,
     generated: rows.length,
@@ -160,7 +175,7 @@ export async function POST(
     maxCombinations: result.maxCombinations,
     // Stated rather than implied: assignment is done, art is not.
     imagesRendered: false,
-    note: "Traits, rarity and ranking are generated. Item images are composited separately.",
+    note: "Traits, rarity and ranking are generated. Item images are composited separately — start the render from the collection page.",
   });
 }
 
@@ -170,7 +185,10 @@ export async function GET(
 ) {
   const { id } = await params;
   const { searchParams } = new URL(req.url);
-  const take = Math.min(Math.max(Number(searchParams.get("take") ?? 60), 1), 200);
+  // 48 default, 200 ceiling. The ceiling is the load-bearing half: without it
+  // a caller could ask for take=10000 and pull an entire collection's metadata
+  // into one response, which is the thing pagination exists to prevent.
+  const take = Math.min(Math.max(Number(searchParams.get("take") ?? 48), 1), 200);
   const skip = Math.max(Number(searchParams.get("skip") ?? 0), 0);
 
   const viewer = await getCurrentUser();

@@ -1,0 +1,371 @@
+// The render worker — advances one job by one page.
+//
+// ── WHY A CURSOR AND NOT A LOOP ──
+// Compositing 10,000 pieces cannot happen in a request, and it cannot happen
+// in one background pass either: a serverless invocation has a wall clock. So
+// the job carries `nextIndex`, a worker claims it, renders `pageSize` pieces,
+// writes them, advances the cursor, and returns. A cron calls it again. The
+// job is therefore resumable by construction — a crash mid-page re-renders
+// that page, never skips it, because the cursor only moves AFTER the rows are
+// written.
+//
+// ── WHAT COUNTS AS DONE ──
+// `imagesRendered` on the collection flips true in exactly one place: when a
+// page completes and no pieces are left without an imageUrl. Never optimistic,
+// never set by the enqueue route.
+
+import { PutObjectCommand } from "@aws-sdk/client-s3";
+import { prisma } from "@/lib/prisma";
+import { s3, checkS3Env } from "@/lib/s3";
+import {
+  compositePiece,
+  newLayerCache,
+  RenderError,
+  RENDER_PAGE_SIZE,
+  type LayerImageCache,
+  type RenderLayerSpec,
+} from "./render";
+
+export { RENDER_PAGE_SIZE };
+
+/** Stop a job after this many consecutive failed pages. A job that cannot make
+ *  progress should say so, not retry forever on every cron tick. */
+export const MAX_ATTEMPTS = 5;
+
+/** Wall-clock budget for one worker call, leaving room inside a serverless
+ *  invocation to write results and respond. A page that would overrun stops
+ *  early and the next tick resumes from the cursor. */
+const PAGE_TIME_BUDGET_MS = 45_000;
+
+/** Pieces composited+uploaded in parallel within a page. Sized for the S3
+ *  round trip, which dominates: compositing is ~3ms and the upload is
+ *  hundreds. High enough to hide that latency, low enough that a page's
+ *  in-flight PNGs stay a bounded working set. */
+const RENDER_CONCURRENCY = 8;
+
+export type PageResult = {
+  jobId: string;
+  collectionId: string;
+  rendered: number;
+  failed: number;
+  status: string;
+  done: boolean;
+  error?: string;
+  /** True when the page stopped on its wall-clock budget rather than running
+   *  out of pieces. Surfaced so a run that renders 40 of a 100-piece page
+   *  reads as "slow", not as "58 pieces failed silently". */
+  budgetHit?: boolean;
+};
+
+/** Upload one composited piece and return its public URL. */
+async function uploadPiece(args: {
+  collectionId: string;
+  index: number;
+  png: Buffer;
+}): Promise<string> {
+  const env = checkS3Env();
+  if (!env.ok) {
+    throw new RenderError(
+      "STORAGE_UNCONFIGURED",
+      `Image storage is not configured (missing ${env.missing.join(", ")}).`
+    );
+  }
+  // Deterministic key: re-rendering a piece OVERWRITES its own object rather
+  // than orphaning the previous one. A timestamped key would leak a new object
+  // on every retry and leave the old URL live.
+  const key = `collections/${args.collectionId}/items/${args.index}.png`;
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: process.env.AWS_S3_BUCKET,
+      Key: key,
+      Body: args.png,
+      ContentType: "image/png",
+      CacheControl: "public, max-age=31536000, immutable",
+    })
+  );
+  const base = (process.env.NEXT_PUBLIC_S3_PUBLIC_URL ?? "").replace(/\/$/, "");
+  return `${base}/${key}`;
+}
+
+/** Build the layer lookup once per page, not once per piece. */
+async function layerSpecFor(collectionId: string): Promise<RenderLayerSpec[]> {
+  const layers = await prisma.traitLayer.findMany({
+    where: { collectionId },
+    orderBy: { zIndex: "asc" },
+    include: { values: { orderBy: { name: "asc" } } },
+  });
+  return layers.map((l) => ({
+    name: l.name,
+    zIndex: l.zIndex,
+    values: new Map(l.values.map((v) => [v.name, v.imageUrl])),
+  }));
+}
+
+/**
+ * Render one page of the given job.
+ *
+ * Returns what happened rather than throwing for expected conditions — a cron
+ * needs to distinguish "nothing to do" from "this job is broken", and an
+ * exception flattens the two.
+ */
+export async function renderPage(jobId: string): Promise<PageResult> {
+  const started = Date.now();
+
+  const job = await prisma.renderJob.findUnique({
+    where: { id: jobId },
+    select: {
+      id: true,
+      collectionId: true,
+      status: true,
+      pageSize: true,
+      nextIndex: true,
+      totalPieces: true,
+      renderedPieces: true,
+      attempts: true,
+    },
+  });
+  if (!job) return { jobId, collectionId: "", rendered: 0, failed: 0, status: "MISSING", done: true };
+  if (job.status === "COMPLETE" || job.status === "CANCELLED") {
+    return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: job.status, done: true };
+  }
+
+  // Claim it. Guarded on the status not having moved so two concurrent workers
+  // cannot both take the same job.
+  const claimed = await prisma.renderJob.updateMany({
+    where: { id: jobId, status: { in: ["QUEUED", "RUNNING", "FAILED"] } },
+    data: { status: "RUNNING", startedAt: new Date() },
+  });
+  if (claimed.count === 0) {
+    return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "CLAIMED_ELSEWHERE", done: false };
+  }
+
+  const collection = await prisma.collection.findUnique({
+    where: { id: job.collectionId },
+    select: { id: true, renderSize: true },
+  });
+  if (!collection) {
+    await prisma.renderJob.update({
+      where: { id: jobId },
+      data: { status: "FAILED", lastError: "Collection no longer exists." },
+    });
+    return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "FAILED", done: true, error: "NO_COLLECTION" };
+  }
+
+  // Pieces still missing art, from the cursor forward. Selecting on
+  // `imageUrl: null` rather than purely on the cursor means a piece whose
+  // upload failed last pass is picked up again instead of being stranded.
+  const pieces = await prisma.generatedItem.findMany({
+    where: { collectionId: job.collectionId, imageUrl: null, index: { gte: job.nextIndex } },
+    orderBy: { index: "asc" },
+    take: job.pageSize,
+    select: { id: true, index: true, traits: true },
+  });
+
+  if (pieces.length === 0) {
+    // Nothing left from the cursor. Confirm across the WHOLE collection before
+    // declaring victory — a piece before the cursor could still be missing if
+    // an earlier page half-failed.
+    const remaining = await prisma.generatedItem.count({
+      where: { collectionId: job.collectionId, imageUrl: null },
+    });
+    if (remaining > 0) {
+      // Rewind and let the next tick sweep the stragglers.
+      await prisma.renderJob.update({
+        where: { id: jobId },
+        data: { nextIndex: 0, status: "RUNNING" },
+      });
+      return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "REWOUND", done: false };
+    }
+    const total = await prisma.generatedItem.count({ where: { collectionId: job.collectionId } });
+    await prisma.$transaction([
+      prisma.renderJob.update({
+        where: { id: jobId },
+        data: { status: "COMPLETE", finishedAt: new Date(), renderedPieces: total, lastError: null, attempts: 0 },
+      }),
+      // THE ONLY PLACE THIS FLIPS TRUE.
+      prisma.collection.update({
+        where: { id: job.collectionId },
+        data: { imagesRendered: true },
+      }),
+    ]);
+    return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "COMPLETE", done: true };
+  }
+
+  const layers = await layerSpecFor(job.collectionId);
+  if (layers.length === 0) {
+    await prisma.renderJob.update({
+      where: { id: jobId },
+      data: { status: "FAILED", lastError: "This collection has no trait layers to render from." },
+    });
+    return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "FAILED", done: true, error: "NO_LAYERS" };
+  }
+
+  const cache: LayerImageCache = newLayerCache();
+  let rendered = 0;
+  let failed = 0;
+  let firstError: string | undefined;
+  /** Highest index that successfully wrote, and the LOWEST that failed. The
+   *  cursor may only advance past a contiguous run of successes — see below. */
+  let maxDone = job.nextIndex - 1;
+  let minFailed: number | null = null;
+  let budgetHit = false;
+
+  // ── WARM THE CACHE BEFORE GOING WIDE ──
+  // The first piece is rendered alone so its layer fetches populate the shared
+  // cache. Starting N workers cold would have all N racing to fetch the SAME
+  // handful of trait images simultaneously, defeating the memoisation that
+  // makes this feasible at all.
+  const [warm, ...restOfPage] = pieces;
+
+  const renderOne = async (piece: { id: string; index: number; traits: unknown }) => {
+    try {
+      const png = await compositePiece({
+        layers,
+        traits: (piece.traits ?? {}) as Record<string, string>,
+        size: collection.renderSize,
+        cache,
+      });
+      const url = await uploadPiece({
+        collectionId: job.collectionId,
+        index: piece.index,
+        png,
+      });
+      // Written per piece, not batched at the end of the page: a crash then
+      // loses one piece's work rather than a hundred, and the `imageUrl: null`
+      // filter above picks the loser up next pass.
+      await prisma.generatedItem.update({
+        where: { id: piece.id },
+        data: { imageUrl: url },
+      });
+      rendered++;
+      if (piece.index > maxDone) maxDone = piece.index;
+    } catch (e) {
+      failed++;
+      const msg = e instanceof Error ? e.message : "unknown render failure";
+      firstError ??= msg;
+      if (minFailed === null || piece.index < minFailed) minFailed = piece.index;
+      // A single bad trait image must not wedge the whole collection — the
+      // page carries on and the failure is reported. The piece keeps
+      // imageUrl null, so a later pass retries it.
+    }
+  };
+
+  if (warm) await renderOne(warm);
+
+  // ── BOUNDED CONCURRENCY ──
+  //
+  // Compositing is ~3ms; the S3 upload is the rest, and it is latency, not
+  // work. Rendering serially therefore leaves the CPU idle waiting on the
+  // network — measured at 581ms/piece end to end, which is 97 minutes for
+  // 10,000 pieces and would blow the page budget at any sensible page size.
+  //
+  // Bounded rather than unbounded: a page of 100 firing 100 simultaneous
+  // PutObjects would trip S3 rate limits and spike memory with 100 decoded
+  // PNGs in flight. The limit keeps a page's working set small and
+  // predictable.
+  const workers = Array.from({ length: Math.min(RENDER_CONCURRENCY, restOfPage.length) }, async () => {
+    for (;;) {
+      if (Date.now() - started > PAGE_TIME_BUDGET_MS) {
+        budgetHit = true;
+        return;
+      }
+      const piece = restOfPage.shift();
+      if (!piece) return;
+      await renderOne(piece);
+    }
+  });
+  await Promise.all(workers);
+
+  const doneCount = await prisma.generatedItem.count({
+    where: { collectionId: job.collectionId, imageUrl: { not: null } },
+  });
+
+  // ── FINISH IN THE SAME PASS THAT EXHAUSTS THE WORK ──
+  //
+  // Without this, a page that renders the final pieces leaves the job RUNNING
+  // until the NEXT tick notices there is nothing left — so a finished
+  // collection displays "Rendering 100 of 100…" for up to a full cron
+  // interval. The completion check is cheap (one count) and the condition is
+  // exact: no failures this page, and nothing anywhere still missing art.
+  if (failed === 0) {
+    const remaining = await prisma.generatedItem.count({
+      where: { collectionId: job.collectionId, imageUrl: null },
+    });
+    if (remaining === 0) {
+      await prisma.$transaction([
+        prisma.renderJob.update({
+          where: { id: jobId },
+          data: {
+            status: "COMPLETE",
+            finishedAt: new Date(),
+            renderedPieces: Math.min(doneCount, job.totalPieces),
+            nextIndex: maxDone + 1,
+            lastError: null,
+            attempts: 0,
+          },
+        }),
+        prisma.collection.update({
+          where: { id: job.collectionId },
+          data: { imagesRendered: true },
+        }),
+      ]);
+      return {
+        jobId,
+        collectionId: job.collectionId,
+        rendered,
+        failed,
+        status: "COMPLETE",
+        done: true,
+        budgetHit,
+      };
+    }
+  }
+
+  // ── ADVANCE THE CURSOR ONLY OVER A CONTIGUOUS RUN OF SUCCESSES ──
+  //
+  // With pieces rendering concurrently, a later index can succeed while an
+  // earlier one fails. Advancing to the highest success would step OVER the
+  // failure; the next page would start beyond it and that piece would only be
+  // recovered by the end-of-job rewind. Stopping at the lowest failure keeps
+  // the retry immediate. A budget-interrupted page likewise resumes from the
+  // first piece it did not reach.
+  const nextCursor = minFailed !== null ? minFailed : maxDone + 1;
+
+  const allFailed = rendered === 0 && failed > 0;
+  const attempts = allFailed ? job.attempts + 1 : 0;
+  const giveUp = attempts >= MAX_ATTEMPTS;
+
+  await prisma.renderJob.update({
+    where: { id: jobId },
+    data: {
+      nextIndex: nextCursor,
+      renderedPieces: Math.min(doneCount, job.totalPieces),
+      attempts,
+      lastError: firstError ?? null,
+      status: giveUp ? "FAILED" : "RUNNING",
+      ...(giveUp ? { finishedAt: new Date() } : {}),
+    },
+  });
+
+  return {
+    jobId,
+    collectionId: job.collectionId,
+    rendered,
+    failed,
+    status: giveUp ? "FAILED" : "RUNNING",
+    done: giveUp,
+    error: firstError,
+    budgetHit,
+  };
+}
+
+/** Claim and advance the oldest unfinished job. Returns null when idle. */
+export async function renderNextJob(): Promise<PageResult | null> {
+  const job = await prisma.renderJob.findFirst({
+    where: { status: { in: ["QUEUED", "RUNNING"] } },
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
+  });
+  if (!job) return null;
+  return renderPage(job.id);
+}

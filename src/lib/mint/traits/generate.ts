@@ -10,9 +10,12 @@
 //   It does not composite images. Assignment for 10,000 pieces is milliseconds
 //   of arithmetic; compositing 10,000 PNGs is a batch job measured in minutes
 //   and cannot happen inside a request. Generation therefore produces the trait
-//   assignment, the rarity and the metadata, and leaves `imageUrl` null until a
-//   renderer fills it. Saying so plainly beats a "generate" button that appears
-//   to hang.
+//   assignment, the rarity and the metadata, and leaves `imageUrl` null.
+//
+//   The compositing half lives in ./render (one piece) and ./renderWorker (a
+//   queued job, one page at a time), driven by /api/collections/cron/render.
+//   Keeping them separate is what lets this module stay pure and deterministic
+//   while the renderer does network and storage work.
 
 export type LayerSpec = {
   name: string;

@@ -158,7 +158,11 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
   };
 }
 
-async function fetchRows(): Promise<Row[]> {
+/** 48 per page — the same window the item grid uses, so the board and the
+ *  grid inside a collection page at the same rate. */
+export const COLLECTIONS_PAGE_SIZE = 48;
+
+async function fetchRows(skip: number, take: number): Promise<Row[]> {
   return (await prisma.collection.findMany({
     // SOLD_OUT stays on the board — a sold-out drop is still a real listing
     // and the card has a pill for it.
@@ -170,15 +174,29 @@ async function fetchRows(): Promise<Row[]> {
     // enum order; newest-first is the honest ordering until the board asks
     // for something else.
     orderBy: [{ createdAt: "desc" }],
-    take: 60,
+    skip,
+    take,
     select: COLLECTION_SELECT,
   })) as Row[];
 }
 
-export async function getCollections(viewerId: string | null): Promise<CollectionVM[]> {
+/**
+ * One PAGE of the collections board.
+ *
+ * The old signature had a hardcoded `take: 60` and no way to ask for more,
+ * which silently capped the board at 60 collections forever — the 61st was
+ * unreachable, not slow. Paged from here so the board grows past its first
+ * screen, with a ceiling so a caller cannot ask for the whole table.
+ */
+export async function getCollections(
+  viewerId: string | null,
+  opts: { skip?: number; take?: number } = {}
+): Promise<CollectionVM[]> {
+  const skip = Math.max(0, Math.floor(opts.skip ?? 0));
+  const take = Math.min(200, Math.max(1, Math.floor(opts.take ?? COLLECTIONS_PAGE_SIZE)));
   let rows: Row[];
   try {
-    rows = await fetchRows();
+    rows = await fetchRows(skip, take);
   } catch (err) {
     // Table missing or DB down. Return empty rather than demo rows — see the
     // header. The Collections tab renders its own "no collections yet" state.
@@ -189,7 +207,10 @@ export async function getCollections(viewerId: string | null): Promise<Collectio
     return [];
   }
 
-  if (rows.length === 0) return DEMO_MODE ? demoCohortCollections() : [];
+  // The demo fallback is for an EMPTY BOARD, not an empty page. Past the first
+  // page, no rows means the end of the list — seeding demo collections there
+  // would append fabricated drops to the bottom of a real board.
+  if (rows.length === 0) return skip === 0 && DEMO_MODE ? demoCohortCollections() : [];
 
   let badgeMap = new Map<string, UserBadge[]>();
   try {

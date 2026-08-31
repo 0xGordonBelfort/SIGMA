@@ -3,7 +3,11 @@ import { z } from "zod";
 import { requireUser, getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
-import { getCollections, toRawUnits } from "@/lib/collections/getCollections";
+import {
+  getCollections,
+  toRawUnits,
+  COLLECTIONS_PAGE_SIZE,
+} from "@/lib/collections/getCollections";
 import { COLLECTIONS_ONCHAIN } from "@/lib/collections/onchainConfig";
 import type { MintChain } from "@/lib/mint/chains";
 import { adapterFor } from "@/lib/mint/adapter";
@@ -11,11 +15,33 @@ import type { CollectionCurrency } from "@/lib/collections/types";
 
 export const dynamic = "force-dynamic";
 
-// GET /api/collections — the Collections board.
-export async function GET() {
+// GET /api/collections — the Collections board, PAGED.
+//
+// `?skip=&take=` rather than the whole table. The board previously returned a
+// hardcoded first 60 with no way to ask for the rest, so a 61st collection was
+// unreachable. Paged responses carry `nextSkip` (null at the end) so a caller
+// never has to infer whether there is more.
+export async function GET(req: Request) {
   const user = await getCurrentUser();
-  const collections = await getCollections(user?.id ?? null);
-  return NextResponse.json({ collections });
+  const { searchParams } = new URL(req.url);
+  const skip = Math.max(0, Number(searchParams.get("skip") ?? 0) || 0);
+  const take = Math.min(
+    200,
+    Math.max(1, Number(searchParams.get("take") ?? COLLECTIONS_PAGE_SIZE) || COLLECTIONS_PAGE_SIZE)
+  );
+
+  const [collections, total] = await Promise.all([
+    getCollections(user?.id ?? null, { skip, take }),
+    // COUNT, not the length of a list nobody loaded.
+    prisma.collection.count().catch(() => 0),
+  ]);
+  return NextResponse.json({
+    collections,
+    total,
+    skip,
+    take,
+    nextSkip: collections.length === take ? skip + take : null,
+  });
 }
 
 // Ceiling mirrors the auctions create route: JS number precision (≪ 2^53)

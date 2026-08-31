@@ -3573,6 +3573,71 @@ model AuctionBid {
 /// `createTxSig` stay null and `onChain` stays false — a row with onChain
 /// false is a real, listable DB collection with NO chain reference, and any
 /// consumer that needs an on-chain asset MUST check `onChain` first.
+/// Where a collection's image render has got to.
+///
+/// A render is a QUEUE, not a request. Compositing 10,000 pieces cannot happen
+/// inside an HTTP call, so the job carries its own cursor and a worker advances
+/// it one page at a time. Every state below is one a creator can be shown.
+enum RenderJobStatus {
+  /// Enqueued, no page taken yet.
+  QUEUED
+  /// A worker is advancing pages. `renderedPieces` climbs.
+  RUNNING
+  /// A page failed. The cursor is intact, so resuming re-renders only what is
+  /// still missing — never the whole collection again.
+  FAILED
+  /// Every piece has an imageUrl. This is the ONLY state that flips
+  /// Collection.imagesRendered true.
+  COMPLETE
+  /// Stopped by the creator. Distinct from FAILED: nothing went wrong.
+  CANCELLED
+}
+
+/// One batched image-render of a collection.
+///
+/// ⚠️ AT MOST ONE ACTIVE JOB PER COLLECTION, enforced by a PARTIAL unique
+/// index on (collectionId) WHERE status IN ('QUEUED','RUNNING'). Partial for
+/// the same reason MarketDispute's is: a plain unique would stop a collection
+/// that had ever failed a render from being retried.
+model RenderJob {
+  id           String     @id @default(cuid())
+  collectionId String
+  collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  status RenderJobStatus @default(QUEUED)
+
+  /// Snapshotted at enqueue so progress reads "N of TOTAL" without a second
+  /// count, and so a later supply change cannot rewrite a running job's
+  /// denominator underneath the progress bar.
+  totalPieces    Int
+  renderedPieces Int @default(0)
+
+  /// Pieces composited per worker pass. Configurable per job; the default
+  /// comes from RENDER_PAGE_SIZE.
+  pageSize Int @default(100)
+
+  /// THE CURSOR — the piece index the next page starts at. Advancing this only
+  /// after a page's rows are written is what makes the job resumable: a crash
+  /// mid-page re-renders that page, never skips it.
+  nextIndex Int @default(0)
+
+  /// Why the last page failed, shown to the creator verbatim. A render that
+  /// stops with no reason is indistinguishable from one that is merely slow.
+  lastError String?
+  /// Consecutive failures. A job that cannot make progress stops rather than
+  /// retrying forever.
+  attempts  Int     @default(0)
+
+  startedAt  DateTime?
+  finishedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  /// The worker claims the oldest unfinished job.
+  @@index([status, createdAt])
+  @@index([collectionId])
+}
+
 model Collection {
   id     String @id @default(cuid())
   /// URL key. Lowercased, unique — the /diamonds routes address by it.
@@ -3618,6 +3683,19 @@ model Collection {
   supply            Int
   minted            Int              @default(0)
   status            CollectionStatus @default(UPCOMING)
+
+  /// True only when EVERY generated piece has an imageUrl.
+  ///
+  /// Set by the render worker when it finishes the last page, never by the
+  /// generate route — generation assigns traits in milliseconds and composites
+  /// nothing, and conflating the two is what would let a UI show art that does
+  /// not exist yet.
+  imagesRendered Boolean     @default(false)
+  /// Square edge length for composited art, in pixels. Trait layers are
+  /// resized to this, so a creator who uploads mismatched layers still gets an
+  /// aligned stack.
+  renderSize     Int         @default(512)
+  renderJobs     RenderJob[]
 
   /// LIVE → mint-window end. UPCOMING → launch time. SOLD_OUT → null.
   /// The VM's single `clockIso` is derived from these by the serializer.
