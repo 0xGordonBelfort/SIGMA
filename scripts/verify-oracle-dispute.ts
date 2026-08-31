@@ -7,6 +7,7 @@
 // a payout, so every state it can be in is asserted here rather than reasoned
 // about in a review comment.
 
+import { readFileSync } from "fs";
 import {
   settlementGate,
   canPropose,
@@ -204,6 +205,25 @@ ok(
   "an unfamiliar envelope is NOT mined for a number",
   parseHermes({ result: { value: 64213.44 } }) === null
 );
+
+console.log("\n── a price feed is addressed by IDENTITY, never by ticker ──");
+{
+  // Regression guard for a real money bug: the fallback used to resolve a feed
+  // id to a ticker and look that ticker up across every chain. The live sync
+  // carries two rows symbolled "SOL" ($0.0000002886 and $101.73), neither of
+  // them Solana, so a SOL market would have settled against an impostor.
+  const src = readFileSync(
+    new URL("../src/lib/predictions/oracle/resolvers.ts", import.meta.url),
+    "utf8"
+  );
+  ok("no symbol→price lookup survives in the resolver", !/FEED_ID_TO_SYMBOL/.test(src));
+  ok("the resolver does not query the token sync at all", !/marketToken/.test(src));
+  ok("the fallback is keyed by feed id", /FEED_ID_TO_FALLBACK/.test(src));
+  ok(
+    "BTC has NO fallback wired (it must fall through, not approximate)",
+    !/e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43["']?\s*:\s*["']SOL_USD_ORACLE/.test(src)
+  );
+}
 
 console.log("\n── the settlement gate is TOTAL: no state is silently payable ──");
 {

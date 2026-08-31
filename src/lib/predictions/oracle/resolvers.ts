@@ -22,17 +22,24 @@
 //                returns the price as of then (Pyth's historical endpoint).
 //                Nothing is being approximated, so no dispute window is
 //                needed — that is the point of a trustless feed.
-//   APPROXIMATE  the source only knows "now" (the DexScreener sync, which
-//                stores a current price refreshed every 5 minutes). Read
+//   APPROXIMATE  the source only knows "now" (the SOL/USD oracle). Read
 //                shortly after resolution time it is usually right, and near
 //                the threshold it can be wrong. So it still proposes — but it
 //                is marked approximate and KEEPS the dispute window, because
 //                a human can check what it could not.
 //
+// ── AND ONE RULE ABOUT IDENTITY, LEARNED THE EXPENSIVE WAY ──
+// A price source must be addressed by something that IDENTIFIES the asset — a
+// feed id, a contract address — never by ticker symbol. Tickers are not
+// unique: the token sync carries two rows symbolled "SOL", priced $0.0000002886
+// and $101.73, and neither is Solana. An earlier version of this file looked
+// prices up by symbol and would have settled a SOL market against the $101.73
+// impostor. See FEED_ID_TO_FALLBACK.
+//
 // Getting this distinction wrong in the permissive direction is how an
 // "automated" oracle quietly becomes a worse version of the thing it replaced.
 
-import { prisma } from "@/lib/prisma";
+import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 
 export type ResolverOutcome = {
   side: "YES" | "NO";
@@ -50,19 +57,41 @@ export type ResolverResult =
   | { ok: false; code: string; detail: string };
 
 /** How far from the market's resolution time an APPROXIMATE reading may sit
- *  before it stops being an answer to the question. The DexScreener sync runs
- *  every 5 minutes (vercel.json), so two cycles is the outer bound of a
- *  reading that is merely late rather than unrelated. */
+ *  before it stops being an answer to the question. The resolve cron runs every
+ *  5 minutes (vercel.json), so two cycles is the outer bound of a reading that
+ *  is merely late rather than unrelated. */
 export const APPROXIMATE_TOLERANCE_MS = 10 * 60 * 1000;
 
-/** Feed id → the symbol the token sync stores it under.
+/** Feed id → a fallback price source that is SOUND for that asset.
  *
- *  Only assets the create composer actually offers (CreatePredictionComposer
- *  PRICE_ASSETS). An unlisted feed id resolves to nothing and the resolver
- *  refuses, rather than matching a same-named token on some other chain. */
-const FEED_ID_TO_SYMBOL: Record<string, string> = {
-  ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d: "SOL",
-  e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43: "BTC",
+ *  ⚠️ NEVER MATCH A PRICE BY TICKER SYMBOL. This mapping used to resolve a feed
+ *  id to a symbol and look that symbol up in the MarketToken sync, with a
+ *  comment claiming it avoided "matching a same-named token on some other
+ *  chain". It did no such thing: restricting WHICH feed ids are accepted says
+ *  nothing about what a bare symbol lookup then matches.
+ *
+ *  Measured against the live sync, `symbol = "SOL"` returns TWO rows, and
+ *  neither is Solana:
+ *      solana  $0.0000002886   (a memecoin ticking SOL)
+ *      base    $101.73         (another one)
+ *  Ordered by liquidity, the resolver would have picked the $101.73 row and
+ *  settled "will SOL be above $X" against an impostor token. Tickers are not
+ *  identities — anyone can mint a token called SOL — and the canonical assets
+ *  are not in the sync at all (wrapped SOL and WBTC: NOT SYNCED).
+ *
+ *  So the fallback is now per-asset and explicit. `SOL_USD_ORACLE` is the
+ *  plausibility-banded feed this app already trusts to size real money
+ *  (lib/launchpad/solUsdOracle); anything without an entry has NO fallback and
+ *  the resolver refuses, which sends the market to the human path with a
+ *  dispute window. Refusing is the safe failure; guessing is not. */
+type FallbackSource = "SOL_USD_ORACLE";
+
+const FEED_ID_TO_FALLBACK: Record<string, FallbackSource> = {
+  ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d: "SOL_USD_ORACLE",
+  // BTC has NO sound fallback here. The sync carries no WBTC row and no
+  // trustworthy BTC/USD feed is wired, so a BTC market simply does not
+  // auto-resolve — it falls through to propose-and-challenge. Deliberately
+  // absent rather than pointed at something approximate.
 };
 
 function normaliseFeedId(feedId: string): string {
@@ -153,44 +182,54 @@ export function parseHermes(body: unknown): number | null {
 }
 
 /**
- * The APPROXIMATE source — the token sync's stored price.
+ * The APPROXIMATE source — a real, banded SOL/USD price.
  *
- * Live and already running: /api/market-tokens/cron/sync refreshes MarketToken
- * every 5 minutes from DexScreener. It knows only "now", so it is accepted
- * only when "now" is close enough to the market's resolution time to still be
- * an answer to the question, and the reading keeps its dispute window either
- * way.
+ * `fetchSolUsd` is the oracle this app already uses to size actual trades in
+ * both directions, with a plausibility band that rejects an implausible
+ * reading rather than passing it on. It knows only "now", so what it returns
+ * is an approximation of the market's resolution instant — which is why a
+ * proposal built on it KEEPS its dispute window (see the header).
+ *
+ * Freshness is not checkable here the way a stored row's `updatedAt` was: the
+ * oracle caches for 60s and returns a number, not a timestamp. So the
+ * staleness bound is applied to the CALL time against the market's resolution
+ * time — if the cron is running long after the market resolved, the reading is
+ * not an answer to the question and is refused.
  */
-async function tokenSyncPrice(args: {
-  symbol: string;
-  atMs: number;
+async function approximatePrice(args: {
+  source: FallbackSource;
+  resolvesAtMs: number;
   nowMs: number;
-}): Promise<{ ok: true; priceUsd: number; observedAt: Date } | { ok: false; code: string; detail: string }> {
-  const rows = await prisma.marketToken.findMany({
-    where: { symbol: args.symbol, priceUsd: { not: null } },
-    select: { priceUsd: true, updatedAt: true, chain: true, liquidityUsd: true },
-    // Deepest liquidity first — the same "most trustworthy pool" rule the sync
-    // itself uses when it picks which pair to store.
-    orderBy: [{ liquidityUsd: "desc" }],
-    take: 1,
-  });
-  const row = rows[0];
-  if (!row || row.priceUsd === null) {
-    return { ok: false, code: "NO_PRICE_ROW", detail: `No synced price for ${args.symbol}.` };
-  }
-
-  const drift = Math.abs(row.updatedAt.getTime() - args.atMs);
+}): Promise<{ ok: true; priceUsd: number; observedAtMs: number } | { ok: false; code: string; detail: string }> {
+  const drift = Math.abs(args.nowMs - args.resolvesAtMs);
   if (drift > APPROXIMATE_TOLERANCE_MS) {
-    // REFUSE rather than approximate. The reading exists, but it is not a
-    // reading of the moment the market asked about.
+    // REFUSE rather than approximate. A price read now is not a reading of the
+    // moment the market asked about.
     return {
       ok: false,
       code: "READING_OUT_OF_WINDOW",
-      detail: `Nearest reading is ${Math.round(drift / 60000)} minutes from the market's resolution time (tolerance ${APPROXIMATE_TOLERANCE_MS / 60000}m).`,
+      detail: `This resolver ran ${Math.round(drift / 60000)} minutes from the market's resolution time (tolerance ${APPROXIMATE_TOLERANCE_MS / 60000}m), so a live price is no longer an answer to the question.`,
     };
   }
 
-  return { ok: true, priceUsd: Number(row.priceUsd), observedAt: row.updatedAt };
+  if (args.source === "SOL_USD_ORACLE") {
+    let solUsd: number;
+    try {
+      solUsd = await fetchSolUsd();
+    } catch (e) {
+      return {
+        ok: false,
+        code: "SOURCE_UNREACHABLE",
+        detail: e instanceof Error ? e.message : "SOL/USD oracle unavailable",
+      };
+    }
+    if (!Number.isFinite(solUsd) || solUsd <= 0) {
+      return { ok: false, code: "SOURCE_IMPLAUSIBLE", detail: `oracle returned ${solUsd}` };
+    }
+    return { ok: true, priceUsd: solUsd, observedAtMs: args.nowMs };
+  }
+
+  return { ok: false, code: "NO_SOURCE", detail: `No fallback wired for ${args.source}.` };
 }
 
 /**
@@ -238,15 +277,19 @@ export async function resolvePriceMarket(args: {
   }
 
   // ── APPROXIMATE ──
-  const symbol = FEED_ID_TO_SYMBOL[normaliseFeedId(args.pythFeedId)];
-  if (!symbol) {
+  const fallback = FEED_ID_TO_FALLBACK[normaliseFeedId(args.pythFeedId)];
+  if (!fallback) {
     return {
       ok: false,
       code: "NO_SOURCE",
-      detail: `Feed ${normaliseFeedId(args.pythFeedId).slice(0, 10)}… has no exact source configured (${hermes.code}) and no mapped fallback symbol.`,
+      detail: `Feed ${normaliseFeedId(args.pythFeedId).slice(0, 10)}… has no exact source configured (${hermes.code}) and no sound fallback. It will not auto-resolve.`,
     };
   }
-  const approx = await tokenSyncPrice({ symbol, atMs: args.resolvesAtMs, nowMs: args.nowMs });
+  const approx = await approximatePrice({
+    source: fallback,
+    resolvesAtMs: args.resolvesAtMs,
+    nowMs: args.nowMs,
+  });
   if (!approx.ok) {
     return {
       ok: false,
@@ -255,13 +298,14 @@ export async function resolvePriceMarket(args: {
     };
   }
 
+  const drift = Math.round(Math.abs(approx.observedAtMs - args.resolvesAtMs) / 1000);
   return {
     ok: true,
     outcome: {
       side: decide(approx.priceUsd),
       confidence: "APPROXIMATE",
-      source: `${symbol}/USD price sync, read ${approx.observedAt.toISOString()}`,
-      evidence: `price=$${approx.priceUsd} ${comparator === "GTE" ? "≥" : "≤"} threshold=$${thresholdUsd} (reading ${Math.round(Math.abs(approx.observedAt.getTime() - args.resolvesAtMs) / 1000)}s from resolution time)`,
+      source: `SOL/USD oracle, read ${new Date(approx.observedAtMs).toISOString()}`,
+      evidence: `price=$${approx.priceUsd} ${comparator === "GTE" ? "≥" : "≤"} threshold=$${thresholdUsd} (read ${drift}s from resolution time)`,
     },
   };
 }
