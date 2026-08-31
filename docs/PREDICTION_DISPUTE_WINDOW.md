@@ -1,8 +1,59 @@
-# Prediction markets — dispute window
+# Prediction markets — oracle + dispute window
 
-Status: **NOT IMPLEMENTED.** This is a scoped design, not a shipped feature.
-Written down because the request to "add a 4–8h dispute window" cannot land
-from the app layer, and the reason is specific enough to be worth recording.
+Status: **SHIPPED AT THE APP LAYER, 2026-08-31.** Automated resolver, dispute
+window, bonded challenges and arbitration are live — see
+`src/lib/predictions/oracle/`. The creator-as-unbonded-oracle path is closed.
+
+> ### ⚠️ READ THIS BEFORE TOUCHING PREDICTION RESOLUTION
+>
+> **There is a second, more complete implementation on an unmerged branch, and
+> a database already carrying its columns.** Found during the 2026-08-31 sweep,
+> recorded here because it is invisible from the code on `main`.
+>
+> **The branch:** `origin/prediction-market-resolution`, one commit
+> (`f25b343e`, 2026-08-14, 31 files, +4704/−547). It implements the same idea
+> ON CHAIN — `propose` / `dispute` / `finalize` / `adjudicate` with matched
+> bonds, a 4h challenge window, `void_expired` for abandoned markets,
+> PRICE_PYTH-only `resolve`, and an 836-line resolver cron. It is NOT an
+> ancestor of `main`.
+>
+> **Why that is strictly stronger than what shipped:** it is enforced by the
+> program. The app-layer version gates what this application will DO; it cannot
+> stop a wallet sending `resolve` or `claim` straight to the program. The
+> on-chain version can.
+>
+> **Why it was not adopted anyway:** it changes the `Market` account layout —
+> `MarketStatus` gains `Proposed`/`Disputed` (shifting `Resolved`/`Voided`) and
+> `Market` gains five fields. **Three Market PDAs already exist on devnet**
+> (`Config.marketCount = 3`, read over RPC 2026-08-31), so those accounts stop
+> deserializing. That is exactly the breakage the instruction to keep the
+> layout untouched was protecting against, and it is real rather than
+> hypothetical — the DB having zero market rows does not mean the chain does.
+>
+> **Orphaned schema drift, left in place deliberately.** That branch's
+> migration was applied to the database but its code never merged, so
+> `PredictionMarket` carries `challengeEndsAt`, `disputerAddress` and
+> `proposerAddress`, and `PredictionStatus` carries `PROPOSED` and `DISPUTED` —
+> none of them in `schema.prisma`, none referenced by any code, zero rows using
+> them. They are NOT dropped (this work ran under a hard no-DROP rule) and NOT
+> adopted into the schema (that would mean inheriting an abandoned design).
+> They are simply inert. Anyone reading the database will find two sets of
+> dispute columns; this paragraph is why.
+>
+> **If that branch is ever revisited:** it and the shipped app-layer system
+> overlap and use different column names. Merging without reconciling them
+> gives the same market two dispute states. The right move is almost certainly
+> to take the on-chain enforcement from the branch and keep the app-layer
+> propose/challenge/arbitrate surface built on top of it — but that needs a
+> program redeploy and a decision about the 3 devnet PDAs, which is a founder
+> call, not a refactor.
+
+## Original scoping note (2026-08-30), retained
+
+The section below was written when this was not implemented. It is kept
+because its analysis of why the app layer cannot fully enforce a freeze is
+still exactly right, and is the reason the shipped version closes the hole at
+CREATE time instead.
 
 ## What already holds
 

@@ -106,6 +106,21 @@ ok(
   canPropose({ source: "DISPUTE_ONLY", isCreator: false, isAdmin: true, hasBond: false }).ok === true
 );
 
+console.log("\n── an EMPTY POT needs no bond (canPropose's hasBond input) ──");
+{
+  // The service passes hasBond = potIsEmpty || bond > 0. Asserted at the
+  // policy boundary: with the pot empty, the creator must be permitted, or a
+  // market nobody bet on can never be resolved by anyone.
+  ok(
+    "BONDED_CREATOR + empty pot: the creator may propose",
+    canPropose({ source: "BONDED_CREATOR", isCreator: true, isAdmin: false, hasBond: true }).ok === true
+  );
+  ok(
+    "BONDED_CREATOR + a real pot and NO bond: still refused",
+    canPropose({ source: "BONDED_CREATOR", isCreator: true, isAdmin: false, hasBond: false }).ok === false
+  );
+}
+
 console.log("\n── oracleSourceFor ──");
 ok(
   "complete price spec → AUTOMATED",

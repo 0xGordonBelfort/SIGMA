@@ -316,11 +316,25 @@ export async function canUserPropose(args: {
   bondRaw: bigint | null;
 }) {
   const source = sourceFor(args.market);
+
+  // ── AN EMPTY POT NEEDS NO BOND, AND DEMANDING ONE IS A DEAD END ──
+  //
+  // The bond is a share of the pot, so a market nobody has bet on computes a
+  // bond of ZERO — and `hasBond: 0n > 0n` is false, so a BONDED_CREATOR
+  // market with no bets refused its own creator with "this requires a bond"
+  // that they could never satisfy, permanently.
+  //
+  // Requiring one there is also incoherent on its own terms: the bond exists
+  // because naming the winning side of a pot you are betting in is worth
+  // money. With no pot there is nothing to win by lying and nothing to slash,
+  // so the honest answer is that no stake is needed.
+  const potIsEmpty = potRawFor(args.market) <= 0n;
+
   return canPropose({
     source,
     isCreator: args.market.createdById === args.userId,
     isAdmin: args.isAdmin,
-    hasBond: (args.bondRaw ?? 0n) > 0n,
+    hasBond: potIsEmpty || (args.bondRaw ?? 0n) > 0n,
   });
 }
 
