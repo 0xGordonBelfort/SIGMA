@@ -45,6 +45,26 @@ const PAGE_TIME_BUDGET_MS = 20_000;
  *  in-flight PNGs stay a bounded working set. */
 const RENDER_CONCURRENCY = 8;
 
+/**
+ * The statuses a worker may move a job OUT of.
+ *
+ * ⚠️ EVERY STATUS WRITE IN THIS FILE IS GUARDED BY THIS SET, VIA updateMany.
+ * A plain `update` would let a page that was already in flight when the
+ * creator cancelled write the job back to RUNNING / FAILED / COMPLETE — and
+ * the cancelled job comes back to life on the next tick.
+ *
+ * This was fixed twice and missed four times: of the six status writes here,
+ * two were guarded and four were not, which is the exact "fixed one call site
+ * of N" shape that produces most of the regressions in this codebase. The
+ * constant exists so the guard is one thing to get right instead of six, and
+ * so a NEW status write that forgets it is visible as the odd one out.
+ *
+ * Progress columns (nextIndex, renderedPieces) are NOT gated by this — they
+ * record work that genuinely happened, and are true regardless of whether the
+ * job is still wanted.
+ */
+const ACTIVE_STATUSES = ["QUEUED", "RUNNING", "FAILED"] as const;
+
 export type PageResult = {
   jobId: string;
   collectionId: string;
@@ -134,7 +154,7 @@ export async function renderPage(jobId: string): Promise<PageResult> {
   // Claim it. Guarded on the status not having moved so two concurrent workers
   // cannot both take the same job.
   const claimed = await prisma.renderJob.updateMany({
-    where: { id: jobId, status: { in: ["QUEUED", "RUNNING", "FAILED"] } },
+    where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
     data: { status: "RUNNING", startedAt: new Date() },
   });
   if (claimed.count === 0) {
@@ -146,8 +166,8 @@ export async function renderPage(jobId: string): Promise<PageResult> {
     select: { id: true, renderSize: true },
   });
   if (!collection) {
-    await prisma.renderJob.update({
-      where: { id: jobId },
+    await prisma.renderJob.updateMany({
+      where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
       data: { status: "FAILED", lastError: "Collection no longer exists." },
     });
     return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "FAILED", done: true, error: "NO_COLLECTION" };
@@ -172,16 +192,16 @@ export async function renderPage(jobId: string): Promise<PageResult> {
     });
     if (remaining > 0) {
       // Rewind and let the next tick sweep the stragglers.
-      await prisma.renderJob.update({
-        where: { id: jobId },
+      await prisma.renderJob.updateMany({
+        where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
         data: { nextIndex: 0, status: "RUNNING" },
       });
       return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "REWOUND", done: false };
     }
     const total = await prisma.generatedItem.count({ where: { collectionId: job.collectionId } });
     await prisma.$transaction([
-      prisma.renderJob.update({
-        where: { id: jobId },
+      prisma.renderJob.updateMany({
+        where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
         data: {
           status: "COMPLETE",
           finishedAt: new Date(),
@@ -214,8 +234,8 @@ export async function renderPage(jobId: string): Promise<PageResult> {
 
   const layers = await layerSpecFor(job.collectionId);
   if (layers.length === 0) {
-    await prisma.renderJob.update({
-      where: { id: jobId },
+    await prisma.renderJob.updateMany({
+      where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
       data: { status: "FAILED", lastError: "This collection has no trait layers to render from." },
     });
     return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: "FAILED", done: true, error: "NO_LAYERS" };
@@ -319,7 +339,7 @@ export async function renderPage(jobId: string): Promise<PageResult> {
         // correctly — every piece genuinely has art, whatever the job's own
         // status ended up saying.
         prisma.renderJob.updateMany({
-          where: { id: jobId, status: { in: ["QUEUED", "RUNNING", "FAILED"] } },
+          where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
           data: {
             status: "COMPLETE",
             finishedAt: new Date(),
@@ -369,7 +389,7 @@ export async function renderPage(jobId: string): Promise<PageResult> {
   // about work that really happened — but the STATUS only moves for a job that
   // is still active.
   await prisma.renderJob.updateMany({
-    where: { id: jobId, status: { in: ["QUEUED", "RUNNING", "FAILED"] } },
+    where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
     data: {
       nextIndex: nextCursor,
       renderedPieces: Math.min(doneCount, job.totalPieces),
