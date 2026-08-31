@@ -190,5 +190,24 @@ ok(
   parseHermes({ result: { value: 64213.44 } }) === null
 );
 
+console.log("\n── the settlement gate is TOTAL: no state is silently payable ──");
+{
+  // Every state the enum can hold must be decided explicitly. A new variant
+  // added later without a decision would show up here as a permissive default
+  // rather than in production as a payout nobody gated.
+  const states = ["UNRESOLVED", "PROPOSED", "DISPUTED", "ARBITRATION", "FINAL"] as const;
+  const payable = states.filter(
+    (st) => settlementGate({ resolutionState: st, disputeWindowEndsAt: past }, NOW).ok
+  );
+  ok("exactly ONE state pays, and it is FINAL", payable.length === 1 && payable[0] === "FINAL", payable);
+  const coded = states
+    .filter((st) => st !== "FINAL")
+    .every((st) => {
+      const g = settlementGate({ resolutionState: st, disputeWindowEndsAt: past }, NOW);
+      return !g.ok && typeof g.code === "string" && g.code.length > 0 && !!g.message;
+    });
+  ok("every refusal carries a code AND a human message", coded);
+}
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail === 0 ? 0 : 1);

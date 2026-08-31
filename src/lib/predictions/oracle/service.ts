@@ -157,6 +157,22 @@ export async function proposeOutcome(input: ProposeInput): Promise<
     };
   }
 
+  // ── ONLY A MARKET THAT WAS ACTUALLY TRADING CAN BE RESOLVED ──
+  //
+  // A proposal that reaches FINAL writes status = RESOLVED, so without this an
+  // admin could propose on a SUGGESTED market — one moderation never approved,
+  // that never took a bet — and jump it straight to resolved. Same for a
+  // REJECTED one. The cron happens to filter on status, but the propose ROUTE
+  // did not, and a guard that lives in only one of the two callers is not a
+  // guard. Checked here, where both paths pass through.
+  if (input.market.status !== "OPEN" && input.market.status !== "CLOSED") {
+    return {
+      ok: false,
+      code: "NOT_TRADEABLE",
+      message: `This market is ${input.market.status.toLowerCase()} and has no outcome to propose.`,
+    };
+  }
+
   // AUTOMATED + EXACT → final immediately, no window: there is no human call
   // to dispute. Everything else opens a window.
   const windowSec =
