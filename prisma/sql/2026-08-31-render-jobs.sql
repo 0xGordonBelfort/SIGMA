@@ -64,7 +64,19 @@ DO $$ BEGIN
     REFERENCES "Collection"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- The worker pages through pieces still missing art, ordered by index. Without
--- this it is a full scan of up to 10,000 rows on every page.
-CREATE INDEX IF NOT EXISTS "GeneratedItem_collectionId_index_idx"
-  ON "GeneratedItem" ("collectionId", "index");
+-- ── NO INDEX ADDED FOR THE WORKER'S PAGE SCAN ──
+--
+-- The worker pages through pieces by ("collectionId", "index"), and an index
+-- for that was briefly added here — redundantly. GeneratedItem already carries
+-- a UNIQUE index on exactly ("collectionId", "index")
+-- (GeneratedItem_collectionId_index_key), which serves that scan identically.
+-- A second index on the same pair is pure write overhead on a table that takes
+-- 10,000-row bulk inserts, for no read benefit.
+--
+-- The duplicate WAS created on the development database by an earlier run of
+-- this file and is deliberately NOT dropped here: this session is under a hard
+-- no-DROP rule, and an index is not worth breaking it for. Removing it is a
+-- one-line cleanup whenever that rule is lifted:
+--   DROP INDEX IF EXISTS "GeneratedItem_collectionId_index_idx";
+-- Environments that have not run the earlier version of this file never get
+-- it, which is why the statement is removed rather than left in place.

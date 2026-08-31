@@ -140,6 +140,31 @@ export async function POST(
     );
   }
 
+  // ── REFUSE TO REGENERATE UNDER A LIVE RENDER ──
+  //
+  // Regeneration replaces every GeneratedItem row. A render job running
+  // against the old rows would then be writing art for pieces that no longer
+  // exist, and its snapshotted `totalPieces` would no longer describe the
+  // collection — which is how a job ends up unable to satisfy its own
+  // progress constraint and never completing.
+  //
+  // The worker also clamps defensively, but a guard that only papers over the
+  // symptom leaves the creator with a render whose output silently belongs to
+  // a previous generation.
+  const activeRender = await prisma.renderJob.findFirst({
+    where: { collectionId: id, status: { in: ["QUEUED", "RUNNING"] } },
+    select: { id: true, renderedPieces: true, totalPieces: true },
+  });
+  if (activeRender) {
+    return NextResponse.json(
+      {
+        error: "RENDER_IN_PROGRESS",
+        message: `This collection is being rendered right now (${activeRender.renderedPieces.toLocaleString()} of ${activeRender.totalPieces.toLocaleString()} pieces). Wait for it to finish, or cancel it, before regenerating.`,
+      },
+      { status: 409 }
+    );
+  }
+
   const rows = result.pieces.map((p) => ({
     collectionId: id,
     index: p.index,

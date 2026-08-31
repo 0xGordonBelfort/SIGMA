@@ -533,23 +533,68 @@ export function DiamondsMarketplaceLanding({
   // The server VM is CollectionVM; the extra CohortCollectionVM metrics
   // (floorSol / volume24hSol) are demo-only and simply absent on real rows,
   // which the card already handles as optional.
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/collections")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { collections?: CohortCollectionVM[] } | null) => {
-        if (cancelled || !d?.collections) return;
-        // The loader itself falls back to the demo cohort when the table is
-        // empty AND DEMO_MODE is on, so a non-empty payload is authoritative
-        // either way; `demo` on each row is what marks a sample.
+  // ── PAGED, WITH A LOAD MORE ──
+  //
+  // This used to fetch /api/collections once and render whatever came back.
+  // The route capped at 60 with no way to ask for more, so the 61st collection
+  // was unreachable — not slow, INVISIBLE. The route is paged now, and this
+  // reads a page at a time and exposes `nextSkip` so the board can actually
+  // reach the whole table.
+  const [nextSkip, setNextSkip] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const fetchPage = useCallback(
+    async (skip: number, replace: boolean) => {
+      const res = await fetch(`/api/collections?skip=${skip}&take=48`);
+      if (!res.ok) return;
+      const d = (await res.json()) as {
+        collections?: CohortCollectionVM[];
+        nextSkip?: number | null;
+      } | null;
+      if (!d?.collections) return;
+      setNextSkip(d.nextSkip ?? null);
+      if (replace) {
+        // The loader falls back to the demo cohort when the table is empty AND
+        // DEMO_MODE is on, so a non-empty payload is authoritative either way;
+        // `demo` on each row is what marks a sample.
         if (d.collections.length > 0) setRows(d.collections);
         else if (!DEMO_MODE) setRows([]);
-      })
-      .catch(() => {});
+        return;
+      }
+      // Append, de-duplicated by id — a repeated page must never double a card.
+      setRows((prev) => {
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...d.collections!.filter((r) => !seen.has(r.id))];
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (!cancelled) await fetchPage(0, true);
+      } catch {
+        /* board keeps whatever it has */
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [fetchPage]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMore || nextSkip === null) return;
+    setLoadingMore(true);
+    try {
+      await fetchPage(nextSkip, false);
+    } catch {
+      /* leave the button for another try */
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, nextSkip, fetchPage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -766,6 +811,22 @@ export function DiamondsMarketplaceLanding({
           <p className="py-10 text-center text-sm text-ink-500">
             {q ? "Nothing matches — clear the search." : "No collections listed yet — check back soon."}
           </p>
+        ) : null}
+        {/* Load more — the board is paged 48 at a time. Rendered only when the
+            API reports another page, so the control is never a dead end. The
+            search filter runs over what has been LOADED, which is why this
+            stays available while filtering: more matches may be a page away. */}
+        {nextSkip !== null ? (
+          <div className="flex justify-center py-6">
+            <button
+              type="button"
+              onClick={loadMore}
+              disabled={loadingMore}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-ink-800 px-5 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700 disabled:opacity-60"
+            >
+              {loadingMore ? "Loading…" : "Load more collections"}
+            </button>
+          </div>
         ) : null}
         </div>
       </div>

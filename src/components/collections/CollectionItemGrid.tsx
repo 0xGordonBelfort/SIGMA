@@ -58,6 +58,9 @@ export function CollectionItemGrid({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<RenderProgress | null>(null);
+  /** Set when a page comes back with rows but none the grid did not already
+   *  hold — see loadPage. Stops the observer re-requesting the same window. */
+  const [exhausted, setExhausted] = useState(false);
   const sentinel = useRef<HTMLDivElement | null>(null);
   // Ref, not state: the observer callback closes over its creation-time
   // scope, and reading a stale `items.length` there would re-request page 0
@@ -67,6 +70,7 @@ export function CollectionItemGrid({
 
   const loadPage = useCallback(async () => {
     if (loadingRef.current) return;
+    if (exhausted) return;
     if (total !== null && loadedRef.current >= total) return;
     loadingRef.current = true;
     setLoading(true);
@@ -78,15 +82,27 @@ export function CollectionItemGrid({
       if (!res.ok) throw new Error(`Items unavailable (${res.status}).`);
       const data = (await res.json()) as { total: number; items: Item[] };
       setTotal(data.total);
+      let addedFresh = 0;
       setItems((prev) => {
         // Guard against a duplicated page (a double-fired observer, a retry):
         // append only indices not already held, so the grid can never show the
         // same piece twice.
         const seen = new Set(prev.map((i) => i.index));
         const fresh = data.items.filter((i) => !seen.has(i.index));
+        addedFresh = fresh.length;
         loadedRef.current = prev.length + fresh.length;
         return [...prev, ...fresh];
       });
+      // ── STOP IF A PAGE ADDS NOTHING ──
+      //
+      // The cursor advances by FRESH rows, so a page that is entirely
+      // duplicates leaves it where it was — and the observer, still seeing the
+      // sentinel, would request that same page again, forever. Rows returned
+      // but none new means there is nothing further to reach, so the grid
+      // treats it as the end rather than spinning.
+      if (data.items.length > 0 && addedFresh === 0) {
+        setExhausted(true);
+      }
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Items unavailable.");
@@ -94,7 +110,7 @@ export function CollectionItemGrid({
       loadingRef.current = false;
       setLoading(false);
     }
-  }, [collectionId, total]);
+  }, [collectionId, total, exhausted]);
 
   useEffect(() => {
     void loadPage();
@@ -145,7 +161,7 @@ export function CollectionItemGrid({
 
   if (total === 0) return null;
 
-  const more = total === null || items.length < total;
+  const more = !exhausted && (total === null || items.length < total);
 
   return (
     <section aria-label="Collection items" className={cn("mt-8", className)}>

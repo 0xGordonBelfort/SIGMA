@@ -17,7 +17,7 @@
 // when it cannot be priced it arrives null and the Challenge button is
 // disabled with the reason shown — never enabled next to a missing number.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Gavel, ShieldCheck, Cpu, Scale, AlertTriangle, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -145,6 +145,28 @@ export function MarketResolutionPanel({
 
   const msLeft = useCountdown(data?.disputeWindow?.endsAt ?? null);
 
+  // ── RE-READ WHEN THE WINDOW ELAPSES ──
+  //
+  // The countdown reaching zero only changes what this component RENDERS; the
+  // market is still PROPOSED server-side until the finalize cron moves it.
+  // Without this the panel sat on an expired window showing neither a
+  // countdown nor a settled outcome until the user reloaded the page. Re-reads
+  // once on expiry, and again shortly after to catch the finalize.
+  const expiredRef = useRef(false);
+  useEffect(() => {
+    if (msLeft === null || msLeft > 0) {
+      // Re-arm for the next proposal (a market can be proposed again after an
+      // upheld challenge), otherwise a second window would never refresh.
+      if (msLeft !== null && msLeft > 0) expiredRef.current = false;
+      return;
+    }
+    if (expiredRef.current) return;
+    expiredRef.current = true;
+    void load();
+    const t = setTimeout(() => void load(), 15_000);
+    return () => clearTimeout(t);
+  }, [msLeft, load]);
+
   // Default the challenge to the OTHER side, which is what a challenger
   // almost always means. Void stays available for "this shouldn't have
   // resolved at all".
@@ -188,7 +210,11 @@ export function MarketResolutionPanel({
   }
   if (!data) return null;
 
-  const copy = SOURCE_COPY[data.oracleSource];
+  // Fall back rather than index blindly: an oracle source this build does not
+  // know about would otherwise make `copy` undefined and `copy.icon` throw,
+  // white-screening the whole market page over a label. An unknown source is
+  // still a market someone has money in.
+  const copy = SOURCE_COPY[data.oracleSource] ?? SOURCE_COPY.DISPUTE_ONLY;
   const Icon = copy.icon;
   const windowOpen = data.resolutionState === "PROPOSED" && (msLeft ?? 0) > 0;
   const frozen = data.resolutionState === "DISPUTED" || data.resolutionState === "ARBITRATION";

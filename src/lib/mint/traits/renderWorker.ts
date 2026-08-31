@@ -182,7 +182,26 @@ export async function renderPage(jobId: string): Promise<PageResult> {
     await prisma.$transaction([
       prisma.renderJob.update({
         where: { id: jobId },
-        data: { status: "COMPLETE", finishedAt: new Date(), renderedPieces: total, lastError: null, attempts: 0 },
+        data: {
+          status: "COMPLETE",
+          finishedAt: new Date(),
+          // CLAMPED, like the other two writers of this column.
+          //
+          // `total` is the collection's LIVE item count; `totalPieces` was
+          // snapshotted when the job was enqueued. A regenerate to a larger
+          // supply between those two moments makes total the bigger number,
+          // and RenderJob_progress_bounded_ck (renderedPieces <= totalPieces)
+          // then rejects the whole completion transaction — so the job could
+          // never reach COMPLETE and would retry forever. Confirmed against
+          // the live constraint before fixing.
+          //
+          // Two of the three writers already clamped; this one did not. That
+          // shape — one call site of N missed — is the regression this
+          // codebase produces most often, so all three now read identically.
+          renderedPieces: Math.min(total, job.totalPieces),
+          lastError: null,
+          attempts: 0,
+        },
       }),
       // THE ONLY PLACE THIS FLIPS TRUE.
       prisma.collection.update({
