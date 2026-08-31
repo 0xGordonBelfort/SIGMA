@@ -222,10 +222,14 @@ model User {
   // proposed/created, markets they resolved as an admin, and bets
   // they placed. See the prediction models at the bottom of this
   // file for the full lifecycle.
-  predictionMarketsCreated  PredictionMarket[] @relation("PredictionMarketsCreated")
-  predictionMarketsResolved PredictionMarket[] @relation("PredictionMarketsResolved")
-  predictionBets            PredictionBet[]    @relation("PredictionBets")
-  marketEngagements         MarketEngagement[] @relation("MarketEngagements")
+  predictionMarketsCreated    PredictionMarket[] @relation("PredictionMarketsCreated")
+  predictionMarketsResolved   PredictionMarket[] @relation("PredictionMarketsResolved")
+  marketResolutionsProposed   PredictionMarket[] @relation("MarketResolutionsProposed")
+  marketResolutionsArbitrated PredictionMarket[] @relation("MarketResolutionsArbitrated")
+  marketDisputesRaised        MarketDispute[]    @relation("MarketDisputesRaised")
+  marketDisputesArbitrated    MarketDispute[]    @relation("MarketDisputesArbitrated")
+  predictionBets              PredictionBet[]    @relation("PredictionBets")
+  marketEngagements           MarketEngagement[] @relation("MarketEngagements")
 
   // Sigma launchpad — back-relations for the two new tables at
   // the bottom of the schema. See TokenLaunch + GrindedMint
@@ -264,8 +268,8 @@ model User {
   auctionsWon     Auction[]     @relation("AuctionWinner")
 
   // 🖼 Collections — creator-launched NFT collections + their hearts
-  collections        Collection[]      @relation("CollectionCreator")
-  collectionHearts   CollectionHeart[] @relation("UserCollectionHearts")
+  collections      Collection[]      @relation("CollectionCreator")
+  collectionHearts CollectionHeart[] @relation("UserCollectionHearts")
 
   // Multi-chain wallets (Solana + EVM). THE source of truth for addresses.
   // `embeddedWalletAddress` / `walletAddress` above are retained as deprecated
@@ -1442,10 +1446,6 @@ model Alert {
 
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   notifications Notification[]
-
-  @@index([userId, createdAt])
-  // The sweep's access path: armed rows, grouped by subject.
-  @@index([status, subjectKind, subjectId])
   // The dedupe constraint on
   // ([userId, subjectKind, subjectId, metric, direction, threshold]) EXISTS as
   // "Alert_active_condition_key" and lives in prisma/sql/2026-08-30-indexes.sql,
@@ -1459,6 +1459,10 @@ model Alert {
   // TRIGGERED row, reach the uncaught prisma.alert.create in the route, and
   // surface P2002 as a 500. Do not "simplify" this into an @@unique here — and
   // note `prisma db push` would DROP the partial index it cannot see.
+
+  @@index([userId, createdAt])
+  // The sweep's access path: armed rows, grouped by subject.
+  @@index([status, subjectKind, subjectId])
 }
 
 // ──────────────────────────────────────────────────────────
@@ -2096,6 +2100,72 @@ enum PredictionResolutionKind {
   COMMUNITY // resolved by community vote / governance
 }
 
+// ── Oracle + dispute layer (Item 1) ──────────────────────────────────────
+//
+// Two DIFFERENT layers that stack, and conflating them is the bug this
+// replaces. The ORACLE decides the initial outcome. The DISPUTE WINDOW is the
+// backstop for what the oracle cannot cover. A market has exactly one oracle
+// source and, unless that source is trustless, a window on top of it.
+//
+// The path being eliminated is `resolutionKind = HOST` with real money, where
+// the creator alone named the winning side with nothing at stake — they could
+// take a large position, resolve their own way and collect the pot. That is
+// not a limitation to document, it is a hole to close, and it closes in three
+// places: markets that CAN be machine-checked never route through a human;
+// markets that cannot get a window plus arbitration; and a creator who
+// proposes at all must have a bond that can be taken off them.
+enum MarketOracleSource {
+  // Machine-checkable. A price feed, an API, a transcript parse. The creator
+  // is not the oracle AT ALL — they cannot propose, and the resolver refuses
+  // any outcome it did not compute itself. No dispute window: there is no
+  // human call to dispute.
+  AUTOMATED
+
+  // Not machine-checkable, and nobody has posted a bond. Anyone eligible may
+  // propose; the window plus arbitration is the ONLY protection, so the
+  // window is mandatory and non-zero.
+  DISPUTE_ONLY
+
+  // The creator may propose, but only against a bond that is slashed if the
+  // call is overturned. This is what replaces the unbonded creator — the same
+  // convenience, with the creator's own money answering for it.
+  BONDED_CREATOR
+}
+
+// Where a market sits in propose → challenge → arbitrate → final.
+//
+// ⚠️ DELIBERATELY SEPARATE FROM `PredictionStatus`. Reusing that enum would
+// have meant adding variants to a column the on-chain mirror also writes, and
+// settlement gating must not depend on the mirror agreeing.
+enum MarketResolutionState {
+  // No outcome proposed yet. Claims impossible.
+  UNRESOLVED
+  // An outcome is on the table and the dispute window is running. Claims are
+  // BLOCKED — this is the whole point of the window.
+  PROPOSED
+  // Challenged with a bond. Settlement frozen until arbitration rules.
+  DISPUTED
+  // Arbitration has taken the case and not yet ruled. Still frozen.
+  ARBITRATION
+  // Settled for good. The ONLY state in which a payout may be recorded.
+  FINAL
+}
+
+// A bonded challenge against a proposed outcome.
+enum MarketDisputeStatus {
+  // Bond posted, settlement frozen, awaiting arbitration.
+  OPEN
+  // Challenger was RIGHT. The proposed outcome is overturned, their bond comes
+  // back, and they take a reward slice from the losing proposer's bond.
+  UPHELD
+  // Challenger was WRONG. The proposed outcome stands and the bond is
+  // forfeited — this is what stops challenges being a free option.
+  REJECTED
+  // Withdrawn by the challenger before arbitration. Bond returned; a challenge
+  // nobody defended should not cost them.
+  WITHDRAWN
+}
+
 // Parimutuel side.
 enum PredictionSide {
   YES
@@ -2237,8 +2307,56 @@ model PredictionMarket {
   escrowBump    Int?
   resolveTxHash String? @unique
 
+  // ── Oracle + dispute layer (Item 1) — additive, every column nullable or
+  //    defaulted so existing rows are untouched. ──────────────────────────
+  //
+  // WHERE SETTLEMENT IS ACTUALLY GATED, because it is not where it looks:
+  // for on-chain markets the enforcement point is the RESOLVE transaction,
+  // not the claim. `claim` only requires MarketStatus::Resolved, and only
+  // `resolve` sets that, so withholding resolve while a window runs makes the
+  // freeze PROGRAM-enforced with no change to the Market account layout.
+  // Gating the claim mirror alone would be advisory — the mirror runs AFTER
+  // the chain has already paid.
+  oracleSource    MarketOracleSource?
+  resolutionState MarketResolutionState @default(UNRESOLVED)
+
+  // ── The proposal on the table ──
+  proposedSide     PredictionSide?
+  // A proposal to VOID (question broke, source ambiguous). Distinct from
+  // "no proposal": proposedSide null + proposedVoid true is a real call.
+  proposedVoid     Boolean         @default(false)
+  proposedAt       DateTime?
+  // Null for an AUTOMATED proposal — nobody proposed it, a resolver computed
+  // it, and attributing that to a user would put a name on a machine's call.
+  proposedById     String?
+  proposedBy       User?           @relation("MarketResolutionsProposed", fields: [proposedById], references: [id], onDelete: SetNull)
+  // Human-readable provenance shown on the market page ("Pyth BTC/USD at
+  // 2026-09-01T00:00:00Z: $64,213.44 ≥ $60,000"). The UI renders this rather
+  // than the word "resolved", so a reader can check the call themselves.
+  proposedSource   String?
+  // The raw value the resolver read, kept for audit.
+  proposedEvidence String?
+
+  // ── The window ──
+  // Length actually applied, snapshotted at propose time so a later config
+  // change cannot retroactively move a running window.
+  disputeWindowSec    Int?
+  disputeWindowEndsAt DateTime?
+  // Challenger bond as a share of the pot. 1000 = 10%.
+  disputeBondBps      Int       @default(1000)
+  // BONDED_CREATOR only: what the proposer put up, in the market's own base
+  // units. Slashed to the challenger if the call is overturned.
+  creatorBondRaw      BigInt?
+
+  // ── Arbitration ──
+  arbitratedById  String?
+  arbitratedBy    User?     @relation("MarketResolutionsArbitrated", fields: [arbitratedById], references: [id], onDelete: SetNull)
+  arbitratedAt    DateTime?
+  arbitrationNote String?
+
   // Children
   outcomes    PredictionOutcome[]       @relation("MarketOutcomes")
+  disputes    MarketDispute[]
   bets        PredictionBet[]
   snapshots   PredictionPriceSnapshot[]
   engagements MarketEngagement[]
@@ -2253,6 +2371,64 @@ model PredictionMarket {
   @@index([streamId])
   @@index([createdById])
   @@index([engine, status, resolvesAt])
+  // The finalize cron scans for windows that have elapsed: state PROPOSED with
+  // disputeWindowEndsAt in the past. Without this it is a full scan every run.
+  @@index([resolutionState, disputeWindowEndsAt])
+}
+
+// A bonded challenge against a market's proposed outcome.
+//
+// The economics, which are the whole reason this table exists: a challenge
+// must COST something to be wrong, or it is a free option and every losing
+// bettor files one. The challenger posts `bondRaw` (a share of the pot, see
+// PredictionMarket.disputeBondBps). Arbitration then either UPHELDs — the
+// proposal was wrong, the bond comes back plus a reward slice — or REJECTs,
+// and the bond is forfeited.
+//
+// ⚠️ THIS TABLE RECORDS THE BOND, IT DOES NOT CUSTODY IT. There is no escrow
+// PDA for dispute bonds, so `bondRaw` is an accounting entry against the
+// challenger, settled by the same ledger that settles the market. A bond that
+// cannot be collected is not a bond, so the API refuses a challenge it cannot
+// account for rather than recording an uncollectable number.
+model MarketDispute {
+  id       String           @id @default(cuid())
+  marketId String
+  market   PredictionMarket @relation(fields: [marketId], references: [id], onDelete: Cascade)
+
+  challengerId String
+  challenger   User   @relation("MarketDisputesRaised", fields: [challengerId], references: [id], onDelete: Restrict)
+
+  // Bond in the market's own base units (lamports / USDC 1e6), plus a USD
+  // snapshot taken at challenge time for DISPLAY. Every figure a user reads is
+  // dollars (USD-first law), and the rate moves — so the dollars they were
+  // shown when they committed are recorded, not recomputed later.
+  bondRaw      BigInt
+  bondMicroUsd BigInt?
+
+  // What the challenger says the outcome SHOULD be. Binary stays binary — a
+  // dispute argues the call, never introduces a third outcome. Null + 
+  // claimsVoid means "this should not have resolved at all".
+  claimsSide PredictionSide?
+  claimsVoid Boolean         @default(false)
+  reason     String
+
+  status MarketDisputeStatus @default(OPEN)
+
+  // Ruling.
+  arbitratedById String?
+  arbitratedBy   User?     @relation("MarketDisputesArbitrated", fields: [arbitratedById], references: [id], onDelete: SetNull)
+  arbitratedAt   DateTime?
+  rulingNote     String?
+  // Paid to the challenger on UPHELD: bond back plus the reward slice. 0 on
+  // REJECTED (forfeited), bondRaw on WITHDRAWN (returned).
+  payoutRaw      BigInt?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // The gate reads "does this market have an OPEN dispute" on every claim.
+  @@index([marketId, status])
+  @@index([challengerId])
 }
 
 model PredictionOutcome {
@@ -2670,13 +2846,13 @@ model TokenLaunch {
   // whitelist/check gate enforce the allowlist at the PRODUCT layer
   // (UI + API) only. Hard on-chain enforcement requires the program to
   // gain an allowlist check (e.g. a merkle root on the Market account).
-  whitelistBondingCurve    Boolean   @default(false)
+  whitelistBondingCurve Boolean @default(false)
 
   /// Hex of the 32-byte merkle root actually passed to create_launch, when
   /// this launch was created as PresaleWhitelist. Null for every other mode.
   /// Kept so the proof endpoint can prove it is serving proofs against the
   /// same tree the chain holds, rather than assuming it.
-  whitelistRoot String?
+  whitelistRoot            String?
   // Hard cap on the bonding period, in days. The launch auto-graduates
   // at min(liveAt + bondingMaxDays, customGraduationAt) regardless of
   // curve progress. Defaults to 30 per spec.
@@ -2795,8 +2971,8 @@ model LaunchWhitelistEntry {
   /// account, and every proof derived from that larger tree would fail against
   /// the immutable root. Storing the leaf is what keeps proof and root
   /// describing the same set forever.
-  wallet   String?
-  user     User?   @relation("WhitelistedLaunches", fields: [userId], references: [id], onDelete: SetNull)
+  wallet String?
+  user   User?   @relation("WhitelistedLaunches", fields: [userId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
 
@@ -3417,7 +3593,7 @@ model Collection {
   /// is a meaningful fourth state the tier union cannot express.
   tier        String?
 
-  currency CollectionCurrency
+  currency  CollectionCurrency
   /// Base units — lamports for SOL, whole diamonds for DIAMONDS. Never a
   /// display float; the serializer divides.
   ///
@@ -3439,9 +3615,9 @@ model Collection {
   /// Null on rows created before multi-chain minting, which keep the legacy
   /// lamports path — additive, so nothing is rewritten.
   mintPriceMicroUsd BigInt?
-  supply    Int
-  minted    Int                @default(0)
-  status    CollectionStatus   @default(UPCOMING)
+  supply            Int
+  minted            Int              @default(0)
+  status            CollectionStatus @default(UPCOMING)
 
   /// LIVE → mint-window end. UPCOMING → launch time. SOLD_OUT → null.
   /// The VM's single `clockIso` is derived from these by the serializer.
@@ -3458,23 +3634,23 @@ model Collection {
   /// ── On-chain (all null while COLLECTIONS_ONCHAIN is off) ──
   /// True once a chain leg has actually confirmed. Read this, not the
   /// presence of collectionMint, before treating the row as on-chain.
-  onChain        Boolean @default(false)
+  onChain            Boolean   @default(false)
   /// Metaplex collection NFT mint address.
-  collectionMint String? @unique
+  collectionMint     String?   @unique
   /// Bubblegum merkle tree for compressed mints.
-  merkleTree     String?
+  merkleTree         String?
   /// Whether items mint as compressed NFTs (Bubblegum) or classic.
-  compressed     Boolean @default(true)
+  compressed         Boolean   @default(true)
   /// Update/mint authority as created. Recorded so the vault scanner and the
   /// airdrop metrics can tell a platform-authority collection from a
   /// creator-authority one without an RPC round-trip.
-  mintAuthority  String?
+  mintAuthority      String?
   /// Set when the creator revokes mint authority post-create (matching the
   /// token-create pattern, where create_launch revokes in-instruction).
   authorityRevokedAt DateTime?
   /// The confirmed create signature. Unique so a replayed confirm cannot
   /// attach one signature to two collections.
-  createTxSig    String? @unique
+  createTxSig        String?   @unique
 
   /// ── Chain deployment ────────────────────────────────────────────────
   /// Which chain this collection's contract lives on. NULL for a collection
@@ -3515,7 +3691,7 @@ model Collection {
 /// One heart per user per collection, with a rolling cooldown enforced by the
 /// route. Mirrors BountyHeart / CalloutHeart so the earn rules stay uniform.
 model CollectionHeart {
-  id           String @id @default(cuid())
+  id           String     @id @default(cuid())
   collectionId String
   collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
   userId       String
@@ -3645,7 +3821,7 @@ model Mint {
   /// a mint can land in a wallet we have never seen, and refusing to record
   /// it would put a hole in the catalog this table exists to be.
   ownerWallet String
-  mintedAt    DateTime   @default(now())
+  mintedAt    DateTime @default(now())
 
   /// What the minter was charged, in MICRO-USD (1e6), matching the ledger's
   /// unit everywhere else in this schema.
@@ -3690,14 +3866,14 @@ model GasLedger {
   nativeGasPrice BigInt
 
   /// Actual cost in micro-USD at the rate observed when the tx landed.
-  usdValueAtTx BigInt
+  usdValueAtTx   BigInt
   /// What we folded into the user's figure, micro-USD. Null for a tx whose
   /// gas was not quoted through the pricing layer (a legacy or manual path).
   quotedMicroUsd BigInt?
   /// quotedMicroUsd - usdValueAtTx, in micro-USD. SIGNED: negative means the
   /// quote under-covered and the platform absorbed the difference, which is
   /// the condition the buffer exists to prevent and the number to watch.
-  marginImpact BigInt
+  marginImpact   BigInt
 
   /// What produced this tx — "mint" / "swap" / "tip" / … Free-form on purpose:
   /// a new surface should be able to record its gas without a migration.
@@ -3745,7 +3921,6 @@ enum CollectionStatus {
   LIVE
   SOLD_OUT
 }
-
 
 model Bounty {
   id String @id @default(cuid())
@@ -4206,9 +4381,6 @@ model LedgerEntry {
   amountMicroUsd BigInt
 
   createdAt DateTime @default(now())
-
-  @@index([transferId])
-  @@index([accountId, createdAt])
   // "LedgerEntry_drift_covering_idx" — (accountId) INCLUDE (direction,
   // amountMicroUsd) — lives in prisma/sql/2026-08-30-indexes.sql. Prisma cannot
   // express INCLUDE/covering indexes. It serves the per-account aggregate in the
@@ -4218,6 +4390,9 @@ model LedgerEntry {
   // duplicate: that one shares the leading key but carries neither summed column,
   // so it cannot serve an index-only scan. Neither makes the other redundant.
   // ⚠️ `prisma db push` would DROP the index it cannot see.
+
+  @@index([transferId])
+  @@index([accountId, createdAt])
 }
 
 /// Watcher checkpoint, one row per chain.
