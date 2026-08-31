@@ -118,7 +118,10 @@ export async function POST(
         where: { id: market.id },
         data: {
           resolutionState: "FINAL",
-          status: "RESOLVED",
+          // CANCELLED for a void, matching the house convention (there is no
+          // VOIDED status variant) — an arbitration that voids a market must
+          // land it in the same state as a market voided on chain.
+          status: finalVoid ? "CANCELLED" : "RESOLVED",
           resolvedAt: now,
           winningSide: finalVoid ? null : finalSide,
           voided: finalVoid,

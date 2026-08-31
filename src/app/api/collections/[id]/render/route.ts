@@ -114,6 +114,51 @@ export async function POST(
   }
 }
 
+// DELETE — cancel the active render.
+//
+// Added because the copy already promised it: the generate route tells a
+// creator to "wait for it to finish, or cancel it", and RenderJobStatus
+// carries a CANCELLED state described as "stopped by the creator". Neither was
+// reachable — a wedged or unwanted render could only be waited out. A
+// user-facing instruction naming an action that does not exist is worse than
+// not offering the action.
+//
+// Cancelling does NOT undo work: pieces already composited keep their art, and
+// a later render resumes from what is missing. Nothing is deleted.
+export async function DELETE(
+  _req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+
+  const owned = await ownedCollection(id, user.id);
+  if (owned.err) return owned.err;
+
+  // Guarded on the job still being active so a cancel racing a completion
+  // cannot un-complete a finished render.
+  const res = await prisma.renderJob.updateMany({
+    where: { collectionId: id, status: { in: ["QUEUED", "RUNNING"] } },
+    data: { status: "CANCELLED", finishedAt: new Date() },
+  });
+  if (res.count === 0) {
+    return NextResponse.json(
+      { error: "NO_ACTIVE_RENDER", message: "There is no render running for this collection." },
+      { status: 409 }
+    );
+  }
+  return NextResponse.json({
+    ok: true,
+    cancelled: res.count,
+    note: "Pieces already rendered keep their art. Starting again picks up only what is missing.",
+  });
+}
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> }

@@ -202,7 +202,15 @@ export async function proposeOutcome(input: ProposeInput): Promise<
       // does not need a second pass to look resolved.
       ...(state === "FINAL"
         ? {
-            status: "RESOLVED" as const,
+            // VOIDS ARE "CANCELLED", NOT "RESOLVED". There is no VOIDED
+            // variant in PredictionStatus, and the house convention — stated
+            // in the escrow resolve route — is CANCELLED (refunds) plus the
+            // `voided` boolean. Writing RESOLVED for a void would make a
+            // market voided through the dispute path classify differently from
+            // one voided on chain, for the same outcome. Payouts read the
+            // boolean so nothing mis-pays, but every status filter in the app
+            // would disagree with itself.
+            status: input.isVoid ? ("CANCELLED" as const) : ("RESOLVED" as const),
             resolvedAt: new Date(now),
             winningSide: input.isVoid ? null : input.side,
             voided: input.isVoid,
@@ -246,7 +254,8 @@ export async function finalizeIfClean(
     },
     data: {
       resolutionState: "FINAL",
-      status: "RESOLVED",
+      // CANCELLED for a void — see proposeOutcome above.
+      status: m.proposedVoid ? "CANCELLED" : "RESOLVED",
       resolvedAt: new Date(nowMs),
       winningSide: m.proposedVoid ? null : m.proposedSide,
       voided: m.proposedVoid,

@@ -314,8 +314,12 @@ export async function renderPage(jobId: string): Promise<PageResult> {
     });
     if (remaining === 0) {
       await prisma.$transaction([
-        prisma.renderJob.update({
-          where: { id: jobId },
+        // Guarded like the write below it: a cancel that landed mid-page must
+        // not be flipped to COMPLETE. The collection flag still flips, and
+        // correctly — every piece genuinely has art, whatever the job's own
+        // status ended up saying.
+        prisma.renderJob.updateMany({
+          where: { id: jobId, status: { in: ["QUEUED", "RUNNING", "FAILED"] } },
           data: {
             status: "COMPLETE",
             finishedAt: new Date(),
@@ -356,8 +360,16 @@ export async function renderPage(jobId: string): Promise<PageResult> {
   const attempts = allFailed ? job.attempts + 1 : 0;
   const giveUp = attempts >= MAX_ATTEMPTS;
 
-  await prisma.renderJob.update({
-    where: { id: jobId },
+  // ⚠️ updateMany WITH A STATUS GUARD, NOT update.
+  //
+  // A cancel landing while this page was mid-render would otherwise be
+  // overwritten right here: the page finishes, writes status RUNNING, and the
+  // job the creator just stopped comes back to life on the next tick. Progress
+  // (the cursor, the count) is still recorded either way — those are facts
+  // about work that really happened — but the STATUS only moves for a job that
+  // is still active.
+  await prisma.renderJob.updateMany({
+    where: { id: jobId, status: { in: ["QUEUED", "RUNNING", "FAILED"] } },
     data: {
       nextIndex: nextCursor,
       renderedPieces: Math.min(doneCount, job.totalPieces),

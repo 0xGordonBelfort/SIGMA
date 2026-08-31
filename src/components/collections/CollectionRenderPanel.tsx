@@ -75,6 +75,22 @@ export function CollectionRenderPanel({
     };
   }, [poll]);
 
+  const cancel = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/collections/${collectionId}/render`, { method: "DELETE" });
+      const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) throw new Error(body.message ?? body.error ?? "Could not stop the render.");
+      await poll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not stop the render.");
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, collectionId, poll]);
+
   const start = useCallback(async () => {
     if (busy) return;
     setBusy(true);
@@ -161,9 +177,19 @@ export function CollectionRenderPanel({
       ) : null}
 
       {running ? (
-        <p className="mt-2 text-[11.5px] leading-relaxed text-ink-400">
-          This runs in the background — you can close this page and come back.
-        </p>
+        <>
+          <p className="mt-2 text-[11.5px] leading-relaxed text-ink-400">
+            This runs in the background — you can close this page and come back.
+          </p>
+          <button
+            type="button"
+            onClick={cancel}
+            disabled={busy}
+            className="mt-2 h-8 w-full rounded-xl border border-ink-700 text-[12px] font-bold text-ink-300 transition hover:border-ink-600 hover:text-white disabled:opacity-60"
+          >
+            Stop rendering
+          </button>
+        </>
       ) : null}
 
       {error ? <p className="mt-2 text-[12px] text-red-300">{error}</p> : null}
