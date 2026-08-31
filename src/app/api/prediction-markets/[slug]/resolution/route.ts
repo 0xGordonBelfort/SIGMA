@@ -80,12 +80,19 @@ export async function GET(
     market.resolutionState === "PROPOSED" &&
     !!market.disputeWindowEndsAt &&
     now < market.disputeWindowEndsAt.getTime();
+  //
+  // `bondRaw > 0n` matters as much as the rest: a market with an empty pot
+  // computes a zero bond, MarketDispute_bond_positive_ck refuses to store one,
+  // and the challenge route answers NO_POT. Without this term the panel showed
+  // an ENABLED "Challenge · $0.00 bond" button whose only outcome was an
+  // error — a dead-end control, which is worse than an absent one.
   const canChallenge =
     !!viewer &&
     windowOpen &&
     openCount === 0 &&
     market.proposedById !== viewer.id &&
-    bondUsd !== null;
+    bondUsd !== null &&
+    bondRaw > 0n;
 
   return NextResponse.json({
     slug: market.slug,
@@ -122,7 +129,9 @@ export async function GET(
       note:
         bondUsd === null
           ? "The bond can't be priced right now, so challenges are closed until it can."
-          : "Refunded with a reward if your challenge is upheld. Forfeited if it is rejected.",
+          : bondRaw <= 0n
+            ? "Nothing has been staked on this market, so there is nothing to challenge for."
+            : "Refunded with a reward if your challenge is upheld. Forfeited if it is rejected.",
     },
     canChallenge,
     settlement: gate.ok ? { payable: true } : { payable: false, code: gate.code, message: gate.message },

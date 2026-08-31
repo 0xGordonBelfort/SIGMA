@@ -803,6 +803,16 @@ export function InlineTrade({
 
   return (
     <div className="space-y-2">
+      {/* Resolution + challenge, on the PAPER branch too.
+          
+          This was missed on the first pass: the panel was mounted only in the
+          parimutuel branch above, so paper markets — which are exactly the
+          ones classified DISPUTE_ONLY, where the window and arbitration are
+          the ONLY protection because no trustless feed decides them — had no
+          way to see the proposed outcome or challenge it. The surface that
+          needs the dispute UI most was the one without it. */}
+      {market?.slug ? <MarketResolutionPanel slug={market.slug} className="mb-2.5" /> : null}
+
       {/* Polymarket-style outline plates with refined micro-
           interactions — hover lifts + brightens + shadows, active
           press scales down for tactile feedback. One button PER

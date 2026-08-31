@@ -16,12 +16,19 @@ import { renderNextJob } from "@/lib/mint/traits/renderWorker";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-// Compositing is CPU-bound and the page budget is 45s; give the invocation
-// room for several pages before the platform's own limit.
-export const maxDuration = 300;
+// 60s, matching every other cron in this repo (subscriptions/renewals,
+// market-tokens/sync). It was briefly 300 — which the build accepts, but the
+// platform caps by plan, so a run that ASSUMED 300 would simply be killed at
+// 60 mid-page. Survivable (the worker writes per piece and the next tick skips
+// what already has art) but wasteful, and a budget that lies about its own
+// ceiling is how a job appears to stall for no visible reason.
+export const maxDuration = 60;
 
+// Four pages of 100 is ~400 pieces per tick; at a one-minute schedule a
+// 10,000-piece collection finishes in roughly 25 minutes.
 const MAX_PAGES_PER_RUN = 4;
-const RUN_BUDGET_MS = 240_000;
+// Comfortably inside maxDuration, leaving room to persist and respond.
+const RUN_BUDGET_MS = 50_000;
 
 async function run() {
   const started = Date.now();

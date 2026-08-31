@@ -32,10 +32,12 @@ export { RENDER_PAGE_SIZE };
  *  progress should say so, not retry forever on every cron tick. */
 export const MAX_ATTEMPTS = 5;
 
-/** Wall-clock budget for one worker call, leaving room inside a serverless
- *  invocation to write results and respond. A page that would overrun stops
- *  early and the next tick resumes from the cursor. */
-const PAGE_TIME_BUDGET_MS = 45_000;
+/** Wall-clock budget for ONE page, sized so several pages fit inside the
+ *  cron's 60s invocation rather than one page consuming all of it. At the
+ *  measured 53ms/piece a 100-piece page takes ~5s, so this is 4x headroom for
+ *  a slow origin. A page that would overrun stops early and the next tick
+ *  resumes from the cursor. */
+const PAGE_TIME_BUDGET_MS = 20_000;
 
 /** Pieces composited+uploaded in parallel within a page. Sized for the S3
  *  round trip, which dominates: compositing is ~3ms and the upload is
