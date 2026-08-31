@@ -50,6 +50,7 @@ import {
 } from "./PredictionBuyForm";
 import { ParimutuelBetSheet } from "./ParimutuelBetSheet";
 import { ParimutuelOddsStrip } from "./ParimutuelOdds";
+import { MarketResolutionPanel } from "./MarketResolutionPanel";
 import {
   ParimutuelClaimButton,
   ParimutuelResolveControl,
@@ -700,6 +701,12 @@ export function InlineTrade({
           winningSide={market.winningSide}
           voided={market.voided ?? false}
         />
+        {/* How this market settles: the source, the proposed call and its
+            evidence, the challenge countdown, and the Challenge action.
+            Mounted here rather than in a new slot — this is where the old
+            host "declare the winner" control lived, and it is what replaces
+            it. */}
+        {market.slug ? <MarketResolutionPanel slug={market.slug} /> : null}
         {!pmResolved && market.escrowAddress && (
           <ParimutuelResolveControl
             escrowAddress={market.escrowAddress}

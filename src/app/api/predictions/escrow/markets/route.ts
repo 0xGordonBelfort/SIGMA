@@ -137,6 +137,43 @@ export async function POST(req: Request) {
     );
   }
 
+  // ── THE CREATOR-AS-UNBONDED-ORACLE ELIMINATION ──
+  //
+  // A HOST or COMMUNITY market on chain names the CREATOR as its resolver:
+  // create_market does `market.resolver = ctx.accounts.creator.key()` and
+  // `resolve` takes a caller-supplied `host_outcome`. So the creator alone
+  // decides the winning side, with nothing at stake — bet heavily, resolve
+  // your own way, take the pot minus fees.
+  //
+  // NO APP-LAYER GATE CAN FIX THAT ONCE THE MARKET EXISTS. The creator holds
+  // the resolver key and can send `resolve` straight to the program without
+  // touching this app at all; every dispute window, bond and arbitration in
+  // lib/predictions/oracle would sit downstream of a payout that already
+  // happened. The only place it CAN be closed from here is the door: refuse
+  // to record such a market, so the app never gives one an audience, a
+  // question, or a card to take bets through.
+  //
+  // What remains available, and covers the same product surface:
+  //   • PRICE_PYTH on chain — trustless. The program reads Pyth at resolve;
+  //     the creator is not the oracle and `resolve` is permissionless.
+  //   • Host / social markets as PAPER — settled by this app's ledger, where
+  //     the dispute window and arbitration are genuinely enforceable.
+  //
+  // Lifting this is a program change, not a config flag: prediction-escrow
+  // must stop making the creator the resolver, or gate `resolve` behind a
+  // proposal window. Until that ships and is deployed, this stays closed.
+  // Zero markets existed when this landed, so nothing was grandfathered.
+  if (m.resolution !== ResolutionEnum.PRICE_PYTH) {
+    return NextResponse.json(
+      {
+        error: "CREATOR_RESOLVED_MARKET_REFUSED",
+        message:
+          "This market names its creator as the resolver, which would let them decide their own payout. Price-feed markets settle on chain trustlessly; host markets run on the platform ledger, where an outcome can be challenged.",
+      },
+      { status: 409 }
+    );
+  }
+
   const escrowAddress = marketPda.toBase58();
   // Idempotent: if we already recorded this escrow, return it.
   const existing = await prisma.predictionMarket.findUnique({

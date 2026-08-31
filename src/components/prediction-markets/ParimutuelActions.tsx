@@ -14,7 +14,7 @@
 // the DB so the card mapper reflects it. No funds move without a signature.
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Gavel, Loader2, Trophy } from "lucide-react";
+import { Gavel, Loader2, Trophy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useEscrow } from "@/lib/escrow/useEscrow";
 import { postEscrowMirror } from "@/lib/escrow/mirrorBet";
@@ -168,24 +168,49 @@ export function ParimutuelClaimButton({
   );
 }
 
-/* ── Resolve (creator / host) ───────────────────────────────────────────── */
+/* ── Resolve (host) — NEUTERED, DELIBERATELY ────────────────────────────── */
 
+/**
+ * This control used to let a market's creator declare the winning side on
+ * chain, and that was the bug.
+ *
+ * On chain, `create_market` sets `market.resolver = creator` and `resolve`
+ * takes a caller-supplied `host_outcome`, so for Host and Community markets
+ * the creator alone named the winner with nothing at stake: take a large
+ * position, resolve your own way, collect the pot minus fees. The two YES
+ * won / NO won buttons that used to live here were the front door to it.
+ *
+ * They are gone. Resolution now runs through propose → challenge → arbitrate
+ * (see lib/predictions/oracle), where an outcome is proposed with a source, a
+ * window opens, and anyone can challenge it against a bond.
+ *
+ * The COMPONENT stays — two surfaces mount it, and deleting it would be a
+ * wider change than the fix needs. It renders nothing for every market that
+ * can exist today: host markets can no longer be created (the mirror route
+ * and the page layout both refuse them), so no market reaches the branch
+ * below. It is kept as a signpost for a legacy host market rather than
+ * silently rendering null, which would look like a missing feature instead of
+ * a closed one.
+ *
+ * ⚠️ DO NOT "RESTORE" THE BUTTONS. Direct host resolution cannot be made safe
+ * from the app layer: the creator holds the resolver key and can send
+ * `resolve` straight to the program. Closing it properly is a program change
+ * — stop making the creator the resolver, or gate `resolve` behind the
+ * proposal window — and that needs a redeploy.
+ */
 export function ParimutuelResolveControl({
   escrowAddress,
-  currency,
-  onResolved,
   className,
 }: {
   escrowAddress: string;
-  currency: PredictionCurrency;
+  /** Retained so both call sites keep compiling; the rail passes the market's
+   *  escrow currency and nothing here spends it any more. */
+  currency?: PredictionCurrency;
   onResolved?: () => void;
   className?: string;
 }) {
   const escrow = useEscrow();
-  const [eligible, setEligible] = useState(false);
-  const [busy, setBusy] = useState<Side | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  const [legacyHost, setLegacyHost] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -194,83 +219,36 @@ export function ParimutuelResolveControl({
       .fetchMarketByPda(escrowAddress)
       .then((m) => {
         if (!alive || !m) return;
-        const now = Math.floor(Date.now() / 1000);
-        const isHost = m.resolution !== Resolution.PRICE_PYTH; // host/community
+        const isHost = m.resolution !== Resolution.PRICE_PYTH;
         const open = m.status === MarketStatus.OPEN;
-        const pastResolve = now >= Number(m.resolvesAt);
         const isResolver = m.resolver.toBase58() === escrow.walletAddress;
-        setEligible(isHost && open && pastResolve && isResolver);
+        setLegacyHost(isHost && open && isResolver);
       })
-      .catch(() => alive && setEligible(false));
+      .catch(() => alive && setLegacyHost(false));
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [escrowAddress, escrow.walletAddress]);
 
-  if (!eligible || done) return null;
-
-  async function declare(side: Side) {
-    if (busy) return;
-    setBusy(side);
-    setError(null);
-    try {
-      const signature = await escrow.resolve({
-        marketPda: escrowAddress,
-        hostOutcome: side,
-        currency,
-      });
-      // Best-effort, but the costliest of the three to lose: nothing in
-      // vercel.json reconciles a market whose resolve mirror never landed, so
-      // the DB row stays OPEN forever while the chain says resolved. Retry the
-      // transient cases, then log; the route re-derives everything from chain,
-      // so replaying the same POST repairs it.
-      await postEscrowMirror("/api/predictions/escrow/resolve", {
-        escrowAddress,
-        winningSide: side,
-        signature,
-      });
-      setDone(true);
-      onResolved?.();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Resolve failed.");
-    } finally {
-      setBusy(null);
-    }
-  }
+  if (!legacyHost) return null;
 
   return (
     <div
       className={cn(
-        "rounded-2xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2",
+        "rounded-2xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-1.5",
         className
       )}
     >
       <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-200">
         <Gavel size={13} />
-        Resolve market (you&apos;re the host)
+        Resolution moved
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => declare("YES")}
-          disabled={busy !== null}
-          className="h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[13px] font-extrabold uppercase tracking-wider hover:bg-emerald-500/30 transition disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-        >
-          {busy === "YES" ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-          YES won
-        </button>
-        <button
-          type="button"
-          onClick={() => declare("NO")}
-          disabled={busy !== null}
-          className="h-10 rounded-xl bg-rose-500/20 border border-rose-400/50 text-rose-200 text-[13px] font-extrabold uppercase tracking-wider hover:bg-rose-500/30 transition disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
-        >
-          {busy === "NO" ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-          NO won
-        </button>
-      </div>
-      {error && <p className="text-[12px] text-red-300 text-center">{error}</p>}
+      <p className="text-[12px] leading-relaxed text-ink-300">
+        Hosts no longer declare their own market&rsquo;s outcome. An outcome is proposed
+        with its source, a challenge window opens, and anyone can dispute the call
+        against a bond before it settles.
+      </p>
     </div>
   );
 }

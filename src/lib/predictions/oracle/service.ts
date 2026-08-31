@@ -1,0 +1,305 @@
+// Resolution service — the DB-touching half of the oracle + dispute layer.
+//
+// Routes stay thin and call in here, so the propose/challenge/finalize
+// transitions exist once rather than once per endpoint. The pure decisions
+// live in ./policy; this module is what applies them to rows.
+
+import { prisma } from "@/lib/prisma";
+import type { MarketOracleSource, PredictionSide, Prisma } from "@prisma/client";
+import {
+  bondRawFor,
+  canPropose,
+  disputeWindowSecFor,
+  oracleSourceFor,
+  settlementGate,
+  type SettlementGate,
+} from "./policy";
+import { resolvePriceMarket } from "./resolvers";
+
+/** Columns every gate/transition needs. One shape so the selects cannot drift
+ *  apart between the claim route, the cron and the UI endpoint. */
+export const RESOLUTION_SELECT = {
+  id: true,
+  slug: true,
+  question: true,
+  status: true,
+  engine: true,
+  currency: true,
+  escrowAddress: true,
+  createdById: true,
+  resolvesAt: true,
+  closesAt: true,
+  voided: true,
+  winningSide: true,
+  poolYesRaw: true,
+  poolNoRaw: true,
+  volumeUsdc: true,
+  pythFeedId: true,
+  comparator: true,
+  thresholdUsd: true,
+  resolutionKind: true,
+  oracleSource: true,
+  resolutionState: true,
+  proposedSide: true,
+  proposedVoid: true,
+  proposedAt: true,
+  proposedById: true,
+  proposedSource: true,
+  proposedEvidence: true,
+  disputeWindowSec: true,
+  disputeWindowEndsAt: true,
+  disputeBondBps: true,
+  creatorBondRaw: true,
+  arbitratedAt: true,
+  arbitrationNote: true,
+} satisfies Prisma.PredictionMarketSelect;
+
+export type ResolutionMarket = Prisma.PredictionMarketGetPayload<{
+  select: typeof RESOLUTION_SELECT;
+}>;
+
+/**
+ * The pot, in the market's own base units.
+ *
+ * On-chain markets hold real funds in the escrow vault, so the pot is the
+ * on-chain pools. Paper markets have no vault; `volumeUsdc` is the DB ledger's
+ * play-money total, scaled to micro-USD so a bond computed from it lands in
+ * the same units the rest of the ledger uses.
+ */
+export function potRawFor(m: {
+  escrowAddress: string | null;
+  poolYesRaw: bigint;
+  poolNoRaw: bigint;
+  volumeUsdc: Prisma.Decimal;
+}): bigint {
+  if (m.escrowAddress) return m.poolYesRaw + m.poolNoRaw;
+  return BigInt(Math.round(Number(m.volumeUsdc) * 1e6));
+}
+
+/** Bond floor in the market's base units.
+ *
+ *  SOL escrow → 0.01 SOL. USDC escrow and paper → $1 (1e6 base units, and
+ *  paper pots are scaled to micro-USD by potRawFor so the same figure is
+ *  correct for both). A floor denominated in the wrong unit would be off by
+ *  a factor of a thousand, so it is derived from the currency, never
+ *  hardcoded once. */
+export function bondFloorFor(m: { escrowAddress: string | null; currency: string | null }): bigint {
+  if (m.escrowAddress && m.currency === "SOL") return 10_000_000n; // 0.01 SOL in lamports
+  return 1_000_000n; // $1 in micro-USD / USDC base units
+}
+
+/** The oracle a market uses, computed if it was never stamped.
+ *
+ *  Falling back to the computation rather than to a permissive default means a
+ *  row written before this layer existed still gets the right treatment on
+ *  read, instead of silently behaving as if it had no oracle. */
+export function sourceFor(m: ResolutionMarket): MarketOracleSource {
+  return m.oracleSource ?? oracleSourceFor(m);
+}
+
+/** Read the settlement gate for a market, counting open disputes. */
+export async function gateFor(marketId: string, nowMs = Date.now()): Promise<SettlementGate> {
+  const m = await prisma.predictionMarket.findUnique({
+    where: { id: marketId },
+    select: { resolutionState: true, disputeWindowEndsAt: true },
+  });
+  if (!m) return { ok: false, code: "MARKET_NOT_FOUND", message: "Market not found." };
+  const openDisputes = await prisma.marketDispute.count({
+    where: { marketId, status: "OPEN" },
+  });
+  return settlementGate({ ...m, openDisputes }, nowMs);
+}
+
+export type ProposeInput = {
+  market: ResolutionMarket;
+  side: PredictionSide | null;
+  isVoid: boolean;
+  /** null for an automated proposal — a resolver computed it, and putting a
+   *  user's name on a machine's call would misattribute it. */
+  proposedById: string | null;
+  source: string;
+  evidence: string;
+  /** APPROXIMATE readings keep a window even on an AUTOMATED market. */
+  forceWindow?: boolean;
+  bondRaw?: bigint | null;
+  nowMs?: number;
+};
+
+/**
+ * Record a proposed outcome and open the dispute window.
+ *
+ * Guarded so a proposal can only land on a market that has none: the update is
+ * conditional on resolutionState = UNRESOLVED, so two concurrent proposals
+ * cannot both write and the second is told the state moved rather than
+ * silently overwriting the first.
+ */
+export async function proposeOutcome(input: ProposeInput): Promise<
+  { ok: true; disputeWindowEndsAt: Date | null; state: "PROPOSED" | "FINAL" } | { ok: false; code: string; message: string }
+> {
+  const now = input.nowMs ?? Date.now();
+  const source = sourceFor(input.market);
+
+  if (input.market.resolutionState !== "UNRESOLVED") {
+    return {
+      ok: false,
+      code: "ALREADY_PROPOSED",
+      message: `This market's outcome is already ${input.market.resolutionState.toLowerCase()}.`,
+    };
+  }
+  if (!input.isVoid && !input.side) {
+    return { ok: false, code: "NO_OUTCOME", message: "Name an outcome or propose a void." };
+  }
+  if (now < input.market.resolvesAt.getTime()) {
+    return {
+      ok: false,
+      code: "TOO_EARLY",
+      message: "This market has not reached its resolution time yet.",
+    };
+  }
+
+  // AUTOMATED + EXACT → final immediately, no window: there is no human call
+  // to dispute. Everything else opens a window.
+  const windowSec =
+    source === "AUTOMATED" && !input.forceWindow
+      ? 0
+      : disputeWindowSecFor(source === "AUTOMATED" ? "DISPUTE_ONLY" : source, input.market.disputeWindowSec);
+  const endsAt = windowSec > 0 ? new Date(now + windowSec * 1000) : null;
+  const state = windowSec > 0 ? "PROPOSED" : "FINAL";
+
+  const res = await prisma.predictionMarket.updateMany({
+    // The state guard IS the concurrency control.
+    where: { id: input.market.id, resolutionState: "UNRESOLVED" },
+    data: {
+      oracleSource: source,
+      resolutionState: state,
+      proposedSide: input.isVoid ? null : input.side,
+      proposedVoid: input.isVoid,
+      proposedAt: new Date(now),
+      proposedById: input.proposedById,
+      proposedSource: input.source,
+      proposedEvidence: input.evidence,
+      disputeWindowSec: windowSec,
+      disputeWindowEndsAt: endsAt,
+      creatorBondRaw: input.bondRaw ?? undefined,
+      // FINAL here means settled — mirror it onto the settlement columns the
+      // rest of the app already reads, so a market that finalizes instantly
+      // does not need a second pass to look resolved.
+      ...(state === "FINAL"
+        ? {
+            status: "RESOLVED" as const,
+            resolvedAt: new Date(now),
+            winningSide: input.isVoid ? null : input.side,
+            voided: input.isVoid,
+          }
+        : {}),
+    },
+  });
+  if (res.count === 0) {
+    return { ok: false, code: "STATE_MOVED", message: "This market's resolution state changed. Reload and try again." };
+  }
+  return { ok: true, disputeWindowEndsAt: endsAt, state };
+}
+
+/**
+ * Close an elapsed window that drew no challenge → FINAL.
+ *
+ * Conditional on there being no OPEN dispute AND on the state still being
+ * PROPOSED, both inside the same updateMany, so a challenge landing in the
+ * same instant cannot be finalized past. That race is the reason the gate
+ * refuses a PROPOSED market whose window has merely elapsed: only this
+ * function, having checked for a challenge, may declare it final.
+ */
+export async function finalizeIfClean(
+  marketId: string,
+  nowMs = Date.now()
+): Promise<{ finalized: boolean; reason?: string }> {
+  const open = await prisma.marketDispute.count({ where: { marketId, status: "OPEN" } });
+  if (open > 0) return { finalized: false, reason: "DISPUTE_OPEN" };
+
+  const m = await prisma.predictionMarket.findUnique({
+    where: { id: marketId },
+    select: { proposedSide: true, proposedVoid: true },
+  });
+  if (!m) return { finalized: false, reason: "NOT_FOUND" };
+
+  const res = await prisma.predictionMarket.updateMany({
+    where: {
+      id: marketId,
+      resolutionState: "PROPOSED",
+      disputeWindowEndsAt: { lte: new Date(nowMs) },
+    },
+    data: {
+      resolutionState: "FINAL",
+      status: "RESOLVED",
+      resolvedAt: new Date(nowMs),
+      winningSide: m.proposedVoid ? null : m.proposedSide,
+      voided: m.proposedVoid,
+    },
+  });
+  return res.count > 0 ? { finalized: true } : { finalized: false, reason: "NOT_ELIGIBLE" };
+}
+
+/**
+ * Run the automated resolver for one market.
+ *
+ * Only ever proposes what a source actually returned. Every refusal path
+ * leaves the market untouched, which lets the human path pick it up with a
+ * dispute window rather than settling on a number nobody read.
+ */
+export async function runAutomatedResolver(
+  market: ResolutionMarket,
+  nowMs = Date.now()
+): Promise<{ proposed: boolean; code: string; detail?: string }> {
+  const source = sourceFor(market);
+  if (source !== "AUTOMATED") return { proposed: false, code: "NOT_AUTOMATED" };
+  if (market.resolutionState !== "UNRESOLVED") return { proposed: false, code: "ALREADY_PROPOSED" };
+  if (nowMs < market.resolvesAt.getTime()) return { proposed: false, code: "TOO_EARLY" };
+  if (!market.pythFeedId || !market.comparator || market.thresholdUsd === null) {
+    return { proposed: false, code: "INCOMPLETE_SPEC" };
+  }
+
+  const result = await resolvePriceMarket({
+    pythFeedId: market.pythFeedId,
+    comparator: market.comparator,
+    thresholdUsd: Number(market.thresholdUsd),
+    resolvesAtMs: market.resolvesAt.getTime(),
+    nowMs,
+  });
+  if (!result.ok) return { proposed: false, code: result.code, detail: result.detail };
+
+  const proposal = await proposeOutcome({
+    market,
+    side: result.outcome.side,
+    isVoid: false,
+    proposedById: null,
+    source: result.outcome.source,
+    evidence: result.outcome.evidence,
+    // An APPROXIMATE reading keeps its window even though the oracle is
+    // AUTOMATED — see the resolvers header.
+    forceWindow: result.outcome.confidence === "APPROXIMATE",
+    nowMs,
+  });
+  if (!proposal.ok) return { proposed: false, code: proposal.code, detail: proposal.message };
+  return { proposed: true, code: proposal.state, detail: result.outcome.evidence };
+}
+
+/** Permission + bond check for a manual proposal. */
+export async function canUserPropose(args: {
+  market: ResolutionMarket;
+  userId: string;
+  isAdmin: boolean;
+  bondRaw: bigint | null;
+}) {
+  const source = sourceFor(args.market);
+  return canPropose({
+    source,
+    isCreator: args.market.createdById === args.userId,
+    isAdmin: args.isAdmin,
+    hasBond: (args.bondRaw ?? 0n) > 0n,
+  });
+}
+
+/** The bond a challenger must post on this market. */
+export function requiredBondFor(m: ResolutionMarket): bigint {
+  return bondRawFor(potRawFor(m), m.disputeBondBps, bondFloorFor(m));
+}

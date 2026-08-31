@@ -292,11 +292,25 @@ export function CreatePredictionComposer({
   // Without an oracle term the copy degraded from "~$X to create" to "small
   // create fee" and the market was still created and the fee still paid — a
   // charge the creator was never shown a number for.
+  // ── SOCIAL MARKETS NO LONGER CREATE ON CHAIN ──
+  //
+  // A social market creates as Resolution::HOST, and create_market sets
+  // `market.resolver = creator` — the creator would decide their own payout
+  // with nothing staked. The mirror route refuses to record one and the page
+  // layout refuses to sign one, so offering a live Create button here would
+  // walk the user into a wallet prompt for a market that cannot exist.
+  //
+  // The submit is disabled and the panel explains where social markets DO
+  // live (the suggest flow, which creates a platform-ledger market whose
+  // outcome can be challenged) rather than failing at the last step.
+  const onChainCreateBlocked = type === "social";
+
   const canSubmit = useMemo(() => {
+    if (onChainCreateBlocked) return false;
     if (composerSolUsd == null) return false;
     if (type === "price") return thresholdValid;
     return question.trim().length >= QUESTION_MIN;
-  }, [type, thresholdValid, question, composerSolUsd]);
+  }, [type, thresholdValid, question, composerSolUsd, onChainCreateBlocked]);
 
   function onFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0] ?? null;
@@ -314,8 +328,10 @@ export function CreatePredictionComposer({
       if (submitting || done) return;
       setError(null);
 
-      if (type === "social" && question.trim().length < QUESTION_MIN) {
-        setError(`Question must be at least ${QUESTION_MIN} characters.`);
+      if (onChainCreateBlocked) {
+        setError(
+          "Social markets don't settle on chain — the program would name you as the resolver of your own market. Use Suggest a market instead; it runs on the platform ledger, where the outcome can be challenged."
+        );
         return;
       }
       if (type === "price" && !thresholdValid) {
@@ -425,6 +441,8 @@ export function CreatePredictionComposer({
       thresholdNum,
       onCreate,
       onClose,
+    ,
+      onChainCreateBlocked,
     ]
   );
 
@@ -515,6 +533,28 @@ export function CreatePredictionComposer({
                 value={type}
                 onChange={(v) => setType(v as MarketType)}
               />
+
+              {/* Social markets don't settle on chain — say so HERE, at the
+                  moment the tab is picked, rather than letting the user fill
+                  the whole form and fail at Create. */}
+              {onChainCreateBlocked ? (
+                <div className="rounded-2xl border border-amber-500/30 bg-amber-500/[0.07] px-4 py-3">
+                  <p className="text-[12.5px] font-bold text-amber-300">
+                    Social markets don&rsquo;t settle on chain
+                  </p>
+                  <p className="mt-1 text-[12px] leading-relaxed text-ink-300">
+                    On chain, the escrow program names the market&rsquo;s creator as its
+                    resolver &mdash; you would be deciding your own payout. Social markets run
+                    on the platform ledger instead, where the outcome is proposed, opened to
+                    challenge, and settled by arbitration.
+                  </p>
+                  <p className="mt-1.5 text-[12px] leading-relaxed text-ink-400">
+                    Use <span className="font-semibold text-ink-200">Suggest a market</span> to
+                    create one. Crypto price markets still settle on chain, trustlessly, from a
+                    price feed.
+                  </p>
+                </div>
+              ) : null}
 
               {type === "price" ? (
                 <div className="space-y-4">

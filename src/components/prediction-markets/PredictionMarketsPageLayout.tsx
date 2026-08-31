@@ -125,6 +125,26 @@ export function PredictionMarketsPageLayout({
   const escrow = useEscrow();
   const handleCreateMarket = useCallback(
     async (payload: CreateMarketPayload) => {
+      // ── REFUSE BEFORE THE WALLET IS ASKED TO SIGN ──
+      //
+      // A non-price market creates on chain as Resolution::HOST, and
+      // create_market sets `market.resolver = creator` — the creator would
+      // decide their own payout. The mirror route refuses to record such a
+      // market, and that refusal ALONE is not enough here: postEscrowMirror is
+      // best-effort by design (the create is already paid, so a mirror failure
+      // must not read as "nothing happened"). Signing first and being refused
+      // second would leave the user having paid a create fee for a market that
+      // never appears — a stranded funded market, which is strictly worse than
+      // the hole being closed.
+      //
+      // So the check runs BEFORE createMarket, and it throws, which the
+      // composer surfaces as an error without any wallet prompt or fee.
+      if (payload.resolutionKind !== "PRICE_PYTH") {
+        throw new Error(
+          "Host-resolved markets can't be created on chain — the program would name you as the resolver of your own market. Use a price market for on-chain settlement, or suggest a social market, which runs on the platform ledger where its outcome can be challenged."
+        );
+      }
+
       const res = await escrow.createMarket({
         currency: payload.currency,
         resolution:

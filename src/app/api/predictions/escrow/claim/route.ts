@@ -13,6 +13,7 @@ import { prisma } from "@/lib/prisma";
 import { decodePosition } from "@/lib/escrow/programs";
 import { verifyEscrowTxTouches } from "@/lib/escrow/verifyTx";
 import { SOLANA_RPC_URL as SOLANA_RPC_URL_CONFIG } from "@/lib/solanaConfig";
+import { gateFor } from "@/lib/predictions/oracle/service";
 
 // Network-aware endpoint, NOT a hardcoded devnet URL.
 //
@@ -77,6 +78,34 @@ export async function POST(req: Request) {
   });
   if (!market) {
     return NextResponse.json({ error: "MARKET_NOT_FOUND" }, { status: 404 });
+  }
+
+  // ── DISPUTE GATE ──
+  //
+  // No payout is recorded while a challenge window is running or a challenge
+  // is open. settlementGate is the single authority on that (see
+  // lib/predictions/oracle/policy) and no route re-derives it.
+  //
+  // ⚠️ HOW MUCH THIS ACTUALLY STOPS, STATED PLAINLY BECAUSE IT MATTERS:
+  // this route is a MIRROR. It runs AFTER the on-chain `claim` has already
+  // paid, so refusing here prevents the payout being RECORDED, not the payout
+  // itself. The freeze that actually holds money is upstream — the program
+  // requires MarketStatus::Resolved to pay, only `resolve` sets that, and the
+  // platform withholds `resolve` while this gate is shut. That is why on-chain
+  // markets whose resolver is the creator are refused at CREATE time
+  // (escrow/markets route): for those the creator can call `resolve`
+  // themselves and this gate would be the only thing left, which is not
+  // enough. Both layers are wired; only the upstream one stops funds.
+  const gate = await gateFor(market.id);
+  if (!gate.ok) {
+    return NextResponse.json(
+      {
+        error: gate.code,
+        message: gate.message,
+        ...(gate.retryAtMs ? { retryAt: new Date(gate.retryAtMs).toISOString() } : {}),
+      },
+      { status: 409 }
+    );
   }
 
   // The DB row is mirrored from chain by the resolve route — a claim against a

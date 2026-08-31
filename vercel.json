@@ -51,6 +51,10 @@
     {
       "path": "/api/market-tokens/cron/sync",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/predictions/cron/resolve",
+      "schedule": "*/5 * * * *"
     }
   ]
 }
