@@ -39,7 +39,7 @@ export const DEFAULT_TRADE_FEE_BPS = 130;
 
 /* ── Snapshot types ──────────────────────────────────────────── */
 
-/** Full decode of the on-chain `Market` account (8 + 166 bytes).
+/** Full decode of the on-chain `Market` account (8 + 174 bytes).
  *  Field set mirrors state.rs; `launchType` is the app-facing
  *  two-value kind the DB/UI use (both presale modes → "pump_max"). */
 export interface SigmaMarketSnapshot {
@@ -65,6 +65,10 @@ export interface SigmaMarketSnapshot {
   totalContributed: bigint;
   /** PRESALE_WHITELIST merkle root; all-zero otherwise. */
   whitelistRoot: Uint8Array;
+  /** The 0.20% LP leg accrued across bonding (lamports). Held in the Market
+   *  PDA — NOT counted in realSolReserves, so it never moves the graduation
+   *  trigger — and folded into lpReservedSol by `graduate`. */
+  lpFeeReserve: bigint;
   /** MarketStatus — Active=0, Graduated=1. */
   status: "active" | "graduated";
   /** True once the curve is locked (post-graduation). */
@@ -123,8 +127,16 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 //   virtual_token[8] real_sol_reserves[8] real_token_reserves[8]
 //   lp_reserved_tokens[8] fixed_raise_target[8] total_contributed[8]
 //   whitelist_root[32] status[1] finalized[1] migrated[1]
-//   lp_reserved_sol[8] vault_bump[1] bump[1] = 8 + 166 bytes.
-const MARKET_ACCOUNT_LEN = 8 + 166;
+//   lp_reserved_sol[8] lp_fee_reserve[8] vault_bump[1] bump[1] = 8 + 174 bytes.
+//
+// ⚠️ LAYOUT GREW on the 1.30%-split rewrite: `lp_fee_reserve` was inserted
+// after `lp_reserved_sol`, moving vault_bump 164->180 and bump 165->181. A
+// Market written by the previous program is 8 bytes shorter and now fails the
+// length check below, returning null rather than silently mis-reading
+// vault_bump as the high byte of a u64. That is the correct behaviour for a
+// devnet-only program being redeployed; it is NOT safe as an in-place upgrade
+// over live markets, which is why state.rs says so at the field.
+const MARKET_ACCOUNT_LEN = 8 + 174;
 
 export function decodeMarketAccount(
   data: Buffer | Uint8Array
@@ -152,8 +164,9 @@ export function decodeMarketAccount(
     finalized: bytes[162] === 1,
     migrated: bytes[163] === 1,
     lpReservedSol: bytes.readBigUInt64LE(164),
-    vaultBump: bytes[172]!,
-    bump: bytes[173]!,
+    lpFeeReserve: bytes.readBigUInt64LE(172),
+    vaultBump: bytes[180]!,
+    bump: bytes[181]!,
   };
 }
 

@@ -36,7 +36,13 @@ import {
 } from "../src/lib/launchpad/fees";
 
 const ROOT = join(__dirname, "..");
-const LAUNCHPAD_RS = join(ROOT, "programs/sigma-launchpad-bigred/src/constants.rs");
+// ⚠️ WAS POINTED AT THE FORK. programs/sigma-launchpad-bigred is not deployed
+// and is not what the app targets (.env NEXT_PUBLIC_SIGMA_PROGRAM_ID resolves to
+// the ORIGINAL, 3oh7iNom…). Verifying the mirror against the fork meant this
+// guard certified a split the deployed program did not implement — the exact
+// failure its own section header warns about ("the program decides, and a UI
+// quoting a different number is lying about the price").
+const LAUNCHPAD_RS = join(ROOT, "programs/sigma-launchpad/src/constants.rs");
 const DEX_RS = join(ROOT, "programs/sigma-dex/src/constants.rs");
 
 let failures = 0;
@@ -74,7 +80,10 @@ function main() {
   // is the one place to change it — deliberately, and in the same commit as the
   // program that enforces it.
   const EXPECTED = {
-    bonding: { total: 130, creator: 45, referral: 15, house: 70, lp: 0 },
+    // Founder-locked 2026-09-06. Changed together with
+    // programs/sigma-launchpad/src/constants.rs and its split_trade_fee, in the
+    // same commit — which is what this pin exists to force.
+    bonding: { total: 130, creator: 50, referral: 10, house: 50, lp: 20 },
     dex_standard: { total: 125, creator: 35, referral: 15, house: 50, lp: 25 },
     dex_large: { total: 30, creator: 5, referral: 0, house: 5, lp: 20 },
   } as const;
@@ -100,7 +109,8 @@ function main() {
     ["TRADE_FEE_BPS", b.totalBps],
     ["CREATOR_FEE_BPS", b.split.creator],
     ["REFERRAL_FEE_BPS", b.split.referral],
-    ["HOUSE_FEE_BPS", b.split.house],
+    ["TREASURY_FEE_BPS", b.split.house],
+    ["LP_FEE_BPS", b.split.lp],
   ];
   for (const [name, ts] of pairsLaunchpad) {
     const rs = rustConst(LAUNCHPAD_RS, name);

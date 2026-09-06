@@ -358,6 +358,55 @@ async function requireTreasury(connection: Connection): Promise<PublicKey> {
   return new PublicKey(config.platformTreasury);
 }
 
+/**
+ * The launch creator for `mint`, read from the Market account.
+ *
+ * WHY A CHAIN READ AND NOT A PROP. `buy`/`sell` now carry a `creator` account
+ * that the program pins with `address = market.creator`, because the 0.50%
+ * creator leg is paid to it. Sourcing that pubkey from anywhere but the market
+ * itself would let a caller name a different wallet and — if the pin were ever
+ * relaxed — redirect someone else's fees. Reading it from the same account the
+ * constraint checks makes the two impossible to disagree.
+ *
+ * Throws rather than falling back, exactly like `requireTreasury`: a wrong
+ * creator fails the tx on chain anyway, so failing early with a legible message
+ * is strictly better than sending a doomed transaction.
+ */
+async function requireCreator(
+  connection: Connection,
+  mint: PublicKey
+): Promise<PublicKey> {
+  const [marketPda] = deriveSigmaMarket(mint);
+  const account = await connection
+    .getAccountInfo(marketPda, "confirmed")
+    .catch((e: unknown) => {
+      throw new TxError({
+        message: `RPC unreachable reading market: ${(e as Error).message}`,
+        code: "RPC_FAILED",
+      });
+    });
+  if (!account) {
+    throw new TxError({
+      message: "Market account not found on-chain for this mint.",
+      code: "MARKET_NOT_FOUND",
+    });
+  }
+  // decodeMarketAccount returns null on a length/discriminator mismatch, which
+  // is exactly what a Market written by the PRE-split program looks like to
+  // this build: that layout is one u64 shorter (state.rs lp_fee_reserve). Fail
+  // with a legible message rather than a null deref, because after the redeploy
+  // this is the error an old market will produce.
+  const decoded = decodeMarketAccount(account.data);
+  if (!decoded) {
+    throw new TxError({
+      message:
+        "Market account could not be decoded — it may predate the fee-split program upgrade.",
+      code: "MARKET_DECODE_FAILED",
+    });
+  }
+  return new PublicKey(decoded.creator);
+}
+
 /* ── Hook ────────────────────────────────────────────────────── */
 
 export interface UseSigmaApi {
@@ -680,6 +729,11 @@ export function useSigma(): UseSigmaApi {
             user: creator,
             userToken,
             treasury,
+            // No chain read here, deliberately: this buy is in the SAME
+            // transaction as create_launch, so the Market account does not exist
+            // yet to read from. `create_launch` sets `market.creator` to this
+            // same signer (lib.rs:160), so the pin is satisfied by construction.
+            creator,
             solIn: lamports,
             minTokensOut: 0n,
             proof: [],
@@ -803,13 +857,17 @@ export function useSigma(): UseSigmaApi {
         // bug in one branch, not a precondition for trading.
       }
 
-      const treasury = await requireTreasury(connection);
+      const [treasury, marketCreator] = await Promise.all([
+        requireTreasury(connection),
+        requireCreator(connection, mint),
+      ]);
       const { userToken, setupIxs } = await ensureUserTokenAccount(mint, user);
       const ix = buildBuyInstruction({
         mint,
         user,
         userToken,
         treasury,
+        creator: marketCreator,
         solIn: lamports,
         minTokensOut: opts.minTokensOut ?? 0n,
         // WHITELIST PROOF (founder 2026-08-30). A FairLaunch or PresaleFixed
@@ -844,13 +902,17 @@ export function useSigma(): UseSigmaApi {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
-      const treasury = await requireTreasury(connection);
+      const [treasury, marketCreator] = await Promise.all([
+        requireTreasury(connection),
+        requireCreator(connection, mint),
+      ]);
       const userToken = getAssociatedTokenAddressSync(mint, user);
       const ix = buildSellInstruction({
         mint,
         user,
         userToken,
         treasury,
+        creator: marketCreator,
         tokensIn,
         minSolOut: opts.minSolOut ?? 0n,
       });

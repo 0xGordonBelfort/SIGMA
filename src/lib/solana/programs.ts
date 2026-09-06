@@ -134,12 +134,18 @@ export const SIGMA_PREDICTIONS_PROGRAM_ID =
   PARSED_PREDICTIONS ?? SENTINEL_PUBKEY;
 
 /** Platform treasury — receives the 10% Sigma Presale graduation cut and
- *  the platform's 0.85% share of the 1.30% fair-launch trade fee (the
- *  creator gets 0.45%). The affiliate/referrer 0.15% is carved out of
- *  the platform's 0.85% share, not added on top — see
- *  src/lib/launchpad/fees.ts for the canonical split. The program checks
- *  this address via constant comparison, so it must match the Rust
- *  constant. */
+ *  the platform's share of the 1.30% bonding-curve trade fee. The split is
+ *  0.50 creator / 0.10 referral / 0.20 LP / 0.50 treasury, and the referral
+ *  leg is held in the treasury until the referral programme ships, so the
+ *  treasury currently receives 0.60%. See src/lib/launchpad/fees.ts and
+ *  programs/sigma-launchpad/src/constants.rs, which now enforce it.
+ *
+ *  ⚠️ NOTE ON THE MECHANISM, which this comment previously got wrong: the
+ *  program does NOT compare this address against a Rust constant — no such
+ *  constant exists. Buy/Sell/Graduate pin `treasury` with
+ *  `address = config.platform_treasury`, an ACCOUNT FIELD set at
+ *  initialize_config. This exported value is only the isSigmaConfigured()
+ *  gate; the pubkey actually sent is read from the chain by requireTreasury(). */
 export const PLATFORM_TREASURY = PARSED_TREASURY ?? SENTINEL_PUBKEY;
 
 /** Admin-only creator address for `sigma-predictions.create_market`.
@@ -458,7 +464,12 @@ export function buildCreateLaunchInstruction(args: {
 
 /** The optional `big_red_vault` account slot for buy/sell on the Big Red V2
  *  fork, in the exact ordinal position the fork's `#[derive(Accounts)]`
- *  expects (buy: after `contribution`; sell: after `treasury`).
+ *  expects (buy: after `contribution`; sell: after `creator`).
+ *
+ *  ⚠️ ORDINALS MOVED on the 1.30%-split rewrite: both contexts gained a
+ *  `creator` account immediately after `treasury`. The fork must be
+ *  rebuilt against the same layout before LAUNCHPAD_BIGRED is switched on,
+ *  or the extra slot lands in the wrong position.
  *
  *  Returns:
  *    • []                         — when the deployed program is the ORIGINAL
@@ -497,6 +508,11 @@ export function buildBuyInstruction(args: {
   /** User's token ATA for `mint` — create idempotently beforehand. */
   userToken: PublicKey;
   treasury: PublicKey;
+  /** The launch creator, which MUST equal `Market.creator` — the program pins
+   *  it with an `address =` constraint, so a wrong value fails the tx rather
+   *  than misrouting the 0.50% creator leg. Read it off the market snapshot
+   *  (`fetchMarket().creator`), never from user input. */
+  creator: PublicKey;
   solIn: bigint;
   minTokensOut: bigint;
   proof?: Uint8Array[];
@@ -520,6 +536,7 @@ export function buildBuyInstruction(args: {
       { pubkey: args.user, isSigner: true, isWritable: true },
       { pubkey: args.userToken, isSigner: false, isWritable: true },
       { pubkey: args.treasury, isSigner: false, isWritable: true },
+      { pubkey: args.creator, isSigner: false, isWritable: true },
       { pubkey: contribution, isSigner: false, isWritable: true },
       ...bigRedVaultKeys(args.mint, args.bigRedEnabled),
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
@@ -542,6 +559,8 @@ export function buildSellInstruction(args: {
   user: PublicKey;
   userToken: PublicKey;
   treasury: PublicKey;
+  /** See buildBuyInstruction — pinned to `Market.creator` on chain. */
+  creator: PublicKey;
   tokensIn: bigint;
   minSolOut: bigint;
   /** Big Red V2 fork only — see buildBuyInstruction. Defaults to disabled. */
@@ -559,6 +578,7 @@ export function buildSellInstruction(args: {
       { pubkey: args.user, isSigner: true, isWritable: true },
       { pubkey: args.userToken, isSigner: false, isWritable: true },
       { pubkey: args.treasury, isSigner: false, isWritable: true },
+      { pubkey: args.creator, isSigner: false, isWritable: true },
       ...bigRedVaultKeys(args.mint, args.bigRedEnabled),
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
     ],

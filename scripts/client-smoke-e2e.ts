@@ -114,6 +114,10 @@ async function main() {
         user: payer.publicKey,
         userToken,
         treasury: new PublicKey(config.platformTreasury),
+        // Pinned on chain to `market.creator`; read from the decoded market
+        // rather than assuming it is the payer, so this smoke test would catch
+        // a create_launch that recorded a different creator.
+        creator: new PublicKey(market.creator),
         solIn,
         minTokensOut: expectedTokens,
       })
@@ -140,6 +144,7 @@ async function main() {
       user: payer.publicKey,
       userToken,
       treasury: new PublicKey(config.platformTreasury),
+      creator: new PublicKey(market.creator),
       tokensIn,
       minSolOut: expectedSol,
     })

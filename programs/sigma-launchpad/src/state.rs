@@ -72,6 +72,23 @@ pub struct Market {
     /// SOL reserved for the LP at graduation (set in `graduate`, moved into the
     /// DEX pool by `migrate`).
     pub lp_reserved_sol: u64,
+    /// ⚠️ NEW FIELD — Market's layout GREW. Every existing on-chain Market
+    /// account is sized for the old struct and will fail to deserialize against
+    /// this build. That is acceptable only because this program is devnet-only
+    /// (Anchor.toml:27, and programIds.ts:15-21 records all four programs as
+    /// absent on mainnet); it REQUIRES a fresh deploy plus fresh markets, and it
+    /// must never be shipped as an in-place upgrade over live markets.
+    ///
+    /// The 0.20% LP leg, accrued across bonding. It is NOT transferred out on
+    /// each trade: it simply stays in the Market PDA, because during bonding the
+    /// curve IS the liquidity and there is no pool to pay yet. `graduate` folds
+    /// it into `lp_reserved_sol` and `migrate` moves it into the pool.
+    ///
+    /// Deliberately tracked SEPARATELY from `real_sol_reserves`: the graduation
+    /// trigger must keep meaning "85 SOL of curve principal". Counting LP fees
+    /// toward it would let a market graduate on fee volume rather than on the
+    /// curve being bought out, which is a different product.
+    pub lp_fee_reserve: u64,
     pub vault_bump: u8,
     pub bump: u8,
 }

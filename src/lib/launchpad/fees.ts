@@ -152,12 +152,28 @@ export const CROSS_CHAIN_BANDS: readonly FeeBand[] = [
 
 /** THE source-of-truth tier table. Everything else is derived from this. */
 export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
+  // ── BONDING CURVE — founder-locked 2026-09-06, FLAT FOREVER, NO CLIFF ──
+  // 0.50 creator / 0.10 referral / 0.20 LP / 0.50 house = 1.30%.
+  //
+  // The previous 45/15/70/0 was not merely a different number, it was FICTION:
+  // nothing on chain split anything. programs/sigma-launchpad routed the whole
+  // 130 bps to platform_treasury in one transfer and its CREATOR/REFERRAL/HOUSE
+  // constants had zero readers. The program now enforces this exact split
+  // (constants.rs + split_trade_fee in lib.rs), so these four numbers finally
+  // describe behaviour instead of intent.
+  //
+  // `lp: 20` is real and is NOT paid out during bonding — the curve IS the
+  // liquidity until graduation, so the program accrues it in Market.lp_fee_reserve
+  // and folds it into the pool seed at graduation.
+  //
+  // The $15M cliff lives on dex_large and applies only AFTER graduation, where a
+  // pool and a market cap exist. Nothing tiers during bonding.
   bonding: {
     id: "bonding",
     stage: "bonding",
     label: "Bonding curve",
     totalBps: 130, // 1.30%
-    split: { creator: 45, referral: 15, house: 70, lp: 0 },
+    split: { creator: 50, referral: 10, house: 50, lp: 20 },
   },
   dex_standard: {
     id: "dex_standard",
@@ -203,15 +219,21 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
 
 /** BONDING CURVE / PRESALE */
 export const TRADE_FEE_BPS = FEE_TIERS.bonding.totalBps; // 130 · 1.30%
-export const CREATOR_FEE_BPS = FEE_TIERS.bonding.split.creator; // 45 · 0.45%
-export const REFERRAL_FEE_BPS = FEE_TIERS.bonding.split.referral; // 15 · 0.15%
-export const HOUSE_FEE_BPS = FEE_TIERS.bonding.split.house; // 70 · 0.70%
+export const CREATOR_FEE_BPS = FEE_TIERS.bonding.split.creator; // 50 · 0.50%
+export const REFERRAL_FEE_BPS = FEE_TIERS.bonding.split.referral; // 10 · 0.10%
+export const HOUSE_FEE_BPS = FEE_TIERS.bonding.split.house; // 50 · 0.50%
+/** LP's share of the bonding fee. Accrued on chain, paid into the pool at
+ *  graduation — never paid out mid-bonding. */
+export const LP_FEE_BPS = FEE_TIERS.bonding.split.lp; // 20 · 0.20%
 /** @deprecated use REFERRAL_FEE_BPS — kept for back-compat. */
-export const AFFILIATE_FEE_BPS = REFERRAL_FEE_BPS; // 15
-/** House's GROSS share before the referral carve-out (house + referral). */
-export const PLATFORM_FEE_BPS = HOUSE_FEE_BPS + REFERRAL_FEE_BPS; // 85 · 0.85%
-/** House's NET take after the referral carve-out. Same as HOUSE_FEE_BPS. */
-export const PLATFORM_NET_FEE_BPS = HOUSE_FEE_BPS; // 70 · 0.70%
+export const AFFILIATE_FEE_BPS = REFERRAL_FEE_BPS; // 10
+/** House's GROSS share before the referral carve-out (house + referral).
+ *  Matches what the treasury actually receives today, because the referral
+ *  programme is not live and its leg is held in the treasury — see the note in
+ *  programs/sigma-launchpad/src/constants.rs. */
+export const PLATFORM_FEE_BPS = HOUSE_FEE_BPS + REFERRAL_FEE_BPS; // 60 · 0.60%
+/** House's NET take once referrals ship and the 0.10% is paid out. */
+export const PLATFORM_NET_FEE_BPS = HOUSE_FEE_BPS; // 50 · 0.50%
 
 /** DEX · $69K–$15M (standard tier) */
 export const DEX_TRADE_FEE_BPS = FEE_TIERS.dex_standard.totalBps; // 125 · 1.25%
@@ -242,17 +264,24 @@ export function feeLabel(bps: number): string {
 
 /** Bonding-curve labels (kept for launch-create + right-rail disclosures). */
 export const TRADE_FEE_LABEL = feeLabel(TRADE_FEE_BPS); // "1.30%"
-export const CREATOR_FEE_LABEL = feeLabel(CREATOR_FEE_BPS); // "0.45%"
-export const REFERRAL_FEE_LABEL = feeLabel(REFERRAL_FEE_BPS); // "0.15%"
-export const HOUSE_FEE_LABEL = feeLabel(HOUSE_FEE_BPS); // "0.70%"
-export const PLATFORM_FEE_LABEL = feeLabel(PLATFORM_FEE_BPS); // "0.85%"
-export const AFFILIATE_FEE_LABEL = feeLabel(AFFILIATE_FEE_BPS); // "0.15%"
-export const PLATFORM_NET_FEE_LABEL = feeLabel(PLATFORM_NET_FEE_BPS); // "0.70%"
+export const CREATOR_FEE_LABEL = feeLabel(CREATOR_FEE_BPS); // "0.50%"
+export const REFERRAL_FEE_LABEL = feeLabel(REFERRAL_FEE_BPS); // "0.10%"
+export const HOUSE_FEE_LABEL = feeLabel(HOUSE_FEE_BPS); // "0.50%"
+export const PLATFORM_FEE_LABEL = feeLabel(PLATFORM_FEE_BPS); // "0.60%"
+export const AFFILIATE_FEE_LABEL = feeLabel(AFFILIATE_FEE_BPS); // "0.10%"
+export const PLATFORM_NET_FEE_LABEL = feeLabel(PLATFORM_NET_FEE_BPS); // "0.50%"
+/** LP's bonding-curve share as copy. */
+export const LP_FEE_LABEL = feeLabel(LP_FEE_BPS); // "0.20%"
 
 /** DEX labels. `DEX_TRADE_FEE_LABEL` is the standard (first) DEX tier. */
 export const DEX_TRADE_FEE_LABEL = feeLabel(DEX_TRADE_FEE_BPS); // "1.25%"
 export const DEX_PLATFORM_NET_FEE_LABEL = feeLabel(DEX_HOUSE_FEE_BPS); // "0.50%"
 export const DEX_LP_FEE_LABEL = feeLabel(DEX_LP_FEE_BPS); // "0.25%"
+/** Creator's share of a POST-GRADUATION swap. Distinct from
+ *  CREATOR_FEE_LABEL, which is the bonding-curve share — conflating the two
+ *  is why a dashboard line about locked graduation liquidity quoted the
+ *  bonding number. */
+export const DEX_CREATOR_FEE_LABEL = feeLabel(DEX_CREATOR_FEE_BPS); // "0.35%"
 export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_REFERRAL_FEE_BPS); // "0.15%"
 export const DEX_LARGE_TRADE_FEE_LABEL = feeLabel(DEX_LARGE_TRADE_FEE_BPS); // "0.30%"
 

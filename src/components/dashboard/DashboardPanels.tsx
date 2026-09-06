@@ -11,6 +11,7 @@
 // interactive local state but DO NOT persist or fire on-chain — the program is not
 // wired to the app yet, so the panel is "captured intent / wiring pending".
 import { useMemo, useState } from "react";
+import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL } from "@/lib/launchpad/fees";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -387,7 +388,7 @@ export function BigRedPanel({
         <div className={cn(CARD, "p-5")}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
-              Redirects your <b className="text-ink-200">0.45% creator fee</b> into an
+              Redirects your <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee</b> into an
               automated fund that buys back your token and adds two-sided liquidity —
               both delivered to your wallet.
             </p>
@@ -556,7 +557,7 @@ function BigRedContractsCard() {
       </div>
       <ContractRow
         name="Sigma launchpad program"
-        note="Bonding curve + creator fees — Big Red's 0.45% source"
+        note={`Bonding curve + creator fees — Big Red's ${CREATOR_FEE_LABEL} source`}
         id={launchpadId}
       />
       <ContractRow
@@ -684,9 +685,9 @@ export function LiquidityPanel({
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
           <Lock size={14} className="mt-0.5 shrink-0 text-ink-500" />
           <span>
-            The initial graduation liquidity is permanently locked — you earn the 0.45%
-            creator swap fee on it but can't withdraw it. Only LP you add yourself (or via
-            Big Red) is withdrawable.
+            The initial graduation liquidity is permanently locked — you earn the{" "}
+            {DEX_CREATOR_FEE_LABEL} creator swap fee on it but can't withdraw it. Only LP
+            you add yourself (or via Big Red) is withdrawable.
           </span>
         </div>
       </div>

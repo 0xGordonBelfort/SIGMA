@@ -181,6 +181,7 @@ pub mod sigma_launchpad {
         m.finalized = false;
         m.migrated = false;
         m.lp_reserved_sol = 0;
+        m.lp_fee_reserve = 0;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
 
@@ -301,7 +302,19 @@ pub mod sigma_launchpad {
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
 
-        // SOL in: curve → market PDA, fee → treasury.
+        // SOL in, split four ways per constants.rs:
+        //   curve principal + LP leg → Market PDA  (the LP leg STAYS here; it is
+        //                                           the pool seed, not a payout)
+        //   creator leg              → the creator's wallet
+        //   referral + treasury legs → platform treasury
+        //
+        // The LP leg rides along in the same transfer as the curve principal
+        // rather than taking its own CPI: both land in the same account, and one
+        // transfer is one fewer failure mode as well as cheaper.
+        let legs = split_trade_fee(fee)?;
+        let to_market = sol_for_curve
+            .checked_add(legs.lp)
+            .ok_or(LaunchpadError::MathOverflow)?;
         system_program::transfer(
             CpiContext::new(
                 ctx.accounts.system_program.to_account_info(),
@@ -310,9 +323,28 @@ pub mod sigma_launchpad {
                     to: ctx.accounts.market.to_account_info(),
                 },
             ),
-            sol_for_curve,
+            to_market,
         )?;
-        if fee > 0 {
+        if legs.creator > 0 {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.user.to_account_info(),
+                        to: ctx.accounts.creator.to_account_info(),
+                    },
+                ),
+                legs.creator,
+            )?;
+        }
+        // Referral rides with the treasury until the referral programme ships.
+        // Named separately in constants.rs so switching it on is a destination
+        // change, not a fee change — see the note there.
+        let to_treasury = legs
+            .treasury
+            .checked_add(legs.referral)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        if to_treasury > 0 {
             system_program::transfer(
                 CpiContext::new(
                     ctx.accounts.system_program.to_account_info(),
@@ -321,7 +353,7 @@ pub mod sigma_launchpad {
                         to: ctx.accounts.treasury.to_account_info(),
                     },
                 ),
-                fee,
+                to_treasury,
             )?;
         }
 
@@ -346,6 +378,10 @@ pub mod sigma_launchpad {
         m.virtual_token = m.virtual_token.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_add(sol_for_curve).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
+        // Tracked apart from real_sol_reserves on purpose: the graduation
+        // trigger must keep meaning "85 SOL of curve principal", not "85 SOL of
+        // principal plus accumulated fees".
+        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(legs.lp).ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -402,10 +438,22 @@ pub mod sigma_launchpad {
             tokens_in,
         )?;
 
-        // SOL out: market PDA → user, fee → treasury (direct lamport debit).
+        // SOL out: market PDA → user, then the fee legs (direct lamport debit).
+        // The LP leg is NOT debited — it simply stays in the PDA as the pool
+        // seed, so the PDA gives up `sol_out_gross - legs.lp` in total while
+        // real_sol_reserves drops by the full gross. That gap IS the accrued LP
+        // reserve, and `graduate` folds it back in.
+        let legs = split_trade_fee(fee)?;
         debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), sol_out)?;
-        if fee > 0 {
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, fee)?;
+        if legs.creator > 0 {
+            debit_market(&ctx.accounts.market, &ctx.accounts.creator, legs.creator)?;
+        }
+        let to_treasury = legs
+            .treasury
+            .checked_add(legs.referral)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        if to_treasury > 0 {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, to_treasury)?;
         }
 
         let m = &mut ctx.accounts.market;
@@ -413,6 +461,7 @@ pub mod sigma_launchpad {
         m.virtual_sol = m.virtual_sol.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(legs.lp).ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -454,9 +503,17 @@ pub mod sigma_launchpad {
         if grad_fee > 0 {
             debit_market(&ctx.accounts.market, &ctx.accounts.treasury, grad_fee)?;
         }
-        let lp_sol = raised.checked_sub(grad_fee).ok_or(LaunchpadError::MathOverflow)?;
+        // The LP leg accrued across bonding joins the pool seed here. This is
+        // the moment the 0.20% stops being "held" and becomes liquidity.
+        let accrued_lp = ctx.accounts.market.lp_fee_reserve;
+        let lp_sol = raised
+            .checked_sub(grad_fee)
+            .ok_or(LaunchpadError::MathOverflow)?
+            .checked_add(accrued_lp)
+            .ok_or(LaunchpadError::MathOverflow)?;
 
         let m = &mut ctx.accounts.market;
+        m.lp_fee_reserve = 0;
         m.lp_reserved_sol = lp_sol;
         m.status = MarketStatus::Graduated;
         m.finalized = true;
@@ -573,6 +630,45 @@ pub mod sigma_launchpad {
         m.lp_reserved_sol = 0;
         Ok(())
     }
+}
+
+/* ── Helper: the four legs of the trade fee ──────────────────────────────── */
+
+/// One trade's fee, split per constants.rs. All amounts in lamports.
+pub struct FeeLegs {
+    pub creator: u64,
+    pub referral: u64,
+    pub lp: u64,
+    pub treasury: u64,
+}
+
+/// Split `fee` into creator / referral / LP / treasury.
+///
+/// THE REMAINDER GOES TO THE TREASURY, BY CONSTRUCTION. Three legs are computed
+/// by multiplication and the fourth is `fee` minus the other three, so integer
+/// division can never strand a lamport in the Market PDA or over-pay past the
+/// fee. Computing all four independently would leave up to 3 lamports per trade
+/// unaccounted — small, but it accumulates in a program-owned account nobody
+/// can sweep, and it would make the on-chain totals stop matching the ledger.
+///
+/// Arithmetic is u128 because `fee * CREATOR_FEE_BPS` overflows u64 for fees
+/// above ~3.7e17 lamports. That is far larger than any real trade, but the whole
+/// point of this rewrite is that the split is enforced rather than assumed.
+fn split_trade_fee(fee: u64) -> Result<FeeLegs> {
+    let leg = |bps: u16| -> u64 {
+        ((fee as u128)
+            .saturating_mul(bps as u128)
+            .saturating_div(TRADE_FEE_BPS as u128)) as u64
+    };
+    let creator = leg(CREATOR_FEE_BPS);
+    let referral = leg(REFERRAL_FEE_BPS);
+    let lp = leg(LP_FEE_BPS);
+    let treasury = fee
+        .checked_sub(creator)
+        .and_then(|v| v.checked_sub(referral))
+        .and_then(|v| v.checked_sub(lp))
+        .ok_or(LaunchpadError::MathOverflow)?;
+    Ok(FeeLegs { creator, referral, lp, treasury })
 }
 
 /* ── Helper: debit curve SOL from the program-owned Market PDA ───────────── */
@@ -714,6 +810,13 @@ pub struct Buy<'info> {
     /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
+    /// CHECK: creator fee recipient, pinned to `market.creator` by the `address`
+    /// constraint below. Unpinned, a caller could name any wallet and redirect
+    /// the 0.50% creator leg to themselves — the same class of hole the
+    /// `treasury` pin closes, and the reason this is a constraint rather than a
+    /// handler check.
+    #[account(mut, address = market.creator)]
+    pub creator: AccountInfo<'info>,
     /// Per-contributor record — WRITTEN by PRESALE_FIXED only, but CREATED on
     /// every launch mode. `init_if_needed` is an ACCOUNT CONSTRAINT: Anchor runs
     /// it before the handler and cannot see `launch_mode`, so a FairLaunch /
@@ -757,6 +860,9 @@ pub struct Sell<'info> {
     /// CHECK: fee recipient = config.platform_treasury.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
+    /// CHECK: creator fee recipient, pinned to `market.creator`. See Buy.
+    #[account(mut, address = market.creator)]
+    pub creator: AccountInfo<'info>,
     pub token_program: Program<'info, Token>,
 }
 

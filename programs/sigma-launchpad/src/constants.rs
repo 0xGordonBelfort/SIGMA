@@ -28,23 +28,53 @@ pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 /// Fixed-raise presale hard cap.
 pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 SOL
 
-/// Fees (bps). MIRRORS the master revenue model in
-/// `src/lib/launchpad/fees.ts` — keep the two in lockstep.
+/// Fees (bps) — BONDING CURVE, PLATFORM-LAUNCHED TOKENS. Founder-locked
+/// 2026-09-06. Total 1.30%, FLAT FOREVER, NO CLIFF: the $15M tier applies only
+/// after graduation, on the AMM, where a pool and a market cap exist.
 ///
-/// BONDING CURVE / PRESALE — total 1.30% (130 bps):
-///   ├─ Creator   0.45% ( 45 bps)
-///   ├─ Referral  0.15% ( 15 bps)
-///   └─ House     0.70% ( 70 bps)
-/// On an unreferred trade the referral share stays with the House. The
-/// per-recipient split distribution (separate transfers) is future work;
-/// today the program charges the total and routes it to platform_treasury.
+///   ├─ Creator   0.50% ( 50 bps)  → the launch creator's wallet
+///   ├─ Referral  0.10% ( 10 bps)  → HELD IN TREASURY for now (see below)
+///   ├─ LP        0.20% ( 20 bps)  → stays in the Market PDA, seeds the pool
+///   └─ Treasury  0.50% ( 50 bps)  → Sigma treasury
+///                ─────
+///      Total     1.30% (130 bps)
+///
+/// ⚠️ THESE ARE READ BY THE PROGRAM. That sentence is the whole point of this
+/// rewrite. The previous values (45/15/70) were DEAD: a grep for
+/// CREATOR_FEE_BPS / REFERRAL_FEE_BPS / HOUSE_FEE_BPS across this crate
+/// returned only their own declarations. The runtime rate was
+/// `config.trade_fee_bps` and the entire fee went to `platform_treasury` in one
+/// transfer — there was no split anywhere on chain, only in comments and in
+/// src/lib/launchpad/fees.ts. `assert_fee_split_sums()` below now makes the
+/// arithmetic a compile-time property, and `split_trade_fee` in lib.rs is the
+/// single place that applies it.
+///
+/// WHY REFERRAL IS ITS OWN CONSTANT WHILE ROUTING TO THE TREASURY.
+/// The referral programme is not live. Folding its 10 bps into TREASURY_FEE_BPS
+/// would lose the distinction and make turning referrals on a fee CHANGE for
+/// every existing market. Keeping it named means the day it ships, the only
+/// edit is the destination in `split_trade_fee` — the totals traders pay never
+/// move.
 pub const BPS_DENOMINATOR: u64 = 10_000;
 pub const TRADE_FEE_BPS: u16 = 130; // 1.30% total bonding-curve trading fee
-pub const CREATOR_FEE_BPS: u16 = 45; // 0.45% → token creator
-pub const REFERRAL_FEE_BPS: u16 = 15; // 0.15% → referrer (else House)
-pub const HOUSE_FEE_BPS: u16 = 70; // 0.70% → House (Sigma)
+pub const CREATOR_FEE_BPS: u16 = 50; // 0.50% → token creator
+pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referrals (held in treasury)
+pub const LP_FEE_BPS: u16 = 20; // 0.20% → LP reserve, seeds the pool
+pub const TREASURY_FEE_BPS: u16 = 50; // 0.50% → Sigma treasury
 pub const GRADUATION_FEE_BPS: u16 = 0; // optional fee skimmed at graduation
 pub const MAX_FEE_BPS: u16 = 500; // safety cap on configurable fees
+
+/// Compile-time proof that the legs sum to the total.
+///
+/// A `const` evaluated at compile time: if the four shares stop summing to
+/// TRADE_FEE_BPS the crate fails to BUILD, so a split that does not add up can
+/// never reach a validator. This is the guard whose absence let the 45/15/70
+/// fiction sit in this file — those three summed to 130 too, but nothing
+/// checked that they matched what the program actually did with the money.
+const _: () = assert!(
+    CREATOR_FEE_BPS + REFERRAL_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS,
+    "bonding-curve fee legs must sum to TRADE_FEE_BPS"
+);
 
 /// Min trade so dust can't spam the curve.
 pub const MIN_BUY_LAMPORTS: u64 = 1_000_000; // 0.001 SOL
