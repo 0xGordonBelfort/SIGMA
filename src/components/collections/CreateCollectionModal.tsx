@@ -95,6 +95,14 @@ const CHAIN_LABEL: Record<"ETHEREUM" | "ROBINHOOD" | "SOLANA", string> = {
   ROBINHOOD: "Robinhood",
 };
 
+/** One row of GET /api/mint/chains. Mirrors adapterReadiness()'s return. */
+type MintChainInfo = {
+  chain: "ETHEREUM" | "ROBINHOOD" | "SOLANA";
+  ready: boolean;
+  reason?: string;
+  capabilities: { read: boolean; deploy: boolean; mint: boolean };
+};
+
 const MAX_SUPPLY = 100_000;
 const NAME_MAX = 48;
 const SYMBOL_MAX = 10;
@@ -129,6 +137,13 @@ export function CreateCollectionModal({
   /** null = a DB-only collection with no contract. The default, because that
    *  is the only kind this deployment can currently create end to end. */
   const [chain, setChain] = useState<"ETHEREUM" | "ROBINHOOD" | "SOLANA" | null>(null);
+  /** Server-reported per-chain readiness. null while loading.
+   *
+   *  The picker used to hardcode its three chains and offer them all, which
+   *  steered every chained create into a guaranteed CHAIN_NOT_READY 409. It now
+   *  reads GET /api/mint/chains, which is backed by the SAME adapterReadiness()
+   *  that POST /api/collections enforces, so the two cannot disagree. */
+  const [chainInfo, setChainInfo] = useState<MintChainInfo[] | null>(null);
   const [startsInMins, setStartsInMins] = useState(0);
   const [durationMins, setDurationMins] = useState(7 * 24 * 60);
 
@@ -170,6 +185,34 @@ export function CreateCollectionModal({
     if (chain === null) return;
     setCompressed(chain === "SOLANA");
   }, [chain]);
+
+  // Ask the server which chains can actually be deployed to. A failure leaves
+  // chainInfo null, which renders every chain as unavailable — fail CLOSED,
+  // because the alternative is offering a chain that will 409 at submit.
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/mint/chains", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (alive && j?.chains) setChainInfo(j.chains as MintChainInfo[]);
+      })
+      .catch(() => {
+        /* leave null — see the fail-closed note above */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const deployableChains = useMemo(
+    () => new Set((chainInfo ?? []).filter((c) => c.capabilities.deploy).map((c) => c.chain)),
+    [chainInfo]
+  );
+  const reasonFor = useCallback(
+    (c: "ETHEREUM" | "ROBINHOOD" | "SOLANA") =>
+      chainInfo?.find((x) => x.chain === c)?.reason ?? "Checking availability…",
+    [chainInfo]
+  );
 
   /* ── derived ── */
   const isSol = currency === "SOL";
@@ -475,7 +518,14 @@ export function CreateCollectionModal({
                   {!priceReady
                     ? "Live price unavailable — pricing is paused."
                     : isSol
-                      ? "The price minters pay. Network costs are included — they never pay them separately. Leave blank for a free mint."
+                      ? // WAS: "Network costs are included — they never pay them
+                        // separately." That was false on every reachable path.
+                        // The fold-gas layer (foldGasIntoTotal in
+                        // src/lib/gas/usdQuote.ts, via /api/mint/quote) has no
+                        // caller, so nothing added a cent of gas to this price —
+                        // the promise was made on the create screen and broken at
+                        // mint time. Say what is true instead, and say who pays.
+                        "The price minters pay, before network fees. Minters pay their own network fee on top. Leave blank for a free mint."
                       : "Leave blank for a free mint."}
                 </p>
               </div>
@@ -527,24 +577,33 @@ export function CreateCollectionModal({
               <div>
                 <label className={LABEL}>Chain</label>
                 <div className="flex flex-wrap gap-2">
-                  {([null, "SOLANA", "ETHEREUM", "ROBINHOOD"] as const).map((c) => (
-                    <button
-                      key={c ?? "none"} type="button" onClick={() => setChain(c)}
-                      className={cn(
-                        "h-9 rounded-xl border px-3 text-[12px] font-bold transition-colors",
-                        chain === c
-                          ? "border-green-400/60 bg-green-400/10 text-green-300"
-                          : "border-ink-700 bg-ink-900 text-ink-400 hover:text-white"
-                      )}
-                    >
-                      {c === null ? "No chain" : CHAIN_LABEL[c]}
-                    </button>
-                  ))}
+                  {([null, "SOLANA", "ETHEREUM", "ROBINHOOD"] as const).map((c) => {
+                    const disabled = c !== null && !deployableChains.has(c);
+                    return (
+                      <button
+                        key={c ?? "none"}
+                        type="button"
+                        disabled={disabled}
+                        title={disabled ? reasonFor(c) : undefined}
+                        onClick={() => setChain(c)}
+                        className={cn(
+                          "h-9 rounded-xl border px-3 text-[12px] font-bold transition-colors",
+                          disabled && "cursor-not-allowed opacity-40",
+                          chain === c
+                            ? "border-green-400/60 bg-green-400/10 text-green-300"
+                            : "border-ink-700 bg-ink-900 text-ink-400",
+                          !disabled && chain !== c && "hover:text-white"
+                        )}
+                      >
+                        {c === null ? "No chain" : CHAIN_LABEL[c]}
+                      </button>
+                    );
+                  })}
                 </div>
                 <p className="mt-1 text-[11px] text-ink-500">
                   {chain === null
                     ? "The collection lives on Sigma with no contract. You can add one later."
-                    : "Minting isn't wired for any chain yet — creating with a chain will be refused until a contract is deployed."}
+                    : reasonFor(chain)}
                 </p>
               </div>
               <div>

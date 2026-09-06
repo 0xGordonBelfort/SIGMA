@@ -9,30 +9,40 @@ import "server-only";
 //   every adapter converts at its own edge. A `if (chain === "SOLANA")` in a
 //   component is the bug this interface exists to prevent.
 //
-// ── WHAT IS REAL TODAY, STATED PLAINLY ──
-//   The adapters below are wired to real infrastructure but NONE of them can
-//   deploy or mint on a live network from this codebase yet, because that
-//   needs two things this repo does not have:
+// ── WHY READINESS IS THREE BOOLEANS, NOT ONE ──
+//   The previous version answered one question — "ready?" — and answered it
+//   `false` for every chain, which collapsed three genuinely different states
+//   into one refusal. Reading a collection's minted count needs only an RPC.
+//   Minting needs a wallet, and on EVM that wallet is the USER's, in the
+//   browser, which a `server-only` module structurally cannot provide.
+//   Deploying needs a funded operator key that is not in this process and
+//   should not be.
 //
-//     1. A deployed collection contract per chain. There is no ERC-721 in
-//        `programs/` or anywhere else — `rg -in "collection" programs/` is
-//        still zero hits across all six Anchor programs — and no EVM contract
-//        source at all. Deploy scripts are stubs pending that source.
-//     2. A funded deployer/fee-payer key per chain, plus paymaster coverage
-//        for 4663 which src/lib/gas/policy.ts records as unconfirmed.
-//
-//   So each adapter reports `ready: false` with the reason, and the mint route
-//   refuses rather than pretending. That is deliberate: an adapter that
-//   silently no-ops would let the UI report a successful mint that never
-//   happened, which is precisely the class of defect the last audit of this
-//   repo spent its time removing.
+//   Collapsing those made the whole EVM path look equally impossible when the
+//   read half is in fact fully working. Worse, it made the create flow's chain
+//   picker undecidable: it could only ever learn "no", so it offered all three
+//   chains and steered every user into a guaranteed 409. Capabilities let each
+//   caller ask the question it actually has.
 
 import type { MintChain } from "@/lib/mint/chains";
-import { isEvmMintChain, mintChainLabel } from "@/lib/mint/chains";
+import { isEvmMintChain, mintChainLabel, toSigmaChain } from "@/lib/mint/chains";
+import { CHAINS } from "@/lib/wallets/chains";
+import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 
 export type AdapterReadiness =
   | { ready: true }
   | { ready: false; reason: string };
+
+/** What an adapter can actually do right now. Each is independent. */
+export type AdapterCapabilities = {
+  /** Read on-chain state: minted counts, token metadata. Needs only an RPC. */
+  read: AdapterReadiness;
+  /** Deploy a new collection contract. Needs a funded operator key. */
+  deploy: AdapterReadiness;
+  /** Mint an item. On EVM the buyer signs in their own wallet, so this is
+   *  never a server capability — see EVM_MINT_REASON. */
+  mint: AdapterReadiness;
+};
 
 export type DeployParams = {
   name: string;
@@ -75,8 +85,11 @@ export type TokenMetadata = {
 
 export interface MintAdapter {
   readonly chain: MintChain;
-  /** Can this adapter actually act right now? Callers MUST check. */
+  /** DEPLOY readiness. Kept as the headline because it is what the create
+   *  route gates on — a chain whose contract cannot be deployed must not be
+   *  offered at create time. Use `capabilities()` for the other two. */
   readiness(): AdapterReadiness;
+  capabilities(): AdapterCapabilities;
   deployCollection(params: DeployParams): Promise<DeployResult>;
   mint(params: MintParams): Promise<MintResult>;
   getMintedCount(contractAddress: string): Promise<number | null>;
@@ -86,74 +99,219 @@ export interface MintAdapter {
   ): Promise<TokenMetadata | null>;
 }
 
-/** Shared "not wired yet" body so three adapters cannot drift in how they
- *  refuse. Each supplies its own reason; none of them pretends. */
-function notReady(reason: string) {
+/* ── Reasons ──────────────────────────────────────────────────────────────
+ * Each names the ONE missing thing and where to get it, because these strings
+ * reach an operator surface and "not ready" alone has never helped anyone. */
+
+const SOLANA_DEPLOY_REASON =
+  "Solana minting needs a creator-drop Bubblegum tree and collection. The " +
+  "cNFT substrate exists (src/lib/diamonds/onchain) but no tree is " +
+  "provisioned for creator drops, and NEXT_PUBLIC_DIAMONDS_* points at the " +
+  "diamond cohort's tree, which creator NFTs must not be minted into.";
+
+const SOLANA_MINT_REASON =
+  "No creator-drop tree is provisioned, so there is nothing to mint into.";
+
+const EVM_DEPLOY_REASON =
+  "Deploying an ERC-721 needs a funded key on this chain, which this process " +
+  "does not hold and should not. The contract exists " +
+  "(contracts/evm/SigmaNFTCollection.sol); deploy it with " +
+  "`npm run deploy:evm:nft -- --execute` and record the address on the " +
+  "Collection row.";
+
+const EVM_MINT_REASON =
+  "On EVM the BUYER signs and pays for their own mint, in their own wallet. " +
+  "That is a browser action through Privy (chain 4663 is now declared in " +
+  "supportedChains), not something a server-only adapter can or should do. " +
+  "This is a structural boundary, not a missing configuration.";
+
+function rpcReadiness(chain: MintChain): AdapterReadiness {
+  try {
+    const url = evmRpcUrl(toSigmaChain(chain));
+    return url ? { ready: true } : { ready: false, reason: "No RPC configured." };
+  } catch (e) {
+    return { ready: false, reason: `No RPC configured: ${(e as Error).message}` };
+  }
+}
+
+/** Shared refusal body, so adapters cannot drift in HOW they decline. */
+function refuse(deployReason: string, mintReason: string) {
   return {
-    deployCollection: async (): Promise<DeployResult> => ({ ok: false, reason }),
-    mint: async (): Promise<MintResult> => ({ ok: false, reason }),
-    getMintedCount: async (): Promise<number | null> => null,
-    getMetadata: async (): Promise<TokenMetadata | null> => null,
+    deployCollection: async (): Promise<DeployResult> => ({ ok: false, reason: deployReason }),
+    mint: async (): Promise<MintResult> => ({ ok: false, reason: mintReason }),
   };
 }
 
-// ── Solana ───────────────────────────────────────────────────────────────
-// The compressed-NFT infrastructure from the diamond vault is the right
-// substrate here and is genuinely built: src/lib/diamonds/onchain/ has a DAS
-// client, a Bubblegum settlement program and a working mint script. What it
-// does NOT have is a collection provisioned for creator drops — the diamond
-// tree is sized for the 20k diamond cohort and reusing it would put unrelated
-// creator NFTs inside the collection the Vault scans.
-//
-// So: real substrate, no provisioned target. NEXT_PUBLIC_DIAMONDS_* is unset
-// in every environment (verified), which is the same blocker the diamond
-// listing flow has.
-const SOLANA_REASON =
-  "Solana minting needs a creator-drop Bubblegum tree and collection. The " +
-  "cNFT substrate exists (src/lib/diamonds/onchain) but no tree is " +
-  "provisioned for creator drops, and NEXT_PUBLIC_DIAMONDS_* is unset. See " +
-  "src/lib/diamonds/onchain/MINT_RUNBOOK.md.";
+/* ── EVM (Ethereum + Robinhood) ───────────────────────────────────────────
+ * ONE adapter for both, and that is a finding rather than a shortcut:
+ * Robinhood Chain is an Arbitrum Orbit L2 (id 4663, ETH gas, no native token
+ * of its own, mainnet since 2026-07-01), so it is EVM-equivalent and ERC-721
+ * applies unchanged. Verified against the chain — eth_chainId returns 0x1237 —
+ * rather than assumed. */
 
-// ── EVM (Ethereum + Robinhood) ───────────────────────────────────────────
-// ONE adapter for both, which is a finding rather than a shortcut: Robinhood
-// Chain is an Arbitrum Orbit L2 (chain id 4663, ETH as gas, no native token,
-// mainnet since 2026-07-01, listed on OpenSea), so it is EVM-equivalent and
-// ERC-721 applies unchanged. Verified 2026-08-30 rather than assumed — the
-// brief explicitly warned not to assume ERC-721 here, and the answer happens
-// to be that it does apply.
-const EVM_REASON =
-  "EVM minting needs an ERC-721 contract. There is no contract source in this " +
-  "repo for either chain, and no funded deployer key. Robinhood Chain (4663) " +
-  "additionally has unconfirmed paymaster coverage — see src/lib/gas/policy.ts.";
+const ERC721_READ_ABI = [
+  {
+    type: "function",
+    name: "totalMinted",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "tokenURI",
+    stateMutability: "view",
+    inputs: [{ name: "tokenId", type: "uint256" }],
+    outputs: [{ type: "string" }],
+  },
+] as const;
 
-export function adapterFor(chain: MintChain): MintAdapter {
-  if (chain === "SOLANA") {
-    return {
-      chain,
-      readiness: () => ({ ready: false, reason: SOLANA_REASON }),
-      ...notReady(SOLANA_REASON),
-    };
-  }
-  if (isEvmMintChain(chain)) {
-    return {
-      chain,
-      readiness: () => ({ ready: false, reason: EVM_REASON }),
-      ...notReady(EVM_REASON),
-    };
-  }
-  const reason = `No mint adapter for ${mintChainLabel(chain)}.`;
-  return { chain, readiness: () => ({ ready: false, reason }), ...notReady(reason) };
+async function evmPublicClient(chain: MintChain) {
+  // Imported lazily so a Solana-only request never pays for viem's module graph.
+  const { createPublicClient, http } = await import("viem");
+  const sigmaChain = toSigmaChain(chain);
+  const meta = CHAINS[sigmaChain];
+  return createPublicClient({
+    chain: {
+      id: meta.evmChainId as number,
+      name: meta.label,
+      nativeCurrency: { name: meta.nativeSymbol, symbol: meta.nativeSymbol, decimals: 18 },
+      rpcUrls: { default: { http: [evmRpcUrl(sigmaChain)] } },
+    },
+    transport: http(),
+  });
 }
 
-/** Readiness across every mint chain — for an operator surface and for the
- *  create flow, which should not offer a chain it cannot act on. */
+function evmAdapter(chain: MintChain): MintAdapter {
+  const read = rpcReadiness(chain);
+  return {
+    chain,
+    readiness: () => ({ ready: false, reason: EVM_DEPLOY_REASON }),
+    capabilities: () => ({
+      read,
+      deploy: { ready: false, reason: EVM_DEPLOY_REASON },
+      mint: { ready: false, reason: EVM_MINT_REASON },
+    }),
+    ...refuse(EVM_DEPLOY_REASON, EVM_MINT_REASON),
+
+    async getMintedCount(contractAddress: string): Promise<number | null> {
+      if (!read.ready) return null;
+      try {
+        const client = await evmPublicClient(chain);
+        const n = await client.readContract({
+          address: contractAddress as `0x${string}`,
+          abi: ERC721_READ_ABI,
+          functionName: "totalMinted",
+        });
+        return Number(n);
+      } catch {
+        // Null means "could not read", NOT "zero minted". A caller that treats
+        // a failed read as zero would report a sold-out drop as empty.
+        return null;
+      }
+    },
+
+    async getMetadata(contractAddress: string, tokenRef: string): Promise<TokenMetadata | null> {
+      if (!read.ready) return null;
+      try {
+        const client = await evmPublicClient(chain);
+        const uri = await client.readContract({
+          address: contractAddress as `0x${string}`,
+          abi: ERC721_READ_ABI,
+          functionName: "tokenURI",
+          args: [BigInt(tokenRef)],
+        });
+        if (!uri) return null;
+        // Only http(s) is followed. An ipfs:// or data: URI reaching a server
+        // fetch is either a hang or an SSRF surface, and neither belongs behind
+        // a metadata read.
+        if (!/^https?:\/\//i.test(uri)) return null;
+        const res = await fetch(uri, { signal: AbortSignal.timeout(8_000) });
+        if (!res.ok) return null;
+        const json = (await res.json()) as {
+          name?: string;
+          image?: string;
+          attributes?: { trait_type?: string; value?: unknown }[];
+        };
+        const attributes: Record<string, string> = {};
+        for (const a of json.attributes ?? []) {
+          if (a?.trait_type != null) attributes[a.trait_type] = String(a.value ?? "");
+        }
+        return {
+          name: json.name ?? `#${tokenRef}`,
+          imageUrl: typeof json.image === "string" ? json.image : null,
+          attributes,
+        };
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+function solanaAdapter(chain: MintChain): MintAdapter {
+  return {
+    chain,
+    readiness: () => ({ ready: false, reason: SOLANA_DEPLOY_REASON }),
+    capabilities: () => ({
+      // Reads are refused rather than half-built: without a provisioned
+      // creator-drop tree there is no collection to read, so a `true` here
+      // would be a claim about infrastructure that does not exist.
+      read: { ready: false, reason: SOLANA_DEPLOY_REASON },
+      deploy: { ready: false, reason: SOLANA_DEPLOY_REASON },
+      mint: { ready: false, reason: SOLANA_MINT_REASON },
+    }),
+    ...refuse(SOLANA_DEPLOY_REASON, SOLANA_MINT_REASON),
+    getMintedCount: async () => null,
+    getMetadata: async () => null,
+  };
+}
+
+export function adapterFor(chain: MintChain): MintAdapter {
+  if (chain === "SOLANA") return solanaAdapter(chain);
+  if (isEvmMintChain(chain)) return evmAdapter(chain);
+  const reason = `No mint adapter for ${mintChainLabel(chain)}.`;
+  return {
+    chain,
+    readiness: () => ({ ready: false, reason }),
+    capabilities: () => ({
+      read: { ready: false, reason },
+      deploy: { ready: false, reason },
+      mint: { ready: false, reason },
+    }),
+    ...refuse(reason, reason),
+    getMintedCount: async () => null,
+    getMetadata: async () => null,
+  };
+}
+
+/** One row per mint chain, for the create flow's chain picker and for an
+ *  operator surface.
+ *
+ *  ⚠️ THIS FUNCTION HAD NO CONSUMER. It was written to stop the create flow
+ *  offering a chain it cannot act on, and then the picker hardcoded its own
+ *  list anyway — so users were steered into a guaranteed CHAIN_NOT_READY 409
+ *  while the route's own comment claimed the flow read readiness. It is now
+ *  served by GET /api/mint/chains and consumed by CreateCollectionModal. */
 export function adapterReadiness(): {
   chain: MintChain;
   ready: boolean;
   reason?: string;
+  capabilities: { read: boolean; deploy: boolean; mint: boolean };
 }[] {
   return (["ETHEREUM", "ROBINHOOD", "SOLANA"] as MintChain[]).map((c) => {
-    const r = adapterFor(c).readiness();
-    return r.ready ? { chain: c, ready: true } : { chain: c, ready: false, reason: r.reason };
+    const a = adapterFor(c);
+    const r = a.readiness();
+    const caps = a.capabilities();
+    return {
+      chain: c,
+      ready: r.ready,
+      ...(r.ready ? {} : { reason: r.reason }),
+      capabilities: {
+        read: caps.read.ready,
+        deploy: caps.deploy.ready,
+        mint: caps.mint.ready,
+      },
+    };
   });
 }
