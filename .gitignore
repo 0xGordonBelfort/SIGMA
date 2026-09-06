@@ -40,3 +40,6 @@ logs/*
 ops/launchd/*.plist
 # keep the placeholder templates tracked
 !ops/launchd/*.plist.template
+
+# EVM compile output (regenerate with `npm run compile:evm`)
+build/evm/

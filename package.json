@@ -42,7 +42,9 @@
     "verify:network": "tsx scripts/verify-network-readiness.ts",
     "verify:fees": "tsx scripts/verify-fee-invariants.ts",
     "sync:market-tokens": "tsx --env-file=.env scripts/sync-market-tokens.ts",
-    "verify:money-ready": "tsx --env-file=.env scripts/verify-chain-money-readiness.ts"
+    "verify:money-ready": "tsx --env-file=.env scripts/verify-chain-money-readiness.ts",
+    "compile:evm": "node scripts/evm/compile.mjs",
+    "verify:curve-parity": "node scripts/evm/verify-curve-parity.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -99,6 +101,7 @@
     "@metaplex-foundation/mpl-core": "^1.10.0",
     "@metaplex-foundation/umi": "^1.5.1",
     "@metaplex-foundation/umi-bundle-defaults": "^1.5.1",
+    "@openzeppelin/contracts": "^5.0.2",
     "@tailwindcss/container-queries": "^0.1.1",
     "@types/node": "^22.7.4",
     "@types/react": "^19.0.0",
@@ -109,6 +112,7 @@
     "eslint-config-next": "15.0.0",
     "postcss": "^8.4.47",
     "prisma": "^5.20.0",
+    "solc": "^0.8.26",
     "tailwindcss": "^3.4.13",
     "tsx": "^4.19.2",
     "typescript": "^5.6.2"

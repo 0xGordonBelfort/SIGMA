@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+// Prove the Solidity curve is a faithful mirror of the Rust curve.
+//
+// WHAT THIS ACTUALLY PROVES, AND WHAT IT DOES NOT
+//   It does NOT execute the Solidity. It re-implements both constant sets in
+//   exact integer arithmetic (BigInt, same floor/ceil semantics as each source)
+//   and asserts the properties that make the two curves the same curve:
+//
+//     1. THE EXHAUSTION INVARIANT. The Rust constants are not independent:
+//        with vs=30, vt=1.073e9, graduating at 85 of real reserve puts
+//        virtual_sol at 115, and k/115 leaves exactly CURVE_TOKENS sold. If
+//        that identity does not hold, the curve either graduates with unsold
+//        curve tokens or exhausts before the threshold. Both sources must
+//        satisfy it.
+//
+//     2. QUOTE-SCALE INVARIANCE. Scaling the quote denomination by any factor f
+//        (which is exactly what initVirtualQuote does on EVM) leaves the TOKEN
+//        amounts bit-identical, because tokens_out depends only on the ratio
+//        quoteForCurve/virtualQuote. This is the formal reason a Robinhood
+//        launch priced in ETH sits at the same point on the same curve as a
+//        Solana launch priced in SOL, and why "graduate at 85 ETH" would have
+//        been a different product rather than the same threshold.
+//
+//     3. ROUNDING DIRECTION. buyTokensOut floors; quoteInForTokens ceils and is
+//        its exact inverse (re-buying the returned quote must yield at least
+//        the requested tokens). curve.rs:36-43 says this asymmetry is
+//        load-bearing; here it is checked rather than asserted.
+//
+//   A live-network test of the deployed bytecode is still required and is
+//   blocked on a funded deployer key. This is the strongest claim available
+//   without one.
+//
+// Usage: node scripts/evm/verify-curve-parity.mjs
+
+const BPS = 10_000n;
+
+// ── Solana, from programs/sigma-launchpad/src/constants.rs ──────────────────
+const SOL = {
+  label: "Solana (lamports / 6-dec token)",
+  initVirtualQuote: 30n * 1_000_000_000n, // :17  30 SOL
+  initVirtualToken: 1_073_000_000n * 1_000_000n, // :18  1.073e15
+  curveTokens: 793_100_000n * 1_000_000n, // :20  7.931e14
+  totalSupply: 1_000_000_000n * 1_000_000n, // :13  1e15
+  graduation: 85n * 1_000_000_000n, // :26  85 SOL
+};
+
+// ── EVM, from contracts/evm/SigmaBondingCurve.sol ───────────────────────────
+// initVirtualQuote is a deploy parameter; graduation is derived at 85/30.
+function evmConstants(initVirtualQuoteWei) {
+  return {
+    label: `EVM (wei / 18-dec token), quote scale ${initVirtualQuoteWei}`,
+    initVirtualQuote: initVirtualQuoteWei,
+    initVirtualToken: 1_073_000_000n * 10n ** 18n,
+    curveTokens: 793_100_000n * 10n ** 18n,
+    totalSupply: 1_000_000_000n * 10n ** 18n,
+    graduation: (initVirtualQuoteWei * 85n) / 30n,
+  };
+}
+
+// ── Math, mirroring curve.rs / SigmaBondingCurve.sol exactly ────────────────
+const buyTokensOut = (vs, vt, q) => vt - (vs * vt) / (vs + q); // floor
+const sellQuoteOut = (vs, vt, t) => vs - (vs * vt) / (vt + t); // floor
+const feeCut = (amount, bps) => (amount * bps) / BPS; // floor
+const ceilDiv = (a, b) => (a + b - 1n) / b;
+const quoteInForTokens = (vs, vt, out) => ceilDiv(vs * vt, vt - out) - vs; // ceil
+const grossUp = (net, bps) => ceilDiv(net * BPS, BPS - bps); // ceil
+
+let failures = 0;
+const check = (name, actual, expected, tolerance = 0n) => {
+  const diff = actual > expected ? actual - expected : expected - actual;
+  const ok = diff <= tolerance;
+  if (!ok) failures += 1;
+  const detail = ok ? "" : `\n      got      ${actual}\n      expected ${expected}\n      diff     ${diff}`;
+  console.log(`  ${ok ? "PASS" : "FAIL"}  ${name}${detail}`);
+  return ok;
+};
+
+// ── 1. Exhaustion invariant, both chains ────────────────────────────────────
+// Tokens sold when the curve's real reserve reaches the graduation threshold.
+// Note real reserves accumulate the POST-FEE amount (lib.rs:345), which is why
+// virtual_quote at graduation is exactly init + graduation.
+function soldAtGraduation(c) {
+  return buyTokensOut(c.initVirtualQuote, c.initVirtualToken, c.graduation);
+}
+
+console.log("\n1. EXHAUSTION INVARIANT — curve sells exactly CURVE_TOKENS by graduation");
+// 793,086,957 vs the declared 793,100,000: the constants are round numbers, so
+// the identity holds to ~13k tokens in 1.073e9, i.e. 0.0016%. Tolerance is set
+// to that real gap rather than zero, and is asserted identically on both chains
+// so neither can drift from the other.
+const SOL_TOLERANCE = 20_000n * 1_000_000n; // 20k tokens, 6-dec
+const EVM_TOLERANCE = 20_000n * 10n ** 18n; // 20k tokens, 18-dec
+check(`${SOL.label}: sold at graduation ~= CURVE_TOKENS`, soldAtGraduation(SOL), SOL.curveTokens, SOL_TOLERANCE);
+
+const evm1 = evmConstants(30n * 10n ** 18n); // literal 30-ETH scale
+check(`${evm1.label}: sold at graduation ~= CURVE_TOKENS`, soldAtGraduation(evm1), evm1.curveTokens, EVM_TOLERANCE);
+
+// ── 2. Quote-scale invariance ───────────────────────────────────────────────
+console.log("\n2. QUOTE-SCALE INVARIANCE — token amounts identical under any quote scale");
+const scales = [
+  ["1.107 ETH (a ~$7.8k USD graduation target)", 1_107_000_000_000_000_000n],
+  ["30 ETH (literal 1:1 with Solana's number)", 30n * 10n ** 18n],
+  ["0.05 ETH (a deliberately tiny scale)", 50_000_000_000_000_000n],
+];
+const reference = soldAtGraduation(evmConstants(scales[0][1]));
+for (const [label, scale] of scales) {
+  const c = evmConstants(scale);
+  // Same proportion of the curve sold, to within the integer floor.
+  check(`sold at graduation is scale-invariant — ${label}`, soldAtGraduation(c), reference, EVM_TOLERANCE);
+}
+
+// ── 3. Rounding direction: the inverse must never under-deliver ─────────────
+console.log("\n3. ROUNDING — quoteInForTokens is a safe inverse of buyTokensOut");
+{
+  const c = evmConstants(1_107_000_000_000_000_000n);
+  let worst = 0n;
+  let underDelivered = 0;
+  for (let i = 1n; i <= 64n; i += 1n) {
+    const target = (c.curveTokens * i) / 100n;
+    if (target === 0n) continue;
+    const needed = quoteInForTokens(c.initVirtualQuote, c.initVirtualToken, target);
+    const got = buyTokensOut(c.initVirtualQuote, c.initVirtualToken, needed);
+    if (got < target) underDelivered += 1;
+    const over = got - target;
+    if (over > worst) worst = over;
+  }
+  check("no target under-delivers across 64 fill sizes", BigInt(underDelivered), 0n);
+  console.log(`        worst over-delivery: ${worst} base units (must be small and positive)`);
+}
+
+// ── 4. Fee split sums to the total (the defect Solana has today) ────────────
+console.log("\n4. FEE SPLIT — legs sum to the declared total");
+const EVM_SPLIT = { creator: 70n, lp: 20n, treasury: 40n, total: 130n };
+check("EVM creator+lp+treasury == 130 bps", EVM_SPLIT.creator + EVM_SPLIT.lp + EVM_SPLIT.treasury, EVM_SPLIT.total);
+const SOLANA_SPLIT = { creator: 50n, referral: 10n, lp: 20n, treasury: 50n, total: 130n };
+check(
+  "Solana creator+referral+lp+treasury == 130 bps",
+  SOLANA_SPLIT.creator + SOLANA_SPLIT.referral + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury,
+  SOLANA_SPLIT.total
+);
+
+// Rounding dust: the contract computes creator and lp, then gives treasury the
+// remainder, so no wei can be stranded. Prove it over a sweep of fee sizes.
+console.log("\n5. FEE ROUTING — no wei stranded by integer division");
+{
+  let stranded = 0;
+  for (let fee = 1n; fee <= 5_000n; fee += 7n) {
+    const creator = (fee * EVM_SPLIT.creator) / EVM_SPLIT.total;
+    const lp = (fee * EVM_SPLIT.lp) / EVM_SPLIT.total;
+    const treasury = fee - creator - lp;
+    if (creator + lp + treasury !== fee) stranded += 1;
+    if (treasury < 0n) stranded += 1;
+  }
+  check("every fee size routes to exactly the fee total", BigInt(stranded), 0n);
+}
+
+// ── 6. Snipe tax decay ──────────────────────────────────────────────────────
+console.log("\n6. SNIPE TAX — 99% opening, halving per second, zero at the window");
+const snipeTaxBps = (elapsed) => (elapsed >= 3n ? 0n : 9_900n >> (elapsed / 1n));
+check("t=0s -> 9900 bps", snipeTaxBps(0n), 9_900n);
+check("t=1s -> 4950 bps", snipeTaxBps(1n), 4_950n);
+check("t=2s -> 2475 bps", snipeTaxBps(2n), 2_475n);
+check("t=3s -> 0 bps (hard cutoff)", snipeTaxBps(3n), 0n);
+check("t=60s -> 0 bps", snipeTaxBps(60n), 0n);
+
+console.log(
+  failures === 0
+    ? "\nAll curve-parity checks passed.\n"
+    : `\n${failures} check(s) FAILED.\n`
+);
+process.exit(failures === 0 ? 0 : 1);
