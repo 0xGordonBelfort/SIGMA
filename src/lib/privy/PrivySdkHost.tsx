@@ -62,6 +62,7 @@ import { paymasterContext } from "@/lib/gas/policy";
 // exists precisely because Relay calls a DIFFERENT chain (1337)
 // "hyperliquid". Verified: viem/chains.hyperEvm.id === 999.
 import { base, bsc, mainnet, hyperEvm } from "viem/chains";
+import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { createClient } from "@/lib/supabase/client";
 import type {
   EvmEoaSendArgs,
@@ -211,10 +212,21 @@ const PRIVY_CONFIG = {
   // no-op. The rule is unchanged and now matters more: do not call
   // fundWallet for bsc, and do not assume the fallback is harmless.
   //
-  // 4663 (Robinhood) is a first-class registry chain but has NO viem export
-  // and is still absent here — pre-existing drift, called out rather than
-  // silently inherited by the two chains being added.
-  supportedChains: [base, bsc, mainnet, hyperEvm],
+  // 4663 (Robinhood) is now DECLARED. It has no viem export, so it is defined
+  // once in src/lib/wallets/robinhoodChain.ts from the registry rather than
+  // hand-typed here.
+  //
+  // This was one of the two independent blockers on Robinhood: without the
+  // chain in this array Privy cannot sign or send on it, so a deployed ERC-721
+  // and a written mint adapter would both still have been dead. Adding it does
+  // NOT by itself make Robinhood transactions free — see src/lib/gas/policy.ts:
+  // paymaster coverage for 4663 is unconfirmed and EVM sponsorship is off, so
+  // the user pays their own ETH gas there today.
+  //
+  // The on-ramp caveat above applies here too: do NOT call fundWallet for
+  // robinhood until Privy confirms on-ramp support for 4663, or it may take the
+  // same silent mainnet fallback documented for bsc.
+  supportedChains: [base, bsc, mainnet, hyperEvm, robinhoodChain],
   defaultChain: base,
 
   // ── SOLANA RPC — REQUIRED BEFORE ANYTHING CAN BE SIGNED ──

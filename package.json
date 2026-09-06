@@ -44,7 +44,9 @@
     "sync:market-tokens": "tsx --env-file=.env scripts/sync-market-tokens.ts",
     "verify:money-ready": "tsx --env-file=.env scripts/verify-chain-money-readiness.ts",
     "compile:evm": "node scripts/evm/compile.mjs",
-    "verify:curve-parity": "node scripts/evm/verify-curve-parity.mjs"
+    "verify:curve-parity": "node scripts/evm/verify-curve-parity.mjs",
+    "deploy:evm:launchpad": "tsx scripts/evm/deploy-launchpad.ts",
+    "deploy:evm:nft": "tsx scripts/evm/deploy-nft-collection.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
