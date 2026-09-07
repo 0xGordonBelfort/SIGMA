@@ -1,0 +1,133 @@
+/**
+ * Deploy a SigmaPool for one graduated Robinhood token, then migrate into it.
+ *
+ * ── DRY RUN BY DEFAULT. `--execute` IS REQUIRED. ──
+ *
+ *   npx tsx scripts/evm/deploy-pool.ts --token 0x… --creator 0x…
+ *   npx tsx scripts/evm/deploy-pool.ts --token 0x… --creator 0x… --execute
+ *
+ * ── ORDER MATTERS AND IS NOT INTERCHANGEABLE ──
+ * The pool must EXIST before `migrate` runs, because migrate transfers the LP
+ * tokens and the raise to it and then calls `seed()`, which reads the balances
+ * that just arrived. Deploying the pool after migrating would strand the whole
+ * raise at an address with no code — which is why the launchpad also rejects a
+ * destination with no codesize. This script does the two steps in the only
+ * order that works, and stops if the first fails.
+ *
+ * The pool is per-token, so this runs once per graduation. It is an operator
+ * action rather than a keeper today: making it automatic means giving a hot key
+ * standing authority to migrate any market, and that trade-off is the founder's
+ * to make, not a default to slip in.
+ */
+
+import { createPublicClient, createWalletClient, http, formatEther } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import fs from "node:fs";
+import path from "node:path";
+
+import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i === -1 ? undefined : process.argv[i + 1];
+}
+const EXECUTE = process.argv.includes("--execute");
+function die(msg: string): never {
+  console.error(`\n✗ ${msg}\n`);
+  process.exit(1);
+}
+
+const MIGRATE_ABI = [
+  {
+    type: "function",
+    name: "migrate",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "token", type: "address" },
+      { name: "pool", type: "address" },
+    ],
+    outputs: [],
+  },
+] as const;
+
+async function main() {
+  const token = arg("token") ?? "";
+  const creator = arg("creator") ?? "";
+  if (!/^0x[0-9a-fA-F]{40}$/.test(token)) die("--token must be the launched ERC-20's 0x address.");
+  if (!/^0x[0-9a-fA-F]{40}$/.test(creator)) die("--creator must be the creator's 0x address (it receives the 0.35% swap leg).");
+
+  const launchpad = process.env.NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM;
+  if (!launchpad || !/^0x[0-9a-fA-F]{40}$/.test(launchpad)) {
+    die("NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM must be the deployed bonding-curve address.");
+  }
+  const treasury = process.env.NEXT_PUBLIC_PLATFORM_TREASURY_EVM;
+  if (!treasury || !/^0x[0-9a-fA-F]{40}$/.test(treasury)) {
+    die("NEXT_PUBLIC_PLATFORM_TREASURY_EVM must be a 0x address.");
+  }
+
+  const artifactPath = path.join(__dirname, "../../build/evm/SigmaPool.json");
+  if (!fs.existsSync(artifactPath)) die("build/evm/SigmaPool.json missing — run `npm run compile:evm` first.");
+  const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8"));
+
+  console.log("\n── Sigma pool · EVM deploy + migrate ────────────────────────");
+  console.log(`  chain              ${robinhoodChain.name} (${robinhoodChain.id})`);
+  console.log(`  token              ${token}`);
+  console.log(`  launchpad          ${launchpad}`);
+  console.log(`  creator            ${creator}`);
+  console.log(`  treasury           ${treasury}`);
+  console.log(`  swap fee           1.25%  (0.35 creator · 0.25 LP · 0.65 house)`);
+  console.log(`  seed liquidity     LOCKED forever — no path burns the seed shares`);
+  console.log(`  LP rewards         swap fee only; no protocol-margin subsidy exists`);
+
+  if (!EXECUTE) {
+    console.log("\n  DRY RUN — nothing was sent. Re-run with --execute to deploy and migrate.\n");
+    return;
+  }
+
+  const pk = process.env.EVM_DEPLOYER_PRIVATE_KEY;
+  if (!pk || !/^0x[0-9a-fA-F]{64}$/.test(pk)) die("EVM_DEPLOYER_PRIVATE_KEY must be a 0x-prefixed 32-byte hex key.");
+  const account = privateKeyToAccount(pk as `0x${string}`);
+  const publicClient = createPublicClient({ chain: robinhoodChain, transport: http() });
+  const walletClient = createWalletClient({ account, chain: robinhoodChain, transport: http() });
+
+  const balance = await publicClient.getBalance({ address: account.address });
+  console.log(`\n  deployer           ${account.address}`);
+  console.log(`  balance            ${formatEther(balance)} ETH`);
+  if (balance === 0n) die("Deployer has no ETH on this chain.");
+
+  console.log("\n  [1/2] deploying pool…");
+  const deployHash = await walletClient.deployContract({
+    abi: artifact.abi,
+    bytecode: artifact.bytecode as `0x${string}`,
+    args: [launchpad as `0x${string}`, token as `0x${string}`, creator as `0x${string}`, treasury as `0x${string}`],
+  });
+  const deployRcpt = await publicClient.waitForTransactionReceipt({ hash: deployHash });
+  if (deployRcpt.status !== "success" || !deployRcpt.contractAddress) {
+    die(`Pool deploy reverted. ${robinhoodChain.blockExplorers?.default.url}/tx/${deployHash}`);
+  }
+  const pool = deployRcpt.contractAddress;
+  console.log(`  pool               ${pool}`);
+
+  console.log("\n  [2/2] migrating the raise into it…");
+  const migrateHash = await walletClient.writeContract({
+    address: launchpad as `0x${string}`,
+    abi: MIGRATE_ABI,
+    functionName: "migrate",
+    args: [token as `0x${string}`, pool],
+  });
+  const migRcpt = await publicClient.waitForTransactionReceipt({ hash: migrateHash });
+  if (migRcpt.status !== "success") {
+    // The pool exists but holds nothing. Say so plainly — re-running this
+    // script would deploy a SECOND pool, which is not what anyone wants.
+    die(
+      `Migrate reverted. The pool at ${pool} is deployed but UNSEEDED. ` +
+        `Do not re-run this script — call migrate(${token}, ${pool}) directly once the cause is fixed. ` +
+        `${robinhoodChain.blockExplorers?.default.url}/tx/${migrateHash}`
+    );
+  }
+
+  console.log(`\n✓ Pool live and seeded at ${pool}`);
+  console.log(`  ${robinhoodChain.blockExplorers?.default.url}/address/${pool}\n`);
+}
+
+main().catch((e) => die(e instanceof Error ? e.message : String(e)));

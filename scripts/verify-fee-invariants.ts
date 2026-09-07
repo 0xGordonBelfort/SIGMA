@@ -90,6 +90,9 @@ function main() {
     // Robinhood / EVM. Different split, same total — deliberate, not drift.
     // Enforced on chain by contracts/evm/SigmaBondingCurve.sol.
     bonding_evm: { total: 130, creator: 70, referral: 0, house: 40, lp: 20 },
+    // Robinhood AMM. Same total and same LP share as dex_standard; Solana's
+    // referral leg folded into house because EVM has no referral programme.
+    dex_evm: { total: 125, creator: 35, referral: 0, house: 65, lp: 25 },
     dex_standard: { total: 125, creator: 35, referral: 15, house: 50, lp: 25 },
     dex_large: { total: 30, creator: 5, referral: 0, house: 5, lp: 20 },
   } as const;
@@ -152,7 +155,7 @@ function main() {
   // Solana input. Widening the stage test to let it pass would have disarmed
   // this check for cross_chain too, which is the one it was written for.
   console.log("");
-  const solanaTierIds = ["bonding", "dex_standard", "dex_large", "bonding_evm"];
+  const solanaTierIds = ["bonding", "dex_standard", "dex_large", "bonding_evm", "dex_evm"];
   const extra = Object.keys(FEE_TIERS).filter((k) => !solanaTierIds.includes(k));
   if (extra.length === 0) {
     console.log("  --    no non-Solana tiers defined yet");
@@ -185,8 +188,18 @@ function main() {
     'resolveFeeTier: chain "robinhood" -> bonding_evm'
   );
   check(
-    resolveFeeTier({ graduated: true, chain: "robinhood" }).id !== "bonding_evm",
-    "resolveFeeTier: a graduated token never gets a BONDING tier, on any chain"
+    resolveFeeTier({ graduated: true, chain: "robinhood" }).id === "dex_evm",
+    "resolveFeeTier: graduated + robinhood -> dex_evm"
+  );
+  check(
+    resolveFeeTier({ graduated: true, chain: "solana", marketCapUsd: 1_000_000 }).id === "dex_standard",
+    "resolveFeeTier: graduated + solana stays on the Solana DEX tiers"
+  );
+  check(
+    // A $15M Robinhood token must NOT silently pick up Solana's large-cap
+    // cliff: the EVM pool has no large_cap flag and would still charge 1.25%.
+    resolveFeeTier({ graduated: true, chain: "robinhood", marketCapUsd: 50_000_000 }).id === "dex_evm",
+    "resolveFeeTier: a $50M robinhood token still gets dex_evm, not the Solana cliff"
   );
   check(
     creatorFeeLabelFor("robinhood") === "0.70%" && creatorFeeLabelFor("solana") === "0.50%",

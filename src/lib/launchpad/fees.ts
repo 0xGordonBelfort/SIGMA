@@ -95,6 +95,7 @@ export type FeeStage = "bonding" | "dex" | "cross_chain";
 export type FeeTierId =
   | "bonding"
   | "bonding_evm"
+  | "dex_evm"
   | "dex_standard"
   | "dex_large"
   | "cross_chain";
@@ -214,6 +215,27 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     label: "Bonding curve · Robinhood",
     totalBps: 130, // 1.30%
     split: { creator: 70, referral: 0, house: 40, lp: 20 },
+  },
+  // ── POST-GRADUATION AMM, ROBINHOOD / EVM ──
+  // 0.35 creator / 0.25 lp / 0.65 house = 1.25%. Total and LP share are
+  // IDENTICAL to dex_standard, which is what a trader and an LP actually
+  // compare; Solana's 15 bps referral leg is folded into house here because
+  // there is no referral programme on EVM to pay it to. Leaving a leg that
+  // nothing pays would be the same fiction this branch spent its time removing.
+  //
+  // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts the same
+  // three numbers sum to 125. This table mirrors the contract, not vice versa.
+  //
+  // NO LARGE-CAP CLIFF ENTRY. The $15M tier is Solana-only today: the EVM pool
+  // has no large_cap flag and charges one rate at every size. When that
+  // changes, it needs a tier here AND a setter there, in the same commit.
+  dex_evm: {
+    id: "dex_evm",
+    stage: "dex",
+    label: "AMM · Robinhood",
+    totalBps: 125, // 1.25%
+    split: { creator: 35, referral: 0, house: 65, lp: 25 },
+    minMarketCapUsd: GRADUATION_MARKET_CAP_USD,
   },
   dex_standard: {
     id: "dex_standard",
@@ -417,6 +439,10 @@ export function resolveFeeTier(
   onChainLargeCap?: boolean | null
 ): FeeTier {
   if (resolveFeeStage(token) === "dex") {
+    // The EVM pool has one rate at every size — no large_cap flag exists on it,
+    // so passing a market cap here would imply a cliff the contract cannot
+    // honour.
+    if (token.chain === "robinhood") return FEE_TIERS.dex_evm;
     return resolveDexTier(token.marketCapUsd, onChainLargeCap);
   }
   return bondingTierFor(token.chain);

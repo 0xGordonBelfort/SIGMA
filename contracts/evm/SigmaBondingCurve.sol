@@ -4,6 +4,13 @@ pragma solidity 0.8.26;
 import {SigmaLaunchToken} from "./SigmaLaunchToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+/// The graduation target. Only `seed()` is needed here; the pool is deployed
+/// and owned separately, and the launchpad deliberately knows nothing else
+/// about it.
+interface ISigmaPool {
+    function seed() external;
+}
+
 /// @title SigmaBondingCurve
 /// @notice The EVM twin of `programs/sigma-launchpad` (Solana). One contract
 ///         holds many markets, exactly as the Solana program holds many Market
@@ -499,6 +506,14 @@ contract SigmaBondingCurve {
 
         if (!IERC20(token).transfer(pool, lpTokens)) revert TransferFailed();
         _send(pool, lpQuote);
+        // CALL the pool, do not merely fund it. Assets sitting in a pool that
+        // never recorded them are invisible to its reserves and to every LP,
+        // and `seed()` reads balances rather than arguments precisely so this
+        // ordering is the only correct one. A pool that cannot be seeded — an
+        // EOA, or the wrong contract — reverts the whole migration here rather
+        // than stranding the entire raise, which the codesize check above
+        // cannot catch on its own.
+        ISigmaPool(pool).seed();
 
         emit Migrated(token, pool, lpQuote, lpTokens);
     }

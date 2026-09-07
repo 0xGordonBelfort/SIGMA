@@ -47,7 +47,8 @@
     "verify:curve-parity": "node scripts/evm/verify-curve-parity.mjs",
     "deploy:evm:launchpad": "tsx scripts/evm/deploy-launchpad.ts",
     "deploy:evm:nft": "tsx scripts/evm/deploy-nft-collection.ts",
-    "verify:robinhood-nft": "NODE_OPTIONS=--conditions=react-server tsx scripts/verify-robinhood-nft.ts"
+    "verify:robinhood-nft": "NODE_OPTIONS=--conditions=react-server tsx scripts/verify-robinhood-nft.ts",
+    "deploy:evm:pool": "tsx scripts/evm/deploy-pool.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
