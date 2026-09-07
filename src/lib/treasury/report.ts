@@ -5,6 +5,8 @@ import { nativeToMicroUsd } from "@/lib/gas/usdQuote";
 import { CHAINS } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
+import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { prisma } from "@/lib/prisma";
 
 /**
  * The treasury, both chains, in ONE USD number.
@@ -40,9 +42,27 @@ export type TreasuryLeg = {
   chain: "solana" | "robinhood";
   /** Unclaimed on-chain balance in micro-USD, or null when unpriceable. */
   unclaimedMicroUsd: bigint | null;
-  /** Why it is null. Present only when it is. */
+  /**
+   * The protocol leg still HELD in live markets, in micro-USD.
+   *
+   * ⚠️ THIS EXISTS BECAUSE THE REPORT WENT BLIND. The LP-reserve rule moved
+   * referral+treasury out of the treasury's claimable balance and into each
+   * market's protocol_fee_reserve, released only at graduation. The reader was
+   * not updated, so every fee earned during bonding — the majority of a
+   * launch's life — vanished from the total while the number still looked
+   * plausible. Earned-but-held is a real, separate state and is reported as
+   * one.
+   */
+  heldMicroUsd: bigint | null;
+  /** How many markets were summed for `heldMicroUsd`. A bound, stated. */
+  heldMarketsScanned: number;
+  /** Why a figure is null. Present only when one is. */
   reason?: string;
 };
+
+/** Markets read per chain when summing the held leg. Bounded because this is a
+ *  request-path read; a deployment past this needs paging, not a bigger loop. */
+const HELD_SCAN_LIMIT = 100;
 
 export type TreasuryReport = {
   bookedMicroUsd: bigint;
@@ -52,6 +72,32 @@ export type TreasuryReport = {
   totalMicroUsd: bigint | null;
   degraded: boolean;
 };
+
+const MARKETS_ABI = [
+  {
+    type: "function",
+    name: "markets",
+    stateMutability: "view",
+    inputs: [{ name: "", type: "address" }],
+    outputs: [
+      { name: "token", type: "address" },
+      { name: "creator", type: "address" },
+      { name: "virtualQuote", type: "uint256" },
+      { name: "virtualToken", type: "uint256" },
+      { name: "realQuoteReserves", type: "uint256" },
+      { name: "realTokenReserves", type: "uint256" },
+      { name: "lpReservedTokens", type: "uint256" },
+      { name: "lpFeeReserve", type: "uint256" },
+      { name: "protocolFeeReserve", type: "uint256" },
+      { name: "lpReservedQuote", type: "uint256" },
+      { name: "lastActivityAt", type: "uint64" },
+      { name: "bigRed", type: "address" },
+      { name: "graduated", type: "bool" },
+      { name: "finalized", type: "bool" },
+      { name: "migrated", type: "bool" },
+    ],
+  },
+] as const;
 
 const CLAIMABLE_ABI = [
   {
@@ -94,6 +140,74 @@ async function evmUnclaimedWei(treasury: `0x${string}`): Promise<bigint | null> 
   }
 }
 
+/**
+ * Sum protocol_fee_reserve across live Robinhood markets.
+ *
+ * Bounded to HELD_SCAN_LIMIT and the count is REPORTED, so an under-count is
+ * visible rather than silent — the same discipline as the indexer's block
+ * window. Returns null on any read failure, never 0.
+ */
+async function evmHeldWei(): Promise<{ wei: bigint | null; scanned: number }> {
+  const curve = launchpadAddress();
+  if (!curve) return { wei: null, scanned: 0 };
+  const rows = await prisma.tokenLaunch.findMany({
+    where: { chain: "robinhood", contractAddress: { not: null }, status: { not: "GRADUATED" } },
+    select: { contractAddress: true },
+    take: HELD_SCAN_LIMIT,
+  });
+  if (rows.length === 0) return { wei: 0n, scanned: 0 };
+  try {
+    const { createPublicClient, http } = await import("viem");
+    const client = createPublicClient({ chain: robinhoodChain, transport: http() });
+    let total = 0n;
+    for (const r of rows) {
+      const m = await client.readContract({
+        address: curve,
+        abi: MARKETS_ABI,
+        functionName: "markets",
+        args: [r.contractAddress as `0x${string}`],
+      });
+      total += m[8]; // protocolFeeReserve
+    }
+    return { wei: total, scanned: rows.length };
+  } catch {
+    return { wei: null, scanned: 0 };
+  }
+}
+
+/** Same for Solana: protocol_fee_reserve lives in each Market PDA. */
+async function solanaHeldLamports(): Promise<{ lamports: bigint | null; scanned: number }> {
+  const rows = await prisma.tokenLaunch.findMany({
+    where: { chain: "solana", status: { not: "GRADUATED" } },
+    select: { mint: true },
+    take: HELD_SCAN_LIMIT,
+  });
+  if (rows.length === 0) return { lamports: 0n, scanned: 0 };
+  try {
+    const { Connection, PublicKey } = await import("@solana/web3.js");
+    const { deriveSigmaMarket } = await import("@/lib/solana/programs");
+    const { decodeMarketAccount } = await import("@/lib/solana/marketDecode");
+    const rpc = process.env.SOLANA_MAINNET_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
+    if (!rpc) return { lamports: null, scanned: 0 };
+    const conn = new Connection(rpc, "confirmed");
+    const pdas = rows.map((r) => deriveSigmaMarket(new PublicKey(r.mint))[0]);
+    let total = 0n;
+    let scanned = 0;
+    // Batched: getMultipleAccounts caps at 100, which is also HELD_SCAN_LIMIT.
+    const infos = await conn.getMultipleAccountsInfo(pdas);
+    for (const info of infos) {
+      if (!info) continue;
+      const decoded = decodeMarketAccount(info.data);
+      if (!decoded) continue;
+      total += decoded.protocolFeeReserve;
+      scanned += 1;
+    }
+    return { lamports: total, scanned };
+  } catch {
+    return { lamports: null, scanned: 0 };
+  }
+}
+
 export async function treasuryReport(): Promise<TreasuryReport> {
   const booked = await platformFeeTotal();
   const legs: TreasuryLeg[] = [];
@@ -102,24 +216,24 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   const evmTreasury = process.env.NEXT_PUBLIC_PLATFORM_TREASURY_EVM;
   if (evmTreasury && /^0x[0-9a-fA-F]{40}$/.test(evmTreasury)) {
     const wei = await evmUnclaimedWei(evmTreasury as `0x${string}`);
-    if (wei === null) {
-      legs.push({
-        chain: "robinhood",
-        unclaimedMicroUsd: null,
-        reason: "Could not read the on-chain claim (RPC unavailable, or the launchpad is not deployed).",
-      });
-    } else {
-      const priced = await nativeToMicroUsd("ROBINHOOD", wei);
-      legs.push(
-        priced.ok
-          ? { chain: "robinhood", unclaimedMicroUsd: priced.microUsd }
-          : { chain: "robinhood", unclaimedMicroUsd: null, reason: "ETH/USD rate unavailable." }
-      );
-    }
+    const held = await evmHeldWei();
+    const unclaimed = wei === null ? null : await nativeToMicroUsd("ROBINHOOD", wei);
+    const heldUsd = held.wei === null ? null : await nativeToMicroUsd("ROBINHOOD", held.wei);
+    legs.push({
+      chain: "robinhood",
+      unclaimedMicroUsd: unclaimed && unclaimed.ok ? unclaimed.microUsd : null,
+      heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
+      heldMarketsScanned: held.scanned,
+      ...(unclaimed && unclaimed.ok && heldUsd && heldUsd.ok
+        ? {}
+        : { reason: "Could not read or price part of the Robinhood treasury." }),
+    });
   } else {
     legs.push({
       chain: "robinhood",
       unclaimedMicroUsd: null,
+      heldMicroUsd: null,
+      heldMarketsScanned: 0,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY_EVM is not set.",
     });
   }
@@ -133,6 +247,8 @@ export async function treasuryReport(): Promise<TreasuryReport> {
     legs.push({
       chain: "solana",
       unclaimedMicroUsd: null,
+      heldMicroUsd: null,
+      heldMarketsScanned: 0,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY is not set.",
     });
   } else {
@@ -142,24 +258,34 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       if (!rpc) throw new Error("no Solana RPC configured");
       const lamports = await new Connection(rpc, "confirmed").getBalance(new PublicKey(solTreasury));
       const priced = await nativeToMicroUsd("SOLANA", BigInt(lamports));
-      legs.push(
-        priced.ok
-          ? { chain: "solana", unclaimedMicroUsd: priced.microUsd }
-          : { chain: "solana", unclaimedMicroUsd: null, reason: "SOL/USD rate unavailable." }
-      );
+      const held = await solanaHeldLamports();
+      const heldUsd = held.lamports === null ? null : await nativeToMicroUsd("SOLANA", held.lamports);
+      legs.push({
+        chain: "solana",
+        unclaimedMicroUsd: priced.ok ? priced.microUsd : null,
+        heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
+        heldMarketsScanned: held.scanned,
+        ...(priced.ok && heldUsd && heldUsd.ok ? {} : { reason: "SOL/USD rate unavailable." }),
+      });
     } catch (e) {
       legs.push({
         chain: "solana",
         unclaimedMicroUsd: null,
+        heldMicroUsd: null,
+        heldMarketsScanned: 0,
         reason: `Could not read the treasury balance: ${(e as Error).message}`,
       });
     }
   }
 
-  const degraded = legs.some((l) => l.unclaimedMicroUsd === null);
+  // Degraded if EITHER figure on any leg is missing. Held is not optional
+  // colour: during bonding it IS the protocol's earnings, so a total that
+  // silently omits it is the same understatement the reader had before.
+  const degraded = legs.some((l) => l.unclaimedMicroUsd === null || l.heldMicroUsd === null);
   const totalMicroUsd = degraded
     ? null
-    : booked + legs.reduce((a, l) => a + (l.unclaimedMicroUsd ?? 0n), 0n);
+    : booked +
+      legs.reduce((a, l) => a + (l.unclaimedMicroUsd ?? 0n) + (l.heldMicroUsd ?? 0n), 0n);
 
   return { bookedMicroUsd: booked, legs, totalMicroUsd, degraded };
 }

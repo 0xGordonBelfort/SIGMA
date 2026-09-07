@@ -106,6 +106,21 @@ check(
   !/unclaimedMicroUsd:\s*0n/.test(report),
   "no failure path substitutes 0 for an unknown balance"
 );
+// The LP-reserve rule moved the protocol leg out of claimable[] and into each
+// market's reserve. A reader that only sums claimable[] under-reports the
+// protocol's earnings for the whole bonding phase while still looking right.
+check(
+  /heldMicroUsd/.test(report) && /protocolFeeReserve/.test(report),
+  "the report sums the HELD protocol leg, not just the claimable balance"
+);
+check(
+  /heldMarketsScanned/.test(report),
+  "the held scan reports its bound, so an under-count is visible"
+);
+check(
+  /l\.unclaimedMicroUsd === null \|\| l\.heldMicroUsd === null/.test(report),
+  "a missing held figure degrades the total too, rather than silently omitting it"
+);
 
 console.log("\n── 6. Deploy tooling takes USD, derives the native amount ──");
 for (const f of ["scripts/evm/deploy-nft-collection.ts", "scripts/evm/deploy-launchpad.ts"]) {

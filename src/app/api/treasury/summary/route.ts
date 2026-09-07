@@ -37,6 +37,10 @@ export async function GET() {
       legs: r.legs.map((l) => ({
         chain: l.chain,
         unclaimed: usd(l.unclaimedMicroUsd),
+        // Earned during bonding and not yet released. Reported separately
+        // because it is a real, different state — not spendable, but earned.
+        held: usd(l.heldMicroUsd),
+        heldMarketsScanned: l.heldMarketsScanned,
         reason: l.reason ?? null,
       })),
     },
