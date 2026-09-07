@@ -108,10 +108,20 @@ check(
   "a CHECK constraint backs it in Postgres"
 );
 // Contract
-const nftSol = read("contracts/evm/SigmaNFTCollection.sol");
+// ⚠️ ANCHOR THE NEGATIVE. This was `!/compressed/` alone, against a file read
+// with its OWN inline copy of the old two-line stripper. A purely negative check
+// is satisfied by an EMPTY FILE — emptying SigmaNFTCollection.sol made no gate in
+// the suite fail, so nothing was actually reading it. Assert the contract is
+// there first, then that it has no compression surface.
+const nftSol = stripComments(read("contracts/evm/SigmaNFTCollection.sol"), ".sol");
 check(
-  !/\bcompressed\b/i.test(nftSol.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "")),
-  "the ERC-721 exposes NO compression surface at all (a fourth place to get it wrong)"
+  /contract SigmaNFTCollection is ERC721 \{/.test(nftSol) &&
+    /function mint\(uint256 quantity\) external payable/.test(nftSol),
+  "the ERC-721 is present and is the contract this section claims to check"
+);
+check(
+  !/\bcompressed\b/i.test(nftSol),
+  "and it exposes NO compression surface at all (a fourth place to get it wrong)"
 );
 
 console.log("\n── 5. The trait engine has no chain branch to get wrong ──");
