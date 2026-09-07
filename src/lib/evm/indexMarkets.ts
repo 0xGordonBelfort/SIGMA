@@ -1,7 +1,7 @@
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
-import { nativeToMicroUsd } from "@/lib/gas/usdQuote";
+import { nativeSpotToMicroUsd } from "@/lib/gas/usdQuote";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 
@@ -221,7 +221,7 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
       // 1e9 supply. Scaling the input by 1e6 first buys six more decimals,
       // which is exactly what the Decimal(20,12) column can hold.
       const priceWeiPerMillion = (quoteReserve * ONE_TOKEN * 1_000_000n) / tokenReserve;
-      const priced = await nativeToMicroUsd("ROBINHOOD", priceWeiPerMillion);
+      const priced = await nativeSpotToMicroUsd("ROBINHOOD", priceWeiPerMillion);
       if (!priced.ok) {
         // FAIL CLOSED. Leave the previous figure and its timestamp alone.
         skipped.push({ mint: row.mint, reason: "RATE_UNAVAILABLE" });
@@ -302,7 +302,7 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
         } else if (quoteWei === 0n) {
           volumeUsd = 0; // genuinely no trades in the window — a real zero
         } else {
-          const v = await nativeToMicroUsd("ROBINHOOD", quoteWei);
+          const v = await nativeSpotToMicroUsd("ROBINHOOD", quoteWei);
           if (v.ok) volumeUsd = Number(v.microUsd) / 1_000_000;
         }
       } catch {

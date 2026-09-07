@@ -1,7 +1,7 @@
 import "server-only";
 
 import { platformFeeTotal } from "@/lib/ledger/accounts";
-import { nativeToMicroUsd } from "@/lib/gas/usdQuote";
+import { nativeSpotToMicroUsd } from "@/lib/gas/usdQuote";
 import { CHAINS } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
@@ -250,8 +250,8 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   if (evmTreasury && /^0x[0-9a-fA-F]{40}$/.test(evmTreasury)) {
     const wei = await evmUnclaimedWei(evmTreasury as `0x${string}`);
     const held = await evmHeldWei();
-    const unclaimed = wei === null ? null : await nativeToMicroUsd("ROBINHOOD", wei);
-    const heldUsd = held.wei === null ? null : await nativeToMicroUsd("ROBINHOOD", held.wei);
+    const unclaimed = wei === null ? null : await nativeSpotToMicroUsd("ROBINHOOD", wei);
+    const heldUsd = held.wei === null ? null : await nativeSpotToMicroUsd("ROBINHOOD", held.wei);
     legs.push({
       chain: "robinhood",
       unclaimedMicroUsd: unclaimed && unclaimed.ok ? unclaimed.microUsd : null,
@@ -293,9 +293,9 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       const rpc = process.env.SOLANA_MAINNET_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
       if (!rpc) throw new Error("no Solana RPC configured");
       const lamports = await new Connection(rpc, "confirmed").getBalance(new PublicKey(solTreasury));
-      const priced = await nativeToMicroUsd("SOLANA", BigInt(lamports));
+      const priced = await nativeSpotToMicroUsd("SOLANA", BigInt(lamports));
       const held = await solanaHeldLamports();
-      const heldUsd = held.lamports === null ? null : await nativeToMicroUsd("SOLANA", held.lamports);
+      const heldUsd = held.lamports === null ? null : await nativeSpotToMicroUsd("SOLANA", held.lamports);
       legs.push({
         chain: "solana",
         unclaimedMicroUsd: priced.ok ? priced.microUsd : null,

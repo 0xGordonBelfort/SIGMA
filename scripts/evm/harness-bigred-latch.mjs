@@ -176,7 +176,13 @@ async function main() {
   console.log("\n── Standing up a launch with a Big Red vault ──");
   const factory = await deploy(artifact("SigmaBigRedFactory"));
   const poolFactory = await deploy(artifact("SigmaPoolFactory"));
-  const initVirtualQuote = 30n * 10n ** 18n;
+  // Same scale the deploy script derives: 4.2 ETH graduation (Pons), not 85.
+  const GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n;
+  const initVirtualQuote = (GRADUATION_TARGET_WEI * 30n) / 85n;
+  // Sized to the 4.2 ETH curve. 10 ETH a buy was for the old 85 ETH scale;
+  // against this one a single buy overshoots graduation and the run stops
+  // exercising the path it is meant to measure.
+  const GRAD_BUY = 10n ** 18n / 2n; // 0.5 ETH
   const curve = await deploy(
     artifact("SigmaBondingCurve"),
     encAddr(CREATOR.toString()) +
@@ -212,7 +218,7 @@ async function main() {
   const gradTarget = await readUint(curve, SEL.graduationQuote);
   let graduated = false;
   for (let i = 0; i < 40 && !graduated; i += 1) {
-    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 19n);
+    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), GRAD_BUY);
     if (b.execResult.exceptionError) { console.log("   buy", i, "reverted:", revertName(b)); break; }
     const g = await call(CREATOR, curve, SEL.graduate + encAddr(token));
     // NotGraduatable on the early rounds is expected — the loop is what gets

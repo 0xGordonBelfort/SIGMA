@@ -55,14 +55,27 @@ interface ISigmaPool {
 /// (1e18) against 18-decimal tokens.
 ///
 /// The quote scale is a DEPLOY PARAMETER (`initVirtualQuote`), not a constant,
-/// and this is the one deliberate departure from "same graduation threshold".
-/// Taking that phrase literally would mean graduating at 85 ETH — roughly
-/// $210,000 against Solana's ~$7,800 at 85 SOL — which is not the same
-/// threshold, it is a 27x different product. Instead the deployer sets the
-/// quote scale and the contract derives graduation from it at the identical
-/// 85/30 ratio, so a Robinhood launch sits at the SAME POINT ON THE SAME CURVE
-/// as a Solana launch, denominated in ETH. scripts/evm/deploy-launchpad.ts
-/// computes that scale from a USD target.
+/// because the GRADUATION POINT IS PER-CHAIN while the curve's shape is not.
+///
+/// ⚠️ EACH CHAIN MATCHES ITS OWN REFERENCE VENUE. NOT EACH OTHER.
+///     Solana graduates at 85 SOL   — Pump.fun's point. The Rust is the spec;
+///                                    a token-count invariant, never
+///                                    redenominated to a dollar figure.
+///     Robinhood graduates at 4.2 ETH — PONS's point, native, founder-locked.
+///
+/// The numbers differ because the reference implementations differ. They are
+/// NOT a conversion of one another, and equalising the dollar raise across
+/// chains is explicitly not the goal — an earlier version derived this scale
+/// from a $7,800 USD target chosen to match 85 SOL in dollars, which made an
+/// immutable on-chain constant depend on a price typed at a command line.
+///
+/// What IS identical on both chains is everything that is not a number: the
+/// 85/30 curve shape, no external seed, no creator deposit, no protocol
+/// top-up, LP burned, liquidity locked permanently. The pool is built entirely
+/// from what the curve collected, the same shape as Pons and Pump.fun.
+///
+/// scripts/evm/deploy-launchpad.ts holds the 4.2 ETH target and derives the
+/// scale from it as `target * 30 / 85`.
 ///
 /// ============================================================================
 /// FEE MODEL — 1.30% TOTAL, ENFORCED HERE, NOT IN APP CODE

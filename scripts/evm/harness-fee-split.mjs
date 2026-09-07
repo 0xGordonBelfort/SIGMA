@@ -47,6 +47,9 @@ const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
 // Function selectors, computed rather than hardcoded — a hand-copied selector
 // that silently calls the wrong function is exactly the class of error a
 // harness is supposed to catch, not introduce.
+/** wei -> a readable ETH string, so a message cannot outlive its constant. */
+const formatWei = (w) => `${Number(w) / 1e18} ETH`;
+
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
 const SEL = {
@@ -117,7 +120,15 @@ async function main() {
 
   // Constructor: (authority, treasury, initVirtualQuote, minBuyQuote,
   //               graduationFeeBps, snipeTaxToLp)
-  const initVirtualQuote = 30n * 10n ** 18n;
+  // The REAL scale: deploy-launchpad derives it from the 4.2 ETH Pons
+  // graduation point as target * 30 / 85. A harness that graduates at 85 ETH
+  // is not exercising the curve anyone will deploy.
+  const GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n; // 4.2 ETH, mirrors Pons
+  const initVirtualQuote = (GRADUATION_TARGET_WEI * 30n) / 85n;
+  // Sized to the 4.2 ETH curve. 10 ETH a buy was for the old 85 ETH scale;
+  // against this one a single buy overshoots graduation and the run stops
+  // exercising the path it is meant to measure.
+  const GRAD_BUY = 10n ** 18n / 2n; // 0.5 ETH
   const ctorArgs =
     encAddr(DEPLOYER.toString()) +
     encAddr(TREASURY.toString()) +
@@ -299,7 +310,7 @@ async function main() {
   let buys = 0;
   let graduated = false;
   for (let i = 0; i < 40; i++) {
-    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 19n, 100);
+    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), GRAD_BUY, 100);
     if (r.execResult.exceptionError) break;
     buys += 1;
     const grad = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
@@ -310,7 +321,7 @@ async function main() {
   }
   check(
     graduated || buys > 0,
-    `curve traded ${buys} times of 10 ETH each at zero snipe tax`
+    `curve traded ${buys} times of ${formatWei(GRAD_BUY)} each at zero snipe tax`
   );
 
   // Whether it graduated on this buy or the previous one, the invariant that

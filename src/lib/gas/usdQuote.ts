@@ -179,6 +179,56 @@ export async function nativeToMicroUsd(
 }
 
 /**
+ * Reference notional for a SPOT rate: large enough not to round away, small
+ * enough that a single-pool quote's price impact is negligible. 0.01 ETH.
+ */
+const SPOT_REFERENCE_WEI = 10n ** 16n;
+
+/**
+ * Convert raw native units to micro-USD at a SIZE-INDEPENDENT rate.
+ *
+ * ⚠️ USE THIS FOR VALUATION. nativeToMicroUsd above is not a rate at all on the
+ * EVM side: it routes to priceTokenInUsd, whose own header says "the quote is
+ * taken at the user's ACTUAL position size, so it includes price impact", and
+ * whose value is a single-pool quoteExactInputSingle NET OF THE POOL'S FEE
+ * TIER. That is exactly right for gas — what you would actually get selling it
+ * — and wrong for anything asking "what is this worth":
+ *
+ *   • every Robinhood USD figure came out low by at least the winning fee tier
+ *     (100–10000 bps candidates), and by impact on top;
+ *   • the treasury's whole ETH balance was quoted THROUGH ONE POOL IN ONE HOP,
+ *     so a large balance reported materially under spot with degraded: false —
+ *     a confident, understated revenue headline;
+ *   • and a 200-ETH day and a 2-ETH day converted at different effective rates,
+ *     so volume figures were not comparable to each other even though the board
+ *     sorts on them.
+ *
+ * Pricing a fixed small reference and scaling removes the size dependence. It
+ * is still a DEX quote, so it still fails closed when there is no route — the
+ * caller gets RATE_UNAVAILABLE and must show "—" rather than a number.
+ *
+ * Solana is unaffected either way: solanaGasMicroUsd reads an oracle, which is
+ * already a spot rate, so this delegates for it unchanged.
+ */
+export async function nativeSpotToMicroUsd(
+  chain: MintChain,
+  nativeUnits: bigint
+): Promise<{ ok: true; microUsd: bigint } | { ok: false; reason: GasQuoteFailure }> {
+  if (!isEvmMintChain(chain)) return nativeToMicroUsd(chain, nativeUnits);
+  if (nativeUnits === 0n) return { ok: true, microUsd: 0n };
+
+  const ref = await evmGasMicroUsd(chain, SPOT_REFERENCE_WEI);
+  if (!ref.ok) return { ok: false, reason: "RATE_UNAVAILABLE" };
+  // A reference that prices to nothing is not a rate — refuse rather than
+  // divide by it and report $0.00 for a real balance.
+  if (ref.microUsd === 0n) return { ok: false, reason: "RATE_UNAVAILABLE" };
+
+  // Multiply BEFORE dividing so the reference's own micro-USD precision is not
+  // thrown away on small inputs.
+  return { ok: true, microUsd: (ref.microUsd * nativeUnits) / SPOT_REFERENCE_WEI };
+}
+
+/**
  * Quote the gas for one action, in micro-USD, ready to be folded into a total.
  *
  * `nativeUnitsOverride` lets a caller that has already estimated on-chain

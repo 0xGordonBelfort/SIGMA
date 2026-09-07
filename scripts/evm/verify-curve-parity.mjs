@@ -16,10 +16,11 @@
 //     2. QUOTE-SCALE INVARIANCE. Scaling the quote denomination by any factor f
 //        (which is exactly what initVirtualQuote does on EVM) leaves the TOKEN
 //        amounts bit-identical, because tokens_out depends only on the ratio
-//        quoteForCurve/virtualQuote. This is the formal reason a Robinhood
-//        launch priced in ETH sits at the same point on the same curve as a
-//        Solana launch priced in SOL, and why "graduate at 85 ETH" would have
-//        been a different product rather than the same threshold.
+//        quoteForCurve/virtualQuote. This is the formal reason the two chains
+//        can graduate at DIFFERENT native amounts — 85 SOL on Solana, 4.2 ETH
+//        on Robinhood — and still be the same curve: the graduation point is
+//        each chain's own reference venue (Pump.fun, Pons), while the shape,
+//        the token amounts and every seed invariant are identical.
 //
 //     3. ROUNDING DIRECTION. buyTokensOut floors; quoteInForTokens ceils and is
 //        its exact inverse (re-buying the returned quote must yield at least
@@ -55,6 +56,21 @@ const SOL = {
   totalSupply: 1_000_000_000n * 1_000_000n, // :13  1e15
   graduation: 85n * 1_000_000_000n, // :26  85 SOL
 };
+
+/**
+ * ⚠️ THE ROBINHOOD GRADUATION POINT — 4.2 ETH, NATIVE, FOUNDER-LOCKED.
+ * Mirrors PONS, the EVM reference venue, exactly as Solana's 85 SOL mirrors
+ * PUMP.FUN. The numbers differ because the reference venues differ; neither is
+ * a conversion of the other, and equalising the dollar raise across chains is
+ * explicitly not the goal.
+ *
+ * The scale below was 1.107 ETH — derived from a $7,800 USD target chosen to
+ * equal 85 SOL in dollars, at a $2,487 ETH reference typed at a command line.
+ * Both the basis and the drift risk are gone: the target is native, and the
+ * scale is derived from it here exactly as deploy-launchpad.ts derives it.
+ */
+const EVM_GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n; // 4.2 ETH
+const EVM_INIT_VIRTUAL_QUOTE = (EVM_GRADUATION_TARGET_WEI * 30n) / 85n;
 
 // ── EVM, from contracts/evm/SigmaBondingCurve.sol ───────────────────────────
 // initVirtualQuote is a deploy parameter; graduation is derived at 85/30.
@@ -119,8 +135,8 @@ check(`${evm1.label}: sold at graduation ~= CURVE_TOKENS`, soldAtGraduation(evm1
 // ── 2. Quote-scale invariance ───────────────────────────────────────────────
 console.log("\n2. QUOTE-SCALE INVARIANCE — token amounts identical under any quote scale");
 const scales = [
-  ["1.107 ETH (a ~$7.8k USD graduation target)", 1_107_000_000_000_000_000n],
-  ["30 ETH (literal 1:1 with Solana's number)", 30n * 10n ** 18n],
+  ["1.482 ETH (the 4.2 ETH Pons graduation point)", EVM_INIT_VIRTUAL_QUOTE],
+  ["30 ETH (a deliberately different scale)", 30n * 10n ** 18n],
   ["0.05 ETH (a deliberately tiny scale)", 50_000_000_000_000_000n],
 ];
 const reference = soldAtGraduation(evmConstants(scales[0][1]));
@@ -133,7 +149,7 @@ for (const [label, scale] of scales) {
 // ── 3. Rounding direction: the inverse must never under-deliver ─────────────
 console.log("\n3. ROUNDING — quoteInForTokens is a safe inverse of buyTokensOut");
 {
-  const c = evmConstants(1_107_000_000_000_000_000n);
+  const c = evmConstants(EVM_INIT_VIRTUAL_QUOTE);
   let worst = 0n;
   let underDelivered = 0;
   for (let i = 1n; i <= 64n; i += 1n) {
@@ -246,6 +262,53 @@ check("t=3s -> 0 bps (hard cutoff)", snipeTaxBps(3n), 0n);
 check("t=60s -> 0 bps", snipeTaxBps(60n), 0n);
 
 // ── 7. SEED EQUIVALENCE — both chains build the same pool from the curve ──
+// ── 6b. GRADUATION POINTS — each chain's own reference venue ────────────────
+console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood");
+{
+  const deploySrc = stripComments(
+    fs.readFileSync(path.join(ROOT_DIR, "scripts/evm/deploy-launchpad.ts"), "utf8")
+  );
+  const target = BigInt(
+    (deploySrc.match(/const GRADUATION_TARGET_WEI = ([\d_]+)n;/) ?? [])[1]?.replace(/_/g, "") ?? "-1"
+  );
+  ok(
+    target === EVM_GRADUATION_TARGET_WEI,
+    `the deploy script's Robinhood target is 4.2 ETH (${target} wei)`
+  );
+  // ⚠️ AND IT MUST NOT GO BACK TO BEING A DOLLAR FIGURE. It was derived as
+  // `graduationUsd / ethUsd`, which made an immutable on-chain constant depend
+  // on a price typed at the command line and encoded "equal dollar raises
+  // across chains" as the goal.
+  ok(
+    !/graduationUsd|GRADUATION_USD/.test(deploySrc),
+    "and is NOT derived from a USD target"
+  );
+  ok(
+    /GRADUATION_TARGET_WEI \* CURVE_VIRTUAL_NUM\) \/ CURVE_GRADUATION_NUM/.test(deploySrc),
+    "the quote scale is derived from that native target as target * 30 / 85"
+  );
+
+  // Solana's stays a token-count invariant read from the Rust, never a dollar
+  // figure and never derived from the EVM side.
+  const rustConsts = fs.readFileSync(
+    path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"),
+    "utf8"
+  );
+  const gradExpr = (rustConsts.match(/GRADUATION_SOL_THRESHOLD: u64 = ([^;]+);/) ?? [])[1] ?? "";
+  ok(gradExpr.length > 0, "GRADUATION_SOL_THRESHOLD was found in constants.rs");
+  // It is written as `85 * 1_000_000_000`, so it has to be EVALUATED. Matching
+  // the first integer read 85 lamports and compared it against 85 SOL.
+  const gradSol = gradExpr
+    ? BigInt(Function(`"use strict";return (${gradExpr.replace(/_/g, "")})`)())
+    : -1n;
+  ok(gradSol === SOL.graduation, `Solana still graduates at 85 SOL (${gradSol} lamports)`);
+  ok(
+    ((EVM_INIT_VIRTUAL_QUOTE * 85n) / 30n) <= EVM_GRADUATION_TARGET_WEI &&
+      ((EVM_INIT_VIRTUAL_QUOTE * 85n) / 30n) > EVM_GRADUATION_TARGET_WEI - 10n,
+    "and the derived EVM scale lands on the target (126e18 is not divisible by 85, so within a wei)"
+  );
+}
+
 console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both chains");
 {
   // The pool is built ONLY from what the curve collected. Expressed as a
@@ -254,7 +317,7 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   //     seedTokens = TOTAL_SUPPLY - CURVE_TOKENS      (the reserved allocation)
   // No creator deposit, no protocol top-up, no third term.
   const solReserved = SOL.totalSupply - SOL.curveTokens;
-  const evm = evmConstants(1_107_000_000_000_000_000n);
+  const evm = evmConstants(EVM_INIT_VIRTUAL_QUOTE);
   const evmReserved = evm.totalSupply - evm.curveTokens;
   // Same FRACTION of supply on both chains — the denominations differ, the
   // shape must not.

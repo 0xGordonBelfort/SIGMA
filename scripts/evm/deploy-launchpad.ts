@@ -21,8 +21,13 @@
  * explicitly means the operator states the assumption, it is echoed back before
  * anything is signed, and it appears in the deploy log.
  *
- * This is also the app's USD-first rule applied to tooling: the operator thinks
- * in dollars ("graduate at $7,800") and the wei is derived, never typed.
+ * ⚠️ THAT APPLIES TO THE MINIMUM BUY, NOT TO GRADUATION.
+ * The graduation point is NATIVE — 4.2 ETH, mirroring Pons — and does not go
+ * through a price at all. It used to: the operator typed a dollar target and
+ * the wei was derived, which made an immutable on-chain constant depend on a
+ * number typed at a command line, and encoded "match Solana's dollar raise" as
+ * the goal when the goal is "match each chain's reference venue". The USD-first
+ * rule is about what a USER sees, not about deriving a protocol constant.
  */
 
 import { createPublicClient, createWalletClient, http, formatEther, parseEther } from "viem";
@@ -32,12 +37,34 @@ import path from "node:path";
 
 import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
 
-/* ── The Solana curve's own numbers, so the parity is auditable here too ── */
-// programs/sigma-launchpad/src/constants.rs:17 and :26.
-const SOLANA_INIT_VIRTUAL_SOL = 30;
-const SOLANA_GRADUATION_SOL = 85;
-/** The graduation point as a USD target. 85 SOL at a ~$92 reference. */
-const DEFAULT_GRADUATION_USD = 7_800;
+/* ── The curve's shape, shared by both chains ── */
+// programs/sigma-launchpad/src/constants.rs:17 and :26. The 85/30 RATIO is the
+// curve's shape and is identical everywhere; the absolute graduation point is
+// per-chain, below.
+const CURVE_VIRTUAL_NUM = 30n;
+const CURVE_GRADUATION_NUM = 85n;
+
+/**
+ * ⚠️ THE ROBINHOOD GRADUATION POINT. 4.2 ETH, NATIVE. FOUNDER-LOCKED.
+ *
+ * This mirrors PONS, the EVM reference venue, exactly as Solana's 85 SOL
+ * mirrors PUMP.FUN. The two numbers differ because the reference venues differ
+ * — not because either was converted into the other.
+ *
+ * ⚠️ IT IS NOT A USD TARGET, AND MUST NOT BECOME ONE AGAIN.
+ * This was derived as `graduationUsd / ethUsd` with a $7,800 default, chosen to
+ * equal 85 SOL in dollars. That is the wrong basis twice over: it makes an
+ * immutable on-chain constant depend on a price typed at the command line, and
+ * it treats "equal dollar raises across chains" as the goal when the goal is
+ * "each chain's own reference implementation". If a later session asks why the
+ * numbers differ, the answer is that those are the reference venues'
+ * graduation points, not that one of them is an error.
+ *
+ * The invariants are identical on both chains and none of them is a number:
+ * no external seed, no creator deposit, no protocol top-up, LP burned,
+ * liquidity locked permanently. Only the graduation point differs.
+ */
+const GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n; // 4.2 ETH
 /** MIN_BUY_LAMPORTS is 0.001 SOL (constants.rs:50) — about $0.09. Expressed in
  *  USD so it means the same thing on a chain whose unit is worth 27x more. */
 const DEFAULT_MIN_BUY_USD = 0.1;
@@ -57,27 +84,30 @@ async function main() {
   const ethUsdRaw = arg("eth-usd");
   if (!ethUsdRaw) {
     die(
-      "--eth-usd is required. The graduation point is immutable once deployed, " +
-        "so the price it is derived from must be stated, not guessed.\n" +
+      "--eth-usd is required — for the MINIMUM BUY only. The graduation point " +
+        "is native (4.2 ETH, mirroring Pons) and does not depend on it.\n" +
         "  npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487"
     );
   }
   const ethUsd = Number(ethUsdRaw);
   if (!Number.isFinite(ethUsd) || ethUsd <= 0) die(`--eth-usd must be a positive number, got "${ethUsdRaw}"`);
 
-  const graduationUsd = Number(arg("graduation-usd") ?? DEFAULT_GRADUATION_USD);
   const minBuyUsd = Number(arg("min-buy-usd") ?? DEFAULT_MIN_BUY_USD);
   const graduationFeeBps = Number(arg("graduation-fee-bps") ?? 0);
   // Default true: the snipe tax deepens the pool everyone eventually trades
   // against rather than being extracted to the treasury.
   const snipeTaxToLp = arg("snipe-tax-to") !== "treasury";
 
-  // ── Derive the quote scale from the USD target ──
-  // graduationQuote = initVirtualQuote * 85 / 30, so:
-  //   initVirtualQuote = graduationEth * 30 / 85
-  const graduationEth = graduationUsd / ethUsd;
-  const initVirtualQuoteEth = (graduationEth * SOLANA_INIT_VIRTUAL_SOL) / SOLANA_GRADUATION_SOL;
-  const initVirtualQuote = parseEther(initVirtualQuoteEth.toFixed(18));
+  // ── Derive the quote scale from the NATIVE graduation target ──
+  // The contract computes graduationQuote = initVirtualQuote * 85 / 30, so to
+  // land on 4.2 ETH the scale is the inverse. Done in bigint: a float round-trip
+  // through parseEther is how a 4.2 becomes a 4.1999999999999996.
+  const initVirtualQuote =
+    (GRADUATION_TARGET_WEI * CURVE_VIRTUAL_NUM) / CURVE_GRADUATION_NUM;
+  // 126e18 is not divisible by 85, so the derived scale lands the contract's own
+  // graduation one wei UNDER the target. Stated rather than rounded away.
+  const derivedGraduationWei =
+    (initVirtualQuote * CURVE_GRADUATION_NUM) / CURVE_VIRTUAL_NUM;
   const minBuyQuote = parseEther((minBuyUsd / ethUsd).toFixed(18));
 
   const treasury = process.env.NEXT_PUBLIC_PLATFORM_TREASURY_EVM;
@@ -94,8 +124,8 @@ async function main() {
   console.log(`  rpc                ${robinhoodChain.rpcUrls.default.http[0]}`);
   console.log(`  treasury           ${treasury}`);
   console.log(`  ETH reference      $${ethUsd.toLocaleString()}`);
-  console.log(`  graduates at       $${graduationUsd.toLocaleString()}  (${graduationEth.toFixed(6)} ETH)`);
-  console.log(`  initVirtualQuote   ${formatEther(initVirtualQuote)} ETH   (85/30 ratio preserved)`);
+  console.log(`  graduates at       ${formatEther(derivedGraduationWei)} ETH   (target ${formatEther(GRADUATION_TARGET_WEI)}, mirrors Pons)`);
+  console.log(`  initVirtualQuote   ${formatEther(initVirtualQuote)} ETH   (85/30 curve shape preserved)`);
   console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ETH)`);
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
