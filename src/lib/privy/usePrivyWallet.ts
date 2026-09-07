@@ -53,6 +53,7 @@ import type { SigmaWallet } from "@/lib/privy/types";
 import { isValidSolana } from "@/lib/wallets";
 import type { PrivyChainType, SigmaChain } from "@/lib/wallets/chains";
 import { isValidAddressFor } from "@/lib/wallets/chains";
+import { findDisplayWallet } from "@/lib/privy/selectWallet";
 
 const NOT_READY: SigmaWallet = {
   ready: false,
@@ -122,13 +123,14 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
 
     const wantSolana = chain === "solana";
     const wantChainType: PrivyChainType = wantSolana ? "solana" : "ethereum";
-    const onChain = linkedWallets.filter((w) => w.chainType === wantChainType);
-    // "privy-v2" is the newer embedded client type; both are Privy-custodied.
-    const embedded =
-      onChain.find(
-        (w) =>
-          w.walletClientType === "privy" || w.walletClientType === "privy-v2"
-      ) ?? onChain[0];
+    // ONE selector, shared with the launch path — see selectWallet.ts. This
+    // precedence was right here and inline, and the EVM launch path had its own
+    // `find(chainType === "ethereum")` that got it wrong.
+    //
+    // The display fallback stays: showing the user their connected MetaMask is
+    // not a lie. Choosing it as a SIGNER for an immutable on-chain identity is,
+    // which is why findEmbeddedWallet has no fallback of its own.
+    const embedded = findDisplayWallet(linkedWallets, wantChainType);
     if (!embedded) return null;
 
     // Attach a signer object if the SDK is holding one for this address.

@@ -15,6 +15,7 @@ import {
   EVM_LAUNCHPAD_CHAIN_ID,
   launchpadAddress,
 } from "@/lib/evm/launchpadConfig";
+import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 
 /**
  * Create a bonding-curve launch on Robinhood Chain (4663).
@@ -104,13 +105,22 @@ export function useEvmLaunch() {
           "The Robinhood launchpad contract is not deployed in this environment."
         );
       }
-      const from = linkedWallets.find((w) => w.chainType === "ethereum")?.address as
-        | `0x${string}`
-        | undefined;
+      // ⚠️ THE EMBEDDED WALLET, EXPLICITLY. NEVER `find(chainType === "ethereum")`.
+      // Privy orders linkedWallets MOST-RECENTLY-CONNECTED first, so that
+      // `find` returns whichever wallet was connected last — and the app
+      // invites the user to connect an external one from Settings → Wallet.
+      // SigmaBondingCurve pins `m.creator = msg.sender` at createLaunch and
+      // never again, so the wrong pick sends the 0.70% creator fee stream to a
+      // MetaMask address for the life of the token, immutably.
+      //
+      // No fallback: refusing is correct. A launch signed from a wallet the
+      // user does not think of as their Sigma wallet cannot be undone.
+      const embedded = findEmbeddedWallet(linkedWallets, "ethereum");
+      const from = embedded?.address as `0x${string}` | undefined;
       if (!from) {
         throw new EvmLaunchError(
           "NO_EVM_WALLET",
-          "No EVM wallet is linked to this account."
+          "No Sigma embedded EVM wallet is available. A connected external wallet cannot be used to launch — the creator fee address is set once, on chain, and cannot be changed."
         );
       }
 
