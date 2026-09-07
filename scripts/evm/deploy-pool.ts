@@ -54,7 +54,14 @@ async function main() {
   const token = arg("token") ?? "";
   const creator = arg("creator") ?? "";
   if (!/^0x[0-9a-fA-F]{40}$/.test(token)) die("--token must be the launched ERC-20's 0x address.");
-  if (!/^0x[0-9a-fA-F]{40}$/.test(creator)) die("--creator must be the creator's 0x address (it receives the 0.35% swap leg).");
+  if (!/^0x[0-9a-fA-F]{40}$/.test(creator)) {
+    die(
+      "--creator must be the creator's 0x address. PROVENANCE ONLY: the 0.35% " +
+        "swap leg is routed to whoever the MARKET names (Market.bigRed, else the " +
+        "creator), passed to the pool by migrate() — so a typo here cannot " +
+        "misroute fees, which it could when this flag was the fee recipient."
+    );
+  }
 
   const launchpad = process.env.NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM;
   if (!launchpad || !/^0x[0-9a-fA-F]{40}$/.test(launchpad)) {
@@ -73,7 +80,7 @@ async function main() {
   console.log(`  chain              ${robinhoodChain.name} (${robinhoodChain.id})`);
   console.log(`  token              ${token}`);
   console.log(`  launchpad          ${launchpad}`);
-  console.log(`  creator            ${creator}`);
+  console.log(`  creator            ${creator}  (provenance; the fee recipient comes from the market)`);
   console.log(`  treasury           ${treasury}`);
   console.log(`  swap fee           1.25%  (0.35 creator · 0.25 LP · 0.65 house)`);
   console.log(`  seed liquidity     LOCKED forever — no path burns the seed shares`);

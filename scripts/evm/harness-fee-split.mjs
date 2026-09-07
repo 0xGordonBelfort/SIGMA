@@ -50,7 +50,7 @@ const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
 const SEL = {
-  createLaunch: sel("createLaunch(string,string,address)"),
+  createLaunch: sel("createLaunch(string,string,uint16,uint256)"),
   buy: sel("buy(address,uint256)"),
   graduate: sel("graduate(address)"),
   claimable: sel("claimable(address)"),
@@ -58,18 +58,25 @@ const SEL = {
   graduationQuote: sel("graduationQuote()"),
 };
 
-/** ABI-encode createLaunch(string,string,address) — two dynamic, one static. */
-function encodeCreateLaunch(name, symbol, bigRed) {
+/** ABI-encode createLaunch(string,string,uint16,uint256) — two dynamic head
+ *  slots followed by two static ones, so the dynamic offsets start at 4*32. */
+function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
   const nameBytes = Buffer.from(name, "utf8");
   const symBytes = Buffer.from(symbol, "utf8");
-  const head = [encUint(96), "", encAddr(bigRed)]; // offsets patched below
-  const nameOff = 96;
-  const symOff = 96 + 32 + Math.ceil(nameBytes.length / 32) * 32;
-  head[0] = encUint(nameOff);
-  head[1] = encUint(symOff);
+  const HEAD = 4 * 32;
+  const nameOff = HEAD;
+  const symOff = HEAD + 32 + Math.ceil(nameBytes.length / 32) * 32;
   const enc = (b) =>
     encUint(b.length) + Buffer.concat([b, Buffer.alloc((32 - (b.length % 32)) % 32)]).toString("hex");
-  return SEL.createLaunch + head[0] + head[1] + head[2] + enc(nameBytes) + enc(symBytes);
+  return (
+    SEL.createLaunch +
+    encUint(nameOff) +
+    encUint(symOff) +
+    encUint(buybackBps) +
+    encUint(autoTriggerMcap) +
+    enc(nameBytes) +
+    enc(symBytes)
+  );
 }
 
 async function main() {
@@ -97,7 +104,8 @@ async function main() {
     encUint(initVirtualQuote) +
     encUint(10n ** 15n) + // minBuy 0.001
     encUint(0) +
-    encUint(0); // snipeTaxToLp = false -> tax to treasury, keeps this test's maths readable
+    encUint(0) + // snipeTaxToLp = false -> tax to treasury, keeps this test's maths readable
+    encAddr("0x0000000000000000000000000000000000000000"); // no Big Red factory
 
   console.log("\n── Deploying SigmaBondingCurve into a local EVM ──");
   const deploy = await vm.evm.runCall({
@@ -147,7 +155,9 @@ async function main() {
   const created = await call(
     DEPLOYER,
     curve,
-    encodeCreateLaunch("Harness", "HARN", "0x0000000000000000000000000000000000000000")
+    // No Big Red: the factory is address(0) in this harness, and asking for a
+    // vault would (correctly) revert.
+    encodeCreateLaunch("Harness", "HARN", 0, 0)
   );
   if (created.execResult.exceptionError) {
     console.error("createLaunch reverted:", created.execResult.exceptionError);

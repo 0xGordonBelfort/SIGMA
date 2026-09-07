@@ -573,7 +573,15 @@ export function LaunchCreateInline({
       const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
 
       setEvmStep("Deploying your market on Robinhood…");
-      const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase());
+      // Big Red rides along in the SAME transaction: the curve deploys the
+      // vault and pins Market.bigRed, so the creator's 0.70% leg is redirected
+      // from the first trade and keeps flowing after graduation (migrate hands
+      // the recipient to the pool). One wallet, one transaction.
+      const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase(), {
+        buybackBps: bigRedButton ? Math.round(revenuePctNum * 100) : 0,
+        // Manual only on this chain — see the refusal above.
+        autoTriggerMcapWei: 0n,
+      });
       setEvmStep("Recording your launch…");
       const saved = await fetch("/api/launchpad/evm/record", {
         method: "POST",
@@ -630,7 +638,14 @@ export function LaunchCreateInline({
       // picked here would vanish at submit and the creator would never be told.
       const unsupported: string[] = [];
       if (isPresale) unsupported.push("presale mode");
-      if (bigRedButton) unsupported.push("Big Red");
+      // Big Red IS supported on Robinhood now — the curve deploys the vault in
+      // the same transaction. Only the auto-trigger is not: its threshold is a
+      // market cap in ETH wei, and converting a USD target needs an ETH/USD
+      // rate this screen does not have. Refusing beats inventing a conversion,
+      // which is the fail-closed rule applied to a config value.
+      if (bigRedButton && bigRedMode === "TARGET_MCAP") {
+        unsupported.push("Big Red auto-trigger (use Manual on Robinhood)");
+      }
       if (cashback) unsupported.push("Cashback");
       if (agentEnabled) unsupported.push("Tokenized Agent");
       if (degen) unsupported.push("Degen Mode");

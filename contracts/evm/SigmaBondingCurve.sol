@@ -7,8 +7,22 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// The graduation target. Only `seed()` is needed here; the pool is deployed
 /// and owned separately, and the launchpad deliberately knows nothing else
 /// about it.
+/// Deploys Big Red vaults. Kept behind an interface so the vault's creation
+/// bytecode is NOT embedded here — inlining `new SigmaBigRed(...)` took this
+/// contract from 10.86 KB to 16.38 KB, and the curve is the thing every trade
+/// touches.
+interface ISigmaBigRedFactory {
+    function create(
+        address creator,
+        address token,
+        address curve,
+        uint16 buybackBps,
+        uint256 autoTriggerMarketCap
+    ) external returns (address);
+}
+
 interface ISigmaPool {
-    function seed() external;
+    function seed(address creatorLegRecipient) external;
     /// Read back to PROVE the seed took. See the note in migrate().
     function seeded() external view returns (bool);
 }
@@ -169,6 +183,11 @@ contract SigmaBondingCurve {
     ///         rather than being extracted. `false` routes it to the treasury.
     bool public immutable snipeTaxToLp;
 
+    /// @notice Deploys Big Red vaults on request. address(0) means Big Red is
+    ///         unavailable in this deployment, and asking for it reverts rather
+    ///         than silently creating a market without one.
+    address public immutable bigRedFactory;
+
     // ── Market (mirrors the Solana Market account, state.rs:44-77) ──────────
     struct Market {
         address token;
@@ -257,7 +276,8 @@ contract SigmaBondingCurve {
         uint256 initVirtualQuote_,
         uint256 minBuyQuote_,
         uint16 graduationFeeBps_,
-        bool snipeTaxToLp_
+        bool snipeTaxToLp_,
+        address bigRedFactory_
     ) {
         if (authority_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         if (initVirtualQuote_ == 0) revert MathError();
@@ -274,6 +294,7 @@ contract SigmaBondingCurve {
         minBuyQuote = minBuyQuote_;
         graduationFeeBps = graduationFeeBps_;
         snipeTaxToLp = snipeTaxToLp_;
+        bigRedFactory = bigRedFactory_;
     }
 
     // ── Curve math — the exact semantics of curve.rs ────────────────────────
@@ -338,14 +359,27 @@ contract SigmaBondingCurve {
     ///         to the vault (this contract), seed the curve, emit. CHARGES NO
     ///         CREATION FEE — like the Solana original, there is no fee
     ///         destination in this path at all.
-    /// @param bigRedVault_ Optional. address(0) = no Big Red; the creator is
-    ///        paid directly. Anything else receives the creator leg instead.
-    ///        Immutable for the life of the market, by design.
-    function createLaunch(string calldata name_, string calldata symbol_, address bigRedVault_)
-        external
-        nonReentrant
-        returns (address token)
-    {
+    /// @notice Create a market, optionally with a Big Red buyback vault attached.
+    ///
+    /// ⚠️ THE VAULT IS DEPLOYED HERE, IN THE SAME TRANSACTION. Taking a
+    /// pre-deployed ADDRESS instead made the feature unreachable in practice:
+    /// the only caller is a browser flow with one embedded wallet, so there was
+    /// no step at which a vault could have been deployed and its address passed
+    /// in, and every EVM market was created with address(0). Deploying it here
+    /// keeps the promise the create flow makes — one wallet, one transaction,
+    /// no second address to manage.
+    ///
+    /// @param bigRedBuybackBps Share of each firing spent on an outright
+    ///        buyback; the rest seeds liquidity. Pass 0 with a 0 trigger for no
+    ///        Big Red at all.
+    /// @param bigRedAutoTriggerMcap Market cap (in quote wei) at which anyone
+    ///        may fire once. 0 disables auto-firing; manual stays creator-only.
+    function createLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap
+    ) external nonReentrant returns (address token) {
         if (paused) revert Paused();
 
         SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
@@ -361,13 +395,25 @@ contract SigmaBondingCurve {
         m.realTokenReserves = CURVE_TOKENS;
         m.lpReservedTokens = LP_RESERVED_TOKENS;
         m.createdAt = uint64(block.timestamp);
-        m.bigRed = bigRedVault_;
+        // A vault is attached only when the creator actually asked for one.
+        // `bigRedBuybackBps > 0` is the request; a bare trigger with a zero
+        // split would deploy a vault that can only ever add liquidity, which is
+        // not what anyone means by "Big Red".
+        if (bigRedBuybackBps > 0) {
+            if (bigRedBuybackBps > BPS_DENOMINATOR) revert FeeTooHigh();
+            // Refuse rather than create a market that silently has no vault —
+            // the creator asked for one and would have no way to tell.
+            if (bigRedFactory == address(0)) revert ZeroAddress();
+            m.bigRed = ISigmaBigRedFactory(bigRedFactory).create(
+                msg.sender, token, address(this), bigRedBuybackBps, bigRedAutoTriggerMcap
+            );
+        }
 
         allMarkets.push(token);
         unchecked {
             launchCount += 1;
         }
-        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, bigRedVault_);
+        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, m.bigRed);
     }
 
     /// @notice Buy on the curve. Mirrors `buy` (lib.rs:202-367) including the
@@ -542,7 +588,11 @@ contract SigmaBondingCurve {
         // EOA, or the wrong contract — reverts the whole migration here rather
         // than stranding the entire raise, which the codesize check above
         // cannot catch on its own.
-        ISigmaPool(pool).seed();
+        // Hand over the creator-leg recipient with the assets. If the market
+        // has a Big Red vault, the redirect must survive graduation — the pool
+        // has no other way to learn it, and an operator flag was defeating an
+        // on-chain immutable with a CLI typo.
+        ISigmaPool(pool).seed(m.bigRed == address(0) ? m.creator : m.bigRed);
         // VERIFY, do not assume. A call to a contract with a payable fallback
         // and no matching selector SUCCEEDS and returns nothing — so the seed()
         // above is a silent no-op against a proxy, a Safe, or any address that

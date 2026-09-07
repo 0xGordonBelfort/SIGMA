@@ -100,6 +100,9 @@ async function main() {
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
   console.log(`  fee split          creator 70 / lp 20 / treasury 40 bps = 130 (enforced in the contract)`);
+  console.log(
+    `  Big Red factory    ${process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ?? "(unset — Big Red unavailable)"}`
+  );
 
   if (!EXECUTE) {
     console.log("\n  DRY RUN — nothing was sent. Re-run with --execute to deploy.\n");
@@ -130,6 +133,11 @@ async function main() {
       minBuyQuote,
       graduationFeeBps,
       snipeTaxToLp,
+      // Deploy SigmaBigRedFactory first and set this, or Big Red is
+      // unavailable and a creator asking for it gets a clean revert rather than
+      // a market that silently has no vault.
+      (process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ??
+        "0x0000000000000000000000000000000000000000") as `0x${string}`,
     ],
   });
   console.log(`  tx                 ${hash}`);

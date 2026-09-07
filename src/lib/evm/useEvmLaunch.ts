@@ -43,7 +43,8 @@ const LAUNCHPAD_ABI = [
     inputs: [
       { name: "name_", type: "string" },
       { name: "symbol_", type: "string" },
-      { name: "bigRedVault_", type: "address" },
+      { name: "bigRedBuybackBps", type: "uint16" },
+      { name: "bigRedAutoTriggerMcap", type: "uint256" },
     ],
     outputs: [{ name: "token", type: "address" }],
   },
@@ -59,9 +60,6 @@ const LAUNCHPAD_ABI = [
     ],
   },
 ] as const;
-
-/** Anchors the "no Big Red" case to one literal instead of scattering it. */
-const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
 export type EvmLaunchResult = {
   /** The deployed ERC-20's address — the market's identity on this chain. */
@@ -87,10 +85,14 @@ export function useEvmLaunch() {
     async (
       name: string,
       symbol: string,
-      /** Big Red vault to redirect the creator's fee leg into. Omit or pass the
-       *  zero address for a launch that pays the creator directly. The curve
-       *  fixes this at creation and never lets it change. */
-      bigRedVault: `0x${string}` = ZERO_ADDRESS
+      /** Big Red config. The curve DEPLOYS the vault in the same transaction
+       *  when buybackBps > 0 — there is no separate address to manage, which is
+       *  what made the feature unreachable when this took a pre-deployed one.
+       *  Both zero = no Big Red. */
+      bigRed: { buybackBps: number; autoTriggerMcapWei: bigint } = {
+        buybackBps: 0,
+        autoTriggerMcapWei: 0n,
+      }
     ): Promise<EvmLaunchResult> => {
       const launchpad = launchpadAddress();
       if (!launchpad) {
@@ -115,7 +117,7 @@ export function useEvmLaunch() {
       const data = encodeFunctionData({
         abi: LAUNCHPAD_ABI,
         functionName: "createLaunch",
-        args: [name, symbol, bigRedVault],
+        args: [name, symbol, bigRed.buybackBps, bigRed.autoTriggerMcapWei],
       });
 
       const txHash = await sendEvmEoaTransaction({

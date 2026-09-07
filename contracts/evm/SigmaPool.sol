@@ -83,8 +83,22 @@ contract SigmaPool {
     /// @notice The bonding curve that seeds this pool. Only it may call `seed`.
     address public immutable launchpad;
     address public immutable token;
+    /// @notice Provenance only — who launched this token. NOT the fee
+    ///         recipient; see creatorLegRecipient.
     address public immutable creator;
     address public immutable treasury;
+
+    /// @notice Who receives the 0.35% creator leg of every swap.
+    ///
+    /// ⚠️ SET BY THE LAUNCHPAD AT SEED, NOT BY THE DEPLOYER. The curve knows
+    /// whether the market has a Big Red vault attached (Market.bigRed), and
+    /// that redirect has to survive graduation — otherwise the buyback a
+    /// creator advertised silently stops at exactly the moment volume moves to
+    /// the AMM. Taking it from an operator CLI flag instead made the immutable
+    /// on-chain redirect defeatable by a typo, and permanently: creator was
+    /// immutable, seed() is one-shot and migrate() is one-shot, so a wrong
+    /// value could never be corrected.
+    address public creatorLegRecipient;
 
     bool public seeded;
     /// @notice Real reserves. Tracked rather than read from balanceOf so a
@@ -129,9 +143,14 @@ contract SigmaPool {
     /// @dev    The launchpad transfers the tokens and the ETH BEFORE calling
     ///         this, so the amounts are read from what actually arrived rather
     ///         than from arguments the caller could overstate.
-    function seed() external nonReentrant {
+    /// @param creatorLegRecipient_ Where the 0.35% creator leg goes. The
+    ///        launchpad passes Market.bigRed when a vault is attached, else the
+    ///        creator's own address.
+    function seed(address creatorLegRecipient_) external nonReentrant {
         if (msg.sender != launchpad) revert NotLaunchpad();
         if (seeded) revert AlreadySeeded();
+        if (creatorLegRecipient_ == address(0)) revert ZeroAmount();
+        creatorLegRecipient = creatorLegRecipient_;
         uint256 quote = address(this).balance;
         uint256 tokens = IERC20(token).balanceOf(address(this));
         if (quote == 0 || tokens == 0) revert ZeroAmount();
@@ -288,7 +307,7 @@ contract SigmaPool {
         uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;
         lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;
         uint256 houseCut = fee - creatorCut - lpCut;
-        claimable[creator] += creatorCut;
+        claimable[creatorLegRecipient] += creatorCut;
         claimable[treasury] += houseCut;
     }
 
