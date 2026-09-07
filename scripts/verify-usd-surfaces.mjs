@@ -208,6 +208,40 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   );
 }
 
+{
+  // ── DEPLOY SCRIPTS MUST NOT SEND WITHOUT --execute ──
+  // Every one of these writes an IMMUTABLE on-chain constant. A script that
+  // signs on a bare invocation turns a typo in an exploratory command into a
+  // permanent deployment.
+  console.log("\n── 9. Deploy scripts are dry by default ──");
+  for (const f of [
+    "scripts/evm/deploy-launchpad.ts",
+    "scripts/evm/deploy-pool.ts",
+    "scripts/evm/deploy-nft-collection.ts",
+  ]) {
+    const src = stripComments(read(f));
+    check(
+      /const EXECUTE = process\.argv\.includes\("--execute"\);/.test(src),
+      `${f}: reads an --execute flag`
+    );
+    check(/DRY RUN/.test(read(f)), `${f}: says so, rather than exiting silently`);
+    // The RETURN matters more than the message: printing "DRY RUN" and then
+    // signing anyway is the failure this check exists for.
+    check(
+      /if \(!EXECUTE\) \{[\s\S]{0,200}?return;/.test(src),
+      `${f}: and RETURNS on the dry path before any signing`
+    );
+  }
+  // The pool factory has to be visible before signing: a zero re-opens the fund
+  // trap migrateStalled exists to close, and an operator cannot check what the
+  // script does not print.
+  const dl = stripComments(read("scripts/evm/deploy-launchpad.ts"));
+  check(
+    /NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM/.test(dl) && /Pool factory/.test(read("scripts/evm/deploy-launchpad.ts")),
+    "deploy-launchpad echoes the pool factory, so an UNSET one is visible before signing"
+  );
+}
+
 console.log(
   failures === 0
     ? "\nUSD rule holds on every surface this branch touched.\n"

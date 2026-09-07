@@ -130,6 +130,15 @@ async function main() {
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
   console.log(`  fee split          creator 70 / lp 20 / treasury 40 bps = 130 (enforced in the contract)`);
+  // ⚠️ ECHOED BECAUSE A ZERO HERE IS NOT A DEGRADED FEATURE. Without a pool
+  // factory, migrateStalled reverts and the authority-only migrate() is once
+  // again the ONLY way the raise can ever leave the contract — the exact fund
+  // trap the fallback exists to close. It has to be visible before signing,
+  // like every other immutable on this screen.
+  const poolFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM;
+  console.log(
+    `  Pool factory       ${poolFactoryEnv ?? "⚠️  UNSET — migrateStalled disabled, the raise would have ONE authority-gated exit"}`
+  );
   console.log(
     `  Big Red factory    ${process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ?? "(unset — Big Red unavailable)"}`
   );
