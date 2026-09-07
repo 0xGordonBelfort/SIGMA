@@ -23,6 +23,7 @@
 // falling back to a stale or invented rate.
 
 import { NextResponse } from "next/server";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
@@ -30,7 +31,6 @@ import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
 export const dynamic = "force-dynamic";
 
-const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const MAX_LIMIT = 200;
 const DEFAULT_LIMIT = 50;
 /** Matches the on-chain mint init (src/lib/launchpad/aggregateSweep.ts:30). */
@@ -53,7 +53,7 @@ export async function GET(
   ctx: { params: Promise<{ mint: string }> }
 ) {
   const { mint } = await ctx.params;
-  if (!mint || !MINT_RE.test(mint)) {
+  if (!mint || !isValidMintParam(mint)) {
     // Terminal-board fixture mints fail base58 by design — answer the
     // no-trades shape (useTv2Tables' DEMO_MODE fallback fills the tab)
     // instead of 400-spamming the console on every poll.
@@ -82,7 +82,7 @@ export async function GET(
       });
     }
     return NextResponse.json(
-      { error: "BAD_MINT", message: "Path param must be a base58 mint." },
+      { error: "BAD_MINT", message: "Path param must be a base58 Solana mint or a 0x EVM address." },
       { status: 400 }
     );
   }

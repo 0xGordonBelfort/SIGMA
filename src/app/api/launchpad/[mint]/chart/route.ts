@@ -16,6 +16,7 @@
 // averaged out.
 
 import { NextResponse } from "next/server";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
@@ -53,7 +54,7 @@ export async function GET(
   ctx: { params: Promise<{ mint: string }> }
 ) {
   const { mint } = await ctx.params;
-  if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+  if (!mint || !isValidMintParam(mint)) {
     // Terminal-board fixture mints (…sigma suffixes) fail base58 BY DESIGN —
     // they're not on-chain keys, but every fixture surface still links here
     // and TV2 polls the endpoint. Answer them with the no-trades shape (the
@@ -74,7 +75,7 @@ export async function GET(
       });
     }
     return NextResponse.json(
-      { error: "BAD_MINT", message: "Path param must be a base58 mint." },
+      { error: "BAD_MINT", message: "Path param must be a base58 Solana mint or a 0x EVM address." },
       { status: 400 }
     );
   }

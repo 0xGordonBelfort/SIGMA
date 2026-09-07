@@ -25,6 +25,7 @@
 // These numbers reflect whatever cluster NEXT_PUBLIC_SOLANA_RPC_URL points at.
 
 import { NextResponse } from "next/server";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
@@ -34,7 +35,6 @@ import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
 
 export const dynamic = "force-dynamic";
 
-const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const CACHE_TTL_MS = 30_000;
 const TOP_N = 20;
 
@@ -84,7 +84,7 @@ export async function GET(
   ctx: { params: Promise<{ mint: string }> }
 ) {
   const { mint } = await ctx.params;
-  if (!mint || !MINT_RE.test(mint)) {
+  if (!mint || !isValidMintParam(mint)) {
     // Terminal-board fixture mints fail base58 by design (…sigma suffixes,
     // no on-chain key — new PublicKey(mint) below would throw anyway). The
     // empty-valid shape lets useTv2Tables' DEMO_MODE fallback own the table
@@ -98,7 +98,7 @@ export async function GET(
       } satisfies Payload);
     }
     return NextResponse.json(
-      { error: "BAD_MINT", message: "Path param must be a base58 mint." },
+      { error: "BAD_MINT", message: "Path param must be a base58 Solana mint or a 0x EVM address." },
       { status: 400 }
     );
   }

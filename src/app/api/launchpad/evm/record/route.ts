@@ -4,6 +4,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { CHAINS } from "@/lib/wallets/chains";
+import { launchpadAddress } from "@/lib/evm/launchpadConfig";
+import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 
 /**
  * POST /api/launchpad/evm/record — record a Robinhood launch that is ALREADY
@@ -25,6 +27,65 @@ import { CHAINS } from "@/lib/wallets/chains";
  * someone else's launch.
  */
 export const dynamic = "force-dynamic";
+
+const MARKETS_ABI = [
+  {
+    type: "function",
+    name: "markets",
+    stateMutability: "view",
+    inputs: [{ name: "", type: "address" }],
+    outputs: [
+      { name: "token", type: "address" },
+      { name: "creator", type: "address" },
+      { name: "virtualQuote", type: "uint256" },
+      { name: "virtualToken", type: "uint256" },
+      { name: "realQuoteReserves", type: "uint256" },
+      { name: "realTokenReserves", type: "uint256" },
+      { name: "lpReservedTokens", type: "uint256" },
+      { name: "lpFeeReserve", type: "uint256" },
+      { name: "protocolFeeReserve", type: "uint256" },
+      { name: "lpReservedQuote", type: "uint256" },
+      { name: "createdAt", type: "uint64" },
+      { name: "bigRed", type: "address" },
+      { name: "graduated", type: "bool" },
+      { name: "finalized", type: "bool" },
+      { name: "migrated", type: "bool" },
+    ],
+  },
+] as const;
+
+/**
+ * Ask the launchpad whether this market is real, and whose it is.
+ *
+ * Fails CLOSED: an unreachable RPC refuses the write rather than recording an
+ * unverified listing. The market is already on chain either way, so the cost of
+ * refusing is a retry; the cost of accepting is a squatted listing that looks
+ * official.
+ */
+async function verifyMarketOnChain(
+  contractAddress: string,
+  creatorAddress: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const launchpad = launchpadAddress();
+  if (!launchpad) return { ok: false, error: "LAUNCHPAD_NOT_CONFIGURED" };
+  try {
+    const { createPublicClient, http } = await import("viem");
+    const client = createPublicClient({ chain: robinhoodChain, transport: http() });
+    const m = await client.readContract({
+      address: launchpad,
+      abi: MARKETS_ABI,
+      functionName: "markets",
+      args: [contractAddress as `0x${string}`],
+    });
+    // The mapping returns a zero token for an address the launchpad never
+    // created — which is exactly the squatting case.
+    if (m[0].toLowerCase() !== contractAddress) return { ok: false, error: "NOT_A_SIGMA_MARKET" };
+    if (m[1].toLowerCase() !== creatorAddress) return { ok: false, error: "CREATOR_MISMATCH" };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "CHAIN_UNREACHABLE" };
+  }
+}
 
 const Body = z.object({
   chain: z.literal("robinhood"),
@@ -58,6 +119,18 @@ export async function POST(req: Request) {
   // value would insert a duplicate rather than conflict with an existing row.
   const contractAddress = body.contractAddress.toLowerCase();
   const creatorAddress = body.creatorAddress.toLowerCase();
+
+  // ── VERIFY ON CHAIN BEFORE RECORDING ──
+  // The client is not trusted to say what it deployed. Without this any
+  // authenticated user could POST an arbitrary address — someone else's token,
+  // or one that does not exist — and squat the listing, including its name,
+  // art and community room. The launchpad's own `markets` mapping is the
+  // authority: it returns a zero `token` for anything it did not create, and
+  // the creator it recorded is the wallet that actually paid for the launch.
+  const verified = await verifyMarketOnChain(contractAddress, creatorAddress);
+  if (!verified.ok) {
+    return NextResponse.json({ error: verified.error }, { status: 400 });
+  }
 
   const existing = await prisma.tokenLaunch.findFirst({
     where: { contractAddress },

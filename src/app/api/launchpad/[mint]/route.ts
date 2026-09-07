@@ -13,6 +13,7 @@
 //     not-found state, never a fixture fallback.
 
 import { NextResponse } from "next/server";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
@@ -54,13 +55,13 @@ export async function GET(
   // Q-cards, dock tickets, ?v2= resolvers). Behind the seam they answer
   // the fixture row; a REAL mint is never contaminated (the pools only
   // hold branded fixture mints, and off-flag this resolves nothing).
-  if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
+  if (!mint || !isValidMintParam(mint)) {
     if (mint && isFixtureMint(mint)) {
       const fixture = resolveFixtureLaunch(mint);
       if (fixture) return NextResponse.json({ launch: fixture });
     }
     return NextResponse.json(
-      { error: "BAD_MINT", message: "Path param must be a base58 mint." },
+      { error: "BAD_MINT", message: "Path param must be a base58 Solana mint or a 0x EVM address." },
       { status: 400 }
     );
   }
