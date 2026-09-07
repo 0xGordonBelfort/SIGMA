@@ -160,7 +160,11 @@ async function main() {
   // exercised at a realistic price — the tax would eat 99% of every buy.
   const blockAt = (timestamp) => ({
     header: {
-      number: 1n,
+      // ⚠️ A REAL BLOCK NUMBER, DERIVED FROM THE TIMESTAMP.
+      // This was the literal 1n, so every call in the run was 'the same
+      // block' — which would have made SigmaPool's pre-block depth
+      // snapshot untestable, and any same-block reasoning meaningless.
+      number: BigInt(timestamp) + 1n,
       cliqueSigner: () => Address.zero(),
       coinbase: Address.zero(),
       timestamp: BigInt(timestamp),

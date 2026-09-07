@@ -13,6 +13,7 @@ interface ISigmaPoolFull {
     function token() external view returns (address);
     function launchpad() external view returns (address);
     function reserveQuote() external view returns (uint256);
+    function reserveQuotePrevBlock() external view returns (uint256);
     function reserveToken() external view returns (uint256);
     function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
@@ -259,7 +260,23 @@ contract SigmaBigRed {
         view
         returns (uint256 budget, uint256 minAutoFire)
     {
-        uint256 depth = ISigmaPoolFull(p).reserveQuote();
+        // ⚠️ THE SMALLER OF SPOT AND PRE-BLOCK DEPTH.
+        // MAX_FIRE_BPS_OF_DEPTH is this file's declared MEV bound, and it is
+        // only a bound if the denominator is honest. Spot reserveQuote is not:
+        // fire(true, ...) is permissionless, so an attacker can pump the price,
+        // add flash-loaned JIT liquidity until 0.5% of the inflated depth
+        // exceeds the vault's ENTIRE balance, fire, take the other side as the
+        // majority LP, and unwind — all in one transaction. The cap that makes
+        // a sandwich unprofitable disappears the moment its denominator can be
+        // inflated by the same caller.
+        //
+        // reserveQuotePrevBlock() cannot be moved by anything inside this
+        // block, so the JIT leg raises spot without raising the bound, and the
+        // min() keeps the honest, smaller figure. Draining depth instead only
+        // SHRINKS the cap, which is already safe — but min() covers it anyway.
+        uint256 spotDepth = ISigmaPoolFull(p).reserveQuote();
+        uint256 prevDepth = ISigmaPoolFull(p).reserveQuotePrevBlock();
+        uint256 depth = spotDepth < prevDepth ? spotDepth : prevDepth;
         uint256 depthCap = (depth * MAX_FIRE_BPS_OF_DEPTH) / BPS_DENOMINATOR;
         budget = address(this).balance;
         // A zero depthCap (no pool depth yet) clamps the budget to zero, which

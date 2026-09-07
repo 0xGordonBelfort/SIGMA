@@ -116,6 +116,24 @@ contract SigmaPool {
     uint256 public reserveToken;
 
     uint256 public totalShares;
+
+    /// @notice `reserveQuote` as it stood at the END of the previous block, for
+    ///         any caller that must not be fooled by same-block depth.
+    ///
+    /// ⚠️ SPOT DEPTH IS CALLER-INFLATABLE AND SigmaBigRed's MEV BOUND DEPENDS ON IT.
+    /// MAX_FIRE_BPS_OF_DEPTH caps a permissionless Big Red firing at 0.5% of
+    /// pool depth, which is only a bound if depth is honest. It is a spot
+    /// reserve, so an attacker can add JIT liquidity in the SAME transaction to
+    /// raise it arbitrarily: pump the price, add flash-loaned liquidity until
+    /// 0.5% of the inflated depth exceeds the vault's whole balance, fire, take
+    /// the other side as the majority LP, unwind. The size cap is what makes a
+    /// sandwich unprofitable, and inflating the denominator removes it.
+    ///
+    /// A snapshot cannot be manipulated by anything inside one block: the first
+    /// mutating call of a block records the reserve as it was BEFORE that
+    /// block's changes, and later calls in the same block do not move it.
+    uint256 private _prevBlockReserveQuote;
+    uint256 private _lastTouchBlock;
     mapping(address => uint256) public shares;
     /// @notice Shares minted for the seed and BURNED — counted in totalShares
     ///         so later LPs dilute correctly, but credited to no address, so no
@@ -205,6 +223,7 @@ contract SigmaPool {
         external
         nonReentrant
     {
+        _touch();
         if (msg.sender != launchpad) revert NotLaunchpad();
         if (seeded) revert AlreadySeeded();
         if (creatorLegRecipient_ == address(0)) revert ZeroAmount();
@@ -277,6 +296,7 @@ contract SigmaPool {
 
     /// @notice Buy tokens with ETH.
     function swapQuoteForToken(uint256 minTokensOut) external payable nonReentrant returns (uint256 out) {
+        _touch();
         if (!seeded) revert NotSeeded();
         if (msg.value == 0) revert ZeroAmount();
 
@@ -299,6 +319,7 @@ contract SigmaPool {
 
     /// @notice Sell tokens for ETH.
     function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut) external nonReentrant returns (uint256 out) {
+        _touch();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0) revert ZeroAmount();
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
@@ -344,6 +365,7 @@ contract SigmaPool {
     }
 
     function addLiquidity(uint256 tokensIn, uint256 minShares) external payable nonReentrant returns (uint256 minted) {
+        _touch();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0 || msg.value == 0) revert ZeroAmount();
 
@@ -383,6 +405,7 @@ contract SigmaPool {
         nonReentrant
         returns (uint256 quoteOut, uint256 tokensOut)
     {
+        _touch();
         if (shareAmount == 0) revert ZeroAmount();
         if (shares[msg.sender] < shareAmount) revert InsufficientShares();
 
@@ -476,6 +499,16 @@ contract SigmaPool {
         emit Skimmed(surplusQuote, surplusToken);
     }
 
+    /// @notice Depth as of the end of the previous block.
+    /// @dev    If nothing has mutated the pool in THIS block, the live reserve
+    ///         already IS last block's value — returning the stored snapshot
+    ///         unconditionally would freeze a quiet pool at whatever it held the
+    ///         last time anyone traded, and a Big Red vault could then never
+    ///         fire against it.
+    function reserveQuotePrevBlock() public view returns (uint256) {
+        return block.number == _lastTouchBlock ? _prevBlockReserveQuote : reserveQuote;
+    }
+
     /* ── Views ─────────────────────────────────────────────────────────── */
 
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256 out, uint256 fee) {
@@ -504,6 +537,16 @@ contract SigmaPool {
         claimable[creatorLegRecipient] += creatorCut;
         claimable[treasury] += houseCut;
         totalClaimable += creatorCut + houseCut;
+    }
+
+    /// @dev Record the pre-block reserve on the FIRST mutating call of a block.
+    ///      Called before any reserve write, so the snapshot is the value as of
+    ///      the end of the previous block.
+    function _touch() private {
+        if (block.number != _lastTouchBlock) {
+            _prevBlockReserveQuote = reserveQuote;
+            _lastTouchBlock = block.number;
+        }
     }
 
     function _send(address to, uint256 amount) private {

@@ -68,6 +68,9 @@ const SEL = {
   transfer: sel("transfer(address,uint256)"),
   removeLiqToCreator: sel("removeLiquidityToCreator(uint256,uint256,uint256)"),
   shares: sel("shares(address)"),
+  approve: sel("approve(address,uint256)"),
+  addLiquidity: sel("addLiquidity(uint256,uint256)"),
+  reserveQuotePrev: sel("reserveQuotePrevBlock()"),
 };
 
 // Custom errors revert with the 4-byte selector of their signature. Comparing
@@ -120,7 +123,11 @@ async function main() {
 
   const blockAt = (timestamp) => ({
     header: {
-      number: 1n,
+      // ⚠️ A REAL BLOCK NUMBER, DERIVED FROM THE TIMESTAMP.
+      // This was the literal 1n, so every call in the run was 'the same
+      // block' — which would have made SigmaPool's pre-block depth
+      // snapshot untestable, and any same-block reasoning meaningless.
+      number: BigInt(timestamp) + 1n,
       cliqueSigner: () => Address.zero(),
       coinbase: Address.zero(),
       timestamp: BigInt(timestamp),
@@ -132,7 +139,12 @@ async function main() {
     },
   });
 
-  const call = (from, to, dataHex, value = 0n, timestamp = 100) =>
+  // A clock the run advances, so operations sit in DIFFERENT blocks the way
+  // they do on chain. Everything used to run at t=100 — one block — which made
+  // SigmaPool's pre-block depth snapshot read as zero and, more importantly,
+  // meant no same-block reasoning could be tested at all.
+  let NOW = 100;
+  const call = (from, to, dataHex, value = 0n, timestamp = NOW) =>
     vm.evm.runCall({
       caller: from,
       to,
@@ -301,6 +313,11 @@ async function main() {
     );
   }
 
+  // The pool was seeded in the block above. Advance: a vault firing in the same
+  // block as the seed has no pre-block depth to measure against, and correctly
+  // refuses.
+  NOW += 12;
+
   const setP = await call(CREATOR, vault, SEL.setPool + encAddr(pool.toString()));
   check(!setP.execResult.exceptionError, "and accepts the pool migrate actually seeded", revertName(setP));
 
@@ -405,6 +422,66 @@ async function main() {
   const again = await call(STRANGER, vault, SEL.fire + encUint(1) + encUint(0));
   check(revertName(again) === "AutoAlreadyFired", "a second auto-firing is refused", `got ${revertName(again) ?? "SUCCESS"}`);
   check(!(await readBool(vault, SEL.canAutoFire)), "and canAutoFire() reports the spent latch");
+
+  console.log("\n── 3a. Same-block JIT liquidity cannot inflate the MEV bound ──");
+  {
+    NOW += 12; // a fresh block, so nothing has touched the pool in it yet
+    const honestDepth = await readUint(pool, SEL.reserveQuote);
+    check(
+      (await readUint(pool, SEL.reserveQuotePrev)) === honestDepth,
+      "in an untouched block, pre-block depth IS the live reserve — a quiet pool is not frozen"
+    );
+
+    // The attack, compressed into one block: inflate depth so that 0.5% of it
+    // exceeds the vault's entire balance, then fire. On chain this is one
+    // transaction with a flash loan; the defence keys on the BLOCK, so a
+    // same-block sequence tests exactly what it protects.
+    const VAULT_FUNDS = 10n ** 18n * 2n; // 2 ETH, far above 0.5% of honest depth
+    await setBalance(vault, VAULT_FUNDS);
+    const cap = (honestDepth * 50n) / 10_000n;
+    check(VAULT_FUNDS > cap * 4n, `the vault holds far more than the honest cap (${VAULT_FUNDS} vs ${cap})`);
+
+    const buyerTokens = await readUint(
+      Address.fromString(token),
+      SEL.balanceOf + encAddr(BUYER.toString())
+    );
+    await call(BUYER, Address.fromString(token), SEL.approve + encAddr(pool.toString()) + encUint(buyerTokens));
+    const jit = await call(
+      BUYER,
+      pool,
+      SEL.addLiquidity + encUint(buyerTokens) + encUint(1),
+      // addLiquidity mints min(byQuote, byToken) and takes only the matching
+      // side, so the achievable inflation here is bounded by the tokens this
+      // buyer happens to hold. On chain a flash loan removes that bound
+      // entirely — the ratio below is a floor on the attack, not a ceiling.
+      10n ** 18n * 4000n
+    );
+    check(!jit.execResult.exceptionError, "a large JIT liquidity add lands in this block", revertName(jit));
+    const inflated = await readUint(pool, SEL.reserveQuote);
+    check(
+      inflated > honestDepth * 2n,
+      `spot depth is inflated ${inflated / honestDepth}x (${honestDepth} -> ${inflated})`
+    );
+    check(
+      (await readUint(pool, SEL.reserveQuotePrev)) === honestDepth,
+      "but PRE-BLOCK depth is unmoved — nothing in this block can raise it"
+    );
+
+    const firedBefore = await readUint(vault, SEL.totalFired);
+    const atk = await call(CREATOR, vault, SEL.fire + encUint(0) + encUint(0));
+    check(!atk.execResult.exceptionError, "the firing still goes through", revertName(atk));
+    const spent = (await readUint(vault, SEL.totalFired)) - firedBefore;
+    const inflatedCap = (inflated * 50n) / 10_000n;
+    check(
+      spent <= cap,
+      `and spends at most 0.5% of HONEST depth (${spent} <= ${cap})`,
+      `spent ${spent}, honest cap ${cap}, inflated cap ${inflatedCap}`
+    );
+    check(
+      inflatedCap > cap * 2n && inflatedCap > spent * 2n,
+      `the inflated cap would have allowed ${inflatedCap} — ${inflatedCap / cap}x the honest one`
+    );
+  }
 
   console.log("\n── 3b. A donation to the pool has an exit, and no influence ──");
   {

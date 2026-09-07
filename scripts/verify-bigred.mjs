@@ -60,6 +60,27 @@ check(
 
 console.log("\n── C2. The safety rails that were dropped once ──");
 check(/MAX_FIRE_BPS_OF_DEPTH/.test(bigRed), "the depth clamp constant exists");
+// ⚠️ AND ITS DENOMINATOR MUST BE HONEST. A cap of 0.5% of depth is only a bound
+// while depth cannot be inflated by the caller — and spot reserveQuote can be,
+// with same-transaction JIT liquidity, until 0.5% of it exceeds the vault's
+// whole balance.
+check(
+  /uint256 spotDepth = ISigmaPoolFull\(p\)\.reserveQuote\(\);/.test(bigRed) &&
+    /uint256 prevDepth = ISigmaPoolFull\(p\)\.reserveQuotePrevBlock\(\);/.test(bigRed) &&
+    /uint256 depth = spotDepth < prevDepth \? spotDepth : prevDepth;/.test(bigRed),
+  "and it is measured against the SMALLER of spot and pre-block depth"
+);
+{
+  const poolSrc2 = strip(read("contracts/evm/SigmaPool.sol"));
+  check(
+    /function reserveQuotePrevBlock\(\) public view returns \(uint256\) \{[\s\S]{0,220}?block\.number == _lastTouchBlock \? _prevBlockReserveQuote : reserveQuote;/.test(poolSrc2),
+    "the pool exposes pre-block depth, and a quiet block reports the live reserve"
+  );
+  check(
+    (poolSrc2.match(/_touch\(\);/g) ?? []).length === 5,
+    "and every mutating entrypoint snapshots before it writes (seed, both swaps, add, remove)"
+  );
+}
 check(
   /depthCap[\s\S]{0,200}?if \(budget > depthCap\) budget = depthCap;/.test(bigRed),
   "and fire() actually clamps the budget to it"
