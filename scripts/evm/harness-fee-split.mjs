@@ -363,10 +363,26 @@ async function main() {
   // Robinhood has NO cliff. Asserting its absence matters as much as asserting
   // the Solana one's presence — a cliff quoted on a chain whose pool charges one
   // flat rate is a number the contract will not honour.
-  const evmPool = fs.readFileSync(path.join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8");
+  const evmPool = fs
+    .readFileSync(path.join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // Read the pool's ACTUAL fee constants. Grepping for three words proved only
+  // that nobody used the word "cliff" — a second tier under any other name
+  // would have passed.
+  const pc = (n) => Number(evmPool.match(new RegExp(`uint16 public constant ${n} = (\\d+)`))?.[1]);
+  check(pc("SWAP_FEE_BPS") === 125, `Robinhood pool charges 1.25% (${pc("SWAP_FEE_BPS")} bps)`);
   check(
-    !/large_?cap|LARGE_FEE|cliff/i.test(evmPool.replace(/\/\/[^\n]*/g, "")),
-    "the Robinhood pool has no cliff tier — one flat 1.25% at every size"
+    pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("HOUSE_FEE_BPS") === pc("SWAP_FEE_BPS"),
+    "and its legs sum to that total"
+  );
+  check(
+    (evmPool.match(/uint16 public constant \w*FEE_BPS/g) ?? []).length === 4,
+    "there is exactly ONE fee schedule in the pool — no second tier under any name",
+    `found: ${JSON.stringify(evmPool.match(/uint16 public constant \w*FEE_BPS/g))}`
+  );
+  check(
+    !/marketCap|largeCap|reserveQuote \* [^;]*supply/i.test(evmPool),
+    "and the pool never computes a market cap, so it cannot tier on one"
   );
 
   console.log(

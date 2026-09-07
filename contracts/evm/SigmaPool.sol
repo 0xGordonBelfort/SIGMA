@@ -142,6 +142,14 @@ contract SigmaPool {
 
     constructor(address launchpad_, address token_, address creator_, address treasury_) {
         if (CREATOR_FEE_BPS + LP_FEE_BPS + HOUSE_FEE_BPS != SWAP_FEE_BPS) revert FeeSplitMismatch();
+        // All four are immutable, and seed() now routes the pre-seed donation
+        // excess to `treasury` as well — a zero there would burn it on top of
+        // every house fee. Deploy-time validation is the only chance to catch
+        // a mistyped or omitted address.
+        if (
+            launchpad_ == address(0) || token_ == address(0) ||
+            creator_ == address(0) || treasury_ == address(0)
+        ) revert ZeroAmount();
         launchpad = launchpad_;
         token = token_;
         creator = creator_;
@@ -150,8 +158,10 @@ contract SigmaPool {
 
     /// @notice Receive the graduation seed. One-shot, launchpad-only.
     /// @dev    The launchpad transfers the tokens and the ETH BEFORE calling
-    ///         this, so the amounts are read from what actually arrived rather
-    ///         than from arguments the caller could overstate.
+    ///         this, and then tells us HOW MUCH it sent. Reading the balance
+    ///         instead — which this used to do, and which the sentence here
+    ///         used to describe — let anyone set the opening price by donating
+    ///         to the address first. The balance is now only a floor.
     /// @param expectedQuote  Quote the launchpad actually sent.
     /// @param expectedTokens Tokens the launchpad actually sent.
     /// @param creatorLegRecipient_ Where the 0.35% creator leg goes. The

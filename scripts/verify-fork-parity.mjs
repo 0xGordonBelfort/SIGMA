@@ -39,7 +39,9 @@ function accountStructFields(src, name) {
   const re = new RegExp(`pub struct ${name}\\s*\\{([\\s\\S]*?)\\n\\}`, "m");
   const body = src.match(re)?.[1];
   if (!body) return null;
-  return [...body.matchAll(/^\s*pub\s+([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
+  // `pub?` — a PRIVATE field inserted mid-struct shifts every byte after it and
+  // was invisible to this check, which only looked for `pub`.
+  return [...body.matchAll(/^\s*(?:pub\s+)?([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
 }
 
 /** Field names of an Accounts context, in declaration order — the ORDINALS. */
@@ -55,6 +57,10 @@ const forkState = read(`${FORK}/state.rs`);
 const mainLib = read(`${MAIN}/lib.rs`);
 const forkLib = read(`${FORK}/lib.rs`);
 const mainConsts = read(`${MAIN}/constants.rs`);
+/** The single client both programs share. Its key ORDER is the thing the
+ *  program structs must match — checking a struct against itself proves
+ *  nothing. */
+const clientSrc = read("src/lib/solana/programs.ts");
 const forkConsts = read(`${FORK}/constants.rs`);
 
 console.log("\n── 1. Account LAYOUTS must be PREFIX-COMPATIBLE (one shared decoder) ──");
@@ -121,11 +127,22 @@ for (const ctx of ["Buy", "Sell"]) {
   // The ORDINAL, which this section's own comment says is what matters and
   // which it did not previously check. bigRedVaultKeys() splices the slot at a
   // fixed position; if the struct puts it elsewhere, every fork tx mis-aligns.
-  const expectedIdx = ctx === "Buy" ? b.indexOf("contribution") + 1 : b.indexOf("creator") + 1;
+  // Derived from the CLIENT, not restated from the program. Deriving it from
+  // the program made the check compare the struct against itself, which is true
+  // however the client actually orders its keys.
+  const builder = clientSrc.match(
+    new RegExp(`export function build${ctx}Instruction[\\s\\S]*?keys: \\[([\\s\\S]*?)\\n    \\],`)
+  )?.[1];
+  const clientSlots = builder
+    ? [...builder.matchAll(/pubkey: (?:args\.)?(\w+)|\.\.\.(bigRedVaultKeys)/g)].map(
+        (m) => m[1] ?? "big_red_vault"
+      )
+    : null;
+  const clientIdx = clientSlots ? clientSlots.indexOf("big_red_vault") : -1;
   check(
-    b.indexOf("big_red_vault") === expectedIdx,
-    `${ctx}: big_red_vault sits at the ordinal the client emits`,
-    `at ${b.indexOf("big_red_vault")}, expected ${expectedIdx} — ${JSON.stringify(b)}`
+    clientSlots !== null && b.indexOf("big_red_vault") === clientIdx,
+    `${ctx}: big_red_vault's ordinal matches the CLIENT's key list`,
+    `program ${b.indexOf("big_red_vault")} vs client ${clientIdx} — ${JSON.stringify(clientSlots)}`
   );
 }
 
@@ -215,7 +232,9 @@ for (const [name, libRaw, constsRaw] of [
   );
   // The stall period must be a real duration, not a token value that happens
   // to parse — a 1-second window would pass every check above.
-  const secs = constsRaw.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1] ?? "";
+  // From the STRIPPED source: read raw, a commented-out constant could supply
+  // the value while the live one said something else.
+  const secs = consts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1] ?? "";
   const days = Function(`"use strict";return (${secs})`)() / 86400;
   check(days >= 30, `${name}: the stall window is a real one (${days} days)`);
 }
@@ -242,10 +261,21 @@ check(
   /m\.lp_fee_reserve\s*=\s*m\.lp_fee_reserve\.checked_add/.test(forkLib),
   "fork accrues lp_fee_reserve on trade"
 );
-check(
-  /m\.lp_fee_reserve\s*=\s*0;/.test(forkLib) && /accrued_lp/.test(forkLib),
-  "fork graduate() folds it into the pool seed and zeroes it"
-);
+// SCOPED TO graduate(). `m.lp_fee_reserve = 0;` also appears in create_launch's
+// initialisation, so the file-wide version passed on a fork whose graduate()
+// never touched the reserve at all.
+{
+  const grad = fnBody(stripRust(forkLib), "graduate");
+  check(
+    !!grad && /accrued_lp/.test(grad) && /m\.lp_fee_reserve = 0;/.test(grad),
+    "fork graduate() ITSELF folds the reserve into the seed and zeroes it"
+  );
+  const gradMain = fnBody(stripRust(mainLib), "graduate");
+  check(
+    !!gradMain && /accrued_lp/.test(gradMain) && /m\.lp_fee_reserve = 0;/.test(gradMain),
+    "main graduate() does the same"
+  );
+}
 
 console.log(
   failures === 0

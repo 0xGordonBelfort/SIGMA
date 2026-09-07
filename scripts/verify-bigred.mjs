@@ -112,8 +112,16 @@ check(
 );
 check(
   /reserveQuote = quote;[\s\S]{0,80}?reserveToken = tokens;/.test(pool) &&
-    /uint256 quote = expectedQuote;/.test(pool),
-  "reserves come from those arguments, not from the contract's balance"
+    /uint256 quote = expectedQuote;/.test(pool) &&
+    // The TOKEN side too. Checking only the quote side left the other half of
+    // the donation vector — a token transfer moves the opening ratio just as an
+    // ETH one does, in the opposite direction.
+    /uint256 tokens = expectedTokens;/.test(pool),
+  "BOTH reserves come from those arguments, not from the contract's balance"
+);
+check(
+  /tokenBal < expectedTokens/.test(pool),
+  "and the token balance is checked as a floor, so an under-delivery fails loudly"
 );
 check(/lockedShares = minted;/.test(pool) && !/shares\[address\(this\)\]/.test(pool),
   "seed shares are BURNED — counted in totalShares, credited to no address");

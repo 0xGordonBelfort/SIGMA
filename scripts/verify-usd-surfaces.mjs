@@ -44,6 +44,12 @@ const USER_FACING = [
   "src/app/api/treasury/summary/route.ts",
   "src/app/api/launchpad/chains/route.ts",
   "src/app/api/mint/chains/route.ts",
+  // The list omitted every price WRITER this branch added — and a writer that
+  // puts a native figure in a USD column is the same defect as a component
+  // that renders one, arriving one step earlier.
+  "src/lib/evm/indexMarkets.ts",
+  "src/lib/treasury/report.ts",
+  "src/app/api/terminal/board/route.ts",
 ];
 
 console.log("\n── 1. No raw native AMOUNT is rendered ──");

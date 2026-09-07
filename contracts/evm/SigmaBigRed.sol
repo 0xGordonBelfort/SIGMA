@@ -291,8 +291,13 @@ contract SigmaBigRed {
                 ISigmaPoolFull(p).addLiquidity{value: toLiquidity}(held, 1);
                 IERC20(token).approve(p, 0);
                 // addLiquidity refunds whatever it could not pair, so the real
-                // outlay is the difference, not the amount offered.
-                spent += before - address(this).balance;
+                // outlay is the difference, not the amount offered — and that
+                // difference is what the event reports too. Emitting the
+                // OFFERED amount overstated every firing where the pool's ratio
+                // could not absorb it all.
+                uint256 actuallyAdded = before - address(this).balance;
+                spent += actuallyAdded;
+                toLiquidity = actuallyAdded;
             } else {
                 toLiquidity = 0;
             }

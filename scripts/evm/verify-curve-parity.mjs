@@ -222,15 +222,29 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   const solGraduate = fs
     .readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol"), "utf8")
     .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // Extract graduate()'s ACTUAL lpQuote expression and compare its TERMS, so a
+  // third term fails instead of being swallowed by an `||` fallback that
+  // matched a prefix of the same line.
+  const lpQuoteExpr = solGraduate.match(/uint256 lpQuote = ([^;]+);/)?.[1]?.replace(/\s+/g, " ").trim();
   ok(
-    /uint256 lpQuote = raised - gradFee \+ heldProtocol;|uint256 lpQuote = raised - gradFee \+ m\.lpFeeReserve;/.test(
-      solGraduate
-    ) || /lpQuote\s*=\s*raised\s*-\s*gradFee/.test(solGraduate),
-    "Solidity: lpQuote is derived from the raise and the accrued reserve only"
+    lpQuoteExpr === "raised - gradFee + m.lpFeeReserve" ||
+      lpQuoteExpr === "raised - gradFee + heldLp",
+    "Solidity: lpQuote = raise - graduationFee + accrued LP reserve, and nothing else",
+    `found: ${lpQuoteExpr ?? "(no lpQuote assignment)"}`
+  );
+  // The donation guard belongs to the POOL, not the curve — this previously
+  // grepped the curve for a pool variable, so it could never fail whatever
+  // either contract did.
+  const poolSrc = fs
+    .readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaPool.sol"), "utf8")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  ok(
+    /uint256 quote = expectedQuote;/.test(poolSrc) && /uint256 tokens = expectedTokens;/.test(poolSrc),
+    "Solidity: the pool's seed reserves come from the launchpad's arguments"
   );
   ok(
-    !/receive\(\)[\s\S]{0,200}?reserveQuote\s*\+=/.test(solGraduate),
-    "Solidity: a plain transfer to the curve cannot become seed liquidity"
+    !/reserveQuote = address\(this\)\.balance|reserveToken = IERC20\(token\)\.balanceOf/.test(poolSrc),
+    "Solidity: and NOT from its own balance, so a donation cannot set the price"
   );
 }
 

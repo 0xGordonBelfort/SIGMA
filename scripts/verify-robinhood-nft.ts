@@ -147,7 +147,11 @@ check(
   /imageUrl is required/.test(metaSrc) && /bannerUrl is required/.test(metaSrc),
   "the Solana token route rejects a launch with no graphic or no banner"
 );
-const evmRecord = read("src/app/api/launchpad/evm/record/route.ts");
+// Comments stripped: a note ABOUT an ownership check is not an ownership check,
+// and §7's assertions previously matched either.
+const evmRecord = read("src/app/api/launchpad/evm/record/route.ts")
+  .replace(/\/\*[\s\S]*?\*\//g, "")
+  .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 check(
   /imageUrl: z\.string\(\)\.url\(\)/.test(evmRecord) &&
     /bannerUrl: z\.string\(\)\.url\(\)/.test(evmRecord),
