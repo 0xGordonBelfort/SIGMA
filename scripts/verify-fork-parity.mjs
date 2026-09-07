@@ -37,7 +37,7 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
  *  searched for could no longer be contradicted. Six copies had also drifted:
  *  some carried the `https://` guard, some did not, one gate stripped its
  *  Robinhood source and not its Solana one. */
-const stripSol = stripComments;
+const stripSol = (src) => stripComments(src, ".sol");
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -182,7 +182,8 @@ console.log("\n── 4. The LP reserve must have an exit that is NOT graduation
 // staleness against. Shipping the field without the sweep, or the sweep without
 // the field, is the half-fix this check exists to prevent.
 /** Rust comments follow the same lexical rules that matter here. */
-const stripRust = stripComments;
+/** Rust: `'` is a lifetime or char literal, never a multi-line string. */
+const stripRust = (src) => stripComments(src, ".rs");
 
 /** The body of one `pub fn`, so a check about the sweep cannot be satisfied by
  *  a line belonging to `buy`. */

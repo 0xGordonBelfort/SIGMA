@@ -337,7 +337,8 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   // so a third term added to the real seed would have passed. Assert against
   // the actual graduate() bodies instead.
   const rustGraduate = stripComments(
-    fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8")
+    fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8"),
+    ".rs"
   );
   ok(
     /let lp_sol = raised\s*\n?\s*\.checked_sub\(grad_fee\)[\s\S]{0,120}?\.checked_add\(accrued_lp\)/.test(

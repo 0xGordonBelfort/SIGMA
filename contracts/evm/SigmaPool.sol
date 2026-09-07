@@ -212,7 +212,26 @@ contract SigmaPool {
         if (expectedQuote == 0 || expectedTokens == 0) revert ZeroAmount();
         uint256 quoteBal = address(this).balance;
         uint256 tokenBal = IERC20(token).balanceOf(address(this));
-        if (quoteBal < expectedQuote || tokenBal < expectedTokens) revert ZeroAmount();
+        // ⚠️ WHAT IS ALREADY OWED IS NOT PART OF THE SEED, AND NOT SURPLUS.
+        // skim() is permissionless and has no `seeded` gate — deliberately, so a
+        // donation sent before migration still has an exit. That means a
+        // donation can ALREADY have been credited to claimable[treasury] by the
+        // time this runs, while still sitting in this contract's balance. The
+        // floor below used to compare the raw balance against expectedQuote, and
+        // the excess below used to be `quoteBal - expectedQuote` — so the same
+        // wei was credited twice, once by skim and once here.
+        //
+        // The result was insolvency, not merely double-counting: claimable would
+        // exceed the balance, claim() sends the full amount in one _send and
+        // would revert TransferFailed with no partial-claim path, and once the
+        // treasury did drain, every later removeLiquidity or large sell would
+        // revert too. Subtracting the open claims is what keeps
+        // `balance >= reserveQuote + totalClaimable` true from the first block.
+        uint256 owedQuote = totalClaimable;
+        uint256 owedToken = totalClaimableToken;
+        if (quoteBal < expectedQuote + owedQuote || tokenBal < expectedTokens + owedToken) {
+            revert ZeroAmount();
+        }
 
         uint256 quote = expectedQuote;
         uint256 tokens = expectedTokens;
@@ -226,7 +245,7 @@ contract SigmaPool {
         // have", which invoked the standing rule for one asset and created an
         // exception to it for the other in the same breath. skim() routes both,
         // permissionlessly, and claimTokens() pays the token side.
-        uint256 excessQuote = quoteBal - expectedQuote;
+        uint256 excessQuote = quoteBal - expectedQuote - owedQuote;
         if (excessQuote > 0) {
             claimable[treasury] += excessQuote;
             totalClaimable += excessQuote;

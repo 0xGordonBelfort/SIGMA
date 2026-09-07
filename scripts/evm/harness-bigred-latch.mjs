@@ -244,6 +244,22 @@ async function main() {
       encAddr(CREATOR.toString()) +
       encAddr(TREASURY.toString())
   );
+  // ⚠️ THE PRE-SEED WINDOW IS REAL, AND IT IS THE ONE THAT BROKE SOLVENCY.
+  // deploy-pool.ts deploys the pool in one transaction and migrates in another,
+  // so a deployed-but-unseeded pool exists for a window anyone can act in.
+  // skim() has no `seeded` gate — deliberately, so a pre-seed donation still has
+  // an exit — which means the donation is ALREADY credited when seed() runs.
+  // seed() used to derive its excess from the raw balance, crediting the same
+  // wei a second time and leaving the pool owing more than it held.
+  const PRE_SEED_DONATION = 10n ** 18n * 3n; // 3 ETH, before migration
+  await call(STRANGER, pool, "0x", PRE_SEED_DONATION);
+  const preSkim = await call(STRANGER, pool, SEL.skim);
+  check(!preSkim.execResult.exceptionError, "a pre-seed donation can be skimmed", revertName(preSkim));
+  check(
+    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === PRE_SEED_DONATION,
+    "and is credited to the treasury exactly ONCE before seeding"
+  );
+
   const migrated = await call(CREATOR, curve, SEL.migrate + encAddr(token) + encAddr(pool.toString()));
   check(!migrated.execResult.exceptionError, `pool seeded at ${pool}`, revertName(migrated));
 
@@ -268,6 +284,22 @@ async function main() {
     "setPool REFUSES it",
     `got ${revertName(setDecoy) ?? "ACCEPTED IT"}`
   );
+
+  // THE SOLVENCY INVARIANT, read from chain after the seed.
+  check(
+    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === PRE_SEED_DONATION,
+    "seed() does NOT credit it a second time"
+  );
+  {
+    const bal = (await vm.stateManager.getAccount(pool)).balance;
+    const rq = await readUint(pool, SEL.reserveQuote);
+    const tc = await readUint(pool, SEL.totalClaimable);
+    check(
+      bal >= rq + tc,
+      `the pool is SOLVENT: balance ${bal} >= reserve ${rq} + claims ${tc}`,
+      `short by ${rq + tc - bal} wei`
+    );
+  }
 
   const setP = await call(CREATOR, vault, SEL.setPool + encAddr(pool.toString()));
   check(!setP.execResult.exceptionError, "and accepts the pool migrate actually seeded", revertName(setP));

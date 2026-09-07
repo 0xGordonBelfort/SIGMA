@@ -26,7 +26,8 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
  *  searched for could no longer be contradicted. Six copies had also drifted:
  *  some carried the `https://` guard, some did not, one gate stripped its
  *  Robinhood source and not its Solana one. */
-const strip = stripComments;
+/** Pass the PATH so Rust sources get Rust quoting — a lifetime is not a string. */
+const strip = (src, p = "") => stripComments(src, p);
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -147,8 +148,8 @@ check(
 {
   // The Rust's own rails must still be there. Both chains, or the parity claim
   // is only about the chain that happens to be checked.
-  const rustConsts = strip(read("programs/sigma-launchpad-bigred/src/constants.rs"));
-  const rustLib = strip(read("programs/sigma-launchpad-bigred/src/lib.rs"));
+  const rustConsts = strip(read("programs/sigma-launchpad-bigred/src/constants.rs"), ".rs");
+  const rustLib = strip(read("programs/sigma-launchpad-bigred/src/lib.rs"), ".rs");
   check(
     /pub const MIN_BIGRED_POT_LAMPORTS: u64 = 10_000_000;/.test(rustConsts),
     "Solana still carries its own AUTO minimum pot (0.01 SOL)"
@@ -246,6 +247,17 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
     /function claimTokens\(\) external nonReentrant/.test(poolSrc),
     "and the token side is actually withdrawable (claimTokens)"
   );
+  // seed() and skim() BOTH credit surplus. If seed does not subtract what skim
+  // may already have credited, the same wei is credited twice and the pool ends
+  // up owing more than it holds — claim() then reverts with no partial path.
+  check(
+    /uint256 excessQuote = quoteBal - expectedQuote - owedQuote;/.test(poolSrc),
+    "seed() subtracts already-credited claims from its surplus — skim may have run first"
+  );
+  check(
+    /if \(quoteBal < expectedQuote \+ owedQuote \|\| tokenBal < expectedTokens \+ owedToken\)/.test(poolSrc),
+    "and its delivery floor counts them too, so an inflated balance cannot pass it"
+  );
   // The totals have to move with every credit and debit or they stop being
   // totals — and skim's subtraction is only honest while they are.
   check(
@@ -258,7 +270,7 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
       /if \(quoteOut < minQuoteOut \|\| tokensOut < minTokensOut\) revert SlippageExceeded\(\);/.test(poolSrc),
     "removeLiquidity carries min_sol_out / min_token_out, which the Rust has and the port did not"
   );
-  const dexRs = strip(read("programs/sigma-dex/src/lib.rs"));
+  const dexRs = strip(read("programs/sigma-dex/src/lib.rs"), ".rs");
   check(
     /require!\(sol_out >= min_sol_out && token_out >= min_token_out, DexError::SlippageExceeded\);/.test(dexRs),
     "and the Rust still enforces both, so this is parity rather than invention"

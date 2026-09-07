@@ -1,119 +1,209 @@
 // ONE comment stripper, for every gate that reads source as text.
 //
 // ── WHY THIS IS A MODULE ──
-// Six gates each carried their own two-line version:
+// Six gates each carried their own two-line regex version. It was wrong in the
+// direction that makes checks PASS: the block pass ran first, so a `//` comment
+// containing `/*` opened a block that swallowed everything to the next `*/`.
+// That deleted 29,684 of 35,271 characters from one route file, and the checks
+// reading it went green because what they searched for could no longer be
+// contradicted.
 //
-//     src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1")
+// ── AND THE FIRST REWRITE WAS ALSO WRONG, IN THE SAME DIRECTION ──
+// A hand-rolled scanner replaced it, and an adversarial sweep found three ways
+// it leaked comments into what a gate reads as code. All three are fixed here
+// and pinned by self-tests in scripts/verify-stripper.mjs:
 //
-// It is wrong, and it was wrong in a direction that makes checks PASS. The
-// block pass runs first, so a `//` line comment containing the characters `/*`
-// — for example a real one in metadata/route.ts describing `/api/upload/*` —
-// opens a block that swallows everything up to the next `*/`. That deleted
-// 29,684 of 35,271 characters from that file, and two gate checks reading it
-// went green because what they were looking for could no longer be contradicted
-// by anything: the code they searched had ceased to exist.
+//   1. A bare `'` was a string delimiter unconditionally. Rust lifetimes
+//      (`<'info>`, `&'a`) and ordinary apostrophes ("can't", "creator's") then
+//      opened a MULTI-LINE pseudo-string in which nothing was stripped — 141
+//      comment lines survived into four files the gates read. A deleted
+//      `require!` in programs/sigma-dex could sit inside such a span with its
+//      describing comment intact, and a gate checking for the rail would match
+//      the comment.
+//   2. The template-literal branch scanned flat to the next backtick with no
+//      `${}` depth tracking, so a NESTED template inverted string/code parity.
+//      A `/*` in the inner segment then opened a block comment that never
+//      closed and deleted the rest of the file with no error.
+//   3. A `/` that began no regex was consumed to end of line anyway, so a
+//      division on a continuation line, and every JSX `</div>`, copied out any
+//      comment later on that line verbatim.
 //
-// The copies had also already drifted: some carried the `[^:]` guard that keeps
-// `https://` from eating a line, some did not, and one gate stripped its
-// Robinhood source but not its Solana one — so the same check was rigorous on
-// one chain and vacuous on the other.
+// The lesson each time: a stripper that removes too much and a stripper that
+// removes too little BOTH make gates pass. It has to be exact.
 //
-// This walks the source once, tracking which construct it is inside, so a
-// comment marker inside a string, a template literal or a regex is left alone.
-// Not a parser, and it does not need to be: it needs to never treat data as a
-// comment, and never treat a comment as data.
-//
-// Usage:  import { stripComments } from "./lib/strip-comments.mjs";
+// Usage:  stripComments(src)            — JS / TS / TSX / Solidity
+//         stripComments(src, ".rs")     — Rust: `'` is a lifetime, not a string
 
-/** Characters after which a `/` begins a regex literal rather than a division. */
+/** Characters after which a `/` may begin a regex literal rather than a division. */
 const REGEX_ALLOWED_BEFORE = new Set([
-  "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "\n", "+", "-", "*", "%", "<", ">", "~", "^",
+  "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "~", "^",
 ]);
 
+/** Does an unescaped `q` close on this line? JS and Solidity string literals may
+ *  not contain a raw newline, so "no close before the newline" means the quote
+ *  was never a delimiter — an apostrophe in prose, or a Rust lifetime. */
+function closesOnSameLine(src, start, q) {
+  for (let i = start; i < src.length; i += 1) {
+    const c = src[i];
+    if (c === "\\") {
+      i += 1;
+      continue;
+    }
+    if (c === "\n") return false;
+    if (c === q) return true;
+  }
+  return false;
+}
+
+/** End index (exclusive) of a regex literal starting at `start`, or -1 if the
+ *  `/` closes no regex on this line — in which case it was division. */
+function regexEnd(src, start) {
+  let inClass = false;
+  for (let i = start; i < src.length; i += 1) {
+    const c = src[i];
+    if (c === "\\") {
+      i += 1;
+      continue;
+    }
+    if (c === "\n") return -1;
+    if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) return i + 1;
+  }
+  return -1;
+}
+
 /**
- * Remove `//` and block comments from JS/TS/Solidity/Rust-like source,
- * preserving every byte that is not a comment (comment bodies become nothing;
- * newlines inside them are kept so line numbers do not shift).
+ * Remove `//` and block comments, preserving every byte that is not a comment.
+ * Newlines inside comments are kept so line numbers do not shift.
+ *
+ * @param {string} src
+ * @param {string} [path] file path or extension; ".rs" selects Rust quoting
  */
-export function stripComments(src) {
+export function stripComments(src, path = "") {
+  const rust = /\.rs$/.test(path) || path === "rust";
   let out = "";
   let i = 0;
   const n = src.length;
 
+  // ⚠️ NEWLINES ARE NOT MEANINGFUL TOKENS.
+  // This skipped only spaces, tabs and CR, so a `/` at the start of a
+  // continuation line saw `\n` — which was in the allowed set — and went into
+  // regex mode. `const rate = totalFees\n  / totalVolume; // x` then found the
+  // comment's own first slash as the closing delimiter and swallowed it.
+  // Skipping newlines asks the real question — what was the last token — and
+  // gets `s` (division) for that case and `=` (regex) for a genuine
+  // `const re =\n  /^abc$/`. `<` is also absent from the set, so JSX `</div>`
+  // and `</>` are never regex starts.
   const lastMeaningful = () => {
     for (let k = out.length - 1; k >= 0; k -= 1) {
       const c = out[k];
-      if (c !== " " && c !== "\t" && c !== "\r") return c;
+      if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n") return c;
     }
-    return "\n";
+    return "{";
+  };
+
+  /** Copy a quoted run starting at the opening delimiter. Handles `${}` depth
+   *  for templates so a NESTED template cannot invert string/code parity. */
+  const copyQuoted = (quote) => {
+    out += src[i];
+    i += 1;
+    while (i < n) {
+      const c = src[i];
+      if (c === "\\") {
+        out += c + (src[i + 1] ?? "");
+        i += 2;
+        continue;
+      }
+      if (quote === "`" && c === "$" && src[i + 1] === "{") {
+        // Interpolated CODE. Recurse so comments inside it are stripped and a
+        // nested template is tracked rather than mistaken for the outer close.
+        out += "${";
+        i += 2;
+        let depth = 1;
+        const start = i;
+        while (i < n && depth > 0) {
+          const d = src[i];
+          if (d === "\\") { i += 2; continue; }
+          if (d === '"' || d === "'" || d === "`") {
+            const q = d;
+            i += 1;
+            while (i < n) {
+              if (src[i] === "\\") { i += 2; continue; }
+              if (src[i] === q) { i += 1; break; }
+              i += 1;
+            }
+            continue;
+          }
+          if (d === "{") depth += 1;
+          else if (d === "}") depth -= 1;
+          i += 1;
+        }
+        out += stripComments(src.slice(start, Math.max(start, i - 1)), path);
+        out += "}";
+        continue;
+      }
+      out += c;
+      i += 1;
+      if (c === quote) break;
+    }
   };
 
   while (i < n) {
     const c = src[i];
     const next = src[i + 1];
 
-    // ── line comment ──
     if (c === "/" && next === "/") {
       while (i < n && src[i] !== "\n") i += 1;
-      continue; // the newline itself is copied by the next iteration
+      continue;
     }
 
-    // ── block comment ──
     if (c === "/" && next === "*") {
       i += 2;
       while (i < n && !(src[i] === "*" && src[i + 1] === "/")) {
-        if (src[i] === "\n") out += "\n"; // keep line numbering usable
+        if (src[i] === "\n") out += "\n";
         i += 1;
       }
       i += 2;
       continue;
     }
 
-    // ── string / template literal ──
-    if (c === '"' || c === "'" || c === "`") {
-      const quote = c;
-      out += c;
-      i += 1;
-      while (i < n) {
-        if (src[i] === "\\") {
-          out += src[i] + (src[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        out += src[i];
-        if (src[i] === quote) {
+    if (c === '"' || c === "`") {
+      copyQuoted(c);
+      continue;
+    }
+
+    if (c === "'") {
+      // Rust: a lifetime (`'info`) or a char literal (`'a'`), never a
+      // multi-line string. JS/Solidity: a string that MUST close on this line.
+      if (rust) {
+        const isChar = src[i + 2] === "'" || (src[i + 1] === "\\" && src[i + 3] === "'");
+        if (isChar) {
+          copyQuoted("'");
+        } else {
+          out += c;
           i += 1;
-          break;
         }
+      } else if (closesOnSameLine(src, i + 1, "'")) {
+        copyQuoted("'");
+      } else {
+        // An apostrophe in prose or JSX text. Not a delimiter.
+        out += c;
         i += 1;
       }
       continue;
     }
 
-    // ── regex literal ──
-    // Only when a `/` cannot be division: judged by the previous meaningful
-    // character. A wrong guess here costs precision, never correctness of the
-    // comment removal itself.
     if (c === "/" && REGEX_ALLOWED_BEFORE.has(lastMeaningful())) {
-      out += c;
-      i += 1;
-      let inClass = false;
-      while (i < n && src[i] !== "\n") {
-        if (src[i] === "\\") {
-          out += src[i] + (src[i + 1] ?? "");
-          i += 2;
-          continue;
-        }
-        if (src[i] === "[") inClass = true;
-        else if (src[i] === "]") inClass = false;
-        out += src[i];
-        if (src[i] === "/" && !inClass) {
-          i += 1;
-          break;
-        }
-        i += 1;
+      // LOOK AHEAD before committing. A `/` that closes no regex on this line
+      // is division; consuming to end of line regardless is how a trailing
+      // comment used to survive.
+      const end = regexEnd(src, i + 1);
+      if (end > 0) {
+        out += src.slice(i, end);
+        i = end;
+        continue;
       }
-      continue;
     }
 
     out += c;
