@@ -10,6 +10,8 @@ interface ISigmaCurve {
 
 interface ISigmaPoolFull {
     function seeded() external view returns (bool);
+    function token() external view returns (address);
+    function launchpad() external view returns (address);
     function reserveQuote() external view returns (uint256);
     function reserveToken() external view returns (uint256);
     function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
@@ -68,6 +70,8 @@ contract SigmaBigRed {
     error Reentrancy();
     error TransferFailed();
     error NothingToClaim();
+    error AlreadySet();
+    error WrongPool();
     error AutoAlreadyFired();
     error SlippageExceeded();
 
@@ -162,7 +166,15 @@ contract SigmaBigRed {
     ///         bonding, and the pool is only deployed at graduation.
     function setPool(address pool_) external onlyCreator {
         if (pool_ == address(0)) revert ZeroAddress();
-        if (pool != address(0)) revert NoPool(); // one-shot
+        if (pool != address(0)) revert AlreadySet();
+        // VALIDATE, do not just accept. This is one-shot, and every later
+        // fire() converts the vault's ETH into whatever the named contract
+        // hands back — so a wrong pool turns the creator's accrued fee stream
+        // into an asset no exit can return. Checking that the pool is for THIS
+        // token AND was seeded by the same launchpad this vault reports to
+        // rules out both a typo and another token's pool.
+        if (ISigmaPoolFull(pool_).token() != token) revert WrongPool();
+        if (ISigmaPoolFull(pool_).launchpad() != curve) revert WrongPool();
         pool = pool_;
         emit PoolSet(pool_);
     }
@@ -260,7 +272,14 @@ contract SigmaBigRed {
             // If it holds none, the ETH stays here for the next firing rather
             // than being force-swapped — a silent second buyback at a price
             // nobody asked for is worse than doing nothing.
-            uint256 held = IERC20(token).balanceOf(address(this));
+            // Pair against the tokens THIS FIRING bought, not the vault's whole
+            // balance. Using the full balance meant a single firing could push
+            // every token the vault had ever accumulated into the pool, so the
+            // immutable buybackBps split stopped describing where the money
+            // ended up — a creator who chose 50/50 could find their entire
+            // buyback holding converted to LP.
+            uint256 balance = IERC20(token).balanceOf(address(this));
+            uint256 held = bought < balance ? bought : balance;
             if (held > 0) {
                 uint256 before = address(this).balance;
                 IERC20(token).approve(p, held);

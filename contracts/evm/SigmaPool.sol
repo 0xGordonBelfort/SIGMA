@@ -86,7 +86,15 @@ contract SigmaPool {
     /// @notice Provenance only — who launched this token. NOT the fee
     ///         recipient; see creatorLegRecipient.
     address public immutable creator;
-    address public immutable treasury;
+    /// @notice Sigma's fee destination.
+    ///
+    /// ⚠️ MUTABLE, BY THE LAUNCHPAD ONLY. The curve's treasury is rotatable
+    /// (setConfig), and a pool that pinned an immutable copy would strand every
+    /// house fee at the old address the moment that rotation happened — in
+    /// EVERY pool ever deployed, with no way to correct it. Only the launchpad
+    /// may move it, so a pool cannot be re-pointed by its creator or by anyone
+    /// who happens to hold the old key.
+    address public treasury;
 
     /// @notice Who receives the 0.35% creator leg of every swap.
     ///
@@ -123,6 +131,7 @@ contract SigmaPool {
     event LiquidityAdded(address indexed lp, uint256 quote, uint256 tokens, uint256 sharesMinted);
     event LiquidityRemoved(address indexed lp, uint256 quote, uint256 tokens, uint256 sharesBurned);
     event Claimed(address indexed who, uint256 amount);
+    event TreasuryUpdated(address treasury);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -274,6 +283,14 @@ contract SigmaPool {
     }
 
     /// @notice Withdraw accrued creator / treasury fees. Pull, not push.
+    /// @notice Follow the launchpad's treasury rotation.
+    function setTreasury(address treasury_) external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (treasury_ == address(0)) revert ZeroAmount();
+        treasury = treasury_;
+        emit TreasuryUpdated(treasury_);
+    }
+
     function claim() external nonReentrant {
         uint256 amount = claimable[msg.sender];
         if (amount == 0) revert NothingToClaim();

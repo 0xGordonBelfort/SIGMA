@@ -23,6 +23,7 @@ interface ISigmaBigRedFactory {
 
 interface ISigmaPool {
     function seed(address creatorLegRecipient) external;
+    function setTreasury(address treasury) external;
     /// Read back to PROVE the seed took. See the note in migrate().
     function seeded() external view returns (bool);
 }
@@ -654,6 +655,18 @@ contract SigmaBondingCurve {
         graduationFeeBps = graduationFeeBps_;
         paused = paused_;
         emit ConfigUpdated(treasury_, graduationFeeBps_, paused_);
+    }
+
+    /// @notice Push this contract's current treasury to a pool it seeded.
+    ///
+    /// Pools are per-token and this contract does not index them, so rotation
+    /// is applied pool by pool rather than in a loop that could run out of gas
+    /// halfway and leave the set half-rotated. Without it, `setConfig` moving
+    /// the treasury would strand every future house fee in every already-
+    /// deployed pool at the old address, permanently.
+    function syncPoolTreasury(address pool) external onlyAuthority {
+        if (pool == address(0)) revert ZeroAddress();
+        ISigmaPool(pool).setTreasury(treasury);
     }
 
     function transferAuthority(address next) external onlyAuthority {
