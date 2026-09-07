@@ -10,6 +10,9 @@
 
 import type { TokenLaunch } from "@prisma/client";
 
+import { raisedNativeWhole } from "@/lib/launchpad/bondingProgress";
+import { toFeeChain } from "@/lib/launchpad/fees";
+
 export interface LaunchCardData {
   mint: string;
   ticker: string;
@@ -46,6 +49,9 @@ export interface LaunchCardData {
   heartCount: null;
   holders: number;
   raisedSol: number | null;
+  /** The presale/curve target in SOL. ZERO off Solana — Robinhood's
+   *  graduation point is 4.2 ETH and has no SOL expression, and 0 is the
+   *  established "no target" sentinel here (consumers guard `> 0`). */
   graduationSol: number;
   chartSeries: number[];
   launchedAt: string;
@@ -117,8 +123,12 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     diamondReward: null,
     heartCount: null,
     holders: row.holderCount,
+    // PUMP_MAX is Solana-only (the Robinhood form refuses presale mode), so the
+    // raw column is lamports on this branch. Stated through the helper rather
+    // than a bare /1e9, because that divisor is a factor-of-a-billion error on
+    // the other chain and nothing in a magic number says which one it assumes.
     raisedSol:
-      row.kind === "PUMP_MAX" ? Number(row.raisedLamports) / 1e9 : null,
+      row.kind === "PUMP_MAX" ? raisedNativeWhole("solana", row.raisedLamports) : null,
     // MIRRORS programs/sigma-launchpad/src/constants.rs —
     // GRADUATION_SOL_THRESHOLD (85 SOL) for bonding curves and
     // PRESALE_FIXED_TARGET_LAMPORTS (1,000 SOL) for the fixed-raise presale.
@@ -126,7 +136,13 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     // called "the stale 116 figure that lingers elsewhere" — and it made
     // /api/launchpad/newest contradict itself inside ONE payload, since the
     // bondPct it adds beside this field divides by 85. Do not reintroduce 116.
-    graduationSol: row.kind === "PUMP_MAX" ? 1000 : 85,
+    // ⚠️ SOLANA-ONLY, AND NULL ELSEWHERE. The fair-launch arm returned 85 for
+    // EVERY chain, so a Robinhood market was published with Solana's graduation
+    // point as its target — in SOL, against a raise this row reports in wei.
+    // Robinhood's point is 4.2 ETH and is not expressible here; PUMP_MAX is a
+    // Solana-only presale mode, so its 1,000 SOL target is safe.
+    graduationSol:
+      row.kind === "PUMP_MAX" ? 1000 : toFeeChain(row.chain) === "solana" ? 85 : 0,
     chartSeries: [],
     launchedAt: (row.liveAt ?? row.createdAt).toISOString(),
     socials: socialsObject(row),

@@ -946,7 +946,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                 perimeter with a Sigma mark pinned to the bottom-right.
                 GRADUATED cards have no curve, so they skip it. */}
             {entry.bucket !== "graduated" && (
-              <BondingCurveFrame pct={entry.bondingPct} />
+              <BondingCurveFrame pct={entry.bondingPct ?? 0} />
             )}
 
             {/* full-art popover */}
@@ -1304,9 +1304,13 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                 <span className="group/curve relative">
                   <Pill
                     icon={<Gauge size={11} />}
-                    value={`${Math.round(entry.bondingPct)}%`}
+                    value={entry.bondingPct === null ? "—" : `${Math.round(entry.bondingPct)}%`}
                     tone="green"
-                    title={`Bonding curve: ${Math.round(entry.bondingPct)}%`}
+                    title={
+                      entry.bondingPct === null
+                        ? "Bonding curve: not indexed yet"
+                        : `Bonding curve: ${Math.round(entry.bondingPct)}%`
+                    }
                   />
                   <Popover className="left-0 top-[calc(100%+8px)] w-56 p-3">
                     <div className="mb-1.5 flex items-center justify-between">
@@ -1330,7 +1334,10 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Gauge size={10} className="text-green-300" />
-                        <span className="font-bold text-green-300">{Math.round(entry.bondingPct)}%</span> to grad
+                        <span className="font-bold text-green-300">
+                          {entry.bondingPct === null ? "—" : `${Math.round(entry.bondingPct)}%`}
+                        </span>{" "}
+                        to grad
                       </span>
                     </div>
                   </Popover>

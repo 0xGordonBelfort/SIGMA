@@ -495,7 +495,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     ...(canon?.athUsd != null ? { athUsd: canon.athUsd } : {}),
     holders,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
     chartSeries: [],
     launchedAt: new Date(Date.now() - ageHours * 3_600_000).toISOString(),
   };

@@ -860,7 +860,7 @@ function TopBar({
               progress bubble that fills as it bonds, 10K diamond bursts, and a
               graduation finale at 100%. Once fully bonded the whole green
               treatment is gone and it's the plain stat — exactly as before. */}
-          {entry.bondingPct < 100 && entry.bucket !== "graduated" ? (
+          {entry.bondingPct !== null && entry.bondingPct < 100 && entry.bucket !== "graduated" ? (
             <div className="hidden @[900px]:flex">
               <BondingCurveBar
                 seed={launch.mint}
@@ -872,7 +872,7 @@ function TopBar({
             </div>
           ) : (
             <TopStat label="B. Curve" accent="green" className="hidden @[900px]:flex">
-              {Math.round(entry.bondingPct)}%
+              {entry.bondingPct === null ? "—" : `${Math.round(entry.bondingPct)}%`}
             </TopStat>
           )}
         </div>

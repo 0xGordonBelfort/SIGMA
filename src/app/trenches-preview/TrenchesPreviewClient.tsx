@@ -127,7 +127,7 @@ function specToLaunch(s: MockSpec, now: number): FakeSigmaLaunch {
     volumeUsd24h: Math.round(s.mc * s.volMult),
     holders: s.holders,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
     chartSeries: [],
     launchedAt: new Date(now - s.ageMs).toISOString(),
     socials: { twitter: `https://twitter.com/${s.creator}` },

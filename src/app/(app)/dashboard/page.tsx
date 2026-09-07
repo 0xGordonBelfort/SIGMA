@@ -19,11 +19,11 @@ import type { CreatorLaunchVM, LaunchPhase } from "@/lib/dashboard/types";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 import { FounderBlacklistSection } from "./FounderBlacklistSection";
 import { CreatorRevenueSections } from "./CreatorRevenueSections";
+import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
+import { toFeeChain } from "@/lib/launchpad/fees";
 
 export const dynamic = "force-dynamic";
 
-/** Bonding-curve graduation target (SOL) — mirrors GRADUATION_SOL_THRESHOLD. */
-const GRADUATION_SOL = 85;
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 /** Deterministic avatar tint from the mint, so a launch keeps a stable colour. */
@@ -53,6 +53,7 @@ function loadLaunches(userId: string) {
       change24hPct: true,
       holderCount: true,
       raisedLamports: true,
+      chain: true,
       degenMode: true,
       whitelistBondingCurve: true,
       goldenHour: true,
@@ -76,9 +77,12 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
         : row.kind === "PUMP_MAX"
           ? "presale"
           : "live";
-  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
-  const graduationPct =
-    phase === "graduated" ? null : Math.min(100, Math.round((raisedSol / GRADUATION_SOL) * 100));
+  // CHAIN-LOCAL. This divided the raw column by 1e9 and compared it to Solana's
+  // 85 SOL for every launch, so a Robinhood creator's own dashboard measured
+  // their market against the wrong chain's threshold in the wrong chain's unit.
+  const chain = toFeeChain(row.chain);
+  const pct = bondingProgressPct(chain, row.raisedLamports);
+  const graduationPct = phase === "graduated" ? null : pct;
 
   return {
     mint: row.mint,
@@ -93,8 +97,7 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     change24hPct: row.change24hPct != null ? Number(row.change24hPct) : 0,
     holderCount: row.holderCount,
     graduationPct,
-    raisedSol,
-    graduationSol: GRADUATION_SOL,
+    chain,
     features: {
       degenMode: row.degenMode,
       whitelist: row.whitelistBondingCurve,

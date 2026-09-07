@@ -729,7 +729,7 @@ export function CreatorTokenCueCard({
                 {!hideBond && !vm.graduated && (
                   <div className="mt-auto">
                     <CueBondLCD
-                      value={`${vm.bondPct}%`}
+                      value={vm.bondIsReal ? `${vm.bondPct}%` : "—"}
                       color={LCD_GREEN}
                       glow={GLOW_GREEN}
                       inline
@@ -844,7 +844,7 @@ export function CreatorTokenCueCard({
             let the adapter's seeded stand-in read as a measured fill. */}
         {!hideBond && !vm.graduated && (
           <CueBondLCD
-            value={`${vm.bondPct}%`}
+            value={vm.bondIsReal ? `${vm.bondPct}%` : "—"}
             color={LCD_GREEN}
             glow={GLOW_GREEN}
             inline

@@ -162,6 +162,60 @@ console.log("\n── 4b. Reads that feed a money figure fail closed and do not 
   );
 }
 
+console.log("\n── 6. Bonding progress is measured against the launch's OWN chain ──");
+{
+  // Six surfaces each carried their own `85` (and two carried `116`, a figure
+  // neither chain has ever used) plus their own `raisedLamports / 1e9`. Every
+  // Robinhood market was therefore rendered as a fraction of SOLANA's
+  // threshold, in SOLANA's unit, from a column no EVM writer populated — a bar
+  // that could not move, on the wrong chain's denominator.
+  const prog = strip(read("src/lib/launchpad/bondingProgress.ts"));
+  check(
+    /solana: 85_000_000_000n/.test(prog) && /robinhood: 4_200_000_000_000_000_000n/.test(prog),
+    "one module holds both graduation points, in each chain's own raw units"
+  );
+  check(
+    /return null;/.test(prog) && !/return 0;/.test(prog),
+    "and an unmeasurable progress is NULL, never 0"
+  );
+
+  // ⚠️ NO SURFACE MAY DIVIDE THE RAW COLUMN BY 1e9 ON ITS OWN. That column holds
+  // lamports on Solana and wei on Robinhood; a bare /1e9 is a wrong number by a
+  // factor of a billion on one of them.
+  const SURFACES = [
+    "src/app/api/terminal/board/route.ts",
+    "src/app/api/launchpad/newest/route.ts",
+    "src/app/(app)/dashboard/page.tsx",
+    "src/lib/cuecards/data.ts",
+    "src/lib/launchpad/serialize.ts",
+  ];
+  for (const f of SURFACES) {
+    const src = strip(read(f));
+    check(
+      !/raisedLamports\)?\s*\/\s*(1e9|LAMPORTS_PER_SOL)/.test(src),
+      `${f}: does not divide the raw raise by 1e9 itself`
+    );
+    check(
+      /bondingProgressPct\(|raisedNativeWhole\(/.test(src) || !/raisedLamports/.test(src),
+      `${f}: reaches the raw column only through the shared chain-aware helpers`
+    );
+  }
+  // And no surface may carry its own copy of a graduation constant.
+  for (const f of [...SURFACES, "src/lib/launchpad/demoLaunches.ts"]) {
+    const src = strip(read(f));
+    check(
+      !/(FAIR_)?GRADUATION_SOL\s*=\s*\d/.test(src),
+      `${f}: declares no private graduation constant`
+    );
+    check(!/\b116\b/.test(src), `${f}: no trace of the stale 116 figure`);
+  }
+  // The EVM indexer must actually WRITE the numerator, or the bar is 0 forever.
+  check(
+    /raisedLamports: realQuoteReserves,/.test(evmIndex),
+    "and the EVM indexer writes the raise, so the numerator exists at all"
+  );
+}
+
 console.log("\n── 5. A cron that failed completely does not report success ──");
 check(
   /const totalFailure = result\.scanned > 0 && result\.updated === 0;/.test(cron) &&

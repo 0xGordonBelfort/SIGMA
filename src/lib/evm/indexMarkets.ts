@@ -179,6 +179,17 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
         continue;
       }
       const graduated = m[12];
+      // ⚠️ THE RAISE, IN WEI, INTO raisedLamports.
+      // That column's real meaning is "the raise in the RAW NATIVE UNITS OF THE
+      // LAUNCH'S OWN CHAIN" — its name predates the second chain. Nothing wrote
+      // it for chain 4663, so every Robinhood market sat at the schema default
+      // of 0 while six surfaces divided it by 1e9 and compared it to Solana's
+      // 85 SOL: a progress bar that could never move, on a denominator from the
+      // wrong chain. See src/lib/launchpad/bondingProgress.ts.
+      //
+      // realQuoteReserves is the graduation trigger itself (the curve compares
+      // it to graduationQuote), so it is exactly the numerator the bar needs.
+      const realQuoteReserves = m[4] as bigint;
       // ⚠️ PRICE FROM WHICHEVER VENUE IS LIVE.
       // graduate() never touches virtualQuote/virtualToken and buy/sell revert
       // afterwards, so those reserves FREEZE at the graduation price. Pricing a
@@ -318,6 +329,7 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
           // Omitted entirely when unmeasured, so the previous figure stands.
           ...(volumeUsd === null ? {} : { volume24hUsd: volumeUsd.toFixed(6) }),
           ...(graduated ? { status: "GRADUATED" as const } : {}),
+          raisedLamports: realQuoteReserves,
         },
       });
       updated += 1;

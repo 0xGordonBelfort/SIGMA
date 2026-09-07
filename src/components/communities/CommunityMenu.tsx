@@ -63,7 +63,7 @@ function toQuotedLaunch(c: CommunityCardVM): LaunchCardData {
     heartCount: null,
     holders: c.holderCount,
     raisedSol: null,
-    graduationSol: 116,
+    graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
     chartSeries: [],
     launchedAt: new Date(Date.now() - c.ageDays * 86_400_000).toISOString(),
     degen: false,

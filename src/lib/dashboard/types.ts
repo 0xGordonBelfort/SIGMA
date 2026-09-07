@@ -1,3 +1,4 @@
+import type { FeeChain } from "@/lib/launchpad/fees";
 // View-model types for the Creator Dashboard (/dashboard) — a creator's personal
 // management hub for the tokens they launched, their liquidity, Big Red Button
 // settings, earnings, and other creator tools. Shape-first (like lib/portfolio +
@@ -57,10 +58,15 @@ export interface CreatorLaunchVM {
   volume24hUsd: number;
   change24hPct: number;
   holderCount: number;
-  /** Bonding-curve progress to graduation, percent (null once graduated). */
+  /** Bonding-curve progress to graduation, percent (null once graduated, and
+   *  null when the raise has not been indexed — never 0 for unknown). */
   graduationPct: number | null;
-  raisedSol: number;
-  graduationSol: number;
+  /** Which chain's graduation point the percent above is measured against:
+   *  85 SOL on Solana, 4.2 ETH on Robinhood. They are not convertible.
+   *  raisedSol/graduationSol used to live here and were rendered through a USD
+   *  formatter — `usd.compact(85)` prints "$85" for eighty-five SOL — so the
+   *  panel showed a fabricated dollar figure against the wrong chain's target. */
+  chain: FeeChain;
   features: LaunchFeatures;
   bigRed: BigRedState;
   /** Pool exists only post-graduation. */

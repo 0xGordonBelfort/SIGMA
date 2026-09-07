@@ -242,7 +242,11 @@ export function demoRowToLaunch(row: DemoMarketRow): FakeSigmaLaunch {
     //
     // The value is THIS TABLE'S OWN `bondingPct`, which every row already
     // declares ("Bonding-curve fill 0–100"), converted into SOL against the
-    // same 116 target on the next line. Deliberately NOT seededBondingPct(mint)
+    // same target on the next line — which is now 85, Solana's real
+    // GRADUATION_SOL_THRESHOLD. It was 116, a figure neither chain has ever
+    // used and one that two other files in this repo explicitly warn against
+    // reintroducing; both halves move together or the row contradicts itself,
+    // which is the exact class this comment already existed to prevent. Deliberately NOT seededBondingPct(mint)
     // — that hash would have produced a second, different curve figure for the
     // same ticker, which is exactly the contradiction class this file's header
     // exists to stamp out ("$POPCAT was a $412M token on the board and a $77M
@@ -257,8 +261,8 @@ export function demoRowToLaunch(row: DemoMarketRow): FakeSigmaLaunch {
     raisedSol:
       row.bucket === "graduated"
         ? null
-        : Math.round((row.bondingPct / 100) * 116 * 100) / 100,
-    graduationSol: 116,
+        : Math.round((row.bondingPct / 100) * 85 * 100) / 100,
+    graduationSol: 85,
     chartSeries: [],
     launchedAt: new Date(MOUNT_NOW - row.ageMin * 60_000).toISOString(),
     socials: { twitter: row.twitter ?? `https://twitter.com/${row.creator}` },

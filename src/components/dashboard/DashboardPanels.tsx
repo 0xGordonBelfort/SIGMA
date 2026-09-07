@@ -228,7 +228,8 @@ function LaunchRow({
       <div className="text-right">
         {launch.phase === "presale" ? (
           <span className="text-[12px] tabular-nums text-ink-400">
-            {launch.graduationPct}% <span className="text-ink-600">to grad</span>
+            {launch.graduationPct === null ? "—" : `${Math.round(launch.graduationPct)}%`}{" "}
+            <span className="text-ink-600">to grad</span>
           </span>
         ) : (
           <div className="text-[13px] font-bold tabular-nums text-white">
@@ -622,7 +623,10 @@ export function LiquidityPanel({
   const usd = useUsdDisplay();
   if (launch.phase !== "graduated") {
     // Pre-graduation: no AMM pool yet — show curve progress.
-    const pct = launch.graduationPct ?? 0;
+    // NULL is "not measured", not zero. A bar pinned at 0% for a market that
+    // has actually raised money is the same confident-wrong-number the rest of
+    // this file fails closed on.
+    const pct = launch.graduationPct;
     return (
       <div className={cn(CARD, "p-5")}>
         <div className="flex items-center gap-2 text-[15px] font-bold text-white">
@@ -636,13 +640,19 @@ export function LiquidityPanel({
         <div className="mt-4">
           <div className="mb-1.5 flex items-center justify-between text-[12px]">
             <span className="text-ink-400">Progress to graduation</span>
-            <span className="font-bold tabular-nums text-white">{pct}%</span>
+            <span className="font-bold tabular-nums text-white">{pct === null ? "—" : `${Math.round(pct)}%`}</span>
           </div>
           <div className="h-2.5 overflow-hidden rounded-full bg-ink-900">
-            <div className="h-full rounded-full bg-green-400" style={{ width: `${pct}%` }} />
+            <div className="h-full rounded-full bg-green-400" style={{ width: `${pct ?? 0}%` }} />
           </div>
-          <div className="mt-1.5 text-[11px] tabular-nums text-ink-500">
-            {usd.compact(launch.raisedSol)} / {usd.compact(launch.graduationSol)} raised
+          <div className="mt-1.5 text-[11px] text-ink-500">
+            {/* The native pair that used to be here was rendered through the USD
+                formatter — usd.compact(85) prints "$85" for eighty-five SOL —
+                and the target was Solana's on every chain. The percent above is
+                unitless and chain-correct; naming the chain's own point is the
+                honest way to say what it is a percent OF, and it puts no raw
+                native amount on the surface. */}
+            to graduation on {launch.chain === "robinhood" ? "Robinhood" : "Solana"}
           </div>
         </div>
       </div>

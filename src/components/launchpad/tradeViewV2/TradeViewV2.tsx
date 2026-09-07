@@ -193,7 +193,7 @@ export const TV2_DEMO_TOKEN: Tv2TokenData = {
     heartCount: null,
     holders: 1284,
     raisedSol: 42.6,
-    graduationSol: 116,
+    graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
     chartSeries: [],
     launchedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
     socials: { twitter: "Vibez__Crypto", website: "instagram.com" },

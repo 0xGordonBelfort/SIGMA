@@ -115,7 +115,10 @@ export interface TerminalApiToken {
 
   // lifecycle / bonding curve
   lifecycle?: TerminalBucket | null;
-  bondingCurvePct: number; // 0-100
+  // 0-100, or NULL when the raise has not been indexed. Never 0 for unknown:
+  // a bar pinned at zero on a market that has raised money is a wrong number,
+  // and the chains have different denominators (85 SOL vs 4.2 ETH).
+  bondingCurvePct: number | null;
   graduated: boolean;
   graduationSol?: number | null;
 
@@ -213,7 +216,11 @@ export function mapApiTokenToEntry(
   const graduated = api.graduated;
   const bucket: TerminalBucket =
     api.lifecycle ??
-    (graduated ? "graduated" : api.bondingCurvePct < 35 ? "new" : "mid");
+    (graduated
+      ? "graduated"
+      : api.bondingCurvePct === null || api.bondingCurvePct < 35
+        ? "new"
+        : "mid");
 
   const launch: FakeSigmaLaunch = {
     mint: api.mintAddress,
@@ -251,7 +258,10 @@ export function mapApiTokenToEntry(
   return {
     launch,
     bucket,
-    bondingPct: Math.max(0, Math.min(100, api.bondingCurvePct)),
+    bondingPct:
+      api.bondingCurvePct === null
+        ? null
+        : Math.max(0, Math.min(100, api.bondingCurvePct)),
     vol5mUsd: api.volumeUsd5m ?? 0,
     trades: api.tradeCount ?? 0,
     diamonds: api.engagement.diamonds,

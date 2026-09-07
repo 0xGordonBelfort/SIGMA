@@ -208,8 +208,10 @@ function canonicalLaunches(): CreatorLaunchVM[] {
         change24hPct: row.change24h,
         holderCount: row.holders,
         graduationPct: Math.min(100, Math.round((c.raisedSol / gradSol) * 100)),
-        raisedSol: c.raisedSol,
-        graduationSol: gradSol,
+        // The fixture speaks in SOL because every canonical demo row is a
+        // Solana launch. The VM no longer carries a native pair — it was
+        // rendered through the USD formatter — so only the chain travels.
+        chain: "solana" as const,
         features: c.features,
         bigRed: c.bigRed,
         // No canonical launch has graduated, so there is no AMM pool to report.
@@ -396,8 +398,7 @@ const LEGACY_SAMPLE: DashboardData = {
       change24hPct: 12.4,
       holderCount: 1240,
       graduationPct: null,
-      raisedSol: 85,
-      graduationSol: 85,
+      chain: "solana" as const,
       features: {
         degenMode: false,
         whitelist: false,
@@ -428,8 +429,7 @@ const LEGACY_SAMPLE: DashboardData = {
       change24hPct: 5.2,
       holderCount: 820,
       graduationPct: 64,
-      raisedSol: 54.4,
-      graduationSol: 85,
+      chain: "solana" as const,
       features: {
         degenMode: true,
         whitelist: false,
@@ -460,8 +460,7 @@ const LEGACY_SAMPLE: DashboardData = {
       change24hPct: 0,
       holderCount: 310,
       graduationPct: 14,
-      raisedSol: 11.9,
-      graduationSol: 85,
+      chain: "solana" as const,
       features: {
         degenMode: false,
         whitelist: true,

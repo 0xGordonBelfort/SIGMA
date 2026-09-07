@@ -263,7 +263,7 @@ export function SwapChartPanel({
         heartCount: null,
         holders: 0,
         raisedSol: null,
-        graduationSol: 116,
+        graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
         chartSeries: [],
         launchedAt: new Date(0).toISOString(),
         degen: false,

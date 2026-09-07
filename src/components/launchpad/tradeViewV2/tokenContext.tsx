@@ -157,6 +157,11 @@ export interface Tv2Display {
   athPct: number | null;
   // bonding curve
   raisedSol: number | null;
+  /** Presale/curve target in SOL. ZERO off Solana — Robinhood graduates at
+   *  4.2 ETH and has no SOL expression, and 0 is this codebase's existing
+   *  "no target" sentinel (DecksDrawer already guards `graduationSol > 0`).
+   *  It is a TARGET, not a measurement: 0 means the chain has none here,
+   *  which is unambiguous, unlike a measured 0. */
   graduationSol: number;
   bondingPct: number | null;
   phase: "presale" | "live" | "graduated";

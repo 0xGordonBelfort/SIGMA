@@ -118,6 +118,11 @@ export interface FakeSigmaLaunch {
    *  Fixtures must agree with it or a token's "SOL to graduation" readout
    *  contradicts the board's percentage for the same mint. Do NOT restore
    *  the stale 116 figure that still lingers in other fixture files. */
+  /** Presale/curve target in SOL. ZERO off Solana — Robinhood graduates at
+   *  4.2 ETH and has no SOL expression, and 0 is this codebase's existing
+   *  "no target" sentinel (DecksDrawer already guards `graduationSol > 0`).
+   *  It is a TARGET, not a measurement: 0 means the chain has none here,
+   *  which is unambiguous, unlike a measured 0. */
   graduationSol: number;
   /** Sparkline points — last ~24h of prices, oldest → newest. */
   chartSeries: number[];

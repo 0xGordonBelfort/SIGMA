@@ -37,6 +37,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
+import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
+import { toFeeChain } from "@/lib/launchpad/fees";
 
 export const dynamic = "force-dynamic";
 
@@ -45,7 +47,9 @@ const MAX_LIMIT = 50;
 const LAMPORTS_PER_SOL = 1_000_000_000;
 // MIRRORS programs/sigma-launchpad/src/constants.rs GRADUATION_SOL_THRESHOLD
 // (85 SOL) — the same figure /api/terminal/board uses. Not the stale 116.
-const FAIR_GRADUATION_SOL = 85;
+// FAIR_GRADUATION_SOL is gone: the graduation point is per chain and lives in
+// src/lib/launchpad/bondingProgress.ts. A private copy here is how six
+// surfaces ended up measuring Robinhood against Solana's threshold.
 
 /** REAL bonding-curve fill, or null when the indexer has no curve data for
  *  this row (caller hides the LCD instead of seeding a number). */
@@ -53,13 +57,16 @@ function realBondPct(row: {
   status: string;
   kind: string;
   raisedLamports: bigint;
+  chain: string;
 }): number | null {
   if (row.status === "GRADUATED") return 100;
   if (row.kind !== "FAIR_LAUNCH") return null;
-  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
-  if (!Number.isFinite(raisedSol) || raisedSol <= 0) return null;
+  // CHAIN-LOCAL — see src/lib/launchpad/bondingProgress.ts. Solana's 85 SOL was
+  // applied to every chain, against a column that holds wei on Robinhood.
+  const pct = bondingProgressPct(toFeeChain(row.chain), row.raisedLamports);
+  if (pct === null || pct <= 0) return null;
   return Math.round(
-    Math.max(0, Math.min(100, (raisedSol / FAIR_GRADUATION_SOL) * 100))
+    Math.max(0, Math.min(100, pct))
   );
 }
 

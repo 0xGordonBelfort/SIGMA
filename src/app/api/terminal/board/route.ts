@@ -15,6 +15,8 @@ import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import type { TerminalApiToken } from "@/lib/terminal/source";
 import type { TerminalBucket } from "@/components/launchpad/terminalData";
 import type { Prisma } from "@prisma/client";
+import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
+import { toFeeChain } from "@/lib/launchpad/fees";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +25,9 @@ const LAMPORTS_PER_SOL = 1_000_000_000;
 // GRADUATION_SOL_THRESHOLD (85 SOL) for bonding curves and
 // PRESALE_FIXED_TARGET_LAMPORTS (1,000 SOL) for fixed-raise presales.
 // Do NOT use the stale 116 figure that lingers elsewhere.
-const FAIR_GRADUATION_SOL = 85;
+// FAIR_GRADUATION_SOL is gone: the graduation point is per chain and lives in
+// src/lib/launchpad/bondingProgress.ts. A private copy here is how six
+// surfaces ended up measuring Robinhood against Solana's threshold.
 const PRESALE_TARGET_SOL = 1000;
 
 const BOARD_INCLUDE = {
@@ -92,17 +96,26 @@ function serializeBoardToken(
   solUsd: number | null
 ): TerminalApiToken {
   const graduated = row.status === "GRADUATED";
-  const graduationSol =
-    row.kind === "PUMP_MAX" ? PRESALE_TARGET_SOL : FAIR_GRADUATION_SOL;
-  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
-  const bondingCurvePct = graduated
-    ? 100
-    : Math.max(0, Math.min(100, (raisedSol / graduationSol) * 100));
+  // CHAIN-LOCAL. This divided the raw column by 1e9 and measured every launch —
+  // including the ones it stamps `chain: "robinhood"` fifteen lines below —
+  // against Solana's 85 SOL. Robinhood's point is 4.2 ETH, and the column holds
+  // wei there, so both the numerator's unit and the denominator were wrong.
+  const bondingCurvePct = bondingProgressPct(toFeeChain(row.chain), row.raisedLamports, {
+    graduated,
+    // PUMP_MAX is a Solana-only presale mode (the Robinhood form refuses it), so
+    // its 1,000 SOL target is safe to express in lamports.
+    targetRawOverride:
+      row.kind === "PUMP_MAX" ? BigInt(PRESALE_TARGET_SOL) * BigInt(LAMPORTS_PER_SOL) : null,
+  });
+  // ⚠️ `null < 35` is TRUE in JS, so an unmeasured market would silently bucket
+  // as "new". Handle unknown explicitly instead of letting a coercion decide.
   const lifecycle: TerminalBucket = graduated
     ? "graduated"
-    : bondingCurvePct < 35
+    : bondingCurvePct === null
       ? "new"
-      : "mid";
+      : bondingCurvePct < 35
+        ? "new"
+        : "mid";
   const priceUsd = row.lastPriceUsd ? Number(row.lastPriceUsd) : 0;
 
   return {
@@ -126,7 +139,9 @@ function serializeBoardToken(
     lifecycle,
     bondingCurvePct,
     graduated,
-    graduationSol,
+    // Solana-only: PUMP_MAX cannot be created on Robinhood. Null elsewhere
+    // rather than a SOL figure for a chain that has none.
+    graduationSol: row.kind === "PUMP_MAX" ? PRESALE_TARGET_SOL : null,
 
     creator: {
       handle: row.createdBy?.username ?? row.creatorAddress ?? "unknown",

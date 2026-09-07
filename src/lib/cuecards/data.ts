@@ -36,11 +36,15 @@ import type {
   TokenCueCardVM,
 } from "./types";
 
+import { bondingProgressPct, raisedNativeWhole } from "@/lib/launchpad/bondingProgress";
+import { toFeeChain } from "@/lib/launchpad/fees";
+
 // Graduation targets — mirror /api/terminal/board/route.ts and
 // lib/launchpad/serialize.ts (PUMP_MAX presale raise target = 1000 SOL,
 // fair-launch curve graduates at 116 SOL).
 const PRESALE_TARGET_SOL = 1000;
-const FAIR_GRADUATION_SOL = 116;
+// FAIR_GRADUATION_SOL lived here as 116 and is gone: the graduation point is
+// per chain and belongs in one module. See bondingProgress.ts.
 const LAMPORTS_PER_SOL = 1e9;
 
 type LaunchRow = {
@@ -53,6 +57,7 @@ type LaunchRow = {
   marketCapUsd: { toString(): string } | null;
   change24hPct: { toString(): string } | null;
   raisedLamports: bigint;
+  chain: string;
   createdAt: Date;
   createdById: string | null;
   createdBy: { username: string; avatarUrl: string | null } | null;
@@ -86,15 +91,22 @@ function creatorOf(row: LaunchRow, demoHandle: string): CueCreator {
 function toTokenVM(row: LaunchRow, liveCreatorIds: Set<string>): TokenCueCardVM {
   const extras = demoExtrasFor(row.ticker);
   const graduated = row.status === "GRADUATED";
-  const raisedSol = Number(row.raisedLamports) / LAMPORTS_PER_SOL;
-  const target =
-    row.kind === "PUMP_MAX" ? PRESALE_TARGET_SOL : FAIR_GRADUATION_SOL;
-  const hasCurveData = raisedSol > 0;
-  const bondPct = graduated
-    ? 100
-    : hasCurveData
-      ? Math.max(0, Math.min(100, (raisedSol / target) * 100))
-      : (extras.bond ?? seededBondPct(row.mint));
+  // ⚠️ CHAIN-LOCAL, AND NO FABRICATED FALLBACK.
+  // Two defects in four lines. The denominator was FAIR_GRADUATION_SOL = 116 —
+  // a figure neither chain has ever used, and one that two other files in this
+  // repo explicitly warn against reintroducing; the real points are 85 SOL and
+  // 4.2 ETH. And when there was no curve data the bar fell back to
+  // seededBondPct(mint), a HASH of the mint address mapped to 8-96%, so a real
+  // Robinhood launch 4% along its curve rendered a confident invented "67%
+  // bonded". An unknown percentage is "—", not a plausible-looking number.
+  const bondPct = bondingProgressPct(toFeeChain(row.chain), row.raisedLamports, {
+    graduated,
+    // PUMP_MAX is a Solana-only presale mode, so its target is safely lamports.
+    targetRawOverride:
+      row.kind === "PUMP_MAX"
+        ? BigInt(PRESALE_TARGET_SOL) * BigInt(LAMPORTS_PER_SOL)
+        : null,
+  });
   return {
     kind: "token",
     mint: row.mint,
@@ -105,8 +117,12 @@ function toTokenVM(row: LaunchRow, liveCreatorIds: Set<string>): TokenCueCardVM 
       row.marketCapUsd != null ? Number(row.marketCapUsd) : null,
     change24hPct:
       row.change24hPct != null ? Number(row.change24hPct) : 0,
-    bondPct: Math.round(bondPct),
-    bondIsReal: graduated || hasCurveData,
+    // `bondPct` stays a number because the card's layout depends on it, and
+    // `bondIsReal` is what the renderers gate the LCD treatment on. The change
+    // that matters: bondIsReal is now FALSE when the figure is unknown, where
+    // it used to be true for a hash-seeded invention.
+    bondPct: bondPct === null ? 0 : Math.round(bondPct),
+    bondIsReal: bondPct !== null,
     graduated,
     creatorLive:
       row.createdById != null
@@ -123,7 +139,10 @@ function toTokenVM(row: LaunchRow, liveCreatorIds: Set<string>): TokenCueCardVM 
 
 function toPresaleVM(row: LaunchRow): PresaleCueCardVM {
   const extras = demoExtrasFor(row.ticker);
-  const raisedSol = Math.max(0, Number(row.raisedLamports) / LAMPORTS_PER_SOL);
+  // PUMP_MAX is a Solana-only presale mode, so the raw column is lamports here.
+  // Going through the helper rather than a bare /1e9 keeps that assumption
+  // stated in one place instead of implied by a magic divisor.
+  const raisedSol = Math.max(0, raisedNativeWhole("solana", row.raisedLamports) ?? 0);
   return {
     kind: "presale",
     mint: row.mint,

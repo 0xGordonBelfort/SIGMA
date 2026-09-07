@@ -35,7 +35,10 @@ export interface TerminalEntry {
   launch: FakeSigmaLaunch;
   bucket: TerminalBucket;
   /** Bonding-curve fill toward graduation, 0-100. */
-  bondingPct: number;
+  /** 0-100, or NULL when the raise has not been indexed — never 0 for
+   *  unknown. The denominator is the launch's OWN chain: 85 SOL on Solana,
+   *  4.2 ETH on Robinhood. See src/lib/launchpad/bondingProgress.ts. */
+  bondingPct: number | null;
   /** Trailing-5-minute volume in USD. */
   vol5mUsd: number;
   /** Lifetime trade count. */
@@ -194,7 +197,7 @@ interface Spec {
   /** Hard-coded bonding-curve fill (0-100) from the registry, so the green
    *  perimeter trace is visible at every stage of the curve rather than
    *  clustering wherever the hash happened to land. */
-  bondingPct: number;
+  bondingPct: number | null;
 }
 
 const POOL: Spec[] = DEMO_MARKET_ROWS.map((row) => ({
@@ -348,7 +351,7 @@ const ALL_ENTRIES: TerminalEntry[] = [
   ...REAL_FAIR.map((l) =>
     buildEntry(l, l.marketCapUsd >= 500_000_000 ? "graduated" : "mid")
   ),
-  ...POOL.map((s) => buildEntry(s.launch, s.bucket, s.bondingPct)),
+  ...POOL.map((s) => buildEntry(s.launch, s.bucket, s.bondingPct ?? undefined)),
 ];
 
 /** All board entries grouped into the three lifecycle columns, sorted
