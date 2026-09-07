@@ -141,6 +141,26 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
       "calls resolveFeeTier/getTokenTradeFees without toFeeChain()"
     );
   }
+  // The LIVE path must carry a chain too. The three files above read
+  // `launch.chain`, which was optional and never set on the terminal pipeline —
+  // so toFeeChain() returned "solana" for every live row and the whole
+  // chain-aware model was inert on the busiest surface in the app. Checking
+  // only the consumers missed that entirely.
+  const src = stripComments(read("src/lib/terminal/source.ts"));
+  check(
+    /chain\?:\s*"solana"\s*\|\s*"robinhood"/.test(src),
+    "TerminalApiToken carries a chain"
+  );
+  check(
+    /chain:\s*api\.chain/.test(src),
+    "mapApiTokenToEntry puts it on the launch object the cards read"
+  );
+  const board = stripComments(read("src/app/api/terminal/board/route.ts"));
+  check(
+    /chain:\s*row\.chain/.test(board),
+    "the board route stamps it from the row, so live entries are not all Solana"
+  );
+
   // Any surface rendering the bare Solana label must say so, since it cannot
   // know the chain.
   const dash = stripComments(read("src/components/dashboard/DashboardPanels.tsx"));

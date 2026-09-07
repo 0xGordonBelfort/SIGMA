@@ -92,6 +92,11 @@ export const terminalLinks = {
 export interface TerminalApiToken {
   // identity / contract
   mintAddress: string;
+  /** Which chain the market lives on. Threaded end to end because the FEE
+   *  SCHEDULE depends on it: without this the live board's entries carried no
+   *  chain, toFeeChain() fell back to "solana" for every row, and a Robinhood
+   *  token was quoted Solana's split on the busiest surface in the app. */
+  chain?: "solana" | "robinhood";
   symbol: string;
   name: string;
   imageUrl: string | null;
@@ -212,6 +217,9 @@ export function mapApiTokenToEntry(
 
   const launch: FakeSigmaLaunch = {
     mint: api.mintAddress,
+    // Carried onto the launch object the cards actually read. Absent here it
+    // defaults to Solana downstream, which is silently wrong for Robinhood.
+    chain: api.chain ?? "solana",
     ticker: api.symbol,
     name: api.name,
     emoji: api.emoji ?? "🪙",

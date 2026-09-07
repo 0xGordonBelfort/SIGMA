@@ -107,6 +107,7 @@ function serializeBoardToken(
 
   return {
     mintAddress: row.mint,
+    chain: row.chain === "robinhood" ? ("robinhood" as const) : ("solana" as const),
     symbol: row.ticker,
     name: row.name,
     imageUrl: row.imageUrl,
