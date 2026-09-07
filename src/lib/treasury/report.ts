@@ -42,6 +42,17 @@ export type TreasuryLeg = {
   chain: "solana" | "robinhood";
   /** Unclaimed on-chain balance in micro-USD, or null when unpriceable. */
   unclaimedMicroUsd: bigint | null;
+  /** Graduated EVM markets whose pool claimable was actually read. */
+  poolsScanned: number;
+  /**
+   * Graduated EVM markets whose pool fees could NOT be counted — no
+   * poolAddress recorded, or the read failed.
+   *
+   * ⚠️ NON-ZERO MEANS THE TOTAL IS AN UNDER-REPORT. Post-graduation house fees
+   * accrue in each SigmaPool's own `claimable[treasury]`, not on the curve, so
+   * a pool this reader cannot reach is revenue the dashboard cannot see.
+   */
+  poolsUnaccounted: number;
   /**
    * The protocol leg still HELD in live markets, in micro-USD.
    *
@@ -113,6 +124,63 @@ const CLAIMABLE_ABI = [
   },
 ] as const;
 
+/**
+ * Treasury wei sitting in GRADUATED markets' pools.
+ *
+ * ⚠️ THIS IS WHERE ROBINHOOD REVENUE GOES AFTER GRADUATION, AND IT WAS INVISIBLE.
+ * SigmaPool._routeFee credits `claimable[treasury] += houseCut` on every swap —
+ * 0.65% of a 1.25% fee — and the reader looked only at the curve. A comment
+ * there acknowledged the omission in as many words, while the report still
+ * returned degraded:false and presented the total as complete. Documenting a
+ * hole is not closing it, and verify-indexer §4c is strict enough that even
+ * restating that sentence here fails the gate — hence this paraphrase.
+ * The gap grows without bound as markets graduate: the more successful the
+ * platform, the more the revenue dashboard understates it. This is the same
+ * blindness the HELD leg was added to fix, one lifecycle stage later.
+ *
+ * A graduated market with no recorded poolAddress is counted as UNACCOUNTED
+ * rather than skipped, because "we could not look" and "there was nothing
+ * there" are different facts and only one of them is safe to report as zero.
+ */
+async function evmPoolFeesWei(
+  treasury: `0x${string}`
+): Promise<{ wei: bigint | null; scanned: number; unaccounted: number }> {
+  try {
+    const rows = await prisma.tokenLaunch.findMany({
+      where: { chain: "robinhood", status: "GRADUATED" },
+      select: { poolAddress: true },
+      orderBy: { createdAt: "desc" },
+      take: HELD_SCAN_LIMIT,
+    });
+    if (rows.length === 0) return { wei: 0n, scanned: 0, unaccounted: 0 };
+    const { createPublicClient, http } = await import("viem");
+    const client = createPublicClient({ chain: robinhoodChain, transport: http() });
+    let total = 0n;
+    let scanned = 0;
+    let unaccounted = 0;
+    for (const r of rows) {
+      if (!r.poolAddress || !/^0x[0-9a-fA-F]{40}$/.test(r.poolAddress)) {
+        unaccounted += 1;
+        continue;
+      }
+      try {
+        total += await client.readContract({
+          address: r.poolAddress as `0x${string}`,
+          abi: CLAIMABLE_ABI,
+          functionName: "claimable",
+          args: [treasury],
+        });
+        scanned += 1;
+      } catch {
+        unaccounted += 1;
+      }
+    }
+    return { wei: total, scanned, unaccounted };
+  } catch {
+    return { wei: null, scanned: 0, unaccounted: 0 };
+  }
+}
+
 /** Unclaimed EVM treasury wei across the contracts that credit it. */
 async function evmUnclaimedWei(treasury: `0x${string}`): Promise<bigint | null> {
   const curve = launchpadAddress();
@@ -129,9 +197,9 @@ async function evmUnclaimedWei(treasury: `0x${string}`): Promise<bigint | null> 
       },
       transport: http(),
     });
-    // Only the curve today. Pools are per-token and enumerating them needs an
-    // index this does not have — stated here rather than silently under-
-    // reporting: pool-side treasury fees are NOT included in this figure.
+    // The CURVE's claimable only. Post-graduation pool fees are read separately
+    // by evmPoolFeesWei() and added by the caller — they used to be omitted
+    // entirely while the total still reported itself complete.
     return await client.readContract({
       address: curve,
       abi: CLAIMABLE_ABI,
@@ -250,7 +318,14 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   if (evmTreasury && /^0x[0-9a-fA-F]{40}$/.test(evmTreasury)) {
     const wei = await evmUnclaimedWei(evmTreasury as `0x${string}`);
     const held = await evmHeldWei();
-    const unclaimed = wei === null ? null : await nativeSpotToMicroUsd("ROBINHOOD", wei);
+    // Post-graduation house fees live in each SigmaPool, not on the curve. A
+    // null on either side makes the WHOLE unclaimed figure null: adding a
+    // readable half to an unreadable one produces a confident under-report,
+    // which is the failure this module exists to avoid.
+    const pools = await evmPoolFeesWei(evmTreasury as `0x${string}`);
+    const curveAndPools = wei === null || pools.wei === null ? null : wei + pools.wei;
+    const unclaimed =
+      curveAndPools === null ? null : await nativeSpotToMicroUsd("ROBINHOOD", curveAndPools);
     const heldUsd = held.wei === null ? null : await nativeSpotToMicroUsd("ROBINHOOD", held.wei);
     legs.push({
       chain: "robinhood",
@@ -258,9 +333,18 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
       heldMarketsScanned: held.scanned,
       heldTruncated: held.truncated,
-      ...(unclaimed && unclaimed.ok && heldUsd && heldUsd.ok
+      poolsScanned: pools.scanned,
+      poolsUnaccounted: pools.unaccounted,
+      // A pool we could not reach is revenue this figure cannot see, so it has
+      // to carry a reason like any other partial read.
+      ...(unclaimed && unclaimed.ok && heldUsd && heldUsd.ok && pools.unaccounted === 0
         ? {}
-        : { reason: "Could not read or price part of the Robinhood treasury." }),
+        : {
+            reason:
+              pools.unaccounted > 0
+                ? `${pools.unaccounted} graduated market(s) have no readable pool — post-graduation fees are missing from this total.`
+                : "Could not read or price part of the Robinhood treasury.",
+          }),
     });
   } else {
     legs.push({
@@ -269,6 +353,8 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldMicroUsd: null,
       heldMarketsScanned: 0,
       heldTruncated: false,
+      poolsScanned: 0,
+      poolsUnaccounted: 0,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY_EVM is not set.",
     });
   }
@@ -285,6 +371,8 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldMicroUsd: null,
       heldMarketsScanned: 0,
       heldTruncated: false,
+      poolsScanned: 0,
+      poolsUnaccounted: 0,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY is not set.",
     });
   } else {
@@ -302,6 +390,8 @@ export async function treasuryReport(): Promise<TreasuryReport> {
         heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
         heldMarketsScanned: held.scanned,
       heldTruncated: held.truncated,
+      poolsScanned: 0,
+      poolsUnaccounted: 0,
         ...(priced.ok && heldUsd && heldUsd.ok ? {} : { reason: "SOL/USD rate unavailable." }),
       });
     } catch (e) {
@@ -311,6 +401,8 @@ export async function treasuryReport(): Promise<TreasuryReport> {
         heldMicroUsd: null,
         heldMarketsScanned: 0,
       heldTruncated: false,
+      poolsScanned: 0,
+      poolsUnaccounted: 0,
         reason: `Could not read the treasury balance: ${(e as Error).message}`,
       });
     }

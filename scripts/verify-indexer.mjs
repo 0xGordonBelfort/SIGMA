@@ -216,6 +216,48 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   );
 }
 
+console.log("\n── 4c. No post-graduation EVM fee is unaccounted ──");
+{
+  const report = strip(read("src/lib/treasury/report.ts"));
+  // SigmaPool._routeFee credits claimable[treasury] on every swap after
+  // graduation. The reader looked only at the CURVE, so that revenue was
+  // invisible — and the report still returned degraded:false. The gap grows
+  // without bound as markets graduate.
+  check(
+    /async function evmPoolFeesWei\(/.test(report),
+    "the report reads each graduated market's POOL claimable, not just the curve"
+  );
+  check(
+    /where: \{ chain: "robinhood", status: "GRADUATED" \}/.test(report),
+    "and scopes that read to graduated Robinhood markets"
+  );
+  check(
+    /const curveAndPools = wei === null \|\| pools\.wei === null \? null : wei \+ pools\.wei;/.test(report),
+    "curve + pool, with EITHER being null making the whole figure null"
+  );
+  // A pool it cannot reach is revenue it cannot see — that has to be counted
+  // and surfaced, not silently treated as zero.
+  check(
+    /unaccounted \+= 1;/.test(report) && /poolsUnaccounted: pools\.unaccounted,/.test(report),
+    "an unreachable pool is COUNTED as unaccounted rather than skipped"
+  );
+  check(
+    /pools\.unaccounted > 0[\s\S]{0,200}?post-graduation fees are missing from this total/.test(report),
+    "and it sets a reason on the leg, so the total cannot present itself as complete"
+  );
+  check(
+    !/pool-side treasury fees are NOT included in this figure/.test(read("src/lib/treasury/report.ts")),
+    "the comment admitting the omission is gone — because the omission is"
+  );
+  // The pool contract really does credit the treasury there, or none of the
+  // above is measuring anything.
+  const poolSrc = strip(read("contracts/evm/SigmaPool.sol"));
+  check(
+    /claimable\[treasury\] \+= houseCut;/.test(poolSrc),
+    "SigmaPool credits claimable[treasury] on every swap — the leg this now reads"
+  );
+}
+
 console.log("\n── 5. A cron that failed completely does not report success ──");
 check(
   /const totalFailure = result\.scanned > 0 && result\.updated === 0;/.test(cron) &&
