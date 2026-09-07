@@ -64,4 +64,6 @@ pub enum LaunchpadError {
     BigRedWrongMode,
     #[msg("Big Red vault is not reclaimable: it is enabled and has a live (migrated) DEX pool — fire execute_big_red, or call configure_big_red(enabled=false) first")]
     BigRedNotReclaimable,
+    #[msg("Market is not stalled yet — the LP reserve can only be swept after the stall period.")]
+    NotStalled,
 }

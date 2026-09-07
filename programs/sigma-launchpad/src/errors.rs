@@ -45,4 +45,6 @@ pub enum LaunchpadError {
     // variant below it.
     #[msg("Operation would drop a program account below rent-exemption")]
     BelowRentExempt,
+    #[msg("Market is not stalled yet — the LP reserve can only be swept after the stall period.")]
+    NotStalled,
 }

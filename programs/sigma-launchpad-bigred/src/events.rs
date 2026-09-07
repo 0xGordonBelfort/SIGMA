@@ -71,3 +71,10 @@ pub struct BigRedFired {
     /// LP tokens transferred to the creator from the liquidity leg.
     pub lp_to_creator: u64,
 }
+
+/// Emitted when a stalled market's accrued LP reserve is swept to the treasury.
+#[event]
+pub struct StalledReserveSwept {
+    pub mint: Pubkey,
+    pub amount: u64,
+}

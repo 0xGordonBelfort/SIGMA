@@ -138,7 +138,45 @@ for (const name of [
   check(a !== null && a === b, `${name}: main ${a} == fork ${b}`);
 }
 
-console.log("\n── 4. The fork must not strand the LP reserve ──");
+console.log("\n── 4. The LP reserve must have an exit that is NOT graduation ──");
+// The standing rule: a bucket whose only exit is a threshold most launches
+// never cross is a permanent loss. Both programs accrue lp_fee_reserve on every
+// trade, so both need the sweep — and the sweep needs created_at to measure
+// staleness against. Shipping the field without the sweep, or the sweep without
+// the field, is the half-fix this check exists to prevent.
+for (const [name, lib, consts] of [
+  ["main", mainLib, mainConsts],
+  ["fork", forkLib, forkConsts],
+]) {
+  check(
+    /pub fn sweep_stalled_lp_reserve/.test(lib),
+    `${name}: sweep_stalled_lp_reserve exists`
+  );
+  check(
+    /STALL_PERIOD_SECONDS/.test(consts) && /STALL_PERIOD_SECONDS/.test(lib),
+    `${name}: the sweep is gated on STALL_PERIOD_SECONDS`
+  );
+  check(
+    /pub caller: Signer/.test(lib),
+    `${name}: the sweep is PERMISSIONLESS (any signer), not authority-only`
+  );
+  check(
+    /address = config\.platform_treasury/.test(lib),
+    `${name}: the sweep destination is pinned to the treasury`
+  );
+  check(
+    /m\.created_at = Clock::get\(\)\?\.unix_timestamp/.test(lib),
+    `${name}: created_at is stamped at creation, so staleness is measurable`
+  );
+}
+const stallMain = mainConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
+const stallFork = forkConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
+check(
+  !!stallMain && stallMain === stallFork,
+  `both programs use the same stall period (${stallMain})`
+);
+
+console.log("\n── 5. The fork must not strand the LP reserve ──");
 check(
   /m\.lp_fee_reserve\s*=\s*m\.lp_fee_reserve\.checked_add/.test(forkLib),
   "fork accrues lp_fee_reserve on trade"

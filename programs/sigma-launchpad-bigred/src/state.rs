@@ -86,6 +86,17 @@ pub struct Market {
     pub lp_fee_reserve: u64,
     pub vault_bump: u8,
     pub bump: u8,
+    /// Unix seconds at creation. APPENDED after `bump` on purpose: the fork
+    /// (programs/sigma-launchpad-bigred) carries the same Market prefix and its
+    /// own fields sit after this one, and src/lib/solana/marketDecode.ts reads
+    /// by OFFSET — so inserting mid-struct would silently re-point every
+    /// trailing field. verify-fork-parity.mjs asserts that prefix.
+    ///
+    /// It exists for exactly one reason: `sweep_stalled_lp_reserve` needs a
+    /// reference point. Without a timestamp the LP reserve has no exit but
+    /// graduation, and a market that never graduates strands it permanently —
+    /// the same trap already fixed on the EVM side.
+    pub created_at: i64,
 
     // ── Big Red V2 — automated buyback + liquidity (fork addition) ──
     /// Creator opted this launch into Big Red. When true, each buy/sell redirects

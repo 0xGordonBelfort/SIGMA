@@ -192,6 +192,7 @@ pub mod sigma_launchpad_bigred {
         m.migrated = false;
         m.lp_reserved_sol = 0;
         m.lp_fee_reserve = 0;
+        m.created_at = Clock::get()?.unix_timestamp;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
 
@@ -1135,6 +1136,46 @@ pub mod sigma_launchpad_bigred {
         }
         Ok(())
     }
+
+    /// Sweep a stalled market's accrued LP reserve to the platform treasury.
+    ///
+    /// ── WHY THIS EXISTS ──
+    /// `lp_fee_reserve` had exactly one exit — `graduate` — which requires the
+    /// curve to be bought out. Most launches never get there, so without this
+    /// the 0.20% LP leg of every trade on every failed launch is stranded in a
+    /// program-owned PDA that nobody can reach. That is the same fund trap
+    /// already closed on the EVM curve (sweepStalledReserve), and it is a
+    /// standing rule: a bucket whose only exit is a threshold most launches
+    /// never cross is a permanent loss.
+    ///
+    /// ── PERMISSIONLESS, AND TIME-BOXED ──
+    /// Anyone may call it, but only once the market is BOTH un-graduated and
+    /// older than STALL_PERIOD_SECONDS. Authority-only would be a standing
+    /// claim on live markets' funds; the age gate is what stops it being usable
+    /// against a launch that is merely slow.
+    ///
+    /// It cannot touch `real_sol_reserves`, so holders keep their ability to
+    /// sell back to the curve at every point, and it cannot run after
+    /// graduation, where that SOL is already committed to `lp_reserved_sol`.
+    pub fn sweep_stalled_lp_reserve(ctx: Context<SweepStalledLpReserve>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let (created_at, status, amount) = {
+            let m = &ctx.accounts.market;
+            (m.created_at, m.status, m.lp_fee_reserve)
+        };
+        require!(status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
+        require!(
+            now.saturating_sub(created_at) >= STALL_PERIOD_SECONDS,
+            LaunchpadError::NotStalled
+        );
+        require!(amount > 0, LaunchpadError::NothingToClaim);
+
+        debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
+        let m = &mut ctx.accounts.market;
+        m.lp_fee_reserve = 0;
+        emit!(StalledReserveSwept { mint: m.mint, amount });
+        Ok(())
+    }
 }
 
 /* ── Helper: debit curve SOL from the program-owned Market PDA ───────────── */
@@ -1358,6 +1399,20 @@ pub struct Graduate<'info> {
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     pub signer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct SweepStalledLpReserve<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// CHECK: pinned to config.platform_treasury, exactly as on buy/sell. The
+    /// caller is anonymous, so an unpinned destination would let them name
+    /// themselves.
+    #[account(mut, address = config.platform_treasury)]
+    pub treasury: AccountInfo<'info>,
+    pub caller: Signer<'info>,
 }
 
 #[derive(Accounts)]

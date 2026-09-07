@@ -106,3 +106,13 @@ pub const MIN_BIGRED_POT_LAMPORTS: u64 = 10_000_000; // 0.01 SOL
 /// this much since the last fire. Doubles as the anti-spam "re-arm" gate for the
 /// creator's repeatable manual presses.
 pub const MIN_BIGRED_MANUAL_REFIRE_LAMPORTS: u64 = 100_000_000; // 0.1 SOL
+
+/// How long a market may sit un-graduated before its accrued LP reserve can be
+/// swept to the treasury by ANYONE.
+///
+/// The LP leg accrues on every trade but has no recipient until graduation —
+/// during bonding the curve IS the liquidity. Without a sweep, a launch that
+/// never graduates (most of them) strands that reserve in a program-owned PDA
+/// forever. 90 days is long enough that it can never be used against a launch
+/// that is merely slow, which is why the sweep can safely be permissionless.
+pub const STALL_PERIOD_SECONDS: i64 = 90 * 24 * 60 * 60;

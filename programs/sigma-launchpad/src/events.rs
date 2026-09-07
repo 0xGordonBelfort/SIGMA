@@ -42,3 +42,10 @@ pub struct Graduated {
     pub lp_sol: u64,
     pub lp_tokens: u64,
 }
+
+/// Emitted when a stalled market's accrued LP reserve is swept to the treasury.
+#[event]
+pub struct StalledReserveSwept {
+    pub mint: Pubkey,
+    pub amount: u64,
+}
