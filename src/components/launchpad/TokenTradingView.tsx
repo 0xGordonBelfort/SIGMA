@@ -131,6 +131,7 @@ import { LiveSpacesDrawer } from "./LiveSpacesDrawer";
 // (1.30% bonding / 1.25% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
 import {
   resolveFeeTier,
+  toFeeChain,
   computeTradeFeesForTier,
   computeTradeFeeAmounts,
   feeLabel,
@@ -1703,6 +1704,10 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
   const tier = resolveFeeTier({
     bucket: entry.bucket,
     marketCapUsd: launch.marketCapUsd,
+    // Without this the panel quoted SOLANA's split for a Robinhood token —
+    // creator 0.50% where the contract pays 0.70%, and a $15M cliff the EVM
+    // pool does not have.
+    chain: toFeeChain(launch.chain),
   });
   const breakdown = computeTradeFeesForTier(tier, { hasReferrer: false });
   const volumeUsd = launch.volumeUsd24h;

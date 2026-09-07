@@ -76,7 +76,7 @@ import {
   handleHues,
   FeeHoverPopover,
 } from "./TerminalTokenRow";
-import { getTokenTradeFees } from "@/lib/launchpad/fees";
+import { getTokenTradeFees, toFeeChain } from "@/lib/launchpad/fees";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
 import { useTokenQuote } from "./useTokenQuote";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
@@ -1648,7 +1648,7 @@ function DexRowItem({
   // off the row's own bucket + market cap; the "cashback" contract perk
   // redirects the creator slice to traders on the bonding curve.
   const tradeFee = getTokenTradeFees(
-    { bucket: row.bucket, marketCapUsd: row.marketCapUsd },
+    { bucket: row.bucket, marketCapUsd: row.marketCapUsd, chain: toFeeChain(row.chain) },
     { hasReferrer: true, cashbackEnabled: row.features.contract === "cashback" }
   );
 

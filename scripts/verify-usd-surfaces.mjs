@@ -120,6 +120,36 @@ for (const f of ["scripts/evm/deploy-nft-collection.ts", "scripts/evm/deploy-lau
   );
 }
 
+console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──");
+// The bonding and DEX schedules differ by chain. A resolver called without a
+// chain silently returns the SOLANA tier, which on a Robinhood token
+// understates the creator by 20 bps and invents a $15M cliff the EVM pool does
+// not have. This is the check that stops a new surface repeating it.
+{
+  const RESOLVERS = /(resolveFeeTier|getTokenTradeFees)\s*\(/;
+  const CALLERS = [
+    "src/components/launchpad/TokenTradingView.tsx",
+    "src/components/launchpad/TerminalTokenRow.tsx",
+    "src/components/launchpad/DexScreener.tsx",
+  ];
+  for (const f of CALLERS) {
+    const src = stripComments(read(f));
+    const callsResolver = RESOLVERS.test(src);
+    check(
+      !callsResolver || /toFeeChain\(/.test(src),
+      `${f}: passes a chain to the fee resolver`,
+      "calls resolveFeeTier/getTokenTradeFees without toFeeChain()"
+    );
+  }
+  // Any surface rendering the bare Solana label must say so, since it cannot
+  // know the chain.
+  const dash = stripComments(read("src/components/dashboard/DashboardPanels.tsx"));
+  check(
+    !/CREATOR_FEE_LABEL/.test(dash) || /\(Solana\)/.test(dash),
+    "DashboardPanels scopes the bare CREATOR_FEE_LABEL to Solana in its copy"
+  );
+}
+
 console.log(
   failures === 0
     ? "\nUSD rule holds on every surface this branch touched.\n"

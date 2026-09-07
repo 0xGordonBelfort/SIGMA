@@ -469,6 +469,19 @@ export function resolveFeeTier(
   return bondingTierFor(token.chain);
 }
 
+/**
+ * Narrow any chain-ish string to the two the fee model distinguishes.
+ *
+ * LaunchChain carries base / bnb as well, but neither has a Sigma launchpad, so
+ * they can never reach a bonding or DEX tier. Anything that is not literally
+ * "robinhood" resolves to Solana — the SAFE default, because it is what every
+ * caller meant before chains existed, and a wrong guess the other way would
+ * quote a Robinhood split for a Solana token.
+ */
+export function toFeeChain(chain?: string | null): FeeChain {
+  return chain === "robinhood" ? "robinhood" : "solana";
+}
+
 /** The bonding tier for a chain. Absent/unknown → Solana, so a caller that has
  *  not been taught about chains keeps its previous behaviour rather than
  *  silently quoting EVM economics for a Solana launch. */

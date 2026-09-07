@@ -388,7 +388,13 @@ export function BigRedPanel({
         <div className={cn(CARD, "p-5")}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
-              Redirects your <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee</b> into an
+              {/* SCOPED TO SOLANA, deliberately. This panel has no chain in
+                  scope and lists the Solana program ids below, so the honest
+                  fix is to say which schedule the number belongs to rather than
+                  render a chain-aware label off a chain we do not have.
+                  Robinhood's creator leg is 0.70%, not 0.50%. */}
+              Redirects your{" "}
+              <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee (Solana)</b> into an
               automated fund that buys back your token and adds two-sided liquidity —
               both delivered to your wallet.
             </p>

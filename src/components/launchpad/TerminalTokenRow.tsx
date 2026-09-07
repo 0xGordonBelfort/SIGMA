@@ -68,6 +68,7 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import {
   getTokenTradeFees,
+  toFeeChain,
   feeLabel,
   type TradeFeeBreakdown,
 } from "@/lib/launchpad/fees";
@@ -422,7 +423,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // canonical split including the referral slice (payout wiring is a future
   // task).
   const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
-    { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd },
+    { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd, chain: toFeeChain(launch.chain) },
     { hasReferrer: true, cashbackEnabled: features.cashback }
   );
   // Mock entries only: true when the row comes from the deterministic dev
