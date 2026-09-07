@@ -27,6 +27,11 @@ const MAIN = "programs/sigma-launchpad/src";
 const FORK = "programs/sigma-launchpad-bigred/src";
 
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
+/** Solidity comment strip. The `[^:]` guard keeps `https://` inside a string
+ *  from eating the rest of its line — a stripper without it has already made a
+ *  check in this branch pass for the wrong reason. */
+const stripSol = (src) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -246,6 +251,41 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
   check(
     stamps >= 3,
     `${name}: the stall clock is reset on trades, not only at creation (${stamps} stamps)`
+  );
+}
+
+// ── THE SAME PROPERTY ON THE EVM SIDE ──
+// The two blocks above check the two Anchor programs and stopped there, so the
+// Solidity port could measure AGE while every gate went green — and it did:
+// sweepStalledReserve compared against `createdAt`, which is written once and
+// never updated, so a healthy 91-day-old Robinhood market would have its held
+// LP and protocol legs swept to the treasury, repeatedly, and the pool it
+// eventually seeded would be short by the whole swept LP leg. Checking a rail
+// on two of its three implementations is how the third one loses it.
+{
+  const curveSrc = stripSol(read("contracts/evm/SigmaBondingCurve.sol"));
+  const stamps = (curveSrc.match(/m\.lastActivityAt = uint64\(block\.timestamp\);/g) ?? []).length;
+  check(
+    stamps >= 3,
+    `evm: the stall clock is reset on trades, not only at creation (${stamps} stamps)`
+  );
+  // SCOPED to sweepStalledReserve's own body. A file-wide grep for
+  // `lastActivityAt` is satisfied by the three stamps above and proves nothing
+  // about what the sweep actually compares.
+  const sweepBody =
+    curveSrc.match(/function sweepStalledReserve\(address token\) external nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
+  check(sweepBody.length > 0, "evm: sweepStalledReserve() was found to scope the checks below");
+  check(
+    /block\.timestamp < uint256\(m\.lastActivityAt\) \+ STALL_PERIOD/.test(sweepBody),
+    "evm: the sweep gates on LAST ACTIVITY"
+  );
+  check(
+    !/createdAt/.test(sweepBody),
+    "evm: and does NOT read createdAt — that field is the snipe-tax epoch"
+  );
+  check(
+    /if \(m\.lastActivityAt == 0\) revert NotStalled\(\);/.test(sweepBody),
+    "evm: an unstamped clock fails CLOSED rather than reading as the epoch"
   );
 }
 

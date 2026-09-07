@@ -85,8 +85,16 @@ interface ISigmaPool {
 /// SOLANA side only, so no Robinhood fee disclosure may be read from
 /// CREATOR_FEE_LABEL — it would understate the creator's share by 20 bps.
 ///
-/// FLAT FOREVER, NO CLIFF, during bonding. The $15M tier applies only after
-/// graduation, on the AMM, where a pool and a market cap exist.
+/// FLAT FOREVER, NO CLIFF — during bonding AND after it. This sentence used to
+/// read "the $15M tier applies only after graduation, on the AMM", which is the
+/// SOLANA rule copied onto the wrong chain. Robinhood has one schedule for the
+/// life of the token: 1.30% on the curve, then SigmaPool's flat 1.25% on the
+/// AMM. SigmaPool has no tier mechanism and must not grow one — it never reads
+/// a market cap, and harness-fee-split asserts that it cannot.
+///
+/// The $15M cliff is a Solana-only construct (programs/sigma-dex tiers a pool
+/// STANDARD/LARGE). Two chains, two schedules, never blended — and a comment
+/// that blends them is how the blending starts.
 ///
 /// ============================================================================
 /// PAYOUTS ARE PULL, NOT PUSH
@@ -223,6 +231,28 @@ contract SigmaBondingCurve {
         bool graduated;
         bool finalized;
         bool migrated;
+        /// @dev Unix seconds of the LAST ACTIVITY — stamped at creation and on
+        ///      every buy and sell.
+        ///
+        /// ⚠️ STALENESS, NOT AGE, AND NOT `createdAt`. sweepStalledReserve used
+        /// to measure `block.timestamp - createdAt`, which fires on any market
+        /// older than the stall period REGARDLESS of whether it is still
+        /// trading — so a healthy 91-day-old launch would have its held LP and
+        /// protocol legs swept to the treasury, and again on every subsequent
+        /// accrual, right up to the graduating trade. The sweep is for launches
+        /// that DIED, and "died" is measured from the last trade.
+        ///
+        /// `createdAt` cannot simply be re-stamped: it is the snipe-tax epoch
+        /// (see snipeTaxBps call sites), so moving it would re-arm a 99% tax on
+        /// a live market. Two clocks, two jobs — which is exactly why the
+        /// Anchor program carries `last_activity_at` alongside its own
+        /// creation time (state.rs:94-106, lib.rs:400 and :486).
+        ///
+        /// APPENDED, deliberately: `markets(address)` is a public getter whose
+        /// tuple ordering is consumed positionally (scripts/evm/harness-*.mjs,
+        /// src/lib/treasury/report.ts). Inserting mid-struct would silently
+        /// renumber every field after it.
+        uint64 lastActivityAt;
     }
 
     mapping(address => Market) public markets;
@@ -396,6 +426,8 @@ contract SigmaBondingCurve {
         m.realTokenReserves = CURVE_TOKENS;
         m.lpReservedTokens = LP_RESERVED_TOKENS;
         m.createdAt = uint64(block.timestamp);
+        // The stall clock starts here and is reset by every trade below.
+        m.lastActivityAt = uint64(block.timestamp);
         // A vault is attached only when the creator actually asked for one.
         // `bigRedBuybackBps > 0` is the request; a bare trigger with a zero
         // split would deploy a vault that can only ever add liquidity, which is
@@ -461,6 +493,10 @@ contract SigmaBondingCurve {
         m.virtualToken -= tokensOut;
         m.realQuoteReserves += quoteForCurve;
         m.realTokenReserves -= tokensOut;
+        // Reset the stall clock. sweepStalledReserve measures staleness, not
+        // age, so every trade has to push it forward or a live market
+        // eventually looks abandoned.
+        m.lastActivityAt = uint64(block.timestamp);
 
         if (!IERC20(token).transfer(msg.sender, tokensOut)) revert TransferFailed();
         if (refund > 0) _send(msg.sender, refund);
@@ -509,6 +545,10 @@ contract SigmaBondingCurve {
         m.virtualQuote -= quoteOutGross;
         m.realQuoteReserves -= quoteOutGross;
         m.realTokenReserves += tokensIn;
+        // Reset the stall clock. sweepStalledReserve measures staleness, not
+        // age, so every trade has to push it forward or a live market
+        // eventually looks abandoned.
+        m.lastActivityAt = uint64(block.timestamp);
 
         _send(msg.sender, quoteOut);
 
@@ -628,7 +668,12 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated) revert AlreadyGraduated();
-        if (block.timestamp < uint256(m.createdAt) + STALL_PERIOD) revert NotStalled();
+        // A market with no activity stamp is not provably stalled. Without
+        // this, an unstamped (zero) clock reads as "last traded at the epoch"
+        // and the sweep would be open immediately — a guard that fails OPEN is
+        // worse than none.
+        if (m.lastActivityAt == 0) revert NotStalled();
+        if (block.timestamp < uint256(m.lastActivityAt) + STALL_PERIOD) revert NotStalled();
         // BOTH held reserves. Sweeping only the LP leg would leave
         // protocolFeeReserve as a second bucket whose only exit is a
         // graduation that never comes.

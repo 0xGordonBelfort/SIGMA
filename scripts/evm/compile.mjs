@@ -95,6 +95,33 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
+// ── THE ATTESTATION MANIFEST ──
+// SHA-256 of every source that went into this build, plus the hash of each
+// artifact's deployed bytecode. scripts/evm/attest.mjs recomputes the source
+// hashes before a harness runs and REFUSES on any mismatch.
+//
+// ⚠️ BUILT FROM `output.contracts`, NOT FROM A DIRECTORY LISTING.
+// This scanned OUT_DIR — which meant a stale artifact left behind by an earlier
+// build (a contract since renamed or deleted) was hashed INTO the manifest and
+// then "verified" against that same hash at load. The load-time guard was
+// comparing a value to itself, and a harness could run last week's bytecode
+// while printing "attested against bytecode compiled by THIS run". Recording
+// only what solc actually emitted on THIS invocation is what makes that guard
+// mean something.
+//
+// Stale files are deliberately NOT deleted: nothing here removes anything from
+// disk. They are simply absent from the manifest, so attest.mjs refuses to load
+// them — which is the property that matters, achieved without a delete.
+const manifest = {
+  solcVersion: solc.version(),
+  builtFrom: {},
+  artifacts: {},
+};
+const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+for (const key of Object.keys(sources)) {
+  manifest.builtFrom[key] = sha(sources[key].content);
+}
+
 fs.mkdirSync(OUT_DIR, { recursive: true });
 let written = 0;
 for (const [file, contracts] of Object.entries(output.contracts ?? {})) {
@@ -109,36 +136,13 @@ for (const [file, contracts] of Object.entries(output.contracts ?? {})) {
       deployedBytecode: `0x${c.evm.deployedBytecode.object}`,
     };
     fs.writeFileSync(path.join(OUT_DIR, `${name}.json`), `${JSON.stringify(artifact, null, 2)}\n`);
+    manifest.artifacts[name] = { bytecodeSha256: sha(artifact.deployedBytecode) };
     const sizeKb = (c.evm.deployedBytecode.object.length / 2 / 1024).toFixed(2);
     if (!QUIET) console.log(`  ${name.padEnd(26)} ${sizeKb} KB deployed`);
     written += 1;
   }
 }
 
-// ── THE ATTESTATION MANIFEST ──
-// Records the SHA-256 of every source that went into this build, plus the hash
-// of each artifact's bytecode. scripts/evm/harness-fee-split.mjs recomputes the
-// source hashes before it runs and REFUSES on any mismatch.
-//
-// This exists because `verify:all` did not compile: the harness called itself
-// an execution attestation while running whatever bytecode happened to be in
-// build/evm, so a contract edit could pass every gate against the previous
-// version's artifacts. A hash the runner can check is the difference between
-// "by execution" and "by whatever was lying around".
-const manifest = {
-  solcVersion: solc.version(),
-  builtFrom: {},
-  artifacts: {},
-};
-const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
-for (const key of Object.keys(sources)) {
-  manifest.builtFrom[key] = sha(sources[key].content);
-}
-for (const name of fs.readdirSync(OUT_DIR)) {
-  if (!name.endsWith(".json") || name === "manifest.json") continue;
-  const art = JSON.parse(fs.readFileSync(path.join(OUT_DIR, name), "utf8"));
-  manifest.artifacts[art.contractName] = { bytecodeSha256: sha(art.deployedBytecode) };
-}
 fs.writeFileSync(path.join(OUT_DIR, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
 console.log(

@@ -83,6 +83,47 @@ for (const h of HARNESSES) {
   );
 }
 
+console.log("\n── 4. A stale artifact cannot pass itself off as this run's ──");
+// The manifest used to be built by LISTING build/evm, so an artifact left
+// behind by an earlier build was hashed into the manifest and then compared
+// against that same hash at load: guard #3 checking a value against itself. A
+// contract renamed or deleted left its old bytecode loadable while both
+// harnesses printed "attested against bytecode compiled by THIS run".
+//
+// This plants exactly that: an artifact for a contract no .sol defines.
+const GHOST = path.join(ROOT, "build/evm/GhostContract.json");
+try {
+  fs.writeFileSync(
+    GHOST,
+    `${JSON.stringify(
+      {
+        contractName: "GhostContract",
+        sourceName: "contracts/evm/DoesNotExist.sol",
+        abi: [],
+        bytecode: "0x00",
+        deployedBytecode: "0xdeadbeef",
+      },
+      null,
+      2
+    )}\n`
+  );
+  const probe = spawnSync(
+    process.execPath,
+    ["-e", 'import("./scripts/evm/attest.mjs").then((m) => { m.artifact("GhostContract"); })'],
+    { cwd: ROOT, encoding: "utf8" }
+  );
+  const out = probe.stdout + probe.stderr;
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "build/evm/manifest.json"), "utf8"));
+  check(
+    !Object.prototype.hasOwnProperty.call(manifest.artifacts, "GhostContract"),
+    "a stale artifact is NOT written into the manifest by the compile"
+  );
+  check(/ATTESTATION REFUSED/.test(out), "and loading it is REFUSED", out.slice(0, 200));
+} finally {
+  // Only the file this check just created, in the gitignored build directory.
+  if (fs.existsSync(GHOST)) fs.unlinkSync(GHOST);
+}
+
 console.log(
   failures === 0
     ? "\nThe attestation root refuses when it should, and only then.\n"
