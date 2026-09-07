@@ -563,7 +563,11 @@ function BigRedContractsCard() {
       </div>
       <ContractRow
         name="Sigma launchpad program"
-        note={`Bonding curve + creator fees — Big Red's ${CREATOR_FEE_LABEL} source`}
+        // SCOPED, like the panel above it. This card lists the SOLANA program
+        // ids, so CREATOR_FEE_LABEL (0.50%) is the right number — but Big Red
+        // now runs on Robinhood too at 0.70%, and an unqualified fee beside
+        // "Big Red" reads as the feature's rate rather than this chain's.
+        note={`Bonding curve + creator fees — Big Red's ${CREATOR_FEE_LABEL} Solana source`}
         id={launchpadId}
       />
       <ContractRow

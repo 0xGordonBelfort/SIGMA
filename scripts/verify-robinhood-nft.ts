@@ -27,6 +27,11 @@ import {
   toSigmaChain,
 } from "../src/lib/mint/chains";
 
+// ONE stripper for every gate. See scripts/lib/strip-comments.mjs for what the
+// two-line regex this file used to carry actually did to a source with `/*`
+// inside a line comment.
+import { stripComments } from "./lib/strip-comments.mjs";
+
 const ROOT = join(__dirname, "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 
@@ -69,7 +74,7 @@ check(
 );
 const routeSrc = read("src/app/api/mint/chains/route.ts");
 check(routeSrc.includes("adapterReadiness"), "GET /api/mint/chains serves adapterReadiness()");
-const modalSrc = read("src/components/collections/CreateCollectionModal.tsx");
+const modalSrc = stripComments(read("src/components/collections/CreateCollectionModal.tsx"));
 check(modalSrc.includes("/api/mint/chains"), "CreateCollectionModal consumes that route");
 check(
   modalSrc.includes("deployableChains.has(c)"),
@@ -87,7 +92,7 @@ check(
   "modal FORCES the compressed STATE off-Solana, not just the control"
 );
 // API
-const apiSrc = read("src/app/api/collections/route.ts");
+const apiSrc = stripComments(read("src/app/api/collections/route.ts"));
 check(
   apiSrc.includes('body.compressed && body.chain && body.chain !== "SOLANA"'),
   "POST /api/collections rejects compressed on a non-Solana chain"
@@ -131,9 +136,13 @@ for (const f of [
 }
 
 console.log("\n── 6. Collections require a banner AND a main graphic ──");
+// ⚠️ TERMINATED, not prefixed. `includes("… .max(600)")` is satisfied by
+// `.max(600).optional()` — and "non-optional" is the whole claim, so the check
+// could not see the one thing it was for. The trailing comma pins the end of
+// the chain.
 check(
-  apiSrc.includes("bannerUrl: z.string().url().max(600)") &&
-    apiSrc.includes("avatarUrl: z.string().url().max(600)"),
+  /bannerUrl: z\.string\(\)\.url\(\)\.max\(600\),/.test(apiSrc) &&
+    /avatarUrl: z\.string\(\)\.url\(\)\.max\(600\),/.test(apiSrc),
   "both are non-optional on the server, not client-only"
 );
 check(
@@ -142,19 +151,25 @@ check(
 );
 
 console.log("\n── 7. TOKEN launches require the same profile art, on BOTH chains ──");
-const metaSrc = read("src/app/api/launchpad/metadata/route.ts");
+// STRIPPED. This one was not, while its Robinhood sibling below was — so the
+// launchOpensAt check matched a block comment NAMING the field and stayed
+// green with all five lines that write it deleted. Same check, two chains,
+// rigorous on one.
+const metaSrc = stripComments(read("src/app/api/launchpad/metadata/route.ts"));
 check(
   /imageUrl is required/.test(metaSrc) && /bannerUrl is required/.test(metaSrc),
   "the Solana token route rejects a launch with no graphic or no banner"
 );
 // Comments stripped: a note ABOUT an ownership check is not an ownership check,
 // and §7's assertions previously matched either.
-const evmRecord = read("src/app/api/launchpad/evm/record/route.ts")
-  .replace(/\/\*[\s\S]*?\*\//g, "")
-  .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+const evmRecord = stripComments(read("src/app/api/launchpad/evm/record/route.ts"));
+// Same defect one layer down: an unanchored prefix that `.optional()`,
+// `.nullish()` and `.default(null)` all slip past.
+const required = (field: string, src: string) =>
+  new RegExp(`${field}: z\\.string\\(\\)\\.url\\(\\)[^,\\n]*,`).test(src) &&
+  !new RegExp(`${field}: z\\.string\\(\\)\\.url\\(\\)[^,\\n]*(optional|nullish|nullable|default)`).test(src);
 check(
-  /imageUrl: z\.string\(\)\.url\(\)/.test(evmRecord) &&
-    /bannerUrl: z\.string\(\)\.url\(\)/.test(evmRecord),
+  required("imageUrl", evmRecord) && required("bannerUrl", evmRecord),
   "the Robinhood token route requires both too — not a door around the rule"
 );
 // Two independent proofs, and BOTH are required: the market must be real (chain
@@ -182,7 +197,8 @@ check(
 // present while the Robinhood path had no timer at all — a check that passes
 // for the wrong reason is worse than no check.
 check(
-  /launchOpensAt/.test(metaSrc),
+  // A WRITE, not a mention — a bare identifier in code proves nothing either.
+  /launchOpensAt:/.test(metaSrc) && /launchTimerHours/.test(metaSrc),
   "Solana: the 24-hour go-live timer is stored on the launch row"
 );
 check(

@@ -375,14 +375,34 @@ async function main() {
     pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("HOUSE_FEE_BPS") === pc("SWAP_FEE_BPS"),
     "and its legs sum to that total"
   );
+  // ⚠️ "UNDER ANY NAME" IS A MUCH STRONGER CLAIM THAN A COUNT OF ONE SPELLING.
+  // This counted `uint16 public constant \w*FEE_BPS` and required 4. A second
+  // tier declared as `uint256 public constant LARGE_SWAP_FEE`, or as a mutable
+  // `uint16 public largeSwapFeeBps`, keeps the count at 4 — and tiering on
+  // reserveQuote rather than a market cap evades the companion check too.
+  //
+  // So: every fee-ish declaration of ANY type and mutability, and every name
+  // that suggests a second schedule.
+  const feeDecls = evmPool.match(/(?:uint\d+|int\d+)\s+public\s+(?:constant\s+|immutable\s+)?\w*(?:FEE|Fee|fee)\w*/g) ?? [];
   check(
-    (evmPool.match(/uint16 public constant \w*FEE_BPS/g) ?? []).length === 4,
-    "there is exactly ONE fee schedule in the pool — no second tier under any name",
-    `found: ${JSON.stringify(evmPool.match(/uint16 public constant \w*FEE_BPS/g))}`
+    feeDecls.length === 4,
+    `there is exactly ONE fee schedule in the pool — ${feeDecls.length} fee declaration(s) of any type or mutability`,
+    `found: ${JSON.stringify(feeDecls)}`
+  );
+  check(
+    !/LARGE_|\bLARGE\b|\blarge[A-Z]|TIER_|\bTIER\b|\btier[A-Z]|setFee|setTier/.test(evmPool),
+    "and no second-tier vocabulary appears in it at all"
   );
   check(
     !/marketCap|largeCap|reserveQuote \* [^;]*supply/i.test(evmPool),
     "and the pool never computes a market cap, so it cannot tier on one"
+  );
+  // A tier keyed on DEPTH rather than cap would have slipped past the line
+  // above while doing exactly the same thing the Robinhood no-cliff rule
+  // forbids: the fee constants must never be read behind a size comparison.
+  check(
+    !/(?:if|\?)[^;{]*reserveQuote[^;{]*[<>][^;{]*\d[\s\S]{0,120}?FEE_BPS/.test(evmPool),
+    "and no fee is selected behind a reserve-size comparison either"
   );
 
   console.log(

@@ -38,6 +38,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { listParticipantsCached } from "@/lib/streams/liveParticipantsCache";
+import { isValidMintParam } from "@/lib/launchpad/mintParam";
 
 export const dynamic = "force-dynamic";
 
@@ -47,10 +48,17 @@ export const dynamic = "force-dynamic";
 const MAX_ROOMS = 12;
 type RoleKey = "trade" | "overlay" | "pinned";
 
-// Light sanity guard — Solana mints are base58, 32–44 chars. A bad mint has
-// zero rooms anyway; rejecting it early avoids pointless queries.
+// ⚠️ USE THE SHARED HELPER. This carried its own base58-only regex, so every
+// Robinhood token — whose mint IS its 0x contract address — was rejected here
+// and served EMPTY: no live rooms, ever, on chain 4663. Four sibling [mint]
+// routes were moved onto the shared validator and this fifth one was missed,
+// which is the one-of-N shape; the gate that claimed to cover it only ever read
+// the validator's own definition and never a single caller.
+//
+// A bad mint still has zero rooms, so rejecting early is still worth doing — it
+// just has to reject the right things.
 function looksLikeMint(s: string): boolean {
-  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
+  return isValidMintParam(s);
 }
 
 const EMPTY = (mint: string) => ({

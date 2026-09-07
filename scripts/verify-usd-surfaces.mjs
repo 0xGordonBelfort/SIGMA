@@ -16,6 +16,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { stripComments } from "./lib/strip-comments.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 
@@ -32,10 +34,6 @@ const check = (ok, msg, detail) => {
  *  version silently missed exactly those. The `[^:]` guard keeps `https://`
  *  intact, which is the one place a bare `//` legitimately appears inside a
  *  string in these files. */
-const stripComments = (src) =>
-  src
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 
 // Surfaces this branch added or changed that a user can actually see.
 const USER_FACING = [
@@ -155,11 +153,16 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   ];
   for (const f of CALLERS) {
     const src = stripComments(read(f));
-    const callsResolver = RESOLVERS.test(src);
+    // PER CALL SITE, not per file. This asked "does this file call a resolver
+    // anywhere, and does it mention toFeeChain anywhere", so a second,
+    // chain-blind call added beside a chain-aware one kept it green. Each file
+    // has exactly one call site today, so it held by luck of arity.
+    const sites = src.match(new RegExp(RESOLVERS.source, "g")) ?? [];
+    const chained = src.match(/toFeeChain\(/g) ?? [];
     check(
-      !callsResolver || /toFeeChain\(/.test(src),
-      `${f}: passes a chain to the fee resolver`,
-      "calls resolveFeeTier/getTokenTradeFees without toFeeChain()"
+      sites.length === 0 || chained.length >= sites.length,
+      `${f}: every fee-resolver call site passes a chain (${sites.length} call(s), ${chained.length} toFeeChain)`,
+      "a resolver call with no toFeeChain() beside it"
     );
   }
   // The LIVE path must carry a chain too. The three files above read
@@ -185,9 +188,23 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   // Any surface rendering the bare Solana label must say so, since it cannot
   // know the chain.
   const dash = stripComments(read("src/components/dashboard/DashboardPanels.tsx"));
+  // EVERY RENDERED USE, not the file as a whole. This was
+  // `!hasLabel || /\(Solana\)/` — file-wide presence of the word anywhere — so
+  // ONE qualified call site satisfied it for all of them, and a second
+  // unqualified one sat beside Big Red copy that is not Solana-only. The
+  // one-of-N shape, in a gate rather than in the code.
+  //
+  // The lookbehind matters: DEX_CREATOR_FEE_LABEL ends in the same characters
+  // and this check has no opinion about it. The import line is excluded too —
+  // it names the symbol without rendering it.
+  const labelUses = dash
+    .split("\n")
+    .filter((l) => /(?<!DEX_)CREATOR_FEE_LABEL/.test(l) && !/^\s*import\b/.test(l));
+  const unscoped = labelUses.filter((l) => !/Solana/.test(l));
   check(
-    !/CREATOR_FEE_LABEL/.test(dash) || /\(Solana\)/.test(dash),
-    "DashboardPanels scopes the bare CREATOR_FEE_LABEL to Solana in its copy"
+    labelUses.length > 0 && unscoped.length === 0,
+    `every rendered CREATOR_FEE_LABEL names its chain (${labelUses.length} use(s))`,
+    `unscoped: ${unscoped.map((l) => l.trim()).join(" | ")}`
   );
 }
 

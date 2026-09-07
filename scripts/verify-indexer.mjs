@@ -13,11 +13,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { stripComments } from "./lib/strip-comments.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
-/** `[^:]` guard so `https://` inside a string survives the strip. */
-const strip = (s) =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+/** ONE stripper for every gate — scripts/lib/strip-comments.mjs.
+ *  The two-line regex each gate used to carry runs its BLOCK pass first, so a
+ *  `//` comment containing the characters `/*` (a real one describes
+ *  `/api/upload/*`) opened a phantom block that swallowed 29,684 of 35,271
+ *  characters — and the checks reading that file went green because what they
+ *  searched for could no longer be contradicted. Six copies had also drifted:
+ *  some carried the `https://` guard, some did not, one gate stripped its
+ *  Robinhood source and not its Solana one. */
+const strip = stripComments;
 
 let failures = 0;
 const check = (ok, msg, detail) => {

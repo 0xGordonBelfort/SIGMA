@@ -22,16 +22,22 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { stripComments } from "./lib/strip-comments.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MAIN = "programs/sigma-launchpad/src";
 const FORK = "programs/sigma-launchpad-bigred/src";
 
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
-/** Solidity comment strip. The `[^:]` guard keeps `https://` inside a string
- *  from eating the rest of its line — a stripper without it has already made a
- *  check in this branch pass for the wrong reason. */
-const stripSol = (src) =>
-  src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+/** ONE stripper for every gate — scripts/lib/strip-comments.mjs.
+ *  The two-line regex each gate used to carry runs its BLOCK pass first, so a
+ *  `//` comment containing the characters `/*` (a real one describes
+ *  `/api/upload/*`) opened a phantom block that swallowed 29,684 of 35,271
+ *  characters — and the checks reading that file went green because what they
+ *  searched for could no longer be contradicted. Six copies had also drifted:
+ *  some carried the `https://` guard, some did not, one gate stripped its
+ *  Robinhood source and not its Solana one. */
+const stripSol = stripComments;
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -175,11 +181,8 @@ console.log("\n── 4. The LP reserve must have an exit that is NOT graduation
 // trade, so both need the sweep — and the sweep needs created_at to measure
 // staleness against. Shipping the field without the sweep, or the sweep without
 // the field, is the half-fix this check exists to prevent.
-/** Strip Rust comments so a doc block describing a guard cannot satisfy a check
- *  that the guard EXISTS. `//` is stripped wherever it starts, with an `[^:]`
- *  guard so a URL inside a string survives. */
-const stripRust = (src) =>
-  src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+/** Rust comments follow the same lexical rules that matter here. */
+const stripRust = stripComments;
 
 /** The body of one `pub fn`, so a check about the sweep cannot be satisfied by
  *  a line belonging to `buy`. */

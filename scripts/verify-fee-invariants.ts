@@ -137,6 +137,14 @@ function main() {
     ["LARGE_FEE_BPS", l.totalBps],
     ["LARGE_CREATOR_FEE_BPS", l.split.creator],
     ["LARGE_REFERRAL_FEE_BPS", l.split.referral],
+    // ⚠️ THESE TWO WERE MISSING. The section's stated contract is "the mirror
+    // must match the DEPLOYED PROGRAMS", and two of dex_large's four legs were
+    // never compared against the program at all — LARGE_HOUSE_FEE_BPS and
+    // LARGE_LP_FEE_BPS could drift with this gate green. harness-fee-split
+    // happens to pin both against literals, which is redundancy nobody
+    // documented and not a substitute for the check that claims to do it.
+    ["LARGE_HOUSE_FEE_BPS", l.split.house],
+    ["LARGE_LP_FEE_BPS", l.split.lp],
   ];
   for (const [name, ts] of pairsDex) {
     const rs = rustConst(DEX_RS, name);

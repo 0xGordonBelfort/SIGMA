@@ -36,6 +36,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// ONE stripper for every gate — see scripts/lib/strip-comments.mjs. This file
+// also carried an UNGUARDED `//` strip (no `[^:]`), so a future `https://` in
+// the Rust it reads would have deleted the rest of that line — and the deletion
+// would have made the negative check below PASS.
+import { stripComments } from "../lib/strip-comments.mjs";
+
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 const BPS = 10_000n;
@@ -145,11 +151,42 @@ console.log("\n3. ROUNDING — quoteInForTokens is a safe inverse of buyTokensOu
 
 // ── 4. Fee split sums to the total (the defect Solana has today) ────────────
 console.log("\n4. FEE SPLIT — legs sum to the declared total");
-const EVM_SPLIT = { creator: 70n, lp: 20n, treasury: 40n, total: 130n };
-check("EVM creator+lp+treasury == 130 bps", EVM_SPLIT.creator + EVM_SPLIT.lp + EVM_SPLIT.treasury, EVM_SPLIT.total);
-const SOLANA_SPLIT = { creator: 50n, referral: 10n, lp: 20n, treasury: 50n, total: 130n };
+// ⚠️ PARSED, NOT COPIED. These were script-local literals, so the check read
+// `70n + 20n + 40n === 130n` — true by arithmetic, with neither source file
+// opened. Changing CREATOR_FEE_BPS in the Solidity or the Rust could not have
+// failed it. verify-fee-invariants.ts warns about exactly this ("rather than
+// pin to copied literals, which drift silently, this PARSES the Rust") and this
+// file did the thing that warning describes.
+const solBps = (src, name) =>
+  BigInt((src.match(new RegExp(`uint16 public constant ${name} = ([\\d_]+);`)) ?? [])[1]?.replace(/_/g, "") ?? "-1");
+const rustBps = (src, name) =>
+  BigInt((src.match(new RegExp(`pub const ${name}: u16 = ([\\d_]+);`)) ?? [])[1]?.replace(/_/g, "") ?? "-1");
+
+const evmCurveSrc = fs.readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol"), "utf8");
+const rustConstsSrc = fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"), "utf8");
+
+const EVM_SPLIT = {
+  creator: solBps(evmCurveSrc, "CREATOR_FEE_BPS"),
+  lp: solBps(evmCurveSrc, "LP_FEE_BPS"),
+  treasury: solBps(evmCurveSrc, "TREASURY_FEE_BPS"),
+  total: solBps(evmCurveSrc, "TRADE_FEE_BPS"),
+};
+for (const [k, v] of Object.entries(EVM_SPLIT)) {
+  ok(v >= 0n, `EVM ${k} bps was parsed out of SigmaBondingCurve.sol (${v})`);
+}
+check("EVM creator+lp+treasury == TRADE_FEE_BPS", EVM_SPLIT.creator + EVM_SPLIT.lp + EVM_SPLIT.treasury, EVM_SPLIT.total);
+const SOLANA_SPLIT = {
+  creator: rustBps(rustConstsSrc, "CREATOR_FEE_BPS"),
+  referral: rustBps(rustConstsSrc, "REFERRAL_FEE_BPS"),
+  lp: rustBps(rustConstsSrc, "LP_FEE_BPS"),
+  treasury: rustBps(rustConstsSrc, "TREASURY_FEE_BPS"),
+  total: rustBps(rustConstsSrc, "TRADE_FEE_BPS"),
+};
+for (const [k, v] of Object.entries(SOLANA_SPLIT)) {
+  ok(v >= 0n, `Solana ${k} bps was parsed out of constants.rs (${v})`);
+}
 check(
-  "Solana creator+referral+lp+treasury == 130 bps",
+  "Solana creator+referral+lp+treasury == TRADE_FEE_BPS",
   SOLANA_SPLIT.creator + SOLANA_SPLIT.referral + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury,
   SOLANA_SPLIT.total
 );
@@ -158,6 +195,25 @@ check(
 // remainder, so no wei can be stranded. Prove it over a sweep of fee sizes.
 console.log("\n5. FEE ROUTING — no wei stranded by integer division");
 {
+  // ⚠️ THE PROPERTY IS IN THE CONTRACT, NOT IN THIS LOOP.
+  // This computed treasury as `fee - creator - lp` LOCALLY and then asserted
+  // creator + lp + treasury === fee, which is true by algebra for any inputs —
+  // it stayed green with all three legs set to zero. Changing _routeFee to
+  // divide independently (`treasuryCut = fee * TREASURY_FEE_BPS / TRADE_FEE_BPS`),
+  // which is precisely the stranding this section names, could not fail it.
+  //
+  // So: read the contract, require the remainder form, and only then sweep.
+  const routeFee =
+    stripComments(evmCurveSrc).match(/function _routeFee\([\s\S]*?\n    \}/)?.[0] ?? "";
+  ok(routeFee.length > 0, "_routeFee() was found in SigmaBondingCurve.sol");
+  ok(
+    /uint256 treasuryCut = fee - creatorCut - lpCut;/.test(routeFee),
+    "the LAST leg is the REMAINDER, so integer division cannot strand a wei"
+  );
+  ok(
+    !/treasuryCut = \(fee \* TREASURY_FEE_BPS\)/.test(routeFee),
+    "and is not computed by an independent division, which would"
+  );
   let stranded = 0;
   for (let fee = 1n; fee <= 5_000n; fee += 7n) {
     const creator = (fee * EVM_SPLIT.creator) / EVM_SPLIT.total;
@@ -166,12 +222,23 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division");
     if (creator + lp + treasury !== fee) stranded += 1;
     if (treasury < 0n) stranded += 1;
   }
-  check("every fee size routes to exactly the fee total", BigInt(stranded), 0n);
+  check("and the parsed bps never make the remainder negative", BigInt(stranded), 0n);
 }
 
 // ── 6. Snipe tax decay ──────────────────────────────────────────────────────
 console.log("\n6. SNIPE TAX — 99% opening, halving per second, zero at the window");
-const snipeTaxBps = (elapsed) => (elapsed >= 3n ? 0n : 9_900n >> (elapsed / 1n));
+// ⚠️ THE CONSTANTS COME FROM THE CONTRACT. This lambda hard-coded 9_900 and 3,
+// then asserted itself against 9900/4950/2475/0 — `check(f(0), 9900)` where the
+// 9900 is the literal inside f. Changing SNIPE_TAX_OPENING_BPS could not fail
+// it.
+const SNIPE_OPENING = solBps(evmCurveSrc, "SNIPE_TAX_OPENING_BPS");
+const SNIPE_WINDOW = BigInt(
+  (evmCurveSrc.match(/uint(?:32|64) public constant SNIPE_TAX_WINDOW = (\d+)/) ?? [])[1] ?? "-1"
+);
+ok(SNIPE_OPENING === 9_900n, `the opening tax is 99% as documented (${SNIPE_OPENING} bps)`);
+ok(SNIPE_WINDOW === 3n, `and the window is 3 seconds (${SNIPE_WINDOW})`);
+const snipeTaxBps = (elapsed) =>
+  elapsed >= SNIPE_WINDOW ? 0n : SNIPE_OPENING >> elapsed;
 check("t=0s -> 9900 bps", snipeTaxBps(0n), 9_900n);
 check("t=1s -> 4950 bps", snipeTaxBps(1n), 4_950n);
 check("t=2s -> 2475 bps", snipeTaxBps(2n), 2_475n);
@@ -206,9 +273,9 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   // `raised + lp` — true by arithmetic regardless of what either program does,
   // so a third term added to the real seed would have passed. Assert against
   // the actual graduate() bodies instead.
-  const rustGraduate = fs
-    .readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8")
-    .replace(/\/\/[^\n]*/g, "");
+  const rustGraduate = stripComments(
+    fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8")
+  );
   ok(
     /let lp_sol = raised\s*\n?\s*\.checked_sub\(grad_fee\)[\s\S]{0,120}?\.checked_add\(accrued_lp\)/.test(
       rustGraduate

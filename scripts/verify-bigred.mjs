@@ -14,11 +14,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { stripComments } from "./lib/strip-comments.mjs";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
-/** `[^:]` guard so `https://` inside a string survives the strip. */
-const strip = (s) =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+/** ONE stripper for every gate — scripts/lib/strip-comments.mjs.
+ *  The two-line regex each gate used to carry runs its BLOCK pass first, so a
+ *  `//` comment containing the characters `/*` (a real one describes
+ *  `/api/upload/*`) opened a phantom block that swallowed 29,684 of 35,271
+ *  characters — and the checks reading that file went green because what they
+ *  searched for could no longer be contradicted. Six copies had also drifted:
+ *  some carried the `https://` guard, some did not, one gate stripped its
+ *  Robinhood source and not its Solana one. */
+const strip = stripComments;
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -244,11 +252,34 @@ console.log("\n── D. Chain-aware surfaces and the EVM record path ──");
 const record = strip(read("src/app/api/launchpad/evm/record/route.ts"));
 check(/verifyMarketOnChain/.test(record), "record verifies the market on chain");
 check(/CREATOR_NOT_YOUR_WALLET/.test(record), "record proves the caller owns the creator wallet");
+// ⚠️ CHECK THE CALLERS, NOT THE DEFINITION.
+// This grepped mintParam.ts for the 0x pattern and stopped — so the validator
+// could keep telling the truth while every route ignored it. It did: a fifth
+// [mint] route carried its own base58-only regex and served EMPTY for every
+// Robinhood token. The definition being right is necessary and proves nothing.
 const mintParam = strip(read("src/lib/launchpad/mintParam.ts"));
 check(
   /0x\[0-9a-fA-F\]\{40\}/.test(mintParam),
-  "by-mint routes accept a 0x EVM address, so Robinhood rows are reachable"
+  "the shared mint validator accepts a 0x EVM address"
 );
+{
+  const routes = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) walk(rel);
+      else if (e.name === "route.ts" && rel.includes("[mint]")) routes.push(rel);
+    }
+  };
+  walk("src/app/api");
+  check(routes.length >= 5, `found ${routes.length} routes under a [mint] segment to check`);
+  const base58Only = routes.filter((r) => /1-9A-HJ-NP-Za-km-z/.test(strip(read(r))));
+  check(
+    base58Only.length === 0,
+    "and NO by-mint route hard-codes a base58-only mint, so Robinhood rows are reachable",
+    `still base58-only: ${base58Only.join(", ")}`
+  );
+}
 for (const f of [
   "src/components/launchpad/TokenTradingView.tsx",
   "src/components/launchpad/TerminalTokenRow.tsx",
