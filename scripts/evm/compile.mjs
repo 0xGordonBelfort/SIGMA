@@ -12,6 +12,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
@@ -114,4 +115,32 @@ for (const [file, contracts] of Object.entries(output.contracts ?? {})) {
   }
 }
 
-console.log(`solc ${solc.version()} — ${written} artifact(s) -> build/evm/  (${warnings.length} warning(s))`);
+// ── THE ATTESTATION MANIFEST ──
+// Records the SHA-256 of every source that went into this build, plus the hash
+// of each artifact's bytecode. scripts/evm/harness-fee-split.mjs recomputes the
+// source hashes before it runs and REFUSES on any mismatch.
+//
+// This exists because `verify:all` did not compile: the harness called itself
+// an execution attestation while running whatever bytecode happened to be in
+// build/evm, so a contract edit could pass every gate against the previous
+// version's artifacts. A hash the runner can check is the difference between
+// "by execution" and "by whatever was lying around".
+const manifest = {
+  solcVersion: solc.version(),
+  builtFrom: {},
+  artifacts: {},
+};
+const sha = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+for (const key of Object.keys(sources)) {
+  manifest.builtFrom[key] = sha(sources[key].content);
+}
+for (const name of fs.readdirSync(OUT_DIR)) {
+  if (!name.endsWith(".json") || name === "manifest.json") continue;
+  const art = JSON.parse(fs.readFileSync(path.join(OUT_DIR, name), "utf8"));
+  manifest.artifacts[art.contractName] = { bytecodeSha256: sha(art.deployedBytecode) };
+}
+fs.writeFileSync(path.join(OUT_DIR, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+
+console.log(
+  `solc ${solc.version()} — ${written} artifact(s) -> build/evm/  (${warnings.length} warning(s))`
+);

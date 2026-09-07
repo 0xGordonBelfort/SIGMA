@@ -1,0 +1,84 @@
+#!/usr/bin/env node
+// Prove the harness REFUSES rather than merely claiming it would.
+//
+// ── WHY THIS EXISTS ──
+// harness-fee-split.mjs now compiles from source and refuses on a mismatch.
+// That is exactly the kind of guard that can be written, look right, and never
+// actually fire — which is the failure this branch has hit repeatedly: a check
+// that passes for the wrong reason is worse than no check.
+//
+// So this drives the refusal path for real. It temporarily breaks a contract,
+// runs the harness, and requires a NON-ZERO exit with the refusal message. Then
+// it restores the file and confirms the harness passes again — because a guard
+// that refuses everything is no more useful than one that refuses nothing.
+//
+// The source file is restored in a `finally`, so an interrupt cannot leave the
+// tree broken.
+//
+// Usage: node scripts/evm/verify-attestation.mjs
+
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const HARNESS = path.join(ROOT, "scripts/evm/harness-fee-split.mjs");
+const VICTIM = path.join(ROOT, "contracts/evm/SigmaLaunchToken.sol");
+
+let failures = 0;
+const check = (ok, msg, detail) => {
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
+};
+
+const runHarness = () =>
+  spawnSync(process.execPath, [HARNESS], { cwd: ROOT, encoding: "utf8" });
+
+const original = fs.readFileSync(VICTIM, "utf8");
+
+try {
+  console.log("\n── 1. The harness passes on an intact tree ──");
+  const before = runHarness();
+  check(before.status === 0, "clean run exits 0");
+  check(
+    /BY EXECUTION/.test(before.stdout),
+    "and only then claims an execution attestation"
+  );
+  check(
+    /BY SOURCE only/.test(before.stdout),
+    "while saying plainly that Solana's split is NOT executed here"
+  );
+
+  console.log("\n── 2. It REFUSES when the contracts do not compile ──");
+  // A syntax error the compiler must reject. If the harness were still loading
+  // stale artifacts, this run would sail through on the previous build.
+  fs.writeFileSync(VICTIM, `${original}\nthis is not solidity;\n`);
+  const broken = runHarness();
+  check(broken.status !== 0, `broken source exits non-zero (got ${broken.status})`);
+  check(
+    /ATTESTATION REFUSED/.test(broken.stderr + broken.stdout),
+    "and says REFUSED rather than reporting a pass"
+  );
+  check(
+    !/BY EXECUTION/.test(broken.stdout),
+    "and makes no execution claim on the way out"
+  );
+} finally {
+  fs.writeFileSync(VICTIM, original);
+}
+
+console.log("\n── 3. The tree is restored and the harness passes again ──");
+const after = runHarness();
+check(after.status === 0, "restored run exits 0");
+check(
+  /Attested against bytecode compiled by THIS run/.test(after.stdout),
+  "and attests against bytecode from that very run"
+);
+
+console.log(
+  failures === 0
+    ? "\nThe attestation root refuses when it should, and only then.\n"
+    : `\n${failures} check(s) FAILED.\n`
+);
+process.exit(failures === 0 ? 0 : 1);
