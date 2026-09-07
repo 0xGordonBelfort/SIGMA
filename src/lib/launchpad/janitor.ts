@@ -89,7 +89,22 @@ async function refreshHolderCounts(
   connection: Connection
 ): Promise<{ updated: number; errors: number }> {
   const launches = await prisma.tokenLaunch.findMany({
-    where: { status: { in: ["LIVE", "GRADUATED"] } },
+    // ⚠️ SOLANA ONLY. countHolders() does `new PublicKey(launch.mint)`, and a
+    // Robinhood row's mint is an 0x EVM contract address — that throws
+    // "Non-base58 character" straight into the deliberately silent catch below.
+    // So every Robinhood launch failed here on every 5-minute tick, invisibly,
+    // and its holderCount stayed at the schema default of 0 forever while
+    // `holdersErrors` climbed with no per-row trace to say which chain.
+    //
+    // The chain partition was added to aggregateSweep's write and NOT to the
+    // janitor that runs in the same tick — one of two jobs fixed.
+    //
+    // SCOPED AND DEFERRED, deliberately: counting ERC-20 holders needs Transfer
+    // logs indexed for chain 4663, which does not exist yet. Until it does, a
+    // Robinhood row's holderCount is UNMEASURED, and it still renders as "0"
+    // rather than "—" because the column is `Int @default(0)` and non-null.
+    // That is a real remaining defect, recorded here rather than papered over.
+    where: { status: { in: ["LIVE", "GRADUATED"] }, chain: "solana" },
     select: { id: true, mint: true, holderCount: true },
   });
   let updated = 0;

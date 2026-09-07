@@ -26,5 +26,19 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const result = await indexRobinhoodMarkets();
-  return NextResponse.json(result, { headers: { "cache-control": "no-store" } });
+  // ⚠️ A TOTAL FAILURE MUST NOT REPORT 200. This returned the result
+  // unconditionally, so an Ethereum RPC outage that made every market return
+  // RATE_UNAVAILABLE still produced 200 OK on all 72 daily invocations: the
+  // cron dashboard stays green while every Robinhood price on the platform goes
+  // stale, and nothing is watching `skipped`.
+  //
+  // Scanned-but-updated-nothing is the signal. Note this is NOT keyed on
+  // `skipped.length`: VOLUME_NEEDS_TRADE_INDEX is pushed for every market by
+  // design (see indexMarkets.ts), and paging a known gap must not read as an
+  // outage — an alert that fires every run is one nobody looks at.
+  const totalFailure = result.scanned > 0 && result.updated === 0;
+  return NextResponse.json(result, {
+    status: totalFailure ? 500 : 200,
+    headers: { "cache-control": "no-store" },
+  });
 }

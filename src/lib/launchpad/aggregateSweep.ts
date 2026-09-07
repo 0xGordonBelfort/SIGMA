@@ -250,9 +250,23 @@ async function computePatch(
     (patch.virtualTokenRaw as bigint | undefined) ??
     launch.virtualTokenRaw;
 
+  // ⚠️ A GRADUATED MARKET MUST NEVER FALL BACK TO THE CURVE.
+  // The comment above says exactly why the AMM has to win — and then this used
+  // to be `ammPriceSol ?? reserveSpotPriceSol(...)`, which does the opposite the
+  // moment the pool read fails. fetchDexPoolPriceSol returns null for four
+  // different reasons (DEX program id unset, missing account, decode failure,
+  // RPC throw) and the caller cannot tell them apart, so an unset
+  // NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID silently pinned every graduated token to
+  // its graduation price — rewritten every sweep with a fresh updatedAt, so
+  // nothing ever looked stale, while portfolios valued the position off it.
+  //
+  // Fail closed: leave the previous figure alone and let the next sweep try
+  // again. This is the same rule the EVM indexer already follows with
+  // GRADUATED_POOL_UNKNOWN; the Solana half wrote instead of skipping.
+  const isGraduated = launch.status === "GRADUATED";
   const priceSol =
     ammPriceSol ??
-    (virtualToken > 0n
+    (!isGraduated && virtualToken > 0n
       ? reserveSpotPriceSol(virtualSol, virtualToken)
       : null);
 

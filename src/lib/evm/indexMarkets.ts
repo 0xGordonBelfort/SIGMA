@@ -94,9 +94,41 @@ const TOTAL_SUPPLY_WHOLE = 1_000_000_000n;
  * describe the shortfall.
  */
 const VOLUME_PAGE_BLOCKS = 9_000n;
-/** ~24h at Robinhood's measured ~0.98s blocks, rounded up. */
-const VOLUME_TOTAL_BLOCKS = 90_000n;
-/** Hard cap on pages, so a slow endpoint cannot hang the cron. */
+/**
+ * 24 hours of chain 4663 blocks.
+ *
+ * ⚠️ MEASURED, NOT ASSUMED — AND THE PREVIOUS VALUE WAS WRONG BY 10x.
+ * This was 90,000, annotated "~24h at Robinhood's measured ~0.98s blocks". That
+ * 0.98s figure is HyperEVM's, copied from evmRpc.ts. Queried directly against
+ * https://rpc.mainnet.chain.robinhood.com (eth_chainId 0x1237) at head
+ * 56,707,920:
+ *
+ *      1,000 blocks ->     0.028 h   (0.0990 s/block)
+ *     90,000 blocks ->     2.521 h   (0.1009 s/block)
+ *    864,000 blocks ->    24.208 h   (0.1009 s/block)
+ *
+ * So 90,000 blocks is TWO AND A HALF HOURS, and the column it fed is called
+ * volume24hUsd and renders as "24h Vol" — the board's `trending` tab sorts on
+ * it. The previous fix moved 9,000 -> 90,000 and wrote a comment asserting the
+ * window was now covered, which is the same mistake in a larger constant: a
+ * comment naming a bound does not create it.
+ */
+const VOLUME_TOTAL_BLOCKS = 860_000n;
+/**
+ * Hard cap on pages, so a slow endpoint cannot hang the cron.
+ *
+ * ⚠️ 12 x 9,000 = 108,000 blocks = ~3.0 h, which is NOT the 24 h above. That is
+ * deliberate and it is why `covered` is false and no volume is written: 24 h
+ * needs ~96 pages per market per run, and at ~200 markets that is ~19,000
+ * sequential getLogs inside a 60-second cron. Paging harder is not the fix.
+ *
+ * The fix is to stop recomputing the window from scratch every run and persist
+ * the trades instead — which is exactly what the Solana side already does
+ * (aggregateSweep sums TokenTrade rows over a timestamp cutoff). Until that
+ * exists for chain 4663 this reports NOTHING rather than a 3-hour number
+ * labelled 24h, and says so in `skipped` on every market so the gap is visible
+ * rather than silent.
+ */
 const MAX_VOLUME_PAGES = 12;
 
 export type IndexResult = {
@@ -215,28 +247,36 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
           "event Trade(address indexed token, address indexed trader, bool isBuy, uint256 quoteAmount, uint256 tokenAmount, uint256 feePaid, uint256 snipeTaxPaid, uint256 virtualQuote, uint256 virtualToken, uint256 realQuoteReserves)"
         );
         const oldest = head > VOLUME_TOTAL_BLOCKS ? head - VOLUME_TOTAL_BLOCKS : 0n;
-        let cursor = head;
+        let to = head;
         let quoteWei = 0n;
         let pages = 0;
-        let covered = true;
-        while (cursor > oldest && pages < MAX_VOLUME_PAGES) {
-          const from = cursor > oldest + VOLUME_PAGE_BLOCKS ? cursor - VOLUME_PAGE_BLOCKS : oldest;
+        let covered = false;
+        while (pages < MAX_VOLUME_PAGES) {
+          const from = to > oldest + VOLUME_PAGE_BLOCKS ? to - VOLUME_PAGE_BLOCKS : oldest;
           const logs = await client.getLogs({
             address: launchpad,
             event: evt,
             args: { token: address },
             fromBlock: from,
-            toBlock: cursor,
+            toBlock: to,
           });
           for (const l of logs) quoteWei += (l.args.quoteAmount ?? 0n) as bigint;
-          cursor = from;
           pages += 1;
+          if (from <= oldest) {
+            covered = true;
+            break;
+          }
+          // ⚠️ EXCLUSIVE HANDOFF. eth_getLogs ranges are inclusive at BOTH ends,
+          // and this used to hand off with `cursor = from` — so block `from` was
+          // the toBlock of the next page as well as the fromBlock of this one,
+          // and every trade in it was counted twice. Nine boundary blocks per
+          // market per run, each one silently doubling whatever filled there.
+          to = from - 1n;
         }
-        // Ran out of pages before reaching 24h: report nothing rather than a
-        // partial sum labelled "24h".
-        if (cursor > oldest) covered = false;
         if (!covered) {
-          skipped.push({ mint: row.mint, reason: "VOLUME_WINDOW_INCOMPLETE" });
+          // Named so an operator reading `skipped` sees a known, scoped gap
+          // rather than an intermittent failure to chase.
+          skipped.push({ mint: row.mint, reason: "VOLUME_NEEDS_TRADE_INDEX" });
         } else if (quoteWei === 0n) {
           volumeUsd = 0; // genuinely no trades in the window — a real zero
         } else {

@@ -1,0 +1,135 @@
+#!/usr/bin/env node
+// The data-layer rules: fail closed, one writer per column, and never publish a
+// number you did not measure.
+//
+// ── WHY A GATE ──
+// Every defect asserted below was live in this repo and none of them was
+// visible from the UI: a wrong figure and a right one look identical on a card.
+// They were found by reading, and reading does not repeat.
+//
+// Usage: node scripts/verify-indexer.mjs
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
+/** `[^:]` guard so `https://` inside a string survives the strip. */
+const strip = (s) =>
+  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
+let failures = 0;
+const check = (ok, msg, detail) => {
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
+};
+
+const sweep = strip(read("src/lib/launchpad/aggregateSweep.ts"));
+const janitor = strip(read("src/lib/launchpad/janitor.ts"));
+const evmIndex = strip(read("src/lib/evm/indexMarkets.ts"));
+const cron = strip(read("src/app/api/launchpad/evm/cron/sync/route.ts"));
+
+console.log("\n── 1. One writer per column, partitioned by chain ──");
+// Two jobs run in the SAME indexer tick and both walk TokenLaunch. The sweep
+// got its partition and the janitor did not, which is the one-of-N shape.
+check(
+  /where: \{ status: \{ in: \["LIVE", "GRADUATED"\] \}, chain: "solana" \}/.test(sweep),
+  "aggregateSweep reads Solana rows only — it cannot null what the EVM indexer wrote"
+);
+check(
+  /where: \{ status: \{ in: \["LIVE", "GRADUATED"\] \}, chain: "solana" \}/.test(janitor),
+  "refreshHolderCounts does too — a 0x mint would throw into its silent catch"
+);
+check(
+  /where: \{ chain: "robinhood"/.test(evmIndex),
+  "and the EVM indexer reads only chain 4663, so the partition has no overlap"
+);
+
+console.log("\n── 2. A graduated market is never priced off the frozen curve ──");
+// graduate() and migrate() never touch virtualSol/virtualToken, so they freeze
+// at the graduation price. Falling back to them writes a stale number with a
+// fresh timestamp — which is worse than writing nothing, because nothing about
+// it looks stale.
+check(
+  /const isGraduated = launch\.status === "GRADUATED";/.test(sweep) &&
+    /!isGraduated && virtualToken > 0n/.test(sweep),
+  "aggregateSweep: the curve fallback is gated OFF once a market has graduated"
+);
+check(
+  /reason: "GRADUATED_POOL_UNKNOWN"/.test(evmIndex),
+  "indexMarkets: a graduated market with no readable pool is SKIPPED, not guessed"
+);
+
+console.log("\n── 3. A failed read never becomes a number ──");
+for (const [name, src, reasons] of [
+  ["indexMarkets", evmIndex, ["RATE_UNAVAILABLE", "POOL_NOT_SEEDED", "ZERO_TOKEN_RESERVE"]],
+]) {
+  for (const r of reasons) {
+    check(new RegExp(`reason: "${r}"`).test(src), `${name}: ${r} is a skip, with a name`);
+  }
+}
+check(
+  /volumeUsd === null \? \{\} : \{ volume24hUsd:/.test(evmIndex),
+  "an unmeasured volume is OMITTED from the update, leaving the last good figure"
+);
+check(
+  /volumeUsd = null;/.test(evmIndex) && !/volumeUsd = 0;\s*\/\/ *fallback/i.test(evmIndex),
+  "and the catch sets null, never 0 — a refused getLogs is not a quiet day"
+);
+
+console.log("\n── 4. The 24h window is measured, and paged without double-counting ──");
+check(
+  /0\.1009 s\/block/.test(read("src/lib/evm/indexMarkets.ts")),
+  "the block time is RECORDED from a direct chain query, not inherited from another chain"
+);
+{
+  const total = BigInt((evmIndex.match(/VOLUME_TOTAL_BLOCKS = ([\d_]+)n/) ?? [])[1]?.replace(/_/g, "") ?? "0");
+  // 24h / 0.1009s = ~856,300 blocks. Anything materially under that is a window
+  // shorter than the column's own name.
+  check(
+    total >= 850_000n,
+    `VOLUME_TOTAL_BLOCKS covers a real 24 hours (${total} blocks)`,
+    "at 0.1009 s/block, 24h is ~856,300 blocks"
+  );
+}
+check(
+  /to = from - 1n;/.test(evmIndex) && !/cursor = from;/.test(evmIndex),
+  "pages hand off EXCLUSIVELY — getLogs is inclusive at both ends, so a shared boundary block double-counts"
+);
+// Three independent facts, not one wide span. A span stretched until it matches
+// is a check that has stopped testing the thing it names.
+check(
+  /let covered = false;/.test(evmIndex) && !/let covered = true;/.test(evmIndex),
+  "coverage starts PESSIMISTIC — it used to start true and be argued down"
+);
+check(
+  /if \(from <= oldest\) \{/.test(evmIndex),
+  "and is only granted by a page that actually reaches the oldest block"
+);
+check(
+  /if \(!covered\) \{/.test(evmIndex),
+  "and an uncovered window writes no volume at all"
+);
+
+console.log("\n── 5. A cron that failed completely does not report success ──");
+check(
+  /const totalFailure = result\.scanned > 0 && result\.updated === 0;/.test(cron) &&
+    /status: totalFailure \? 500 : 200/.test(cron),
+  "the sync route returns 500 when it scanned markets and updated none"
+);
+check(
+  !/skipped\.length/.test(cron),
+  "and does NOT alert on skipped[], which carries a known scoped gap on every run"
+);
+check(
+  /CRON_SECRET_NOT_CONFIGURED/.test(cron),
+  "an unset CRON_SECRET refuses rather than running the price writer wide open"
+);
+
+console.log(
+  failures === 0
+    ? "\nThe indexers fail closed, and each column has one writer.\n"
+    : `\n${failures} check(s) FAILED.\n`
+);
+process.exit(failures === 0 ? 0 : 1);
