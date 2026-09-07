@@ -437,6 +437,23 @@ async function main() {
     "and no fee is selected behind a reserve-size comparison either"
   );
 
+  // ── IT IS AN EXIT, NOT AN ALTERNATIVE ROUTE TO GRADUATION ──
+  // A second market, never traded and never graduated. Even long past the stall
+  // window, migrateStalled must refuse it: the fallback exists to release a
+  // GRADUATED market's raise when the operator's key is gone, and a market that
+  // never reached the threshold has no raise to release.
+  {
+    const second = await call(DEPLOYER, curve, encodeCreateLaunch("Never", "NEVR", 0, 0), 0n, 0);
+    const token2 = "0x" + bytesToHex(second.execResult.returnValue).slice(-40);
+    check(/^0x[0-9a-f]{40}$/.test(token2), "a second market exists and never graduated");
+    const WAY_LATER = 100 + 400 * 24 * 60 * 60; // long past STALL_PERIOD
+    const r = await call(BUYER, curve, SEL.migrateStalled + encAddr(token2), 0n, WAY_LATER);
+    check(
+      !!r.execResult.exceptionError,
+      "migrateStalled REFUSES it even 400 days on — it cannot bypass graduation"
+    );
+  }
+
   // ── THE RAISE HAS AN EXIT THAT DOES NOT DEPEND ON A KEY ──
   // migrate() is authority-only by design, and was the ONLY way lpReservedQuote
   // could ever leave this contract: lose that key and the whole raise plus the

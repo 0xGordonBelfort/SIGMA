@@ -316,6 +316,30 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
     /block\.timestamp < uint256\(m\.lastActivityAt\) \+ STALL_PERIOD/.test(stalledBody),
     "evm: and it is time-boxed, so it cannot race a normal migrate"
   );
+  // It is an EXIT for a graduated market's raise, not an alternative route TO
+  // graduation. Both preconditions were present and neither was asserted.
+  check(
+    /if \(!m\.graduated\) revert NotGraduatable\(\);/.test(stalledBody),
+    "evm: it CANNOT bypass graduation — an ungraduated market is refused"
+  );
+  check(
+    /if \(m\.migrated\) revert AlreadyGraduated\(\);/.test(stalledBody),
+    "evm: and it is one-shot, so it cannot re-migrate a market"
+  );
+  {
+    // "Destination is a contract, never an EOA" is only true because the
+    // factory constructs one — `new` cannot yield an EOA. Asserting the
+    // factory's body, not just that migrateStalled calls it.
+    const factorySrc = stripSol(read("contracts/evm/SigmaPoolFactory.sol"));
+    check(
+      /pool = address\(new SigmaPool\(launchpad, token, creator, treasury\)\);/.test(factorySrc),
+      "evm: the factory CONSTRUCTS the pool, so the destination is a contract by construction"
+    );
+    check(
+      !/function (?!create)[a-z]/.test(factorySrc.replace(/\/\/[^\n]*/g, "")),
+      "evm: and the factory has no other function — it cannot seed, move funds, or be an authority"
+    );
+  }
 }
 
 const stallMain = mainConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
