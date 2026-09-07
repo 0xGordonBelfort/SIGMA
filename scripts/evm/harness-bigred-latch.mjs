@@ -1,0 +1,317 @@
+#!/usr/bin/env node
+// EXECUTE the Big Red minimum-fill guard in a local EVM.
+//
+// ── THE DEFECT THIS EXISTS TO PROVE FIXED ──
+// `fire(auto_=true, ...)` armed the one-shot latch and only afterwards worked
+// out what it had to spend. `canAutoFire()` asked only that the vault hold a
+// NON-ZERO balance, so a firing funded with 1 wei satisfied it: the buyback
+// split rounded the buy leg to zero, the liquidity leg found no tokens to pair,
+// and the call deployed nothing — while permanently consuming the single
+// auto-firing the creator paid for. Anyone could burn the feature for gas.
+//
+// A grep gate cannot tell you that is fixed. It can only tell you a guard was
+// TYPED. So this drives the real bytecode: it fires on dust first, requires the
+// revert, requires the latch to be UNSPENT, and then requires a properly funded
+// auto-firing to still work. The old contract passes the first half of that and
+// fails the second — which is exactly the point.
+//
+// Usage: node scripts/evm/harness-bigred-latch.mjs
+
+import { VM } from "@ethereumjs/vm";
+import { Chain, Common, Hardfork } from "@ethereumjs/common";
+import { Account, Address, bytesToHex, hexToBytes } from "@ethereumjs/util";
+import { keccak256 } from "ethereum-cryptography/keccak.js";
+import { utf8ToBytes } from "ethereum-cryptography/utils.js";
+
+// Compiles from source and refuses on drift AT IMPORT TIME — nothing below can
+// run against bytecode this run did not build. See scripts/evm/attest.mjs.
+import { SOLC_VERSION, artifact } from "./attest.mjs";
+
+let failures = 0;
+const check = (ok, msg, detail) => {
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
+};
+
+const pad32 = (h) => h.replace(/^0x/, "").padStart(64, "0");
+const encUint = (v) => pad32(BigInt(v).toString(16));
+const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
+const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
+
+const SEL = {
+  createLaunch: sel("createLaunch(string,string,uint16,uint256)"),
+  markets: sel("markets(address)"),
+  buy: sel("buy(address,uint256)"),
+  graduate: sel("graduate(address)"),
+  migrate: sel("migrate(address,address)"),
+  graduationQuote: sel("graduationQuote()"),
+  setPool: sel("setPool(address)"),
+  fire: sel("fire(bool,uint256)"),
+  autoFired: sel("autoFired()"),
+  canAutoFire: sel("canAutoFire()"),
+  marketCapQuote: sel("marketCapQuote()"),
+  totalFired: sel("totalFired()"),
+  reserveQuote: sel("reserveQuote()"),
+  minAutoBps: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
+  maxFireBps: sel("MAX_FIRE_BPS_OF_DEPTH()"),
+};
+
+// Custom errors revert with the 4-byte selector of their signature. Comparing
+// against a computed selector — never a hand-copied one — is what makes "it
+// reverted for the RIGHT reason" a real assertion instead of "it reverted".
+const ERR = {
+  [sel("FireTooSmall()")]: "FireTooSmall",
+  [sel("AutoAlreadyFired()")]: "AutoAlreadyFired",
+  [sel("TargetNotReached()")]: "TargetNotReached",
+  [sel("NothingToFire()")]: "NothingToFire",
+  [sel("NoPool()")]: "NoPool",
+  [sel("NotCreator()")]: "NotCreator",
+};
+
+function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
+  const nb = Buffer.from(name, "utf8");
+  const sb = Buffer.from(symbol, "utf8");
+  const HEAD = 4 * 32;
+  const enc = (b) =>
+    encUint(b.length) + Buffer.concat([b, Buffer.alloc((32 - (b.length % 32)) % 32)]).toString("hex");
+  return (
+    SEL.createLaunch +
+    encUint(HEAD) +
+    encUint(HEAD + 32 + Math.ceil(nb.length / 32) * 32) +
+    encUint(buybackBps) +
+    encUint(autoTriggerMcap) +
+    enc(nb) +
+    enc(sb)
+  );
+}
+
+async function main() {
+  const common = new Common({ chain: Chain.Mainnet, hardfork: Hardfork.Shanghai });
+  const vm = await VM.create({ common });
+
+  const CREATOR = Address.fromString("0x1000000000000000000000000000000000000001");
+  const TREASURY = Address.fromString("0x2000000000000000000000000000000000000002");
+  const BUYER = Address.fromString("0x3000000000000000000000000000000000000003");
+  // Deliberately NOT the creator. The auto path is permissionless, so the
+  // attacker in the original defect is any address at all.
+  const STRANGER = Address.fromString("0x4000000000000000000000000000000000000004");
+
+  for (const a of [CREATOR, BUYER, STRANGER]) {
+    await vm.stateManager.putAccount(a, new Account(0n, 10n ** 24n));
+  }
+  await vm.stateManager.putAccount(TREASURY, new Account(0n, 0n));
+
+  const blockAt = (timestamp) => ({
+    header: {
+      number: 1n,
+      cliqueSigner: () => Address.zero(),
+      coinbase: Address.zero(),
+      timestamp: BigInt(timestamp),
+      difficulty: 0n,
+      prevRandao: new Uint8Array(32),
+      gasLimit: 30_000_000n,
+      baseFeePerGas: 0n,
+      getBlobGasPrice: () => 0n,
+    },
+  });
+
+  const call = (from, to, dataHex, value = 0n, timestamp = 100) =>
+    vm.evm.runCall({
+      caller: from,
+      to,
+      data: hexToBytes(dataHex),
+      gasLimit: 30_000_000n,
+      value,
+      block: blockAt(timestamp),
+    });
+
+  const deploy = async (art, ctorArgs = "") => {
+    const r = await vm.evm.runCall({
+      caller: CREATOR,
+      to: undefined,
+      data: hexToBytes(art.bytecode + ctorArgs),
+      gasLimit: 30_000_000n,
+      value: 0n,
+      block: blockAt(100),
+    });
+    if (r.execResult.exceptionError) {
+      console.error(`deploy of ${art.contractName} failed:`, r.execResult.exceptionError);
+      process.exit(1);
+    }
+    return r.createdAddress;
+  };
+
+  /** Revert reason as a NAME, so a check can require the right one. */
+  const revertName = (r) => {
+    if (!r.execResult.exceptionError) return null;
+    const rv = bytesToHex(r.execResult.returnValue ?? new Uint8Array());
+    return ERR[rv.slice(0, 10)] ?? `unknown(${rv.slice(0, 10) || "no data"})`;
+  };
+
+  const readUint = async (to, data) => {
+    const r = await call(CREATOR, to, data);
+    const hex = bytesToHex(r.execResult.returnValue ?? new Uint8Array());
+    // Empty returndata means the selector does not exist on that contract.
+    // Returning 0n rather than throwing keeps a MISSING guard reportable as a
+    // failed check instead of a stack trace — the point of this harness is to
+    // say WHAT is wrong, and a crash says only "something".
+    return hex && hex !== "0x" ? BigInt(hex) : 0n;
+  };
+  const readBool = async (to, data) => (await readUint(to, data)) !== 0n;
+
+  /** Set an ACCOUNT'S balance without clobbering its code or storage. */
+  const setBalance = async (addr, wei) => {
+    const acct = await vm.stateManager.getAccount(addr);
+    acct.balance = wei;
+    await vm.stateManager.putAccount(addr, acct);
+  };
+
+  console.log("\n── Standing up a launch with a Big Red vault ──");
+  const factory = await deploy(artifact("SigmaBigRedFactory"));
+  const initVirtualQuote = 30n * 10n ** 18n;
+  const curve = await deploy(
+    artifact("SigmaBondingCurve"),
+    encAddr(CREATOR.toString()) +
+      encAddr(TREASURY.toString()) +
+      encUint(initVirtualQuote) +
+      encUint(10n ** 15n) +
+      encUint(0) +
+      encUint(0) +
+      encAddr(factory.toString())
+  );
+  check(!!curve, `curve at ${curve}`);
+
+  // buyback 50/50, auto trigger 1 wei of market cap — met the moment a pool has
+  // any reserves, so the TRIGGER is never what this harness is measuring.
+  // AT t=0, deliberately. `createdAt` is stamped from the block timestamp and
+  // the snipe tax decays over the first 3 seconds; creating and buying in the
+  // same second leaves the tax at 99%, so 400 ETH of buys puts 4 ETH on the
+  // curve and graduation never arrives. The buys below run at t=100.
+  const created = await call(CREATOR, curve, encodeCreateLaunch("BigRed", "BRED", 5000, 1), 0n, 0);
+  if (created.execResult.exceptionError) {
+    console.error("createLaunch reverted:", revertName(created));
+    process.exit(1);
+  }
+  const token = "0x" + bytesToHex(created.execResult.returnValue).slice(-40);
+  const mkt = await call(CREATOR, curve, SEL.markets + encAddr(token));
+  const words = bytesToHex(mkt.execResult.returnValue).slice(2).match(/.{64}/g);
+  const vaultAddr = "0x" + words[11].slice(-40); // Market.bigRed
+  check(/^0x[0-9a-f]{40}$/.test(vaultAddr) && BigInt(vaultAddr) !== 0n, `Big Red vault at ${vaultAddr}`);
+  const vault = Address.fromString(vaultAddr);
+
+  console.log("\n── Driving it to graduation and seeding the pool ──");
+  const gradTarget = await readUint(curve, SEL.graduationQuote);
+  let graduated = false;
+  for (let i = 0; i < 40 && !graduated; i += 1) {
+    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 19n);
+    if (b.execResult.exceptionError) { console.log("   buy", i, "reverted:", revertName(b)); break; }
+    const g = await call(CREATOR, curve, SEL.graduate + encAddr(token));
+    // NotGraduatable on the early rounds is expected — the loop is what gets
+    // the curve to the threshold. Only a failed BUY is a setup problem.
+    if (!g.execResult.exceptionError) graduated = true;
+  }
+  check(graduated, `market graduated (target ${gradTarget} wei)`);
+
+  const pool = await deploy(
+    artifact("SigmaPool"),
+    encAddr(curve.toString()) +
+      encAddr(token) +
+      encAddr(CREATOR.toString()) +
+      encAddr(TREASURY.toString())
+  );
+  const migrated = await call(CREATOR, curve, SEL.migrate + encAddr(token) + encAddr(pool.toString()));
+  check(!migrated.execResult.exceptionError, `pool seeded at ${pool}`, revertName(migrated));
+
+  const setP = await call(CREATOR, vault, SEL.setPool + encAddr(pool.toString()));
+  check(!setP.execResult.exceptionError, "vault pointed at the pool", revertName(setP));
+
+  const depth = await readUint(pool, SEL.reserveQuote);
+  if (depth === 0n) {
+    // Bail rather than "pass" the rest against an unseeded pool. Every check
+    // below would go green for the wrong reason: with no depth the budget
+    // clamps to zero and dust firings revert as NothingToFire, which looks
+    // exactly like the guard working.
+    console.error("\n✗ the pool has no depth — setup failed, so nothing below would mean anything.\n");
+    process.exit(1);
+  }
+  const maxBps = await readUint(vault, SEL.maxFireBps);
+  const minBps = await readUint(vault, SEL.minAutoBps);
+  const minFire = (depth * minBps) / 10_000n;
+  check(maxBps === 50n, `the depth clamp is the Rust's 0.5% (${maxBps} bps)`);
+  check(
+    minBps > 0n,
+    "the vault exposes an AUTO minimum-fill floor at all",
+    "MIN_AUTO_FIRE_BPS_OF_DEPTH() returned nothing — the guard is absent"
+  );
+  check(
+    minBps === maxBps / 10n && minBps > 0n,
+    `the AUTO floor is derived from the clamp, not picked (${minBps} bps = clamp/10)`
+  );
+  check(
+    (await readUint(vault, SEL.marketCapQuote)) >= 1n,
+    "the auto trigger's market-cap condition is met, so it is not what blocks below"
+  );
+
+  console.log("\n── 1. A DUST auto-firing must not burn the latch ──");
+  for (const [amount, label] of [
+    [1n, "1 wei — the original report"],
+    [minFire > 0n ? minFire - 1n : 1n, "one wei under the depth-relative floor"],
+  ]) {
+    await setBalance(vault, amount);
+    check(
+      !(await readBool(vault, SEL.canAutoFire)),
+      `canAutoFire() is false at ${label}, so no keeper is invited to waste the tx`
+    );
+    const r = await call(STRANGER, vault, SEL.fire + encUint(1) + encUint(0));
+    check(
+      revertName(r) === "FireTooSmall",
+      `a stranger's auto-fire REVERTS at ${label}`,
+      `got ${revertName(r) ?? "SUCCESS"}`
+    );
+    check(
+      !(await readBool(vault, SEL.autoFired)),
+      "and the one-shot latch is STILL UNSPENT"
+    );
+  }
+
+  console.log("\n── 2. A real auto-firing still works, and still latches ──");
+  await setBalance(vault, 10n ** 18n); // 1 ETH — above the floor, clamped by depth
+  check(await readBool(vault, SEL.canAutoFire), "canAutoFire() is true once the vault is funded");
+  const fired = await call(STRANGER, vault, SEL.fire + encUint(1) + encUint(0));
+  check(
+    !fired.execResult.exceptionError,
+    "the permissionless auto-firing SUCCEEDS",
+    revertName(fired)
+  );
+  check((await readUint(vault, SEL.totalFired)) > 0n, "and it actually deployed funds");
+  check(await readBool(vault, SEL.autoFired), "NOW the latch is spent");
+
+  console.log("\n── 3. And it is one-shot, as advertised ──");
+  await setBalance(vault, 10n ** 18n);
+  const again = await call(STRANGER, vault, SEL.fire + encUint(1) + encUint(0));
+  check(revertName(again) === "AutoAlreadyFired", "a second auto-firing is refused", `got ${revertName(again) ?? "SUCCESS"}`);
+  check(!(await readBool(vault, SEL.canAutoFire)), "and canAutoFire() reports the spent latch");
+
+  console.log("\n── 4. The creator's manual path is untouched by any of it ──");
+  const manual = await call(CREATOR, vault, SEL.fire + encUint(0) + encUint(0));
+  check(!manual.execResult.exceptionError, "the creator can still fire manually", revertName(manual));
+  const strangerManual = await call(STRANGER, vault, SEL.fire + encUint(0) + encUint(0));
+  check(revertName(strangerManual) === "NotCreator", "and a stranger still cannot", `got ${revertName(strangerManual) ?? "SUCCESS"}`);
+
+  console.log(
+    failures === 0
+      ? `\nAttested against bytecode compiled by THIS run (solc ${SOLC_VERSION}).\n` +
+          "  • The dust firing reverts and leaves the latch armed — BY EXECUTION\n" +
+          "    in @ethereumjs/vm, not by reading the guard and believing it.\n" +
+          "  • Solana's equivalent rails (MIN_BIGRED_POT_LAMPORTS and the\n" +
+          "    `require!(deployed)` in execute_big_red) are asserted BY SOURCE\n" +
+          "    only. There is no in-process SVM here.\n"
+      : `\n${failures} check(s) FAILED.\n`
+  );
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

@@ -64,6 +64,63 @@ check(
   /if \(autoFired\) return false;/.test(bigRed),
   "canAutoFire() reports the latch, so the UI cannot offer a spent trigger"
 );
+
+console.log("\n── C2b. The latch cannot be burned on a firing that buys nothing ──");
+// The rails the Rust has had since it was written and the Solidity port left
+// behind: MIN_BIGRED_POT_LAMPORTS (constants.rs) and `require!(deployed)`
+// (lib.rs). These are SOURCE checks; the EXECUTION proof — dust fires, latch
+// survives, real fire still works — is scripts/evm/harness-bigred-latch.mjs,
+// which fails 10 checks against the pre-fix contract.
+check(
+  /uint16 public constant MIN_AUTO_FIRE_BPS_OF_DEPTH = MAX_FIRE_BPS_OF_DEPTH \/ 10;/.test(bigRed),
+  "the AUTO minimum fill is DERIVED from the depth clamp, not a second magic number"
+);
+check(
+  /\(uint256 budget, uint256 minAutoFire\) = _sizeFiring\(p\);[\s\S]{0,400}?if \(autoFired\) revert AutoAlreadyFired\(\);/.test(
+    bigRed
+  ),
+  "fire() sizes the firing BEFORE it reaches the latch"
+);
+check(
+  /if \(!_autoFillIsReal\(budget, minAutoFire\)\) revert FireTooSmall\(\);[\s\S]{0,200}?autoFired = true;/.test(
+    bigRed
+  ),
+  "and refuses a dust firing BEFORE arming it"
+);
+check(
+  /if \(spent == 0\) revert FireTooSmall\(\);/.test(bigRed),
+  "a firing that deploys nothing reverts, which rolls the latch back with it"
+);
+check(
+  (bigRed.match(/_autoFillIsReal\(/g) ?? []).length === 3,
+  "canAutoFire() and fire() share ONE floor — the UI cannot advertise a button that reverts",
+  "expected the helper defined once and called from both"
+);
+{
+  // The Rust's own rails must still be there. Both chains, or the parity claim
+  // is only about the chain that happens to be checked.
+  const rustConsts = strip(read("programs/sigma-launchpad-bigred/src/constants.rs"));
+  const rustLib = strip(read("programs/sigma-launchpad-bigred/src/lib.rs"));
+  check(
+    /pub const MIN_BIGRED_POT_LAMPORTS: u64 = 10_000_000;/.test(rustConsts),
+    "Solana still carries its own AUTO minimum pot (0.01 SOL)"
+  );
+  check(
+    // Anchored on the AUTO arm specifically: `!auto_fired && threshold_met` is
+    // the branch, and the floor must be inside it. A bare grep for the constant
+    // would pass on the MANUAL arm's own floor and prove nothing.
+    /let manual = if !auto_fired && threshold_met[\s\S]{0,300}?require!\(pot >= MIN_BIGRED_POT_LAMPORTS, LaunchpadError::BigRedUnderfunded\);[\s\S]{0,80}?false/.test(
+      rustLib
+    ),
+    "and checks it on the AUTO branch, not just the manual one"
+  );
+  check(
+    /require!\(deployed, LaunchpadError::BigRedUnderfunded\);[\s\S]{0,400}?big_red_auto_fired = true;/.test(
+      rustLib
+    ),
+    "and still writes its latch only after a fire that deployed funds"
+  );
+}
 check(
   /quoteSwapQuoteForToken\(toBuy\)[\s\S]{0,240}?AUTO_MAX_SLIPPAGE_BPS/.test(bigRed),
   "an AUTO caller does not choose the slippage floor — it is derived"

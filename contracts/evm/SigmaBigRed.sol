@@ -74,6 +74,10 @@ contract SigmaBigRed {
     error WrongPool();
     error AutoAlreadyFired();
     error SlippageExceeded();
+    /// @notice The firing would move no money — below the AUTO floor, or the
+    ///         buyback split rounded the buy leg to zero, or the legs
+    ///         deployed nothing at execution.
+    error FireTooSmall();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
 
@@ -93,6 +97,30 @@ contract SigmaBigRed {
     /// @notice Auto-firings are allowed a fixed slippage floor against the
     ///         pool's quote at execution. The caller does NOT choose it.
     uint16 public constant AUTO_MAX_SLIPPAGE_BPS = 100; // 1.00%
+
+    /// @notice An AUTO firing must be able to spend at least this share of pool
+    ///         depth, or the one-shot latch does not arm.
+    ///
+    /// ⚠️ THIS EXISTS BECAUSE THE LATCH IS THE SCARCE THING, NOT THE MONEY.
+    /// `canAutoFire` only asked that the vault hold a non-zero balance, so a
+    /// firing funded with 1 wei satisfied it: the split rounded the buy leg to
+    /// zero, the liquidity leg found no tokens to pair, and the call spent
+    /// nothing — while permanently consuming the one auto-firing the creator
+    /// paid for. Anyone could burn the feature for the price of the gas.
+    ///
+    /// The Anchor program has stopped this since it was written
+    /// (MIN_BIGRED_POT_LAMPORTS, constants.rs:103, checked BEFORE the latch);
+    /// the Solidity port carried the mechanism across and left the rail behind.
+    ///
+    /// AUTHORSHIP OF THE NUMBER, since the two chains do not share one: Solana
+    /// uses an absolute 0.01 SOL floor. An absolute floor cannot be ported —
+    /// 0.01 ETH is roughly twelve times the value, and pinning either to a
+    /// dollar figure would need an oracle inside the vault. So this is
+    /// expressed against pool depth instead, which needs no price at all, and
+    /// derived from the clamp rather than picked: a firing may spend at most
+    /// MAX_FIRE_BPS_OF_DEPTH, and must be worth at least a tenth of that. The
+    /// divisor is mine; the 50 bps it divides is the Rust's.
+    uint16 public constant MIN_AUTO_FIRE_BPS_OF_DEPTH = MAX_FIRE_BPS_OF_DEPTH / 10; // 5 bps
 
     address public immutable creator;
     address public immutable token;
@@ -205,10 +233,49 @@ contract SigmaBigRed {
         return (p.reserveQuote() * supply) / rt;
     }
 
+    /// @dev The quote a firing would actually spend, and the floor an AUTO
+    ///      firing has to clear. ONE implementation with TWO callers —
+    ///      `canAutoFire` and `fire` — so the trigger the UI offers and the
+    ///      trigger the contract honours cannot drift apart. Splitting this in
+    ///      two is how the UI ends up advertising a button that always reverts.
+    function _sizeFiring(address p)
+        internal
+        view
+        returns (uint256 budget, uint256 minAutoFire)
+    {
+        uint256 depth = ISigmaPoolFull(p).reserveQuote();
+        uint256 depthCap = (depth * MAX_FIRE_BPS_OF_DEPTH) / BPS_DENOMINATOR;
+        budget = address(this).balance;
+        // A zero depthCap (no pool depth yet) clamps the budget to zero, which
+        // fails every test below. Fail closed rather than firing into nothing.
+        if (budget > depthCap) budget = depthCap;
+        minAutoFire = (depth * MIN_AUTO_FIRE_BPS_OF_DEPTH) / BPS_DENOMINATOR;
+    }
+
+    /// @dev Would an AUTO firing of `budget` move money? Two ways it would not:
+    ///      the fill is under the floor, or the buyback split rounds the buy leg
+    ///      to zero. The second matters on its own because the liquidity leg
+    ///      pairs against the tokens THIS firing bought — buy nothing and the
+    ///      liquidity leg is skipped too, so the whole call is a no-op.
+    function _autoFillIsReal(uint256 budget, uint256 minAutoFire)
+        internal
+        view
+        returns (bool)
+    {
+        if (minAutoFire == 0) return false;
+        if (budget < minAutoFire) return false;
+        return (budget * buybackBps) / BPS_DENOMINATOR > 0;
+    }
+
     function canAutoFire() public view returns (bool) {
         if (autoFired) return false;
         if (autoTriggerMarketCap == 0) return false;
-        if (address(this).balance == 0) return false;
+        address p = pool;
+        if (p == address(0)) return false;
+        (uint256 budget, uint256 minAutoFire) = _sizeFiring(p);
+        // Replaces `balance == 0`. A non-zero balance was never the question —
+        // whether the firing does anything is.
+        if (!_autoFillIsReal(budget, minAutoFire)) return false;
         return marketCapQuote() >= autoTriggerMarketCap;
     }
 
@@ -221,25 +288,39 @@ contract SigmaBigRed {
         address p = pool;
         if (p == address(0)) revert NoPool();
 
+        // SIZE THE FIRING BEFORE THE LATCH IS TOUCHED. This used to happen
+        // after, which is the whole defect: the auto branch armed the one-shot
+        // latch and only then discovered it had nothing to spend.
+        //
+        // The clamp itself is unchanged. See MAX_FIRE_BPS_OF_DEPTH — it is what
+        // makes a permissionless firing unprofitable to sandwich, because the
+        // vault's trade is too small to pay for the attacker's round trip. It
+        // applies to the manual path too: a creator firing into a thin pool is
+        // buying their own token at a price they just made.
+        (uint256 budget, uint256 minAutoFire) = _sizeFiring(p);
+        if (budget == 0) revert NothingToFire();
+
         if (auto_) {
             if (autoFired) revert AutoAlreadyFired();
+            // Size before trigger, deliberately. `canAutoFire` returns false for
+            // either reason, so asking it first would report every dust firing
+            // as TargetNotReached and hide the cause this guard exists to name.
+            if (!_autoFillIsReal(budget, minAutoFire)) revert FireTooSmall();
             if (!canAutoFire()) revert TargetNotReached();
             autoFired = true;
         } else if (msg.sender != creator) {
+            // NOT PORTED, ON PURPOSE: the Rust also carries
+            // MIN_BIGRED_MANUAL_REFIRE_LAMPORTS (0.1 SOL), an anti-spam floor on
+            // the creator's repeatable press. It has no job here — the manual
+            // path is creator-only and the creator pays the gas, so a small
+            // manual firing costs nobody else anything, and the `spent == 0`
+            // guard at the bottom already rejects the ones that do nothing.
+            // Recording this so the next reader sees a decision, not an
+            // omission; the AUTO floor is the one that had to come across,
+            // because there the caller is anonymous and the cost lands on the
+            // creator.
             revert NotCreator();
         }
-
-        // CLAMP TO POOL DEPTH. See MAX_FIRE_BPS_OF_DEPTH — this is what makes a
-        // permissionless firing unprofitable to sandwich, because the vault's
-        // trade is too small to pay for the attacker's round trip. It applies to
-        // the manual path too: a creator firing into a thin pool is buying their
-        // own token at a price they just made.
-        uint256 budget = address(this).balance;
-        if (budget == 0) revert NothingToFire();
-        uint256 depthCap =
-            (ISigmaPoolFull(p).reserveQuote() * MAX_FIRE_BPS_OF_DEPTH) / BPS_DENOMINATOR;
-        if (depthCap == 0) revert NothingToFire();
-        if (budget > depthCap) budget = depthCap;
 
         uint256 toBuy = (budget * buybackBps) / BPS_DENOMINATOR;
         uint256 toLiquidity = budget - toBuy;
@@ -302,6 +383,18 @@ contract SigmaBigRed {
                 toLiquidity = 0;
             }
         }
+
+        // A FIRING MUST ACTUALLY DEPLOY FUNDS — the Rust's `require!(deployed)`
+        // (lib.rs:1049), which the port also dropped. The size gate above rules
+        // out the predictable no-op; this catches the ones only execution can
+        // show, such as a swap that returns zero into an empty vault.
+        //
+        // Reverting here is what lets `autoFired = true` stay where
+        // checks-effects-interactions wants it, ahead of the external calls: the
+        // revert rolls the latch back with everything else. Anchor writes its
+        // latch after the CPIs for the same reason, expressed the other way
+        // round; both chains end up latching only on a firing that moved money.
+        if (spent == 0) revert FireTooSmall();
 
         totalFired += spent;
         firings += 1;

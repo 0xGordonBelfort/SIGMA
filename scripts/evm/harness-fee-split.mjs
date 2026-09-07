@@ -20,9 +20,6 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 
 import { VM } from "@ethereumjs/vm";
 import { Chain, Common, Hardfork } from "@ethereumjs/common";
@@ -30,74 +27,10 @@ import { Account, Address, bytesToHex, hexToBytes } from "@ethereumjs/util";
 import { keccak256 } from "ethereum-cryptography/keccak.js";
 import { utf8ToBytes } from "ethereum-cryptography/utils.js";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-
-/* ══════════════════════════════════════════════════════════════════════════
- * THE ATTESTATION ROOT — compile from source, then prove we ran what we built.
- * ══════════════════════════════════════════════════════════════════════════
- * This file calls itself an EXECUTION attestation. That claim was hollow: it
- * loaded whatever JSON happened to be in build/evm, and `verify:all` did not
- * compile, so a contract edit could pass every gate against the previous
- * version's bytecode. Nothing in the output would have looked wrong.
- *
- * Three guards now stand between "ran" and "attested", and each closes a
- * different hole:
- *   1. COMPILE FIRST, from this process. Not an npm-script sibling that can be
- *      reordered or dropped — that is exactly how the hole appeared.
- *   2. VERIFY THE MANIFEST against the sources on disk. Compiling proves the
- *      artifacts are fresh; hashing proves they came from the files this run
- *      actually read, and catches a source edited mid-run.
- *   3. REFUSE, loudly, on missing artifacts or any mismatch. A skipped
- *      attestation must never look like a passing one.
- */
-function compileAndVerify() {
-  const r = spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs"), "--quiet"], {
-    cwd: ROOT,
-    encoding: "utf8",
-  });
-  if (r.status !== 0) {
-    console.error("\n✗ ATTESTATION REFUSED — the contracts do not compile.\n");
-    console.error(r.stdout || "", r.stderr || "");
-    process.exit(1);
-  }
-  const manifestPath = path.join(ROOT, "build/evm/manifest.json");
-  if (!fs.existsSync(manifestPath)) {
-    console.error("\n✗ ATTESTATION REFUSED — compile produced no manifest.\n");
-    process.exit(1);
-  }
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
-  const drifted = [];
-  for (const [rel, hash] of Object.entries(manifest.builtFrom)) {
-    const abs = path.join(ROOT, rel);
-    if (!fs.existsSync(abs) || sha(fs.readFileSync(abs, "utf8")) !== hash) drifted.push(rel);
-  }
-  if (drifted.length > 0) {
-    console.error(
-      `\n✗ ATTESTATION REFUSED — bytecode does not match source:\n   ${drifted.join("\n   ")}\n`
-    );
-    process.exit(1);
-  }
-  return manifest;
-}
-
-const MANIFEST = compileAndVerify();
-
-const artifact = (n) => {
-  const p = path.join(ROOT, `build/evm/${n}.json`);
-  if (!fs.existsSync(p)) {
-    console.error(`\n✗ ATTESTATION REFUSED — missing artifact ${n}.json\n`);
-    process.exit(1);
-  }
-  const art = JSON.parse(fs.readFileSync(p, "utf8"));
-  const want = MANIFEST.artifacts[n]?.bytecodeSha256;
-  const got = crypto.createHash("sha256").update(art.deployedBytecode).digest("hex");
-  if (!want || want !== got) {
-    console.error(`\n✗ ATTESTATION REFUSED — ${n}.json is not the artifact this run built.\n`);
-    process.exit(1);
-  }
-  return art;
-};
+// The attestation root lives in one place — see scripts/evm/attest.mjs. It
+// compiles from source and refuses on any drift AT IMPORT TIME, so nothing
+// below this line can run against bytecode this run did not build.
+import { ROOT, SOLC_VERSION, artifact } from "./attest.mjs";
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -454,7 +387,7 @@ async function main() {
 
   console.log(
     failures === 0
-      ? `\nAttested against bytecode compiled by THIS run (solc ${MANIFEST.solcVersion}),\n` +
+      ? `\nAttested against bytecode compiled by THIS run (solc ${SOLC_VERSION}),\n` +
           "verified byte-for-byte against the sources on disk.\n" +
           "  • Robinhood 70/20/40 flat — BY EXECUTION in @ethereumjs/vm.\n" +
           "  • Solana bonding 50/10/20/50 and cliff 5/5/20 — BY SOURCE only.\n" +
