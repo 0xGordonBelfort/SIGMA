@@ -46,12 +46,20 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///                        ------
 ///     total    1.30%  (130 bps)
 ///
-/// The constructor asserts the legs sum to TRADE_FEE_BPS. This is the specific
-/// defect the Solana program has today and that this contract must not repeat:
-/// there, TRADE_FEE_BPS / CREATOR_FEE_BPS / REFERRAL_FEE_BPS / HOUSE_FEE_BPS
-/// (constants.rs:42-45) have ZERO readers — the runtime rate is
-/// config.trade_fee_bps and the whole fee goes to one treasury with no split at
-/// all (lib.rs:316-327). Here the constants ARE the behaviour.
+/// The constructor asserts the legs sum to TRADE_FEE_BPS.
+///
+/// That guard exists because of a defect the Solana program HAD, and which the
+/// same branch as this file fixed: TRADE_FEE_BPS and the split constants had
+/// zero readers, the runtime rate was config.trade_fee_bps, and the whole fee
+/// went to one treasury with no split at all. Both programs now enforce their
+/// split on chain. Stated in the past tense deliberately — an auditor reading
+/// this in the present tense would go looking for a live bug that is not there.
+///
+/// ⚠️ THE TWO CHAINS SPLIT DIFFERENTLY, ON PURPOSE (founder 2026-09-06).
+/// Solana is 50 creator / 10 referral / 20 lp / 50 treasury; this contract is
+/// 70 / 20 / 40 with no referral leg. src/lib/launchpad/fees.ts models the
+/// SOLANA side only, so no Robinhood fee disclosure may be read from
+/// CREATOR_FEE_LABEL — it would understate the creator's share by 20 bps.
 ///
 /// FLAT FOREVER, NO CLIFF, during bonding. The $15M tier applies only after
 /// graduation, on the AMM, where a pool and a market cap exist.
@@ -83,6 +91,7 @@ contract SigmaBondingCurve {
     error TransferFailed();
     error Reentrancy();
     error MathError();
+    error NotStalled();
 
     // ── Fee constants (bps). These are READ by the fee math below. ──────────
     uint16 public constant BPS_DENOMINATOR = 10_000;
@@ -113,6 +122,23 @@ contract SigmaBondingCurve {
     uint16 public constant SNIPE_TAX_OPENING_BPS = 9_900;
     uint32 public constant SNIPE_TAX_WINDOW = 3 seconds;
     uint32 public constant SNIPE_TAX_HALF_LIFE = 1 seconds;
+
+    /// @notice After this long without graduating, a market's accrued LP
+    ///         reserve can be swept to the treasury by anyone.
+    ///
+    /// ⚠️ THIS EXISTS BECAUSE THE RESERVE WAS OTHERWISE UNRECOVERABLE.
+    /// `lpFeeReserve` had exactly one exit — graduate() — which is gated on
+    /// reaching the graduation threshold. Most bonding launches never graduate,
+    /// and the snipe tax routes up to 99% of an opening buy into that same
+    /// reserve, so a single early trade could strand an unbounded amount of ETH
+    /// in this contract with no function able to move it: not to the buyer, not
+    /// to the treasury, not to the authority. There is no proxy, so no upgrade
+    /// could add a rescue later either.
+    ///
+    /// Permissionless and time-boxed rather than authority-only, deliberately:
+    /// an authority-only sweep would be a standing claim on live markets' funds,
+    /// and this must not be usable against a launch that is merely slow.
+    uint32 public constant STALL_PERIOD = 90 days;
 
     // ── Config (mirrors the Solana ["config"] PDA singleton) ────────────────
     address public authority;
@@ -182,6 +208,7 @@ contract SigmaBondingCurve {
     event Graduated(address indexed token, uint256 totalQuote, uint256 lpQuote, uint256 lpTokens);
     event Migrated(address indexed token, address indexed pool, uint256 lpQuote, uint256 lpTokens);
     event Claimed(address indexed who, uint256 amount);
+    event StalledReserveSwept(address indexed token, uint256 amount);
     event ConfigUpdated(address treasury, uint16 graduationFeeBps, bool paused);
 
     modifier nonReentrant() {
@@ -384,10 +411,16 @@ contract SigmaBondingCurve {
         if (tokensIn == 0) revert TradeTooSmall();
 
         uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
+        // CLAMP, do not revert. buyTokensOut floors in the buyer's favour, so k
+        // shrinks a little on every buy and the curve can owe the last holder
+        // one wei more than was ever paid in. Reverting on that made "sell
+        // 100%" — the most common sell there is — impossible for the sole or
+        // final holder, permanently, with a MathError that named nothing.
+        // Clamping pays out everything the curve actually holds.
+        if (quoteOutGross > m.realQuoteReserves) quoteOutGross = m.realQuoteReserves;
         uint256 fee = feeCut(quoteOutGross, TRADE_FEE_BPS);
         uint256 quoteOut = quoteOutGross - fee;
         if (quoteOut < minQuoteOut) revert SlippageExceeded();
-        if (quoteOutGross > m.realQuoteReserves) revert MathError();
 
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
 
@@ -449,6 +482,14 @@ contract SigmaBondingCurve {
         if (!m.graduated) revert NotGraduatable();
         if (m.migrated) revert AlreadyGraduated();
         if (pool == address(0)) revert ZeroAddress();
+        // The pool must be a CONTRACT. This is the whole raise plus the LP token
+        // allocation moving in one irreversible, one-shot call, and the
+        // difference between the right pool and a mistyped-but-valid address is
+        // invisible to a plain non-zero check — an EOA typo would accept both
+        // transfers and succeed. A codesize check cannot prove it is the RIGHT
+        // pool, but it eliminates the entire class of address typos, which is
+        // what actually goes wrong here.
+        if (pool.code.length == 0) revert ZeroAddress();
         if (m.lpReservedQuote == 0) revert NothingToClaim();
 
         uint256 lpQuote = m.lpReservedQuote;
@@ -460,6 +501,29 @@ contract SigmaBondingCurve {
         _send(pool, lpQuote);
 
         emit Migrated(token, pool, lpQuote, lpTokens);
+    }
+
+    /// @notice Sweep a stalled market's LP reserve to the treasury.
+    ///
+    /// Callable by ANYONE, and only once the market is both un-graduated and
+    /// older than STALL_PERIOD. See the constant for why this exists at all —
+    /// without it the reserve, including any snipe tax, is unrecoverable for
+    /// every launch that never graduates, which is most of them.
+    ///
+    /// It cannot touch a graduated market (that ETH is already committed to
+    /// lpReservedQuote and belongs to the pool), and it cannot touch
+    /// realQuoteReserves, so holders' ability to sell back to the curve is
+    /// unaffected at every point.
+    function sweepStalledReserve(address token) external nonReentrant {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (m.graduated) revert AlreadyGraduated();
+        if (block.timestamp < uint256(m.createdAt) + STALL_PERIOD) revert NotStalled();
+        uint256 amount = m.lpFeeReserve;
+        if (amount == 0) revert NothingToClaim();
+        m.lpFeeReserve = 0;
+        claimable[treasury] += amount;
+        emit StalledReserveSwept(token, amount);
     }
 
     /// @notice Withdraw accrued fees. Pull, not push — see the header note.
@@ -498,16 +562,28 @@ contract SigmaBondingCurve {
     function quoteBuy(address token, uint256 quoteIn)
         external
         view
-        returns (uint256 tokensOut, uint256 fee, uint256 snipeTax)
+        returns (uint256 tokensOut, uint256 fee, uint256 snipeTax, uint256 refund)
     {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
+        if (m.graduated || m.finalized) revert NotActive();
         uint16 taxBps = snipeTaxBps(uint64(block.timestamp) - m.createdAt);
         snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
         uint256 afterTax = quoteIn - snipeTax;
         fee = feeCut(afterTax, TRADE_FEE_BPS);
         tokensOut = buyTokensOut(m.virtualQuote, m.virtualToken, afterTax - fee);
-        if (tokensOut > m.realTokenReserves) tokensOut = m.realTokenReserves;
+        // Mirror buy()'s clamped re-pricing, or the quoted fee is wrong by an
+        // order of magnitude on precisely the fill that gets clamped — the
+        // graduating buy of every market. Clamping tokensOut alone (as this did)
+        // reported the fee for a trade that will not happen.
+        if (tokensOut > m.realTokenReserves) {
+            tokensOut = m.realTokenReserves;
+            uint256 needed = quoteInForTokens(m.virtualQuote, m.virtualToken, tokensOut);
+            uint256 charged = grossUp(needed, TRADE_FEE_BPS);
+            if (charged > afterTax) charged = afterTax;
+            fee = feeCut(charged, TRADE_FEE_BPS);
+            refund = afterTax - charged;
+        }
     }
 
     function quoteSell(address token, uint256 tokensIn) external view returns (uint256 quoteOut, uint256 fee) {

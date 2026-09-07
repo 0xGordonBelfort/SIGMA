@@ -14,10 +14,21 @@
 // ╠═══════════════════════════════════════════════════════════════════════╣
 // ║  Official fee structure (the numbers below are the source of truth):    ║
 // ║                                                                          ║
-// ║  1) BONDING CURVE / PRESALE          Total 1.30%  (130 bps)            ║
-// ║       ├─ Creator     0.45%  ( 45 bps)                                   ║
-// ║       ├─ Referral    0.15%  ( 15 bps)                                   ║
-// ║       └─ House/Sigma  0.70%  ( 70 bps)                                  ║
+// ║  1) BONDING CURVE / PRESALE  (SOLANA)  Total 1.30%  (130 bps)          ║
+// ║       ├─ Creator     0.50%  ( 50 bps)                                   ║
+// ║       ├─ Referral    0.10%  ( 10 bps)  held in treasury until live      ║
+// ║       ├─ Liquidity   0.20%  ( 20 bps)  accrues, seeds the pool          ║
+// ║       └─ House/Sigma  0.50%  ( 50 bps)                                  ║
+// ║     FLAT FOREVER, NO CLIFF. The $15M tier below is post-graduation only. ║
+// ║                                                                          ║
+// ║  1b) BONDING CURVE (ROBINHOOD / EVM)   Total 1.30%  (130 bps)           ║
+// ║       ├─ Creator     0.70%  ( 70 bps)  paid in ETH, never the token     ║
+// ║       ├─ Liquidity   0.20%  ( 20 bps)                                   ║
+// ║       └─ House/Sigma  0.40%  ( 40 bps)                                  ║
+// ║     Enforced in contracts/evm/SigmaBondingCurve.sol, NOT from this file. ║
+// ║     The chains split differently on purpose (founder 2026-09-06); this   ║
+// ║     table's FEE_TIERS models the SOLANA side only, so do not read a      ║
+// ║     Robinhood disclosure off CREATOR_FEE_LABEL.                          ║
 // ║                                                                          ║
 // ║  2) DEX (POST-GRADUATION)                                               ║
 // ║     a) $69K – $15M market cap        Total 1.25%  (125 bps)            ║

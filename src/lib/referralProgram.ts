@@ -206,14 +206,22 @@ export function referralSubCutAtListLabel(plan: ReferralSubPlan): string {
 /**
  * 0.15% of transaction volume — 15 basis points.
  *
- * NOT a new number: this is the referral slice that already exists in the
- * master revenue model (src/lib/launchpad/fees.ts), on BOTH the bonding curve
- * (`REFERRAL_FEE_BPS`) and the standard DEX tier (`DEX_REFERRAL_FEE_BPS`).
- * Re-exported here so the referral program has one import site, and
- * cross-checked by verifyReferralRuleSheet() so a future edit to fees.ts
- * cannot silently break the founder's rule.
+ * ⚠️ THIS FOLLOWS THE DEX LEG, NOT THE BONDING LEG. It used to alias
+ * `REFERRAL_FEE_BPS` (bonding) on the reasoning that both tiers happened to be
+ * 15 bps. They no longer are: the 2026-09-06 split moved bonding referral to 10
+ * bps while the DEX tier stayed at 15, so the alias silently re-rated this whole
+ * programme to 0.10% — advertising a number the chain does not pay.
+ *
+ * The DEX leg is the correct source because this programme IS the AMM volume
+ * programme: it is capped at a $15M MARKET CAP, which only a graduated token
+ * has, and it is paid on chain by programs/sigma-dex
+ * (STD_REFERRAL_FEE_BPS = 15, constants.rs:56). A bonding-curve trade has no
+ * market cap to compare against the ceiling.
+ *
+ * Cross-checked by verifyReferralRuleSheet(), which asserts 15 — that assertion
+ * is what would have caught this, and it now passes for the right reason.
  */
-export const REFERRAL_VOLUME_BPS = REFERRAL_FEE_BPS;
+export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
 
 /**
  * The $15M market-cap CEILING on the volume side.

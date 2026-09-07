@@ -71,6 +71,15 @@ pub mod sigma_launchpad {
             trade_fee_bps <= MAX_FEE_BPS && graduation_fee_bps <= MAX_FEE_BPS,
             LaunchpadError::FeeTooHigh
         );
+        // ⚠️ THE SPLIT IS DENOMINATED BY THE CONSTANT, SO THE RATE MUST EQUAL IT.
+        // split_trade_fee divides by TRADE_FEE_BPS. If the config charged a
+        // different rate, every leg would be scaled by
+        // config.trade_fee_bps / TRADE_FEE_BPS — a config at 100 bps pays the
+        // creator 0.385% while every surface says 0.50%, and the legs no longer
+        // sum to the fee. scripts/launchpad-e2e.ts really does initialize at 100.
+        // Pinning them equal is what makes "enforced on chain" true; a
+        // configurable total and a constant split cannot both be authoritative.
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         let c = &mut ctx.accounts.config;
         c.authority = authority;
         c.platform_treasury = platform_treasury;
@@ -112,6 +121,9 @@ pub mod sigma_launchpad {
             c.trade_fee_bps <= MAX_FEE_BPS && c.graduation_fee_bps <= MAX_FEE_BPS,
             LaunchpadError::FeeTooHigh
         );
+        // Same pin as initialize_config — see the note there. update_config must
+        // not be able to walk the rate away from the split's denominator.
+        require!(c.trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         Ok(())
     }
 
@@ -208,6 +220,11 @@ pub mod sigma_launchpad {
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        // Defence in depth: a Config written by a PREVIOUS deploy of this
+        // program can hold any rate <= MAX_FEE_BPS, and the pins above only
+        // guard writes made by THIS build. Refusing here fails the trade
+        // closed rather than silently mis-splitting real money.
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         let mode = ctx.accounts.market.launch_mode;
         {
             let m = &ctx.accounts.market;
@@ -405,6 +422,7 @@ pub mod sigma_launchpad {
     pub fn sell(ctx: Context<Sell>, tokens_in: u64, min_sol_out: u64) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);

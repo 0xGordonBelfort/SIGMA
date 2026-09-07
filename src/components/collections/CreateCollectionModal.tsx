@@ -208,10 +208,27 @@ export function CreateCollectionModal({
     () => new Set((chainInfo ?? []).filter((c) => c.capabilities.deploy).map((c) => c.chain)),
     [chainInfo]
   );
+  /** The adapter's reason a chain is unavailable, or null when it IS available.
+   *  Returning the loading placeholder for a READY chain told creators their
+   *  working selection was still being checked, forever. */
   const reasonFor = useCallback(
-    (c: "ETHEREUM" | "ROBINHOOD" | "SOLANA") =>
-      chainInfo?.find((x) => x.chain === c)?.reason ?? "Checking availability…",
+    (c: "ETHEREUM" | "ROBINHOOD" | "SOLANA"): string | null => {
+      if (!chainInfo) return "Checking availability…";
+      const row = chainInfo.find((x) => x.chain === c);
+      if (!row) return "Unavailable.";
+      return row.capabilities.deploy ? null : (row.reason ?? "Unavailable.");
+    },
     [chainInfo]
+  );
+  /** Unavailable chains and why, rendered as TEXT. `title` on a disabled
+   *  button does not fire in Chrome or Safari, so the previous tooltip was
+   *  invisible to every creator who hovered it. */
+  const unavailable = useMemo(
+    () =>
+      (["SOLANA", "ETHEREUM", "ROBINHOOD"] as const)
+        .map((c) => ({ chain: c, reason: reasonFor(c) }))
+        .filter((x): x is { chain: typeof x.chain; reason: string } => x.reason !== null),
+    [reasonFor]
   );
 
   /* ── derived ── */
@@ -584,7 +601,6 @@ export function CreateCollectionModal({
                         key={c ?? "none"}
                         type="button"
                         disabled={disabled}
-                        title={disabled ? reasonFor(c) : undefined}
                         onClick={() => setChain(c)}
                         className={cn(
                           "h-9 rounded-xl border px-3 text-[12px] font-bold transition-colors",
@@ -603,8 +619,19 @@ export function CreateCollectionModal({
                 <p className="mt-1 text-[11px] text-ink-500">
                   {chain === null
                     ? "The collection lives on Sigma with no contract. You can add one later."
-                    : reasonFor(chain)}
+                    : (reasonFor(chain) ?? "Ready — a contract will be deployed for this collection.")}
                 </p>
+                {unavailable.length > 0 && (
+                  <ul className="mt-2 space-y-1">
+                    {unavailable.map((u) => (
+                      <li key={u.chain} className="text-[11px] leading-snug text-ink-500">
+                        <span className="font-bold text-ink-400">{CHAIN_LABEL[u.chain]}</span>
+                        {" — "}
+                        {u.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
               <div>
                 <label className={LABEL}>Opens</label>

@@ -108,7 +108,7 @@ async function main() {
       .buy(new anchor.BN(sol(amtSol)), new anchor.BN(0), [])
       .accounts({
         config: lpConfig, market, vaultToken, vault: vaultAuth, user: payer.publicKey, userToken: buyerToken,
-        treasury: TREASURY, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
+        treasury: TREASURY, creator: payer.publicKey, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
       })
       .rpc();
     console.log(`  ✓ buy ${amtSol} SOL`);
@@ -122,7 +122,7 @@ async function main() {
     .sell(new anchor.BN(Math.floor(bal * 0.2)), new anchor.BN(0))
     .accounts({
       config: lpConfig, market, vaultToken, user: payer.publicKey, userToken: buyerToken,
-      treasury: TREASURY, tokenProgram: TOKEN_PROGRAM_ID,
+      treasury: TREASURY, creator: payer.publicKey, tokenProgram: TOKEN_PROGRAM_ID,
     })
     .rpc();
   console.log("  ✓ sell 20%");

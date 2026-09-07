@@ -133,7 +133,9 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 // after `lp_reserved_sol`, moving vault_bump 164->180 and bump 165->181. A
 // Market written by the previous program is 8 bytes shorter and now fails the
 // length check below, returning null rather than silently mis-reading
-// vault_bump as the high byte of a u64. That is the correct behaviour for a
+// vault_bump as the high byte of a u64. (Offsets quoted here are
+// ACCOUNT-relative, i.e. they include the 8-byte discriminator, matching the
+// readBigUInt64LE calls below — not struct-relative.) That is the correct behaviour for a
 // devnet-only program being redeployed; it is NOT safe as an in-place upgrade
 // over live markets, which is why state.rs says so at the field.
 const MARKET_ACCOUNT_LEN = 8 + 174;

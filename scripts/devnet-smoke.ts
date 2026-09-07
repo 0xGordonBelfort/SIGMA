@@ -168,6 +168,8 @@ async function main() {
       user: buyer.publicKey,
       userToken: buyerToken,
       treasury: TREASURY,
+      // Pinned on chain to market.creator; this script created the launch.
+      creator: payer.publicKey,
       contribution,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
@@ -194,6 +196,8 @@ async function main() {
       user: buyer.publicKey,
       userToken: buyerToken,
       treasury: TREASURY,
+      // Pinned on chain to market.creator; this script created the launch.
+      creator: payer.publicKey,
       tokenProgram: TOKEN_PROGRAM_ID,
     })
     .signers([buyer])

@@ -23,11 +23,23 @@ import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 /// ============================================================================
 /// METADATA
 /// ============================================================================
-/// `tokenURI` is `baseURI + tokenId`, which is what the trait engine already
-/// produces: src/lib/mint/traits/renderWorker.ts writes rendered items to
-/// `collections/<id>/items/<index>.png` and the generated set is ordinal-indexed
-/// by a unique (collectionId, index) pair. So the Robinhood path consumes the SAME
-/// generation, weighting, preview and pagination pipeline as Solana — the only
+/// `tokenURI` is `baseURI + tokenId`, the ERC-721 convention, and it must resolve
+/// to METADATA JSON — not to an image.
+///
+/// ⚠️ TWO MAPPINGS THE DEPLOYER MUST GET RIGHT, because neither fails loudly:
+///   1. TOKEN IDS ARE 1-BASED; the generated set is 0-BASED. `mint` issues ids
+///      from 1 (`++totalMinted`), while the trait engine indexes items from 0
+///      (a unique (collectionId, index) pair, rendered to
+///      `collections/<id>/items/<index>.png`). The metadata endpoint therefore
+///      serves token id N from generated item N-1. Off by one here silently
+///      shifts every item's art by one.
+///   2. THE BASE URI MUST POINT AT JSON, NOT AT THE PNG DIRECTORY. The image
+///      path is what the render worker writes; the metadata document that
+///      REFERENCES it is what tokenURI must return, and it is what
+///      src/lib/mint/adapter.ts getMetadata parses for name/image/attributes.
+///
+/// With those two right, the Robinhood path consumes the SAME generation,
+/// weighting, preview and pagination pipeline as Solana — the only
 /// chain-specific part is which contract the ordinals are minted against.
 ///
 /// `baseURI` is mutable ONLY while the collection is unrevealed, and the

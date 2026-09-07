@@ -409,9 +409,9 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // The fee a trade pays depends on where the token is in its lifecycle, and
   // switches AUTOMATICALLY as the token graduates / grows (see the master
   // revenue model in src/lib/launchpad/fees.ts):
-  //   • Bonding curve ("new"/"mid") → 1.30%  (0.45 creator · 0.15 referral ·
-  //     0.50 house + 0.20 LP; with the coin's Cashback toggle on, the creator's 0.50%
-  //     is redirected to traders instead).
+  //   • Bonding curve ("new"/"mid") → 1.30%  (0.50 creator · 0.10 referral ·
+  //     0.20 LP · 0.50 house; with the coin's Cashback toggle on, the
+  //     creator's 0.50% is redirected to traders instead).
   //   • Graduated, $69K–$15M MC → DEX 1.25%  (0.35 creator · 0.15 referral ·
   //     0.50 house · 0.25 LP).
   //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·

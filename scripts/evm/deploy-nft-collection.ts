@@ -7,7 +7,7 @@
  *   npx tsx scripts/evm/deploy-nft-collection.ts \
  *     --name "My Drop" --symbol DROP --supply 5000 \
  *     --price-usd 12 --eth-usd 2487 \
- *     --base-uri https://cdn.example.com/collections/abc/items/
+ *     --base-uri https://api.sigma.xyz/metadata/abc/
  *
  * ── THE PRICE IS GIVEN IN USD, NEVER IN ETH ──
  * `--price-usd` is mandatory and `--price-eth` does not exist. That is the
@@ -18,11 +18,15 @@
  * the deploy log rather than in whatever an API returned that second.
  *
  * ── WHAT THIS DOES NOT DO ──
- * It does not upload art or metadata. `--base-uri` should already serve
- * `<baseURI><tokenId>` for every ordinal in the generated set — that is what the
- * existing trait pipeline produces (src/lib/mint/traits/renderWorker.ts writes
- * `collections/<id>/items/<index>.png`), so the Robinhood path reuses the whole
- * upload -> weights -> generate -> preview chain unchanged.
+ * It does not upload art or metadata. `--base-uri` must already serve METADATA
+ * JSON at `<baseURI><tokenId>` — not the PNG directory. Two mappings matter and
+ * neither fails loudly:
+ *   - token ids are 1-based, generated items are 0-based, so token N is item N-1;
+ *   - tokenURI must return the JSON document that REFERENCES the image, because
+ *     that is what src/lib/mint/adapter.ts getMetadata parses.
+ * The render worker writes the images (`collections/<id>/items/<index>.png`);
+ * the metadata endpoint wraps them. With that in place the Robinhood path reuses
+ * the whole upload -> weights -> generate -> preview chain unchanged.
  */
 
 import { createPublicClient, createWalletClient, http, formatEther, parseEther } from "viem";
@@ -63,6 +67,13 @@ async function main() {
   if (supply === 0n) die("--supply must be greater than zero.");
   if (!baseUri.endsWith("/")) {
     die("--base-uri must end with '/' — tokenURI is baseURI + tokenId, so a missing slash silently produces wrong URIs.");
+  }
+  if (/\.(png|jpe?g|gif|webp|svg)\/?$/i.test(baseUri) || /\/items\/$/i.test(baseUri)) {
+    die(
+      "--base-uri looks like an IMAGE directory. tokenURI must return metadata JSON " +
+        "that references the image, not the image itself — getMetadata parses it for " +
+        "name/image/attributes and would return null for a PNG."
+    );
   }
 
   const mintPriceWei = parseEther((priceUsd / ethUsd).toFixed(18));
