@@ -61,6 +61,7 @@ const SEL = {
   graduationQuote: sel("graduationQuote()"),
   migrateStalled: sel("migrateStalled(address)"),
   seeded: sel("seeded()"),
+  balanceOf: sel("balanceOf(address)"),
   reserveQuote: sel("reserveQuote()"),
 };
 
@@ -447,6 +448,49 @@ async function main() {
     !/(?:if|\?)[^;{]*reserveQuote[^;{]*[<>][^;{]*\d[\s\S]{0,120}?FEE_BPS/.test(evmPool),
     "and no fee is selected behind a reserve-size comparison either"
   );
+
+  // ── A CLAMPED BUY MUST NOT BE TAXED ON WHAT IT GETS BACK ──
+  // The snipe tax was cut from the full msg.value while the clamp re-cut `fee`
+  // from the amount actually charged, and the refund returned only the
+  // after-tax remainder — so the tax on the refunded wei was kept. Two markets,
+  // the SAME fill, wildly different sends: the net cost must match.
+  {
+    const clampedNet = async (label, send) => {
+      const c = await call(DEPLOYER, curve, encodeCreateLaunch(label, label, 0, 0), 0n, 0);
+      const tk = `0x${bytesToHex(c.execResult.returnValue).slice(-40)}`;
+      const before = (await vm.stateManager.getAccount(BUYER)).balance;
+      // t=2: snipeTaxBps(2) = 2475. Both sends exhaust the 4.2 ETH curve, so
+      // both fills are the entire CURVE_TOKENS allocation.
+      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0), send, 2);
+      const after = (await vm.stateManager.getAccount(BUYER)).balance;
+      return { net: before - after, err: r.execResult.exceptionError, token: tk };
+    };
+    const big = await clampedNet("ClampA", 50n * 10n ** 18n);
+    const small = await clampedNet("ClampB", 6n * 10n ** 18n);
+    check(!big.err && !small.err, "two clamped buys at t=2 both succeed", `${big.err} / ${small.err}`);
+
+    const tokensOf = async (tk, who) =>
+      BigInt(
+        bytesToHex(
+          (await call(DEPLOYER, Address.fromString(tk), SEL.balanceOf + encAddr(who.toString()), 0n, 2))
+            .execResult.returnValue
+        ) || "0x0"
+      );
+    const fillBig = await tokensOf(big.token, BUYER);
+    const fillSmall = await tokensOf(small.token, BUYER);
+    check(
+      fillBig > 0n && fillBig === fillSmall,
+      `both buys take the IDENTICAL fill (${fillBig} tokens), so any cost difference is tax on refunded money`
+    );
+    // Rounding: grossUp ceils, so the two nets may differ by a wei or two. A
+    // tax on the refund would differ by ETH.
+    const diff = big.net > small.net ? big.net - small.net : small.net - big.net;
+    check(
+      diff < 10n ** 12n,
+      `and the SAME net cost (${big.net} vs ${small.net} wei, differ by ${diff})`,
+      `differ by ${diff} wei — the oversend is being taxed on its refund`
+    );
+  }
 
   // ── IT IS AN EXIT, NOT AN ALTERNATIVE ROUTE TO GRADUATION ──
   // A second market, never traded and never graduated. Even long past the stall

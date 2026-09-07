@@ -508,7 +508,31 @@ contract SigmaBondingCurve {
             if (charged > afterTax) charged = afterTax;
             fee = feeCut(charged, TRADE_FEE_BPS);
             quoteForCurve = charged - fee;
-            refund = afterTax - charged;
+            // ⚠️ THE SNIPE TAX MUST FOLLOW THE CHARGE, NOT THE SEND.
+            // `fee` is re-cut from `charged` two lines up; `snipeTax` was left
+            // on the FULL msg.value, and the refund only returned the after-tax
+            // remainder — so the tax on the refunded wei was kept. The buyer was
+            // taxed on money the contract handed straight back, and with the
+            // deploy default (snipeTaxToLp = true) it went to m.lpFeeReserve:
+            // the same "LP the buyer owns no share of" the comment above says
+            // this refund exists to prevent.
+            //
+            // It is unbounded in the buyer's own msg.value and deterministic on
+            // the graduating buy, the largest of every launch. At the 4.2 ETH
+            // Robinhood scale, 2s after creation (2475 bps): a 50 ETH send that
+            // fills exactly as a 5.66 ETH send does cost 16.63 ETH instead of
+            // 5.66 — 10.97 ETH of tax on refunded money.
+            //
+            // Re-derive the gross that corresponds to what was actually spent.
+            // grossUp is the exact ceiling inverse of feeCut, so
+            // executedGross - charged is the tax on the executed amount alone.
+            uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
+            if (executedGross > msg.value) executedGross = msg.value;
+            snipeTax = executedGross - charged;
+            // Conservation, and it is worth stating because the four terms must
+            // still sum to what the buyer sent:
+            //   quoteForCurve + fee + snipeTax + refund == msg.value
+            refund = msg.value - executedGross;
         }
         if (tokensOut == 0) revert InsufficientCurveTokens();
         if (tokensOut < minTokensOut) revert SlippageExceeded();

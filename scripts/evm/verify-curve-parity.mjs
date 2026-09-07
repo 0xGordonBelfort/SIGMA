@@ -263,6 +263,27 @@ check("t=60s -> 0 bps", snipeTaxBps(60n), 0n);
 
 // ── 7. SEED EQUIVALENCE — both chains build the same pool from the curve ──
 // ── 6b. GRADUATION POINTS — each chain's own reference venue ────────────────
+// ── 5b. THE SNIPE TAX FOLLOWS THE CHARGE, NOT THE SEND ────────────────────
+console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent");
+{
+  const curveSrc = stripComments(evmCurveSrc, ".sol");
+  const buyBody =
+    curveSrc.match(/function buy\(address token, uint256 minTokensOut\) external payable nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
+  ok(buyBody.length > 0, "buy() was found, to scope the checks below");
+  ok(
+    /uint256 executedGross = taxBps == 0 \? charged : grossUp\(charged, taxBps\);/.test(buyBody),
+    "the clamp re-derives the executed GROSS from the charge"
+  );
+  ok(
+    /snipeTax = executedGross - charged;/.test(buyBody),
+    "and the tax is the difference, so refunded wei carry none"
+  );
+  ok(
+    /refund = msg\.value - executedGross;/.test(buyBody) && !/refund = afterTax - charged;/.test(buyBody),
+    "and the refund returns the untaxed remainder of msg.value, not of afterTax"
+  );
+}
+
 console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood");
 {
   const deploySrc = stripComments(
