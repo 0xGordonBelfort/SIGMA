@@ -75,17 +75,57 @@ check(
   /uint16 public constant MIN_AUTO_FIRE_BPS_OF_DEPTH = MAX_FIRE_BPS_OF_DEPTH \/ 10;/.test(bigRed),
   "the AUTO minimum fill is DERIVED from the depth clamp, not a second magic number"
 );
+// SCOPED to fire()'s own body. This used to run against the whole file with a
+// 400-char span between the _sizeFiring destructure and the latch — and there
+// are TWO destructures (canAutoFire's and fire's), 550 stripped chars apart. A
+// shorter comment in fire() would have started matching canAutoFire's sizing,
+// so the check went vacuous exactly when fire() stopped sizing first.
+const fireBody =
+  bigRed.match(/function fire\(bool auto_, uint256 minTokensOut\) external nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
+check(fireBody.length > 0, "fire() was found, to scope the checks below to its own body");
 check(
-  /\(uint256 budget, uint256 minAutoFire\) = _sizeFiring\(p\);[\s\S]{0,400}?if \(autoFired\) revert AutoAlreadyFired\(\);/.test(
-    bigRed
+  /\(uint256 budget, uint256 minAutoFire\) = _sizeFiring\(p\);[\s\S]*?if \(autoFired\) revert AutoAlreadyFired\(\);/.test(
+    fireBody
   ),
   "fire() sizes the firing BEFORE it reaches the latch"
 );
 check(
   /if \(!_autoFillIsReal\(budget, minAutoFire\)\) revert FireTooSmall\(\);[\s\S]{0,200}?autoFired = true;/.test(
-    bigRed
+    fireBody
   ),
   "and refuses a dust firing BEFORE arming it"
+);
+
+console.log("\n── C2c. The two legs must not share tokens ──");
+check(
+  /uint256 lpBuy = toLiquidity \/ 2;/.test(fireBody),
+  "the liquidity leg buys its OWN token side (mirrors lp_buy_sol = liquidity_sol / 2)"
+);
+check(
+  !/min\(bought, balance\)|bought < balance \? bought : balance/.test(fireBody),
+  "and does NOT pair against the tokens the buyback leg just bought"
+);
+check(
+  /uint256 expectedShares = ISigmaPoolFull\(p\)\.quoteAddLiquidity\(lpQuote, lpTokens\);/.test(fireBody) &&
+    /addLiquidity\{value: lpQuote\}\(lpTokens, minShares\)/.test(fireBody),
+  "the LP add carries a DERIVED minShares, not the literal 1"
+);
+check(
+  /uint256 spent = balanceBefore - address\(this\)\.balance;/.test(fireBody),
+  "and `spent` is the measured balance delta, not a sum of amounts offered"
+);
+{
+  // The pool must own the minting rule, so a derived floor cannot drift from
+  // the mint that executes.
+  const poolSrc = strip(read("contracts/evm/SigmaPool.sol"));
+  check(
+    /minted = quoteAddLiquidity\(msg\.value, tokensIn\);/.test(poolSrc),
+    "addLiquidity itself mints via quoteAddLiquidity — one rule, two callers"
+  );
+}
+check(
+  /if \(!ISigmaPoolFull\(pool_\)\.seeded\(\)\) revert WrongPool\(\);/.test(bigRed),
+  "setPool requires a pool the launchpad actually SEEDED, not merely a matching one"
 );
 check(
   /if \(spent == 0\) revert FireTooSmall\(\);/.test(bigRed),
@@ -121,13 +161,30 @@ check(
     "and still writes its latch only after a fire that deployed funds"
   );
 }
+// The floor moved into helpers when the legs were separated. Checking each
+// half where it now lives, rather than widening a span until it matches again —
+// a regex stretched to survive a refactor is how a check stops testing anything.
+const derivedFloorBody =
+  bigRed.match(/function _derivedFloor\(address p, uint256 quoteIn\) private view returns \(uint256\) \{[\s\S]*?\n    \}/)?.[0] ?? "";
+const swapBody =
+  bigRed.match(/function _swap\(address p, uint256 quoteIn, uint256 floor_\) private returns \(uint256 out\) \{[\s\S]*?\n    \}/)?.[0] ?? "";
 check(
-  /quoteSwapQuoteForToken\(toBuy\)[\s\S]{0,240}?AUTO_MAX_SLIPPAGE_BPS/.test(bigRed),
-  "an AUTO caller does not choose the slippage floor — it is derived"
+  /quoteSwapQuoteForToken\(quoteIn\)/.test(derivedFloorBody) &&
+    /AUTO_MAX_SLIPPAGE_BPS/.test(derivedFloorBody),
+  "the floor is DERIVED from the pool's own quote and a fixed band"
 );
 check(
-  /bought = ISigmaPoolFull\(p\)\.swapQuoteForToken\{value: toBuy\}\(floor_\)/.test(bigRed),
-  "and the derived floor is the one actually passed to the pool"
+  /swapQuoteForToken\{value: quoteIn\}\(floor_\)/.test(swapBody) &&
+    /if \(out < floor_\) revert SlippageExceeded\(\);/.test(swapBody),
+  "and every swap passes that floor to the pool AND re-checks the fill"
+);
+check(
+  /_swap\(p, toBuy, auto_ \? _derivedFloor\(p, toBuy\) : minTokensOut\)/.test(fireBody),
+  "an AUTO caller does not choose it — only the creator's manual press supplies one"
+);
+check(
+  /_swap\(p, lpBuy, _derivedFloor\(p, lpBuy\)\)/.test(fireBody),
+  "and the liquidity leg's buy is ALWAYS derived, whoever fired"
 );
 
 console.log("\n── C3. Every asset the vault holds has an exit ──");

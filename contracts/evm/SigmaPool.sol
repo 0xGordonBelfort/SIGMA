@@ -275,16 +275,32 @@ contract SigmaPool {
 
     /// @notice Add liquidity at the current ratio. Excess ETH is refunded, so a
     ///         caller never has to compute the exact pair off-chain.
+    /// @notice Shares `addLiquidity` would mint for this pair right now.
+    /// @dev    Shares are the SMALLER of what each side entitles you to, so an
+    ///         unbalanced pair cannot mint against liquidity it did not supply.
+    ///
+    ///         ONE implementation of that rule, with two callers: addLiquidity
+    ///         itself and anyone deriving a `minShares` floor before calling it.
+    ///         A caller that re-implemented the formula would drift from the
+    ///         one that executes, and a floor derived from a stale copy of the
+    ///         rule is worse than no floor — it reads as protection.
+    function quoteAddLiquidity(uint256 quoteIn, uint256 tokensIn)
+        public
+        view
+        returns (uint256 minted)
+    {
+        if (!seeded || quoteIn == 0 || tokensIn == 0) return 0;
+        if (reserveQuote == 0 || reserveToken == 0 || totalShares == 0) return 0;
+        uint256 byQuote = (quoteIn * totalShares) / reserveQuote;
+        uint256 byToken = (tokensIn * totalShares) / reserveToken;
+        minted = byQuote < byToken ? byQuote : byToken;
+    }
+
     function addLiquidity(uint256 tokensIn, uint256 minShares) external payable nonReentrant returns (uint256 minted) {
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0 || msg.value == 0) revert ZeroAmount();
 
-        // Shares are the SMALLER of what each side entitles you to, so adding
-        // an unbalanced pair cannot mint shares against liquidity you did not
-        // actually supply.
-        uint256 byQuote = (msg.value * totalShares) / reserveQuote;
-        uint256 byToken = (tokensIn * totalShares) / reserveToken;
-        minted = byQuote < byToken ? byQuote : byToken;
+        minted = quoteAddLiquidity(msg.value, tokensIn);
         if (minted == 0) revert ZeroAmount();
         if (minted < minShares) revert SlippageExceeded();
 

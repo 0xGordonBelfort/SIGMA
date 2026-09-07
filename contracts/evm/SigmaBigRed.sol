@@ -17,6 +17,7 @@ interface ISigmaPoolFull {
     function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
     function addLiquidity(uint256 tokensIn, uint256 minShares) external payable returns (uint256);
+    function quoteAddLiquidity(uint256 quoteIn, uint256 tokensIn) external view returns (uint256);
     function removeLiquidity(uint256 shareAmount) external returns (uint256, uint256);
     function shares(address who) external view returns (uint256);
 }
@@ -203,6 +204,19 @@ contract SigmaBigRed {
         // rules out both a typo and another token's pool.
         if (ISigmaPoolFull(pool_).token() != token) revert WrongPool();
         if (ISigmaPoolFull(pool_).launchpad() != curve) revert WrongPool();
+        // AND IT MUST BE THE LIVE ONE. token()/launchpad() only prove the pool
+        // was CONSTRUCTED for this pair — anyone can deploy such a pool, and a
+        // candidate left over from a failed migrate matches too. Pointing this
+        // one-shot setter at a well-formed pool the launchpad never seeded
+        // strands the creator's whole post-graduation fee stream: migrate() sets
+        // the REAL pool's creatorLegRecipient to this vault, so every later swap
+        // credits claimable[vault] there, while claimFromPool() calls the stored
+        // pool and reverts NothingToClaim forever. setPool cannot be redone and
+        // there is no override.
+        //
+        // seed() is launchpad-only and one-shot, so a SEEDED pool for this token
+        // can only be the one migrate() chose. That single read pins it.
+        if (!ISigmaPoolFull(pool_).seeded()) revert WrongPool();
         pool = pool_;
         emit PoolSet(pool_);
     }
@@ -279,6 +293,21 @@ contract SigmaBigRed {
         return marketCapQuote() >= autoTriggerMarketCap;
     }
 
+    /// @dev The pool's own quote for `quoteIn`, less a fixed band. NOT a
+    ///      sandwich defence — the quote reads the same reserves the swap will
+    ///      execute against, so it cannot see a front-run that already moved
+    ///      them. Its job is narrower: stop a fill at an arbitrary price. The
+    ///      anti-sandwich control is the SIZE clamp, MAX_FIRE_BPS_OF_DEPTH.
+    function _derivedFloor(address p, uint256 quoteIn) private view returns (uint256) {
+        (uint256 expected,) = ISigmaPoolFull(p).quoteSwapQuoteForToken(quoteIn);
+        return (expected * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR;
+    }
+
+    function _swap(address p, uint256 quoteIn, uint256 floor_) private returns (uint256 out) {
+        out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_);
+        if (out < floor_) revert SlippageExceeded();
+    }
+
     /// @notice Fire the buyback. REPEATABLE — every firing spends whatever has
     ///         accrued since the last one, so a launch with steady volume fires
     ///         again and again rather than once.
@@ -325,62 +354,58 @@ contract SigmaBigRed {
         uint256 toBuy = (budget * buybackBps) / BPS_DENOMINATOR;
         uint256 toLiquidity = budget - toBuy;
 
+        // MEASURE WHAT LEAVES; do not add up what was offered. Every leg below
+        // either refunds an unmatched remainder or is skipped, so the balance
+        // delta across the whole firing is the only honest figure for "spent".
+        uint256 balanceBefore = address(this).balance;
+
+        // ── LEG A: the buyback. Its tokens are the CREATOR'S HOLDING. ──
+        // An AUTO caller does not choose the slippage floor; handing an
+        // anonymous caller minTokensOut let them pass 0 and take the vault's
+        // balance at any price.
         uint256 bought = 0;
         if (toBuy > 0) {
-            // An AUTO caller does not get to choose the slippage floor. Handing
-            // an anonymous caller minTokensOut let them pass 0 and hand the
-            // vault's balance to themselves at any price. The floor is derived
-            // from the pool's own quote and a fixed tolerance instead.
-            uint256 floor_;
-            if (auto_) {
-                (uint256 expected,) = ISigmaPoolFull(p).quoteSwapQuoteForToken(toBuy);
-                floor_ = (expected * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR;
-            } else {
-                floor_ = minTokensOut;
-            }
-            bought = ISigmaPoolFull(p).swapQuoteForToken{value: toBuy}(floor_);
-            if (bought < floor_) revert SlippageExceeded();
+            bought = _swap(p, toBuy, auto_ ? _derivedFloor(p, toBuy) : minTokensOut);
             totalTokensBought += bought;
         }
 
-        // Tracks what was ACTUALLY committed. The liquidity leg below is
-        // skipped when the vault holds no tokens to pair, and counting a
-        // retained balance as spent made totalFired and the Fired event
-        // overstate every such firing.
-        uint256 spent = toBuy;
+        // ── LEG B: buys its OWN token side, then pairs. ──
+        // ⚠️ THE TWO LEGS MUST NOT SHARE TOKENS, AND THEY USED TO.
+        // This paired against `min(bought, balance)` — exactly the tokens LEG A
+        // had just bought. SigmaPool mints min(byQuote, byToken) and takes the
+        // matching token side, and byToken is the smaller whenever
+        // (1 - poolFee) * toBuy < toLiquidity, i.e. for every buybackBps at or
+        // below ~5031. So for any split at or under 50/50 the ENTIRE buyback
+        // holding was consumed by the liquidity add and the vault ended the
+        // firing holding nothing. The immutable split the creator chose — the
+        // one thing about Big Red they can never change afterwards — described
+        // where none of the money went.
+        //
+        // Anchor cannot express that bug: LEG A swaps into the creator's own
+        // token account (lib.rs:917) and LEG B buys separately into the vault's
+        // (lib.rs:956), so LEG B physically cannot reach LEG A's output. Here
+        // both live in this contract, so the separation has to be built: LEG B
+        // spends half its own budget on its own tokens, mirroring
+        // `lp_buy_sol = liquidity_sol / 2` (lib.rs:938).
         if (toLiquidity > 0) {
-            // Two-sided add, paired against tokens this vault already holds.
-            // If it holds none, the ETH stays here for the next firing rather
-            // than being force-swapped — a silent second buyback at a price
-            // nobody asked for is worse than doing nothing.
-            // Pair against the tokens THIS FIRING bought, not the vault's whole
-            // balance. Using the full balance meant a single firing could push
-            // every token the vault had ever accumulated into the pool, so the
-            // immutable buybackBps split stopped describing where the money
-            // ended up — a creator who chose 50/50 could find their entire
-            // buyback holding converted to LP.
-            uint256 balance = IERC20(token).balanceOf(address(this));
-            uint256 held = bought < balance ? bought : balance;
-            if (held > 0) {
-                uint256 before = address(this).balance;
-                IERC20(token).approve(p, held);
-                // minShares is a real floor, derived the same way as above:
-                // addLiquidity mints min(byQuote, byToken) and refunds the
-                // unmatched ETH, so a manipulated ratio shows up as fewer
-                // shares rather than as a theft — but accepting 0 meant
-                // accepting any ratio at all.
-                ISigmaPoolFull(p).addLiquidity{value: toLiquidity}(held, 1);
+            uint256 lpBuy = toLiquidity / 2;
+            uint256 lpQuote = toLiquidity - lpBuy;
+            uint256 lpTokens = lpBuy > 0 ? _swap(p, lpBuy, _derivedFloor(p, lpBuy)) : 0;
+            if (lpTokens > 0 && lpQuote > 0) {
+                IERC20(token).approve(p, lpTokens);
+                // A REAL floor. This passed the literal `1`, which SigmaPool
+                // treats identically to 0 — it reverts on `minted == 0` before
+                // the `minted < minShares` comparison is ever reached — while
+                // the comment here claimed a derived floor. It is derived now,
+                // from the pool's OWN minting rule (quoteAddLiquidity) and the
+                // same band as the buy leg, which is what the Rust does with
+                // floor_with_band over lp_to_mint (lib.rs:995).
+                uint256 expectedShares = ISigmaPoolFull(p).quoteAddLiquidity(lpQuote, lpTokens);
+                uint256 minShares =
+                    (expectedShares * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR;
+                if (minShares == 0) minShares = 1;
+                ISigmaPoolFull(p).addLiquidity{value: lpQuote}(lpTokens, minShares);
                 IERC20(token).approve(p, 0);
-                // addLiquidity refunds whatever it could not pair, so the real
-                // outlay is the difference, not the amount offered — and that
-                // difference is what the event reports too. Emitting the
-                // OFFERED amount overstated every firing where the pool's ratio
-                // could not absorb it all.
-                uint256 actuallyAdded = before - address(this).balance;
-                spent += actuallyAdded;
-                toLiquidity = actuallyAdded;
-            } else {
-                toLiquidity = 0;
             }
         }
 
@@ -393,12 +418,16 @@ contract SigmaBigRed {
         // checks-effects-interactions wants it, ahead of the external calls: the
         // revert rolls the latch back with everything else. Anchor writes its
         // latch after the CPIs for the same reason, expressed the other way
-        // round; both chains end up latching only on a firing that moved money.
+        // round; both chains latch only on a firing that moved money.
+        uint256 spent = balanceBefore - address(this).balance;
         if (spent == 0) revert FireTooSmall();
 
         totalFired += spent;
         firings += 1;
-        emit Fired(auto_, toBuy, bought, toLiquidity);
+        // Each field is what it says: the buyback leg's quote, the tokens THAT
+        // leg bought and the vault still holds, and everything the liquidity
+        // leg actually consumed (its own buy plus the matched quote side).
+        emit Fired(auto_, toBuy, bought, spent - toBuy);
     }
 
     /* ── Creator exits. None is gated on a threshold. ──────────────────── */

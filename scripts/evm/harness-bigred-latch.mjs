@@ -17,6 +17,9 @@
 //
 // Usage: node scripts/evm/harness-bigred-latch.mjs
 
+import fs from "node:fs";
+import path from "node:path";
+
 import { VM } from "@ethereumjs/vm";
 import { Chain, Common, Hardfork } from "@ethereumjs/common";
 import { Account, Address, bytesToHex, hexToBytes } from "@ethereumjs/util";
@@ -25,7 +28,7 @@ import { utf8ToBytes } from "ethereum-cryptography/utils.js";
 
 // Compiles from source and refuses on drift AT IMPORT TIME — nothing below can
 // run against bytecode this run did not build. See scripts/evm/attest.mjs.
-import { SOLC_VERSION, artifact } from "./attest.mjs";
+import { ROOT, SOLC_VERSION, artifact } from "./attest.mjs";
 
 let failures = 0;
 const check = (ok, msg, detail) => {
@@ -54,6 +57,9 @@ const SEL = {
   reserveQuote: sel("reserveQuote()"),
   minAutoBps: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
   maxFireBps: sel("MAX_FIRE_BPS_OF_DEPTH()"),
+  balanceOf: sel("balanceOf(address)"),
+  totalTokensBought: sel("totalTokensBought()"),
+  seeded: sel("seeded()"),
 };
 
 // Custom errors revert with the 4-byte selector of their signature. Comparing
@@ -66,6 +72,7 @@ const ERR = {
   [sel("NothingToFire()")]: "NothingToFire",
   [sel("NoPool()")]: "NoPool",
   [sel("NotCreator()")]: "NotCreator",
+  [sel("WrongPool()")]: "WrongPool",
 };
 
 function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
@@ -222,8 +229,30 @@ async function main() {
   const migrated = await call(CREATOR, curve, SEL.migrate + encAddr(token) + encAddr(pool.toString()));
   check(!migrated.execResult.exceptionError, `pool seeded at ${pool}`, revertName(migrated));
 
+  // A DECOY the launchpad never seeded. token()/launchpad() match — anyone can
+  // deploy such a pool — so those two checks alone let a one-shot setter be
+  // pointed at a pool that will never receive the creator's fee leg, stranding
+  // it forever with no override.
+  const decoy = await deploy(
+    artifact("SigmaPool"),
+    encAddr(curve.toString()) +
+      encAddr(token) +
+      encAddr(CREATOR.toString()) +
+      encAddr(TREASURY.toString())
+  );
+  check(
+    !(await readBool(decoy, SEL.seeded)),
+    "the decoy pool is well-formed for this token but UNSEEDED"
+  );
+  const setDecoy = await call(CREATOR, vault, SEL.setPool + encAddr(decoy.toString()));
+  check(
+    revertName(setDecoy) === "WrongPool",
+    "setPool REFUSES it",
+    `got ${revertName(setDecoy) ?? "ACCEPTED IT"}`
+  );
+
   const setP = await call(CREATOR, vault, SEL.setPool + encAddr(pool.toString()));
-  check(!setP.execResult.exceptionError, "vault pointed at the pool", revertName(setP));
+  check(!setP.execResult.exceptionError, "and accepts the pool migrate actually seeded", revertName(setP));
 
   const depth = await readUint(pool, SEL.reserveQuote);
   if (depth === 0n) {
@@ -237,7 +266,19 @@ async function main() {
   const maxBps = await readUint(vault, SEL.maxFireBps);
   const minBps = await readUint(vault, SEL.minAutoBps);
   const minFire = (depth * minBps) / 10_000n;
-  check(maxBps === 50n, `the depth clamp is the Rust's 0.5% (${maxBps} bps)`);
+  // READ the Rust, do not copy it. `50n` here was a hand-copied literal, so the
+  // two chains' clamps could diverge with this check still green — the exact
+  // drift this harness exists to prevent.
+  const rustClamp = BigInt(
+    (fs
+      .readFileSync(path.join(ROOT, "programs/sigma-launchpad-bigred/src/constants.rs"), "utf8")
+      .match(/pub const MAX_BIGRED_POOL_FRACTION_BPS: u16 = (\d+);/) ?? [])[1] ?? "0"
+  );
+  check(rustClamp > 0n, "the Rust's MAX_BIGRED_POOL_FRACTION_BPS was found and parsed");
+  check(
+    maxBps === rustClamp,
+    `the EVM depth clamp equals the Rust's (${maxBps} bps == ${rustClamp} bps)`
+  );
   check(
     minBps > 0n,
     "the vault exposes an AUTO minimum-fill floor at all",
@@ -285,6 +326,29 @@ async function main() {
   );
   check((await readUint(vault, SEL.totalFired)) > 0n, "and it actually deployed funds");
   check(await readBool(vault, SEL.autoFired), "NOW the latch is spent");
+
+  // ⚠️ THE SPLIT MUST SURVIVE THE FIRING.
+  // buybackBps is 5000 here. The liquidity leg used to pair against exactly the
+  // tokens the buyback leg had just bought, and SigmaPool takes the smaller
+  // side — which is the token side for every split at or under ~50/50 — so the
+  // vault ended a firing holding NOTHING and the creator's immutable choice
+  // described where none of the money went.
+  const vaultTokens = await readUint(
+    Address.fromString(token),
+    SEL.balanceOf + encAddr(vault.toString())
+  );
+  const boughtTotal = await readUint(vault, SEL.totalTokensBought);
+  check(vaultTokens > 0n, "the vault still HOLDS its buyback tokens after firing");
+  // >=, not ==. The liquidity leg buys its OWN token side and offers it to the
+  // pool, which takes only the matching amount and leaves the remainder here —
+  // so the vault holds the buyback leg's tokens PLUS whatever LEG B could not
+  // pair. What must never happen is the buyback leg's tokens going in, and
+  // `>=` still catches that: before the fix this side was 0.
+  check(
+    boughtTotal > 0n && vaultTokens >= boughtTotal,
+    `the liquidity leg took NONE of them (holds ${vaultTokens}, buyback bought ${boughtTotal})`,
+    `held ${vaultTokens} < bought ${boughtTotal}`
+  );
 
   console.log("\n── 3. And it is one-shot, as advertised ──");
   await setBalance(vault, 10n ** 18n);
