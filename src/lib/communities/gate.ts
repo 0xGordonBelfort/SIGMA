@@ -1,6 +1,19 @@
 import { PublicKey } from "@solana/web3.js";
 import { connection } from "@/lib/solana";
+import { isEvmMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
+import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+
+/** Minimal ERC-20 balance read for an EVM-chain community gate. */
+const ERC20_BALANCE_ABI = [
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "owner", type: "address" }],
+    outputs: [{ type: "uint256" }],
+  },
+] as const;
 
 export interface CommunityGateResult {
   allowed: boolean;
@@ -17,6 +30,21 @@ export interface CommunityGateResult {
    * this to refuse to store an answer it could not actually verify.
    */
   errored?: boolean;
+  /**
+   * Which chain's balance was actually read.
+   *
+   * ⚠️ THIS EXISTS SO THE BRANCH IS OBSERVABLE. Both the Solana and the EVM
+   * failure paths return allowed:false + errored:true, so a test could not tell
+   * "took the EVM branch and refused a Solana wallet" from "took the Solana
+   * branch and threw on an EVM mint" — my first version of
+   * scripts/verify-community-gate.ts passed with the branch DELETED. A guard
+   * whose effect cannot be observed cannot be tested, and an untestable guard
+   * is one nobody will notice losing.
+   *
+   * It is also useful to a caller: "you need N tokens" means different things,
+   * and different wallets, on different chains.
+   */
+  chain: "solana" | "robinhood";
 }
 
 /**
@@ -44,12 +72,88 @@ export interface CommunityGateResult {
  * session, never from client input, so a visitor can't pass a holder's
  * address to unlock the content.
  */
+/**
+ * The EVM half of the gate: a single ERC-20 balanceOf on chain 4663.
+ *
+ * No token-account enumeration — an ERC-20 balance is one number per holder,
+ * where an SPL holding can be spread across several accounts. Same fail-closed
+ * contract: a read that did not happen is `errored`, never a zero.
+ */
+async function checkEvmCommunityGate(
+  wallet: string,
+  gateMint: string,
+  requiredRaw: bigint
+): Promise<CommunityGateResult> {
+  // A Solana address here means the caller handed us a wallet for the wrong
+  // chain. Refuse rather than let viem coerce it into something.
+  if (!/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
+    return {
+      allowed: false,
+      balanceRaw: "0",
+      requiredRaw: requiredRaw.toString(),
+      errored: true,
+      chain: "robinhood",
+    };
+  }
+  try {
+    const { createPublicClient, http } = await import("viem");
+    const client = createPublicClient({ chain: robinhoodChain, transport: http() });
+    const total = await client.readContract({
+      address: gateMint as `0x${string}`,
+      abi: ERC20_BALANCE_ABI,
+      functionName: "balanceOf",
+      args: [wallet as `0x${string}`],
+    });
+    return {
+      allowed: total >= requiredRaw,
+      balanceRaw: total.toString(),
+      requiredRaw: requiredRaw.toString(),
+      chain: "robinhood",
+    };
+  } catch (e) {
+    console.error("[community-gate] checkEvmCommunityGate failed", e);
+    return {
+      allowed: false,
+      balanceRaw: "0",
+      requiredRaw: requiredRaw.toString(),
+      errored: true,
+      chain: "robinhood",
+    };
+  }
+}
+
 export async function checkCommunityGate(opts: {
   wallet: string;
   gateMint: string;
   minHoldRaw: bigint;
 }): Promise<CommunityGateResult> {
   const requiredRaw = opts.minHoldRaw > 0n ? opts.minHoldRaw : 1n;
+
+  // ⚠️ BRANCH ON CHAIN. `new PublicKey("0xab…")` THROWS.
+  // A Robinhood community's gateMint is the token's 0x contract address, and
+  // base58 has no "0", so this whole function used to throw and be caught by
+  // the fail-closed handler below. Every Robinhood community was permanently
+  // unjoinable and unreadable — by everyone, including its own creator: the
+  // page rendered the token-gate wall, POST /join returned GATE_NOT_MET so no
+  // membership row could ever exist, and because membership is the only bypass,
+  // room reads 403'd too. And since `errored` is true the answer is never
+  // cached, so each page load burned a live RPC round-trip to produce the same
+  // denial.
+  //
+  // The fail-closed handler read as a safeguard ("a flaky node or bad input")
+  // while it was actually the thing hiding a total outage of the feature on one
+  // chain. Failing closed on a MALFORMED input is right; failing closed on a
+  // well-formed input for a chain you forgot to handle is a bug wearing a
+  // safeguard's clothes.
+  //
+  // The FORMAT is decisive here, unlike inferring a WALLET's chain from its
+  // shape: a Solana mint is base58 and an EVM contract address is 0x + 40 hex,
+  // disjoint sets, and isEvmMintParam is the same validator every by-mint route
+  // already uses to tell them apart.
+  if (isEvmMintParam(opts.gateMint)) {
+    return checkEvmCommunityGate(opts.wallet, opts.gateMint, requiredRaw);
+  }
+
   try {
     const owner = new PublicKey(opts.wallet);
     const mint = new PublicKey(opts.gateMint);
@@ -71,6 +175,7 @@ export async function checkCommunityGate(opts: {
       allowed: total >= requiredRaw,
       balanceRaw: total.toString(),
       requiredRaw: requiredRaw.toString(),
+      chain: "solana",
     };
   } catch (e) {
     console.error("[community-gate] checkCommunityGate failed", e);
@@ -79,6 +184,7 @@ export async function checkCommunityGate(opts: {
       balanceRaw: "0",
       requiredRaw: requiredRaw.toString(),
       errored: true,
+      chain: "solana",
     };
   }
 }
@@ -162,13 +268,30 @@ export async function checkCommunityAccessForUser(opts: {
     if (cached) return cached;
   }
 
-  const account = await prisma.user.findUnique({
-    where: { id: opts.userId },
-    select: { embeddedWalletAddress: true, walletAddress: true },
-  });
-  const wallets = [account?.embeddedWalletAddress, account?.walletAddress].filter(
-    (w): w is string => !!w
-  );
+  // ⚠️ THE WALLETS MUST MATCH THE GATE'S CHAIN.
+  // User.embeddedWalletAddress and User.walletAddress are both SOLANA (the
+  // schema says so at their declarations), so an EVM community checked against
+  // them would fail for every user even with the chain branch in place — the
+  // gate would just reject the address shape instead of throwing on it. The
+  // Wallet table carries chainType per row and is the only place a user's EVM
+  // address lives.
+  const evmGate = isEvmMintParam(opts.gateMint);
+  let wallets: string[];
+  if (evmGate) {
+    const rows = await prisma.wallet.findMany({
+      where: { userId: opts.userId, chainType: "EVM" },
+      select: { address: true },
+    });
+    wallets = rows.map((r) => r.address).filter((w): w is string => !!w);
+  } else {
+    const account = await prisma.user.findUnique({
+      where: { id: opts.userId },
+      select: { embeddedWalletAddress: true, walletAddress: true },
+    });
+    wallets = [account?.embeddedWalletAddress, account?.walletAddress].filter(
+      (w): w is string => !!w
+    );
+  }
 
   let allowed = false;
   let best = 0n;
