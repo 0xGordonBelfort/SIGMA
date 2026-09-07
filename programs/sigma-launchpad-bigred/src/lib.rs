@@ -946,10 +946,28 @@ pub mod sigma_launchpad_bigred {
             // MANUAL — creator/keeper, repeatable, anti-spam floor doubles as the
             // re-arm gate. Also the only path for LARGE-tier pools.
             require!(is_keeper, LaunchpadError::Unauthorized);
-            require!(
-                pot >= MIN_BIGRED_MANUAL_REFIRE_LAMPORTS,
-                LaunchpadError::BigRedUnderfunded
-            );
+            // ⚠️ THE CLAMP WINS, AND THE FLOOR YIELDS TO IT.
+            // `pot` is already clamped to depth_cap = 0.5% of pool depth, and
+            // the anti-spam floor is an ABSOLUTE 0.1 SOL. Those two are jointly
+            // unsatisfiable below 20 SOL of pool depth: 0.5% of anything under
+            // 20 SOL is under 0.1 SOL, so `pot` can never reach the floor no
+            // matter how much the vault holds. Graduation seeds 85 SOL, so a
+            // fresh pool is fine — but a pool that trades down past 20 SOL
+            // leaves the creator's accrued fees behind a feature they paid for,
+            // firable only by reclaiming the vault.
+            //
+            // The clamp is the MEV bound and is not negotiable; the floor is
+            // anti-spam on a path that is creator/keeper-only and self-funded.
+            // So the floor is capped by the clamp, which makes both
+            // simultaneously satisfiable at every depth by construction.
+            //
+            // NOT applied to the AUTO arm above, deliberately: there, failing
+            // closed is the CORRECT failure. An auto-fire that cannot reach its
+            // floor simply does not happen and the one-shot latch stays armed,
+            // which is exactly what the minimum-fill guard exists to protect.
+            // Yielding there would let a thin pool burn the latch on dust.
+            let manual_floor = MIN_BIGRED_MANUAL_REFIRE_LAMPORTS.min(depth_cap);
+            require!(pot >= manual_floor, LaunchpadError::BigRedUnderfunded);
             true
         };
 

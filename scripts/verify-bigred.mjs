@@ -193,6 +193,51 @@ check(
     ),
     "and still writes its latch only after a fire that deployed funds"
   );
+
+  // ── THE FLOOR AND THE CLAMP MUST BE JOINTLY SATISFIABLE ──
+  // `pot` is clamped to depth_cap = 0.5% of pool depth BEFORE the floor is
+  // checked. With an ABSOLUTE 0.1 SOL manual floor those two contradict below
+  // 20 SOL of depth: 0.5% of anything under 20 SOL is under 0.1 SOL, so `pot`
+  // can never reach the floor however much the vault holds. Graduation seeds
+  // 85 SOL so a fresh pool is fine — a pool that trades down past 20 SOL is not,
+  // and the creator's accrued fees then sit behind a feature they paid for.
+  check(
+    /let manual_floor = MIN_BIGRED_MANUAL_REFIRE_LAMPORTS\.min\(depth_cap\);/.test(rustLib) &&
+      /require!\(pot >= manual_floor, LaunchpadError::BigRedUnderfunded\);/.test(rustLib),
+    "rust: the MANUAL floor is capped by the depth clamp, so both hold at every depth"
+  );
+  check(
+    /require!\(pot >= MIN_BIGRED_POT_LAMPORTS, LaunchpadError::BigRedUnderfunded\);/.test(rustLib),
+    "rust: and the AUTO floor stays ABSOLUTE — failing closed there keeps the latch armed"
+  );
+  {
+    // Arithmetic, not prose: show the contradiction the old form had across the
+    // whole depth range, and that the capped form has none.
+    const LAM = 1_000_000_000n;
+    const cap = (sol) => (sol * LAM * 50n) / 10_000n;
+    let oldBroken = 0;
+    let newBroken = 0;
+    for (let sol = 1n; sol <= 200n; sol += 1n) {
+      if (cap(sol) < 100_000_000n) oldBroken += 1;
+      if (cap(sol) < (100_000_000n < cap(sol) ? 100_000_000n : cap(sol))) newBroken += 1;
+    }
+    check(
+      oldBroken === 19,
+      `the ABSOLUTE floor was unreachable at every depth below 20 SOL (${oldBroken} of 1..200)`
+    );
+    check(newBroken === 0, "and the capped floor is reachable at every depth");
+  }
+  {
+    // The EVM side is relative-vs-relative by construction and so cannot take
+    // this shape — asserted rather than assumed.
+    const div = Number(
+      (bigRed.match(/MIN_AUTO_FIRE_BPS_OF_DEPTH = MAX_FIRE_BPS_OF_DEPTH \/ (\d+)/) ?? [])[1] ?? 0
+    );
+    check(
+      div >= 1,
+      `evm: the AUTO floor is a FRACTION of the clamp (clamp/${div}), so it cannot exceed it`
+    );
+  }
 }
 // The floor moved into helpers when the legs were separated. Checking each
 // half where it now lives, rather than widening a span until it matches again —

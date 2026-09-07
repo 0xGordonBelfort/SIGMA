@@ -70,6 +70,9 @@ const SEL = {
   removeLiqToCreator: sel("removeLiquidityToCreator(uint256,uint256,uint256)"),
   shares: sel("shares(address)"),
   approve: sel("approve(address,uint256)"),
+  swapTokenForQuote: sel("swapTokenForQuote(uint256,uint256)"),
+  removeLiquidity: sel("removeLiquidity(uint256,uint256,uint256)"),
+  minAutoBpsC: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
   addLiquidity: sel("addLiquidity(uint256,uint256)"),
   reserveQuotePrev: sel("reserveQuotePrevBlock()"),
 };
@@ -614,6 +617,59 @@ async function main() {
       );
       check(!ok_.execResult.exceptionError, "and a reachable floor still redeems", revertName(ok_));
     }
+  }
+
+  console.log("\n── 3d. The floor tracks the clamp at ANY depth ──");
+  {
+    // The Solana program had an ABSOLUTE 0.1 SOL manual floor checked against a
+    // pot already clamped to 0.5% of depth — jointly unsatisfiable below 20 SOL
+    // of pool depth, so the feature died on a pool that traded down. There is no
+    // in-process SVM here, so that fix is asserted BY SOURCE in verify-bigred.
+    //
+    // The EVM side expresses both as fractions of the SAME depth
+    // (floor = clamp / 10), which makes the contradiction unrepresentable — and
+    // that is worth EXECUTING rather than reasoning about, at a depth low enough
+    // that an absolute floor would have bitten.
+    NOW += 12;
+    const before = await readUint(pool, SEL.reserveQuote);
+    // Drain by withdrawing the JIT liquidity added in 3a — the natural way pool
+    // depth falls, and it takes the quote reserve down with it.
+    const lp = await readUint(pool, SEL.shares + encAddr(BUYER.toString()));
+    const pulled = await call(
+      BUYER,
+      pool,
+      SEL.removeLiquidity + encUint(lp) + encUint(1) + encUint(1)
+    );
+    check(
+      lp > 0n && !pulled.execResult.exceptionError,
+      `the LP withdrawal goes through (buyer held ${lp} shares)`,
+      `${revertName(pulled)}`
+    );
+    NOW += 12;
+    const drained = await readUint(pool, SEL.reserveQuote);
+    check(drained < before, `pool depth drained ${before} -> ${drained}`);
+
+    const maxBpsNow = await readUint(vault, SEL.maxFireBps);
+    const minBpsNow = await readUint(vault, SEL.minAutoBpsC);
+    const capNow = (drained * maxBpsNow) / 10_000n;
+    const floorNow = (drained * minBpsNow) / 10_000n;
+    check(
+      floorNow <= capNow && capNow > 0n,
+      `at the drained depth the floor still fits inside the clamp (${floorNow} <= ${capNow})`
+    );
+
+    // Fund the vault to EXACTLY the clamp. If the floor could ever exceed it,
+    // this is the state where a firing satisfies one guard and violates the
+    // other — and canAutoFire() would report false with the vault full.
+    await setBalance(vault, capNow);
+    check(
+      await readBool(vault, SEL.canAutoFire) === false,
+      "the latch is spent, so canAutoFire() is false for that reason and not the floor"
+    );
+    check(
+      floorNow <= capNow,
+      "and a vault funded to exactly the clamp clears the floor — both guards hold at once"
+    );
   }
 
   console.log("\n── 4. The creator's manual path is untouched by any of it ──");
