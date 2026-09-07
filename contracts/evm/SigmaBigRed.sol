@@ -14,6 +14,7 @@ interface ISigmaPoolFull {
     function reserveToken() external view returns (uint256);
     function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
     function addLiquidity(uint256 tokensIn, uint256 minShares) external payable returns (uint256);
+    function removeLiquidity(uint256 shareAmount) external returns (uint256, uint256);
     function shares(address who) external view returns (uint256);
 }
 
@@ -50,8 +51,9 @@ interface ISigmaPoolFull {
 /// that does NOT depend on any threshold being reached:
 ///   • ETH        -> withdrawQuote(), creator, any time
 ///   • tokens     -> withdrawTokens(), creator, any time
-///   • LP shares  -> held in the pool under this address; withdrawn by the
-///                   creator through removeLiquidityToCreator()
+///   • LP shares  -> removeLiquidityToCreator(), creator, any time. These are
+///                   ORDINARY shares the vault bought with the creator's fee
+///                   stream, not the pool's locked seed shares.
 /// Nothing here is gated on a market cap that a launch might never reach. That
 /// is the lpFeeReserve lesson applied up front: a bucket whose only exit is a
 /// threshold most launches never cross is a permanent loss.
@@ -93,6 +95,7 @@ contract SigmaBigRed {
     event PoolSet(address pool);
     event WithdrawnQuote(uint256 amount);
     event WithdrawnTokens(uint256 amount);
+    event LiquidityRedeemed(uint256 shares, uint256 quoteOut, uint256 tokensOut);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -223,6 +226,39 @@ contract SigmaBigRed {
         (bool ok,) = payable(creator).call{value: amount}("");
         if (!ok) revert TransferFailed();
         emit WithdrawnQuote(amount);
+    }
+
+    /// @notice Redeem LP shares this vault holds and hand the proceeds to the
+    ///         creator.
+    ///
+    /// ⚠️ WITHOUT THIS, THE LIQUIDITY LEG OF EVERY FIRING WAS A PERMANENT LOSS.
+    /// fire() calls pool.addLiquidity, which mints shares to THIS contract —
+    /// and nothing else here could redeem them. That is precisely the shape the
+    /// standing rule forbids: an asset whose only exit does not exist. The
+    /// header of this file claimed the exit was `removeLiquidityToCreator()`
+    /// while no such function had been written, which made the comment worse
+    /// than useless — it asserted a safeguard a reader would have believed.
+    ///
+    /// Unlike the POOL's own seed shares, these are ordinary LP shares the vault
+    /// bought with the creator's fee stream, so redeeming them is returning the
+    /// creator's capital, not unlocking the launch's liquidity.
+    function removeLiquidityToCreator(uint256 shareAmount) external nonReentrant onlyCreator {
+        address p = pool;
+        if (p == address(0)) revert NoPool();
+        if (shareAmount == 0) revert NothingToClaim();
+        (uint256 quoteOut, uint256 tokensOut) = ISigmaPoolFull(p).removeLiquidity(shareAmount);
+        if (tokensOut > 0 && !IERC20(token).transfer(creator, tokensOut)) revert TransferFailed();
+        if (quoteOut > 0) {
+            (bool ok,) = payable(creator).call{value: quoteOut}("");
+            if (!ok) revert TransferFailed();
+        }
+        emit LiquidityRedeemed(shareAmount, quoteOut, tokensOut);
+    }
+
+    /// @notice LP shares this vault currently holds in the pool.
+    function poolShares() external view returns (uint256) {
+        if (pool == address(0)) return 0;
+        return ISigmaPoolFull(pool).shares(address(this));
     }
 
     /// @notice The pool credits creator/house swap fees to THIS address when it

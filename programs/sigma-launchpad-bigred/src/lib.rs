@@ -491,26 +491,37 @@ pub mod sigma_launchpad_bigred {
 
         // SOL out: market PDA → user, fee → treasury (direct lamport debit).
         debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), sol_out)?;
+        // Mirrors buy() exactly. Leaving sell on the old shape would have made
+        // the two directions charge DIFFERENT splits: buy carving 20 bps for the
+        // LP reserve and paying the creator, sell doing neither and handing the
+        // creator's share to the treasury whenever Big Red was off.
+        let lp_cut = curve::fee_cut(sol_out_gross, LP_FEE_BPS)?.min(fee);
         if fee > 0 {
-            // Big Red V2: same remainder-safe creator-slice redirect as `buy`,
-            // here on the SELL fee base (sol_out_gross). Disabled => all → treasury.
-            let creator_slice = if ctx.accounts.market.big_red_enabled {
-                curve::fee_cut(sol_out_gross, CREATOR_FEE_BPS)?.min(fee)
-            } else {
-                0
-            };
-            let treasury_cut = fee.checked_sub(creator_slice).ok_or(LaunchpadError::MathOverflow)?;
+            let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+            let creator_slice = curve::fee_cut(sol_out_gross, CREATOR_FEE_BPS)?.min(fee_after_lp);
+            let treasury_cut = fee_after_lp
+                .checked_sub(creator_slice)
+                .ok_or(LaunchpadError::MathOverflow)?;
             if creator_slice > 0 {
-                let vault = ctx
-                    .accounts
-                    .big_red_vault
-                    .as_ref()
-                    .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                debit_market(&ctx.accounts.market, &vault.to_account_info(), creator_slice)?;
+                // Big Red redirects the creator's OWN leg; with it off the
+                // creator is paid directly, as in the main program.
+                if ctx.accounts.market.big_red_enabled {
+                    let vault = ctx
+                        .accounts
+                        .big_red_vault
+                        .as_ref()
+                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
+                    debit_market(&ctx.accounts.market, &vault.to_account_info(), creator_slice)?;
+                } else {
+                    debit_market(&ctx.accounts.market, &ctx.accounts.creator, creator_slice)?;
+                }
             }
             if treasury_cut > 0 {
                 debit_market(&ctx.accounts.market, &ctx.accounts.treasury, treasury_cut)?;
             }
+            // lp_cut is deliberately NOT debited: it stays in the Market PDA as
+            // the pool seed, so the PDA gives up sol_out_gross - lp_cut while
+            // real_sol_reserves drops by the full gross.
         }
 
         let m = &mut ctx.accounts.market;
@@ -518,6 +529,7 @@ pub mod sigma_launchpad_bigred {
         m.virtual_sol = m.virtual_sol.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
