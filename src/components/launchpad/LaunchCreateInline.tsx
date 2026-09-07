@@ -299,6 +299,19 @@ export function LaunchCreateInline({
     "MANUAL"
   );
   const [bigRedTargetMcap, setBigRedTargetMcap] = useState("");
+  /** Big Red's own buyback/liquidity split, in PERCENT.
+   *
+   * ⚠️ ITS OWN FIELD, DELIBERATELY. This was briefly wired to
+   * `revenueSharePct` — the Tokenized Agent's "Buyback & burn %" input, a
+   * different feature on a different card. On Robinhood that number becomes
+   * SigmaBigRed.buybackBps, which is `immutable`: a creator who never opened
+   * the Agent card would have had their permanent on-chain split set by a
+   * control they never saw, and a stale 0 there produced a market with no vault
+   * at all while the toggle read on.
+   *
+   * 100 = spend every firing on an outright buyback, which is what "buyback
+   * vault" means; the remainder seeds liquidity. */
+  const [bigRedBuybackPct, setBigRedBuybackPct] = useState("100");
   const [goldenHour, setGoldenHour] = useState(false);
 
   // ── Whitelist-Only Bonding Curve (Presale only) ──────────────
@@ -465,6 +478,8 @@ export function LaunchCreateInline({
   const descriptionValid = description.length <= DESCRIPTION_MAX;
 
   const revenuePctNum = Number(revenueSharePct);
+  /** Big Red's split as basis points, from its OWN control. */
+  const bigRedBuybackBps = Math.round(Number(bigRedBuybackPct) * 100);
   const revenuePctValid =
     Number.isFinite(revenuePctNum) &&
     revenuePctNum >= 0 &&
@@ -578,7 +593,7 @@ export function LaunchCreateInline({
       // from the first trade and keeps flowing after graduation (migrate hands
       // the recipient to the pool). One wallet, one transaction.
       const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase(), {
-        buybackBps: bigRedButton ? Math.round(revenuePctNum * 100) : 0,
+        buybackBps: bigRedButton ? bigRedBuybackBps : 0,
         // Manual only on this chain — see the refusal above.
         autoTriggerMcapWei: 0n,
       });
@@ -646,6 +661,13 @@ export function LaunchCreateInline({
       // which is the fail-closed rule applied to a config value.
       if (bigRedButton && bigRedMode === "TARGET_MCAP") {
         unsupported.push("Big Red auto-trigger (use Manual on Robinhood)");
+      }
+      // buybackBps is IMMUTABLE on chain. A bad value here is not a validation
+      // nit — it is permanent, so refuse rather than round it into something
+      // the creator did not choose.
+      if (bigRedButton && !(bigRedBuybackBps > 0 && bigRedBuybackBps <= 10_000)) {
+        setError("Big Red buyback split must be between 1% and 100%.");
+        return;
       }
       if (cashback) unsupported.push("Cashback");
       if (agentEnabled) unsupported.push("Tokenized Agent");
@@ -984,6 +1006,32 @@ export function LaunchCreateInline({
                     setTargetMcap={setBigRedTargetMcap}
                     accent={A}
                   />
+                  {/* The split is IMMUTABLE once the market exists, so it is
+                      asked for here rather than inferred from another card's
+                      field. */}
+                  <div className="mt-3">
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-400">
+                      Buyback share
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={1}
+                        max={100}
+                        step={1}
+                        value={bigRedBuybackPct}
+                        onChange={(e) => setBigRedBuybackPct(e.target.value)}
+                        className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink-700 accent-red-400"
+                      />
+                      <span className="w-12 text-right text-[12px] font-bold tabular-nums text-ink-200">
+                        {bigRedBuybackPct}%
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-snug text-ink-500">
+                      Share of each firing spent buying your token back; the rest adds
+                      liquidity. Fixed permanently when the market is created.
+                    </p>
+                  </div>
                 </FeatureToggleCard>
                 <FeatureToggleCard
                   icon={<AlarmClock size={18} />}

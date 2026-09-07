@@ -192,7 +192,7 @@ pub mod sigma_launchpad_bigred {
         m.migrated = false;
         m.lp_reserved_sol = 0;
         m.lp_fee_reserve = 0;
-        m.created_at = Clock::get()?.unix_timestamp;
+        m.last_activity_at = Clock::get()?.unix_timestamp;
         m.protocol_fee_reserve = 0;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
@@ -435,6 +435,9 @@ pub mod sigma_launchpad_bigred {
         // Tracked apart from real_sol_reserves so the graduation trigger keeps
         // meaning "curve principal", not "principal plus accumulated fees".
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        // Every trade resets the stall clock — that is what makes the
+        // sweep measure staleness rather than age.
+        m.last_activity_at = Clock::get()?.unix_timestamp;
         m.protocol_fee_reserve = m
             .protocol_fee_reserve
             .checked_add(treasury_cut)
@@ -541,6 +544,9 @@ pub mod sigma_launchpad_bigred {
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        // Every trade resets the stall clock — that is what makes the
+        // sweep measure staleness rather than age.
+        m.last_activity_at = Clock::get()?.unix_timestamp;
         m.protocol_fee_reserve = m
             .protocol_fee_reserve
             .checked_add(treasury_cut)
@@ -1166,10 +1172,10 @@ pub mod sigma_launchpad_bigred {
     /// graduation, where that SOL is already committed to `lp_reserved_sol`.
     pub fn sweep_stalled_lp_reserve(ctx: Context<SweepStalledLpReserve>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
-        let (created_at, status, amount) = {
+        let (last_activity_at, status, amount) = {
             let m = &ctx.accounts.market;
             (
-                m.created_at,
+                m.last_activity_at,
                 m.status,
                 m.lp_fee_reserve
                     .checked_add(m.protocol_fee_reserve)
@@ -1178,7 +1184,7 @@ pub mod sigma_launchpad_bigred {
         };
         require!(status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
         require!(
-            now.saturating_sub(created_at) >= STALL_PERIOD_SECONDS,
+            now.saturating_sub(last_activity_at) >= STALL_PERIOD_SECONDS,
             LaunchpadError::NotStalled
         );
         require!(amount > 0, LaunchpadError::NothingToClaim);

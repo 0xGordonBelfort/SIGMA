@@ -69,10 +69,10 @@ export interface SigmaMarketSnapshot {
    *  PDA — NOT counted in realSolReserves, so it never moves the graduation
    *  trigger — and folded into lpReservedSol by `graduate`. */
   lpFeeReserve: bigint;
-  /** Unix seconds at creation. The reference point for
-   *  `sweep_stalled_lp_reserve`, which is the held reserves' only exit when a
-   *  market never graduates. */
-  createdAt: bigint;
+  /** Unix seconds of the last trade (or creation, if none). The reference
+   *  point for `sweep_stalled_lp_reserve` — it measures STALENESS, not age, so
+   *  a market that is still trading can never be swept however old it is. */
+  lastActivityAt: bigint;
   /** Referral + treasury legs accrued across bonding (lamports), HELD rather
    *  than paid out. Released to the treasury at graduation; swept with the LP
    *  reserve if the market stalls. The creator's leg is the only one paid in
@@ -137,7 +137,8 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 //   lp_reserved_tokens[8] fixed_raise_target[8] total_contributed[8]
 //   whitelist_root[32] status[1] finalized[1] migrated[1]
 //   lp_reserved_sol[8] lp_fee_reserve[8] vault_bump[1] bump[1] created_at[8]
-//   protocol_fee_reserve[8] = 8 + 190 bytes.
+//   protocol_fee_reserve[8] = 8 + 190 bytes.  (created_at was renamed
+//   last_activity_at; same slot, same width.)
 //
 // ⚠️ LAYOUT GREW on the 1.30%-split rewrite: `lp_fee_reserve` was inserted
 // after `lp_reserved_sol`, moving vault_bump 164->180 and bump 165->181. A
@@ -182,7 +183,7 @@ export function decodeMarketAccount(
     // APPENDED after bump, so every offset above is unchanged. The fork's Big
     // Red fields sit after THIS one, which is what keeps one decoder valid for
     // both programs — see verify-fork-parity.mjs.
-    createdAt: bytes.readBigInt64LE(182),
+    lastActivityAt: bytes.readBigInt64LE(182),
     protocolFeeReserve: bytes.readBigUInt64LE(190),
   };
 }

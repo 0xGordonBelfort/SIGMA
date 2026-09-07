@@ -165,10 +165,21 @@ for (const [name, lib, consts] of [
     `${name}: the sweep destination is pinned to the treasury`
   );
   check(
-    /m\.created_at = Clock::get\(\)\?\.unix_timestamp/.test(lib),
-    `${name}: created_at is stamped at creation, so staleness is measurable`
+    /m\.last_activity_at = Clock::get\(\)\?\.unix_timestamp/.test(lib),
+    `${name}: last_activity_at is stamped, so staleness is measurable`
   );
 }
+for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
+  // Two stamps minimum: creation is one, and every TRADE must reset the clock.
+  // With only the creation stamp the sweep measures AGE, and a healthy market
+  // older than the stall period gets its LP leg swept — repeatedly.
+  const stamps = (lib.match(/m\.last_activity_at = Clock::get\(\)\?\.unix_timestamp/g) ?? []).length;
+  check(
+    stamps >= 3,
+    `${name}: the stall clock is reset on trades, not only at creation (${stamps} stamps)`
+  );
+}
+
 const stallMain = mainConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
 const stallFork = forkConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
 check(

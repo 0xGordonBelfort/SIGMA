@@ -86,17 +86,19 @@ pub struct Market {
     pub lp_fee_reserve: u64,
     pub vault_bump: u8,
     pub bump: u8,
-    /// Unix seconds at creation. APPENDED after `bump` on purpose: the fork
-    /// (programs/sigma-launchpad-bigred) carries the same Market prefix and its
-    /// own fields sit after this one, and src/lib/solana/marketDecode.ts reads
-    /// by OFFSET — so inserting mid-struct would silently re-point every
-    /// trailing field. verify-fork-parity.mjs asserts that prefix.
+    /// Unix seconds of the LAST ACTIVITY on this market — set at creation and
+    /// updated on every buy and sell.
     ///
-    /// It exists for exactly one reason: `sweep_stalled_lp_reserve` needs a
-    /// reference point. Without a timestamp the LP reserve has no exit but
-    /// graduation, and a market that never graduates strands it permanently —
-    /// the same trap already fixed on the EVM side.
-    pub created_at: i64,
+    /// STALENESS, NOT AGE. This was briefly a creation timestamp, which made
+    /// `sweep_stalled_lp_reserve` fire on any market older than the stall
+    /// period REGARDLESS of whether it was still trading — so a healthy
+    /// 91-day-old market would have its accrued LP leg swept to the treasury,
+    /// and again every time it accrued more. The sweep is for launches that
+    /// died, and "died" is measured from the last trade, not from birth.
+    ///
+    /// APPENDED after `bump`: the fork carries the same Market prefix with its
+    /// own fields behind this one, and marketDecode.ts reads by OFFSET.
+    pub last_activity_at: i64,
     /// The referral + treasury legs, accrued across bonding and NOT paid out.
     ///
     /// ── WHY THESE ARE HELD BUT THE CREATOR'S IS NOT ──
