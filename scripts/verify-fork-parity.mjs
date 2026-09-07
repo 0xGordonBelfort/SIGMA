@@ -416,6 +416,60 @@ console.log("\n── 4d. ONE fee-split formula, not two ──");
   }
 }
 
+console.log("\n── 4e. The Market layout cannot move without saying so ──");
+{
+  // Anchor allocates 8 + INIT_SPACE at init and Borsh-deserializes the EXACT
+  // struct on every later read, so an account allocated by one version cannot
+  // be read by a program expecting a larger one. The fork appends four Big Red
+  // fields (190 -> 202 bytes) AND is designed to deploy at the main program's
+  // id, where markets already exist on devnet. See docs/market-layout-migration.md.
+  const SIZES = {
+    Pubkey: 32, u64: 8, i64: 8, u128: 16, u32: 4, u16: 2, u8: 1, bool: 1, i32: 4,
+    LaunchMode: 1, MarketStatus: 1, "[u8; 32]": 32,
+  };
+  const sizeOf = (src) => {
+    const body = src.split("pub struct Market {")[1]?.split("\n}")[0] ?? "";
+    let total = 0;
+    let unknown = [];
+    for (const m of body.matchAll(/^\s*pub ([a-z_0-9]+):\s*([^,\n]+?),\s*$/gm)) {
+      const t = m[2].trim();
+      if (t in SIZES) total += SIZES[t];
+      else unknown.push(`${m[1]}: ${t}`);
+    }
+    return { total, unknown };
+  };
+  const version = (src) =>
+    Number((src.match(/pub const MARKET_LAYOUT_VERSION: u8 = (\d+);/) ?? [])[1] ?? -1);
+
+  const EXPECT = { main: { bytes: 190, version: 1 }, fork: { bytes: 202, version: 2 } };
+  for (const [name, statePath, constPath] of [
+    ["main", "programs/sigma-launchpad/src/state.rs", "programs/sigma-launchpad/src/constants.rs"],
+    ["fork", "programs/sigma-launchpad-bigred/src/state.rs", "programs/sigma-launchpad-bigred/src/constants.rs"],
+  ]) {
+    const { total, unknown } = sizeOf(read(statePath));
+    check(unknown.length === 0, `${name}: every Market field's size is known`, unknown.join(", "));
+    check(
+      total === EXPECT[name].bytes,
+      `${name}: Market is ${EXPECT[name].bytes} bytes (got ${total}) — BUMP MARKET_LAYOUT_VERSION and update docs/market-layout-migration.md if this moved`
+    );
+    check(
+      version(read(constPath)) === EXPECT[name].version,
+      `${name}: MARKET_LAYOUT_VERSION is ${EXPECT[name].version}`
+    );
+  }
+  check(
+    version(read("programs/sigma-launchpad/src/constants.rs")) !==
+      version(read("programs/sigma-launchpad-bigred/src/constants.rs")),
+    "the two layouts have DIFFERENT versions — they are not interchangeable"
+  );
+  check(
+    /Do not deploy `sigma-launchpad-bigred` to the main\s*\n?launchpad's program id until this is resolved/.test(
+      read("docs/market-layout-migration.md")
+    ),
+    "and the migration doc says so, in the file a deployer would read"
+  );
+}
+
 console.log("\n── 4c. The fork's PROSE must not describe a dead fee model ──");
 {
   const forkConsts = read("programs/sigma-launchpad-bigred/src/constants.rs");

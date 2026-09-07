@@ -10,6 +10,18 @@ deploy keypairs (backed up at `~/Documents/sigma-deploy-keypairs-backup-*`).
 
 ---
 
+## ⛔ BLOCKING — do NOT deploy sigma-launchpad-bigred to the launchpad id
+
+The fork's `Market` account is 202 bytes; the main program's is 190. Markets
+allocated by the main program (this file's §0 records `devnet-smoke.ts` running
+a full `create_launch` on devnet) cannot be read by a program expecting the
+larger struct — Anchor fails `AccountDidNotDeserialize` and every buy, sell,
+graduate and migrate on that market stops working, permanently.
+
+`MARKET_LAYOUT_VERSION` is 1 in the main program and 2 in the fork. They are not
+interchangeable. Read **docs/market-layout-migration.md** before deploying
+either at the other's id; it lays out the two ways forward and recommends one.
+
 ## 0. Deploy log — DEVNET ONLY
 
 ### 2026-08-30 — the four audit Anchor fixes went live on devnet

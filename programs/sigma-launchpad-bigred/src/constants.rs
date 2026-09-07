@@ -136,3 +136,18 @@ pub const MIN_BIGRED_MANUAL_REFIRE_LAMPORTS: u64 = 100_000_000; // 0.1 SOL
 /// forever. 90 days is long enough that it can never be used against a launch
 /// that is merely slow, which is why the sweep can safely be permissionless.
 pub const STALL_PERIOD_SECONDS: i64 = 90 * 24 * 60 * 60;
+
+/// Byte-layout version of the `Market` account. See the main program's
+/// constants.rs for what this protects.
+///
+/// ⚠️ VERSION 2 IS NOT READABLE BY VERSION 1, OR THE REVERSE.
+/// This fork APPENDS four Big Red fields, taking the payload from 190 bytes to
+/// 202 (198 allocated to 210). constants.rs also says this fork is intended to
+/// be deployed AT THE MAIN LAUNCHPAD'S PROGRAM ID — and Market accounts already
+/// exist there on devnet (DEPLOY_DEVNET.md §0 records devnet-smoke.ts running a
+/// full create_launch → buy). Those accounts were allocated 198 bytes. This
+/// program would try to read 210 out of them and fail AccountDidNotDeserialize
+/// on every instruction that touches a Market.
+///
+/// THAT IS A MIGRATION, NOT A DEPLOY. See docs/market-layout-migration.md.
+pub const MARKET_LAYOUT_VERSION: u8 = 2; // 202 bytes payload, 210 allocated

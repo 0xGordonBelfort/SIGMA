@@ -88,3 +88,17 @@ pub const MIN_BUY_LAMPORTS: u64 = 1_000_000; // 0.001 SOL
 /// forever. 90 days is long enough that it can never be used against a launch
 /// that is merely slow, which is why the sweep can safely be permissionless.
 pub const STALL_PERIOD_SECONDS: i64 = 90 * 24 * 60 * 60;
+
+/// Byte-layout version of the `Market` account. BUMP IT when the struct's
+/// serialized size or field order changes.
+///
+/// Anchor allocates `8 + Market::INIT_SPACE` at `init` and Borsh-deserializes
+/// the exact struct on every later read, so an account allocated by one version
+/// cannot be read by a program expecting a larger one — it fails with
+/// AccountDidNotDeserialize, and every buy, sell and graduate on that market
+/// stops working. There is no partial read and no default for a missing
+/// trailing field.
+///
+/// scripts/verify-fork-parity.mjs computes the struct's size from the source
+/// and fails the build if it moves without this number moving too.
+pub const MARKET_LAYOUT_VERSION: u8 = 1; // 190 bytes payload, 198 allocated
