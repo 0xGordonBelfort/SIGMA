@@ -24,10 +24,16 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// ============================================================================
 /// THE SEED IS LOCKED. LP-ADDED LIQUIDITY IS NOT.
 /// ============================================================================
-/// Seed shares are minted to this contract and are never redeemable — there is
-/// no code path that burns them. That is the "locked pool at graduation"
-/// property: the launch's own liquidity cannot be pulled by anyone, including
-/// the authority, including the creator.
+/// Seed shares are BURNED at seeding: counted in totalShares so every later LP
+/// dilutes correctly, but credited to no address, so there is no holder who
+/// could redeem them. That is the "locked pool at graduation" property, and it
+/// holds as a fact about the ledger rather than as an argument about which
+/// call paths are reachable — the launch's own liquidity cannot be pulled by
+/// anyone, including the authority, including the creator.
+///
+/// NO EXTERNAL SEED. The pool is built entirely from what the curve collected:
+/// the raise, the accrued LP leg, and the reserved token supply. There is no
+/// creator deposit and no protocol top-up, and no function accepts one.
 ///
 /// Shares minted by `addLiquidity` are ordinary and fully redeemable. An LP who
 /// puts capital in after graduation is not donating it.
@@ -89,8 +95,9 @@ contract SigmaPool {
 
     uint256 public totalShares;
     mapping(address => uint256) public shares;
-    /// @notice Shares minted for the seed. Held by this contract and never
-    ///         redeemable — counted here only so it is visible on chain.
+    /// @notice Shares minted for the seed and BURNED — counted in totalShares
+    ///         so later LPs dilute correctly, but credited to no address, so no
+    ///         party can ever redeem them.
     uint256 public lockedShares;
 
     mapping(address => uint256) public claimable;
@@ -131,10 +138,20 @@ contract SigmaPool {
 
         reserveQuote = quote;
         reserveToken = tokens;
-        // Geometric mean, the standard initial-share formula. Minted to this
-        // contract, where nothing can redeem them — that IS the lock.
+        // Geometric mean, the standard initial-share formula.
+        //
+        // BURNED, NOT HELD. The seed shares are counted in totalShares — so
+        // they dilute correctly and every later LP's share is right — but they
+        // are credited to NOBODY. An earlier version assigned them to
+        // address(this), which is unredeemable in practice because the pool
+        // cannot call removeLiquidity on itself; crediting no one removes even
+        // that theoretical holder and makes the lock a property of the ledger
+        // rather than of an argument about reachability.
+        //
+        // This is the pump.fun shape the seed rule names: the launch's own
+        // liquidity is permanently locked, and no party — creator, authority,
+        // or protocol — can withdraw it.
         uint256 minted = _sqrt(quote * tokens);
-        shares[address(this)] = minted;
         lockedShares = minted;
         totalShares = minted;
         seeded = true;
@@ -218,8 +235,8 @@ contract SigmaPool {
     }
 
     /// @notice Burn shares and take back the underlying pair.
-    /// @dev    Seed shares are held by this contract and no path lets it call
-    ///         this, so the launch's own liquidity is permanently locked.
+    /// @dev    Seed shares have no holder, so the launch's own liquidity can
+    ///         never be redeemed through here by anyone.
     function removeLiquidity(uint256 shareAmount) external nonReentrant returns (uint256 quoteOut, uint256 tokensOut) {
         if (shareAmount == 0) revert ZeroAmount();
         if (shares[msg.sender] < shareAmount) revert InsufficientShares();

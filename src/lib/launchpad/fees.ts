@@ -7,6 +7,23 @@
 // ║  breakdown UI, and analytics MUST import from here — never hard-code a   ║
 // ║  percentage or basis-points value anywhere else.                        ║
 // ║                                                                          ║
+// ║  VOCABULARY — TWO EVENTS, TWO NAMES. NEVER INTERCHANGE THEM.           ║
+// ║                                                                          ║
+// ║   GRADUATION  the bonding curve hands off to the DEX pool. It happens   ║
+// ║               once, at a fixed amount of curve principal (85 SOL on     ║
+// ║               Solana; the same point on the same curve on Robinhood).   ║
+// ║               It is the moment the held LP leg becomes liquidity and    ║
+// ║               the held protocol leg becomes revenue.                    ║
+// ║                                                                          ║
+// ║   THE CLIFF   a $15M MARKET CAP threshold, reached (if ever) long AFTER ║
+// ║               graduation, on the AMM. It only changes the fee SCHEDULE: ║
+// ║               1.25% -> 0.30%. Nothing migrates and nothing is released. ║
+// ║                                                                          ║
+// ║  A token graduates once and may never reach the cliff. Calling the      ║
+// ║  cliff "graduation" makes a fee-schedule change sound like a migration, ║
+// ║  which is how a UI ends up promising liquidity that does not move.      ║
+// ║  Robinhood has graduation and NO cliff at all.                          ║
+// ╠═══════════════════════════════════════════════════════════════════════╣
 // ║  A token pays a DIFFERENT fee depending on where it is in its lifecycle ║
 // ║  (and, once graduated, on its market cap). The correct tier + split is  ║
 // ║  resolved automatically from the token's status — see `resolveFeeTier`  ║
@@ -72,6 +89,10 @@ export const GRADUATION_MARKET_CAP_USD = 69_000;
 /** Market cap at/above which a graduated token moves from the standard DEX
  *  tier to the large-cap DEX tier. */
 export const DEX_LARGE_TIER_MARKET_CAP_USD = 15_000_000;
+/** THE CLIFF. Canonical name for the $15M threshold — see the VOCABULARY block
+ *  at the top of this file. Aliases the constant above rather than replacing
+ *  it, so existing imports keep working while new code can say what it means. */
+export const CLIFF_MARKET_CAP_USD = DEX_LARGE_TIER_MARKET_CAP_USD;
 
 /* ── Recipients & tiers ──────────────────────────────────────────────── */
 
@@ -249,7 +270,7 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   dex_large: {
     id: "dex_large",
     stage: "dex",
-    label: "DEX · $15M+",
+    label: "DEX · past the cliff ($15M+)",
     totalBps: 30, // 0.30%
     split: { creator: 5, referral: 0, house: 5, lp: 20 },
     minMarketCapUsd: DEX_LARGE_TIER_MARKET_CAP_USD,

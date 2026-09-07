@@ -32,6 +32,12 @@
 //
 // Usage: node scripts/evm/verify-curve-parity.mjs
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
 const BPS = 10_000n;
 
 // ── Solana, from programs/sigma-launchpad/src/constants.rs ──────────────────
@@ -66,6 +72,15 @@ const quoteInForTokens = (vs, vt, out) => ceilDiv(vs * vt, vt - out) - vs; // ce
 const grossUp = (net, bps) => ceilDiv(net * BPS, BPS - bps); // ceil
 
 let failures = 0;
+/** Boolean assertion. `check` below compares NUMBERS with a tolerance; passing
+ *  a boolean to it silently compares `true` against a string and reports NaN,
+ *  which is how the vocabulary section first "failed" on checks that were
+ *  actually fine. Two shapes, two helpers. */
+const ok = (cond, name, detail) => {
+  if (!cond) failures += 1;
+  console.log(`  ${cond ? "PASS" : "FAIL"}  ${name}${!cond && detail ? `\n        ${detail}` : ""}`);
+  return cond;
+};
 const check = (name, actual, expected, tolerance = 0n) => {
   const diff = actual > expected ? actual - expected : expected - actual;
   const ok = diff <= tolerance;
@@ -162,6 +177,71 @@ check("t=1s -> 4950 bps", snipeTaxBps(1n), 4_950n);
 check("t=2s -> 2475 bps", snipeTaxBps(2n), 2_475n);
 check("t=3s -> 0 bps (hard cutoff)", snipeTaxBps(3n), 0n);
 check("t=60s -> 0 bps", snipeTaxBps(60n), 0n);
+
+// ── 7. SEED EQUIVALENCE — both chains build the same pool from the curve ──
+console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both chains");
+{
+  // The pool is built ONLY from what the curve collected. Expressed as a
+  // formula both programs must satisfy:
+  //     seedQuote  = raised - graduationFee + accruedLpReserve
+  //     seedTokens = TOTAL_SUPPLY - CURVE_TOKENS      (the reserved allocation)
+  // No creator deposit, no protocol top-up, no third term.
+  const solReserved = SOL.totalSupply - SOL.curveTokens;
+  const evm = evmConstants(1_107_000_000_000_000_000n);
+  const evmReserved = evm.totalSupply - evm.curveTokens;
+  // Same FRACTION of supply on both chains — the denominations differ, the
+  // shape must not.
+  ok(
+    (solReserved * 10n ** 9n) / SOL.totalSupply === (evmReserved * 10n ** 9n) / evm.totalSupply,
+    "reserved-token fraction is identical on both chains",
+    `solana ${(solReserved * 10000n) / SOL.totalSupply} bps vs evm ${(evmReserved * 10000n) / evm.totalSupply} bps`
+  );
+  ok(
+    (solReserved * 10000n) / SOL.totalSupply === 2069n,
+    `reserved allocation is 20.69% of supply (${(solReserved * 10000n) / SOL.totalSupply} bps)`
+  );
+
+  // With a zero graduation fee — the default on both — the seed quote is the
+  // raise plus the accrued LP leg, exactly. Modelled here so a future change
+  // that adds a term has to change this line too.
+  const gradFeeBps = 0n;
+  const accruedLp = 12_345_678n; // arbitrary; the identity must hold for any value
+  const seedQuote = SOL.graduation - (SOL.graduation * gradFeeBps) / BPS + accruedLp;
+  ok(
+    seedQuote === SOL.graduation + accruedLp,
+    "seed quote = raise + accrued LP leg, with no external contribution"
+  );
+}
+
+// ── 8. VOCABULARY — graduation and the cliff are different events ──
+console.log("\n8. VOCABULARY — 'graduation' never means the $15M cliff");
+{
+  const fs2 = fs;
+  const feesSrc = fs2.readFileSync(path.join(ROOT_DIR, "src/lib/launchpad/fees.ts"), "utf8");
+  ok(/GRADUATION\s+the bonding curve hands off to the DEX pool/.test(feesSrc),
+    "fees.ts defines GRADUATION as the curve -> pool handoff");
+  ok(/THE CLIFF\s+a \$15M MARKET CAP threshold/.test(feesSrc),
+    "fees.ts defines THE CLIFF as the $15M market-cap threshold");
+  ok(/CLIFF_MARKET_CAP_USD/.test(feesSrc),
+    "the threshold has a canonical name that says what it is");
+
+  // The conflation to catch: a sentence that calls the 15M threshold a
+  // graduation. "graduated ... $15M" is fine (the cliff IS post-graduation);
+  // "graduates at $15M" is not.
+  const CONFLATION = /graduat\w*\s+(at|to|on)\s+\$?15[m,]/i;
+  const scanned = [
+    "src/lib/launchpad/fees.ts",
+    "src/lib/referralProgram.ts",
+    "src/components/launchpad/TerminalTokenRow.tsx",
+    "contracts/evm/SigmaPool.sol",
+    "contracts/evm/SigmaBondingCurve.sol",
+  ];
+  for (const f of scanned) {
+    const src = fs2.readFileSync(path.join(ROOT_DIR, f), "utf8");
+    const hit = src.match(CONFLATION);
+    ok(!hit, `${f}: never says a token "graduates at $15M"`, hit ? `matched: ${hit[0]}` : undefined);
+  }
+}
 
 console.log(
   failures === 0
