@@ -138,6 +138,13 @@ async function main() {
       // a market that silently has no vault.
       (process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ??
         "0x0000000000000000000000000000000000000000") as `0x${string}`,
+      // ⚠️ SET THIS. Deploy SigmaPoolFactory first. Without it `migrateStalled`
+      // reverts, and migrate() — which is authority-only by design — is once
+      // again the ONLY way the raise can ever leave this contract. A zero here
+      // is not a degraded feature; it re-opens the fund trap the fallback
+      // exists to close.
+      (process.env.NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM ??
+        "0x0000000000000000000000000000000000000000") as `0x${string}`,
     ],
   });
   console.log(`  tx                 ${hash}`);

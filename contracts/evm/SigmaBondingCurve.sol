@@ -21,6 +21,12 @@ interface ISigmaBigRedFactory {
     ) external returns (address);
 }
 
+interface ISigmaPoolFactory {
+    function create(address launchpad, address token, address creator, address treasury)
+        external
+        returns (address);
+}
+
 interface ISigmaPool {
     function seed(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient) external;
     function setTreasury(address treasury) external;
@@ -197,6 +203,11 @@ contract SigmaBondingCurve {
     ///         than silently creating a market without one.
     address public immutable bigRedFactory;
 
+    /// @notice Deploys the AMM pool for the permissionless migrate fallback.
+    ///         See SigmaPoolFactory for why the fallback deploys rather than
+    ///         accepts an address.
+    address public immutable poolFactory;
+
     // ── Market (mirrors the Solana Market account, state.rs:44-77) ──────────
     struct Market {
         address token;
@@ -308,7 +319,8 @@ contract SigmaBondingCurve {
         uint256 minBuyQuote_,
         uint16 graduationFeeBps_,
         bool snipeTaxToLp_,
-        address bigRedFactory_
+        address bigRedFactory_,
+        address poolFactory_
     ) {
         if (authority_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         if (initVirtualQuote_ == 0) revert MathError();
@@ -326,6 +338,7 @@ contract SigmaBondingCurve {
         graduationFeeBps = graduationFeeBps_;
         snipeTaxToLp = snipeTaxToLp_;
         bigRedFactory = bigRedFactory_;
+        poolFactory = poolFactory_;
     }
 
     // ── Curve math — the exact semantics of curve.rs ────────────────────────
@@ -600,6 +613,54 @@ contract SigmaBondingCurve {
     ///         `seed` entrypoint is what locks the liquidity; this contract
     ///         only hands over the assets and marks the market migrated.
     function migrate(address token, address pool) external nonReentrant onlyAuthority {
+        _migrateInto(token, pool);
+    }
+
+    /// @notice PERMISSIONLESS FALLBACK. Migrate a market that graduated long ago
+    ///         and was never migrated, into a pool this contract deploys itself.
+    ///
+    /// ⚠️ THIS IS THE EXIT lpReservedQuote DID NOT HAVE.
+    /// `migrate` is authority-only on purpose — an automatic migrate means a hot
+    /// key with standing authority over every market, and that trade-off is the
+    /// founder's. But it was the ONLY exit. If that key is lost, rotated to a
+    /// wrong address, or simply stops being operated, the entire raise plus the
+    /// accrued LP leg is unreachable by every function here:
+    /// `sweepStalledReserve` refuses graduated markets, buy/sell revert
+    /// NotActive, nothing is credited to `claimable`, and there is no proxy to
+    /// add a rescue to later. An asset whose only exit depends on one key being
+    /// alive is exactly the shape the standing rule forbids.
+    ///
+    /// IT TAKES NO POOL ADDRESS, and that is the point. A permissionless
+    /// migrate that accepted one would be strictly worse than no fallback:
+    /// anyone could pass a pool of their own — or a contract that merely answers
+    /// token(), launchpad(), creator() and treasury() correctly — and the whole
+    /// raise would move there. A fake can answer any getter, so no amount of
+    /// getter-checking closes it. Deploying the pool is the EVM equivalent of
+    /// Anchor deriving it as a PDA from the mint: a wrong destination is not
+    /// expressible.
+    ///
+    /// The window reuses STALL_PERIOD and `lastActivityAt`, which after
+    /// graduation is frozen at the graduating trade — so this cannot race a
+    /// market the operator is about to migrate normally.
+    function migrateStalled(address token) external nonReentrant {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (!m.graduated) revert NotGraduatable();
+        if (m.migrated) revert AlreadyGraduated();
+        if (m.lastActivityAt == 0) revert NotStalled();
+        if (block.timestamp < uint256(m.lastActivityAt) + STALL_PERIOD) revert NotStalled();
+        if (poolFactory == address(0)) revert ZeroAddress();
+
+        address pool = ISigmaPoolFactory(poolFactory).create(
+            address(this),
+            token,
+            m.creator,
+            treasury
+        );
+        _migrateInto(token, pool);
+    }
+
+    function _migrateInto(address token, address pool) private {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (!m.graduated) revert NotGraduatable();

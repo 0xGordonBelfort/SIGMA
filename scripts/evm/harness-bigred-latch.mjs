@@ -175,6 +175,7 @@ async function main() {
 
   console.log("\n── Standing up a launch with a Big Red vault ──");
   const factory = await deploy(artifact("SigmaBigRedFactory"));
+  const poolFactory = await deploy(artifact("SigmaPoolFactory"));
   const initVirtualQuote = 30n * 10n ** 18n;
   const curve = await deploy(
     artifact("SigmaBondingCurve"),
@@ -184,7 +185,8 @@ async function main() {
       encUint(10n ** 15n) +
       encUint(0) +
       encUint(0) +
-      encAddr(factory.toString())
+      encAddr(factory.toString()) +
+      encAddr(poolFactory.toString())
   );
   check(!!curve, `curve at ${curve}`);
 

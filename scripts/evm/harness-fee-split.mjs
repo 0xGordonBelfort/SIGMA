@@ -56,6 +56,9 @@ const SEL = {
   claimable: sel("claimable(address)"),
   markets: sel("markets(address)"),
   graduationQuote: sel("graduationQuote()"),
+  migrateStalled: sel("migrateStalled(address)"),
+  seeded: sel("seeded()"),
+  reserveQuote: sel("reserveQuote()"),
 };
 
 /** ABI-encode createLaunch(string,string,uint16,uint256) — two dynamic head
@@ -95,6 +98,23 @@ async function main() {
 
   const curveArt = artifact("SigmaBondingCurve");
 
+  // The pool factory has to exist BEFORE the curve, because the curve stores it
+  // as an immutable. It is what makes `migrateStalled` — the permissionless
+  // exit for lpReservedQuote — possible without accepting a pool address from
+  // the caller.
+  const factoryDeploy = await vm.evm.runCall({
+    caller: DEPLOYER,
+    to: undefined,
+    data: hexToBytes(artifact("SigmaPoolFactory").bytecode),
+    gasLimit: 30_000_000n,
+    value: 0n,
+  });
+  if (factoryDeploy.execResult.exceptionError) {
+    console.error("pool factory deploy failed:", factoryDeploy.execResult.exceptionError);
+    process.exit(1);
+  }
+  const poolFactory = factoryDeploy.createdAddress.toString();
+
   // Constructor: (authority, treasury, initVirtualQuote, minBuyQuote,
   //               graduationFeeBps, snipeTaxToLp)
   const initVirtualQuote = 30n * 10n ** 18n;
@@ -105,7 +125,8 @@ async function main() {
     encUint(10n ** 15n) + // minBuy 0.001
     encUint(0) +
     encUint(0) + // snipeTaxToLp = false -> tax to treasury, keeps this test's maths readable
-    encAddr("0x0000000000000000000000000000000000000000"); // no Big Red factory
+    encAddr("0x0000000000000000000000000000000000000000") + // no Big Red factory
+    encAddr(poolFactory); // pool factory — see migrateStalled
 
   console.log("\n── Deploying SigmaBondingCurve into a local EVM ──");
   const deploy = await vm.evm.runCall({
@@ -404,6 +425,55 @@ async function main() {
     !/(?:if|\?)[^;{]*reserveQuote[^;{]*[<>][^;{]*\d[\s\S]{0,120}?FEE_BPS/.test(evmPool),
     "and no fee is selected behind a reserve-size comparison either"
   );
+
+  // ── THE RAISE HAS AN EXIT THAT DOES NOT DEPEND ON A KEY ──
+  // migrate() is authority-only by design, and was the ONLY way lpReservedQuote
+  // could ever leave this contract: lose that key and the whole raise plus the
+  // LP allocation is unreachable by every function here. migrateStalled() is
+  // the fallback, and it takes NO pool address — it deploys one — because a
+  // permissionless migrate that ACCEPTED an address would be worse than none.
+  if (graduated) {
+    console.log("\n── The permissionless migrate fallback ──");
+    const early = await call(BUYER, curve, SEL.migrateStalled + encAddr(token), 0n, 200);
+    check(
+      !!early.execResult.exceptionError,
+      "migrateStalled REFUSES a market that just graduated — it cannot race the operator"
+    );
+
+    const LATER = 100 + 91 * 24 * 60 * 60; // past STALL_PERIOD (90 days)
+    const late = await call(BUYER, curve, SEL.migrateStalled + encAddr(token), 0n, LATER);
+    check(
+      !late.execResult.exceptionError,
+      "and after the window ANYONE can run it — BUYER here, not the authority",
+      `${late.execResult.exceptionError}`
+    );
+
+    const mig = await call(DEPLOYER, curve, SEL.markets + encAddr(token), 0n, LATER);
+    const words = bytesToHex(mig.execResult.returnValue).slice(2).match(/.{64}/g) ?? [];
+    check(BigInt(`0x${words[14] ?? "0"}`) === 1n, "and the market is marked migrated");
+
+    // The pool it deployed must actually HOLD the raise, or the "exit" moved
+    // the funds somewhere no better than where they were.
+    const MIGRATED_TOPIC = bytesToHex(
+      keccak256(utf8ToBytes("Migrated(address,address,uint256,uint256)"))
+    );
+    const migratedLog = (late.execResult.logs ?? []).find(
+      (l) => bytesToHex(l[1][0]) === MIGRATED_TOPIC
+    );
+    const poolHex = migratedLog ? `0x${bytesToHex(migratedLog[1][2]).slice(-40)}` : null;
+    check(!!poolHex, "the Migrated event names the pool it deployed");
+    if (poolHex) {
+      const pool = Address.fromString(poolHex);
+      const isSeeded = await call(DEPLOYER, pool, SEL.seeded, 0n, LATER);
+      const rq = await call(DEPLOYER, pool, SEL.reserveQuote, 0n, LATER);
+      const reserve = BigInt(bytesToHex(rq.execResult.returnValue) || "0x0");
+      check(
+        BigInt(bytesToHex(isSeeded.execResult.returnValue) || "0x0") === 1n,
+        "that pool is SEEDED — not merely funded"
+      );
+      check(reserve > 0n, `and holds the raise (${reserve} wei)`);
+    }
+  }
 
   console.log(
     failures === 0

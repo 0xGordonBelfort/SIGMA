@@ -290,6 +290,32 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
     /if \(m\.lastActivityAt == 0\) revert NotStalled\(\);/.test(sweepBody),
     "evm: an unstamped clock fails CLOSED rather than reading as the epoch"
   );
+
+  // ── EVERY BUCKET NEEDS AN EXIT THAT DOES NOT DEPEND ON A KEY ──
+  // migrate() is authority-only by design — an automatic migrate is a hot key
+  // with standing authority over every market — but it was the ONLY exit for
+  // lpReservedQuote, the whole raise plus the accrued LP leg. Lose that key and
+  // nothing in the contract can move it: sweepStalledReserve refuses graduated
+  // markets, buy/sell revert, and there is no proxy.
+  const stalledBody =
+    curveSrc.match(/function migrateStalled\(address token\) external nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
+  check(stalledBody.length > 0, "evm: migrateStalled() exists — the raise has a second exit");
+  check(
+    !/onlyAuthority/.test(stalledBody),
+    "evm: and it is PERMISSIONLESS, so the exit does not depend on one key surviving"
+  );
+  check(
+    /ISigmaPoolFactory\(poolFactory\)\.create\(/.test(stalledBody),
+    "evm: it DEPLOYS the pool rather than accepting an address"
+  );
+  check(
+    !/address pool[,)]/.test(stalledBody.split("{")[0]),
+    "evm: it takes no pool argument at all — a fake can answer any getter, so there is nothing to substitute"
+  );
+  check(
+    /block\.timestamp < uint256\(m\.lastActivityAt\) \+ STALL_PERIOD/.test(stalledBody),
+    "evm: and it is time-boxed, so it cannot race a normal migrate"
+  );
 }
 
 const stallMain = mainConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
