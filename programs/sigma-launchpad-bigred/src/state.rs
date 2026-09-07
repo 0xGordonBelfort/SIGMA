@@ -72,6 +72,18 @@ pub struct Market {
     /// SOL reserved for the LP at graduation (set in `graduate`, moved into the
     /// DEX pool by `migrate`).
     pub lp_reserved_sol: u64,
+    /// ⚠️ ADDED TO MATCH programs/sigma-launchpad. The fork MUST carry the same
+    /// Market layout as the program it forks: src/lib/solana/marketDecode.ts is
+    /// one decoder shared by both, and NEXT_PUBLIC_LAUNCHPAD_BIGRED only swaps
+    /// which bytecode sits at the launchpad id. A fork whose Market is 8 bytes
+    /// shorter would fail that decoder's length check on every read.
+    ///
+    /// The 0.20% LP leg, accrued across bonding. Not transferred per trade —
+    /// during bonding the curve IS the liquidity — and folded into
+    /// lp_reserved_sol by `graduate`. Tracked apart from real_sol_reserves so
+    /// the graduation trigger keeps meaning "curve principal", not "principal
+    /// plus fees".
+    pub lp_fee_reserve: u64,
     pub vault_bump: u8,
     pub bump: u8,
 

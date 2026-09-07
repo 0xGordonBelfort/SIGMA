@@ -1,0 +1,156 @@
+#!/usr/bin/env node
+// Assert programs/sigma-launchpad-bigred still matches programs/sigma-launchpad
+// in every way that a SHARED CLIENT depends on.
+//
+// ── WHY THIS EXISTS ──
+// The Big Red fork is deployed AT THE SAME PROGRAM ID as the original — that is
+// exactly what NEXT_PUBLIC_LAUNCHPAD_BIGRED switches between. So one client
+// serves both: src/lib/solana/programs.ts builds the account list, and
+// src/lib/solana/marketDecode.ts decodes the Market. Anchor matches accounts
+// POSITIONALLY and the decoder matches bytes by OFFSET, so any divergence
+// between the two programs is not a compile error in either — it is every
+// transaction on the fork failing, or a silent mis-read of trailing fields.
+//
+// That is not hypothetical. The 1.30%-split rewrite added a `creator` account
+// to Buy and Sell and an `lp_fee_reserve` field to Market in the main program
+// only. The fork kept compiling, and would have broken every buy the moment the
+// flag was flipped. This file turns that class of bug into a failed check.
+//
+// Usage: node scripts/verify-fork-parity.mjs
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const MAIN = "programs/sigma-launchpad/src";
+const FORK = "programs/sigma-launchpad-bigred/src";
+
+const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
+
+let failures = 0;
+const check = (ok, msg, detail) => {
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
+};
+
+/** Field names of a #[account] struct, in declaration order. */
+function accountStructFields(src, name) {
+  const re = new RegExp(`pub struct ${name}\\s*\\{([\\s\\S]*?)\\n\\}`, "m");
+  const body = src.match(re)?.[1];
+  if (!body) return null;
+  return [...body.matchAll(/^\s*pub\s+([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
+}
+
+/** Field names of an Accounts context, in declaration order — the ORDINALS. */
+function contextFields(src, name) {
+  const re = new RegExp(`pub struct ${name}<'info>\\s*\\{([\\s\\S]*?)\\n\\}`, "m");
+  const body = src.match(re)?.[1];
+  if (!body) return null;
+  return [...body.matchAll(/^\s*pub\s+([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
+}
+
+const mainState = read(`${MAIN}/state.rs`);
+const forkState = read(`${FORK}/state.rs`);
+const mainLib = read(`${MAIN}/lib.rs`);
+const forkLib = read(`${FORK}/lib.rs`);
+const mainConsts = read(`${MAIN}/constants.rs`);
+const forkConsts = read(`${FORK}/constants.rs`);
+
+console.log("\n── 1. Account LAYOUTS must be PREFIX-COMPATIBLE (one shared decoder) ──");
+// Not equality: the fork legitimately APPENDS its own Big Red fields to Market.
+// What the shared decoder actually requires is that the main program's fields
+// come first, in the same order, so every offset it reads is still that field —
+// and that nothing is appended in the MIDDLE, which is the failure that reads
+// one field's bytes as another's. marketDecode.ts rejects an account SHORTER
+// than it expects and tolerates a longer one, which is precisely why a
+// superset is safe and a reordering is not.
+for (const struct of ["Config", "Market", "Contribution"]) {
+  const a = accountStructFields(mainState, struct) ?? [];
+  const b = accountStructFields(forkState, struct) ?? [];
+  const prefix = b.slice(0, a.length);
+  check(
+    a.length > 0 && JSON.stringify(a) === JSON.stringify(prefix),
+    `${struct}: the fork's first ${a.length} fields are the main program's, in order` +
+      (b.length > a.length ? ` (+${b.length - a.length} fork-only appended)` : ""),
+    `main:   ${JSON.stringify(a)}\n        prefix: ${JSON.stringify(prefix)}`
+  );
+  // A fork-only field must never appear before the shared ones.
+  const forkOnly = b.filter((f) => !a.includes(f));
+  const firstForkOnlyIdx = forkOnly.length ? b.indexOf(forkOnly[0]) : b.length;
+  check(
+    firstForkOnlyIdx >= a.length,
+    `${struct}: no fork-only field is interleaved among the shared ones`,
+    `first fork-only field sits at index ${firstForkOnlyIdx}, shared count is ${a.length}`
+  );
+}
+
+console.log("\n── 2. Account ORDINALS must match (Anchor matches positionally) ──");
+// The fork legitimately adds ONE optional account to Buy and Sell: the
+// ["bigred", mint] vault. Everything before it must be identical, and it must
+// be the LAST slot before the programs — which is what bigRedVaultKeys() emits.
+for (const ctx of ["CreateLaunch", "Graduate", "ClaimPresale"]) {
+  const a = contextFields(mainLib, ctx);
+  const b = contextFields(forkLib, ctx);
+  check(
+    a !== null && b !== null && JSON.stringify(a) === JSON.stringify(b),
+    `${ctx} accounts identical`,
+    `main: ${JSON.stringify(a)}\n        fork: ${JSON.stringify(b)}`
+  );
+}
+for (const ctx of ["Buy", "Sell"]) {
+  const a = contextFields(mainLib, ctx) ?? [];
+  const b = contextFields(forkLib, ctx) ?? [];
+  const extra = b.filter((f) => !a.includes(f));
+  check(
+    extra.length === 1 && extra[0] === "big_red_vault",
+    `${ctx}: the fork adds exactly one account, big_red_vault`,
+    `extra: ${JSON.stringify(extra)}`
+  );
+  // Every main account must appear in the fork, in the same relative order.
+  const bFiltered = b.filter((f) => a.includes(f));
+  check(
+    JSON.stringify(a) === JSON.stringify(bFiltered),
+    `${ctx}: every shared account keeps its relative order`,
+    `main: ${JSON.stringify(a)}\n        fork: ${JSON.stringify(bFiltered)}`
+  );
+  check(
+    a.includes("creator") && b.includes("creator"),
+    `${ctx}: both carry the pinned creator fee recipient`
+  );
+}
+
+console.log("\n── 3. Fee constants must match (same id, so same fee) ──");
+const constOf = (src, name) => {
+  const m = src.match(new RegExp(`pub const ${name}:\\s*u16\\s*=\\s*(\\d+)`));
+  return m ? Number(m[1]) : null;
+};
+for (const name of [
+  "TRADE_FEE_BPS",
+  "CREATOR_FEE_BPS",
+  "REFERRAL_FEE_BPS",
+  "LP_FEE_BPS",
+  "TREASURY_FEE_BPS",
+  "MAX_FEE_BPS",
+]) {
+  const a = constOf(mainConsts, name);
+  const b = constOf(forkConsts, name);
+  check(a !== null && a === b, `${name}: main ${a} == fork ${b}`);
+}
+
+console.log("\n── 4. The fork must not strand the LP reserve ──");
+check(
+  /m\.lp_fee_reserve\s*=\s*m\.lp_fee_reserve\.checked_add/.test(forkLib),
+  "fork accrues lp_fee_reserve on trade"
+);
+check(
+  /m\.lp_fee_reserve\s*=\s*0;/.test(forkLib) && /accrued_lp/.test(forkLib),
+  "fork graduate() folds it into the pool seed and zeroes it"
+);
+
+console.log(
+  failures === 0
+    ? "\nFork parity: the two programs agree everywhere one client depends on.\n"
+    : `\n${failures} check(s) FAILED — do NOT set NEXT_PUBLIC_LAUNCHPAD_BIGRED=1.\n`
+);
+process.exit(failures === 0 ? 0 : 1);

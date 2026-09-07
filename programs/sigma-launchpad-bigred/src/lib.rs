@@ -189,6 +189,7 @@ pub mod sigma_launchpad_bigred {
         m.finalized = false;
         m.migrated = false;
         m.lp_reserved_sol = 0;
+        m.lp_fee_reserve = 0;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
 
@@ -317,7 +318,15 @@ pub mod sigma_launchpad_bigred {
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
 
-        // SOL in: curve → market PDA, fee → treasury.
+        // SOL in: (curve principal + LP leg) → market PDA, then the rest of the
+        // fee. The LP leg is accrued here rather than paid out for the same
+        // reason as in the main program — during bonding the curve IS the
+        // liquidity, so there is no pool to pay yet — and `graduate` folds it
+        // into the pool seed.
+        let lp_cut = curve::fee_cut(fee_base, LP_FEE_BPS)?.min(fee);
+        let to_market = sol_for_curve
+            .checked_add(lp_cut)
+            .ok_or(LaunchpadError::MathOverflow)?;
         system_program::transfer(
             CpiContext::new(
                 ctx.accounts.system_program.to_account_info(),
@@ -326,7 +335,7 @@ pub mod sigma_launchpad_bigred {
                     to: ctx.accounts.market.to_account_info(),
                 },
             ),
-            sol_for_curve,
+            to_market,
         )?;
         if fee > 0 {
             // Big Red V2: when enabled, the creator slice (CREATOR_FEE_BPS of the
@@ -345,28 +354,47 @@ pub mod sigma_launchpad_bigred {
             // platform treasury with zero on exactly the graduating trade
             // where the fee is largest. "The SAME base as `fee`" has to stay
             // literally true, so it is now the same variable.
-            let creator_slice = if ctx.accounts.market.big_red_enabled {
-                curve::fee_cut(fee_base, CREATOR_FEE_BPS)?.min(fee)
-            } else {
-                0
-            };
-            let treasury_cut = fee.checked_sub(creator_slice).ok_or(LaunchpadError::MathOverflow)?;
+            // The creator leg is now carved out of what is LEFT after the LP
+            // leg, so the three still sum to `fee` exactly.
+            let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+            let creator_slice = curve::fee_cut(fee_base, CREATOR_FEE_BPS)?.min(fee_after_lp);
+            let treasury_cut = fee_after_lp
+                .checked_sub(creator_slice)
+                .ok_or(LaunchpadError::MathOverflow)?;
             if creator_slice > 0 {
-                let vault = ctx
-                    .accounts
-                    .big_red_vault
-                    .as_ref()
-                    .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                system_program::transfer(
-                    CpiContext::new(
-                        ctx.accounts.system_program.to_account_info(),
-                        system_program::Transfer {
-                            from: ctx.accounts.user.to_account_info(),
-                            to: vault.to_account_info(),
-                        },
-                    ),
-                    creator_slice,
-                )?;
+                // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
+                // creator's own leg goes into the ["bigred", mint] vault to fund
+                // the buyback; disabled, it goes to the creator's wallet exactly
+                // as in the main program. It never comes out of the treasury's
+                // share, which is what "same mechanics as Solana" has to mean.
+                if ctx.accounts.market.big_red_enabled {
+                    let vault = ctx
+                        .accounts
+                        .big_red_vault
+                        .as_ref()
+                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
+                    system_program::transfer(
+                        CpiContext::new(
+                            ctx.accounts.system_program.to_account_info(),
+                            system_program::Transfer {
+                                from: ctx.accounts.user.to_account_info(),
+                                to: vault.to_account_info(),
+                            },
+                        ),
+                        creator_slice,
+                    )?;
+                } else {
+                    system_program::transfer(
+                        CpiContext::new(
+                            ctx.accounts.system_program.to_account_info(),
+                            system_program::Transfer {
+                                from: ctx.accounts.user.to_account_info(),
+                                to: ctx.accounts.creator.to_account_info(),
+                            },
+                        ),
+                        creator_slice,
+                    )?;
+                }
             }
             if treasury_cut > 0 {
                 system_program::transfer(
@@ -403,6 +431,9 @@ pub mod sigma_launchpad_bigred {
         m.virtual_token = m.virtual_token.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_add(sol_for_curve).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
+        // Tracked apart from real_sol_reserves so the graduation trigger keeps
+        // meaning "curve principal", not "principal plus accumulated fees".
+        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -528,9 +559,18 @@ pub mod sigma_launchpad_bigred {
         if grad_fee > 0 {
             debit_market(&ctx.accounts.market, &ctx.accounts.treasury, grad_fee)?;
         }
-        let lp_sol = raised.checked_sub(grad_fee).ok_or(LaunchpadError::MathOverflow)?;
+        // The accrued LP leg joins the pool seed here, exactly as in the main
+        // program. Without this the fork would strand it — the fund-trap shape
+        // this branch has already had to fix once.
+        let accrued_lp = ctx.accounts.market.lp_fee_reserve;
+        let lp_sol = raised
+            .checked_sub(grad_fee)
+            .ok_or(LaunchpadError::MathOverflow)?
+            .checked_add(accrued_lp)
+            .ok_or(LaunchpadError::MathOverflow)?;
 
         let m = &mut ctx.accounts.market;
+        m.lp_fee_reserve = 0;
         m.lp_reserved_sol = lp_sol;
         m.status = MarketStatus::Graduated;
         m.finalized = true;
@@ -645,6 +685,7 @@ pub mod sigma_launchpad_bigred {
         let m = &mut ctx.accounts.market;
         m.migrated = true;
         m.lp_reserved_sol = 0;
+        m.lp_fee_reserve = 0;
         Ok(())
     }
 
@@ -1218,6 +1259,13 @@ pub struct Buy<'info> {
     /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
+    /// CHECK: creator fee recipient, pinned to `market.creator`. Present so the
+    /// fork's account ORDINALS match programs/sigma-launchpad exactly — the two
+    /// share one client (buildBuyInstruction), and Anchor matches accounts
+    /// POSITIONALLY, so a fork missing this slot would push every later account
+    /// one position left and fail the `contribution` seed check on every buy.
+    #[account(mut, address = market.creator)]
+    pub creator: AccountInfo<'info>,
     /// Per-contributor record — WRITTEN by PRESALE_FIXED only, but CREATED on
     /// every launch mode. `init_if_needed` is an ACCOUNT CONSTRAINT: Anchor runs
     /// it before the handler and cannot see `launch_mode`, so a FairLaunch /
@@ -1266,6 +1314,9 @@ pub struct Sell<'info> {
     /// CHECK: fee recipient = config.platform_treasury.
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
+    /// CHECK: creator fee recipient, pinned to `market.creator`. See Buy.
+    #[account(mut, address = market.creator)]
+    pub creator: AccountInfo<'info>,
     /// Big Red vault — credited the redirected creator slice when enabled.
     /// Optional; absent on the disabled path.
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]

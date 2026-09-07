@@ -39,12 +39,27 @@ pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 S
 /// per-recipient split distribution (separate transfers) is future work;
 /// today the program charges the total and routes it to platform_treasury.
 pub const BPS_DENOMINATOR: u64 = 10_000;
+// ⚠️ MUST MATCH programs/sigma-launchpad/src/constants.rs. The fork is deployed
+// AT THE SAME LAUNCHPAD ID as the original (that is what NEXT_PUBLIC_LAUNCHPAD_BIGRED
+// switches), so the two cannot charge different fees without the app quoting
+// one and the chain taking the other. These were left at 45/15/70 when the main
+// program moved to 50/10/20/50, which would have made Big Red redirect 45 bps
+// while the dashboard promised 50.
 pub const TRADE_FEE_BPS: u16 = 130; // 1.30% total bonding-curve trading fee
-pub const CREATOR_FEE_BPS: u16 = 45; // 0.45% → token creator
-pub const REFERRAL_FEE_BPS: u16 = 15; // 0.15% → referrer (else House)
-pub const HOUSE_FEE_BPS: u16 = 70; // 0.70% → House (Sigma)
+pub const CREATOR_FEE_BPS: u16 = 50; // 0.50% → token creator (or the Big Red vault)
+pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referrals (held in treasury)
+pub const LP_FEE_BPS: u16 = 20; // 0.20% → LP reserve, seeds the pool
+pub const TREASURY_FEE_BPS: u16 = 50; // 0.50% → Sigma treasury
+pub const HOUSE_FEE_BPS: u16 = 50; // alias of TREASURY_FEE_BPS, kept for the fork's own call sites
 pub const GRADUATION_FEE_BPS: u16 = 0; // optional fee skimmed at graduation
 pub const MAX_FEE_BPS: u16 = 500; // safety cap on configurable fees
+
+/// Same compile-time proof the main program carries: a split that does not add
+/// up fails `cargo check` rather than reaching a validator.
+const _: () = assert!(
+    CREATOR_FEE_BPS + REFERRAL_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS,
+    "bonding-curve fee legs must sum to TRADE_FEE_BPS"
+);
 
 /// Min trade so dust can't spam the curve.
 pub const MIN_BUY_LAMPORTS: u64 = 1_000_000; // 0.001 SOL
