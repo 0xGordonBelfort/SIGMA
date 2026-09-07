@@ -325,6 +325,99 @@ check(
   `both programs use the same stall period (${stallMain})`
 );
 
+console.log("\n── 4b. Error CODES must line up, not just error names ──");
+{
+  // Anchor derives each code as 6000 + variant index, which the main program's
+  // errors.rs says in a comment. The fork inserted two variants at indices 2
+  // and 3 and shifted all seventeen shared variants below them by two, so 6002
+  // meant Unauthorized in one program and FeeBelowCreatorSlice in the other.
+  // The fork is deployed AT THE MAIN PROGRAM'S ID and marketDecode.ts treats
+  // the main IDL as canonical for that id, so an error map from one used
+  // against the other mislabels every revert from 6002 up — reporting a failed
+  // slippage check as "Market has already graduated".
+  const variants = (src) => {
+    const body = src.split("pub enum LaunchpadError {")[1] ?? "";
+    return [...body.matchAll(/^ {4}([A-Z][A-Za-z]*),\s*$/gm)].map((m) => m[1]);
+  };
+  const mainV = variants(read("programs/sigma-launchpad/src/errors.rs"));
+  const forkV = variants(read("programs/sigma-launchpad-bigred/src/errors.rs"));
+  check(mainV.length > 15, `main declares ${mainV.length} error variants`);
+  check(forkV.length >= mainV.length, `fork declares ${forkV.length}, a superset`);
+  const misplaced = mainV
+    .map((name, i) => [name, i, forkV.indexOf(name)])
+    .filter(([, i, j]) => i !== j);
+  check(
+    misplaced.length === 0,
+    "every SHARED variant sits at the same index in both, so 6000+i means one thing",
+    misplaced.map(([n, i, j]) => `${n}: main ${6000 + i} vs fork ${j < 0 ? "MISSING" : 6000 + j}`).join(", ")
+  );
+  check(
+    /FORK-ONLY VARIANTS ARE APPENDED AFTER THEM\. DO NOT INSERT\./.test(
+      read("programs/sigma-launchpad-bigred/src/errors.rs")
+    ),
+    "and the fork says so at the top, where the next person adding one will read it"
+  );
+}
+
+console.log("\n── 4d. ONE fee-split formula, not two ──");
+{
+  // The fork computed its legs as a slice of the trade NOTIONAL while main
+  // computed a slice of the FEE. Equal only while config.trade_fee_bps is
+  // pinned — which both do — and even then they round differently: brute
+  // forcing 0..200,000 lamports, the creator and LP legs disagreed by up to one
+  // lamport in ~19% of sizes, first at 200. The fork is deployed at the MAIN
+  // program's id, so flipping to it changed the dust economics of every trade.
+  for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
+    check(
+      /fn split_trade_fee\(fee: u64\) -> Result<FeeLegs>/.test(lib),
+      `${name}: derives its legs from split_trade_fee(fee)`
+    );
+    check(
+      /let treasury = fee\s*\n?\s*\.checked_sub\(creator\)/.test(lib),
+      `${name}: and the LAST leg is the remainder, so the legs cannot fail to sum`
+    );
+    const stripped = stripRust(lib);
+    check(
+      !/fee_cut\(fee_base, (?:LP|CREATOR)_FEE_BPS\)|fee_cut\(sol_out_gross, (?:LP|CREATOR)_FEE_BPS\)/.test(stripped),
+      `${name}: no leg is carved from the notional behind the fee's back`
+    );
+  }
+  // The pin is what makes the two bases equivalent at all; it must hold in both
+  // programs at every entry point, or the shared formula is being fed different
+  // fees.
+  for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
+    const pins = (stripRust(lib).match(/require!\([\s\S]{0,40}?trade_fee_bps == TRADE_FEE_BPS/g) ?? []).length;
+    check(pins >= 4, `${name}: trade_fee_bps is pinned to TRADE_FEE_BPS at ${pins} sites (init, update, buy, sell)`);
+  }
+}
+
+console.log("\n── 4c. The fork's PROSE must not describe a dead fee model ──");
+{
+  const forkConsts = read("programs/sigma-launchpad-bigred/src/constants.rs");
+  // The constants drifted to 45/15/70 once and were fixed; the docblock above
+  // them drifted at the same moment and was not. A comment is the only source
+  // of truth a compiler cannot check, which is why it needs a gate.
+  check(
+    !/0\.45%|45 bps\)|Referral\s+0\.15%|House\s+0\.70%/.test(forkConsts),
+    "no 45/15/70 split survives in the fork's comments"
+  );
+  check(
+    !/routes it to platform_treasury/.test(forkConsts),
+    "and it no longer claims the fee is taken in one undivided transfer"
+  );
+  check(
+    !/^pub const HOUSE_FEE_BPS/m.test(stripRust(forkConsts)),
+    "the dead HOUSE_FEE_BPS alias is gone — it had no readers in the crate"
+  );
+  for (const name of ["CREATOR_FEE_BPS", "REFERRAL_FEE_BPS", "LP_FEE_BPS", "TREASURY_FEE_BPS"]) {
+    const re = new RegExp(`${name}\\s+0\\.\\d\\d%`);
+    check(
+      new RegExp(`pub const ${name}: u16 = \\d+;`).test(forkConsts),
+      `${name} is still declared in the fork`
+    );
+  }
+}
+
 console.log("\n── 5. The fork must not strand the LP reserve ──");
 check(
   /m\.lp_fee_reserve\s*=\s*m\.lp_fee_reserve\.checked_add/.test(forkLib),

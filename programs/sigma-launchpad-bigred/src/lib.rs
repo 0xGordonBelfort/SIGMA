@@ -51,6 +51,54 @@ use state::*;
 
 declare_id!("61YCj5j4wqKVjCxDxtLoDBm6odBjLxawSe12N5iATUzW"); // bigred fork — distinct devnet keypair
 
+/// The trade fee, split into its four legs.
+///
+/// ⚠️ IDENTICAL TO programs/sigma-launchpad. THAT IS THE POINT.
+/// This fork computed its legs as `fee_cut(base, BPS)` — a slice of the trade
+/// NOTIONAL — while the main program computes `fee * BPS / TRADE_FEE_BPS`, a
+/// slice of the FEE. Those are algebraically equal only while
+/// `config.trade_fee_bps == TRADE_FEE_BPS`, which both programs do pin at all
+/// four sites (initialize, update, buy, sell) — but they still round
+/// differently, because one floors once and the other floors twice. Brute
+/// forcing every trade size from 0 to 200,000 lamports: the creator and LP legs
+/// disagree by up to one lamport in about 19% of them, first at 200 lamports,
+/// where main pays the creator 0 and this fork paid 1.
+///
+/// Neither loses money — both derive the last leg as a remainder, so the legs
+/// always sum to the fee — but the fork is deployed AT THE MAIN PROGRAM'S ID,
+/// so flipping NEXT_PUBLIC_LAUNCHPAD_BIGRED changed the dust economics of every
+/// trade. Two formulas for one shared surface is the two-writers shape; there
+/// is one now.
+///
+/// It also deletes a hazard this fork documented at length: taking a slice of
+/// `fee_base` meant the base and the fee had to be kept literally the same
+/// variable, or a curve-exhausting buy would carve the creator's slice out of a
+/// larger base than the fee it came from and `.min(fee)` would hand them the
+/// whole thing. Deriving from `fee` itself makes that unrepresentable.
+pub struct FeeLegs {
+    pub creator: u64,
+    pub referral: u64,
+    pub lp: u64,
+    pub treasury: u64,
+}
+
+fn split_trade_fee(fee: u64) -> Result<FeeLegs> {
+    let leg = |bps: u16| -> u64 {
+        ((fee as u128)
+            .saturating_mul(bps as u128)
+            .saturating_div(TRADE_FEE_BPS as u128)) as u64
+    };
+    let creator = leg(CREATOR_FEE_BPS);
+    let referral = leg(REFERRAL_FEE_BPS);
+    let lp = leg(LP_FEE_BPS);
+    let treasury = fee
+        .checked_sub(creator)
+        .and_then(|v| v.checked_sub(referral))
+        .and_then(|v| v.checked_sub(lp))
+        .ok_or(LaunchpadError::MathOverflow)?;
+    Ok(FeeLegs { creator, referral, lp, treasury })
+}
+
 #[program]
 pub mod sigma_launchpad_bigred {
     use super::*;
@@ -335,11 +383,18 @@ pub mod sigma_launchpad_bigred {
         // All three legs are computed BEFORE the transfer, because the market
         // PDA now receives the held ones too and the amount has to be known up
         // front. Founder rule: only the creator's leg leaves during bonding.
-        let lp_cut = curve::fee_cut(fee_base, LP_FEE_BPS)?.min(fee);
-        let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
-        let creator_slice = curve::fee_cut(fee_base, CREATOR_FEE_BPS)?.min(fee_after_lp);
-        let treasury_cut = fee_after_lp
-            .checked_sub(creator_slice)
+        // ONE formula, shared with the main program. See split_trade_fee.
+        // `fee` is already re-based onto the CLAMPED amount on a curve-exhausting
+        // buy, and deriving every leg from it means there is no second base that
+        // could drift away from it.
+        let legs = split_trade_fee(fee)?;
+        let lp_cut = legs.lp;
+        let creator_slice = legs.creator;
+        // Referral is HELD in the treasury until the programme ships, exactly as
+        // in the main program — it is a named leg, not a separate destination.
+        let treasury_cut = legs
+            .referral
+            .checked_add(legs.treasury)
             .ok_or(LaunchpadError::MathOverflow)?;
         let to_market = sol_for_curve
             .checked_add(lp_cut)
@@ -511,11 +566,13 @@ pub mod sigma_launchpad_bigred {
         // Hoisted out of the `if fee > 0` block: treasury_cut is accrued into
         // protocol_fee_reserve in the state update below, so it has to outlive
         // the branch that computes it.
-        let lp_cut = curve::fee_cut(sol_out_gross, LP_FEE_BPS)?.min(fee);
-        let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
-        let creator_slice = curve::fee_cut(sol_out_gross, CREATOR_FEE_BPS)?.min(fee_after_lp);
-        let treasury_cut = fee_after_lp
-            .checked_sub(creator_slice)
+        // ONE formula, shared with the main program. See split_trade_fee.
+        let legs = split_trade_fee(fee)?;
+        let lp_cut = legs.lp;
+        let creator_slice = legs.creator;
+        let treasury_cut = legs
+            .referral
+            .checked_add(legs.treasury)
             .ok_or(LaunchpadError::MathOverflow)?;
         if fee > 0 {
             if creator_slice > 0 {

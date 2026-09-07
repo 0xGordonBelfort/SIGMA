@@ -1,15 +1,34 @@
 use anchor_lang::prelude::*;
 
+/// ⚠️ THE FIRST 21 VARIANTS ARE THE MAIN PROGRAM'S, IN THE MAIN PROGRAM'S ORDER.
+/// FORK-ONLY VARIANTS ARE APPENDED AFTER THEM. DO NOT INSERT.
+///
+/// Anchor derives each code as `6000 + variant index`, which the main program's
+/// own errors.rs spells out ("inserting mid-enum would silently renumber every
+/// variant below it"). This fork inserted `FeeBelowCreatorSlice` and
+/// `BelowRentExempt` at indices 2 and 3 and shifted all seventeen shared
+/// variants below them by two:
+///
+///     6002  Unauthorized   (main)   vs  FeeBelowCreatorSlice  (fork)
+///     6009  SlippageExceeded (main) vs  AlreadyGraduated      (fork)
+///
+/// constants.rs says this fork is meant to be DEPLOYED AT THE ORIGINAL
+/// LAUNCHPAD'S PROGRAM ID, and src/lib/solana/marketDecode.ts already treats
+/// target/idl/sigma_launchpad.json as the canonical artifact for that id — so
+/// an IDL or error map built from one program and used against the other
+/// mislabels every revert from 6002 up. A failed slippage check would be
+/// reported to a user as "Market has already graduated".
+///
+/// Nothing decodes these numerically in src/ today, so this was latent rather
+/// than live. It is the kind of thing that only surfaces during an incident,
+/// which is the worst time to discover the error map is off by two.
 #[error_code]
 pub enum LaunchpadError {
+    // ── Shared with programs/sigma-launchpad, in ITS order. ──
     #[msg("Program is paused")]
     Paused,
     #[msg("Fee bps exceed the safety cap")]
     FeeTooHigh,
-    #[msg("trade_fee_bps must be 0 or at least the creator slice (CREATOR_FEE_BPS)")]
-    FeeBelowCreatorSlice,
-    #[msg("Operation would drop a program account below rent-exemption")]
-    BelowRentExempt,
     #[msg("Unauthorized")]
     Unauthorized,
     #[msg("Market is not active (graduated or finalized)")]
@@ -44,6 +63,14 @@ pub enum LaunchpadError {
     WrongTokenAccounts,
     #[msg("Math overflow")]
     MathOverflow,
+    #[msg("Operation would drop a program account below rent-exemption")]
+    BelowRentExempt,
+    #[msg("Market is not stalled yet — the LP reserve can only be swept after the stall period.")]
+    NotStalled,
+
+    // ── Fork-only, APPENDED. Anything added here must go at the END. ──
+    #[msg("trade_fee_bps must be 0 or at least the creator slice (CREATOR_FEE_BPS)")]
+    FeeBelowCreatorSlice,
 
     // ── Big Red V2 ──
     #[msg("Big Red is not enabled for this launch")]
@@ -64,6 +91,4 @@ pub enum LaunchpadError {
     BigRedWrongMode,
     #[msg("Big Red vault is not reclaimable: it is enabled and has a live (migrated) DEX pool — fire execute_big_red, or call configure_big_red(enabled=false) first")]
     BigRedNotReclaimable,
-    #[msg("Market is not stalled yet — the LP reserve can only be swept after the stall period.")]
-    NotStalled,
 }

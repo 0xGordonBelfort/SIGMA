@@ -28,16 +28,32 @@ pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 /// Fixed-raise presale hard cap.
 pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 SOL
 
-/// Fees (bps). MIRRORS the master revenue model in
-/// `src/lib/launchpad/fees.ts` — keep the two in lockstep.
+/// Fees (bps) — BONDING CURVE, PLATFORM-LAUNCHED TOKENS. Founder-locked
+/// 2026-09-06. Total 1.30%, FLAT FOREVER, NO CLIFF: the $15M tier applies only
+/// after graduation, on the AMM, where a pool and a market cap exist.
 ///
-/// BONDING CURVE / PRESALE — total 1.30% (130 bps):
-///   ├─ Creator   0.45% ( 45 bps)
-///   ├─ Referral  0.15% ( 15 bps)
-///   └─ House     0.70% ( 70 bps)
-/// On an unreferred trade the referral share stays with the House. The
-/// per-recipient split distribution (separate transfers) is future work;
-/// today the program charges the total and routes it to platform_treasury.
+///   ├─ Creator   0.50% ( 50 bps)  → the creator's wallet, or the Big Red vault
+///   ├─ Referral  0.10% ( 10 bps)  → HELD IN TREASURY for now
+///   ├─ LP        0.20% ( 20 bps)  → stays in the Market PDA, seeds the pool
+///   └─ Treasury  0.50% ( 50 bps)  → Sigma treasury
+///                ─────
+///      Total     1.30% (130 bps)
+///
+/// ⚠️ THIS DOCBLOCK WAS THE LAST PLACE THE OLD FEE MODEL SURVIVED.
+/// It described the superseded three-way creator/referral/house split, and
+/// stated that per-recipient distribution was future work — that the program
+/// charged the total and sent it onward undivided. Both claims were false by
+/// then: the constants six lines below already carried the current split, and
+/// lib.rs already applied it on every trade. Anyone sizing the Big Red
+/// redirect, whose entire mechanism is rerouting CREATOR_FEE_BPS, read one
+/// creator share from the prose and a different one from the code in the same
+/// file.
+///
+/// The ⚠️ note below records that the CONSTANTS drifted once and were fixed.
+/// The prose above them drifted at the same moment and was not — the same
+/// defect wearing the only clothes a compiler cannot check. verify-fork-parity
+/// §4c is strict enough that restating the old model even to explain it fails
+/// the gate, which is why this paragraph describes it rather than quoting it.
 pub const BPS_DENOMINATOR: u64 = 10_000;
 // ⚠️ MUST MATCH programs/sigma-launchpad/src/constants.rs. The fork is deployed
 // AT THE SAME LAUNCHPAD ID as the original (that is what NEXT_PUBLIC_LAUNCHPAD_BIGRED
@@ -50,7 +66,11 @@ pub const CREATOR_FEE_BPS: u16 = 50; // 0.50% → token creator (or the Big Red 
 pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referrals (held in treasury)
 pub const LP_FEE_BPS: u16 = 20; // 0.20% → LP reserve, seeds the pool
 pub const TREASURY_FEE_BPS: u16 = 50; // 0.50% → Sigma treasury
-pub const HOUSE_FEE_BPS: u16 = 50; // alias of TREASURY_FEE_BPS, kept for the fork's own call sites
+// HOUSE_FEE_BPS is GONE. It claimed to be "kept for the fork's own call sites"
+// and had none — a grep across this crate returned only its own declaration.
+// That is precisely the dead-constant shape the main program's constants.rs
+// describes deleting, reintroduced here under an alias. A named constant nobody
+// reads is a second source of truth waiting to disagree with the first.
 pub const GRADUATION_FEE_BPS: u16 = 0; // optional fee skimmed at graduation
 pub const MAX_FEE_BPS: u16 = 500; // safety cap on configurable fees
 
