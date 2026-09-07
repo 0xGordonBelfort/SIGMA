@@ -64,6 +64,7 @@ const SEL = {
   claimable: sel("claimable(address)"),
   claimableToken: sel("claimableToken(address)"),
   totalClaimable: sel("totalClaimable()"),
+  totalClaimableToken: sel("totalClaimableToken()"),
   reserveToken: sel("reserveToken()"),
   transfer: sel("transfer(address,uint256)"),
   removeLiqToCreator: sel("removeLiquidityToCreator(uint256,uint256,uint256)"),
@@ -256,21 +257,55 @@ async function main() {
       encAddr(CREATOR.toString()) +
       encAddr(TREASURY.toString())
   );
-  // ⚠️ THE PRE-SEED WINDOW IS REAL, AND IT IS THE ONE THAT BROKE SOLVENCY.
-  // deploy-pool.ts deploys the pool in one transaction and migrates in another,
-  // so a deployed-but-unseeded pool exists for a window anyone can act in.
-  // skim() has no `seeded` gate — deliberately, so a pre-seed donation still has
-  // an exit — which means the donation is ALREADY credited when seed() runs.
-  // seed() used to derive its excess from the raw balance, crediting the same
-  // wei a second time and leaving the pool owing more than it held.
-  const PRE_SEED_DONATION = 10n ** 18n * 3n; // 3 ETH, before migration
-  await call(STRANGER, pool, "0x", PRE_SEED_DONATION);
-  const preSkim = await call(STRANGER, pool, SEL.skim);
-  check(!preSkim.execResult.exceptionError, "a pre-seed donation can be skimmed", revertName(preSkim));
+  // ⚠️ EVERY WAY VALUE CAN REACH THE POOL BEFORE seed() RUNS.
+  // deploy-pool.ts deploys in one transaction and migrates in another, so a
+  // deployed-but-unseeded pool exists for a window anyone can act in. skim() is
+  // the only thing that can CREDIT in that window (every other mutating
+  // entrypoint gates on `seeded`), and seed() used to derive its excess from the
+  // raw balance — so anything skim had already credited was credited again and
+  // the pool ended up owing more than it held.
+  //
+  // Enumerated and stacked in ONE sequence, because seed() only happens once:
+  //   D1  receive()            — a plain send
+  //   D2  FORCED balance       — selfdestruct, or funding the address before it
+  //                              is deployed. No pool code ever runs.
+  //   T1  ERC-20 transfer      — no hook, so again no code runs
+  //   D3  a donation AFTER the last skim, never credited
+  //   T2  tokens after the last skim
+  // then migrate/seed, then skim again.
+  const E = 10n ** 18n;
+  const D1 = E * 3n;
+  const D2 = E / 2n;
+  const D3 = E / 4n;
+  const poolBalance = async () => (await vm.stateManager.getAccount(pool)).balance;
+  const tokenBal = async (who) =>
+    readUint(Address.fromString(token), SEL.balanceOf + encAddr(who.toString()));
+
+  await call(STRANGER, pool, "0x", D1);
+  const s1 = await call(STRANGER, pool, SEL.skim);
+  check(!s1.execResult.exceptionError, "D1: a plain pre-seed donation can be skimmed", revertName(s1));
+
+  // FORCED. setBalance bypasses receive() entirely, which is what selfdestruct
+  // and pre-deployment funding do on chain.
+  await setBalance(pool, (await poolBalance()) + D2);
+  const buyerTok = await tokenBal(BUYER);
+  const T1 = buyerTok / 200n;
+  await call(BUYER, Address.fromString(token), SEL.transfer + encAddr(pool.toString()) + encUint(T1));
+  const s2 = await call(STRANGER, pool, SEL.skim);
+  check(!s2.execResult.exceptionError, "D2 (forced) + T1 (tokens) are skimmable too", revertName(s2));
   check(
-    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === PRE_SEED_DONATION,
-    "and is credited to the treasury exactly ONCE before seeding"
+    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === D1 + D2,
+    "both ETH donations are credited exactly once between them"
   );
+  check(
+    (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === T1,
+    "and the token donation exactly once"
+  );
+
+  // Now surplus that NO skim has seen, so seed() must credit the ETH leg itself.
+  await setBalance(pool, (await poolBalance()) + D3);
+  const T2 = buyerTok / 200n;
+  await call(BUYER, Address.fromString(token), SEL.transfer + encAddr(pool.toString()) + encUint(T2));
 
   const migrated = await call(CREATOR, curve, SEL.migrate + encAddr(token) + encAddr(pool.toString()));
   check(!migrated.execResult.exceptionError, `pool seeded at ${pool}`, revertName(migrated));
@@ -297,21 +332,39 @@ async function main() {
     `got ${revertName(setDecoy) ?? "ACCEPTED IT"}`
   );
 
-  // THE SOLVENCY INVARIANT, read from chain after the seed.
+  // ── THE ACCOUNTING, read from chain after the seed ──
   check(
-    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === PRE_SEED_DONATION,
-    "seed() does NOT credit it a second time"
+    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === D1 + D2 + D3,
+    "every ETH donation is credited EXACTLY ONCE across skim and seed together",
+    `expected ${D1 + D2 + D3}`
+  );
+  check(
+    (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === T1,
+    "seed() credits no token excess of its own — it defers to skim, so T2 is still surplus"
   );
   {
-    const bal = (await vm.stateManager.getAccount(pool)).balance;
+    const bal = await poolBalance();
     const rq = await readUint(pool, SEL.reserveQuote);
     const tc = await readUint(pool, SEL.totalClaimable);
     check(
       bal >= rq + tc,
-      `the pool is SOLVENT: balance ${bal} >= reserve ${rq} + claims ${tc}`,
+      `the pool is SOLVENT in ETH: balance ${bal} >= reserve ${rq} + claims ${tc}`,
       `short by ${rq + tc - bal} wei`
     );
+    const tb = await tokenBal(pool);
+    const rt = await readUint(pool, SEL.reserveToken);
+    const tct = await readUint(pool, SEL.totalClaimableToken);
+    check(tb >= rt + tct, `and SOLVENT in tokens: ${tb} >= ${rt} + ${tct}`);
   }
+  // The leftover token donation is still reachable, and nothing else is.
+  const s3 = await call(STRANGER, pool, SEL.skim);
+  check(!s3.execResult.exceptionError, "the post-seed skim finds the uncredited tokens", revertName(s3));
+  check(
+    (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === T1 + T2,
+    "and credits exactly T2 more — no ETH double-count sneaks in with it"
+  );
+  const s4 = await call(STRANGER, pool, SEL.skim);
+  check(revertName(s4) === "NothingToClaim", "a further skim finds nothing at all", `got ${revertName(s4)}`);
 
   // The pool was seeded in the block above. Advance: a vault firing in the same
   // block as the seed has no pre-block depth to measure against, and correctly
@@ -489,6 +542,7 @@ async function main() {
     const reserveQ0 = await readUint(pool, SEL.reserveQuote);
     const reserveT0 = await readUint(pool, SEL.reserveToken);
     const treasuryOwed0 = await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()));
+    const treasuryTok0 = await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()));
 
     // Nothing to skim on an untouched pool — the guard must not mistake the
     // reserves, or somebody's unclaimed fees, for a surplus.
@@ -521,7 +575,8 @@ async function main() {
       "the ETH leg lands in the treasury's PULL balance, exactly the amount donated"
     );
     check(
-      (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === DONATED_TOKENS,
+      (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) ===
+        treasuryTok0 + DONATED_TOKENS,
       "and the TOKEN leg does too — the side that had no exit at all"
     );
     check(

@@ -275,6 +275,33 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
     /uint256 excessQuote = quoteBal - expectedQuote - owedQuote;/.test(poolSrc),
     "seed() subtracts already-credited claims from its surplus — skim may have run first"
   );
+  // ── THE ENUMERATION, not a spot check ──
+  // Two things must hold for the double-credit to be impossible, and both are
+  // structural rather than arithmetic:
+  //   1. skim() is the ONLY path that can credit before seed() runs. Every other
+  //      mutating entrypoint gates on `seeded`, so none of them can.
+  //   2. seed() subtracts what is already owed on BOTH legs.
+  // Check (1) by requiring the gate on each entrypoint, because a future
+  // entrypoint without one silently re-opens it.
+  for (const fn of ["swapQuoteForToken", "swapTokenForQuote", "addLiquidity"]) {
+    const body =
+      poolSrc.match(new RegExp(`function ${fn}\\([\\s\\S]*?\\n    \\}`))?.[0] ?? "";
+    check(
+      /if \(!seeded\) revert NotSeeded\(\);/.test(body),
+      `${fn}() cannot run before seed(), so it cannot credit before it either`
+    );
+  }
+  // And exactly three sites may credit at all. A fourth added without thought
+  // is how the enumeration above stops being true.
+  check(
+    (poolSrc.match(/totalClaimable \+=/g) ?? []).length === 3,
+    "exactly three sites credit the ETH claim total (seed, skim, _routeFee)",
+    `found ${(poolSrc.match(/totalClaimable \+=/g) ?? []).length}`
+  );
+  check(
+    (poolSrc.match(/totalClaimableToken \+=/g) ?? []).length === 1,
+    "and exactly one credits the token total (skim) — seed defers to it entirely"
+  );
   check(
     /if \(quoteBal < expectedQuote \+ owedQuote \|\| tokenBal < expectedTokens \+ owedToken\)/.test(poolSrc),
     "and its delivery floor counts them too, so an inflated balance cannot pass it"
