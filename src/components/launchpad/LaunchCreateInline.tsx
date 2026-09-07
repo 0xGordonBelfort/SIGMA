@@ -598,6 +598,7 @@ export function LaunchCreateInline({
           description: description.trim(),
           imageUrl: uploadedImageUrl,
           bannerUrl: uploadedBannerUrl,
+          launchTimerHours,
         }),
       });
       if (!saved.ok) {

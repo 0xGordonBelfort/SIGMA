@@ -102,6 +102,11 @@ const Body = z.object({
   // flow enforces.
   imageUrl: z.string().url().max(600),
   bannerUrl: z.string().url().max(600),
+  /** Scheduled go-live, 0-24 hours from now. Same bounds and same meaning as
+   *  the Solana route's `launchTimerHours`; without it the Robinhood path had
+   *  no timer at all while a gate that only read the Solana route reported the
+   *  feature present. */
+  launchTimerHours: z.number().int().min(0).max(24).optional().default(0),
 });
 
 export async function POST(req: Request) {
@@ -159,6 +164,13 @@ export async function POST(req: Request) {
       description: body.description || null,
       imageUrl: body.imageUrl,
       bannerUrl: body.bannerUrl,
+      // 0 means "live now" and must stay NULL rather than becoming a timestamp
+      // in the past, which every "is it open yet" comparison would read as a
+      // scheduled launch that already opened — true, but for the wrong reason.
+      launchOpensAt:
+        body.launchTimerHours > 0
+          ? new Date(Date.now() + body.launchTimerHours * 3_600_000)
+          : null,
       status: "LIVE",
       kind: "FAIR_LAUNCH",
       // Every launch gets its community/chat room at creation, exactly as the

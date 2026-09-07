@@ -153,9 +153,16 @@ check(
   /community:\s*\{[\s\S]{0,200}?upsert:/.test(metaSrc),
   "a Solana launch does the same"
 );
+// BOTH routes. Reading only the Solana one let the gate report the feature
+// present while the Robinhood path had no timer at all — a check that passes
+// for the wrong reason is worse than no check.
 check(
   /launchOpensAt/.test(metaSrc),
-  "the 24-hour go-live timer is stored on the launch row"
+  "Solana: the 24-hour go-live timer is stored on the launch row"
+);
+check(
+  /launchOpensAt/.test(evmRecord) && /launchTimerHours/.test(evmRecord),
+  "Robinhood: the same timer is accepted and stored"
 );
 
 console.log(
