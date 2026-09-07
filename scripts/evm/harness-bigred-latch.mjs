@@ -60,6 +60,14 @@ const SEL = {
   balanceOf: sel("balanceOf(address)"),
   totalTokensBought: sel("totalTokensBought()"),
   seeded: sel("seeded()"),
+  skim: sel("skim()"),
+  claimable: sel("claimable(address)"),
+  claimableToken: sel("claimableToken(address)"),
+  totalClaimable: sel("totalClaimable()"),
+  reserveToken: sel("reserveToken()"),
+  transfer: sel("transfer(address,uint256)"),
+  removeLiqToCreator: sel("removeLiquidityToCreator(uint256,uint256,uint256)"),
+  shares: sel("shares(address)"),
 };
 
 // Custom errors revert with the 4-byte selector of their signature. Comparing
@@ -73,6 +81,8 @@ const ERR = {
   [sel("NoPool()")]: "NoPool",
   [sel("NotCreator()")]: "NotCreator",
   [sel("WrongPool()")]: "WrongPool",
+  [sel("SlippageExceeded()")]: "SlippageExceeded",
+  [sel("NothingToClaim()")]: "NothingToClaim",
 };
 
 function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
@@ -363,6 +373,84 @@ async function main() {
   const again = await call(STRANGER, vault, SEL.fire + encUint(1) + encUint(0));
   check(revertName(again) === "AutoAlreadyFired", "a second auto-firing is refused", `got ${revertName(again) ?? "SUCCESS"}`);
   check(!(await readBool(vault, SEL.canAutoFire)), "and canAutoFire() reports the spent latch");
+
+  console.log("\n── 3b. A donation to the pool has an exit, and no influence ──");
+  {
+    const tokenAddr = Address.fromString(token);
+    const reserveQ0 = await readUint(pool, SEL.reserveQuote);
+    const reserveT0 = await readUint(pool, SEL.reserveToken);
+    const treasuryOwed0 = await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()));
+
+    // Nothing to skim on an untouched pool — the guard must not mistake the
+    // reserves, or somebody's unclaimed fees, for a surplus.
+    const nothing = await call(STRANGER, pool, SEL.skim);
+    check(
+      revertName(nothing) === "NothingToClaim",
+      "skim() on an untouched pool finds NOTHING — reserves and open claims are not surplus",
+      `got ${revertName(nothing) ?? "it skimmed something"}`
+    );
+
+    // Donate both legs. The pool address is derivable before it exists, so this
+    // is the real pre-seed vector as well as the post-seed one.
+    const DONATED_ETH = 10n ** 17n; // 0.1 ETH straight into receive()
+    await call(STRANGER, pool, "0x", DONATED_ETH);
+    const buyerTokens = await readUint(tokenAddr, SEL.balanceOf + encAddr(BUYER.toString()));
+    const DONATED_TOKENS = buyerTokens / 100n;
+    await call(BUYER, tokenAddr, SEL.transfer + encAddr(pool.toString()) + encUint(DONATED_TOKENS));
+
+    check(
+      (await readUint(pool, SEL.reserveQuote)) === reserveQ0 &&
+        (await readUint(pool, SEL.reserveToken)) === reserveT0,
+      "a donation does NOT move the reserves — so it cannot move the price"
+    );
+
+    const skimmed = await call(STRANGER, pool, SEL.skim);
+    check(!skimmed.execResult.exceptionError, "and ANYONE can skim it out", revertName(skimmed));
+    check(
+      (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) ===
+        treasuryOwed0 + DONATED_ETH,
+      "the ETH leg lands in the treasury's PULL balance, exactly the amount donated"
+    );
+    check(
+      (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === DONATED_TOKENS,
+      "and the TOKEN leg does too — the side that had no exit at all"
+    );
+    check(
+      (await readUint(pool, SEL.reserveQuote)) === reserveQ0 &&
+        (await readUint(pool, SEL.reserveToken)) === reserveT0,
+      "with the reserves still untouched after the skim"
+    );
+    const twice = await call(STRANGER, pool, SEL.skim);
+    check(
+      revertName(twice) === "NothingToClaim",
+      "and a second skim finds nothing — the totals stop it re-crediting itself",
+      `got ${revertName(twice) ?? "it double-credited"}`
+    );
+  }
+
+  console.log("\n── 3c. Redeeming LP carries the floors the Rust has ──");
+  {
+    const vaultShares = await readUint(pool, SEL.shares + encAddr(vault.toString()));
+    check(vaultShares > 0n, `the vault holds LP shares to redeem (${vaultShares})`);
+    if (vaultShares > 0n) {
+      const impossible = await call(
+        CREATOR,
+        vault,
+        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(2n ** 200n) + encUint(0)
+      );
+      check(
+        revertName(impossible) === "SlippageExceeded",
+        "an unreachable minQuoteOut REVERTS — remove_liquidity's min_sol_out, ported",
+        `got ${revertName(impossible) ?? "it redeemed anyway"}`
+      );
+      const ok_ = await call(
+        CREATOR,
+        vault,
+        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(1) + encUint(1)
+      );
+      check(!ok_.execResult.exceptionError, "and a reachable floor still redeems", revertName(ok_));
+    }
+  }
 
   console.log("\n── 4. The creator's manual path is untouched by any of it ──");
   const manual = await call(CREATOR, vault, SEL.fire + encUint(0) + encUint(0));

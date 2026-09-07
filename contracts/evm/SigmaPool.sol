@@ -124,6 +124,26 @@ contract SigmaPool {
 
     mapping(address => uint256) public claimable;
 
+    /// @notice Sum of every open `claimable` balance.
+    ///
+    /// ⚠️ WITHOUT THIS, skim() COULD NOT TELL A DONATION FROM SOMEONE'S FEES.
+    /// The contract's ETH balance is reserveQuote PLUS every unclaimed fee leg,
+    /// so `balance - reserveQuote` is not surplus — it is surplus plus other
+    /// people's money. Tracking the total is what makes the surplus a real
+    /// figure rather than an over-estimate that would drain claim balances.
+    uint256 public totalClaimable;
+
+    /// @notice Token-denominated pull balances. Mirrors `claimable`, and exists
+    ///         for exactly one reason: skim() needs somewhere to put surplus
+    ///         TOKENS, and pushing them to the treasury would be a transfer to
+    ///         an address this contract cannot verify accepts them.
+    mapping(address => uint256) public claimableToken;
+
+    /// @notice Sum of every open `claimableToken` balance, for the same reason
+    ///         `totalClaimable` exists: without it skim() would re-credit a
+    ///         surplus it had already routed, on every call.
+    uint256 public totalClaimableToken;
+
     uint256 private _lock = 1;
 
     event Seeded(uint256 quote, uint256 tokens, uint256 lockedShares);
@@ -131,6 +151,8 @@ contract SigmaPool {
     event LiquidityAdded(address indexed lp, uint256 quote, uint256 tokens, uint256 sharesMinted);
     event LiquidityRemoved(address indexed lp, uint256 quote, uint256 tokens, uint256 sharesBurned);
     event Claimed(address indexed who, uint256 amount);
+    event TokensClaimed(address indexed who, uint256 amount);
+    event Skimmed(uint256 surplusQuote, uint256 surplusToken);
     event TreasuryUpdated(address treasury);
 
     modifier nonReentrant() {
@@ -198,11 +220,17 @@ contract SigmaPool {
         // counted into the reserves — that is the whole point — but it is not
         // left stranded either: the excess quote is credited to the treasury so
         // it has an exit, per the standing rule that every bucket needs one.
-        // Excess TOKENS stay put: they cannot move the price (reserveToken is
-        // authoritative) and crediting them would need a token-claim path this
-        // contract deliberately does not have.
+        //
+        // The excess TOKENS have one now too. This used to read "crediting them
+        // would need a token-claim path this contract deliberately does not
+        // have", which invoked the standing rule for one asset and created an
+        // exception to it for the other in the same breath. skim() routes both,
+        // permissionlessly, and claimTokens() pays the token side.
         uint256 excessQuote = quoteBal - expectedQuote;
-        if (excessQuote > 0) claimable[treasury] += excessQuote;
+        if (excessQuote > 0) {
+            claimable[treasury] += excessQuote;
+            totalClaimable += excessQuote;
+        }
 
         reserveQuote = quote;
         reserveToken = tokens;
@@ -321,12 +349,27 @@ contract SigmaPool {
     /// @notice Burn shares and take back the underlying pair.
     /// @dev    Seed shares have no holder, so the launch's own liquidity can
     ///         never be redeemed through here by anyone.
-    function removeLiquidity(uint256 shareAmount) external nonReentrant returns (uint256 quoteOut, uint256 tokensOut) {
+    /// @param minQuoteOut  Floor on the ETH leg. `remove_liquidity` in
+    ///        programs/sigma-dex takes `min_sol_out` and `min_token_out` and
+    ///        enforces both; the port took neither, so a burn was priced at
+    ///        whatever ratio the pool happened to be in when the call landed.
+    ///        A swap earlier in the same block skews it and the withdrawal
+    ///        returns an arbitrarily different composition with no way to say
+    ///        no. Pro-rata redemption is close to value-neutral, so this is a
+    ///        composition guard rather than a theft guard — but it is a
+    ///        `require!` the Rust has and the port did not.
+    /// @param minTokensOut Floor on the token leg.
+    function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut)
+        external
+        nonReentrant
+        returns (uint256 quoteOut, uint256 tokensOut)
+    {
         if (shareAmount == 0) revert ZeroAmount();
         if (shares[msg.sender] < shareAmount) revert InsufficientShares();
 
         quoteOut = (shareAmount * reserveQuote) / totalShares;
         tokensOut = (shareAmount * reserveToken) / totalShares;
+        if (quoteOut < minQuoteOut || tokensOut < minTokensOut) revert SlippageExceeded();
 
         shares[msg.sender] -= shareAmount;
         totalShares -= shareAmount;
@@ -351,8 +394,67 @@ contract SigmaPool {
         uint256 amount = claimable[msg.sender];
         if (amount == 0) revert NothingToClaim();
         claimable[msg.sender] = 0;
+        totalClaimable -= amount;
         _send(msg.sender, amount);
         emit Claimed(msg.sender, amount);
+    }
+
+    /// @notice Claim token-denominated balances (surplus routed by `skim`).
+    function claimTokens() external nonReentrant {
+        uint256 amount = claimableToken[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+        claimableToken[msg.sender] = 0;
+        totalClaimableToken -= amount;
+        if (!IERC20(token).transfer(msg.sender, amount)) revert TransferFailed();
+        emit TokensClaimed(msg.sender, amount);
+    }
+
+    /// @notice Route anything this contract holds beyond its tracked reserves
+    ///         and open claims to the treasury's pull balance. Permissionless.
+    ///
+    /// ⚠️ THIS IS THE EXIT THE DONATED ASSETS DID NOT HAVE.
+    /// `seed()` takes its reserves from the launchpad's ARGUMENTS, not from the
+    /// balance, which is what stops a pre-seed donation setting the opening
+    /// price. The cost of that is a surplus the reserves do not account for:
+    ///   • tokens sent to this address before seeding — the pool address is
+    ///     derivable from the deployer's nonce, so anyone could park them there;
+    ///   • ETH sent to `receive()` at any time after seeding.
+    /// Neither could leave. Not through a swap (bounded by the reserves), not
+    /// through removeLiquidity (pro-rata of the reserves), not through claim()
+    /// (which pays only credited legs). seed()'s own comment credited the excess
+    /// QUOTE to the treasury "per the standing rule that every bucket needs an
+    /// exit" and in the same breath left the TOKEN side with none.
+    ///
+    /// It does NOT fold the surplus into the reserves. That would move the
+    /// price — a token donation down, an ETH donation up — which is the exact
+    /// vector seed() was rewritten to close, and re-opening it after graduation
+    /// is no better than before it.
+    ///
+    /// PULL, NOT PUSH, on both legs: the treasury is an operator-set address
+    /// this contract cannot verify will accept a transfer, and a push that
+    /// reverts would make the surplus unrecoverable a second time.
+    function skim() external nonReentrant {
+        // `totalClaimable` is what makes this subtraction honest: the ETH here
+        // is the reserve PLUS everyone's unclaimed fees, and without the second
+        // term "surplus" would include other people's money.
+        uint256 quoteHeld = address(this).balance;
+        uint256 quoteOwed = reserveQuote + totalClaimable;
+        uint256 surplusQuote = quoteHeld > quoteOwed ? quoteHeld - quoteOwed : 0;
+
+        uint256 tokenHeld = IERC20(token).balanceOf(address(this));
+        uint256 tokenOwed = reserveToken + totalClaimableToken;
+        uint256 surplusToken = tokenHeld > tokenOwed ? tokenHeld - tokenOwed : 0;
+
+        if (surplusQuote == 0 && surplusToken == 0) revert NothingToClaim();
+        if (surplusQuote > 0) {
+            claimable[treasury] += surplusQuote;
+            totalClaimable += surplusQuote;
+        }
+        if (surplusToken > 0) {
+            claimableToken[treasury] += surplusToken;
+            totalClaimableToken += surplusToken;
+        }
+        emit Skimmed(surplusQuote, surplusToken);
     }
 
     /* ── Views ─────────────────────────────────────────────────────────── */
@@ -382,6 +484,7 @@ contract SigmaPool {
         uint256 houseCut = fee - creatorCut - lpCut;
         claimable[creatorLegRecipient] += creatorCut;
         claimable[treasury] += houseCut;
+        totalClaimable += creatorCut + houseCut;
     }
 
     function _send(address to, uint256 amount) private {
@@ -404,8 +507,9 @@ contract SigmaPool {
 
     /// @dev The launchpad sends the seed ETH with a plain transfer before
     ///      calling seed(), so this must accept it. It deliberately does NOT
-    ///      credit reserves — `seed()` reads the balance, and a donation after
-    ///      seeding is ignored by the tracked reserves rather than moving the
-    ///      price.
+    ///      credit reserves — a donation after seeding must not move the price.
+    ///      "Not credited" used to mean "stranded forever", which is a different
+    ///      thing and a worse one; skim() gives it an exit without giving it
+    ///      influence over the price.
     receive() external payable {}
 }

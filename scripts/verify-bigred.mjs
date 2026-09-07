@@ -215,6 +215,56 @@ check(
   "setPool validates the pool is for THIS token and THIS launchpad"
 );
 
+console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
+{
+  const poolSrc = strip(read("contracts/evm/SigmaPool.sol"));
+  const skimBody =
+    poolSrc.match(/function skim\(\) external nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
+  check(skimBody.length > 0, "skim() exists — donated assets are not stranded");
+  check(
+    !/onlyLaunchpad|onlyAuthority|msg\.sender != /.test(skimBody),
+    "and is PERMISSIONLESS, so the exit does not depend on an operator"
+  );
+  check(
+    /uint256 quoteOwed = reserveQuote \+ totalClaimable;/.test(skimBody),
+    "surplus is balance MINUS reserves AND open claims — without the second term it eats fees"
+  );
+  check(
+    /uint256 tokenOwed = reserveToken \+ totalClaimableToken;/.test(skimBody),
+    "the token side subtracts its own open claims for the same reason"
+  );
+  check(
+    !/reserveQuote \+=|reserveToken \+=/.test(skimBody),
+    "and it does NOT fold the surplus into the reserves, which would move the price"
+  );
+  check(
+    /claimable\[treasury\] \+= surplusQuote;/.test(skimBody) &&
+      /claimableToken\[treasury\] \+= surplusToken;/.test(skimBody),
+    "both legs are PULL, not a push to an address this contract cannot verify"
+  );
+  check(
+    /function claimTokens\(\) external nonReentrant/.test(poolSrc),
+    "and the token side is actually withdrawable (claimTokens)"
+  );
+  // The totals have to move with every credit and debit or they stop being
+  // totals — and skim's subtraction is only honest while they are.
+  check(
+    (poolSrc.match(/totalClaimable \+=/g) ?? []).length >= 3 &&
+      /totalClaimable -= amount;/.test(poolSrc),
+    "totalClaimable is maintained on every credit AND on claim()"
+  );
+  check(
+    /function removeLiquidity\(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut\)/.test(poolSrc) &&
+      /if \(quoteOut < minQuoteOut \|\| tokensOut < minTokensOut\) revert SlippageExceeded\(\);/.test(poolSrc),
+    "removeLiquidity carries min_sol_out / min_token_out, which the Rust has and the port did not"
+  );
+  const dexRs = strip(read("programs/sigma-dex/src/lib.rs"));
+  check(
+    /require!\(sol_out >= min_sol_out && token_out >= min_token_out, DexError::SlippageExceeded\);/.test(dexRs),
+    "and the Rust still enforces both, so this is parity rather than invention"
+  );
+}
+
 console.log("\n── C4. The redirect survives graduation ──");
 check(
   /ISigmaPool\(pool\)\.seed\(lpQuote, lpTokens, m\.bigRed == address\(0\) \? m\.creator : m\.bigRed\)/.test(

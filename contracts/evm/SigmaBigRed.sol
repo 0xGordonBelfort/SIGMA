@@ -18,7 +18,9 @@ interface ISigmaPoolFull {
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
     function addLiquidity(uint256 tokensIn, uint256 minShares) external payable returns (uint256);
     function quoteAddLiquidity(uint256 quoteIn, uint256 tokensIn) external view returns (uint256);
-    function removeLiquidity(uint256 shareAmount) external returns (uint256, uint256);
+    function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut)
+        external
+        returns (uint256, uint256);
     function shares(address who) external view returns (uint256);
 }
 
@@ -459,11 +461,19 @@ contract SigmaBigRed {
     /// Unlike the POOL's own seed shares, these are ordinary LP shares the vault
     /// bought with the creator's fee stream, so redeeming them is returning the
     /// creator's capital, not unlocking the launch's liquidity.
-    function removeLiquidityToCreator(uint256 shareAmount) external nonReentrant onlyCreator {
+    /// @param minQuoteOut  Floors on the redeemed pair, passed straight through
+    /// @param minTokensOut to the pool. Creator-only, so the creator chooses
+    ///        them — unlike the AUTO fire path, where an anonymous caller
+    ///        must not be trusted with a floor and it is derived instead.
+    function removeLiquidityToCreator(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut)
+        external
+        nonReentrant
+        onlyCreator
+    {
         address p = pool;
         if (p == address(0)) revert NoPool();
         if (shareAmount == 0) revert NothingToClaim();
-        (uint256 quoteOut, uint256 tokensOut) = ISigmaPoolFull(p).removeLiquidity(shareAmount);
+        (uint256 quoteOut, uint256 tokensOut) = ISigmaPoolFull(p).removeLiquidity(shareAmount, minQuoteOut, minTokensOut);
         if (tokensOut > 0 && !IERC20(token).transfer(creator, tokensOut)) revert TransferFailed();
         if (quoteOut > 0) {
             (bool ok,) = payable(creator).call{value: quoteOut}("");
