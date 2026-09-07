@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+// Phase 7 gate — no raw native unit reaches the eye on any surface this branch
+// added, and the create-screen promise stays true.
+//
+// ── WHY A SCRIPT AND NOT A CODE REVIEW ──
+// The USD rule has been broken three times in this repo's history by code that
+// looked fine in review: a hardcoded "~$0.01" network fee, a portfolio row
+// rendering "-7.6 ◎" through a flag-independent path, and a create screen
+// promising that network costs were included when nothing added them. Each was
+// found by an audit long after it shipped. A grep that runs on every commit is
+// worth more than another careful reading.
+//
+// Usage: node scripts/verify-usd-surfaces.mjs
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
+
+let failures = 0;
+const check = (ok, msg, detail) => {
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
+};
+
+/** Strip comments so a WARNING about native units is not mistaken for one.
+ *
+ *  Line comments are stripped wherever they START, not only at the beginning of
+ *  a line — JSX puts them mid-expression (`? // WAS: …`), and a line-anchored
+ *  version silently missed exactly those. The `[^:]` guard keeps `https://`
+ *  intact, which is the one place a bare `//` legitimately appears inside a
+ *  string in these files. */
+const stripComments = (src) =>
+  src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
+// Surfaces this branch added or changed that a user can actually see.
+const USER_FACING = [
+  "src/components/collections/CreateCollectionModal.tsx",
+  "src/components/launchpad/LaunchCreateInline.tsx",
+  "src/app/api/treasury/summary/route.ts",
+  "src/app/api/launchpad/chains/route.ts",
+  "src/app/api/mint/chains/route.ts",
+];
+
+console.log("\n── 1. No raw native AMOUNT is rendered ──");
+// Formatters that turn wei/lamports into a human number. If one of these is
+// called in a component, something native is about to be displayed.
+const FORMATTERS = /\b(formatEther|formatUnits|parseEther|parseUnits|lamportsToSol|formatSol)\s*\(/;
+for (const f of USER_FACING) {
+  const src = stripComments(read(f));
+  check(!FORMATTERS.test(src), `${f}: no native formatter called`, src.match(FORMATTERS)?.[0]);
+}
+
+console.log("\n── 2. No native ticker or glyph in rendered strings ──");
+// A chain NAME in a picker is allowed — that is the user choosing where their
+// contract lives. A native ticker in a PRICE is not. These patterns target the
+// second: a symbol adjacent to a number or interpolation.
+const TICKER_IN_VALUE = /\$\{[^}]*\}\s*(ETH|SOL|BNB|HYPE|wei|gwei|lamports)\b|\b\d+(\.\d+)?\s*(ETH|SOL|BNB|HYPE)\b|◎|Ξ/;
+for (const f of USER_FACING) {
+  const src = stripComments(read(f));
+  const hit = src.match(TICKER_IN_VALUE);
+  check(!hit, `${f}: no native ticker beside a value`, hit ? `matched: ${hit[0]}` : undefined);
+}
+
+console.log("\n── 3. The create-screen gas promise stays honest ──");
+// Comments are stripped FIRST. The modal deliberately documents the removed
+// claim ("WAS: Network costs are included…") so the next person does not
+// reintroduce it; that note is the opposite of a regression, and a check that
+// flagged it would train people to delete the explanation.
+const modal = stripComments(read("src/components/collections/CreateCollectionModal.tsx"));
+check(
+  !/Network costs are included/.test(modal),
+  "the removed claim has not come back in rendered copy"
+);
+check(
+  /Minters pay their own network fee/.test(modal),
+  "it still says who actually pays the network fee"
+);
+
+console.log("\n── 4. Treasury figures cross the wire as dollars ──");
+const treasuryRoute = read("src/app/api/treasury/summary/route.ts");
+check(
+  /\$\$\{|`\$\$\{|\$\{\(Number\(micro\)/.test(treasuryRoute) || /toFixed\(2\)/.test(treasuryRoute),
+  "the route formats dollars server-side rather than shipping micro-USD"
+);
+check(
+  !/lamports|wei\b/.test(stripComments(treasuryRoute)),
+  "no native unit name appears in the response shape"
+);
+
+console.log("\n── 5. Unpriceable is NULL, never zero ──");
+const report = stripComments(read("src/lib/treasury/report.ts"));
+check(
+  /unclaimedMicroUsd:\s*null/.test(report),
+  "a leg that cannot be priced is null"
+);
+check(
+  /degraded\s*\?\s*null/.test(report),
+  "a partial total is withheld rather than presented as a total"
+);
+check(
+  !/unclaimedMicroUsd:\s*0n/.test(report),
+  "no failure path substitutes 0 for an unknown balance"
+);
+
+console.log("\n── 6. Deploy tooling takes USD, derives the native amount ──");
+for (const f of ["scripts/evm/deploy-nft-collection.ts", "scripts/evm/deploy-launchpad.ts"]) {
+  const src = read(f);
+  check(/--eth-usd/.test(src), `${f}: requires an explicit USD rate`);
+  // Comments stripped for the same reason as above: the NFT script's header
+  // says "`--price-eth` does not exist", which is documentation of the rule,
+  // not a violation of it. What matters is that no arg() call reads one.
+  check(
+    !/arg\(\s*["']price-eth["']\s*\)/.test(stripComments(src)),
+    `${f}: offers no way to type a native price`
+  );
+}
+
+console.log(
+  failures === 0
+    ? "\nUSD rule holds on every surface this branch touched.\n"
+    : `\n${failures} check(s) FAILED.\n`
+);
+process.exit(failures === 0 ? 0 : 1);

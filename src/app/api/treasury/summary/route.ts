@@ -1,0 +1,38 @@
+import { NextResponse } from "next/server";
+
+import { requireUser } from "@/lib/auth";
+import { treasuryReport } from "@/lib/treasury/report";
+
+/**
+ * GET /api/treasury/summary — Sigma's earnings across both chains, in USD.
+ *
+ * Authenticated: this is revenue, not public data.
+ *
+ * Every figure crosses the wire as a DOLLAR STRING, never micro-USD and never a
+ * native unit. A client that received lamports or wei would have to convert,
+ * and the first place someone forgets is the first place a raw native figure
+ * reaches the eye. `null` means "could not be priced" and must render as an
+ * em-dash, never as $0.00 — see the fail-closed note in the report module.
+ */
+export const dynamic = "force-dynamic";
+
+const usd = (micro: bigint | null): string | null =>
+  micro === null ? null : `$${(Number(micro) / 1_000_000).toFixed(2)}`;
+
+export async function GET() {
+  await requireUser();
+  const r = await treasuryReport();
+  return NextResponse.json(
+    {
+      booked: usd(r.bookedMicroUsd),
+      total: usd(r.totalMicroUsd),
+      degraded: r.degraded,
+      legs: r.legs.map((l) => ({
+        chain: l.chain,
+        unclaimed: usd(l.unclaimedMicroUsd),
+        reason: l.reason ?? null,
+      })),
+    },
+    { headers: { "cache-control": "no-store" } }
+  );
+}

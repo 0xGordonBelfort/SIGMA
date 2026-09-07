@@ -50,7 +50,9 @@
     "verify:robinhood-nft": "NODE_OPTIONS=--conditions=react-server tsx scripts/verify-robinhood-nft.ts",
     "deploy:evm:pool": "tsx scripts/evm/deploy-pool.ts",
     "verify:fork-parity": "node scripts/verify-fork-parity.mjs",
-    "harness:evm": "node scripts/evm/harness-fee-split.mjs"
+    "harness:evm": "node scripts/evm/harness-fee-split.mjs",
+    "verify:usd-surfaces": "node scripts/verify-usd-surfaces.mjs",
+    "verify:all": "npm run verify:fees && npm run verify:fork-parity && npm run verify:robinhood-nft && npm run verify:usd-surfaces && npm run verify:curve-parity && npm run harness:evm"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
