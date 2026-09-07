@@ -49,7 +49,8 @@
     "deploy:evm:nft": "tsx scripts/evm/deploy-nft-collection.ts",
     "verify:robinhood-nft": "NODE_OPTIONS=--conditions=react-server tsx scripts/verify-robinhood-nft.ts",
     "deploy:evm:pool": "tsx scripts/evm/deploy-pool.ts",
-    "verify:fork-parity": "node scripts/verify-fork-parity.mjs"
+    "verify:fork-parity": "node scripts/verify-fork-parity.mjs",
+    "harness:evm": "node scripts/evm/harness-fee-split.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -102,6 +103,10 @@
   },
   "devDependencies": {
     "@coral-xyz/anchor": "^0.31.1",
+    "@ethereumjs/common": "^4.4.0",
+    "@ethereumjs/tx": "^5.4.0",
+    "@ethereumjs/util": "^9.1.0",
+    "@ethereumjs/vm": "^8.1.1",
     "@metaplex-foundation/mpl-bubblegum": "^5.0.2",
     "@metaplex-foundation/mpl-core": "^1.10.0",
     "@metaplex-foundation/umi": "^1.5.1",

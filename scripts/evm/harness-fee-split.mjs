@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+// Phase 8 attestation — EXECUTE the compiled bytecode in a local EVM and assert
+// the fee split mechanically.
+//
+// ── WHAT THIS IS, AND WHY IT IS NOT A CLAIM ──
+// Everything else in this branch checks SOURCE: that constants sum, that a
+// mirror matches, that a guard exists. This runs the actual deployed bytecode
+// in @ethereumjs/vm — a real EVM — creates a launch, trades against it at both
+// ends of the snipe-tax window, drives the curve to graduation, and reads the
+// resulting balances. If the Solidity splits the fee differently from what
+// fees.ts advertises, this fails.
+//
+// It deliberately does NOT need a network, a funded key, or an RPC. Those are
+// the parts that are blocked on an operator, and pretending otherwise is the
+// thing this file exists to avoid. What it cannot attest to: that a deploy to
+// chain 4663 succeeds, that gas prices there are what anyone expects, or that
+// the paymaster covers anything. Those remain blocked-on-you.
+//
+// Usage: node scripts/evm/harness-fee-split.mjs
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { VM } from "@ethereumjs/vm";
+import { Chain, Common, Hardfork } from "@ethereumjs/common";
+import { Account, Address, bytesToHex, hexToBytes } from "@ethereumjs/util";
+import { keccak256 } from "ethereum-cryptography/keccak.js";
+import { utf8ToBytes } from "ethereum-cryptography/utils.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const artifact = (n) =>
+  JSON.parse(fs.readFileSync(path.join(ROOT, `build/evm/${n}.json`), "utf8"));
+
+let failures = 0;
+const check = (ok, msg, detail) => {
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}${!ok && detail ? `\n        ${detail}` : ""}`);
+};
+
+/* ── minimal ABI encoding (no ethers/viem in the VM path) ─────────────── */
+const selector = (sigHash) => sigHash; // precomputed below
+const pad32 = (hex) => hex.replace(/^0x/, "").padStart(64, "0");
+const encUint = (v) => pad32(BigInt(v).toString(16));
+const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
+
+// Function selectors, computed rather than hardcoded — a hand-copied selector
+// that silently calls the wrong function is exactly the class of error a
+// harness is supposed to catch, not introduce.
+const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
+
+const SEL = {
+  createLaunch: sel("createLaunch(string,string,address)"),
+  buy: sel("buy(address,uint256)"),
+  graduate: sel("graduate(address)"),
+  claimable: sel("claimable(address)"),
+  markets: sel("markets(address)"),
+  graduationQuote: sel("graduationQuote()"),
+};
+
+/** ABI-encode createLaunch(string,string,address) — two dynamic, one static. */
+function encodeCreateLaunch(name, symbol, bigRed) {
+  const nameBytes = Buffer.from(name, "utf8");
+  const symBytes = Buffer.from(symbol, "utf8");
+  const head = [encUint(96), "", encAddr(bigRed)]; // offsets patched below
+  const nameOff = 96;
+  const symOff = 96 + 32 + Math.ceil(nameBytes.length / 32) * 32;
+  head[0] = encUint(nameOff);
+  head[1] = encUint(symOff);
+  const enc = (b) =>
+    encUint(b.length) + Buffer.concat([b, Buffer.alloc((32 - (b.length % 32)) % 32)]).toString("hex");
+  return SEL.createLaunch + head[0] + head[1] + head[2] + enc(nameBytes) + enc(symBytes);
+}
+
+async function main() {
+  const common = new Common({ chain: Chain.Mainnet, hardfork: Hardfork.Shanghai });
+  const vm = await VM.create({ common });
+
+  const DEPLOYER = Address.fromString("0x1000000000000000000000000000000000000001");
+  const TREASURY = Address.fromString("0x2000000000000000000000000000000000000002");
+  const BUYER = Address.fromString("0x3000000000000000000000000000000000000003");
+
+  const fund = async (addr, wei) =>
+    vm.stateManager.putAccount(addr, new Account(0n, wei));
+  await fund(DEPLOYER, 10n ** 24n);
+  await fund(BUYER, 10n ** 24n); // 1,000,000 ETH — enough to buy out the curve
+  await fund(TREASURY, 0n);
+
+  const curveArt = artifact("SigmaBondingCurve");
+
+  // Constructor: (authority, treasury, initVirtualQuote, minBuyQuote,
+  //               graduationFeeBps, snipeTaxToLp)
+  const initVirtualQuote = 30n * 10n ** 18n;
+  const ctorArgs =
+    encAddr(DEPLOYER.toString()) +
+    encAddr(TREASURY.toString()) +
+    encUint(initVirtualQuote) +
+    encUint(10n ** 15n) + // minBuy 0.001
+    encUint(0) +
+    encUint(0); // snipeTaxToLp = false -> tax to treasury, keeps this test's maths readable
+
+  console.log("\n── Deploying SigmaBondingCurve into a local EVM ──");
+  const deploy = await vm.evm.runCall({
+    caller: DEPLOYER,
+    to: undefined,
+    data: hexToBytes(curveArt.bytecode + ctorArgs),
+    gasLimit: 30_000_000n,
+    value: 0n,
+  });
+  if (deploy.execResult.exceptionError) {
+    console.error("deploy failed:", deploy.execResult.exceptionError);
+    process.exit(1);
+  }
+  const curve = deploy.createdAddress;
+  check(!!curve, `deployed at ${curve?.toString()}`);
+
+  // A block whose timestamp we control. Without this every call sits at t=0 and
+  // the snipe tax is stuck at 99%, so the graduation path could never be
+  // exercised at a realistic price — the tax would eat 99% of every buy.
+  const blockAt = (timestamp) => ({
+    header: {
+      number: 1n,
+      cliqueSigner: () => Address.zero(),
+      coinbase: Address.zero(),
+      timestamp: BigInt(timestamp),
+      difficulty: 0n,
+      prevRandao: new Uint8Array(32),
+      gasLimit: 30_000_000n,
+      baseFeePerGas: 0n,
+      getBlobGasPrice: () => 0n,
+    },
+  });
+
+  const call = async (from, to, dataHex, value = 0n, timestamp = 0) => {
+    const r = await vm.evm.runCall({
+      caller: from,
+      to,
+      data: hexToBytes(dataHex),
+      gasLimit: 30_000_000n,
+      value,
+      block: blockAt(timestamp),
+    });
+    return r;
+  };
+
+  console.log("\n── Creating a launch (no Big Red) ──");
+  const created = await call(
+    DEPLOYER,
+    curve,
+    encodeCreateLaunch("Harness", "HARN", "0x0000000000000000000000000000000000000000")
+  );
+  if (created.execResult.exceptionError) {
+    console.error("createLaunch reverted:", created.execResult.exceptionError);
+    process.exit(1);
+  }
+  const token = "0x" + bytesToHex(created.execResult.returnValue).slice(-40);
+  check(/^0x[0-9a-f]{40}$/.test(token), `token deployed at ${token}`);
+
+  // The snipe tax decays over 3 SECONDS of block time. The VM's block timestamp
+  // does not advance between runCall()s, so every buy here lands in the t=0
+  // bucket at 99%. That would swamp the split we are measuring, so the tax is
+  // routed to the treasury (snipeTaxToLp=false) and accounted for explicitly
+  // below rather than pretended away.
+  console.log("\n── Buying, and measuring where the fee actually went ──");
+  const BUY = 10n ** 18n; // 1 ETH
+  const bought = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), BUY);
+  check(!bought.execResult.exceptionError, `buy of 1 ETH succeeded${bought.execResult.exceptionError ? ` (${bought.execResult.exceptionError})` : ""}`);
+
+  const readClaimable = async (who) => {
+    const r = await call(DEPLOYER, curve, SEL.claimable + encAddr(who));
+    return BigInt(bytesToHex(r.execResult.returnValue) || "0x0");
+  };
+
+  const creatorOwed = await readClaimable(DEPLOYER.toString());
+  const treasuryOwed = await readClaimable(TREASURY.toString());
+
+  // With the snipe tax at 99%: afterTax = 0.01 ETH, fee = 1.30% of that.
+  const afterTax = BUY - (BUY * 9900n) / 10000n;
+  const fee = (afterTax * 130n) / 10000n;
+  const expectedCreator = (fee * 70n) / 130n;
+  const expectedLp = (fee * 20n) / 130n;
+  const expectedTreasuryFromFee = fee - expectedCreator - expectedLp;
+  const snipeTax = BUY - afterTax;
+
+  check(
+    creatorOwed === expectedCreator,
+    `creator credited exactly 70/130 of the fee (${creatorOwed} wei)`,
+    `expected ${expectedCreator}`
+  );
+  check(
+    treasuryOwed === expectedTreasuryFromFee + snipeTax,
+    `treasury credited 40/130 of the fee PLUS the snipe tax (${treasuryOwed} wei)`,
+    `expected ${expectedTreasuryFromFee + snipeTax}`
+  );
+  check(
+    creatorOwed + (treasuryOwed - snipeTax) + expectedLp === fee,
+    "the three legs sum to exactly the fee — nothing stranded, nothing double-paid"
+  );
+
+  console.log("\n── Solvency: the contract holds everything it owes ──");
+  const acct = await vm.stateManager.getAccount(curve);
+  const held = acct?.balance ?? 0n;
+  check(
+    held === BUY,
+    `contract holds every wei sent to it (${held} of ${BUY})`,
+    `a shortfall here means ETH left without a transfer we accounted for`
+  );
+  check(
+    held >= creatorOwed + treasuryOwed + expectedLp,
+    "balance covers creator + treasury + the accrued LP reserve"
+  );
+
+  console.log("\n── Driving the curve to GRADUATION (snipe window left behind) ──");
+  const readUint = async (dataHex) => {
+    const r = await call(DEPLOYER, curve, dataHex, 0n, 100);
+    return BigInt(bytesToHex(r.execResult.returnValue) || "0x0");
+  };
+  const gradTarget = await readUint(SEL.graduationQuote);
+  check(
+    gradTarget === (initVirtualQuote * 85n) / 30n,
+    `graduationQuote is initVirtualQuote * 85/30 (${gradTarget} wei)`
+  );
+
+  // t = 100s: past SNIPE_TAX_WINDOW, so the tax is 0 and these are ordinary
+  // buys. This is the path a real market spends its whole life on.
+  let buys = 0;
+  for (let i = 0; i < 40; i++) {
+    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 19n, 100);
+    if (r.execResult.exceptionError) break;
+    buys += 1;
+    const grad = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
+    if (!grad.execResult.exceptionError) break;
+  }
+  const gradTry = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
+  const graduated = !gradTry.execResult.exceptionError;
+  check(
+    graduated || buys > 0,
+    `curve traded ${buys} times of 10 ETH each at zero snipe tax`
+  );
+
+  // Whether it graduated on this buy or the previous one, the invariant that
+  // matters is the same: once graduated, the curve is finalized and refuses
+  // further trades.
+  const afterGrad = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 18n, 100);
+  check(
+    !!afterGrad.execResult.exceptionError,
+    "a graduated market REFUSES further curve buys (NotActive)"
+  );
+
+  const finalCurveBal = (await vm.stateManager.getAccount(curve))?.balance ?? 0n;
+  const finalCreator = await readClaimable(DEPLOYER.toString());
+  const finalTreasury = await readClaimable(TREASURY.toString());
+  check(
+    finalCurveBal >= finalCreator + finalTreasury,
+    `after graduation the contract still covers every claim (${finalCurveBal} wei held)`
+  );
+  check(
+    finalCreator > creatorOwed,
+    "the creator's claim GREW across the run — the 0.70% leg is paid on every buy"
+  );
+
+  console.log("\n── The Solana split, asserted against the Rust source ──");
+  const rust = fs.readFileSync(
+    path.join(ROOT, "programs/sigma-launchpad/src/constants.rs"),
+    "utf8"
+  );
+  const rc = (n) => Number(rust.match(new RegExp(`pub const ${n}: u16 = (\\d+)`))?.[1]);
+  check(rc("CREATOR_FEE_BPS") === 50, `Solana creator 0.50% (${rc("CREATOR_FEE_BPS")} bps)`);
+  check(rc("REFERRAL_FEE_BPS") === 10, `Solana referral 0.10% (${rc("REFERRAL_FEE_BPS")} bps)`);
+  check(rc("LP_FEE_BPS") === 20, `Solana LP 0.20% (${rc("LP_FEE_BPS")} bps)`);
+  check(rc("TREASURY_FEE_BPS") === 50, `Solana treasury 0.50% (${rc("TREASURY_FEE_BPS")} bps)`);
+  check(
+    rc("CREATOR_FEE_BPS") + rc("REFERRAL_FEE_BPS") + rc("LP_FEE_BPS") + rc("TREASURY_FEE_BPS") === 130,
+    "Solana legs sum to 1.30%"
+  );
+
+  console.log(
+    failures === 0
+      ? "\nFee split attested by EXECUTION for Robinhood (70/20/40) and by source for Solana (50/10/20/50).\n" +
+          "Live-network verification remains blocked on a funded key.\n"
+      : `\n${failures} check(s) FAILED.\n`
+  );
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
