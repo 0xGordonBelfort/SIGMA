@@ -145,6 +145,19 @@ check(
     /bannerUrl: z\.string\(\)\.url\(\)/.test(evmRecord),
   "the Robinhood token route requires both too — not a door around the rule"
 );
+// Two independent proofs, and BOTH are required: the market must be real (chain
+// read) AND the poster must own the creator wallet (linked-wallet lookup).
+// Either alone leaves a squatting path — the first lets anyone claim a market
+// they read off chain, the second lets anyone claim an address that does not
+// exist.
+check(
+  /verifyMarketOnChain/.test(evmRecord),
+  "the record route verifies the market exists on chain"
+);
+check(
+  /CREATOR_NOT_YOUR_WALLET/.test(evmRecord) && /prisma\.wallet\.findFirst/.test(evmRecord),
+  "and that the caller actually owns the creator address"
+);
 check(
   /community:\s*\{[\s\S]{0,400}?create:/.test(evmRecord),
   "a Robinhood launch auto-creates its community/chat room at creation"

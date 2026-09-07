@@ -137,6 +137,28 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: verified.error }, { status: 400 });
   }
 
+  // ── AND PROVE THE CALLER OWNS THAT WALLET ──
+  // The chain check above proves the MARKET is real and who created it. It does
+  // NOT prove the person POSTing is that creator — anyone authenticated could
+  // read a market off chain and claim its listing, name, art and community room.
+  //
+  // The proof is the user's own linked wallets: `creatorAddress` must be one of
+  // them. That needs no new signing bridge and is stronger than a signed
+  // message, because linking a wallet already required proving control of it.
+  // Addresses are stored LOWERCASE on EVM (canonicalAddress), which is why the
+  // comparison is against the lowercased value.
+  const ownsWallet = await prisma.wallet.findFirst({
+    where: {
+      userId: user.id,
+      address: creatorAddress,
+      caip2: CHAINS.robinhood.caip2,
+    },
+    select: { id: true },
+  });
+  if (!ownsWallet) {
+    return NextResponse.json({ error: "CREATOR_NOT_YOUR_WALLET" }, { status: 403 });
+  }
+
   const existing = await prisma.tokenLaunch.findFirst({
     where: { contractAddress },
     select: { id: true },
