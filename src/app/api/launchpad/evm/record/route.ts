@@ -35,6 +35,12 @@ const Body = z.object({
   ticker: z.string().min(1).max(16),
   tagline: z.string().max(140).optional().default(""),
   description: z.string().max(4000).optional().default(""),
+  // REQUIRED, matching the Solana path and the collections rule. A launch
+  // without a main graphic and a banner has no profile page to link, and the
+  // Robinhood path must not be the door around a requirement every other create
+  // flow enforces.
+  imageUrl: z.string().url().max(600),
+  bannerUrl: z.string().url().max(600),
 });
 
 export async function POST(req: Request) {
@@ -78,8 +84,22 @@ export async function POST(req: Request) {
       // `tagline` is NOT NULL on the model; `description` is nullable.
       tagline: body.tagline,
       description: body.description || null,
+      imageUrl: body.imageUrl,
+      bannerUrl: body.bannerUrl,
       status: "LIVE",
       kind: "FAIR_LAUNCH",
+      // Every launch gets its community/chat room at creation, exactly as the
+      // Solana path does via its own nested create. Doing it here rather than
+      // in a follow-up write means there is no window in which a launch exists
+      // with no room — and no second code path that could be skipped.
+      //
+      // gateMint is the market's own identity on this chain (the contract
+      // address), mirroring Solana where it is the mint.
+      community: {
+        // minHoldRaw is BigInt: 0n means "any holder", not "ungated" — the gate
+        // reads it as at least one base unit. Same default the Solana path uses.
+        create: { gateMint: contractAddress, minHoldRaw: 0n },
+      },
     },
     select: { id: true },
   });

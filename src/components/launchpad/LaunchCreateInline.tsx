@@ -556,6 +556,23 @@ export function LaunchCreateInline({
     // imports @solana/web3.js and grinds a base58 mint ending in "sigma").
     if (launchChain === "robinhood") {
       try {
+        // Upload the art FIRST. The record route requires both URLs, and a
+        // market that is already on chain with no profile page to link is the
+        // one outcome worth an extra round trip to avoid.
+        setEvmStep("Uploading your artwork…");
+        const uploadOne = async (file: File | null, what: string): Promise<string> => {
+          if (!file) throw new Error(`A ${what} is required.`);
+          const form = new FormData();
+          form.append("file", file);
+          const r = await fetch("/api/launchpad/upload", { method: "POST", body: form });
+          if (!r.ok) throw new Error(`${what} upload failed.`);
+          const j = (await r.json()) as { publicUrl?: string };
+          if (!j.publicUrl) throw new Error(`${what} upload returned no URL.`);
+          return j.publicUrl;
+        };
+        const uploadedImageUrl = await uploadOne(mediaFile, "main graphic");
+        const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
+
         setEvmStep("Deploying your market on Robinhood…");
         const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase());
         setEvmStep("Recording your launch…");
@@ -572,6 +589,8 @@ export function LaunchCreateInline({
             ticker: ticker.toUpperCase(),
             tagline: tagline.trim(),
             description: description.trim(),
+            imageUrl: uploadedImageUrl,
+            bannerUrl: uploadedBannerUrl,
           }),
         });
         if (!saved.ok) {

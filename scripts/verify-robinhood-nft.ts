@@ -133,9 +133,34 @@ check(
   "the client gates step 1 on both as well"
 );
 
+console.log("\n── 7. TOKEN launches require the same profile art, on BOTH chains ──");
+const metaSrc = read("src/app/api/launchpad/metadata/route.ts");
+check(
+  /imageUrl is required/.test(metaSrc) && /bannerUrl is required/.test(metaSrc),
+  "the Solana token route rejects a launch with no graphic or no banner"
+);
+const evmRecord = read("src/app/api/launchpad/evm/record/route.ts");
+check(
+  /imageUrl: z\.string\(\)\.url\(\)/.test(evmRecord) &&
+    /bannerUrl: z\.string\(\)\.url\(\)/.test(evmRecord),
+  "the Robinhood token route requires both too — not a door around the rule"
+);
+check(
+  /community:\s*\{[\s\S]{0,400}?create:/.test(evmRecord),
+  "a Robinhood launch auto-creates its community/chat room at creation"
+);
+check(
+  /community:\s*\{[\s\S]{0,200}?upsert:/.test(metaSrc),
+  "a Solana launch does the same"
+);
+check(
+  /launchOpensAt/.test(metaSrc),
+  "the 24-hour go-live timer is stored on the launch row"
+);
+
 console.log(
   failures === 0
-    ? "\nRobinhood NFT path: all structural checks passed.\n"
+    ? "\nRobinhood NFT + token create path: all structural checks passed.\n"
     : `\n${failures} check(s) FAILED.\n`
 );
 process.exit(failures === 0 ? 0 : 1);

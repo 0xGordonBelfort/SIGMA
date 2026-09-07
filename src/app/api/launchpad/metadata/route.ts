@@ -216,6 +216,15 @@ export async function POST(req: Request) {
       issues.push(`${field} must be a valid URL`);
     }
   }
+  // ── BOTH IMAGES ARE REQUIRED, matching the collections rule ──
+  // Every launch ships with a profile page, and a page with no main graphic and
+  // no banner is not a profile — it is a blank. POST /api/collections has
+  // enforced this for NFT collections since it existed (bannerUrl and avatarUrl
+  // are non-optional there); tokens were the gap. Enforced on the SERVER, not
+  // only in the form, because a client-side requirement is a suggestion.
+  if (!body.imageUrl) issues.push("imageUrl is required — every launch needs a main graphic");
+  if (!body.bannerUrl) issues.push("bannerUrl is required — every launch needs a banner");
+
   // Media-type discriminators, when present, must be one of the known kinds.
   for (const [field, v] of [
     ["imageMediaType", body.imageMediaType],
