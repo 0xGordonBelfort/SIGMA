@@ -59,6 +59,10 @@
     {
       "path": "/api/collections/cron/render",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/launchpad/evm/cron/sync",
+      "schedule": "*/5 * * * *"
     }
   ]
 }
