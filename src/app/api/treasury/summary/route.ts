@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { isAdminUser } from "@/lib/admin";
 import { getCurrentUser } from "@/lib/auth";
 import { treasuryReport } from "@/lib/treasury/report";
 
@@ -23,8 +24,12 @@ export async function GET() {
   // ⚠️ ADMIN ONLY. This is Sigma's revenue across both chains. requireUser()
   // would have exposed it to every signed-in account — the endpoint answers
   // "how much has the platform earned", which is not a user's data.
+  // isAdminUser(), not `user.isAdmin` — the shared helper also honours
+  // FOUNDER_EMAIL, which every other admin surface respects. Hand-rolling the
+  // check locked the founder out of the one endpoint that reports their own
+  // platform's revenue.
   const user = await getCurrentUser();
-  if (!user?.isAdmin) {
+  if (!isAdminUser(user)) {
     // 404, not 403: an unauthorised caller should not learn the route exists.
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
@@ -41,6 +46,8 @@ export async function GET() {
         // because it is a real, different state — not spendable, but earned.
         held: usd(l.heldMicroUsd),
         heldMarketsScanned: l.heldMarketsScanned,
+        // Surfaced so a dashboard can say "at least $X" rather than "$X".
+        heldTruncated: l.heldTruncated,
         reason: l.reason ?? null,
       })),
     },

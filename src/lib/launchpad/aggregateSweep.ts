@@ -70,7 +70,12 @@ export async function runAggregateSweep(
   }
 
   const launches = await prisma.tokenLaunch.findMany({
-    where: { status: { in: ["LIVE", "GRADUATED"] } },
+    // ⚠️ SOLANA ONLY. This sweep prices from Solana Market/pool accounts and
+    // sums the Solana trade tapes. Without the filter it also walked Robinhood
+    // rows, found no Solana state and no tape, and NULLED the price and market
+    // cap the EVM indexer had just written — two writers, one column, opposite
+    // answers, last one wins. /api/launchpad/evm/cron/sync owns chain 4663.
+    where: { status: { in: ["LIVE", "GRADUATED"] }, chain: "solana" },
     select: {
       id: true,
       mint: true,

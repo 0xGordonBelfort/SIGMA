@@ -2699,6 +2699,10 @@ model TokenLaunch {
   /// already identifies the market. A CHECK ties the two together so a row
   /// cannot claim one chain and carry the other's identifier.
   contractAddress String?
+  /// The AMM pool seeded at graduation, on EVM. NULL until migrate() runs.
+  /// Needed because the curve's virtual reserves FREEZE at graduation, so a
+  /// graduated market can only be priced from its pool.
+  poolAddress     String?
 
   // ── Identity (off-chain ↔ on-chain bridge) ──
   // Solana mint pubkey. Guaranteed to end with "sigma". Unique.

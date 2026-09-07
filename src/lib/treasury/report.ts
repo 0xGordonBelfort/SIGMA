@@ -56,6 +56,10 @@ export type TreasuryLeg = {
   heldMicroUsd: bigint | null;
   /** How many markets were summed for `heldMicroUsd`. A bound, stated. */
   heldMarketsScanned: number;
+  /** True when the scan hit its limit, so more markets hold fees than this
+   *  figure includes. A silent truncation is an under-report with a precise
+   *  number attached. */
+  heldTruncated: boolean;
   /** Why a figure is null. Present only when one is. */
   reason?: string;
 };
@@ -147,16 +151,16 @@ async function evmUnclaimedWei(treasury: `0x${string}`): Promise<bigint | null> 
  * visible rather than silent — the same discipline as the indexer's block
  * window. Returns null on any read failure, never 0.
  */
-async function evmHeldWei(): Promise<{ wei: bigint | null; scanned: number }> {
+async function evmHeldWei(): Promise<{ wei: bigint | null; scanned: number; truncated: boolean }> {
   const curve = launchpadAddress();
-  if (!curve) return { wei: null, scanned: 0 };
+  if (!curve) return { wei: null, scanned: 0, truncated: false };
+  try {
   const rows = await prisma.tokenLaunch.findMany({
     where: { chain: "robinhood", contractAddress: { not: null }, status: { not: "GRADUATED" } },
     select: { contractAddress: true },
     take: HELD_SCAN_LIMIT,
   });
-  if (rows.length === 0) return { wei: 0n, scanned: 0 };
-  try {
+  if (rows.length === 0) return { wei: 0n, scanned: 0, truncated: false };
     const { createPublicClient, http } = await import("viem");
     const client = createPublicClient({ chain: robinhoodChain, transport: http() });
     let total = 0n;
@@ -169,26 +173,35 @@ async function evmHeldWei(): Promise<{ wei: bigint | null; scanned: number }> {
       });
       total += m[8]; // protocolFeeReserve
     }
-    return { wei: total, scanned: rows.length };
+    // `truncated` when we filled the bound exactly: there may be more markets
+    // whose held fees are NOT in this figure, and a total that cannot say so is
+    // an under-report wearing a precise number.
+    return { wei: total, scanned: rows.length, truncated: rows.length >= HELD_SCAN_LIMIT };
   } catch {
-    return { wei: null, scanned: 0 };
+    // Includes the DB read: it used to sit outside this block, so a Prisma
+    // failure 500'd the entire treasury report instead of degrading one leg.
+    return { wei: null, scanned: 0, truncated: false };
   }
 }
 
 /** Same for Solana: protocol_fee_reserve lives in each Market PDA. */
-async function solanaHeldLamports(): Promise<{ lamports: bigint | null; scanned: number }> {
+async function solanaHeldLamports(): Promise<{
+  lamports: bigint | null;
+  scanned: number;
+  truncated: boolean;
+}> {
   const rows = await prisma.tokenLaunch.findMany({
     where: { chain: "solana", status: { not: "GRADUATED" } },
     select: { mint: true },
     take: HELD_SCAN_LIMIT,
   });
-  if (rows.length === 0) return { lamports: 0n, scanned: 0 };
+  if (rows.length === 0) return { lamports: 0n, scanned: 0, truncated: false };
   try {
     const { Connection, PublicKey } = await import("@solana/web3.js");
     const { deriveSigmaMarket } = await import("@/lib/solana/programs");
     const { decodeMarketAccount } = await import("@/lib/solana/marketDecode");
     const rpc = process.env.SOLANA_MAINNET_RPC_URL ?? process.env.NEXT_PUBLIC_SOLANA_RPC_URL;
-    if (!rpc) return { lamports: null, scanned: 0 };
+    if (!rpc) return { lamports: null, scanned: 0, truncated: false };
     const conn = new Connection(rpc, "confirmed");
     const pdas = rows.map((r) => deriveSigmaMarket(new PublicKey(r.mint))[0]);
     let total = 0n;
@@ -202,9 +215,13 @@ async function solanaHeldLamports(): Promise<{ lamports: bigint | null; scanned:
       total += decoded.protocolFeeReserve;
       scanned += 1;
     }
-    return { lamports: total, scanned };
+    // NOT zero when nothing decoded. Rows existed but no Market account was
+    // readable, which is "could not measure", and reporting $0.00 for it is the
+    // same false-precision this module exists to avoid.
+    if (scanned === 0) return { lamports: null, scanned: 0, truncated: false };
+    return { lamports: total, scanned, truncated: rows.length >= HELD_SCAN_LIMIT };
   } catch {
-    return { lamports: null, scanned: 0 };
+    return { lamports: null, scanned: 0, truncated: false };
   }
 }
 
@@ -224,6 +241,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       unclaimedMicroUsd: unclaimed && unclaimed.ok ? unclaimed.microUsd : null,
       heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
       heldMarketsScanned: held.scanned,
+      heldTruncated: held.truncated,
       ...(unclaimed && unclaimed.ok && heldUsd && heldUsd.ok
         ? {}
         : { reason: "Could not read or price part of the Robinhood treasury." }),
@@ -234,6 +252,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       unclaimedMicroUsd: null,
       heldMicroUsd: null,
       heldMarketsScanned: 0,
+      heldTruncated: false,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY_EVM is not set.",
     });
   }
@@ -249,6 +268,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       unclaimedMicroUsd: null,
       heldMicroUsd: null,
       heldMarketsScanned: 0,
+      heldTruncated: false,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY is not set.",
     });
   } else {
@@ -265,6 +285,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
         unclaimedMicroUsd: priced.ok ? priced.microUsd : null,
         heldMicroUsd: heldUsd && heldUsd.ok ? heldUsd.microUsd : null,
         heldMarketsScanned: held.scanned,
+      heldTruncated: held.truncated,
         ...(priced.ok && heldUsd && heldUsd.ok ? {} : { reason: "SOL/USD rate unavailable." }),
       });
     } catch (e) {
@@ -273,6 +294,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
         unclaimedMicroUsd: null,
         heldMicroUsd: null,
         heldMarketsScanned: 0,
+      heldTruncated: false,
         reason: `Could not read the treasury balance: ${(e as Error).message}`,
       });
     }

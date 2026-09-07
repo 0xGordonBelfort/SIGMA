@@ -133,6 +133,29 @@ async function main() {
     );
   }
 
+  // Record it, or the indexer cannot price this market after graduation: the
+  // curve's virtual reserves freeze at graduation and the pool is the only live
+  // price source. Without the row the indexer reports GRADUATED_POOL_UNKNOWN
+  // and skips, which is correct but leaves the token unpriced.
+  try {
+    const { prisma } = await import("../../src/lib/prisma");
+    const updated = await prisma.tokenLaunch.updateMany({
+      where: { chain: "robinhood", contractAddress: token.toLowerCase() },
+      data: { poolAddress: pool.toLowerCase(), status: "GRADUATED" },
+    });
+    console.log(`  recorded on ${updated.count} TokenLaunch row(s)`);
+    if (updated.count === 0) {
+      console.warn(
+        `  ⚠️  No row matched contractAddress=${token.toLowerCase()}. Set poolAddress manually or the indexer will skip this market.`
+      );
+    }
+  } catch (e) {
+    console.warn(
+      `  ⚠️  Pool is live but could not be recorded: ${(e as Error).message}\n` +
+        `      Set TokenLaunch.poolAddress = ${pool.toLowerCase()} manually.`
+    );
+  }
+
   console.log(`\n✓ Pool live and seeded at ${pool}`);
   console.log(`  ${robinhoodChain.blockExplorers?.default.url}/address/${pool}\n`);
 }

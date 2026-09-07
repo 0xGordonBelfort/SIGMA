@@ -46,13 +46,20 @@ const MARKETS_ABI = [
       { name: "lpFeeReserve", type: "uint256" },
       { name: "protocolFeeReserve", type: "uint256" },
       { name: "lpReservedQuote", type: "uint256" },
-      { name: "lastActivityAt", type: "uint64" },
+      { name: "createdAt", type: "uint64" },
       { name: "bigRed", type: "address" },
       { name: "graduated", type: "bool" },
       { name: "finalized", type: "bool" },
       { name: "migrated", type: "bool" },
     ],
   },
+] as const;
+
+/** The pool's own reserves — the only correct price source after graduation. */
+const POOL_ABI = [
+  { type: "function", name: "seeded", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+  { type: "function", name: "reserveQuote", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "reserveToken", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
 ] as const;
 
 const TRADE_EVENT = {
@@ -77,15 +84,20 @@ const ONE_TOKEN = 10n ** 18n;
 /** Total supply, fixed by the curve. Market cap is price * this. */
 const TOTAL_SUPPLY_WHOLE = 1_000_000_000n;
 /**
- * Blocks of Trade history to scan for 24h volume.
+ * Blocks per getLogs call. The public 4663 endpoint refuses wide filtered
+ * ranges, so 24 hours is reached by PAGING rather than by one big call.
  *
- * Robinhood Chain is an Arbitrum Orbit L2 with sub-second blocks, so 24 hours
- * is far more than any public endpoint will serve in one filtered call. This is
- * a DELIBERATE UNDER-COUNT with a stated bound rather than a silent truncation:
- * volume24hUsd is labelled from this window, and widening it means paging, not
- * raising the number.
+ * The previous version made a single 9,000-block call — about 40 minutes on a
+ * sub-second-block L2 — and wrote the result into a column called
+ * volume24hUsd, rendered as "24h Vol". Naming the bound in a comment does not
+ * make a 40-minute figure a 24-hour one; the fix is to cover the window, not to
+ * describe the shortfall.
  */
-const VOLUME_BLOCK_WINDOW = 9_000n;
+const VOLUME_PAGE_BLOCKS = 9_000n;
+/** ~24h at Robinhood's measured ~0.98s blocks, rounded up. */
+const VOLUME_TOTAL_BLOCKS = 90_000n;
+/** Hard cap on pages, so a slow endpoint cannot hang the cron. */
+const MAX_VOLUME_PAGES = 12;
 
 export type IndexResult = {
   scanned: number;
@@ -100,7 +112,13 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
 
   const rows = await prisma.tokenLaunch.findMany({
     where: { chain: "robinhood", contractAddress: { not: null } },
-    select: { id: true, mint: true, contractAddress: true, lastPriceUsd: true },
+    select: {
+      id: true,
+      mint: true,
+      contractAddress: true,
+      poolAddress: true,
+      lastPriceUsd: true,
+    },
     orderBy: { updatedAt: "asc" },
     take: limit,
   });
@@ -110,7 +128,6 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
   const client = createPublicClient({ chain: robinhoodChain, transport: http() });
 
   const head = await client.getBlockNumber();
-  const fromBlock = head > VOLUME_BLOCK_WINDOW ? head - VOLUME_BLOCK_WINDOW : 0n;
 
   let updated = 0;
   for (const row of rows) {
@@ -126,45 +143,109 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
         skipped.push({ mint: row.mint, reason: "NOT_A_SIGMA_MARKET" });
         continue;
       }
-      const virtualQuote = m[2];
-      const virtualToken = m[3];
-      if (virtualToken === 0n) {
-        skipped.push({ mint: row.mint, reason: "ZERO_VIRTUAL_TOKEN" });
+      const graduated = m[12];
+      // ⚠️ PRICE FROM WHICHEVER VENUE IS LIVE.
+      // graduate() never touches virtualQuote/virtualToken and buy/sell revert
+      // afterwards, so those reserves FREEZE at the graduation price. Pricing a
+      // graduated market off them reports the graduation-day figure forever
+      // while the pool trades away from it — and rewrites it every cron run
+      // with a fresh timestamp, so nothing looks stale.
+      let quoteReserve: bigint;
+      let tokenReserve: bigint;
+      if (graduated && row.poolAddress) {
+        const pool = row.poolAddress as `0x${string}`;
+        const [isSeeded, rq, rt] = await Promise.all([
+          client.readContract({ address: pool, abi: POOL_ABI, functionName: "seeded" }),
+          client.readContract({ address: pool, abi: POOL_ABI, functionName: "reserveQuote" }),
+          client.readContract({ address: pool, abi: POOL_ABI, functionName: "reserveToken" }),
+        ]);
+        if (!isSeeded) {
+          skipped.push({ mint: row.mint, reason: "POOL_NOT_SEEDED" });
+          continue;
+        }
+        quoteReserve = rq;
+        tokenReserve = rt;
+      } else if (graduated) {
+        // Graduated with no pool recorded: writing the frozen curve price would
+        // be a knowingly wrong number. Skip and say why.
+        skipped.push({ mint: row.mint, reason: "GRADUATED_POOL_UNKNOWN" });
+        continue;
+      } else {
+        quoteReserve = m[2];
+        tokenReserve = m[3];
+      }
+      if (tokenReserve === 0n) {
+        skipped.push({ mint: row.mint, reason: "ZERO_TOKEN_RESERVE" });
         continue;
       }
-      // Wei of quote per ONE whole token — the curve's own spot ratio.
-      const priceWeiPerToken = (virtualQuote * ONE_TOKEN) / virtualToken;
-      const priced = await nativeToMicroUsd("ROBINHOOD", priceWeiPerToken);
+
+      // ⚠️ PRICE A MILLION TOKENS, THEN DIVIDE.
+      // nativeToMicroUsd returns integer micro-USD, so pricing ONE token floors
+      // anything under $0.000001 to zero and quantises everything else to
+      // whole micro-dollars — which quantised market cap to $1,000 steps on a
+      // 1e9 supply. Scaling the input by 1e6 first buys six more decimals,
+      // which is exactly what the Decimal(20,12) column can hold.
+      const priceWeiPerMillion = (quoteReserve * ONE_TOKEN * 1_000_000n) / tokenReserve;
+      const priced = await nativeToMicroUsd("ROBINHOOD", priceWeiPerMillion);
       if (!priced.ok) {
         // FAIL CLOSED. Leave the previous figure and its timestamp alone.
         skipped.push({ mint: row.mint, reason: "RATE_UNAVAILABLE" });
         continue;
       }
-      const priceUsd = Number(priced.microUsd) / 1_000_000;
-      const marketCapUsd = priceUsd * Number(TOTAL_SUPPLY_WHOLE);
+      const priceUsd = Number(priced.microUsd) / 1_000_000 / 1_000_000;
 
-      // 24h volume, from Trade logs in the bounded window.
-      let volumeUsd = 0;
+      // CIRCULATING, not total. Every other writer of marketCapUsd uses
+      // circulating supply (aggregateSweep uses launch.circulatingRaw), so
+      // using total here would make Robinhood tokens look ~26% larger than a
+      // Solana token at the same price and sort above them on the board.
+      // Unsold curve tokens and the not-yet-migrated LP allocation are not
+      // circulating.
+      const notCirculating = m[5] + (m[14] ? 0n : m[6]); // realTokenReserves + lpReservedTokens
+      const circulatingWhole =
+        Number((TOTAL_SUPPLY_WHOLE * ONE_TOKEN - notCirculating) / ONE_TOKEN);
+      const marketCapUsd = priceUsd * Math.max(0, circulatingWhole);
+
+      // ── 24h volume, PAGED to actually cover 24 hours ──
+      // `null` means "could not measure", which is NOT the same as zero and
+      // must never be written over a previous figure — a refused getLogs would
+      // otherwise wipe a real number to $0.00 on every cron run.
+      let volumeUsd: number | null = null;
       try {
-        const logs = await client.getLogs({
-          address: launchpad,
-          event: parseAbiItem(
-            "event Trade(address indexed token, address indexed trader, bool isBuy, uint256 quoteAmount, uint256 tokenAmount, uint256 feePaid, uint256 snipeTaxPaid, uint256 virtualQuote, uint256 virtualToken, uint256 realQuoteReserves)"
-          ),
-          args: { token: address },
-          fromBlock,
-          toBlock: head,
-        });
+        const evt = parseAbiItem(
+          "event Trade(address indexed token, address indexed trader, bool isBuy, uint256 quoteAmount, uint256 tokenAmount, uint256 feePaid, uint256 snipeTaxPaid, uint256 virtualQuote, uint256 virtualToken, uint256 realQuoteReserves)"
+        );
+        const oldest = head > VOLUME_TOTAL_BLOCKS ? head - VOLUME_TOTAL_BLOCKS : 0n;
+        let cursor = head;
         let quoteWei = 0n;
-        for (const l of logs) quoteWei += (l.args.quoteAmount ?? 0n) as bigint;
-        if (quoteWei > 0n) {
+        let pages = 0;
+        let covered = true;
+        while (cursor > oldest && pages < MAX_VOLUME_PAGES) {
+          const from = cursor > oldest + VOLUME_PAGE_BLOCKS ? cursor - VOLUME_PAGE_BLOCKS : oldest;
+          const logs = await client.getLogs({
+            address: launchpad,
+            event: evt,
+            args: { token: address },
+            fromBlock: from,
+            toBlock: cursor,
+          });
+          for (const l of logs) quoteWei += (l.args.quoteAmount ?? 0n) as bigint;
+          cursor = from;
+          pages += 1;
+        }
+        // Ran out of pages before reaching 24h: report nothing rather than a
+        // partial sum labelled "24h".
+        if (cursor > oldest) covered = false;
+        if (!covered) {
+          skipped.push({ mint: row.mint, reason: "VOLUME_WINDOW_INCOMPLETE" });
+        } else if (quoteWei === 0n) {
+          volumeUsd = 0; // genuinely no trades in the window — a real zero
+        } else {
           const v = await nativeToMicroUsd("ROBINHOOD", quoteWei);
           if (v.ok) volumeUsd = Number(v.microUsd) / 1_000_000;
         }
       } catch {
-        // Volume is best-effort: a log-range refusal must not block the price
-        // write, which is the figure a trader actually reads.
-        volumeUsd = 0;
+        // Leave volumeUsd null: best-effort must not mean "overwrite with 0".
+        volumeUsd = null;
       }
 
       await prisma.tokenLaunch.update({
@@ -172,8 +253,9 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
         data: {
           lastPriceUsd: priceUsd.toFixed(12),
           marketCapUsd: marketCapUsd.toFixed(6),
-          volume24hUsd: volumeUsd.toFixed(6),
-          ...(m[12] ? { status: "GRADUATED" as const } : {}),
+          // Omitted entirely when unmeasured, so the previous figure stands.
+          ...(volumeUsd === null ? {} : { volume24hUsd: volumeUsd.toFixed(6) }),
+          ...(graduated ? { status: "GRADUATED" as const } : {}),
         },
       });
       updated += 1;
