@@ -363,6 +363,17 @@ async function main() {
   );
   const rc = (n) => Number(rust.match(new RegExp(`pub const ${n}: u16 = (\\d+)`))?.[1]);
   check(rc("CREATOR_FEE_BPS") === 50, `Solana creator 0.50% (${rc("CREATOR_FEE_BPS")} bps)`);
+  // BOTH graduation points, in the one place that reports what was executed and
+  // what was not. The EVM one is asserted from the chain above; this one is read
+  // out of the Rust, and the footer says which is which.
+  {
+    const expr = rust.match(/GRADUATION_SOL_THRESHOLD: u64 = ([^;]+);/)?.[1] ?? "";
+    const lamports = expr ? Number(Function(`"use strict";return (${expr.replace(/_/g, "")})`)()) : -1;
+    check(
+      lamports === 85 * 1_000_000_000,
+      `Solana graduates at 85 SOL (${lamports} lamports) — Pump.fun's point, BY SOURCE`
+    );
+  }
   check(rc("REFERRAL_FEE_BPS") === 10, `Solana referral 0.10% (${rc("REFERRAL_FEE_BPS")} bps)`);
   check(rc("LP_FEE_BPS") === 20, `Solana LP 0.20% (${rc("LP_FEE_BPS")} bps)`);
   check(rc("TREASURY_FEE_BPS") === 50, `Solana treasury 0.50% (${rc("TREASURY_FEE_BPS")} bps)`);
@@ -507,10 +518,16 @@ async function main() {
     failures === 0
       ? `\nAttested against bytecode compiled by THIS run (solc ${SOLC_VERSION}),\n` +
           "verified byte-for-byte against the sources on disk.\n" +
-          "  • Robinhood 70/20/40 flat — BY EXECUTION in @ethereumjs/vm.\n" +
-          "  • Solana bonding 50/10/20/50 and cliff 5/5/20 — BY SOURCE only.\n" +
-          "    There is no in-process SVM here; the Anchor program's own\n" +
-          "    compile-time assert is what fails the build if its legs stop summing.\n" +
+          "  • Robinhood 70/20/40 flat, and graduation at 4.2 ETH (Pons) —\n" +
+          "    BY EXECUTION in @ethereumjs/vm. The curve was driven to\n" +
+          "    graduation and the resulting balances read back from it.\n" +
+          "  • Solana bonding 50/10/20/50, cliff 5/5/20, and graduation at\n" +
+          "    85 SOL (Pump.fun) — BY SOURCE only. There is no in-process SVM\n" +
+          "    here; the Anchor program's own compile-time assert is what fails\n" +
+          "    the build if its legs stop summing.\n" +
+          "  The two graduation points DIFFER BY DESIGN — each matches its own\n" +
+          "  reference venue. Neither is derived from the other or from a USD\n" +
+          "  target; verify-curve-parity §6b refuses any such derivation.\n" +
           "Live-network verification remains blocked on a funded key.\n"
       : `\n${failures} check(s) FAILED.\n`
   );
