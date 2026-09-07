@@ -95,6 +95,10 @@ pub const MIN_BUY_LAMPORTS: u64 = 1_000_000; // 0.001 SOL
 /// `system_program::transfer(from = user)`, whose source must be system-owned —
 /// a program-owned data account (like Market) can never be that source.
 pub const BIG_RED_SEED: &[u8] = b"bigred";
+/// PDA seed for BigRedState — the sibling account that holds this fork's Big
+/// Red config and latch. Keeping them OFF `Market` is what makes the two
+/// programs' Market layouts byte-identical. See docs/market-layout-migration.md.
+pub const BIG_RED_STATE_SEED: &[u8] = b"bigred_state";
 
 /// Max deviation (bps) the realized buy/LP output may fall below the on-chain
 /// quote derived from the pool's CURRENT reserves. NOTE: this is NOT a sandwich
@@ -137,17 +141,20 @@ pub const MIN_BIGRED_MANUAL_REFIRE_LAMPORTS: u64 = 100_000_000; // 0.1 SOL
 /// that is merely slow, which is why the sweep can safely be permissionless.
 pub const STALL_PERIOD_SECONDS: i64 = 90 * 24 * 60 * 60;
 
-/// Byte-layout version of the `Market` account. See the main program's
-/// constants.rs for what this protects.
+/// Byte-layout version of the `Market` account.
 ///
-/// ⚠️ VERSION 2 IS NOT READABLE BY VERSION 1, OR THE REVERSE.
-/// This fork APPENDS four Big Red fields, taking the payload from 190 bytes to
-/// 202 (198 allocated to 210). constants.rs also says this fork is intended to
-/// be deployed AT THE MAIN LAUNCHPAD'S PROGRAM ID — and Market accounts already
-/// exist there on devnet (DEPLOY_DEVNET.md §0 records devnet-smoke.ts running a
-/// full create_launch → buy). Those accounts were allocated 198 bytes. This
-/// program would try to read 210 out of them and fail AccountDidNotDeserialize
-/// on every instruction that touches a Market.
+/// ⚠️ THE SAME AS THE MAIN PROGRAM'S, AND THAT IS THE POINT.
+/// This fork adds NO fields to `Market`. Its four Big Red fields live in the
+/// sibling BigRedState PDA, so a Market written by either program is readable
+/// by the other — which is what lets this fork be deployed at the main
+/// launchpad's id without stranding the markets that already exist there.
 ///
-/// THAT IS A MIGRATION, NOT A DEPLOY. See docs/market-layout-migration.md.
-pub const MARKET_LAYOUT_VERSION: u8 = 2; // 202 bytes payload, 210 allocated
+/// It was briefly 2, when those fields were appended to `Market` and took it
+/// from 190 bytes to 202. That was an account-layout break wearing a refactor's
+/// clothes. verify-fork-parity §4e now asserts BOTH programs at 190 bytes and
+/// the SAME version — the invariant the sibling-PDA design guarantees.
+pub const MARKET_LAYOUT_VERSION: u8 = 1; // 190 bytes payload, 198 allocated
+
+/// Byte-layout version of the `BigRedState` account. Independent of Market's:
+/// this account is fork-only, so growing it breaks nothing in the main program.
+pub const BIG_RED_STATE_LAYOUT_VERSION: u8 = 1;

@@ -246,10 +246,16 @@ pub mod sigma_launchpad_bigred {
         m.bump = ctx.bumps.market;
 
         // Big Red V2 — off until the creator opts in via configure_big_red.
-        m.big_red_enabled = false;
-        m.big_red_buyback_bps = 0;
-        m.big_red_target_sol = 0;
-        m.big_red_auto_fired = false;
+        // The Big Red config lives in its own PDA — see state.rs for why it is
+        // not four fields on Market. Initialised for every launch so buy/sell
+        // can require it.
+        let brs = &mut ctx.accounts.big_red_state;
+        brs.mint = ctx.accounts.mint.key();
+        brs.enabled = false;
+        brs.buyback_bps = 0;
+        brs.target_sol = 0;
+        brs.auto_fired = false;
+        brs.bump = ctx.bumps.big_red_state;
 
         let cfg_mut = &mut ctx.accounts.config;
         cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
@@ -433,7 +439,7 @@ pub mod sigma_launchpad_bigred {
                 // the buyback; disabled, it goes to the creator's wallet exactly
                 // as in the main program. It never comes out of the treasury's
                 // share, which is what "same mechanics as Solana" has to mean.
-                if ctx.accounts.market.big_red_enabled {
+                if ctx.accounts.big_red_state.enabled {
                     let vault = ctx
                         .accounts
                         .big_red_vault
@@ -578,7 +584,7 @@ pub mod sigma_launchpad_bigred {
             if creator_slice > 0 {
                 // Big Red redirects the creator's OWN leg; with it off the
                 // creator is paid directly, as in the main program.
-                if ctx.accounts.market.big_red_enabled {
+                if ctx.accounts.big_red_state.enabled {
                     let vault = ctx
                         .accounts
                         .big_red_vault
@@ -810,7 +816,7 @@ pub mod sigma_launchpad_bigred {
         // non-zero target_sol so configure can't advertise an AUTO threshold that
         // will never honor (MANUAL stays available regardless).
         require!(
-            !(ctx.accounts.market.big_red_auto_fired && target_sol != 0),
+            !(ctx.accounts.big_red_state.auto_fired && target_sol != 0),
             LaunchpadError::BigRedAutoAlreadyFired
         );
 
@@ -834,10 +840,11 @@ pub mod sigma_launchpad_bigred {
         }
 
         let m = &mut ctx.accounts.market;
-        m.big_red_enabled = enabled;
-        m.big_red_buyback_bps = buyback_bps;
-        m.big_red_target_sol = target_sol;
-        // big_red_auto_fired is intentionally untouched — the AUTO latch is terminal.
+        let brs = &mut ctx.accounts.big_red_state;
+        brs.enabled = enabled;
+        brs.buyback_bps = buyback_bps;
+        brs.target_sol = target_sol;
+        // auto_fired is intentionally untouched — the AUTO latch is terminal.
         emit!(BigRedConfigured {
             mint: m.mint,
             creator: m.creator,
@@ -891,11 +898,13 @@ pub mod sigma_launchpad_bigred {
     pub fn execute_big_red(ctx: Context<ExecuteBigRed>) -> Result<()> {
         let (enabled, buyback_bps, target_sol, auto_fired, creator_key, mint_key) = {
             let m = &ctx.accounts.market;
+            // Config and latch from the sibling PDA; identity from Market.
+            let brs = &ctx.accounts.big_red_state;
             (
-                m.big_red_enabled,
-                m.big_red_buyback_bps,
-                m.big_red_target_sol,
-                m.big_red_auto_fired,
+                brs.enabled,
+                brs.buyback_bps,
+                brs.target_sol,
+                brs.auto_fired,
                 m.creator,
                 m.mint,
             )
@@ -1108,7 +1117,7 @@ pub mod sigma_launchpad_bigred {
         // Latch (AUTO only) + event. Written AFTER the CPIs so any revert rolls
         // the flag back too (no fired-but-undeployed strand).
         if !manual {
-            ctx.accounts.market.big_red_auto_fired = true;
+            ctx.accounts.big_red_state.auto_fired = true;
         }
         emit!(BigRedFired {
             mint: mint_key,
@@ -1134,7 +1143,7 @@ pub mod sigma_launchpad_bigred {
     /// no token/LP residue to sweep (e.g. a never-fired launch).
     pub fn reclaim_big_red(ctx: Context<ReclaimBigRed>) -> Result<()> {
         require!(
-            !ctx.accounts.market.big_red_enabled
+            !ctx.accounts.big_red_state.enabled
                 || ctx.accounts.market.status != MarketStatus::Graduated
                 || !ctx.accounts.market.migrated,
             LaunchpadError::BigRedNotReclaimable
@@ -1377,6 +1386,17 @@ pub struct CreateLaunch<'info> {
     pub vault: UncheckedAccount<'info>,
     #[account(mut)]
     pub creator: Signer<'info>,
+    /// Big Red config + latch for this launch. Created for EVERY launch, Big Red
+    /// on or off, so buy/sell can REQUIRE it rather than read its absence as
+    /// "disabled" — which a caller could then forge by omission.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
@@ -1437,6 +1457,13 @@ pub struct Buy<'info> {
     /// non-Big-Red callers need not pass it (disabled path is unchanged).
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: Option<SystemAccount<'info>>,
+    /// Big Red config + latch — PDA ["bigred_state", mint]. REQUIRED, not
+    /// optional: it decides whether the creator's fee slice goes to their
+    /// buyback vault or their wallet, and that is not a trader's choice to make
+    /// by omitting an account. Created for every launch by create_launch, so it
+    /// always exists.
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 }
@@ -1463,6 +1490,13 @@ pub struct Sell<'info> {
     /// Optional; absent on the disabled path.
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: Option<SystemAccount<'info>>,
+    /// Big Red config + latch — PDA ["bigred_state", mint]. REQUIRED, not
+    /// optional: it decides whether the creator's fee slice goes to their
+    /// buyback vault or their wallet, and that is not a trader's choice to make
+    /// by omitting an account. Created for every launch by create_launch, so it
+    /// always exists.
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Account<'info, BigRedState>,
     pub token_program: Program<'info, Token>,
 }
 
@@ -1555,6 +1589,9 @@ pub struct ConfigureBigRed<'info> {
     /// Big Red SOL vault — system-owned, dataless PDA ["bigred", mint].
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: SystemAccount<'info>,
+    /// Big Red config + latch — PDA ["bigred_state", mint].
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Account<'info, BigRedState>,
     #[account(mut)]
     pub creator: Signer<'info>,
     pub system_program: Program<'info, System>,
@@ -1595,6 +1632,9 @@ pub struct ExecuteBigRed<'info> {
     /// Big Red SOL vault — funds + signs the CPIs (system-owned dataless PDA).
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: SystemAccount<'info>,
+    /// Big Red config + latch — PDA ["bigred_state", mint].
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
     /// The cranker. Permissionless for AUTO; must be creator/keeper for MANUAL.
     /// Pays rent for any ATA created here so the vault's pot stays intact.
     #[account(mut)]
@@ -1693,6 +1733,9 @@ pub struct ReclaimBigRed<'info> {
     pub mint: Box<Account<'info, Mint>>,
     #[account(mut, seeds = [BIG_RED_SEED, market.mint.as_ref()], bump)]
     pub big_red_vault: SystemAccount<'info>,
+    /// Big Red config + latch — PDA ["bigred_state", mint].
+    #[account(mut, seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()], bump = big_red_state.bump)]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
     #[account(mut)]
     pub creator: Signer<'info>,
 

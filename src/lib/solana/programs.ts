@@ -253,6 +253,24 @@ export function deriveBigRedVault(mint: PublicKey): [PublicKey, number] {
   );
 }
 
+/** Derive the Big Red STATE PDA — the sibling account holding the fork's Big
+ *  Red config and one-shot latch. Seeds = ["bigred_state", mint]
+ *  (BIG_RED_STATE_SEED in the fork's constants.rs).
+ *
+ *  ⚠️ THESE FOUR VALUES USED TO BE FIELDS ON `Market`, and that was an
+ *  account-layout break: it took Market from 190 bytes to 202 while the fork is
+ *  designed to deploy at the MAIN launchpad's program id, where 198-byte
+ *  Markets already exist. Anchor deserializes the exact struct, so those markets
+ *  would have failed AccountDidNotDeserialize on every instruction. As a sibling
+ *  PDA, Market's layout is byte-identical between the two programs and the break
+ *  cannot be expressed. See docs/market-layout-migration.md. */
+export function deriveBigRedState(mint: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("bigred_state"), mint.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
+}
+
 /** Derive the prediction-market PDA. The market_id is a freshly
  *  generated 32-byte seed (any keypair pubkey works) so admin can
  *  create multiple markets without colliding. */
@@ -448,6 +466,19 @@ export function buildCreateLaunchInstruction(args: {
       { pubkey: vaultToken, isSigner: false, isWritable: true },
       { pubkey: vault, isSigner: false, isWritable: false },
       { pubkey: args.creator, isSigner: true, isWritable: true },
+      // The fork's CreateLaunch initialises the ["bigred_state", mint] sibling
+      // here, immediately after `creator`. The ORIGINAL launchpad has no such
+      // account, so the slot is present only when the Big Red fork is deployed —
+      // exactly as big_red_vault is on buy/sell. Anchor matches positionally.
+      ...(LAUNCHPAD_BIGRED
+        ? [
+            {
+              pubkey: deriveBigRedState(args.mint)[0],
+              isSigner: false,
+              isWritable: true,
+            },
+          ]
+        : []),
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
@@ -490,11 +521,22 @@ function bigRedVaultKeys(
   bigRedEnabled: boolean | undefined
 ): { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] {
   if (!LAUNCHPAD_BIGRED) return [];
+  const [state] = deriveBigRedState(mint);
+  // ⚠️ TWO SLOTS NOW, IN THIS ORDER: the OPTIONAL vault, then the REQUIRED
+  // state. The fork declares big_red_state immediately after big_red_vault, and
+  // Anchor matches positionally.
+  //
+  // big_red_state is NOT optional, deliberately. It decides whether the
+  // creator's fee slice goes to their buyback vault or their wallet, and an
+  // optional account can be omitted by any caller — which would make that a
+  // trader's choice. create_launch creates it for every launch, Big Red on or
+  // off, so it always exists to be passed.
+  const stateKey = { pubkey: state, isSigner: false, isWritable: true };
   if (bigRedEnabled) {
     const [vault] = deriveBigRedVault(mint);
-    return [{ pubkey: vault, isSigner: false, isWritable: true }];
+    return [{ pubkey: vault, isSigner: false, isWritable: true }, stateKey];
   }
-  return [{ pubkey: SIGMA_PROGRAM_ID, isSigner: false, isWritable: false }];
+  return [{ pubkey: SIGMA_PROGRAM_ID, isSigner: false, isWritable: false }, stateKey];
 }
 
 /** sigma_launchpad::buy(sol_in: u64, min_tokens_out: u64, proof: Vec<[u8;32]>).

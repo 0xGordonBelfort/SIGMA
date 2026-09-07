@@ -185,7 +185,10 @@ check(
     "and checks it on the AUTO branch, not just the manual one"
   );
   check(
-    /require!\(deployed, LaunchpadError::BigRedUnderfunded\);[\s\S]{0,400}?big_red_auto_fired = true;/.test(
+    // The latch moved to the BigRedState sibling PDA (`auto_fired`) when the
+    // four Big Red fields came off Market — see docs/market-layout-migration.md.
+    // The property is unchanged: it is written only after a fire that deployed.
+    /require!\(deployed, LaunchpadError::BigRedUnderfunded\);[\s\S]{0,400}?big_red_state\.auto_fired = true;/.test(
       rustLib
     ),
     "and still writes its latch only after a fire that deployed funds"

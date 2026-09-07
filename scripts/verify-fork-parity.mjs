@@ -106,7 +106,7 @@ console.log("\n── 2. Account ORDINALS must match (Anchor matches positionall
 // The fork legitimately adds ONE optional account to Buy and Sell: the
 // ["bigred", mint] vault. Everything before it must be identical, and it must
 // be the LAST slot before the programs — which is what bigRedVaultKeys() emits.
-for (const ctx of ["CreateLaunch", "Graduate", "ClaimPresale"]) {
+for (const ctx of ["Graduate", "ClaimPresale"]) {
   const a = contextFields(mainLib, ctx);
   const b = contextFields(forkLib, ctx);
   check(
@@ -115,13 +115,33 @@ for (const ctx of ["CreateLaunch", "Graduate", "ClaimPresale"]) {
     `main: ${JSON.stringify(a)}\n        fork: ${JSON.stringify(b)}`
   );
 }
+{
+  // CreateLaunch now initialises the sibling BigRedState PDA, so the fork adds
+  // one account here too. It is the price of keeping Market's LAYOUT identical,
+  // and an added ACCOUNT is a client change while an added FIELD is an
+  // unfixable account-layout break — see docs/market-layout-migration.md.
+  const a = contextFields(mainLib, "CreateLaunch") ?? [];
+  const b = contextFields(forkLib, "CreateLaunch") ?? [];
+  const extra = b.filter((f) => !a.includes(f));
+  check(
+    extra.length === 1 && extra[0] === "big_red_state",
+    "CreateLaunch: the fork adds exactly one account, big_red_state",
+    `main: ${JSON.stringify(a)}\n        fork: ${JSON.stringify(b)}`
+  );
+  check(
+    JSON.stringify(b.filter((f) => f !== "big_red_state")) === JSON.stringify(a),
+    "CreateLaunch: and every shared account keeps its relative order"
+  );
+}
 for (const ctx of ["Buy", "Sell"]) {
   const a = contextFields(mainLib, ctx) ?? [];
   const b = contextFields(forkLib, ctx) ?? [];
   const extra = b.filter((f) => !a.includes(f));
   check(
-    extra.length === 1 && extra[0] === "big_red_vault",
-    `${ctx}: the fork adds exactly one account, big_red_vault`,
+    extra.length === 2 &&
+      extra[0] === "big_red_vault" &&
+      extra[1] === "big_red_state",
+    `${ctx}: the fork adds exactly two accounts, big_red_vault then big_red_state`,
     `extra: ${JSON.stringify(extra)}`
   );
   // Every main account must appear in the fork, in the same relative order.
@@ -441,7 +461,12 @@ console.log("\n── 4e. The Market layout cannot move without saying so ──
   const version = (src) =>
     Number((src.match(/pub const MARKET_LAYOUT_VERSION: u8 = (\d+);/) ?? [])[1] ?? -1);
 
-  const EXPECT = { main: { bytes: 190, version: 1 }, fork: { bytes: 202, version: 2 } };
+  // ⚠️ THE SAME SIZE AND THE SAME VERSION, BOTH PROGRAMS. That is the invariant
+  // the sibling-PDA design guarantees: the fork adds NO fields to Market, so a
+  // Market written by either program is readable by the other. Adding a field to
+  // Market itself now fails this gate, which is the point — it would reintroduce
+  // exactly the break that moving the fields closed.
+  const EXPECT = { main: { bytes: 190, version: 1 }, fork: { bytes: 190, version: 1 } };
   for (const [name, statePath, constPath] of [
     ["main", "programs/sigma-launchpad/src/state.rs", "programs/sigma-launchpad/src/constants.rs"],
     ["fork", "programs/sigma-launchpad-bigred/src/state.rs", "programs/sigma-launchpad-bigred/src/constants.rs"],
@@ -450,7 +475,13 @@ console.log("\n── 4e. The Market layout cannot move without saying so ──
     check(unknown.length === 0, `${name}: every Market field's size is known`, unknown.join(", "));
     check(
       total === EXPECT[name].bytes,
-      `${name}: Market is ${EXPECT[name].bytes} bytes (got ${total}) — BUMP MARKET_LAYOUT_VERSION and update docs/market-layout-migration.md if this moved`
+      `${name}: Market is ${EXPECT[name].bytes} bytes (got ${total})`,
+      "Market's layout is SHARED by both programs — the fork is deployed at the " +
+        "main program's id and Anchor deserializes the exact struct, so a Market " +
+        "written by one must read in the other. A fork-only field belongs on the " +
+        "BigRedState sibling PDA, not here. If this really is a change to BOTH " +
+        "programs, bump MARKET_LAYOUT_VERSION in both and write the migration " +
+        "down in docs/market-layout-migration.md."
     );
     check(
       version(read(constPath)) === EXPECT[name].version,
@@ -458,15 +489,24 @@ console.log("\n── 4e. The Market layout cannot move without saying so ──
     );
   }
   check(
-    version(read("programs/sigma-launchpad/src/constants.rs")) !==
+    version(read("programs/sigma-launchpad/src/constants.rs")) ===
       version(read("programs/sigma-launchpad-bigred/src/constants.rs")),
-    "the two layouts have DIFFERENT versions — they are not interchangeable"
+    "the two layouts share a version — a Market from either program reads in the other"
   );
+  // And the fields really are on the sibling, not back on Market.
+  const forkState = stripRust(read("programs/sigma-launchpad-bigred/src/state.rs"));
   check(
-    /Do not deploy `sigma-launchpad-bigred` to the main\s*\n?launchpad's program id until this is resolved/.test(
-      read("docs/market-layout-migration.md")
-    ),
-    "and the migration doc says so, in the file a deployer would read"
+    /pub struct BigRedState \{/.test(forkState),
+    "the BigRedState sibling account exists"
+  );
+  for (const f of ["big_red_enabled", "big_red_buyback_bps", "big_red_target_sol", "big_red_auto_fired"]) {
+    check(!new RegExp(`pub ${f}:`).test(forkState), `Market carries no ${f} field`);
+  }
+  check(
+    /pub const BIG_RED_STATE_SEED: &\[u8\] = b"bigred_state";/.test(
+      read("programs/sigma-launchpad-bigred/src/constants.rs")
+    ) && /Buffer.from\("bigred_state"\)/.test(read("src/lib/solana/programs.ts")),
+    "and the Rust seed and the TS derivation agree on the seed string"
   );
 }
 

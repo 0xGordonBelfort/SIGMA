@@ -1,73 +1,88 @@
-# The Market account layout is not backward compatible
+# The Market account layout is shared, and stays shared
 
-**Status: blocking. Do not deploy `sigma-launchpad-bigred` to the main
-launchpad's program id until this is resolved.**
+**Status: resolved.** Option A is implemented. There is nothing to migrate,
+because the fields that would have needed migrating never live on `Market`.
 
-## The break
+## The invariant
 
-| program | Market fields | payload | allocated (`8 + INIT_SPACE`) | layout version |
+| program | Market fields | payload | allocated | layout version |
 | --- | --- | --- | --- | --- |
 | `sigma-launchpad` | 20 | 190 B | 198 B | 1 |
-| `sigma-launchpad-bigred` | 24 | 202 B | 210 B | 2 |
+| `sigma-launchpad-bigred` | 20 | 190 B | 198 B | 1 |
 
-The fork **appends** `big_red_enabled`, `big_red_buyback_bps`,
-`big_red_target_sol` and `big_red_auto_fired` — 12 bytes. Appending keeps the
-shared prefix byte-identical, which is why `marketDecode.ts` reads by offset
-without trouble, and it is the right way to add fields.
+**Byte-identical.** A `Market` written by either program reads in the other,
+which is what lets the fork be deployed at the main launchpad's program id — the
+thing `NEXT_PUBLIC_LAUNCHPAD_BIGRED` switches — without touching the markets that
+already exist there.
 
-It is still a hard break in one specific direction, and that direction is the
-one this fork is designed for.
+`verify-fork-parity` §4e computes each struct's size from the source and requires
+both at 190 bytes and the SAME version. Adding a field to `Market` in either
+program now fails the build.
 
-## Why appending is not enough here
+## What the break was
 
-`programs/sigma-launchpad-bigred/src/constants.rs` states the fork is intended
-to be deployed **at the original launchpad's program id** — that is what
-`NEXT_PUBLIC_LAUNCHPAD_BIGRED` switches between, and it is why the two programs
-are held in lockstep on fees, error codes and account ordering.
+The fork briefly **appended** four Big Red fields to `Market`, taking it from 190
+bytes to 202 (198 to 210 allocated). Appending is normally the right way to add
+fields — the shared prefix stays byte-identical, which is why `marketDecode.ts`
+reads by offset without trouble.
 
-Anchor allocates `8 + Market::INIT_SPACE` at `init` and then Borsh-deserializes
-the **exact** struct on every later read. There is no partial read and no
-default for a missing trailing field. So a Market allocated at 198 bytes by the
-main program cannot be read by a program expecting 210: it fails
-`AccountDidNotDeserialize`, and every `buy`, `sell`, `graduate` and `migrate` on
-that market stops working. Permanently — the account cannot grow itself.
+It was still a hard break in the one direction this fork is built for. Anchor
+allocates `8 + Market::INIT_SPACE` at `init` and Borsh-deserializes the **exact**
+struct on every later read: no partial read, no default for a missing trailing
+field. A `Market` allocated at 198 bytes by the main program could not be read by
+a program expecting 210 — it fails `AccountDidNotDeserialize`, and every `buy`,
+`sell`, `graduate` and `migrate` on that market stops working. Permanently: the
+account cannot grow itself.
 
-**Markets with the old layout already exist.** `DEPLOY_DEVNET.md` §0 records
-`scripts/devnet-smoke.ts` completing a full `create_launch → buy 0.5 SOL` on
-devnet on 2026-08-30. Mainnet has never been deployed, so the exposure today is
-devnet only — but "devnet only" is a fact about today, not a property of the
-design.
+Markets like that exist. `DEPLOY_DEVNET.md` §0 records `scripts/devnet-smoke.ts`
+completing a full `create_launch → buy 0.5 SOL` on devnet on 2026-08-30.
 
-## The two ways out
+## Option A, as implemented
 
-**A. A sibling PDA (recommended).** Move the four Big Red fields into their own
-`["bigred_state", mint]` account. `Market`'s layout then stays byte-identical
-between the two programs and there is no break at all, in either direction, ever
-again. It also matches how `big_red_vault` is already modelled — a separate PDA
-rather than a field. Cost: the four Big Red instruction contexts and the TS
-client's account lists grow by one account, and `verify-fork-parity`'s ordinal
-checks need updating with them.
+The four fields live in a sibling account:
 
-**B. Realloc on first touch.** Grow an existing Market from 198 to 210 bytes the
-first time the fork touches it, with a rent top-up from the caller. Anchor
-supports this, but it must run before any `Account<Market>` deserialization —
-which means an `UncheckedAccount` and manual decode on the path that does the
-growing. Cost: a hand-written deserialization step on the hottest instruction in
-the program, on a path that cannot be exercised by the local harness.
+```rust
+// PDA ["bigred_state", mint]
+pub struct BigRedState {
+    pub mint: Pubkey,      // self-describing when decoded
+    pub enabled: bool,
+    pub buyback_bps: u16,
+    pub target_sol: u64,
+    pub auto_fired: bool,
+    pub bump: u8,
+}                          // 45 bytes payload, 53 allocated
+```
 
-**A is recommended.** B puts hand-rolled account decoding on the buy path to
-solve a problem A makes unrepresentable.
+- **Created by `create_launch` for every launch**, Big Red on or off. That is
+  deliberate: it lets `buy` and `sell` **require** the account with a seed
+  constraint. If it were optional, a caller could omit it, and the program would
+  read the absence as "Big Red disabled" — which decides whether the creator's
+  fee slice goes to their buyback vault or their wallet. That is not a trader's
+  choice to make.
+- **Ordinals:** the fork adds `big_red_state` immediately after `big_red_vault`
+  on `Buy`/`Sell`, and after `creator` on `CreateLaunch`. Every account shared
+  with the main program keeps its relative position, which `verify-fork-parity`
+  asserts. `src/lib/solana/programs.ts` emits the slots in the same order.
+- **It matches how `big_red_vault` was already modelled** — a PDA keyed by mint,
+  not a field on `Market`.
+- **Existing devnet markets need nothing.** They never had these fields. A market
+  created before the fork simply has no `BigRedState`, and the only instruction
+  that would look for one is a Big Red instruction that market cannot use anyway.
 
-## What is in place now
+## Option B, the path not taken
 
-- `MARKET_LAYOUT_VERSION` in both programs' `constants.rs` (1 and 2).
-- `verify-fork-parity` §4e computes each `Market`'s serialized size from the
-  source and fails the build if it moves without the version moving with it —
-  so the next field added cannot land silently.
+Realloc an existing `Market` from 198 to 210 bytes on first touch, with a rent
+top-up from the caller. Anchor supports it, but it has to run **before** any
+`Account<Market>` deserialization — which means an `UncheckedAccount` and
+hand-written decoding on the hottest instruction in the program.
 
-## What is explicitly NOT done
+Retired because it puts hand-rolled account decoding on the buy path to solve a
+problem Option A makes unrepresentable, and because it could not have been
+tested here: deploys and live RPC are out of scope for this work, so it would
+have shipped untested code on the path that moves every market's funds.
 
-Neither migration is implemented. Writing an on-chain account migration that
-cannot be executed or tested here — deploys and live RPC are out of scope for
-this work — would be shipping untested code on the path that moves every
-market's funds. The decision between A and B is a design call, and it is yours.
+## See also
+
+- `programs/sigma-launchpad-bigred/src/state.rs` — `BigRedState`, and the note on
+  `Market` saying why it carries no Big Red fields.
+- `scripts/verify-fork-parity.mjs` §4e — the size and version invariant.

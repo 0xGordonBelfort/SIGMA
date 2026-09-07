@@ -10,17 +10,18 @@ deploy keypairs (backed up at `~/Documents/sigma-deploy-keypairs-backup-*`).
 
 ---
 
-## ⛔ BLOCKING — do NOT deploy sigma-launchpad-bigred to the launchpad id
+## Market layout — shared between the two launchpads
 
-The fork's `Market` account is 202 bytes; the main program's is 190. Markets
-allocated by the main program (this file's §0 records `devnet-smoke.ts` running
-a full `create_launch` on devnet) cannot be read by a program expecting the
-larger struct — Anchor fails `AccountDidNotDeserialize` and every buy, sell,
-graduate and migrate on that market stops working, permanently.
+`sigma-launchpad` and `sigma-launchpad-bigred` both carry a 190-byte `Market`
+(`MARKET_LAYOUT_VERSION` 1 in both), so a market written by either reads in the
+other and the fork can take the launchpad id without stranding the devnet markets
+recorded in §0.
 
-`MARKET_LAYOUT_VERSION` is 1 in the main program and 2 in the fork. They are not
-interchangeable. Read **docs/market-layout-migration.md** before deploying
-either at the other's id; it lays out the two ways forward and recommends one.
+That is a property the build enforces, not a coincidence: the fork's Big Red
+config and latch live in a sibling `["bigred_state", mint]` PDA rather than as
+fields on `Market`, and `verify-fork-parity` §4e fails if either struct's size
+moves. Background, and the option that was rejected, in
+**docs/market-layout-migration.md**.
 
 ## 0. Deploy log — DEVNET ONLY
 
