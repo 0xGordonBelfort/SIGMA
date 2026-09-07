@@ -92,7 +92,12 @@ export interface FeeSplitBps {
 export type FeeStage = "bonding" | "dex" | "cross_chain";
 
 /** Stable identifier for each fee tier. */
-export type FeeTierId = "bonding" | "dex_standard" | "dex_large" | "cross_chain";
+export type FeeTierId =
+  | "bonding"
+  | "bonding_evm"
+  | "dex_standard"
+  | "dex_large"
+  | "cross_chain";
 
 /** One band of a size-banded schedule. Exactly one of `flatMicroUsd` / `bps`.
  *
@@ -185,6 +190,30 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     label: "Bonding curve",
     totalBps: 130, // 1.30%
     split: { creator: 50, referral: 10, house: 50, lp: 20 },
+  },
+  // ── BONDING CURVE, ROBINHOOD / EVM — founder-locked 2026-09-06 ──
+  // 0.70 creator / 0.20 LP / 0.40 house = 1.30%. Same total as Solana, a
+  // DIFFERENT split, and that is deliberate rather than drift.
+  //
+  // ⚠️ WHY THIS TIER HAD TO EXIST. Without it every Robinhood disclosure read
+  // CREATOR_FEE_LABEL — the SOLANA constant — and understated the creator by
+  // 20 bps on their own launch. A single module-level label cannot describe two
+  // chains that pay differently, so the tier is the fix and the chain-aware
+  // helpers below are how surfaces reach it.
+  //
+  // NO REFERRAL LEG. Solana holds 0.10% in treasury against a future referral
+  // programme; the EVM split has no such carve-out, so `referral: 0` here is a
+  // real zero, not an unfilled placeholder.
+  //
+  // Enforced on chain by contracts/evm/SigmaBondingCurve.sol, whose constructor
+  // asserts the same three numbers sum to 130. This table mirrors that contract;
+  // it does not drive it.
+  bonding_evm: {
+    id: "bonding_evm",
+    stage: "bonding",
+    label: "Bonding curve · Robinhood",
+    totalBps: 130, // 1.30%
+    split: { creator: 70, referral: 0, house: 40, lp: 20 },
   },
   dex_standard: {
     id: "dex_standard",
@@ -319,10 +348,17 @@ export function traderCashbackBps(cashback: boolean): number {
  *  the Sigma Terminal board. `marketCapUsd` selects the DEX tier once
  *  graduated. If both `graduated` and `bucket` are present, an explicit
  *  `graduated === true` wins. */
+/** Which chain's economics apply. Only the BONDING tier differs by chain —
+ *  post-graduation the AMM is Solana-only today, so the DEX tiers are shared. */
+export type FeeChain = "solana" | "robinhood";
+
 export interface FeeStageInput {
   graduated?: boolean | null;
   bucket?: string | null;
   marketCapUsd?: number | null;
+  /** Defaults to "solana" when absent, which keeps every existing caller on
+   *  exactly the behaviour it had before this field existed. */
+  chain?: FeeChain | null;
 }
 
 /** Resolve the lifecycle stage from a token's current status. */
@@ -383,7 +419,38 @@ export function resolveFeeTier(
   if (resolveFeeStage(token) === "dex") {
     return resolveDexTier(token.marketCapUsd, onChainLargeCap);
   }
-  return FEE_TIERS.bonding;
+  return bondingTierFor(token.chain);
+}
+
+/** The bonding tier for a chain. Absent/unknown → Solana, so a caller that has
+ *  not been taught about chains keeps its previous behaviour rather than
+ *  silently quoting EVM economics for a Solana launch. */
+export function bondingTierFor(chain?: FeeChain | null): FeeTier {
+  return chain === "robinhood" ? FEE_TIERS.bonding_evm : FEE_TIERS.bonding;
+}
+
+/* ── Chain-aware labels ───────────────────────────────────────────────────
+ * Use these on any surface that can show a Robinhood launch. The bare
+ * CREATOR_FEE_LABEL / HOUSE_FEE_LABEL constants below are the SOLANA numbers
+ * and are correct only for a Solana launch. */
+
+/** "0.50%" on Solana, "0.70%" on Robinhood. */
+export function creatorFeeLabelFor(chain?: FeeChain | null): string {
+  return feeLabel(bondingTierFor(chain).split.creator);
+}
+/** Sigma's take: house + referral, since the referral leg is held in treasury
+ *  on Solana and does not exist on EVM. "0.60%" vs "0.40%". */
+export function platformFeeLabelFor(chain?: FeeChain | null): string {
+  const t = bondingTierFor(chain);
+  return feeLabel(t.split.house + t.split.referral);
+}
+/** "0.20%" on both today, but read it from the tier rather than assuming. */
+export function lpFeeLabelFor(chain?: FeeChain | null): string {
+  return feeLabel(bondingTierFor(chain).split.lp);
+}
+/** "1.30%" on both. Kept chain-aware so a future divergence cannot go unnoticed. */
+export function tradeFeeLabelFor(chain?: FeeChain | null): string {
+  return feeLabel(bondingTierFor(chain).totalBps);
 }
 
 /* ── Fee computation ─────────────────────────────────────────────────── */

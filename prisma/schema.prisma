@@ -2687,6 +2687,19 @@ model GrindedMint {
 model TokenLaunch {
   id String @id @default(cuid())
 
+  /// Which chain this launch's market lives on. See
+  /// prisma/sql/2026-09-06-launch-chain.sql for the CHECK that bounds it and
+  /// for why it is TEXT rather than an enum. Values are SigmaChain slugs.
+  ///
+  /// Defaults to "solana" so every pre-existing row keeps its meaning — the
+  /// table has only ever held Solana mints. serialize.ts used to hardcode that,
+  /// which was true right up until a Robinhood launch existed.
+  chain           String  @default("solana")
+  /// EVM contract address for a Robinhood launch; NULL on Solana, where `mint`
+  /// already identifies the market. A CHECK ties the two together so a row
+  /// cannot claim one chain and carry the other's identifier.
+  contractAddress String?
+
   // ── Identity (off-chain ↔ on-chain bridge) ──
   // Solana mint pubkey. Guaranteed to end with "sigma". Unique.
   mint           String  @unique

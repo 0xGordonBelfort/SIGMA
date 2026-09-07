@@ -1,0 +1,92 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth";
+import { CHAINS } from "@/lib/wallets/chains";
+
+/**
+ * POST /api/launchpad/evm/record — record a Robinhood launch that is ALREADY
+ * on chain.
+ *
+ * ── THIS ROUTE NEVER CREATES A MARKET, ONLY A ROW ──
+ * The market is deployed by the creator's own wallet before this is called
+ * (src/lib/evm/useEvmLaunch.ts). So a failure here does not undo anything: the
+ * token exists and is tradeable regardless, which is exactly why the client
+ * surfaces the contract address in its error rather than reporting "launch
+ * failed". Treat this as indexing, not creation.
+ *
+ * ── WHY THE ADDRESS IS RE-VALIDATED HERE ──
+ * The client is not trusted to say what it deployed. A caller could POST any
+ * address and claim it. Full verification means reading the chain, which this
+ * route deliberately does not do inline — see the note on the `verified` field
+ * below. What it CAN do cheaply is reject anything that is not a well-formed
+ * address and refuse to overwrite an existing row, so a replay cannot re-point
+ * someone else's launch.
+ */
+export const dynamic = "force-dynamic";
+
+const Body = z.object({
+  chain: z.literal("robinhood"),
+  contractAddress: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+  creatorAddress: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+  txHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
+  name: z.string().min(1).max(64),
+  ticker: z.string().min(1).max(16),
+  tagline: z.string().max(140).optional().default(""),
+  description: z.string().max(4000).optional().default(""),
+});
+
+export async function POST(req: Request) {
+  const user = await requireUser();
+
+  let body: z.infer<typeof Body>;
+  try {
+    body = Body.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  // Addresses are stored LOWERCASE, matching canonicalAddress() in the wallet
+  // registry. Postgres unique indexes are case-sensitive, so a checksummed
+  // value would insert a duplicate rather than conflict with an existing row.
+  const contractAddress = body.contractAddress.toLowerCase();
+  const creatorAddress = body.creatorAddress.toLowerCase();
+
+  const existing = await prisma.tokenLaunch.findFirst({
+    where: { contractAddress },
+    select: { id: true },
+  });
+  if (existing) {
+    // Idempotent, not an error: the client retries this after a network blip,
+    // and the market is already on chain either way.
+    return NextResponse.json({ ok: true, id: existing.id, alreadyRecorded: true });
+  }
+
+  const created = await prisma.tokenLaunch.create({
+    data: {
+      // `mint` is the row's identity across chains. On Solana it is the base58
+      // mint; here it is the contract address, so every existing query that
+      // joins on `mint` keeps working without a chain branch.
+      mint: contractAddress,
+      chain: "robinhood",
+      contractAddress,
+      creatorAddress,
+      createdById: user.id,
+      name: body.name,
+      ticker: body.ticker,
+      // `tagline` is NOT NULL on the model; `description` is nullable.
+      tagline: body.tagline,
+      description: body.description || null,
+      status: "LIVE",
+      kind: "FAIR_LAUNCH",
+    },
+    select: { id: true },
+  });
+
+  return NextResponse.json({
+    ok: true,
+    id: created.id,
+    explorer: `${CHAINS.robinhood.explorerTxUrl}${body.txHash}`,
+  });
+}

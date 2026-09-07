@@ -30,8 +30,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   computeCrossChainFeeMicroUsd,
+  creatorFeeLabelFor,
   CROSS_CHAIN_BANDS,
   FEE_TIERS,
+  platformFeeLabelFor,
+  resolveFeeTier,
   type FeeTier,
 } from "../src/lib/launchpad/fees";
 
@@ -84,6 +87,9 @@ function main() {
     // programs/sigma-launchpad/src/constants.rs and its split_trade_fee, in the
     // same commit — which is what this pin exists to force.
     bonding: { total: 130, creator: 50, referral: 10, house: 50, lp: 20 },
+    // Robinhood / EVM. Different split, same total — deliberate, not drift.
+    // Enforced on chain by contracts/evm/SigmaBondingCurve.sol.
+    bonding_evm: { total: 130, creator: 70, referral: 0, house: 40, lp: 20 },
     dex_standard: { total: 125, creator: 35, referral: 15, house: 50, lp: 25 },
     dex_large: { total: 30, creator: 5, referral: 0, house: 5, lp: 20 },
   } as const;
@@ -138,8 +144,15 @@ function main() {
   // The whole point of adding one is that it stays on its own side of the
   // routing seam. If resolveFeeTier can ever return it, a Solana trade would be
   // priced with cross-chain economics.
+  //
+  // `bonding_evm` is deliberately EXEMPT and deliberately reachable: it is a
+  // Robinhood BONDING tier, so it shares stage "bonding" and resolveFeeTier
+  // returns it whenever the input names that chain. Its safety property is a
+  // different one, checked immediately below — it must never be returned for a
+  // Solana input. Widening the stage test to let it pass would have disarmed
+  // this check for cross_chain too, which is the one it was written for.
   console.log("");
-  const solanaTierIds = ["bonding", "dex_standard", "dex_large"];
+  const solanaTierIds = ["bonding", "dex_standard", "dex_large", "bonding_evm"];
   const extra = Object.keys(FEE_TIERS).filter((k) => !solanaTierIds.includes(k));
   if (extra.length === 0) {
     console.log("  --    no non-Solana tiers defined yet");
@@ -152,6 +165,37 @@ function main() {
       );
     }
   }
+
+  // ── 4b. bonding_evm must be reachable ONLY for a Robinhood input ──
+  // The chain-aware seam is only worth having if it cannot leak. A Solana
+  // bonding trade priced at the EVM split would pay the creator 0.70% out of a
+  // 1.30% fee the Solana program splits 50/10/20/50 — the legs would not sum to
+  // what the chain actually charges.
+  console.log("");
+  check(
+    resolveFeeTier({ graduated: false }).id === "bonding",
+    "resolveFeeTier: no chain given -> Solana bonding tier"
+  );
+  check(
+    resolveFeeTier({ graduated: false, chain: "solana" }).id === "bonding",
+    'resolveFeeTier: chain "solana" -> Solana bonding tier'
+  );
+  check(
+    resolveFeeTier({ graduated: false, chain: "robinhood" }).id === "bonding_evm",
+    'resolveFeeTier: chain "robinhood" -> bonding_evm'
+  );
+  check(
+    resolveFeeTier({ graduated: true, chain: "robinhood" }).id !== "bonding_evm",
+    "resolveFeeTier: a graduated token never gets a BONDING tier, on any chain"
+  );
+  check(
+    creatorFeeLabelFor("robinhood") === "0.70%" && creatorFeeLabelFor("solana") === "0.50%",
+    `creatorFeeLabelFor: solana ${creatorFeeLabelFor("solana")} / robinhood ${creatorFeeLabelFor("robinhood")}`
+  );
+  check(
+    platformFeeLabelFor("robinhood") === "0.40%" && platformFeeLabelFor("solana") === "0.60%",
+    `platformFeeLabelFor: solana ${platformFeeLabelFor("solana")} / robinhood ${platformFeeLabelFor("robinhood")}`
+  );
 
   // ── 5. The cross-chain schedule is pinned too ──
   // The Solana tiers are protected because a program enforces them. Nothing

@@ -134,9 +134,13 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     degenUntil: row.degenUntil ? row.degenUntil.toISOString() : null,
     presaleEndsAt: row.presaleEndsAt ? row.presaleEndsAt.toISOString() : null,
     launchOpensAt: row.launchOpensAt ? row.launchOpensAt.toISOString() : null,
-    // Every TokenLaunch is a Solana mint (Sigma's programs live there) —
-    // a fact, not a default. Real multichain listings will stamp theirs.
-    chain: "solana",
+    // Read from the row, not assumed. This used to hardcode "solana" with the
+    // comment "a fact, not a default" — true only while TokenLaunch could hold
+    // nothing else. A Robinhood launch makes it false, and a hardcoded chain
+    // would have priced it with Solana's fee split and indexed it on the wrong
+    // rail. The column defaults to "solana", so every pre-existing row
+    // serializes exactly as before.
+    chain: (row.chain === "robinhood" ? "robinhood" : "solana") as LaunchChain,
   };
 }
 

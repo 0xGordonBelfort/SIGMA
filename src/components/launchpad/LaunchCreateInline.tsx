@@ -86,6 +86,7 @@ import {
   CREATOR_FEE_LABEL,
   PLATFORM_FEE_LABEL,
 } from "@/lib/launchpad/fees";
+import { useEvmLaunch } from "@/lib/evm/useEvmLaunch";
 import {
   DEFAULT_BONDING_MAX_DAYS,
   isValidHandle,
@@ -149,6 +150,15 @@ export interface LaunchCreateSubmitPayload {
   };
 }
 
+/** One row of GET /api/launchpad/chains. */
+type LaunchChainOption = {
+  chain: "solana" | "robinhood";
+  label: string;
+  available: boolean;
+  reason: string | null;
+  fees: { total: string; creator: string; platform: string };
+};
+
 interface LaunchCreateInlineProps {
   kind: "FAIR_LAUNCH" | "PUMP_MAX";
   onClose: () => void;
@@ -190,6 +200,49 @@ export function LaunchCreateInline({
       ? `$${Math.round(PRESALE_GRADUATION_SOL * createSolUsd).toLocaleString()}`
       : null;
   const isPresale = kind === "PUMP_MAX";
+
+  /** Which chain this launch's curve, fees and treasury will live on.
+   *
+   *  Defaults to Solana: that is where every launch has been created until now,
+   *  and a default that silently moved a creator's market to another chain
+   *  would be the worst possible way to introduce this. */
+  const [launchChain, setLaunchChain] = useState<"solana" | "robinhood">("solana");
+  const [chainOptions, setChainOptions] = useState<LaunchChainOption[] | null>(null);
+  /** Progress copy for the EVM path. Deliberately NOT `currentStep`: that is a
+   *  typed union of the Solana pipeline's stages, and widening it to a free
+   *  string would let any stage label typo through on both paths. */
+  const [evmStep, setEvmStep] = useState<string | null>(null);
+  const evmLaunch = useEvmLaunch();
+
+  // Availability and the PER-CHAIN fee copy come from the server together.
+  // Fetching only availability would leave the screen quoting Solana's 0.50%
+  // creator share above a Robinhood button — the 20 bps understatement this
+  // whole path exists to remove.
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/launchpad/chains", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (alive && j?.chains) setChainOptions(j.chains as LaunchChainOption[]);
+      })
+      .catch(() => {
+        /* leave null — renders Solana-only, which is fail-closed */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const chainOption = useMemo(
+    () => chainOptions?.find((c) => c.chain === launchChain) ?? null,
+    [chainOptions, launchChain]
+  );
+  // If the picked chain turns out to be unavailable, fall back rather than
+  // letting a submit fail at signing time.
+  useEffect(() => {
+    if (chainOption && !chainOption.available) setLaunchChain("solana");
+  }, [chainOption]);
+
   const A = isPresale ? PRESALE_ACCENT : FAIR_ACCENT;
   const inputFocus = `focus:ring-2 ${A.ring} ${A.border}`;
 
@@ -496,6 +549,54 @@ export function LaunchCreateInline({
     setError(null);
     setSuccess(null);
     setCurrentStep(null);
+
+    // ── ROBINHOOD PATH ──
+    // A different chain is a different program, a different fee split and a
+    // different treasury, so it does NOT reuse runFairLaunchPipeline (which
+    // imports @solana/web3.js and grinds a base58 mint ending in "sigma").
+    if (launchChain === "robinhood") {
+      try {
+        setEvmStep("Deploying your market on Robinhood…");
+        const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase());
+        setEvmStep("Recording your launch…");
+        const saved = await fetch("/api/launchpad/evm/record", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            chain: "robinhood",
+            contractAddress: res.token,
+            creatorAddress: res.creator,
+            txHash: res.txHash,
+            name: name.trim(),
+            ticker: ticker.toUpperCase(),
+            tagline: tagline.trim(),
+            description: description.trim(),
+          }),
+        });
+        if (!saved.ok) {
+          const body = (await saved.json().catch(() => null)) as { error?: string } | null;
+          // The market EXISTS on chain at this point. Say so, and give the
+          // address — telling a creator their launch "failed" when it is live
+          // and taking trades would be the worse error by far.
+          throw new Error(
+            `Your market is live at ${res.token}, but Sigma could not record it` +
+              `${body?.error ? ` (${body.error})` : ""}. Save that address.`
+          );
+        }
+        // `mint` carries the market's identity on whichever chain it lives on:
+        // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
+        // same meaning — the success pane needs no chain branch.
+        setSuccess({ mint: res.token, signature: res.txHash });
+        setEvmStep(null);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Robinhood launch failed.");
+        setEvmStep(null);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     // Normalize Big Red config once — present only when the toggle is
     // on; targetMcapUsd is set only in TARGET_MCAP mode with a positive
@@ -946,6 +1047,63 @@ export function LaunchCreateInline({
           accent={A}
         >
           <div className="space-y-4">
+            {/* CHAIN FIRST. The curve, the fee split and the treasury all follow
+                from this choice, so it is asked before anything it changes —
+                not buried under the fields it silently re-prices. */}
+            <FieldGroup label="Chain">
+              <div className="flex flex-wrap gap-2">
+                {(chainOptions ?? [
+                  {
+                    chain: "solana" as const,
+                    label: "Solana",
+                    available: true,
+                    reason: null,
+                    fees: { total: "", creator: "", platform: "" },
+                  },
+                ]).map((c) => {
+                  const disabled = !c.available;
+                  return (
+                    <button
+                      key={c.chain}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setLaunchChain(c.chain)}
+                      className={cn(
+                        "h-10 rounded-xl border px-4 text-[13px] font-bold transition-colors",
+                        disabled && "cursor-not-allowed opacity-40",
+                        launchChain === c.chain
+                          ? `${A.border} ${A.text} bg-white/5`
+                          : "border-ink-700 bg-ink-900 text-ink-400",
+                        !disabled && launchChain !== c.chain && "hover:text-white"
+                      )}
+                    >
+                      Create {c.label} Token
+                    </button>
+                  );
+                })}
+              </div>
+              {/* The fee copy is per-chain and comes from the server with the
+                  option, so a Robinhood creator is never shown Solana's split. */}
+              {chainOption && chainOption.fees.total ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+                  {chainOption.fees.total} trading fee —{" "}
+                  <span className="font-bold text-ink-300">
+                    {chainOption.fees.creator} to you
+                  </span>
+                  , {chainOption.fees.platform} to Sigma.
+                  {chainOption.chain === "robinhood"
+                    ? " Your share is paid in ETH, never in your own token."
+                    : ""}
+                </p>
+              ) : null}
+              {chainOptions
+                ?.filter((c) => !c.available && c.reason)
+                .map((c) => (
+                  <p key={c.chain} className="mt-1 text-[11px] leading-snug text-ink-500">
+                    <span className="font-bold text-ink-400">{c.label}</span> — {c.reason}
+                  </p>
+                ))}
+            </FieldGroup>
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_170px] gap-3.5">
               <FieldGroup label="Coin name">
                 <ModernInput
@@ -1487,6 +1645,19 @@ export function LaunchCreateInline({
           <div className="rounded-2xl border border-rose-400/45 bg-rose-500/10 px-4 py-3 text-[12.5px] text-rose-200 font-semibold inline-flex items-start gap-2 w-full">
             <AlertTriangle size={13} className="mt-0.5 shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+        {submitting && evmStep && (
+          <div
+            className={cn(
+              "rounded-2xl border px-4 py-3 text-[12.5px] font-semibold inline-flex items-center gap-2 w-full",
+              isPresale
+                ? "border-blue-400/35 bg-blue-500/[0.06] text-blue-200"
+                : "border-green-400/35 bg-green-500/[0.06] text-green-200"
+            )}
+          >
+            <Loader2 size={13} className="animate-spin" />
+            {evmStep}
           </div>
         )}
         {submitting && currentStep && (
