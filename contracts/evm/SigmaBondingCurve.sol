@@ -9,6 +9,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// about it.
 interface ISigmaPool {
     function seed() external;
+    /// Read back to PROVE the seed took. See the note in migrate().
+    function seeded() external view returns (bool);
 }
 
 /// @title SigmaBondingCurve
@@ -531,6 +533,18 @@ contract SigmaBondingCurve {
         // than stranding the entire raise, which the codesize check above
         // cannot catch on its own.
         ISigmaPool(pool).seed();
+        // VERIFY, do not assume. A call to a contract with a payable fallback
+        // and no matching selector SUCCEEDS and returns nothing — so the seed()
+        // above is a silent no-op against a proxy, a Safe, or any address that
+        // merely has code. The codesize check cannot tell those apart from a
+        // real pool, and this is the entire raise plus the LP allocation moving
+        // one-shot: `migrated` is already true, so there is no second attempt.
+        //
+        // Reading `seeded()` back closes it. A fallback returns EMPTY
+        // returndata, which the ABI decoder rejects for a bool, so the call
+        // reverts rather than returning false — either way the migration
+        // reverts and nothing moves.
+        if (!ISigmaPool(pool).seeded()) revert TransferFailed();
 
         emit Migrated(token, pool, lpQuote, lpTokens);
     }

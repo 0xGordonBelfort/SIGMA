@@ -222,8 +222,21 @@ export async function POST(req: Request) {
   // enforced this for NFT collections since it existed (bannerUrl and avatarUrl
   // are non-optional there); tokens were the gap. Enforced on the SERVER, not
   // only in the form, because a client-side requirement is a suggestion.
-  if (!body.imageUrl) issues.push("imageUrl is required — every launch needs a main graphic");
-  if (!body.bannerUrl) issues.push("bannerUrl is required — every launch needs a banner");
+  //
+  // ⚠️ NEW ROWS ONLY. This POST runs AFTER the on-chain create, so a hard
+  // rejection here strands a market that is already live and paid for. The
+  // client refuses to submit without both (LaunchCreateInline's `valid`), which
+  // is what makes requiring them here safe — but a PENDING row written before
+  // this rule existed must still be able to retry, or the rule would brick
+  // exactly the launches it cannot help. `existingRow` is resolved below.
+  const isNewLaunch = !(await prisma.tokenLaunch.findUnique({
+    where: { mint: body.mint },
+    select: { id: true },
+  }));
+  if (isNewLaunch) {
+    if (!body.imageUrl) issues.push("imageUrl is required — every launch needs a main graphic");
+    if (!body.bannerUrl) issues.push("bannerUrl is required — every launch needs a banner");
+  }
 
   // Media-type discriminators, when present, must be one of the known kinds.
   for (const [field, v] of [

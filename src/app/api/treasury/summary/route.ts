@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser } from "@/lib/auth";
 import { treasuryReport } from "@/lib/treasury/report";
 
 /**
@@ -20,7 +20,14 @@ const usd = (micro: bigint | null): string | null =>
   micro === null ? null : `$${(Number(micro) / 1_000_000).toFixed(2)}`;
 
 export async function GET() {
-  await requireUser();
+  // ⚠️ ADMIN ONLY. This is Sigma's revenue across both chains. requireUser()
+  // would have exposed it to every signed-in account — the endpoint answers
+  // "how much has the platform earned", which is not a user's data.
+  const user = await getCurrentUser();
+  if (!user?.isAdmin) {
+    // 404, not 403: an unauthorised caller should not learn the route exists.
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
   const r = await treasuryReport();
   return NextResponse.json(
     {

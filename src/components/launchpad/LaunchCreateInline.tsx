@@ -82,9 +82,9 @@ import {
   type LaunchPipelineStep,
 } from "@/lib/solana/launchPipeline";
 import {
-  TRADE_FEE_LABEL,
-  CREATOR_FEE_LABEL,
-  PLATFORM_FEE_LABEL,
+  creatorFeeLabelFor,
+  platformFeeLabelFor,
+  tradeFeeLabelFor,
 } from "@/lib/launchpad/fees";
 import { useEvmLaunch } from "@/lib/evm/useEvmLaunch";
 import {
@@ -242,6 +242,20 @@ export function LaunchCreateInline({
   useEffect(() => {
     if (chainOption && !chainOption.available) setLaunchChain("solana");
   }, [chainOption]);
+
+  // ⚠️ CHAIN-AWARE, NOT MODULE CONSTANTS. The bare CREATOR_FEE_LABEL /
+  // PLATFORM_FEE_LABEL are the SOLANA numbers; rendering them on a screen that
+  // can pick Robinhood understates the creator by 20 bps on their own launch —
+  // the exact defect the bonding_evm tier was added to remove. Deriving them
+  // from `launchChain` is what makes the tier reach the user.
+  const creatorFeeLabel = creatorFeeLabelFor(launchChain);
+  const platformFeeLabel = platformFeeLabelFor(launchChain);
+  const tradeFeeLabel = tradeFeeLabelFor(launchChain);
+
+  // Robinhood runs a different program. These options exist only in the Solana
+  // launchpad, and the EVM path does not carry them — so they are DISABLED
+  // rather than silently dropped at submit, which is what happened before.
+  const isRobinhood = launchChain === "robinhood";
 
   const A = isPresale ? PRESALE_ACCENT : FAIR_ACCENT;
   const inputFocus = `focus:ring-2 ${A.ring} ${A.border}`;
@@ -491,6 +505,14 @@ export function LaunchCreateInline({
     agentValid &&
     whitelistValid &&
     communityMinHoldValid &&
+    // ⚠️ GATED BEFORE THE CHAIN, NOT AFTER IT. Both images are required by
+    // POST /api/launchpad/metadata — but that POST runs AFTER the mint has
+    // confirmed, so a launch missing one would be minted, paid for, and then
+    // rejected: live on chain and invisible in Sigma, with no row, no art, and
+    // (on a whitelist presale) an on-chain root no buyer can prove against.
+    // Refusing at submit is what makes the server requirement safe to have.
+    !!mediaFile &&
+    !!bannerFile &&
     // Whitelist Only Bonding Curve (there is no creation fee to waive — we earn
     // from trading fees instead), so the non-refundable ack only gates a
     // plain fixed presale.
@@ -521,9 +543,107 @@ export function LaunchCreateInline({
     setWhitelistHandles((prev) => prev.filter((h) => h !== handle));
   }
 
+  /**
+   * The Robinhood launch, end to end.
+   *
+   * Kept out of handleSubmit's Solana gates on purpose: `sigma.configured` and
+   * `sigma.ready` are about the Solana program id and a connected Solana
+   * wallet, and a Robinhood launch needs neither.
+   */
+  async function submitRobinhood() {
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      // Upload the art FIRST. The record route requires both URLs, and a
+      // market that is already on chain with no profile page to link is the
+      // one outcome worth an extra round trip to avoid.
+      setEvmStep("Uploading your artwork…");
+      const uploadOne = async (file: File | null, what: string): Promise<string> => {
+        if (!file) throw new Error(`A ${what} is required.`);
+        const form = new FormData();
+        form.append("file", file);
+        const r = await fetch("/api/launchpad/upload", { method: "POST", body: form });
+        if (!r.ok) throw new Error(`${what} upload failed.`);
+        const j = (await r.json()) as { publicUrl?: string };
+        if (!j.publicUrl) throw new Error(`${what} upload returned no URL.`);
+        return j.publicUrl;
+      };
+      const uploadedImageUrl = await uploadOne(mediaFile, "main graphic");
+      const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
+
+      setEvmStep("Deploying your market on Robinhood…");
+      const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase());
+      setEvmStep("Recording your launch…");
+      const saved = await fetch("/api/launchpad/evm/record", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          chain: "robinhood",
+          contractAddress: res.token,
+          creatorAddress: res.creator,
+          txHash: res.txHash,
+          name: name.trim(),
+          ticker: ticker.toUpperCase(),
+          tagline: tagline.trim(),
+          description: description.trim(),
+          imageUrl: uploadedImageUrl,
+          bannerUrl: uploadedBannerUrl,
+        }),
+      });
+      if (!saved.ok) {
+        const body = (await saved.json().catch(() => null)) as { error?: string } | null;
+        // The market EXISTS on chain at this point. Say so, and give the
+        // address — telling a creator their launch "failed" when it is live
+        // and taking trades would be the worse error by far.
+        throw new Error(
+          `Your market is live at ${res.token}, but Sigma could not record it` +
+            `${body?.error ? ` (${body.error})` : ""}. Save that address.`
+        );
+      }
+      // `mint` carries the market's identity on whichever chain it lives on:
+      // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
+      // same meaning — the success pane needs no chain branch.
+      setSuccess({ mint: res.token, signature: res.txHash });
+      setEvmStep(null);
+      } catch (err) {
+      setError(err instanceof Error ? err.message : "Robinhood launch failed.");
+      setEvmStep(null);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!valid) return;
+    // ⚠️ CHAIN BRANCH BEFORE THE SOLANA GATES. `sigma.configured` and
+    // `sigma.ready` are about the SOLANA program id and a connected Solana
+    // wallet; a Robinhood launch needs neither. Leaving the branch below them
+    // meant a deployment without the Solana env — or a user with only an EVM
+    // wallet — could never create a Robinhood token, and the error message
+    // named Solana env vars that had nothing to do with what they picked.
+    if (isRobinhood) {
+      // Refuse rather than drop. submitRobinhood() carries only the fields the
+      // EVM contract has; a presale, Big Red, Cashback or a Tokenized Agent
+      // picked here would vanish at submit and the creator would never be told.
+      const unsupported: string[] = [];
+      if (isPresale) unsupported.push("presale mode");
+      if (bigRedButton) unsupported.push("Big Red");
+      if (cashback) unsupported.push("Cashback");
+      if (agentEnabled) unsupported.push("Tokenized Agent");
+      if (degen) unsupported.push("Degen Mode");
+      if (unsupported.length > 0) {
+        setError(
+          `Not available on Robinhood yet: ${unsupported.join(", ")}. ` +
+            `Turn them off, or switch the chain back to Solana.`
+        );
+        return;
+      }
+      await submitRobinhood();
+      return;
+    }
     if (!sigma.configured) {
       setError(
         `Launchpad not configured in this environment. Set ${sigma.missingEnvKeys.join(
@@ -550,72 +670,6 @@ export function LaunchCreateInline({
     setSuccess(null);
     setCurrentStep(null);
 
-    // ── ROBINHOOD PATH ──
-    // A different chain is a different program, a different fee split and a
-    // different treasury, so it does NOT reuse runFairLaunchPipeline (which
-    // imports @solana/web3.js and grinds a base58 mint ending in "sigma").
-    if (launchChain === "robinhood") {
-      try {
-        // Upload the art FIRST. The record route requires both URLs, and a
-        // market that is already on chain with no profile page to link is the
-        // one outcome worth an extra round trip to avoid.
-        setEvmStep("Uploading your artwork…");
-        const uploadOne = async (file: File | null, what: string): Promise<string> => {
-          if (!file) throw new Error(`A ${what} is required.`);
-          const form = new FormData();
-          form.append("file", file);
-          const r = await fetch("/api/launchpad/upload", { method: "POST", body: form });
-          if (!r.ok) throw new Error(`${what} upload failed.`);
-          const j = (await r.json()) as { publicUrl?: string };
-          if (!j.publicUrl) throw new Error(`${what} upload returned no URL.`);
-          return j.publicUrl;
-        };
-        const uploadedImageUrl = await uploadOne(mediaFile, "main graphic");
-        const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
-
-        setEvmStep("Deploying your market on Robinhood…");
-        const res = await evmLaunch.createLaunch(name.trim(), ticker.toUpperCase());
-        setEvmStep("Recording your launch…");
-        const saved = await fetch("/api/launchpad/evm/record", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          credentials: "same-origin",
-          body: JSON.stringify({
-            chain: "robinhood",
-            contractAddress: res.token,
-            creatorAddress: res.creator,
-            txHash: res.txHash,
-            name: name.trim(),
-            ticker: ticker.toUpperCase(),
-            tagline: tagline.trim(),
-            description: description.trim(),
-            imageUrl: uploadedImageUrl,
-            bannerUrl: uploadedBannerUrl,
-          }),
-        });
-        if (!saved.ok) {
-          const body = (await saved.json().catch(() => null)) as { error?: string } | null;
-          // The market EXISTS on chain at this point. Say so, and give the
-          // address — telling a creator their launch "failed" when it is live
-          // and taking trades would be the worse error by far.
-          throw new Error(
-            `Your market is live at ${res.token}, but Sigma could not record it` +
-              `${body?.error ? ` (${body.error})` : ""}. Save that address.`
-          );
-        }
-        // `mint` carries the market's identity on whichever chain it lives on:
-        // a base58 mint on Solana, the ERC-20 address on Robinhood. Same field,
-        // same meaning — the success pane needs no chain branch.
-        setSuccess({ mint: res.token, signature: res.txHash });
-        setEvmStep(null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Robinhood launch failed.");
-        setEvmStep(null);
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
 
     // Normalize Big Red config once — present only when the toggle is
     // on; targetMcapUsd is set only in TARGET_MCAP mode with a positive
@@ -870,8 +924,8 @@ export function LaunchCreateInline({
                   icon={<HandCoins size={18} />}
                   tone="green"
                   title="Cash back"
-                  subtitle={`Your ${CREATOR_FEE_LABEL} creator fee goes to traders.`}
-                  info={`Redirects your ${CREATOR_FEE_LABEL} creator fee — your share of the ${TRADE_FEE_LABEL} trading fee — back to traders as cashback instead of paying it to you. The ${PLATFORM_FEE_LABEL} platform fee is unchanged.`}
+                  subtitle={`Your ${creatorFeeLabel} creator fee goes to traders.`}
+                  info={`Redirects your ${creatorFeeLabel} creator fee — your share of the ${tradeFeeLabel} trading fee — back to traders as cashback instead of paying it to you. The ${platformFeeLabel} platform fee is unchanged.`}
                   on={cashback}
                   onToggle={() => setCashback((v) => !v)}
                   accent={A}
@@ -1753,11 +1807,11 @@ export function LaunchCreateInline({
               <span className="truncate">
                 {isPresale
                   ? whitelistCurve
-                    ? `No creation fee · gated curve · earn from ${TRADE_FEE_LABEL} trade fee`
+                    ? `No creation fee · gated curve · earn from ${tradeFeeLabel} trade fee`
                     : gradTargetUsd != null
                       ? `No creation fee · graduates at ~${gradTargetUsd} · 10 / 21 / 69 split`
                       : "No creation fee · fixed graduation target · 10 / 21 / 69 split"
-                  : `No creation fee · ${TRADE_FEE_LABEL} trade fee · graduates at ~$69K MC`}
+                  : `No creation fee · ${tradeFeeLabel} trade fee · graduates at ~$69K MC`}
               </span>
             </span>
             <button

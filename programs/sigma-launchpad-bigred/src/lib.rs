@@ -66,6 +66,7 @@ pub mod sigma_launchpad_bigred {
             trade_fee_bps <= MAX_FEE_BPS && graduation_fee_bps <= MAX_FEE_BPS,
             LaunchpadError::FeeTooHigh
         );
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         // Big Red redirects the CREATOR_FEE_BPS slice of the trade fee; if the
         // total fee were below that, the .min(fee) clamp would route 100% to the
         // creator vault and starve the treasury. Require 0 (no fee) or >= slice.
@@ -114,6 +115,7 @@ pub mod sigma_launchpad_bigred {
             c.trade_fee_bps <= MAX_FEE_BPS && c.graduation_fee_bps <= MAX_FEE_BPS,
             LaunchpadError::FeeTooHigh
         );
+        require!(c.trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         // See initialize_config: keep the total trade fee at or above the Big Red
         // creator slice so the treasury is never starved by the redirect.
         require!(
@@ -222,6 +224,11 @@ pub mod sigma_launchpad_bigred {
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
+        // rate, so the two must be equal or every leg is scaled by
+        // config.trade_fee_bps / TRADE_FEE_BPS. The main program pins this at
+        // four sites; the fork inherited none of them.
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         let mode = ctx.accounts.market.launch_mode;
         {
             let m = &ctx.accounts.market;
@@ -456,6 +463,11 @@ pub mod sigma_launchpad_bigred {
     pub fn sell(ctx: Context<Sell>, tokens_in: u64, min_sol_out: u64) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
+        // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
+        // rate, so the two must be equal or every leg is scaled by
+        // config.trade_fee_bps / TRADE_FEE_BPS. The main program pins this at
+        // four sites; the fork inherited none of them.
+        require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);

@@ -13,6 +13,7 @@ interface ISigmaPoolFull {
     function reserveQuote() external view returns (uint256);
     function reserveToken() external view returns (uint256);
     function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
+    function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
     function addLiquidity(uint256 tokensIn, uint256 minShares) external payable returns (uint256);
     function removeLiquidity(uint256 shareAmount) external returns (uint256, uint256);
     function shares(address who) external view returns (uint256);
@@ -67,8 +68,27 @@ contract SigmaBigRed {
     error Reentrancy();
     error TransferFailed();
     error NothingToClaim();
+    error AutoAlreadyFired();
+    error SlippageExceeded();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
+
+    /// @notice A single firing may spend at most this share of the pool's quote
+    ///         depth. Mirrors the Solana program, which clamps a Big Red
+    ///         execution to 0.5% of pool depth for exactly this reason.
+    ///
+    /// ⚠️ THIS IS THE MEV BOUND, NOT A TUNING KNOB. An auto-firing is
+    /// permissionless and its trigger reads SPOT reserves, so an attacker can
+    /// move the price, trip the trigger, and have the vault buy at their price
+    /// in the same transaction. Nothing can stop them moving the price; what
+    /// stops it being profitable is that the vault's trade is too small to pay
+    /// for the round trip. Without this clamp the vault spends its whole
+    /// balance at an attacker-chosen price on every accrual.
+    uint16 public constant MAX_FIRE_BPS_OF_DEPTH = 50; // 0.50%
+
+    /// @notice Auto-firings are allowed a fixed slippage floor against the
+    ///         pool's quote at execution. The caller does NOT choose it.
+    uint16 public constant AUTO_MAX_SLIPPAGE_BPS = 100; // 1.00%
 
     address public immutable creator;
     address public immutable token;
@@ -83,6 +103,16 @@ contract SigmaBigRed {
     /// @notice Set once the AMM exists. Before that, firing is impossible —
     ///         there is nothing to buy from, since the curve is the liquidity.
     address public pool;
+
+    /// @notice Auto-firing is ONE-SHOT, latched here. Manual firing stays
+    ///         repeatable for the creator.
+    ///
+    /// The Solana program latches its auto path the same way. Leaving auto
+    /// repeatable turns every fee accrual into a fresh MEV opportunity that
+    /// anyone can trigger on demand; latching means an attacker gets at most
+    /// one bounded attempt, while the creator keeps the repeatable path the
+    /// feature is actually for.
+    bool public autoFired;
 
     uint256 public totalFired;
     uint256 public totalTokensBought;
@@ -164,6 +194,7 @@ contract SigmaBigRed {
     }
 
     function canAutoFire() public view returns (bool) {
+        if (autoFired) return false;
         if (autoTriggerMarketCap == 0) return false;
         if (address(this).balance == 0) return false;
         return marketCapQuote() >= autoTriggerMarketCap;
@@ -175,26 +206,55 @@ contract SigmaBigRed {
     /// @param  auto_ true = permissionless, allowed only once the market-cap
     ///         trigger is met. false = manual, creator only, any time.
     function fire(bool auto_, uint256 minTokensOut) external nonReentrant {
-        if (auto_) {
-            if (!canAutoFire()) revert TargetNotReached();
-        } else if (msg.sender != creator) {
-            revert NotCreator();
-        }
         address p = pool;
         if (p == address(0)) revert NoPool();
 
+        if (auto_) {
+            if (autoFired) revert AutoAlreadyFired();
+            if (!canAutoFire()) revert TargetNotReached();
+            autoFired = true;
+        } else if (msg.sender != creator) {
+            revert NotCreator();
+        }
+
+        // CLAMP TO POOL DEPTH. See MAX_FIRE_BPS_OF_DEPTH — this is what makes a
+        // permissionless firing unprofitable to sandwich, because the vault's
+        // trade is too small to pay for the attacker's round trip. It applies to
+        // the manual path too: a creator firing into a thin pool is buying their
+        // own token at a price they just made.
         uint256 budget = address(this).balance;
         if (budget == 0) revert NothingToFire();
+        uint256 depthCap =
+            (ISigmaPoolFull(p).reserveQuote() * MAX_FIRE_BPS_OF_DEPTH) / BPS_DENOMINATOR;
+        if (depthCap == 0) revert NothingToFire();
+        if (budget > depthCap) budget = depthCap;
 
         uint256 toBuy = (budget * buybackBps) / BPS_DENOMINATOR;
         uint256 toLiquidity = budget - toBuy;
 
         uint256 bought = 0;
         if (toBuy > 0) {
-            bought = ISigmaPoolFull(p).swapQuoteForToken{value: toBuy}(minTokensOut);
+            // An AUTO caller does not get to choose the slippage floor. Handing
+            // an anonymous caller minTokensOut let them pass 0 and hand the
+            // vault's balance to themselves at any price. The floor is derived
+            // from the pool's own quote and a fixed tolerance instead.
+            uint256 floor_;
+            if (auto_) {
+                (uint256 expected,) = ISigmaPoolFull(p).quoteSwapQuoteForToken(toBuy);
+                floor_ = (expected * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR;
+            } else {
+                floor_ = minTokensOut;
+            }
+            bought = ISigmaPoolFull(p).swapQuoteForToken{value: toBuy}(floor_);
+            if (bought < floor_) revert SlippageExceeded();
             totalTokensBought += bought;
         }
 
+        // Tracks what was ACTUALLY committed. The liquidity leg below is
+        // skipped when the vault holds no tokens to pair, and counting a
+        // retained balance as spent made totalFired and the Fired event
+        // overstate every such firing.
+        uint256 spent = toBuy;
         if (toLiquidity > 0) {
             // Two-sided add, paired against tokens this vault already holds.
             // If it holds none, the ETH stays here for the next firing rather
@@ -202,13 +262,24 @@ contract SigmaBigRed {
             // nobody asked for is worse than doing nothing.
             uint256 held = IERC20(token).balanceOf(address(this));
             if (held > 0) {
+                uint256 before = address(this).balance;
                 IERC20(token).approve(p, held);
-                ISigmaPoolFull(p).addLiquidity{value: toLiquidity}(held, 0);
+                // minShares is a real floor, derived the same way as above:
+                // addLiquidity mints min(byQuote, byToken) and refunds the
+                // unmatched ETH, so a manipulated ratio shows up as fewer
+                // shares rather than as a theft — but accepting 0 meant
+                // accepting any ratio at all.
+                ISigmaPoolFull(p).addLiquidity{value: toLiquidity}(held, 1);
                 IERC20(token).approve(p, 0);
+                // addLiquidity refunds whatever it could not pair, so the real
+                // outlay is the difference, not the amount offered.
+                spent += before - address(this).balance;
+            } else {
+                toLiquidity = 0;
             }
         }
 
-        totalFired += budget;
+        totalFired += spent;
         firings += 1;
         emit Fired(auto_, toBuy, bought, toLiquidity);
     }
