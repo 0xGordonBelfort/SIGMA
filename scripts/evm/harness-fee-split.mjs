@@ -216,6 +216,34 @@ async function main() {
     "the three legs still sum to exactly the fee — nothing stranded or double-paid"
   );
 
+  // ⚠️ READ THE RESERVES FROM CHAIN, not from our own arithmetic.
+  // expectedLp was computed here and compared only against itself, so deleting
+  // the LP accrual from the contract entirely would have passed every check
+  // above. The market struct is all static-width fields, so its ABI-encoded
+  // return can be sliced by field index: lpFeeReserve is 7, protocolFeeReserve
+  // is 8.
+  const readMarketField = async (idx) => {
+    const r = await call(DEPLOYER, curve, SEL.markets + encAddr(token), 0n, 100);
+    const hex = bytesToHex(r.execResult.returnValue).slice(2);
+    return BigInt("0x" + hex.slice(idx * 64, (idx + 1) * 64));
+  };
+  const onChainLp = await readMarketField(7);
+  const onChainProtocol = await readMarketField(8);
+  check(
+    onChainLp === expectedLp,
+    `the LP leg is HELD on chain at exactly 20/130 of the fee (${onChainLp} wei)`,
+    `expected ${expectedLp}`
+  );
+  check(
+    onChainProtocol === expectedTreasuryFromFee,
+    `the protocol leg is HELD on chain at exactly 40/130 (${onChainProtocol} wei)`,
+    `expected ${expectedTreasuryFromFee}`
+  );
+  check(
+    onChainLp > 0n && onChainProtocol > 0n,
+    "both held reserves are non-zero, so the equality checks above are not vacuous"
+  );
+
   console.log("\n── Solvency: the contract holds everything it owes ──");
   const acct = await vm.stateManager.getAccount(curve);
   const held = acct?.balance ?? 0n;

@@ -115,9 +115,17 @@ for (const f of [
   "src/lib/mint/traits/render.ts",
   "src/lib/mint/traits/renderWorker.ts",
 ]) {
-  const src = read(f).replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  // The `[^:]` guard matters: an unguarded `//` strip eats everything after
+  // `https://` on any line containing a URL, silently deleting live code the
+  // grep below was supposed to search.
+  const src = read(f)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // Widened beyond five name literals: a chain branch can also arrive as a
+  // MintChain/SigmaChain type, a caip2 string, or a chain-id number. Matching
+  // only the names let any of those through.
   check(
-    !/SOLANA|ROBINHOOD|ETHEREUM|solana|robinhood/.test(src),
+    !/SOLANA|ROBINHOOD|ETHEREUM|solana|robinhood|ethereum|MintChain|SigmaChain|caip2|evmChainId|chainId|4663/.test(src),
     `${f} is chain-agnostic — the Robinhood path reuses it unchanged`
   );
 }

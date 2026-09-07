@@ -201,15 +201,36 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
     `reserved allocation is 20.69% of supply (${(solReserved * 10000n) / SOL.totalSupply} bps)`
   );
 
-  // With a zero graduation fee — the default on both — the seed quote is the
-  // raise plus the accrued LP leg, exactly. Modelled here so a future change
-  // that adds a term has to change this line too.
-  const gradFeeBps = 0n;
-  const accruedLp = 12_345_678n; // arbitrary; the identity must hold for any value
-  const seedQuote = SOL.graduation - (SOL.graduation * gradFeeBps) / BPS + accruedLp;
+  // ⚠️ READ THE SOURCE, DO NOT RESTATE THE FORMULA.
+  // This previously computed `raised - 0 + lp` and asserted it equalled
+  // `raised + lp` — true by arithmetic regardless of what either program does,
+  // so a third term added to the real seed would have passed. Assert against
+  // the actual graduate() bodies instead.
+  const rustGraduate = fs
+    .readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8")
+    .replace(/\/\/[^\n]*/g, "");
   ok(
-    seedQuote === SOL.graduation + accruedLp,
-    "seed quote = raise + accrued LP leg, with no external contribution"
+    /let lp_sol = raised\s*\n?\s*\.checked_sub\(grad_fee\)[\s\S]{0,120}?\.checked_add\(accrued_lp\)/.test(
+      rustGraduate
+    ),
+    "Rust: lp_sol = raised - grad_fee + accrued_lp, and nothing else"
+  );
+  ok(
+    !/lp_sol\s*=\s*[\s\S]{0,200}?(deposit|top_?up|subsid)/i.test(rustGraduate),
+    "Rust: no deposit, top-up or subsidy term in the seed"
+  );
+  const solGraduate = fs
+    .readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol"), "utf8")
+    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  ok(
+    /uint256 lpQuote = raised - gradFee \+ heldProtocol;|uint256 lpQuote = raised - gradFee \+ m\.lpFeeReserve;/.test(
+      solGraduate
+    ) || /lpQuote\s*=\s*raised\s*-\s*gradFee/.test(solGraduate),
+    "Solidity: lpQuote is derived from the raise and the accrued reserve only"
+  );
+  ok(
+    !/receive\(\)[\s\S]{0,200}?reserveQuote\s*\+=/.test(solGraduate),
+    "Solidity: a plain transfer to the curve cannot become seed liquidity"
   );
 }
 

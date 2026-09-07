@@ -22,7 +22,7 @@ interface ISigmaBigRedFactory {
 }
 
 interface ISigmaPool {
-    function seed(address creatorLegRecipient) external;
+    function seed(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient) external;
     function setTreasury(address treasury) external;
     /// Read back to PROVE the seed took. See the note in migrate().
     function seeded() external view returns (bool);
@@ -593,7 +593,10 @@ contract SigmaBondingCurve {
         // has a Big Red vault, the redirect must survive graduation — the pool
         // has no other way to learn it, and an operator flag was defeating an
         // on-chain immutable with a CLI typo.
-        ISigmaPool(pool).seed(m.bigRed == address(0) ? m.creator : m.bigRed);
+        // Pass the EXACT amounts just transferred. The pool sets its reserves
+        // from these rather than from its balance, so a pre-seed donation
+        // cannot set the opening price.
+        ISigmaPool(pool).seed(lpQuote, lpTokens, m.bigRed == address(0) ? m.creator : m.bigRed);
         // VERIFY, do not assume. A call to a contract with a payable fallback
         // and no matching selector SUCCEEDS and returns nothing — so the seed()
         // above is a silent no-op against a proxy, a Safe, or any address that

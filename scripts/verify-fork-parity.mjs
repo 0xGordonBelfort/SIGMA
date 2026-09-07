@@ -118,6 +118,15 @@ for (const ctx of ["Buy", "Sell"]) {
     a.includes("creator") && b.includes("creator"),
     `${ctx}: both carry the pinned creator fee recipient`
   );
+  // The ORDINAL, which this section's own comment says is what matters and
+  // which it did not previously check. bigRedVaultKeys() splices the slot at a
+  // fixed position; if the struct puts it elsewhere, every fork tx mis-aligns.
+  const expectedIdx = ctx === "Buy" ? b.indexOf("contribution") + 1 : b.indexOf("creator") + 1;
+  check(
+    b.indexOf("big_red_vault") === expectedIdx,
+    `${ctx}: big_red_vault sits at the ordinal the client emits`,
+    `at ${b.indexOf("big_red_vault")}, expected ${expectedIdx} — ${JSON.stringify(b)}`
+  );
 }
 
 console.log("\n── 3. Fee constants must match (same id, so same fee) ──");
@@ -144,36 +153,77 @@ console.log("\n── 4. The LP reserve must have an exit that is NOT graduation
 // trade, so both need the sweep — and the sweep needs created_at to measure
 // staleness against. Shipping the field without the sweep, or the sweep without
 // the field, is the half-fix this check exists to prevent.
-for (const [name, lib, consts] of [
+/** Strip Rust comments so a doc block describing a guard cannot satisfy a check
+ *  that the guard EXISTS. `//` is stripped wherever it starts, with an `[^:]`
+ *  guard so a URL inside a string survives. */
+const stripRust = (src) =>
+  src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
+/** The body of one `pub fn`, so a check about the sweep cannot be satisfied by
+ *  a line belonging to `buy`. */
+function fnBody(src, name) {
+  const i = src.indexOf(`pub fn ${name}(`);
+  if (i === -1) return null;
+  // Walk braces from the first `{` after the signature.
+  const start = src.indexOf("{", i);
+  let depth = 0;
+  for (let j = start; j < src.length; j++) {
+    if (src[j] === "{") depth++;
+    else if (src[j] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, j + 1);
+    }
+  }
+  return null;
+}
+
+/** The body of one `#[derive(Accounts)] pub struct X<'info>`. */
+function ctxBody(src, name) {
+  const m = src.match(new RegExp(`pub struct ${name}<'info>\\s*\\{([\\s\\S]*?)\\n\\}`, "m"));
+  return m ? m[1] : null;
+}
+
+for (const [name, libRaw, constsRaw] of [
   ["main", mainLib, mainConsts],
   ["fork", forkLib, forkConsts],
 ]) {
+  const lib = stripRust(libRaw);
+  const consts = stripRust(constsRaw);
+  const sweep = fnBody(lib, "sweep_stalled_lp_reserve");
+  const sweepCtx = ctxBody(lib, "SweepStalledLpReserve");
+
+  check(!!sweep, `${name}: sweep_stalled_lp_reserve exists`);
+  // SCOPED TO THE SWEEP. These were file-wide, so "STALL_PERIOD_SECONDS
+  // appears somewhere" was satisfied by a doc comment, "pub caller: Signer"
+  // by any other context, and "address = config.platform_treasury" by
+  // Buy/Sell/Graduate — none of which say anything about the sweep.
   check(
-    /pub fn sweep_stalled_lp_reserve/.test(lib),
-    `${name}: sweep_stalled_lp_reserve exists`
+    !!sweep && /STALL_PERIOD_SECONDS/.test(sweep) && /STALL_PERIOD_SECONDS/.test(consts),
+    `${name}: the sweep ITSELF is gated on STALL_PERIOD_SECONDS`
   );
   check(
-    /STALL_PERIOD_SECONDS/.test(consts) && /STALL_PERIOD_SECONDS/.test(lib),
-    `${name}: the sweep is gated on STALL_PERIOD_SECONDS`
+    !!sweepCtx && /pub caller: Signer<'info>/.test(sweepCtx) && !/has_one = authority/.test(sweepCtx),
+    `${name}: the sweep's OWN context takes a plain Signer and is not authority-gated`
   );
   check(
-    /pub caller: Signer/.test(lib),
-    `${name}: the sweep is PERMISSIONLESS (any signer), not authority-only`
-  );
-  check(
-    /address = config\.platform_treasury/.test(lib),
-    `${name}: the sweep destination is pinned to the treasury`
+    !!sweepCtx && /address = config\.platform_treasury/.test(sweepCtx),
+    `${name}: the sweep's OWN destination is pinned to the treasury`
   );
   check(
     /m\.last_activity_at = Clock::get\(\)\?\.unix_timestamp/.test(lib),
     `${name}: last_activity_at is stamped, so staleness is measurable`
   );
+  // The stall period must be a real duration, not a token value that happens
+  // to parse — a 1-second window would pass every check above.
+  const secs = constsRaw.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1] ?? "";
+  const days = Function(`"use strict";return (${secs})`)() / 86400;
+  check(days >= 30, `${name}: the stall window is a real one (${days} days)`);
 }
 for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
   // Two stamps minimum: creation is one, and every TRADE must reset the clock.
   // With only the creation stamp the sweep measures AGE, and a healthy market
   // older than the stall period gets its LP leg swept — repeatedly.
-  const stamps = (lib.match(/m\.last_activity_at = Clock::get\(\)\?\.unix_timestamp/g) ?? []).length;
+  const stamps = (stripRust(lib).match(/m\.last_activity_at = Clock::get\(\)\?\.unix_timestamp/g) ?? []).length;
   check(
     stamps >= 3,
     `${name}: the stall clock is reset on trades, not only at creation (${stamps} stamps)`

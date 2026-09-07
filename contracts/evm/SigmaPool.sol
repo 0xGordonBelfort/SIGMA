@@ -152,17 +152,47 @@ contract SigmaPool {
     /// @dev    The launchpad transfers the tokens and the ETH BEFORE calling
     ///         this, so the amounts are read from what actually arrived rather
     ///         than from arguments the caller could overstate.
+    /// @param expectedQuote  Quote the launchpad actually sent.
+    /// @param expectedTokens Tokens the launchpad actually sent.
     /// @param creatorLegRecipient_ Where the 0.35% creator leg goes. The
     ///        launchpad passes Market.bigRed when a vault is attached, else the
     ///        creator's own address.
-    function seed(address creatorLegRecipient_) external nonReentrant {
+    ///
+    /// ⚠️ RESERVES COME FROM THE ARGUMENTS, NOT FROM THE BALANCE.
+    /// This read `address(this).balance` and `balanceOf(address(this))`, so
+    /// ANYONE could set the market's opening price by sending assets to the
+    /// pool before migrate ran — and the address is derivable from the
+    /// deployer's nonce, so it could be funded before the pool even existed.
+    /// Private-relaying the migrate transaction would not have helped.
+    ///
+    /// Taking the amounts from the launchpad — which knows exactly what it
+    /// transferred — makes the opening price the one the curve produced, and a
+    /// donation cannot move it. The balance is still checked as a floor, so a
+    /// launchpad that under-delivers still fails loudly.
+    function seed(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient_)
+        external
+        nonReentrant
+    {
         if (msg.sender != launchpad) revert NotLaunchpad();
         if (seeded) revert AlreadySeeded();
         if (creatorLegRecipient_ == address(0)) revert ZeroAmount();
         creatorLegRecipient = creatorLegRecipient_;
-        uint256 quote = address(this).balance;
-        uint256 tokens = IERC20(token).balanceOf(address(this));
-        if (quote == 0 || tokens == 0) revert ZeroAmount();
+        if (expectedQuote == 0 || expectedTokens == 0) revert ZeroAmount();
+        uint256 quoteBal = address(this).balance;
+        uint256 tokenBal = IERC20(token).balanceOf(address(this));
+        if (quoteBal < expectedQuote || tokenBal < expectedTokens) revert ZeroAmount();
+
+        uint256 quote = expectedQuote;
+        uint256 tokens = expectedTokens;
+        // Anything above the seed was donated before we were called. It is NOT
+        // counted into the reserves — that is the whole point — but it is not
+        // left stranded either: the excess quote is credited to the treasury so
+        // it has an exit, per the standing rule that every bucket needs one.
+        // Excess TOKENS stay put: they cannot move the price (reserveToken is
+        // authoritative) and crediting them would need a token-claim path this
+        // contract deliberately does not have.
+        uint256 excessQuote = quoteBal - expectedQuote;
+        if (excessQuote > 0) claimable[treasury] += excessQuote;
 
         reserveQuote = quote;
         reserveToken = tokens;
