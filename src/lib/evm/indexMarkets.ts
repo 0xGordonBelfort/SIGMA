@@ -131,6 +131,9 @@ const VOLUME_TOTAL_BLOCKS = 860_000n;
  */
 const MAX_VOLUME_PAGES = 12;
 
+/** Control-flow only: leaves volumeUsd null without pretending a read failed. */
+class SkipVolume extends Error {}
+
 export type IndexResult = {
   scanned: number;
   updated: number;
@@ -242,7 +245,26 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
       // must never be written over a previous figure — a refused getLogs would
       // otherwise wipe a real number to $0.00 on every cron run.
       let volumeUsd: number | null = null;
+      // ⚠️ DO NOT PAGE WHAT CANNOT BE COVERED.
+      // MAX_VOLUME_PAGES * VOLUME_PAGE_BLOCKS is ~3.0 h against a 24 h window,
+      // so `covered` can never become true and every one of those getLogs calls
+      // is work whose result is thrown away. That is not merely wasteful: each
+      // market costs ~13 sequential round-trips with the paging in, and at 200
+      // markets that is ~2,600 calls against a 60-second maxDuration, so the
+      // function is killed part-way through and the cron reports failure while
+      // most rows never get priced at all. Twelve of those thirteen calls exist
+      // to compute a number this code then refuses to write.
+      //
+      // Checked as an expression rather than assumed, so restoring coverage —
+      // by the trade index, or by a bigger page budget — turns the paging back
+      // on with no other edit.
+      const volumeWindowReachable =
+        BigInt(MAX_VOLUME_PAGES) * VOLUME_PAGE_BLOCKS >= VOLUME_TOTAL_BLOCKS;
+      if (!volumeWindowReachable) {
+        skipped.push({ mint: row.mint, reason: "VOLUME_NEEDS_TRADE_INDEX" });
+      }
       try {
+        if (!volumeWindowReachable) throw new SkipVolume();
         const evt = parseAbiItem(
           "event Trade(address indexed token, address indexed trader, bool isBuy, uint256 quoteAmount, uint256 tokenAmount, uint256 feePaid, uint256 snipeTaxPaid, uint256 virtualQuote, uint256 virtualToken, uint256 realQuoteReserves)"
         );

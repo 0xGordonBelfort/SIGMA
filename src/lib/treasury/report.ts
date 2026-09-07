@@ -190,13 +190,29 @@ async function solanaHeldLamports(): Promise<{
   scanned: number;
   truncated: boolean;
 }> {
-  const rows = await prisma.tokenLaunch.findMany({
-    where: { chain: "solana", status: { not: "GRADUATED" } },
-    select: { mint: true },
-    take: HELD_SCAN_LIMIT,
-  });
-  if (rows.length === 0) return { lamports: 0n, scanned: 0, truncated: false };
   try {
+    // ⚠️ INSIDE THE TRY. This read sat OUTSIDE it — the exact bug the comment in
+    // evmHeldWei above says was already fixed there. One half of a pair fixed,
+    // the other left, so a transient Prisma error threw past this whole
+    // function into the outer catch and nulled the Solana leg after the
+    // getBalance and oracle reads had already succeeded.
+    //
+    // ⚠️ AND `LIVE`, NOT `not: GRADUATED`. The old filter admitted PENDING and
+    // FAILED rows — and janitor.ts manufactures FAILED rows continuously from
+    // abandoned drafts. With `take: 100` and NO orderBy, once a hundred such
+    // rows exist an arbitrary hundred of them can be all that comes back; none
+    // has a Market PDA, so `scanned === 0`, this returns null, and the whole
+    // report degrades to `totalMicroUsd: null` PERMANENTLY while live markets
+    // hold real fees. A launch only has a Market account once it is LIVE, so
+    // that is the filter — and an explicit order makes the page deterministic
+    // rather than whatever Postgres returns.
+    const rows = await prisma.tokenLaunch.findMany({
+      where: { chain: "solana", status: "LIVE" },
+      select: { mint: true },
+      orderBy: { createdAt: "desc" },
+      take: HELD_SCAN_LIMIT,
+    });
+    if (rows.length === 0) return { lamports: 0n, scanned: 0, truncated: false };
     const { Connection, PublicKey } = await import("@solana/web3.js");
     const { deriveSigmaMarket } = await import("@/lib/solana/programs");
     const { decodeMarketAccount } = await import("@/lib/solana/marketDecode");

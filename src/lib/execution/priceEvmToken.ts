@@ -91,6 +91,40 @@ function cacheKey(chain: SigmaChain, token: string, amountRaw: bigint): string {
   return `${chain}:${token.toLowerCase()}:${amountRaw.toString()}`;
 }
 
+/**
+ * Hard ceiling on entries per cache.
+ *
+ * ⚠️ THE KEY INCLUDES THE AMOUNT AND NOTHING EVER REMOVED AN ENTRY.
+ * TTLs were checked on READ but expired entries were never deleted — the only
+ * deletions in this module are tierCache's and inFlight's, plus a test-only
+ * clear. That is fine for a request-scoped process and a leak in a long-lived
+ * one: scripts/sigma-indexer.ts ends in `await new Promise(() => {})` and each
+ * 5-minute sweep quotes a fresh priceWeiPerMillion and a fresh quoteWei per
+ * market, so ~200 markets adds ~400 permanently-retained entries every sweep —
+ * roughly 115,000 a day — until the process OOMs and takes the price and holder
+ * indexers down with it.
+ */
+const MAX_CACHE_ENTRIES = 2_000;
+
+/** Drop expired entries, then oldest-first until the map is inside the cap.
+ *  Called on write: no timer to leak, and the work is proportional to what was
+ *  just added. */
+function prune<T extends { at: number }>(cache: Map<string, T>, ttlMs: number): void {
+  const now = Date.now();
+  for (const [k, v] of cache) {
+    if (now - v.at >= ttlMs) cache.delete(k);
+  }
+  if (cache.size <= MAX_CACHE_ENTRIES) return;
+  // Map iterates in insertion order, so the front is the oldest.
+  const excess = cache.size - MAX_CACHE_ENTRIES;
+  let dropped = 0;
+  for (const k of cache.keys()) {
+    cache.delete(k);
+    dropped += 1;
+    if (dropped >= excess) break;
+  }
+}
+
 async function quoteAtTier(
   client: PublicClient,
   quoter: `0x${string}`,
@@ -183,6 +217,7 @@ async function priceUncached(args: {
       detail: `No exchange has deployed on ${CHAINS[chain].label}, so there is no on-chain price for this token.`,
     };
     priceCache.set(key, { value: out, at: Date.now() });
+    prune(priceCache, PRICE_TTL_MS);
     return out;
   }
 
@@ -225,6 +260,7 @@ async function priceUncached(args: {
           cached: false,
         };
         priceCache.set(key, { value, at: Date.now() });
+        prune(priceCache, PRICE_TTL_MS);
         return value;
       }
       // Zero out of a previously-good tier means the pool drained. Fall through
@@ -289,12 +325,18 @@ async function priceUncached(args: {
     // A missing pool is a real, stable answer and is cached as one. A failed
     // read is NOT — it goes to the short backoff instead, so it stops hammering
     // a dead endpoint without ever hardening into "this is worth nothing".
-    if (out.reason === "NO_POOL") priceCache.set(key, { value: out, at: Date.now() });
-    else failureCache.set(key, { value: out, at: Date.now() });
+    if (out.reason === "NO_POOL") {
+      priceCache.set(key, { value: out, at: Date.now() });
+      prune(priceCache, PRICE_TTL_MS);
+    } else {
+      failureCache.set(key, { value: out, at: Date.now() });
+      prune(failureCache, FAILURE_BACKOFF_MS);
+    }
     return out;
   }
 
   tierCache.set(`${chain}:${tokenIn.toLowerCase()}`, { fee: best.fee, at: Date.now() });
+  prune(tierCache, TIER_TTL_MS);
   const value: PriceEstimate = {
     ok: true,
     estimateMicroUsd: scaleToMicroUsd(best.out, stable.decimals),
@@ -302,6 +344,7 @@ async function priceUncached(args: {
     cached: false,
   };
   priceCache.set(key, { value, at: Date.now() });
+  prune(priceCache, PRICE_TTL_MS);
   return value;
 }
 

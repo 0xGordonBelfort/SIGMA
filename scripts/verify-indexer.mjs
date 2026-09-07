@@ -120,6 +120,48 @@ check(
   "and an uncovered window writes no volume at all"
 );
 
+check(
+  /const volumeWindowReachable =\s*\n?\s*BigInt\(MAX_VOLUME_PAGES\) \* VOLUME_PAGE_BLOCKS >= VOLUME_TOTAL_BLOCKS;/.test(evmIndex),
+  "reachability is COMPUTED from the constants, so restoring coverage re-enables paging with no other edit"
+);
+check(
+  /if \(!volumeWindowReachable\) throw new SkipVolume\(\);/.test(evmIndex),
+  "and an unreachable window skips the getLogs entirely rather than paging for a result it will discard"
+);
+
+console.log("\n── 4b. Reads that feed a money figure fail closed and do not leak ──");
+{
+  const report = strip(read("src/lib/treasury/report.ts"));
+  // The Prisma read must be INSIDE the try. Outside it, a transient DB error
+  // throws past the whole leg and discards reads that already succeeded.
+  const solStart = report.indexOf("async function solanaHeldLamports");
+  const solEnd = report.indexOf("\nexport async function treasuryReport", solStart);
+  const solLeg = solStart >= 0 && solEnd > solStart ? report.slice(solStart, solEnd) : "";
+  check(solLeg.length > 0, "solanaHeldLamports() was found, to scope the checks below");
+  check(
+    solLeg.indexOf("try {") < solLeg.indexOf("prisma.tokenLaunch.findMany"),
+    "its DB read sits INSIDE the try, like its EVM sibling"
+  );
+  check(
+    /where: \{ chain: "solana", status: "LIVE" \}/.test(solLeg),
+    "and selects only LIVE rows — PENDING/FAILED have no Market PDA to read"
+  );
+  check(
+    /orderBy: \{ createdAt: "desc" \}/.test(solLeg),
+    "with an explicit order, so a take(100) is deterministic rather than arbitrary"
+  );
+
+  const priceCache = strip(read("src/lib/execution/priceEvmToken.ts"));
+  check(
+    /const MAX_CACHE_ENTRIES = /.test(priceCache) && /function prune</.test(priceCache),
+    "the amount-keyed price caches are bounded — the indexer process is long-lived"
+  );
+  check(
+    (priceCache.match(/prune\(/g) ?? []).length >= 5,
+    "and pruned on every write path, not just one"
+  );
+}
+
 console.log("\n── 5. A cron that failed completely does not report success ──");
 check(
   /const totalFailure = result\.scanned > 0 && result\.updated === 0;/.test(cron) &&
