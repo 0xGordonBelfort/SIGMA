@@ -185,6 +185,13 @@ contract SigmaBondingCurve {
         uint256 lpFeeReserve;
         uint256 lpReservedQuote;
         uint64 createdAt;
+        /// @dev Optional Big Red vault. When non-zero the creator's 0.70% leg
+        ///      is credited HERE instead of to the creator's wallet — a
+        ///      REDIRECT of their own share, never an extra fee and never out
+        ///      of the treasury's. Set once at createLaunch and never again:
+        ///      a mutable destination would let a creator's fee stream be
+        ///      re-pointed after buyers had priced the launch on it.
+        address bigRed;
         bool graduated;
         bool finalized;
         bool migrated;
@@ -199,7 +206,13 @@ contract SigmaBondingCurve {
     uint256 private _lock = 1;
 
     // ── Events (mirror events.rs) ───────────────────────────────────────────
-    event MarketCreated(address indexed token, address indexed creator, uint256 virtualQuote, uint256 virtualToken);
+    event MarketCreated(
+        address indexed token,
+        address indexed creator,
+        uint256 virtualQuote,
+        uint256 virtualToken,
+        address bigRed
+    );
     event Trade(
         address indexed token,
         address indexed trader,
@@ -317,7 +330,10 @@ contract SigmaBondingCurve {
     ///         to the vault (this contract), seed the curve, emit. CHARGES NO
     ///         CREATION FEE — like the Solana original, there is no fee
     ///         destination in this path at all.
-    function createLaunch(string calldata name_, string calldata symbol_)
+    /// @param bigRedVault_ Optional. address(0) = no Big Red; the creator is
+    ///        paid directly. Anything else receives the creator leg instead.
+    ///        Immutable for the life of the market, by design.
+    function createLaunch(string calldata name_, string calldata symbol_, address bigRedVault_)
         external
         nonReentrant
         returns (address token)
@@ -337,12 +353,13 @@ contract SigmaBondingCurve {
         m.realTokenReserves = CURVE_TOKENS;
         m.lpReservedTokens = LP_RESERVED_TOKENS;
         m.createdAt = uint64(block.timestamp);
+        m.bigRed = bigRedVault_;
 
         allMarkets.push(token);
         unchecked {
             launchCount += 1;
         }
-        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken);
+        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, bigRedVault_);
     }
 
     /// @notice Buy on the curve. Mirrors `buy` (lib.rs:202-367) including the
@@ -622,7 +639,10 @@ contract SigmaBondingCurve {
             uint256 creatorCut = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
             uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
             uint256 treasuryCut = fee - creatorCut - lpCut;
-            claimable[m.creator] += creatorCut;
+            // The creator's leg, redirected when Big Red is attached. Reading
+            // the market's own field rather than a parameter means no call site
+            // can route it anywhere else.
+            claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
             m.lpFeeReserve += lpCut;
             claimable[treasury] += treasuryCut;
         }

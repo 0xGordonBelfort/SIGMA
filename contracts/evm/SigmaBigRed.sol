@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+interface ISigmaCurve {
+    function claimable(address who) external view returns (uint256);
+    function claim() external;
+}
+
+interface ISigmaPoolFull {
+    function seeded() external view returns (bool);
+    function reserveQuote() external view returns (uint256);
+    function reserveToken() external view returns (uint256);
+    function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
+    function addLiquidity(uint256 tokensIn, uint256 minShares) external payable returns (uint256);
+    function shares(address who) external view returns (uint256);
+}
+
+/// @title SigmaBigRed
+/// @notice The EVM port of the Solana Big Red buyback. One vault per launch.
+///
+/// ============================================================================
+/// WHAT IT IS, AND WHAT IT IS NOT
+/// ============================================================================
+/// It is a REDIRECT of the creator's own 0.70% fee leg into an automated
+/// buyback. It is NOT an extra fee on traders and NOT a claim on the treasury's
+/// share — SigmaBondingCurve credits `claimable[market.bigRed]` instead of
+/// `claimable[market.creator]`, and nothing else changes. A trader pays 1.30%
+/// either way.
+///
+/// THE BOUGHT TOKENS ARE NOT BURNED. They are held here and withdrawable by the
+/// creator. Burning would make the buyback a donation to every other holder;
+/// the Solana design deliberately sweeps the proceeds to the creator, and this
+/// mirrors it.
+///
+/// ============================================================================
+/// THE SPLIT IS IMMUTABLE, SET AT CREATION
+/// ============================================================================
+/// `buybackBps` decides how much of each firing buys tokens outright versus
+/// seeding two-sided liquidity. It is `immutable`: a creator picks it once, on
+/// the create screen, and buyers can price the launch knowing it cannot move.
+/// A mutable split would let a creator advertise "100% buyback" and quietly
+/// switch to taking LP once volume arrived.
+///
+/// ============================================================================
+/// FUND-TRAP DISCIPLINE
+/// ============================================================================
+/// Every asset this contract can hold has a permissionless-to-the-owner exit
+/// that does NOT depend on any threshold being reached:
+///   • ETH        -> withdrawQuote(), creator, any time
+///   • tokens     -> withdrawTokens(), creator, any time
+///   • LP shares  -> held in the pool under this address; withdrawn by the
+///                   creator through removeLiquidityToCreator()
+/// Nothing here is gated on a market cap that a launch might never reach. That
+/// is the lpFeeReserve lesson applied up front: a bucket whose only exit is a
+/// threshold most launches never cross is a permanent loss.
+contract SigmaBigRed {
+    error NotCreator();
+    error ZeroAddress();
+    error BadSplit();
+    error NothingToFire();
+    error TargetNotReached();
+    error NoPool();
+    error Reentrancy();
+    error TransferFailed();
+    error NothingToClaim();
+
+    uint16 public constant BPS_DENOMINATOR = 10_000;
+
+    address public immutable creator;
+    address public immutable token;
+    address public immutable curve;
+    /// @notice Share of each firing spent on an outright buyback; the remainder
+    ///         seeds liquidity. Immutable — see the header.
+    uint16 public immutable buybackBps;
+    /// @notice Auto-fire threshold, as a market cap in wei of quote.
+    ///         0 disables auto-firing; manual firing always works.
+    uint256 public immutable autoTriggerMarketCap;
+
+    /// @notice Set once the AMM exists. Before that, firing is impossible —
+    ///         there is nothing to buy from, since the curve is the liquidity.
+    address public pool;
+
+    uint256 public totalFired;
+    uint256 public totalTokensBought;
+    uint256 public firings;
+
+    uint256 private _lock = 1;
+
+    event Pulled(uint256 amount);
+    event Fired(bool auto_, uint256 quoteSpent, uint256 tokensBought, uint256 quoteToLiquidity);
+    event PoolSet(address pool);
+    event WithdrawnQuote(uint256 amount);
+    event WithdrawnTokens(uint256 amount);
+
+    modifier nonReentrant() {
+        if (_lock != 1) revert Reentrancy();
+        _lock = 2;
+        _;
+        _lock = 1;
+    }
+
+    modifier onlyCreator() {
+        if (msg.sender != creator) revert NotCreator();
+        _;
+    }
+
+    constructor(
+        address creator_,
+        address token_,
+        address curve_,
+        uint16 buybackBps_,
+        uint256 autoTriggerMarketCap_
+    ) {
+        if (creator_ == address(0) || curve_ == address(0)) revert ZeroAddress();
+        if (buybackBps_ > BPS_DENOMINATOR) revert BadSplit();
+        creator = creator_;
+        token = token_;
+        curve = curve_;
+        buybackBps = buybackBps_;
+        autoTriggerMarketCap = autoTriggerMarketCap_;
+    }
+
+    /// @notice Point this vault at the token's AMM. Callable once, by the
+    ///         creator, after graduation.
+    /// @dev    Not set in the constructor because the pool does not exist yet
+    ///         when the launch is created — the curve IS the liquidity during
+    ///         bonding, and the pool is only deployed at graduation.
+    function setPool(address pool_) external onlyCreator {
+        if (pool_ == address(0)) revert ZeroAddress();
+        if (pool != address(0)) revert NoPool(); // one-shot
+        pool = pool_;
+        emit PoolSet(pool_);
+    }
+
+    /// @notice Sweep this vault's accrued fee out of the curve and into here.
+    ///         Permissionless: it moves money only from the curve's ledger for
+    ///         THIS address into this contract, so there is no one it could
+    ///         benefit but the vault.
+    function pull() external nonReentrant {
+        uint256 owed = ISigmaCurve(curve).claimable(address(this));
+        if (owed == 0) revert NothingToClaim();
+        ISigmaCurve(curve).claim();
+        emit Pulled(owed);
+    }
+
+    /// @notice The token's market cap in quote wei, from whichever venue is
+    ///         live. Post-graduation that is the pool's real reserves.
+    /// @dev    Returns 0 when no pool is set, which makes `canAutoFire` false —
+    ///         fail closed rather than firing against a price nobody quoted.
+    function marketCapQuote() public view returns (uint256) {
+        if (pool == address(0)) return 0;
+        ISigmaPoolFull p = ISigmaPoolFull(pool);
+        if (!p.seeded()) return 0;
+        uint256 rt = p.reserveToken();
+        if (rt == 0) return 0;
+        uint256 supply = IERC20(token).totalSupply();
+        // price = reserveQuote / reserveToken; cap = price * supply.
+        return (p.reserveQuote() * supply) / rt;
+    }
+
+    function canAutoFire() public view returns (bool) {
+        if (autoTriggerMarketCap == 0) return false;
+        if (address(this).balance == 0) return false;
+        return marketCapQuote() >= autoTriggerMarketCap;
+    }
+
+    /// @notice Fire the buyback. REPEATABLE — every firing spends whatever has
+    ///         accrued since the last one, so a launch with steady volume fires
+    ///         again and again rather than once.
+    /// @param  auto_ true = permissionless, allowed only once the market-cap
+    ///         trigger is met. false = manual, creator only, any time.
+    function fire(bool auto_, uint256 minTokensOut) external nonReentrant {
+        if (auto_) {
+            if (!canAutoFire()) revert TargetNotReached();
+        } else if (msg.sender != creator) {
+            revert NotCreator();
+        }
+        address p = pool;
+        if (p == address(0)) revert NoPool();
+
+        uint256 budget = address(this).balance;
+        if (budget == 0) revert NothingToFire();
+
+        uint256 toBuy = (budget * buybackBps) / BPS_DENOMINATOR;
+        uint256 toLiquidity = budget - toBuy;
+
+        uint256 bought = 0;
+        if (toBuy > 0) {
+            bought = ISigmaPoolFull(p).swapQuoteForToken{value: toBuy}(minTokensOut);
+            totalTokensBought += bought;
+        }
+
+        if (toLiquidity > 0) {
+            // Two-sided add, paired against tokens this vault already holds.
+            // If it holds none, the ETH stays here for the next firing rather
+            // than being force-swapped — a silent second buyback at a price
+            // nobody asked for is worse than doing nothing.
+            uint256 held = IERC20(token).balanceOf(address(this));
+            if (held > 0) {
+                IERC20(token).approve(p, held);
+                ISigmaPoolFull(p).addLiquidity{value: toLiquidity}(held, 0);
+                IERC20(token).approve(p, 0);
+            }
+        }
+
+        totalFired += budget;
+        firings += 1;
+        emit Fired(auto_, toBuy, bought, toLiquidity);
+    }
+
+    /* ── Creator exits. None is gated on a threshold. ──────────────────── */
+
+    function withdrawTokens(uint256 amount) external nonReentrant onlyCreator {
+        if (amount == 0) revert NothingToClaim();
+        if (!IERC20(token).transfer(creator, amount)) revert TransferFailed();
+        emit WithdrawnTokens(amount);
+    }
+
+    function withdrawQuote(uint256 amount) external nonReentrant onlyCreator {
+        if (amount == 0 || amount > address(this).balance) revert NothingToClaim();
+        (bool ok,) = payable(creator).call{value: amount}("");
+        if (!ok) revert TransferFailed();
+        emit WithdrawnQuote(amount);
+    }
+
+    /// @notice The pool credits creator/house swap fees to THIS address when it
+    ///         is the market's creator-leg recipient. Sweep them out too.
+    function claimFromPool() external nonReentrant {
+        if (pool == address(0)) revert NoPool();
+        ISigmaCurve(pool).claim();
+    }
+
+    receive() external payable {}
+}

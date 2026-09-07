@@ -43,6 +43,7 @@ const LAUNCHPAD_ABI = [
     inputs: [
       { name: "name_", type: "string" },
       { name: "symbol_", type: "string" },
+      { name: "bigRedVault_", type: "address" },
     ],
     outputs: [{ name: "token", type: "address" }],
   },
@@ -54,9 +55,13 @@ const LAUNCHPAD_ABI = [
       { name: "creator", type: "address", indexed: true },
       { name: "virtualQuote", type: "uint256", indexed: false },
       { name: "virtualToken", type: "uint256", indexed: false },
+      { name: "bigRed", type: "address", indexed: false },
     ],
   },
 ] as const;
+
+/** Anchors the "no Big Red" case to one literal instead of scattering it. */
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
 export type EvmLaunchResult = {
   /** The deployed ERC-20's address — the market's identity on this chain. */
@@ -79,7 +84,14 @@ export function useEvmLaunch() {
   const { sendEvmEoaTransaction, linkedWallets } = usePrivySnapshot();
 
   const createLaunch = useCallback(
-    async (name: string, symbol: string): Promise<EvmLaunchResult> => {
+    async (
+      name: string,
+      symbol: string,
+      /** Big Red vault to redirect the creator's fee leg into. Omit or pass the
+       *  zero address for a launch that pays the creator directly. The curve
+       *  fixes this at creation and never lets it change. */
+      bigRedVault: `0x${string}` = ZERO_ADDRESS
+    ): Promise<EvmLaunchResult> => {
       const launchpad = launchpadAddress();
       if (!launchpad) {
         // Fail before signing, not after. A null address here means the
@@ -103,7 +115,7 @@ export function useEvmLaunch() {
       const data = encodeFunctionData({
         abi: LAUNCHPAD_ABI,
         functionName: "createLaunch",
-        args: [name, symbol],
+        args: [name, symbol, bigRedVault],
       });
 
       const txHash = await sendEvmEoaTransaction({
