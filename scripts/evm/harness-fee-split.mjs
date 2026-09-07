@@ -339,9 +339,40 @@ async function main() {
     "Solana legs sum to 1.30%"
   );
 
+  // ── THE CLIFF, which is a DIFFERENT EVENT from graduation ──
+  // Graduation hands the curve off to the pool. The cliff is a $15M market cap
+  // reached (if ever) long after, and it only changes the SCHEDULE. Asserted
+  // against sigma-dex's own constants, because that is the program that charges
+  // it — fees.ts mirroring the right numbers proves nothing about the chain.
+  console.log("\n── The Solana CLIFF schedule (post-graduation, $15M+) ──");
+  const dex = fs.readFileSync(
+    path.join(ROOT, "programs/sigma-dex/src/constants.rs"),
+    "utf8"
+  );
+  const dc = (n) => Number(dex.match(new RegExp(`pub const ${n}: u16 = (\\d+)`))?.[1]);
+  check(dc("LARGE_FEE_BPS") === 30, `cliff total 0.30% (${dc("LARGE_FEE_BPS")} bps)`);
+  check(dc("LARGE_CREATOR_FEE_BPS") === 5, `cliff creator 0.05% (${dc("LARGE_CREATOR_FEE_BPS")} bps)`);
+  check(dc("LARGE_HOUSE_FEE_BPS") === 5, `cliff protocol 0.05% (${dc("LARGE_HOUSE_FEE_BPS")} bps)`);
+  check(dc("LARGE_LP_FEE_BPS") === 20, `cliff LP 0.20% (${dc("LARGE_LP_FEE_BPS")} bps)`);
+  check(
+    dc("LARGE_CREATOR_FEE_BPS") + dc("LARGE_REFERRAL_FEE_BPS") + dc("LARGE_HOUSE_FEE_BPS") + dc("LARGE_LP_FEE_BPS") ===
+      dc("LARGE_FEE_BPS"),
+    "cliff legs sum to the cliff total"
+  );
+
+  // Robinhood has NO cliff. Asserting its absence matters as much as asserting
+  // the Solana one's presence — a cliff quoted on a chain whose pool charges one
+  // flat rate is a number the contract will not honour.
+  const evmPool = fs.readFileSync(path.join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8");
+  check(
+    !/large_?cap|LARGE_FEE|cliff/i.test(evmPool.replace(/\/\/[^\n]*/g, "")),
+    "the Robinhood pool has no cliff tier — one flat 1.25% at every size"
+  );
+
   console.log(
     failures === 0
-      ? "\nFee split attested by EXECUTION for Robinhood (70/20/40) and by source for Solana (50/10/20/50).\n" +
+      ? "\nAttested: Robinhood 70/20/40 flat BY EXECUTION; Solana bonding 50/10/20/50 and\n" +
+          "cliff 5/5/20 by source (no in-process SVM here).\n" +
           "Live-network verification remains blocked on a funded key.\n"
       : `\n${failures} check(s) FAILED.\n`
   );
