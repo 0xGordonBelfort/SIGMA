@@ -193,6 +193,7 @@ pub mod sigma_launchpad_bigred {
         m.lp_reserved_sol = 0;
         m.lp_fee_reserve = 0;
         m.created_at = Clock::get()?.unix_timestamp;
+        m.protocol_fee_reserve = 0;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
 
@@ -331,9 +332,18 @@ pub mod sigma_launchpad_bigred {
         // reason as in the main program — during bonding the curve IS the
         // liquidity, so there is no pool to pay yet — and `graduate` folds it
         // into the pool seed.
+        // All three legs are computed BEFORE the transfer, because the market
+        // PDA now receives the held ones too and the amount has to be known up
+        // front. Founder rule: only the creator's leg leaves during bonding.
         let lp_cut = curve::fee_cut(fee_base, LP_FEE_BPS)?.min(fee);
+        let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        let creator_slice = curve::fee_cut(fee_base, CREATOR_FEE_BPS)?.min(fee_after_lp);
+        let treasury_cut = fee_after_lp
+            .checked_sub(creator_slice)
+            .ok_or(LaunchpadError::MathOverflow)?;
         let to_market = sol_for_curve
             .checked_add(lp_cut)
+            .and_then(|v| v.checked_add(treasury_cut))
             .ok_or(LaunchpadError::MathOverflow)?;
         system_program::transfer(
             CpiContext::new(
@@ -362,13 +372,6 @@ pub mod sigma_launchpad_bigred {
             // platform treasury with zero on exactly the graduating trade
             // where the fee is largest. "The SAME base as `fee`" has to stay
             // literally true, so it is now the same variable.
-            // The creator leg is now carved out of what is LEFT after the LP
-            // leg, so the three still sum to `fee` exactly.
-            let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
-            let creator_slice = curve::fee_cut(fee_base, CREATOR_FEE_BPS)?.min(fee_after_lp);
-            let treasury_cut = fee_after_lp
-                .checked_sub(creator_slice)
-                .ok_or(LaunchpadError::MathOverflow)?;
             if creator_slice > 0 {
                 // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
                 // creator's own leg goes into the ["bigred", mint] vault to fund
@@ -404,18 +407,8 @@ pub mod sigma_launchpad_bigred {
                     )?;
                 }
             }
-            if treasury_cut > 0 {
-                system_program::transfer(
-                    CpiContext::new(
-                        ctx.accounts.system_program.to_account_info(),
-                        system_program::Transfer {
-                            from: ctx.accounts.user.to_account_info(),
-                            to: ctx.accounts.treasury.to_account_info(),
-                        },
-                    ),
-                    treasury_cut,
-                )?;
-            }
+            // treasury_cut is NOT transferred — it rode into the market PDA
+            // above and accrues in protocol_fee_reserve until graduation.
         }
 
         // Tokens out: vault_token → user, signed by the vault PDA.
@@ -442,6 +435,10 @@ pub mod sigma_launchpad_bigred {
         // Tracked apart from real_sol_reserves so the graduation trigger keeps
         // meaning "curve principal", not "principal plus accumulated fees".
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        m.protocol_fee_reserve = m
+            .protocol_fee_reserve
+            .checked_add(treasury_cut)
+            .ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -508,13 +505,16 @@ pub mod sigma_launchpad_bigred {
         // the two directions charge DIFFERENT splits: buy carving 20 bps for the
         // LP reserve and paying the creator, sell doing neither and handing the
         // creator's share to the treasury whenever Big Red was off.
+        // Hoisted out of the `if fee > 0` block: treasury_cut is accrued into
+        // protocol_fee_reserve in the state update below, so it has to outlive
+        // the branch that computes it.
         let lp_cut = curve::fee_cut(sol_out_gross, LP_FEE_BPS)?.min(fee);
+        let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        let creator_slice = curve::fee_cut(sol_out_gross, CREATOR_FEE_BPS)?.min(fee_after_lp);
+        let treasury_cut = fee_after_lp
+            .checked_sub(creator_slice)
+            .ok_or(LaunchpadError::MathOverflow)?;
         if fee > 0 {
-            let fee_after_lp = fee.checked_sub(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
-            let creator_slice = curve::fee_cut(sol_out_gross, CREATOR_FEE_BPS)?.min(fee_after_lp);
-            let treasury_cut = fee_after_lp
-                .checked_sub(creator_slice)
-                .ok_or(LaunchpadError::MathOverflow)?;
             if creator_slice > 0 {
                 // Big Red redirects the creator's OWN leg; with it off the
                 // creator is paid directly, as in the main program.
@@ -529,9 +529,7 @@ pub mod sigma_launchpad_bigred {
                     debit_market(&ctx.accounts.market, &ctx.accounts.creator, creator_slice)?;
                 }
             }
-            if treasury_cut > 0 {
-                debit_market(&ctx.accounts.market, &ctx.accounts.treasury, treasury_cut)?;
-            }
+            // Not debited: HELD in protocol_fee_reserve until graduation.
             // lp_cut is deliberately NOT debited: it stays in the Market PDA as
             // the pool seed, so the PDA gives up sol_out_gross - lp_cut while
             // real_sol_reserves drops by the full gross.
@@ -543,6 +541,10 @@ pub mod sigma_launchpad_bigred {
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        m.protocol_fee_reserve = m
+            .protocol_fee_reserve
+            .checked_add(treasury_cut)
+            .ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -587,6 +589,10 @@ pub mod sigma_launchpad_bigred {
         // The accrued LP leg joins the pool seed here, exactly as in the main
         // program. Without this the fork would strand it — the fund-trap shape
         // this branch has already had to fix once.
+        let accrued_protocol = ctx.accounts.market.protocol_fee_reserve;
+        if accrued_protocol > 0 {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, accrued_protocol)?;
+        }
         let accrued_lp = ctx.accounts.market.lp_fee_reserve;
         let lp_sol = raised
             .checked_sub(grad_fee)
@@ -596,6 +602,7 @@ pub mod sigma_launchpad_bigred {
 
         let m = &mut ctx.accounts.market;
         m.lp_fee_reserve = 0;
+        m.protocol_fee_reserve = 0;
         m.lp_reserved_sol = lp_sol;
         m.status = MarketStatus::Graduated;
         m.finalized = true;
@@ -1161,7 +1168,13 @@ pub mod sigma_launchpad_bigred {
         let now = Clock::get()?.unix_timestamp;
         let (created_at, status, amount) = {
             let m = &ctx.accounts.market;
-            (m.created_at, m.status, m.lp_fee_reserve)
+            (
+                m.created_at,
+                m.status,
+                m.lp_fee_reserve
+                    .checked_add(m.protocol_fee_reserve)
+                    .ok_or(LaunchpadError::MathOverflow)?,
+            )
         };
         require!(status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
         require!(
@@ -1173,6 +1186,7 @@ pub mod sigma_launchpad_bigred {
         debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
         let m = &mut ctx.accounts.market;
         m.lp_fee_reserve = 0;
+        m.protocol_fee_reserve = 0;
         emit!(StalledReserveSwept { mint: m.mint, amount });
         Ok(())
     }

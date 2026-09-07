@@ -185,6 +185,12 @@ contract SigmaBondingCurve {
         ///      curve IS the liquidity, so this is held rather than paid out,
         ///      and it seeds the locked pool at graduation.
         uint256 lpFeeReserve;
+        /// @dev The treasury leg, accrued and HELD. Founder rule: during
+        ///      bonding the creator is paid in real time and everything else is
+        ///      held until graduation. Released to the treasury by graduate(),
+        ///      and swept alongside lpFeeReserve by sweepStalledReserve() so it
+        ///      is never a second bucket with no exit.
+        uint256 protocolFeeReserve;
         uint256 lpReservedQuote;
         uint64 createdAt;
         /// @dev Optional Big Red vault. When non-zero the creator's 0.70% leg
@@ -483,8 +489,12 @@ contract SigmaBondingCurve {
 
         uint256 raised = m.realQuoteReserves;
         uint256 gradFee = feeCut(raised, graduationFeeBps);
-        if (gradFee > 0) {
-            claimable[treasury] += gradFee;
+        // Graduation is where the held legs stop being held: the protocol leg
+        // becomes revenue, the LP leg becomes liquidity.
+        uint256 heldProtocol = m.protocolFeeReserve;
+        m.protocolFeeReserve = 0;
+        if (gradFee + heldProtocol > 0) {
+            claimable[treasury] += gradFee + heldProtocol;
         }
         // The LP leg accrued through bonding is added to the pool seed here.
         uint256 lpQuote = raised - gradFee + m.lpFeeReserve;
@@ -565,9 +575,13 @@ contract SigmaBondingCurve {
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated) revert AlreadyGraduated();
         if (block.timestamp < uint256(m.createdAt) + STALL_PERIOD) revert NotStalled();
-        uint256 amount = m.lpFeeReserve;
+        // BOTH held reserves. Sweeping only the LP leg would leave
+        // protocolFeeReserve as a second bucket whose only exit is a
+        // graduation that never comes.
+        uint256 amount = m.lpFeeReserve + m.protocolFeeReserve;
         if (amount == 0) revert NothingToClaim();
         m.lpFeeReserve = 0;
+        m.protocolFeeReserve = 0;
         claimable[treasury] += amount;
         emit StalledReserveSwept(token, amount);
     }
@@ -653,12 +667,13 @@ contract SigmaBondingCurve {
             uint256 creatorCut = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
             uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
             uint256 treasuryCut = fee - creatorCut - lpCut;
-            // The creator's leg, redirected when Big Red is attached. Reading
-            // the market's own field rather than a parameter means no call site
-            // can route it anywhere else.
+            // ONLY the creator's leg is paid during bonding. Redirected when
+            // Big Red is attached — reading the market's own field rather than
+            // a parameter means no call site can route it anywhere else.
             claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
+            // Held, not credited. Both are released by graduate().
             m.lpFeeReserve += lpCut;
-            claimable[treasury] += treasuryCut;
+            m.protocolFeeReserve += treasuryCut;
         }
         if (snipeTax > 0) {
             if (snipeTaxToLp) {

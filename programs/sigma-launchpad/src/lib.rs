@@ -195,6 +195,7 @@ pub mod sigma_launchpad {
         m.lp_reserved_sol = 0;
         m.lp_fee_reserve = 0;
         m.created_at = Clock::get()?.unix_timestamp;
+        m.protocol_fee_reserve = 0;
         m.vault_bump = ctx.bumps.vault;
         m.bump = ctx.bumps.market;
 
@@ -329,9 +330,18 @@ pub mod sigma_launchpad {
         // The LP leg rides along in the same transfer as the curve principal
         // rather than taking its own CPI: both land in the same account, and one
         // transfer is one fewer failure mode as well as cheaper.
+        // Founder rule: the creator is paid in real time during bonding;
+        // EVERYTHING ELSE is held until graduation. So the LP leg and the
+        // protocol leg (referral + treasury) both ride into the Market PDA and
+        // only the creator's leg leaves on this trade.
         let legs = split_trade_fee(fee)?;
+        let held = legs
+            .lp
+            .checked_add(legs.treasury)
+            .and_then(|v| v.checked_add(legs.referral))
+            .ok_or(LaunchpadError::MathOverflow)?;
         let to_market = sol_for_curve
-            .checked_add(legs.lp)
+            .checked_add(held)
             .ok_or(LaunchpadError::MathOverflow)?;
         system_program::transfer(
             CpiContext::new(
@@ -355,25 +365,10 @@ pub mod sigma_launchpad {
                 legs.creator,
             )?;
         }
-        // Referral rides with the treasury until the referral programme ships.
-        // Named separately in constants.rs so switching it on is a destination
-        // change, not a fee change — see the note there.
-        let to_treasury = legs
-            .treasury
-            .checked_add(legs.referral)
-            .ok_or(LaunchpadError::MathOverflow)?;
-        if to_treasury > 0 {
-            system_program::transfer(
-                CpiContext::new(
-                    ctx.accounts.system_program.to_account_info(),
-                    system_program::Transfer {
-                        from: ctx.accounts.user.to_account_info(),
-                        to: ctx.accounts.treasury.to_account_info(),
-                    },
-                ),
-                to_treasury,
-            )?;
-        }
+        // The treasury is NOT paid here. Referral + treasury accrue in
+        // protocol_fee_reserve and are released at graduation — see the field's
+        // note in state.rs. Referral stays a separate constant so switching the
+        // programme on is a destination change, not a fee change.
 
         // Tokens out: vault_token → user, signed by the vault PDA.
         let mint_key = ctx.accounts.market.mint;
@@ -400,6 +395,11 @@ pub mod sigma_launchpad {
         // trigger must keep meaning "85 SOL of curve principal", not "85 SOL of
         // principal plus accumulated fees".
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(legs.lp).ok_or(LaunchpadError::MathOverflow)?;
+        m.protocol_fee_reserve = m
+            .protocol_fee_reserve
+            .checked_add(legs.treasury)
+            .and_then(|v| v.checked_add(legs.referral))
+            .ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -467,13 +467,10 @@ pub mod sigma_launchpad {
         if legs.creator > 0 {
             debit_market(&ctx.accounts.market, &ctx.accounts.creator, legs.creator)?;
         }
-        let to_treasury = legs
-            .treasury
-            .checked_add(legs.referral)
-            .ok_or(LaunchpadError::MathOverflow)?;
-        if to_treasury > 0 {
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, to_treasury)?;
-        }
+        // Not debited: referral + treasury are HELD, exactly as the LP leg is.
+        // The PDA therefore gives up sol_out + creator only, while
+        // real_sol_reserves drops by the full gross — the difference is the two
+        // reserves.
 
         let m = &mut ctx.accounts.market;
         m.virtual_token = m.virtual_token.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
@@ -481,6 +478,11 @@ pub mod sigma_launchpad {
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(legs.lp).ok_or(LaunchpadError::MathOverflow)?;
+        m.protocol_fee_reserve = m
+            .protocol_fee_reserve
+            .checked_add(legs.treasury)
+            .and_then(|v| v.checked_add(legs.referral))
+            .ok_or(LaunchpadError::MathOverflow)?;
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -524,6 +526,13 @@ pub mod sigma_launchpad {
         }
         // The LP leg accrued across bonding joins the pool seed here. This is
         // the moment the 0.20% stops being "held" and becomes liquidity.
+        // Release the held protocol leg now. This is the moment the founder
+        // rule names: the LP leg becomes liquidity, the protocol leg becomes
+        // revenue, and both stop being held.
+        let accrued_protocol = ctx.accounts.market.protocol_fee_reserve;
+        if accrued_protocol > 0 {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, accrued_protocol)?;
+        }
         let accrued_lp = ctx.accounts.market.lp_fee_reserve;
         let lp_sol = raised
             .checked_sub(grad_fee)
@@ -533,6 +542,7 @@ pub mod sigma_launchpad {
 
         let m = &mut ctx.accounts.market;
         m.lp_fee_reserve = 0;
+        m.protocol_fee_reserve = 0;
         m.lp_reserved_sol = lp_sol;
         m.status = MarketStatus::Graduated;
         m.finalized = true;
@@ -674,7 +684,16 @@ pub mod sigma_launchpad {
         let now = Clock::get()?.unix_timestamp;
         let (created_at, status, amount) = {
             let m = &ctx.accounts.market;
-            (m.created_at, m.status, m.lp_fee_reserve)
+            // BOTH held reserves. protocol_fee_reserve would otherwise be a
+            // second bucket with no path out of a market that never graduates —
+            // the exact trap this instruction exists to close.
+            (
+                m.created_at,
+                m.status,
+                m.lp_fee_reserve
+                    .checked_add(m.protocol_fee_reserve)
+                    .ok_or(LaunchpadError::MathOverflow)?,
+            )
         };
         require!(status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
         require!(
@@ -686,6 +705,7 @@ pub mod sigma_launchpad {
         debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
         let m = &mut ctx.accounts.market;
         m.lp_fee_reserve = 0;
+        m.protocol_fee_reserve = 0;
         emit!(StalledReserveSwept { mint: m.mint, amount });
         Ok(())
     }

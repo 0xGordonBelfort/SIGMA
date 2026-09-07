@@ -39,7 +39,7 @@ export const DEFAULT_TRADE_FEE_BPS = 130;
 
 /* ── Snapshot types ──────────────────────────────────────────── */
 
-/** Full decode of the on-chain `Market` account (8 + 182 bytes).
+/** Full decode of the on-chain `Market` account (8 + 190 bytes).
  *  Field set mirrors state.rs; `launchType` is the app-facing
  *  two-value kind the DB/UI use (both presale modes → "pump_max"). */
 export interface SigmaMarketSnapshot {
@@ -70,9 +70,14 @@ export interface SigmaMarketSnapshot {
    *  trigger — and folded into lpReservedSol by `graduate`. */
   lpFeeReserve: bigint;
   /** Unix seconds at creation. The reference point for
-   *  `sweep_stalled_lp_reserve`, which is the LP reserve's only exit when a
+   *  `sweep_stalled_lp_reserve`, which is the held reserves' only exit when a
    *  market never graduates. */
   createdAt: bigint;
+  /** Referral + treasury legs accrued across bonding (lamports), HELD rather
+   *  than paid out. Released to the treasury at graduation; swept with the LP
+   *  reserve if the market stalls. The creator's leg is the only one paid in
+   *  real time during bonding. */
+  protocolFeeReserve: bigint;
   /** MarketStatus — Active=0, Graduated=1. */
   status: "active" | "graduated";
   /** True once the curve is locked (post-graduation). */
@@ -132,7 +137,7 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 //   lp_reserved_tokens[8] fixed_raise_target[8] total_contributed[8]
 //   whitelist_root[32] status[1] finalized[1] migrated[1]
 //   lp_reserved_sol[8] lp_fee_reserve[8] vault_bump[1] bump[1] created_at[8]
-//     = 8 + 182 bytes.
+//   protocol_fee_reserve[8] = 8 + 190 bytes.
 //
 // ⚠️ LAYOUT GREW on the 1.30%-split rewrite: `lp_fee_reserve` was inserted
 // after `lp_reserved_sol`, moving vault_bump 164->180 and bump 165->181. A
@@ -143,7 +148,7 @@ function toBuffer(data: Buffer | Uint8Array): Buffer {
 // readBigUInt64LE calls below — not struct-relative.) That is the correct behaviour for a
 // devnet-only program being redeployed; it is NOT safe as an in-place upgrade
 // over live markets, which is why state.rs says so at the field.
-const MARKET_ACCOUNT_LEN = 8 + 182;
+const MARKET_ACCOUNT_LEN = 8 + 190;
 
 export function decodeMarketAccount(
   data: Buffer | Uint8Array
@@ -178,6 +183,7 @@ export function decodeMarketAccount(
     // Red fields sit after THIS one, which is what keeps one decoder valid for
     // both programs — see verify-fork-parity.mjs.
     createdAt: bytes.readBigInt64LE(182),
+    protocolFeeReserve: bytes.readBigUInt64LE(190),
   };
 }
 

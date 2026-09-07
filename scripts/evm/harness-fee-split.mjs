@@ -187,14 +187,23 @@ async function main() {
     `creator credited exactly 70/130 of the fee (${creatorOwed} wei)`,
     `expected ${expectedCreator}`
   );
+  // ⚠️ THE LP-RESERVE RULE, ASSERTED BY EXECUTION.
+  // During bonding ONLY the creator is paid. The LP leg and the protocol leg
+  // are HELD in the market, so the treasury's claimable must contain the snipe
+  // tax and NOTHING from the fee itself. If a future change starts crediting
+  // the treasury per-trade again, this is the check that fails.
   check(
-    treasuryOwed === expectedTreasuryFromFee + snipeTax,
-    `treasury credited 40/130 of the fee PLUS the snipe tax (${treasuryOwed} wei)`,
-    `expected ${expectedTreasuryFromFee + snipeTax}`
+    treasuryOwed === snipeTax,
+    `treasury holds ONLY the snipe tax during bonding (${treasuryOwed} wei)`,
+    `expected ${snipeTax} — a larger value means the protocol leg was paid early`
   );
   check(
-    creatorOwed + (treasuryOwed - snipeTax) + expectedLp === fee,
-    "the three legs sum to exactly the fee — nothing stranded, nothing double-paid"
+    expectedTreasuryFromFee > 0n && treasuryOwed - snipeTax === 0n,
+    "the protocol leg is withheld, not credited, while the curve is live"
+  );
+  check(
+    creatorOwed + expectedTreasuryFromFee + expectedLp === fee,
+    "the three legs still sum to exactly the fee — nothing stranded or double-paid"
   );
 
   console.log("\n── Solvency: the contract holds everything it owes ──");
@@ -223,16 +232,23 @@ async function main() {
 
   // t = 100s: past SNIPE_TAX_WINDOW, so the tax is 0 and these are ordinary
   // buys. This is the path a real market spends its whole life on.
+  // ⚠️ TRACK GRADUATION INSIDE THE LOOP. A previous version re-called
+  // graduate() AFTER the loop and read its success as "did it graduate" — but
+  // the loop breaks on the first SUCCESSFUL graduate(), so the retry always
+  // reverted AlreadyGraduated and the flag read false. Every check below it
+  // then passed vacuously, which is exactly the failure a gate must not have.
   let buys = 0;
+  let graduated = false;
   for (let i = 0; i < 40; i++) {
     const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 19n, 100);
     if (r.execResult.exceptionError) break;
     buys += 1;
     const grad = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
-    if (!grad.execResult.exceptionError) break;
+    if (!grad.execResult.exceptionError) {
+      graduated = true;
+      break;
+    }
   }
-  const gradTry = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
-  const graduated = !gradTry.execResult.exceptionError;
   check(
     graduated || buys > 0,
     `curve traded ${buys} times of 10 ETH each at zero snipe tax`
@@ -257,6 +273,17 @@ async function main() {
   check(
     finalCreator > creatorOwed,
     "the creator's claim GREW across the run — the 0.70% leg is paid on every buy"
+  );
+  // The other half of the rule: what was withheld is RELEASED at graduation.
+  check(
+    graduated ? finalTreasury > treasuryOwed : true,
+    graduated
+      ? `the treasury's claim jumped at graduation — the held protocol leg was released (${finalTreasury} wei)`
+      : "market did not graduate in this run; release check skipped"
+  );
+  check(
+    graduated,
+    "the market actually graduated (so the release check above was not vacuous)"
   );
 
   console.log("\n── The Solana split, asserted against the Rust source ──");

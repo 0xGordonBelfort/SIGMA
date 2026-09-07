@@ -102,6 +102,24 @@ pub struct Market {
     /// graduation, and a market that never graduates strands it permanently —
     /// the same trap already fixed on the EVM side.
     pub created_at: i64,
+    /// The referral + treasury legs, accrued across bonding and NOT paid out.
+    ///
+    /// ── WHY THESE ARE HELD BUT THE CREATOR'S IS NOT ──
+    /// Founder rule: during bonding the creator receives their share in real
+    /// time; everything else is held until graduation and released then. So the
+    /// creator leg is transferred on every trade, while the LP leg
+    /// (lp_fee_reserve) and the protocol leg (this) accumulate in the Market
+    /// PDA. At graduation the LP leg is folded into the pool seed and this one
+    /// is paid to platform_treasury.
+    ///
+    /// Like lp_fee_reserve it is tracked SEPARATELY from real_sol_reserves, so
+    /// held fees can never push a market over the graduation threshold — that
+    /// trigger has to keep meaning "curve principal".
+    ///
+    /// It shares lp_fee_reserve's exit: sweep_stalled_lp_reserve moves BOTH, or
+    /// this would be a second bucket with no path out of a market that never
+    /// graduates.
+    pub protocol_fee_reserve: u64,
 }
 
 /// PRESALE_FIXED per-contributor record — PDA
