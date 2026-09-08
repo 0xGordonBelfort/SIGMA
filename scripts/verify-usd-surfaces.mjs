@@ -40,6 +40,11 @@ const USER_FACING = [
   "src/components/collections/CreateCollectionModal.tsx",
   "src/components/launchpad/LaunchCreateInline.tsx",
   "src/app/api/treasury/summary/route.ts",
+  // ⚠️ THESE TWO CARRY NO NUMERIC CONTENT AT ALL, so §1 and §2 spend four OK
+  // lines on files whose checks could never have failed — visible coverage
+  // inflated by four. They stay on the list (a price could be added tomorrow),
+  // but the non-vacuity assertion below says out loud which files are actually
+  // capable of failing, so the count is not read as four more real checks.
   "src/app/api/launchpad/chains/route.ts",
   "src/app/api/mint/chains/route.ts",
   // The list omitted every price WRITER this branch added — and a writer that
@@ -51,6 +56,17 @@ const USER_FACING = [
 ];
 
 console.log("\n── 1. No raw native AMOUNT is rendered ──");
+{
+  // Non-vacuity, stated: how many of these files contain a number at all. A
+  // file with none cannot fail §1 or §2, and counting its OKs as coverage is
+  // how a suite's check count grows without its detection power growing.
+  const withNumbers = USER_FACING.filter((f) => /\d/.test(stripComments(read(f))));
+  check(
+    withNumbers.length >= 5,
+    `${withNumbers.length} of ${USER_FACING.length} listed files contain numeric content — the rest cannot fail §1/§2`,
+    USER_FACING.filter((f) => !withNumbers.includes(f)).join(", ")
+  );
+}
 // Formatters that turn wei/lamports into a human number. If one of these is
 // called in a component, something native is about to be displayed.
 const FORMATTERS = /\b(formatEther|formatUnits|parseEther|parseUnits|lamportsToSol|formatSol)\s*\(/;
@@ -103,24 +119,57 @@ console.log("\n── 3. The create-screen gas promise stays honest ──");
 // reintroduce it; that note is the opposite of a regression, and a check that
 // flagged it would train people to delete the explanation.
 const modal = stripComments(read("src/components/collections/CreateCollectionModal.tsx"));
+// ⚠️ AN EXACT-STRING BAN THAT ANY PARAPHRASE EVADES, paired with an
+// honest-copy test that passes on a string nothing renders. Together: change
+// the rendered helper text to "Network costs included — they never pay them
+// separately" and park the old sentence in an unreferenced const, and both
+// checks stay green while the screen makes the promise again.
 check(
-  !/Network costs are included/.test(modal),
-  "the removed claim has not come back in rendered copy"
+  !/network (costs|fees) (are )?included|included in the price|no (extra |additional )?network fee/i.test(
+    modal
+  ),
+  "the removed claim has not come back in rendered copy, in any phrasing"
 );
-check(
-  /Minters pay their own network fee/.test(modal),
-  "it still says who actually pays the network fee"
-);
+{
+  // The honest sentence must be inside a RENDERED string, not merely present.
+  // Rendered copy in this modal lives in JSX/ternary string literals; a bare
+  // `const X = "..."` that nothing references is not copy.
+  const decl = /const\s+\w+\s*=\s*["'`][^"'`]*Minters pay their own network fee/;
+  check(
+    /Minters pay their own network fee/.test(modal) && !decl.test(modal),
+    "it still says who actually pays the network fee, in copy the screen renders"
+  );
+}
 
 console.log("\n── 4. Treasury figures cross the wire as dollars ──");
-const treasuryRoute = read("src/app/api/treasury/summary/route.ts");
+const treasuryRoute = stripComments(read("src/app/api/treasury/summary/route.ts"));
+// ⚠️ SATISFIED BY A HELPER NOTHING CALLS. `toFixed(2)` anywhere in the file was
+// enough, so every response field could be switched to raw micro-USD while the
+// now-dead formatter sat there keeping the check green. The formatter must be
+// USED, and every money field must go through it.
+{
+  const formatterUses = (treasuryRoute.match(/\busd\(/g) ?? []).length;
+  check(
+    /\$\{\(Number\(micro\) \/ 1_000_000\)\.toFixed\(2\)\}/.test(treasuryRoute),
+    "the route has a server-side dollar formatter"
+  );
+  check(
+    formatterUses >= 4,
+    `and every money field goes through it (${formatterUses} uses)`,
+    "a formatter nothing calls is the shape this check used to accept"
+  );
+  // And nothing may ship a raw micro figure beside it.
+  check(
+    !/Micro\w*:\s*[^,\n]*\.toString\(\)/.test(treasuryRoute),
+    "and no raw micro-USD field is emitted alongside"
+  );
+}
+// ⚠️ CASE-SENSITIVE, so the camelCase spellings a TypeScript field would
+// actually use — `heldLamports`, `unclaimedWei`, `rawWeiTotal` — all slipped
+// through. Case-insensitive, and `Wei` as a word part rather than a whole word.
 check(
-  /\$\$\{|`\$\$\{|\$\{\(Number\(micro\)/.test(treasuryRoute) || /toFixed\(2\)/.test(treasuryRoute),
-  "the route formats dollars server-side rather than shipping micro-USD"
-);
-check(
-  !/lamports|wei\b/.test(stripComments(treasuryRoute)),
-  "no native unit name appears in the response shape"
+  !/lamports|\bwei\b|[a-z]Wei\b|[a-z]Lamports\b/i.test(treasuryRoute),
+  "no native unit name appears in the response shape, in any casing"
 );
 
 console.log("\n── 5. Unpriceable is NULL, never zero ──");
@@ -335,9 +384,16 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     "mapApiTokenToEntry puts it on the launch object the cards read"
   );
   const board = stripComments(read("src/app/api/terminal/board/route.ts"));
+  // ⚠️ THE PREFIX IS NOT THE DECISION. `/chain:\s*row\.chain/` matched the start
+  // of the ternary and never the comparison that picks the value, so changing
+  // the case to `row.chain === "ROBINHOOD"` passed — and rows are stored
+  // lowercase, so EVERY live entry would silently be "solana" again. That is
+  // the exact defect this line exists to catch, restored with the gate green.
   check(
-    /chain:\s*row\.chain/.test(board),
-    "the board route stamps it from the row, so live entries are not all Solana"
+    /chain:\s*row\.chain === "robinhood" \? \("robinhood" as const\) : \("solana" as const\)/.test(
+      board
+    ),
+    "the board route stamps it from the row, comparing against the STORED lowercase value"
   );
 
   // Any surface rendering the bare Solana label must say so, since it cannot
@@ -352,10 +408,20 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   // The lookbehind matters: DEX_CREATOR_FEE_LABEL ends in the same characters
   // and this check has no opinion about it. The import line is excluded too —
   // it names the symbol without rendering it.
-  const labelUses = dash
-    .split("\n")
-    .filter((l) => /(?<!DEX_)CREATOR_FEE_LABEL/.test(l) && !/^\s*import\b/.test(l));
-  const unscoped = labelUses.filter((l) => !/Solana/.test(l));
+  // ⚠️ LINE-SCOPING PUNISHES A PURE REFORMAT. Requiring "Solana" on the SAME
+  // line as the symbol means prettier wrapping an already-correct call site
+  // fails the gate, and a multi-line import of the symbol would too. Scope to a
+  // small WINDOW around each use instead — enough to hold a wrapped JSX
+  // expression, not enough to borrow a qualifier from elsewhere in the file.
+  const labelUses = [...dash.matchAll(/(?<!DEX_)CREATOR_FEE_LABEL/g)]
+    .map((m) => m.index)
+    .filter((i) => {
+      const lineStart = dash.lastIndexOf("\n", i) + 1;
+      const line = dash.slice(lineStart, dash.indexOf("\n", i));
+      return !/^\s*import\b/.test(line) && !/^\s*\}\s*from\b/.test(line);
+    })
+    .map((i) => dash.slice(Math.max(0, i - 180), i + 180));
+  const unscoped = labelUses.filter((w) => !/Solana/.test(w));
   check(
     labelUses.length > 0 && unscoped.length === 0,
     `every rendered CREATOR_FEE_LABEL names its chain (${labelUses.length} use(s))`,
@@ -375,9 +441,13 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
     "scripts/evm/deploy-nft-collection.ts",
   ]) {
     const src = stripComments(read(f));
+    // ⚠️ PINNING THE EXACT SOURCE STRING — quotes, spacing and semicolon — means
+    // a reformat FAILS the gate while a functional removal could hide behind an
+    // equivalent spelling. Bind the behaviour: the flag is read from argv and
+    // gates the signing path (checked below).
     check(
-      /const EXECUTE = process\.argv\.includes\("--execute"\);/.test(src),
-      `${f}: reads an --execute flag`
+      /\bEXECUTE\b\s*=\s*process\.argv\.includes\(\s*["']--execute["']\s*\)/.test(src),
+      `${f}: reads an --execute flag from argv`
     );
     // ⚠️ ANCHORED ON A COMMENT. `read(f)` is RAW, and all three scripts carry
     // "DRY RUN BY DEFAULT" in their file header at line 4 — so the check passed
