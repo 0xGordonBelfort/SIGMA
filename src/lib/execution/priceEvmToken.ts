@@ -87,6 +87,40 @@ const inFlight = new Map<string, Promise<PriceEstimate>>();
 
 /** Module-level caches are per server instance and per amount, which is what we
  *  want: a different position size is a different quote, not a cache hit. */
+/**
+ * Order-of-magnitude bucket for an amount. Bounded: a uint256 spans ~78
+ * decades, so the whole key space is (chains x tokens x ~78), not one entry per
+ * distinct amount.
+ */
+export function sizeBucket(amountRaw: bigint): number {
+  let n = amountRaw < 0n ? -amountRaw : amountRaw;
+  let d = 0;
+  while (n >= 10n) {
+    n /= 10n;
+    d += 1;
+  }
+  return d;
+}
+
+/**
+ * Key for the winning-fee-tier memo.
+ *
+ * ⚠️ THE SIZE BUCKET IS LOAD-BEARING. This was `${chain}:${token}` with no size
+ * component, so the tier discovered at ONE amount was binding on every other
+ * amount for an hour. nativeSpotToMicroUsd made that acute: it quotes a fixed
+ * 0.01 ETH reference on every call, from the treasury cron and the market
+ * indexer, at which size price impact is ~0 and the winner is decided almost
+ * purely by fee — and the fast path then re-quotes that same shallow pool for
+ * the treasury's ENTIRE balance and returns it as soon as `out > 0n`, without
+ * the four-tier comparison ever re-running.
+ *
+ * Bucketing by decade keeps the memo useful (a 1.1 ETH quote reuses a 1.5 ETH
+ * discovery) while forcing rediscovery when the size is a different animal.
+ */
+export function tierKey(chain: SigmaChain, token: string, amountRaw: bigint): string {
+  return `${chain}:${token.toLowerCase()}:e${sizeBucket(amountRaw)}`;
+}
+
 function cacheKey(chain: SigmaChain, token: string, amountRaw: bigint): string {
   return `${chain}:${token.toLowerCase()}:${amountRaw.toString()}`;
 }
@@ -104,12 +138,12 @@ function cacheKey(chain: SigmaChain, token: string, amountRaw: bigint): string {
  * roughly 115,000 a day — until the process OOMs and takes the price and holder
  * indexers down with it.
  */
-const MAX_CACHE_ENTRIES = 2_000;
+export const MAX_CACHE_ENTRIES = 2_000;
 
 /** Drop expired entries, then oldest-first until the map is inside the cap.
  *  Called on write: no timer to leak, and the work is proportional to what was
  *  just added. */
-function prune<T extends { at: number }>(cache: Map<string, T>, ttlMs: number): void {
+export function prune<T extends { at: number }>(cache: Map<string, T>, ttlMs: number): void {
   const now = Date.now();
   for (const [k, v] of cache) {
     if (now - v.at >= ttlMs) cache.delete(k);
@@ -246,7 +280,7 @@ async function priceUncached(args: {
   const client = createPublicClient({ transport: http(evmRpcUrl(chain)) });
 
   // ── FAST PATH: we already know which tier wins for this pair ──
-  const remembered = tierCache.get(`${chain}:${tokenIn.toLowerCase()}`);
+  const remembered = tierCache.get(tierKey(chain, tokenIn, amountRaw));
   if (remembered && Date.now() - remembered.at < TIER_TTL_MS) {
     try {
       const out = await quoteAtTier(
@@ -268,7 +302,7 @@ async function priceUncached(args: {
     } catch {
       // Fall through to full discovery — one failed call is not an answer.
     }
-    tierCache.delete(`${chain}:${tokenIn.toLowerCase()}`);
+    tierCache.delete(tierKey(chain, tokenIn, amountRaw));
   }
 
   // ── SLOW PATH: discover the best tier, sequentially ──
@@ -335,7 +369,7 @@ async function priceUncached(args: {
     return out;
   }
 
-  tierCache.set(`${chain}:${tokenIn.toLowerCase()}`, { fee: best.fee, at: Date.now() });
+  tierCache.set(tierKey(chain, tokenIn, amountRaw), { fee: best.fee, at: Date.now() });
   prune(tierCache, TIER_TTL_MS);
   const value: PriceEstimate = {
     ok: true,
