@@ -21,6 +21,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { PUMP_MAX, type PumpMaxFeedEntry } from "@/lib/pump-max";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { applySlippage } from "@/lib/solana/marketDecode";
@@ -192,7 +193,21 @@ export function PumpMaxActionModal({ launch, open, onClose }: Props) {
     }
     setSubmitting(true);
     setError(null);
+    const chainBlocked = solanaTradeBlock(launch.mint ?? "", launch.ticker);
+    if (chainBlocked) {
+      setError(chainBlocked.message);
+      setSubmitting(false);
+      return;
+    }
     try {
+      // ⚠️ THE CHAIN QUESTION, ASKED BEFORE ANYTHING IS SUBMITTED.
+      // `new PublicKey(launch.mint)` is a base58 parser, not a chain gate. On a
+      // Robinhood mint it throws, the catch below surfaces the parser's own text
+      // ("Non-base58 character") as if it were a trading error, and the user is
+      // told nothing about why. tradeChainGuard was written for exactly this and
+      // wired into four call sites; this one was never on the list — the derived
+      // scan in verify-indexer §6c found it, along with one other, after the
+      // hand-typed list of four was replaced.
       const mintPubkey = new PublicKey(launch.mint!);
       if (claimable) {
         await sigma.claimPresale(mintPubkey);

@@ -77,6 +77,7 @@ import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
+import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { useQuickBuy } from "@/lib/quickbuy";
 // The app's SHIPPED trading-reward rule + the REAL SOL/USD oracle. Both are
@@ -1565,13 +1566,33 @@ export function NewLiveRoomPreview({
     //    no program IDs it also made the whole fixture branch below
     //    unreachable. Nothing about the ordering is less safe: this check
     //    cannot touch the chain, and everything that can still sits under it.
+    const isMockEntry = getTerminalEntryByMint(token.mint) !== null;
+    // ⚠️ A CHAIN GATE, NOT A BASE58 PARSER — THE SIXTH ENTRY POINT.
+    // tradeChainGuard.ts was written because FIVE quick-buy paths used
+    // `new PublicKey(mint)` as an accidental chain gate and each did something
+    // different with the throw. Its header enumerates those five. This one is a
+    // sixth, and was never on the list: NewLiveRoomPreview is mounted in
+    // production through LiveRoomController and holds sigma.buy / sigma.quoteBuy
+    // / dex.swap. A Robinhood mint (`0x…`) fails the base58 parse, mintPk goes
+    // null, and the handler falls into the SIMULATED FILL branch — telling the
+    // user a real, live Robinhood market is a demo token with a sample fill.
+    //
+    // Nothing is charged on that branch and its copy says so, so no money moved;
+    // what was wrong is the classification, and the sentence the user reads.
+    // The fixture check runs FIRST, exactly as the helper's docstring requires
+    // ("not-an-address is NOT the same as fixture"), so a real fixture keeps its
+    // sample-fill copy and only a genuine off-chain mint is refused by chain.
+    const chainBlocked = isMockEntry ? null : solanaTradeBlock(token.mint, token.ticker);
+    if (chainBlocked) {
+      sayBolt(chainBlocked.message);
+      return;
+    }
     let mintPk: PublicKey | null = null;
     try {
       mintPk = new PublicKey(token.mint);
     } catch {
       mintPk = null;
     }
-    const isMockEntry = getTerminalEntryByMint(token.mint) !== null;
     if (!mintPk || isMockEntry) {
       /* ── THE SIMULATED FILL ──────────────────────────────────────────
        *

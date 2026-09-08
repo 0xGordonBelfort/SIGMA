@@ -345,16 +345,35 @@ export function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
       <span className="shrink-0 text-[10px] uppercase font-extrabold tracking-wider text-ink-500">
         Bonding curve
       </span>
-      <div className="h-1.5 flex-1 rounded-full bg-ink-800 overflow-hidden border border-ink-700/70">
+      {/* ⚠️ AN UNMEASURABLE CURVE USED TO PAINT A FULL GREEN BAR.
+          `width: `${pct}%`` with pct === null produces the string "null%", an
+          invalid CSS length. React drops the assignment silently, so the inner
+          div kept `width: auto` — and as a block child of an `h-1.5 flex-1`
+          track that is 100% of it. The result was a completely filled, glowing
+          bonding bar sitting next to the label "—". Not "0% and calling it
+          progress", which the gate comment warns about: the opposite, a curve
+          reading as fully graduated precisely when nothing could be measured.
+          The label beside it (line below) already handled the null; the bar
+          never did, and the gate greps only the label.
+          Unknown now renders as a dashed, unfilled track — distinguishable
+          from 0% and from 100% — and a known value is clamped into 0..100,
+          which the bar never did either. */}
+      <div
+        className={`h-1.5 flex-1 rounded-full bg-ink-800 overflow-hidden border ${
+          pct == null ? "border-dashed border-ink-600/70" : "border-ink-700/70"
+        }`}
+      >
+        {pct != null && (
         <div
           className="h-full rounded-full transition-all duration-500"
           style={{
-            width: `${pct}%`,
+            width: `${Math.max(0, Math.min(100, pct))}%`,
             background:
               "linear-gradient(90deg, rgba(34,197,94,0.9), rgba(134,239,172,0.7))",
             boxShadow: "0 0 6px rgba(74,222,128,0.45)",
           }}
         />
+        )}
       </div>
       <span
         className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300 leading-none"

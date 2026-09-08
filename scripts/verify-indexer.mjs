@@ -741,6 +741,18 @@ console.log("\n── 6h. An admitted under-report is not a total ──");
     /if \(rpcFailures > 0\) \{[\s\S]{0,400}?reason: "RPC_FAILED"/.test(pc),
     "a partial fee-tier sweep REFUSES rather than quoting best-of-what-answered"
   );
+  // ⚠️ AND IT MUST RETURN. Everything above proves the refusal is BUILT and
+  // POSITIONED before the confident write; nothing proved it EXITS. Delete the
+  // one line `return partial;` and the block still constructs the RPC_FAILED
+  // estimate, still writes failureCache, still sits above the success path —
+  // every check here stays green — and execution falls straight through into
+  // tierCache.set and a confident `ok: true` price built from the tiers that
+  // happened to answer. That is "the label is not the skip", which §2 of this
+  // same file documents and fixes with `/\}\);\s*continue;/` after each reason.
+  check(
+    /if \(rpcFailures > 0\) \{[\s\S]{0,600}?failureCache\.set\([\s\S]{0,200}?return partial;/.test(pc),
+    "and RETURNS on it — a refusal that falls through is not a refusal"
+  );
   check(
     /if \(rpcFailures > 0\) \{[\s\S]{0,700}?failureCache\.set/.test(pc),
     "and goes to the short backoff, never the price cache"
@@ -824,6 +836,29 @@ console.log("\n── 6e. No curve percentage is invented from a hash ──");
     ["src/components/cuecards/CreatorTokenCueCard.tsx", /vm\.bondIsReal && <ArtBondRing/],
   ]) {
     check(needle.test(strip(read(f))), `${f.split("/").pop()}: withholds rather than invents`);
+  }
+  // ⚠️ AND THE BAR, NOT ONLY THE LABEL BESIDE IT.
+  // Every needle above greps the TEXT that renders "—". SharedLaunchRightRail
+  // passed on its label while the bar next to it interpolated the null straight
+  // into a CSS width: `width: `${pct}%`` becomes the string "null%", which is
+  // invalid, so React drops the assignment and the inner div keeps `width:
+  // auto` — 100% of its track. The section's own comment warns against
+  // "painting a bar at 0 and calling it progress"; this painted it at ONE
+  // HUNDRED, glowing green, next to the "—" this gate was busy approving.
+  {
+    const rail = strip(read("src/components/launchpad/SharedLaunchRightRail.tsx"));
+    check(
+      !/width: `\$\{pct\}%`/.test(rail),
+      "SharedLaunchRightRail does NOT interpolate a nullable pct into a CSS width"
+    );
+    check(
+      /\{pct != null && \(/.test(rail),
+      "and renders no fill at all when the curve is unmeasurable"
+    );
+    check(
+      /Math\.max\(0, Math\.min\(100, pct\)\)/.test(rail),
+      "and clamps a known value into 0..100, which the bar never did either"
+    );
   }
 }
 
@@ -973,12 +1008,38 @@ console.log("\n── 6c. No trade path uses a base58 parse as its chain gate �
     "and never calls a real market on another chain a demo"
   );
 
-  const PATHS = [
-    "src/components/launchpad/DexScreener.tsx",
-    "src/components/dock/DockSemiExpanded.tsx",
-    "src/components/dock/modules/LiveTokensModule.tsx",
-    "src/components/launchpad/LaunchpadPageLayout.tsx",
-  ];
+  // ⚠️ DERIVED, NOT HAND-TYPED — THE LIST MISSED A SIXTH ENTRY POINT.
+  // This was four literal paths. NewLiveRoomPreview.tsx — mounted in production
+  // through LiveRoomController, holding sigma.buy, sigma.quoteBuy and dex.swap —
+  // was not among them, still used `new PublicKey(mint)` as its chain gate, and
+  // fell into its SIMULATED FILL branch for a live Robinhood market. Invisible
+  // to this whole section, because the section only looked where it was told.
+  //
+  // A hand-typed list of "every place that does X" is a claim that ages the
+  // moment someone adds a seventh. Find them by what they DO: any component
+  // that calls a Solana trade entry point is a path this section must cover.
+  const TRADE_CALLS = /\b(sigma|dex)\.(buy|quoteBuy|swap)\s*\(/;
+  const PATHS = [];
+  {
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) walk(rel);
+        else if (/\.tsx?$/.test(e.name)) {
+          const src = strip(read(rel));
+          // The guard module itself and the fixture helpers are not entry points.
+          if (rel.includes("tradeChainGuard")) continue;
+          if (TRADE_CALLS.test(src)) PATHS.push(rel);
+        }
+      }
+    };
+    walk("src/components");
+    check(
+      PATHS.length >= 5,
+      `discovered ${PATHS.length} quick-buy entry point(s) by their trade calls`,
+      PATHS.join(", ")
+    );
+  }
   for (const f of PATHS) {
     const src = strip(read(f));
     check(/solanaTradeBlock\(/.test(src), `${f}: asks the chain question explicitly`);

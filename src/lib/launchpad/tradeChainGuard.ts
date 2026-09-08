@@ -1,8 +1,13 @@
 // Is this mint tradable through Sigma's SOLANA trade paths, and if not, why?
 //
 // ── WHY THIS EXISTS ──
-// Five quick-buy entry points used `new PublicKey(mint)` as an accidental chain
-// gate. It is not one: it is a base58 parser that happens to throw on `0x…`, and
+// SIX quick-buy entry points used `new PublicKey(mint)` as an accidental chain
+// gate. This header said five, and listed five, for as long as the sixth went
+// unfixed — NewLiveRoomPreview, which is mounted in production through
+// LiveRoomController and fell into its SIMULATED FILL branch, calling a live
+// Robinhood market a demo token. A count written into a comment is a claim like
+// any other; scripts/verify-indexer.mjs §6c now DERIVES the list instead of
+// carrying a hand-typed copy of it. It is not one: it is a base58 parser that happens to throw on `0x…`, and
 // each of the five did something different with the throw —
 //
 //   • DexScreener      fell into the FIXTURE branch and called fireReward(),
@@ -15,7 +20,12 @@
 //                      "Fast Buy failed — Non-base58 character".
 //   • LaunchpadPageLayout — the same.
 //   • TokenTradingView   disabled the button, which is correct, and was the
-//                      only one of the five that was.
+//                      only one of the six that was.
+//   • NewLiveRoomPreview fell into the SIMULATED FILL branch and told the user
+//                      a live Robinhood market was a demo token with a sample
+//                      fill. Nothing was charged there and the copy said so —
+//                      the defect is the classification and the sentence, not
+//                      a lost fill.
 //
 // Four different wrong answers to one question, because the question was never
 // asked out loud. Ask it here, once, and the answer is a sentence a user can
