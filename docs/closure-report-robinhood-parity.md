@@ -1,8 +1,8 @@
 # Robinhood parity — closure report
 
 **Branch** `feat/robinhood-parity` · 125 commits ahead of `origin/main`
-**Gate suite** `npm run verify:all` — **930 checks, 0 failures**, exit 0
-(640 at the start of this session; +290, none removed)
+**Gate suite** `npm run verify:all` — **950 checks, 0 failures**, exit 0
+(640 at the start of this session; +310, none removed)
 **Also green** `npx tsc --noEmit`, `npm run build`
 
 This is the handoff artifact. It records what was found, what was fixed, what was
@@ -59,7 +59,7 @@ community-privy 2, bonding-progress 2, harness-honesty 2, others 5.
 **The largest single cluster of new findings is in the gates written this
 session.** That is the sweep working.
 
-Of the 41 confirmed: **8 fixed and mutation-tested**, 33 open.
+Of the 41 confirmed: **12 fixed and mutation-tested**, 29 open.
 
 ### The critic pass
 16 findings: 13 still valid, 3 already fixed, 0 refuted. 2 of the 13 have since
@@ -148,6 +148,41 @@ Six commits. Representative:
   changing the Rust `INIT_VIRTUAL_TOKEN` fails 2, the Solidity `CURVE_TOKENS`
   fails 5.
 
+### 2.6 The two items that needed a decision, not a patch — both closed
+
+**A full-balance sell was impossible on both Anchor programs.** Proven by
+execution against the real constants: after ONE 1 SOL buy, `real_sol_reserves`
+is 987,000,000 and "sell 100%" quotes 987,000,001 — over by exactly the rounding
+dust `buy_tokens_out` gives the buyer. `require!(sol_out_gross <=
+real_sol_reserves)` therefore made the most common sell there is impossible for
+the sole or final holder, permanently, with an error naming arithmetic and not
+the cause. `SigmaBondingCurve.sol:579-585` already clamped, with this exact
+reasoning in a comment — the port was right and the original was not. Both
+programs now clamp and re-derive the fee on the clamped gross, with
+`min_sol_out` checked after. Gate `verify-fork-parity §4e`, on all three
+implementations.
+
+**The in-place V2 upgrade bricked every pre-existing market.** `Buy`/`Sell`
+require the `["bigred_state", mint]` PDA — correctly, since reading its absence
+as "disabled" is a routing bypass forgeable by omission — and only
+`create_launch` could `init` it. The fork deploys at the same program id, so
+every market that already existed would fail every buy and sell with
+`AccountNotInitialized`, forever.
+
+`docs/market-layout-migration.md` asserted the opposite ("Existing devnet
+markets need nothing… the only instruction that would look for one is a Big Red
+instruction that market cannot use anyway"). The last clause was false, and
+because it was written down nobody had to check. Option A moved the *layout*
+break out of existence and put this one in its place; only one of the two was
+ever closed.
+
+Fixed with `init_big_red_state`: permissionless (a brick nobody can clear is
+still a brick), requires the market PDA so it cannot be created for an arbitrary
+mint, and writes the DISABLED state — byte-identical to `create_launch`'s.
+Enabling stays `has_one = creator`, so the backfill grants nobody anything. The
+doc now carries the correction and the migration step. Gate
+`verify-fork-parity §4f`.
+
 ### 2.5 Fresh-sweep fixes · `d0539dc7`, `bd4d6fa2`, `8377c1c2`
 - **A cue-card grid never told the chain.** `LaunchRow` declares `chain`;
   `LAUNCH_SELECT` never selected it, so `toFeeChain(undefined)` → `"solana"` for
@@ -185,8 +220,8 @@ The ones I would take first, all HIGH:
 
 | # | Where | What |
 |---|---|---|
-| 04 / 08 | `sigma-launchpad-bigred/src/lib.rs:1486` | **buy/sell require the `["bigred_state", mint]` PDA, and only `create_launch` can make one — so the documented in-place V2 deploy bricks every market that already exists at the main launchpad id.** This is a direct consequence of Option A and needs a decision, not just a patch. |
-| 06 / 07 | `sigma-launchpad/src/lib.rs:447` + fork | `sell()` reverts instead of clamping when the curve owes 1 lamport more than `real_sol_reserves`, so **a 100% sell by the final holder is impossible.** Violates the standing fund-trap rule. Also raised as CF-11. |
+| ~~04 / 08~~ | ~~`sigma-launchpad-bigred/src/lib.rs`~~ | **FIXED** — see §2.6. |
+| ~~06 / 07~~ | ~~`sigma-launchpad/src/lib.rs:447`~~ | **FIXED** — see §2.6. |
 | 03 | `SigmaBigRed.sol:279` | `min(spot, prevBlock)` resists JIT liquidity added *in* the firing block, not one block earlier. |
 | 00 | `SigmaBondingCurve.sol:854` | `quoteBuy`'s clamped branch mirrors `buy()`'s fee re-cut but **not** its snipe-tax re-derivation, so the quote is the pre-fix value. |
 | 19 / 20 | `treasury/report.ts:414,150` | `poolsUnaccounted` is excluded from `degraded`, so an admitted under-report publishes as a complete total. |

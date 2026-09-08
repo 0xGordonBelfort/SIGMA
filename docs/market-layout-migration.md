@@ -65,9 +65,40 @@ pub struct BigRedState {
   asserts. `src/lib/solana/programs.ts` emits the slots in the same order.
 - **It matches how `big_red_vault` was already modelled** — a PDA keyed by mint,
   not a field on `Market`.
-- **Existing devnet markets need nothing.** They never had these fields. A market
-  created before the fork simply has no `BigRedState`, and the only instruction
-  that would look for one is a Big Red instruction that market cannot use anyway.
+- **Existing markets need ONE call — this was wrong here and it mattered.**
+
+  This section used to read: *"Existing devnet markets need nothing. They never
+  had these fields. A market created before the fork simply has no
+  `BigRedState`, and the only instruction that would look for one is a Big Red
+  instruction that market cannot use anyway."*
+
+  **That last clause is false.** `Buy` and `Sell` look for one — deliberately, and
+  the reason is good: reading the PDA's ABSENCE as "Big Red disabled" is a
+  fee-routing bypass any caller could forge by omitting the account, which is why
+  `CreateLaunch` creates it for every launch, Big Red on or off.
+
+  So this fork deploys at the SAME program id as `sigma-launchpad`, and after the
+  upgrade every market that already existed has no `BigRedState`: every buy and
+  every sell on it fails with `AccountNotInitialized`. Permanently, because
+  `create_launch` was the only instruction that could `init` it, and an existing
+  market is never created again.
+
+  Option A moved the Market LAYOUT break out of existence and put a different
+  break in its place. Only one of the two was closed; the doc asserted otherwise
+  and nobody had to check, because a comment answering the question is not
+  evidence.
+
+  **The migration, in full:** call `init_big_red_state` once per pre-existing
+  market. It is permissionless (a brick nobody can clear is the same as a brick),
+  it takes the market PDA so it cannot be created for an arbitrary mint, and it
+  writes the DISABLED state — byte-identical to what `create_launch` writes, and
+  the only truthful state for a market created before the feature existed.
+  Turning Big Red ON remains `configure_big_red`, which is `has_one = creator`,
+  so the backfill grants nobody anything.
+
+  `verify-fork-parity §4f` asserts all of that, and fails if the instruction is
+  removed, made creator-gated, made to enable, or allowed to run without the
+  market PDA.
 
 ## Option B, the path not taken
 

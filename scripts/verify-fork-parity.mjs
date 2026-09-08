@@ -815,6 +815,73 @@ console.log("\n── 4e. The Market layout cannot move without saying so ──
   );
 }
 
+console.log("\n── 4f. The in-place upgrade must not brick existing markets ──");
+{
+  // ⚠️ OPTION A TRADED ONE MIGRATION BREAK FOR ANOTHER, AND ONLY ONE WAS CLOSED.
+  // Moving the Big Red fields off Market made the LAYOUT break unrepresentable.
+  // But buy/sell now REQUIRE the ["bigred_state", mint] PDA — correctly, since
+  // reading its absence as "disabled" is a routing bypass a caller could forge
+  // by omission — and only `create_launch` could `init` it. This fork deploys at
+  // the SAME program id as sigma-launchpad, so every market that already exists
+  // has no such PDA: after the upgrade every buy and sell on it fails with
+  // AccountNotInitialized, permanently, with no instruction able to fix it.
+  const forkStripped = stripRust(forkLib);
+  check(
+    /pub fn init_big_red_state\(ctx: Context<InitBigRedState>\)/.test(forkStripped),
+    "a backfill instruction exists, so a pre-existing market can be unbricked"
+  );
+  {
+    const ctxBlock =
+      forkStripped.match(/pub struct InitBigRedState<'info> \{[\s\S]*?\n\}/)?.[0] ?? "";
+    check(ctxBlock.length > 0, "its Accounts context was found");
+    check(
+      /init,\s*payer = payer,[\s\S]{0,160}?seeds = \[BIG_RED_STATE_SEED, market\.mint\.as_ref\(\)\]/.test(
+        ctxBlock
+      ),
+      "and it INITS the PDA at the seed buy/sell read"
+    );
+    // It must prove the mint is a real launch of this program, or the PDA could
+    // be created against an arbitrary key.
+    check(
+      /seeds = \[MARKET_SEED, market\.mint\.as_ref\(\)\], bump = market\.bump/.test(ctxBlock),
+      "and requires the MARKET PDA, so it cannot be created for an arbitrary mint"
+    );
+    // Permissionless is the point — anyone may unbrick — but it must grant
+    // nothing, so it may not be gated on the creator AND may not enable.
+    check(
+      !/has_one = creator/.test(ctxBlock),
+      "and is permissionless — a brick nobody can clear is the same as a brick"
+    );
+    check(
+      !/init_if_needed/.test(ctxBlock),
+      "and uses init, not init_if_needed — no re-initialisation path over a live latch"
+    );
+  }
+  {
+    const body =
+      forkStripped.match(/pub fn init_big_red_state[\s\S]*?\n    \}/)?.[0] ?? "";
+    check(
+      /brs\.enabled = false;/.test(body) &&
+        /brs\.buyback_bps = 0;/.test(body) &&
+        /brs\.auto_fired = false;/.test(body),
+      "and it writes the DISABLED state — identical to what create_launch writes"
+    );
+    check(
+      !/enabled = true/.test(body),
+      "so an anonymous caller cannot switch Big Red on for a market they do not own"
+    );
+  }
+  // Enabling stays creator-only.
+  {
+    const cfg =
+      forkStripped.match(/pub struct ConfigureBigRed<'info> \{[\s\S]*?\n\}/)?.[0] ?? "";
+    check(
+      /has_one = creator/.test(cfg),
+      "configure_big_red is still has_one = creator — the backfill grants nothing"
+    );
+  }
+}
+
 console.log("\n── 4c. The fork's PROSE must not describe a dead fee model ──");
 {
   const forkConsts = read("programs/sigma-launchpad-bigred/src/constants.rs");

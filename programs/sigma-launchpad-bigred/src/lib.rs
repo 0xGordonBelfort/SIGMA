@@ -826,6 +826,39 @@ pub mod sigma_launchpad_bigred {
     /// (bps) and the AUTO market-cap-proxy threshold. On first enable it funds
     /// the system-owned vault to its rent floor so it persists as a SOL custody
     /// PDA. NEVER clears the terminal AUTO latch.
+    /// Create the ["bigred_state", mint] PDA for a market that predates it.
+    ///
+    /// ⚠️ WITHOUT THIS, THE IN-PLACE V2 UPGRADE BRICKS EVERY EXISTING MARKET.
+    /// This fork deploys at the SAME program id as sigma-launchpad (the DEX
+    /// hardcodes that id), and buy/sell REQUIRE the BigRedState PDA — correctly,
+    /// because reading its absence as "disabled" is a routing bypass a caller
+    /// could forge by omission (see the comment on CreateLaunch). But only
+    /// `create_launch` can `init` it, so a market created by the program this
+    /// one replaces has none: after the upgrade every buy and sell on it fails
+    /// with AccountNotInitialized, permanently, with no instruction able to fix
+    /// it. Option A moved the Market LAYOUT break out of existence and put this
+    /// one in its place; this is the other half of that migration.
+    ///
+    /// PERMISSIONLESS and it grants nothing. The state it writes is byte-identical
+    /// to what `create_launch` writes — `enabled: false`, every field zero — which
+    /// is "Big Red off", the only truthful state for a market created before the
+    /// feature existed. Turning it ON is `configure_big_red`, which is
+    /// `has_one = creator`. So anyone may unbrick a market and nobody can
+    /// configure one they do not own.
+    ///
+    /// `init` (not `init_if_needed`) on purpose: calling it twice fails harmlessly
+    /// rather than opening a re-initialisation path that could clear a live latch.
+    pub fn init_big_red_state(ctx: Context<InitBigRedState>) -> Result<()> {
+        let brs = &mut ctx.accounts.big_red_state;
+        brs.mint = ctx.accounts.market.mint;
+        brs.enabled = false;
+        brs.buyback_bps = 0;
+        brs.target_sol = 0;
+        brs.auto_fired = false;
+        brs.bump = ctx.bumps.big_red_state;
+        Ok(())
+    }
+
     pub fn configure_big_red(
         ctx: Context<ConfigureBigRed>,
         enabled: bool,
@@ -1622,6 +1655,26 @@ pub struct Migrate<'info> {
 }
 
 /* ── Big Red V2 accounts ────────────────────────────────────────────────── */
+
+#[derive(Accounts)]
+pub struct InitBigRedState<'info> {
+    /// The market this state belongs to. Read-only: proves the mint is a launch
+    /// of THIS program, so the PDA cannot be created for an arbitrary key.
+    #[account(seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, market.mint.as_ref()],
+        bump
+    )]
+    pub big_red_state: Account<'info, BigRedState>,
+    /// Anyone. They pay the rent and receive nothing.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
 
 #[derive(Accounts)]
 pub struct ConfigureBigRed<'info> {
