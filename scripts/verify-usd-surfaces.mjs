@@ -333,6 +333,79 @@ for (const f of ["scripts/evm/deploy-nft-collection.ts", "scripts/evm/deploy-lau
   );
 }
 
+console.log("\n── 7b. An external pair carries no Sigma venue language ──");
+{
+  // ⚠️ THE FOOTER WAS A TWO-WAY BRANCH ON `stage === "dex"`, so every stage that
+  // is not "dex" got the bonding-curve sentence. With the non-platform tiers
+  // added that meant the Fast Buy popover printed "On the bonding curve.
+  // Auto-switches to the DEX fee when $WETH graduates." over an external Base
+  // pair Sigma never launched and that will never graduate onto Sigma's DEX —
+  // the exact claim the tier exists to stop making. cross_chain had it too.
+  const row = stripComments(read("src/components/launchpad/TerminalTokenRow.tsx"));
+
+  // EXHAUSTIVE, not a ternary chain: a new FeeStage must be a type error here,
+  // never a silent fall-through into someone else's sentence.
+  check(
+    /const NOTES: Record<FeeStage, string> = \{/.test(row),
+    "the stage copy is an exhaustive Record<FeeStage, string>"
+  );
+  check(
+    !/fee\.stage === "dex"\s*\?/.test(row),
+    "and the two-way branch that caused this is gone"
+  );
+
+  const notes = row.match(/const NOTES: Record<FeeStage, string> = \{[\s\S]*?\n  \};/)?.[0] ?? "";
+  check(notes.length > 0, "  the copy map was found, to scope the checks below");
+  // Every stage the type declares must have an entry, checked against the
+  // TYPE's own list rather than a list typed here.
+  const stages = (
+    stripComments(read("src/lib/launchpad/fees.ts")).match(
+      /export type FeeStage =([^;]+);/
+    )?.[1] ?? ""
+  )
+    .split("|")
+    .map((t) => t.trim().replace(/"/g, ""))
+    .filter(Boolean);
+  check(stages.length >= 4, `FeeStage declares ${stages.length} stages`, stages.join(", "));
+  for (const st of stages) {
+    check(new RegExp(`\\b${st}:`).test(notes), `  ${st} has its own sentence`);
+  }
+
+  // THE NON-PLATFORM SENTENCE SPECIFICALLY: no Sigma venue, no graduation, no
+  // curve. This is the string the defect produced.
+  const npLine = notes.match(/nonplatform: `([^`]*)`/)?.[1] ?? "";
+  check(npLine.length > 0, "  the non-platform sentence was found");
+  check(
+    !/bonding curve|graduates|graduation|the DEX fee/i.test(npLine),
+    "  and it claims NO Sigma venue — no curve, no graduation, no DEX switch",
+    npLine
+  );
+  check(
+    /isn't a Sigma launch|not a Sigma launch/i.test(npLine),
+    "  and says plainly that Sigma did not launch it"
+  );
+
+  // AND THE LEGS. A pair Sigma does not run has no creator and no LP share —
+  // if either were non-zero the popover would render a row for it.
+  const fees = stripComments(read("src/lib/launchpad/fees.ts"));
+  for (const tier of ["nonplatform_solana", "nonplatform_evm"]) {
+    const body = fees.match(new RegExp(`${tier}: \\{[\\s\\S]*?\\},\\n`))?.[0] ?? "";
+    check(body.length > 0, `  ${tier} was found`);
+    check(
+      /creator: 0/.test(body) && /lp: 0/.test(body),
+      `  ${tier} carries NO creator and NO liquidity leg`,
+      body.replace(/\s+/g, " ").slice(0, 120)
+    );
+    check(/stage: "nonplatform"/.test(body), `  ${tier} is on the nonplatform stage`);
+  }
+  // And the popover only renders a leg when its bps is > 0, so zero legs are
+  // genuinely absent from the UI rather than rendered as "0.00%".
+  check(
+    /\.filter\(\(row\) => row\.bps > 0\)/.test(row),
+    "  and the popover hides a zero leg rather than printing 0.00%"
+  );
+}
+
 console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──");
 // The bonding and DEX schedules differ by chain. A resolver called without a
 // chain silently returns the SOLANA tier, which on a Robinhood token

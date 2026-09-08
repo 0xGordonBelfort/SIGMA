@@ -71,6 +71,7 @@ import {
   toFeeChain,
   feeLabel,
   type TradeFeeBreakdown,
+  type FeeStage,
 } from "@/lib/launchpad/fees";
 import { toggleFavoriteMint } from "@/lib/launchpad/useLocalFavorites";
 import { useTokenQuote } from "./useTokenQuote";
@@ -1966,6 +1967,34 @@ function Pill({
   );
 }
 
+/**
+ * The one-line explanation under the fee split, per STAGE.
+ *
+ * ⚠️ THIS WAS A TWO-WAY BRANCH ON `stage === "dex"`, so every stage that is not
+ * "dex" got the bonding-curve sentence. When the non-platform tiers were added,
+ * that meant the popover printed "On the bonding curve. Auto-switches to the DEX
+ * fee when $WETH graduates." over an external Base pair Sigma never launched and
+ * that will never graduate onto Sigma's DEX — telling a trader the opposite of
+ * the fact the tier exists to state. `cross_chain` had the same problem.
+ *
+ * Written as an exhaustive record rather than a chain of ternaries: a new
+ * FeeStage is a TYPE ERROR here, not a silent fall-through into someone else's
+ * sentence. That is the whole defect, expressed so it cannot recur.
+ *
+ * The non-platform copy names no Sigma venue and no Sigma rate mechanics: Sigma
+ * is routing someone else's pool, and the tier carries no creator and no LP leg
+ * for exactly that reason.
+ */
+function stageNote(stage: FeeStage, ticker: string): string {
+  const NOTES: Record<FeeStage, string> = {
+    bonding: `On the bonding curve. Auto-switches to the DEX fee when $${ticker} graduates.`,
+    dex: `$${ticker} has graduated — trades route through the DEX at this split.`,
+    nonplatform: `$${ticker} isn't a Sigma launch — this is Sigma's routing fee for trading it. No creator or liquidity share, and the rate doesn't change.`,
+    cross_chain: `Routed across chains. This covers the bridge and swap legs; the destination venue sets its own price.`,
+  };
+  return NOTES[stage];
+}
+
 /** Lifecycle-aware trading-fee breakdown shown in the Fast Buy hover
  *  popover. Reads the computed `TradeFeeBreakdown` and renders the total
  *  plus a per-recipient split (zero shares hidden). The copy makes the
@@ -2040,9 +2069,7 @@ function FeeBreakdown({
         ))}
       </div>
       <p className="mt-2 text-[9.5px] leading-snug text-ink-500">
-        {fee.stage === "dex"
-          ? `$${ticker} has graduated — trades route through the DEX at this split.`
-          : `On the bonding curve. Auto-switches to the DEX fee when $${ticker} graduates.`}
+        {stageNote(fee.stage, ticker)}
       </p>
     </div>
   );
