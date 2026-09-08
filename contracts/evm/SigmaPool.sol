@@ -134,6 +134,38 @@ contract SigmaPool {
     /// block's changes, and later calls in the same block do not move it.
     uint256 private _prevBlockReserveQuote;
     uint256 private _lastTouchBlock;
+
+    /// ⚠️ THE PRE-BLOCK SNAPSHOT IS SCOPED TO ONE BLOCK, AND THAT IS NOT ENOUGH.
+    /// The comment above is true as far as it goes — nothing inside a block can
+    /// move `_prevBlockReserveQuote`. But the snapshot is refreshed to the END
+    /// of the previous block, so it INHERITS any depth added in that block.
+    ///
+    /// Measured against the compiled bytecode: attacker adds 400 ETH of JIT
+    /// liquidity in block N (spot 4.209 -> 463.609 ETH; a same-block fire is
+    /// still clamped, which is the shipped fix working). In block N+1, nothing
+    /// has touched the pool, so reserveQuotePrevBlock() returns the LIVE,
+    /// inflated reserve — and if the attacker trades first instead, the
+    /// snapshot becomes the END of block N, also inflated. Either way a
+    /// permissionless AUTO firing then spends the vault's entire balance:
+    /// 1.994 ETH against an honest 0.021 ETH cap, 94.76x.
+    ///
+    /// So depth that is NEW does not count toward the bound at all until it has
+    /// survived LIQUIDITY_MATURITY_BLOCKS. `_preAddReserveQuote` is the reserve
+    /// as it stood before the most recent liquidity addition, and while that
+    /// addition is still maturing it is a third floor under the bound.
+    uint256 private _preAddReserveQuote;
+    uint256 private _lastAddBlock;
+
+    /// @notice Blocks a liquidity addition must survive before it counts toward
+    ///         the Big Red fire bound. ~60s at Robinhood's MEASURED 0.1009
+    ///         s/block (860,000 blocks = 24h, so 600 = 60.5s).
+    ///
+    /// @dev    This bounds SIZE, not correctness: it can only ever LOWER the
+    ///         cap, never raise it, so a wrong value costs a conservative
+    ///         firing and never an oversized one. A firing clamped to nothing
+    ///         REVERTS on the `_autoFillIsReal` floor with the latch still
+    ///         armed, so waiting is always available and nothing is burned.
+    uint256 public constant LIQUIDITY_MATURITY_BLOCKS = 600;
     mapping(address => uint256) public shares;
     /// @notice Shares minted for the seed and BURNED — counted in totalShares
     ///         so later LPs dilute correctly, but credited to no address, so no
@@ -378,6 +410,24 @@ contract SigmaPool {
         uint256 tokensUsed = (minted * reserveToken) / totalShares;
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensUsed)) revert TransferFailed();
 
+        // ── RECORD THE PRE-ADD DEPTH, AND DO NOT LET TRANCHES LAUNDER IT ──
+        // Taken BEFORE the reserve grows. If an addition is already maturing,
+        // the OLDER (lower) figure is kept: otherwise an attacker splits the
+        // add in two and the second tranche's "pre-add" snapshot already
+        // contains the first, which is the same laundering one level down.
+        {
+            uint256 preAdd = reserveQuote;
+            if (
+                _lastAddBlock != 0 &&
+                block.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS &&
+                _preAddReserveQuote < preAdd
+            ) {
+                preAdd = _preAddReserveQuote;
+            }
+            _preAddReserveQuote = preAdd;
+            _lastAddBlock = block.number;
+        }
+
         shares[msg.sender] += minted;
         totalShares += minted;
         reserveQuote += quoteUsed;
@@ -507,6 +557,31 @@ contract SigmaPool {
     ///         fire against it.
     function reserveQuotePrevBlock() public view returns (uint256) {
         return block.number == _lastTouchBlock ? _prevBlockReserveQuote : reserveQuote;
+    }
+
+    /// @notice The depth a size bound may be taken against: the smallest of the
+    ///         spot reserve, the pre-block snapshot, and — while any liquidity
+    ///         addition is still maturing — the reserve as it stood BEFORE that
+    ///         addition.
+    ///
+    /// ⚠️ THIS IS THE ONLY DEPTH A PERMISSIONLESS CALLER'S SIZE MAY BE DERIVED
+    /// FROM. min(spot, prevBlock) resists liquidity added inside the firing
+    /// block and nothing more; JIT depth added ONE BLOCK EARLIER was laundered
+    /// straight into the "honest" denominator. Excluding immature depth is what
+    /// makes the bound hold across blocks: an attacker must leave the liquidity
+    /// in place for LIQUIDITY_MATURITY_BLOCKS, in public, exposed to everyone
+    /// else's trades, before it raises anyone's firing cap.
+    ///
+    /// Every term is a MINIMUM, so this can only shrink the cap. Draining depth
+    /// is therefore already safe and needs no separate handling.
+    function reserveQuoteForSizeBound() public view returns (uint256) {
+        uint256 depth = reserveQuote;
+        uint256 prev = reserveQuotePrevBlock();
+        if (prev < depth) depth = prev;
+        if (_lastAddBlock != 0 && block.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS) {
+            if (_preAddReserveQuote < depth) depth = _preAddReserveQuote;
+        }
+        return depth;
     }
 
     /* ── Views ─────────────────────────────────────────────────────────── */

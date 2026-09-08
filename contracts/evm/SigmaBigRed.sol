@@ -14,6 +14,9 @@ interface ISigmaPoolFull {
     function launchpad() external view returns (address);
     function reserveQuote() external view returns (uint256);
     function reserveQuotePrevBlock() external view returns (uint256);
+    /// The only depth a permissionless caller's size may be derived from —
+    /// excludes liquidity that has not yet survived LIQUIDITY_MATURITY_BLOCKS.
+    function reserveQuoteForSizeBound() external view returns (uint256);
     function reserveToken() external view returns (uint256);
     function swapQuoteForToken(uint256 minTokensOut) external payable returns (uint256);
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
@@ -270,13 +273,23 @@ contract SigmaBigRed {
         // a sandwich unprofitable disappears the moment its denominator can be
         // inflated by the same caller.
         //
-        // reserveQuotePrevBlock() cannot be moved by anything inside this
-        // block, so the JIT leg raises spot without raising the bound, and the
-        // min() keeps the honest, smaller figure. Draining depth instead only
-        // SHRINKS the cap, which is already safe — but min() covers it anyway.
-        uint256 spotDepth = ISigmaPoolFull(p).reserveQuote();
-        uint256 prevDepth = ISigmaPoolFull(p).reserveQuotePrevBlock();
-        uint256 depth = spotDepth < prevDepth ? spotDepth : prevDepth;
+        // ⚠️ AND ONE BLOCK OF RESISTANCE WAS NOT ENOUGH.
+        // min(spot, prevBlock) — the previous fix — resists liquidity added
+        // inside the FIRING block only. The pre-block snapshot is refreshed to
+        // the END of the previous block, so JIT depth added ONE BLOCK EARLIER
+        // was laundered straight into the "honest" denominator. Measured
+        // against the compiled bytecode: 400 ETH added in block N, fire in
+        // block N+1, and the vault spends its entire 1.994 ETH balance against
+        // an honest 0.021 ETH cap — 94.76x. The comment claiming the snapshot
+        // "cannot be moved" was true and irrelevant: it did not have to be
+        // moved, only waited out.
+        //
+        // reserveQuoteForSizeBound() excludes depth that has not yet survived
+        // LIQUIDITY_MATURITY_BLOCKS, so new liquidity raises nobody's cap until
+        // it has sat in public, exposed to everyone else's trades. Every term
+        // in it is a minimum, so draining depth only SHRINKS the cap, which was
+        // already safe.
+        uint256 depth = ISigmaPoolFull(p).reserveQuoteForSizeBound();
         uint256 depthCap = (depth * MAX_FIRE_BPS_OF_DEPTH) / BPS_DENOMINATOR;
         budget = address(this).balance;
         // A zero depthCap (no pool depth yet) clamps the budget to zero, which

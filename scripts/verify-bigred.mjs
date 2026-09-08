@@ -139,12 +139,58 @@ check(
 // while depth cannot be inflated by the caller — and spot reserveQuote can be,
 // with same-transaction JIT liquidity, until 0.5% of it exceeds the vault's
 // whole balance.
+// ⚠️ min(spot, prevBlock) WAS NOT ENOUGH, AND THIS CHECK USED TO PIN IT.
+// The pre-block snapshot is refreshed to the END of the previous block, so JIT
+// depth added ONE BLOCK EARLIER is laundered straight into the "honest"
+// denominator — measured at 94.76x the organic cap, with the vault spending its
+// entire balance on a permissionless AUTO firing. The old comment ("cannot be
+// moved by anything inside this block") was true and irrelevant: the depth did
+// not have to be moved, only waited out.
 check(
-  /uint256 spotDepth = ISigmaPoolFull\(p\)\.reserveQuote\(\);/.test(bigRed) &&
-    /uint256 prevDepth = ISigmaPoolFull\(p\)\.reserveQuotePrevBlock\(\);/.test(bigRed) &&
-    /uint256 depth = spotDepth < prevDepth \? spotDepth : prevDepth;/.test(bigRed),
-  "and it is measured against the SMALLER of spot and pre-block depth"
+  /uint256 depth = ISigmaPoolFull\(p\)\.reserveQuoteForSizeBound\(\);/.test(bigRed),
+  "the bound is taken from the pool's MATURITY-AWARE depth, not from spot or one block back"
 );
+check(
+  !/uint256 depth = spotDepth < prevDepth \? spotDepth : prevDepth;/.test(bigRed),
+  "and the one-block-only min() is gone — it is the thing that was evadable"
+);
+{
+  const poolSrc4 = strip(read("contracts/evm/SigmaPool.sol"));
+  check(
+    /function reserveQuoteForSizeBound\(\) public view returns \(uint256\)/.test(poolSrc4),
+    "the pool exposes it"
+  );
+  const boundBody =
+    poolSrc4.match(/function reserveQuoteForSizeBound\(\)[\s\S]*?\n    \}/)?.[0] ?? "";
+  check(boundBody.length > 0, "  and its body was found, to scope the checks below");
+  // All three terms must be MINIMA, or the bound could be raised rather than
+  // only lowered.
+  check(
+    /uint256 depth = reserveQuote;/.test(boundBody) &&
+      /if \(prev < depth\) depth = prev;/.test(boundBody) &&
+      /if \(_preAddReserveQuote < depth\) depth = _preAddReserveQuote;/.test(boundBody),
+    "  and every term is a MINIMUM — it can only shrink the cap, never raise it"
+  );
+  check(
+    /block\.number - _lastAddBlock < LIQUIDITY_MATURITY_BLOCKS/.test(boundBody),
+    "  and immature liquidity is excluded by BLOCK AGE, not by a flag someone sets"
+  );
+  check(
+    /uint256 public constant LIQUIDITY_MATURITY_BLOCKS = 600;/.test(poolSrc4),
+    "  with the maturity window pinned (600 blocks ~ 60s at 0.1009 s/block)"
+  );
+  // Tranche laundering: a second add must not inherit the first tranche's depth
+  // as its "pre-add" figure.
+  const addBody = poolSrc4.match(/function addLiquidity\([\s\S]*?\n    \}/)?.[0] ?? "";
+  check(
+    /_preAddReserveQuote < preAdd\s*\)\s*\{\s*preAdd = _preAddReserveQuote;/.test(addBody),
+    "  and a split add keeps the OLDER, lower pre-add figure — tranches cannot launder it"
+  );
+  check(
+    addBody.indexOf("_preAddReserveQuote = preAdd;") < addBody.indexOf("reserveQuote += quoteUsed;"),
+    "  and the snapshot is taken BEFORE the reserve grows"
+  );
+}
 {
   const poolSrc2 = strip(read("contracts/evm/SigmaPool.sol"));
   check(

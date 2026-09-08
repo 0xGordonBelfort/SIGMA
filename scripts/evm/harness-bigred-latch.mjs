@@ -74,6 +74,7 @@ const SEL = {
   removeLiquidity: sel("removeLiquidity(uint256,uint256,uint256)"),
   minAutoBpsC: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
   addLiquidity: sel("addLiquidity(uint256,uint256)"),
+  reserveQuoteForSizeBound: sel("reserveQuoteForSizeBound()"),
   reserveQuotePrev: sel("reserveQuotePrevBlock()"),
 };
 
@@ -536,6 +537,65 @@ async function main() {
     check(
       inflatedCap > cap * 2n && inflatedCap > spent * 2n,
       `the inflated cap would have allowed ${inflatedCap} — ${inflatedCap / cap}x the honest one`
+    );
+  }
+
+  console.log("\n── 3a2. JIT liquidity added ONE BLOCK EARLIER cannot inflate it either ──");
+  {
+    // ⚠️ THE ATTACK §3a DOES NOT COVER, AND THE ONE THAT WAS LIVE.
+    // min(spot, prevBlock) resists liquidity added inside the FIRING block.
+    // But the pre-block snapshot is refreshed to the END of the previous block,
+    // so depth added in block N is the "honest" pre-block figure in block N+1 —
+    // and if nobody touches the pool, reserveQuotePrevBlock() just returns the
+    // live inflated reserve. Measured before the fix: the vault spent its
+    // entire 1.994 ETH balance against a 0.021 ETH honest cap, 94.76x.
+    //
+    // The liquidity from §3a is still in the pool and was added in an EARLIER
+    // block, so this is the exact cross-block state — no new setup needed.
+    NOW += 12; // block N+1: nothing has touched the pool in it
+    const spot = await readUint(pool, SEL.reserveQuote);
+    const prev = await readUint(pool, SEL.reserveQuotePrev);
+    check(
+      prev === spot,
+      "one block later, pre-block depth has become the INFLATED live reserve — the old bound is gone",
+      `spot ${spot}, prevBlock ${prev}`
+    );
+
+    // The maturity floor is what still holds. It excludes depth that has not
+    // survived LIQUIDITY_MATURITY_BLOCKS, so the bound is taken against the
+    // reserve as it stood BEFORE the JIT add.
+    const bound = await readUint(pool, SEL.reserveQuoteForSizeBound);
+    check(
+      bound < spot / 2n,
+      `the size bound EXCLUDES the immature depth (${bound} vs spot ${spot})`,
+      `bound ${bound}`
+    );
+
+    const VAULT_FUNDS2 = 10n ** 18n * 2n;
+    await setBalance(vault, VAULT_FUNDS2);
+    const honestCap = (bound * 50n) / 10_000n;
+    const inflatedCap = (spot * 50n) / 10_000n;
+    check(
+      VAULT_FUNDS2 > honestCap * 4n,
+      `the vault again holds far more than the honest cap (${VAULT_FUNDS2} vs ${honestCap})`
+    );
+
+    const firedBefore2 = await readUint(vault, SEL.totalFired);
+    const atk2 = await call(CREATOR, vault, SEL.fire + encUint(0) + encUint(0));
+    check(!atk2.execResult.exceptionError, "the cross-block firing goes through", revertName(atk2));
+    const spent2 = (await readUint(vault, SEL.totalFired)) - firedBefore2;
+    check(
+      spent2 <= honestCap,
+      `and STILL spends at most 0.5% of MATURE depth (${spent2} <= ${honestCap})`,
+      `spent ${spent2}, honest cap ${honestCap}, inflated cap ${inflatedCap}`
+    );
+    check(
+      inflatedCap > honestCap * 2n && inflatedCap > spent2 * 2n,
+      `the one-block-later cap would have allowed ${inflatedCap} — ${inflatedCap / (honestCap === 0n ? 1n : honestCap)}x the mature one`
+    );
+    check(
+      spent2 < VAULT_FUNDS2 / 2n,
+      `and nothing like the vault's whole balance (${spent2} of ${VAULT_FUNDS2})`
     );
   }
 
