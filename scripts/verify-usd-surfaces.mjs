@@ -236,9 +236,25 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
   // trap migrateStalled exists to close, and an operator cannot check what the
   // script does not print.
   const dl = stripComments(read("scripts/evm/deploy-launchpad.ts"));
+  // ⚠️ ECHOING IT IS NOT ENOUGH. poolFactory is IMMUTABLE with no setter: a zero
+  // re-opens the fund trap migrateStalled exists to close, and a non-zero but
+  // WRONG address (an EOA, or the factory on another chain) rendered as
+  // configured with no warning at all. Refuse by default, and verify code.
   check(
-    /NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM/.test(dl) && /Pool factory/.test(read("scripts/evm/deploy-launchpad.ts")),
-    "deploy-launchpad echoes the pool factory, so an UNSET one is visible before signing"
+    /if \(!poolFactoryEnv && !acceptNoFactory\) \{[\s\S]{0,400}?die\(/.test(dl),
+    "deploy-launchpad REFUSES when the pool factory is unset, rather than defaulting to zero"
+  );
+  check(
+    /--no-pool-factory/.test(dl),
+    "and accepting that trade-off needs an explicit flag — a typed decision, like --execute"
+  );
+  check(
+    /getCode\(\{ address: poolFactoryEnv[\s\S]{0,300}?has NO CODE on chain/.test(dl),
+    "and it verifies the address is a CONTRACT, not merely well-formed"
+  );
+  check(
+    dl.indexOf("has NO CODE on chain") < dl.indexOf("DRY RUN — nothing was sent"),
+    "with that check BEFORE the dry-run return — a dry run exists to catch exactly this"
   );
 }
 

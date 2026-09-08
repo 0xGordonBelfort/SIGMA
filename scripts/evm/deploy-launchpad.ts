@@ -130,14 +130,52 @@ async function main() {
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
   console.log(`  fee split          creator 70 / lp 20 / treasury 40 bps = 130 (enforced in the contract)`);
-  // ⚠️ ECHOED BECAUSE A ZERO HERE IS NOT A DEGRADED FEATURE. Without a pool
-  // factory, migrateStalled reverts and the authority-only migrate() is once
-  // again the ONLY way the raise can ever leave the contract — the exact fund
-  // trap the fallback exists to close. It has to be visible before signing,
-  // like every other immutable on this screen.
+  // ⚠️ A ZERO HERE IS NOT A DEGRADED FEATURE — IT RE-OPENS A FUND TRAP.
+  // `poolFactory` is immutable with no setter. Without it migrateStalled
+  // reverts and the authority-only migrate() is once again the ONLY way the
+  // raise can ever leave the contract: lose that key and lpReservedQuote — the
+  // whole raise plus the LP leg — is unreachable by every function in the
+  // contract, permanently.
+  //
+  // Echoing it was not enough. A warning printed above a wall of other lines is
+  // not a decision, and the WORSE case printed no warning at all: a non-zero but
+  // wrong address (an EOA, or the factory's address on another chain) rendered
+  // as configured and still bricked the fallback. So this refuses by default,
+  // like the treasury does, and VERIFIES the address has code rather than
+  // trusting its shape.
   const poolFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM;
+  const acceptNoFactory = process.argv.includes("--no-pool-factory");
+  if (!poolFactoryEnv && !acceptNoFactory) {
+    die(
+      "NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM is not set.\n" +
+        "  poolFactory is IMMUTABLE. Without it, migrateStalled cannot run and a\n" +
+        "  lost authority key strands every graduated market's raise forever.\n" +
+        "  Deploy SigmaPoolFactory first, or pass --no-pool-factory to accept that."
+    );
+  }
+  if (poolFactoryEnv && !/^0x[0-9a-fA-F]{40}$/.test(poolFactoryEnv)) {
+    die(`NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM must be a 0x address, got "${poolFactoryEnv}"`);
+  }
+  // ⚠️ VERIFY IT IS A CONTRACT, not merely a well-formed address, and do it
+  // BEFORE the dry-run return — a dry run exists to catch exactly this. An EOA,
+  // or the factory's address on a different chain, passes every shape check and
+  // renders as configured; migrateStalled then reverts on its first call, long
+  // afterwards, with the raise already locked behind it. poolFactory is
+  // immutable, so this is the only moment the mistake is fixable.
+  if (poolFactoryEnv) {
+    const { createPublicClient: mkClient, http: httpT } = await import("viem");
+    const probe = mkClient({ chain: robinhoodChain, transport: httpT() });
+    const code = await probe.getCode({ address: poolFactoryEnv as `0x${string}` }).catch(() => undefined);
+    if (!code || code === "0x") {
+      die(
+        `NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM (${poolFactoryEnv}) has NO CODE on chain ${robinhoodChain.id}.\n` +
+          "  An EOA or a wrong-chain address passes every shape check and still bricks\n" +
+          "  migrateStalled. poolFactory is immutable — this is the only chance to fix it."
+      );
+    }
+  }
   console.log(
-    `  Pool factory       ${poolFactoryEnv ?? "⚠️  UNSET — migrateStalled disabled, the raise would have ONE authority-gated exit"}`
+    `  Pool factory       ${poolFactoryEnv ?? "⚠️  UNSET (--no-pool-factory) — migrateStalled disabled, the raise would have ONE authority-gated exit"}`
   );
   console.log(
     `  Big Red factory    ${process.env.NEXT_PUBLIC_SIGMA_BIGRED_FACTORY_EVM ?? "(unset — Big Red unavailable)"}`
