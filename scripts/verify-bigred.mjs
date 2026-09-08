@@ -262,6 +262,18 @@ check(
   /uint256 spent = balanceBefore - address\(this\)\.balance;/.test(fireBody),
   "and `spent` is the measured balance delta, not a sum of amounts offered"
 );
+// ⚠️ AND THE DELTA MUST SPAN THE WHOLE FIRING. The subtraction was pinned; the
+// READ was not. Moving `balanceBefore = address(this).balance` to after LEG A
+// makes `spent` cover only LEG B — and for a creator who chose buybackBps =
+// 10_000 (a 100% buyback, an ordinary choice) toLiquidity is 0, LEG B is
+// skipped, spent evaluates to 0, and `if (spent == 0) revert FireTooSmall();`
+// bricks every firing for that split. The emit underflows before that.
+check(
+  /uint256 toLiquidity = budget - toBuy;\s*uint256 balanceBefore = address\(this\)\.balance;/.test(
+    fireBody
+  ),
+  "and balanceBefore is read BEFORE leg A, so the delta spans the whole firing"
+);
 {
   // The pool must own the minting rule, so a derived floor cannot drift from
   // the mint that executes.
@@ -284,6 +296,28 @@ check(
   "canAutoFire() and fire() share ONE floor — the UI cannot advertise a button that reverts",
   "expected the helper defined once and called from both"
 );
+// ⚠️ COUNTING MENTIONS IS NOT SHARING A FLOOR. The only way the two floors can
+// drift is the ARGUMENTS, and nothing compared them: `_autoFillIsReal(budget,
+// minAutoFire / 2)` in canAutoFire keeps the count at 3. For any budget between
+// minAutoFire/2 and minAutoFire the UI then offers the auto-fire button while
+// fire(true, ...) reverts FireTooSmall — an anonymous caller burning gas on a
+// button the contract will never honour, verbatim the failure this claims to
+// prevent.
+{
+  const callArgs = [...bigRed.matchAll(/_autoFillIsReal\(([^)]*)\)/g)]
+    .map((m) => m[1].trim())
+    .filter((a) => !/^uint256/.test(a)); // drop the declaration's parameter list
+  check(
+    callArgs.length === 2,
+    `both call sites were found (${callArgs.length})`,
+    "if not 2, the comparison below is vacuous"
+  );
+  check(
+    callArgs.length === 2 && callArgs[0] === callArgs[1],
+    "and BOTH pass identical arguments, so the floors cannot drift",
+    callArgs.join("  vs  ")
+  );
+}
 {
   // The Rust's own rails must still be there. Both chains, or the parity claim
   // is only about the chain that happens to be checked.
@@ -401,13 +435,38 @@ check(
 );
 
 console.log("\n── C3. Every asset the vault holds has an exit ──");
+// ⚠️ A DECLARATION IS NOT AN EXIT. This tested only that the function EXISTS,
+// so a body replaced with `revert NothingToClaim();` — or gated on a market cap
+// the launch may never reach — passed every check while the creator's ETH
+// became permanently unrecoverable. That is precisely the lpFeeReserve shape
+// SigmaBigRed's own header says this section exists to forbid.
+//
+// So: the body must exist, must move value, and must carry NO threshold gate.
+const EXIT_MOVES = {
+  withdrawQuote: /payable\(creator\)\.call\{value: amount\}\(""\)/,
+  withdrawTokens: /IERC20\(token\)\.transfer\(creator, amount\)/,
+  removeLiquidityToCreator: /removeLiquidity\(/,
+  claimFromPool: /claim\(\)|claimTokens\(\)/,
+};
 for (const [fn, what] of [
   ["withdrawQuote", "ETH"],
   ["withdrawTokens", "tokens"],
   ["removeLiquidityToCreator", "LP shares"],
   ["claimFromPool", "pool fees"],
 ]) {
-  check(new RegExp(`function ${fn}\\(`).test(bigRed), `${what} can be recovered (${fn})`);
+  const body =
+    bigRed.match(new RegExp(`function ${fn}\\([^)]*\\)[^{]*\\{[\\s\\S]*?\\n    \\}`))?.[0] ?? "";
+  check(body.length > 0, `${what} can be recovered (${fn})`);
+  check(
+    body.length > 0 && EXIT_MOVES[fn].test(body),
+    `  and ${fn} actually MOVES the asset, not just declares an exit`
+  );
+  // No trigger, target or market-cap condition may stand between the creator
+  // and their own funds. This is the lpFeeReserve defect by another name.
+  check(
+    body.length > 0 && !/autoTriggerMarketCap|marketCapQuote\(\)|TargetNotReached/.test(body),
+    `  and is not gated on a threshold the launch may never reach`
+  );
 }
 check(
   /if \(pool != address\(0\)\) revert AlreadySet\(\);/.test(bigRed),
@@ -438,9 +497,21 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
   const skimBody =
     poolSrc.match(/function skim\(\) external nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
   check(skimBody.length > 0, "skim() exists — donated assets are not stranded");
+  // ⚠️ TWO OF THE THREE FORBIDDEN STRINGS COULD NOT APPEAR HERE. `onlyLaunchpad`
+  // / `onlyAuthority` are modifiers — they sit in the SIGNATURE, which this
+  // body regex starts after — and `msg.sender != ` catches exactly one spelling.
+  // `if (!(msg.sender == launchpad)) revert NotLaunchpad();` passed, and the
+  // donated-asset exit then depended on an operator, which is the dependency
+  // the message says it rules out.
+  const skimSig =
+    poolSrc.match(/function skim\(\)[^{]*\{/)?.[0] ?? "";
   check(
-    !/onlyLaunchpad|onlyAuthority|msg\.sender != /.test(skimBody),
-    "and is PERMISSIONLESS, so the exit does not depend on an operator"
+    !/only[A-Z]\w*/.test(skimSig),
+    "and its SIGNATURE carries no access modifier"
+  );
+  check(
+    !/msg\.sender/.test(skimBody),
+    "and its body never reads msg.sender at all — PERMISSIONLESS in any spelling"
   );
   check(
     /uint256 quoteOwed = reserveQuote \+ totalClaimable;/.test(skimBody),
@@ -465,9 +536,15 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
     /uint256 surplusToken = tokenHeld > tokenOwed \? tokenHeld - tokenOwed : 0;/.test(skimBody),
     "and the token surplus from tokenOwed, for the same reason"
   );
+  // ⚠️ ONE SPELLING WAS FORBIDDEN, AND THE NATURAL ONE IS THE OTHER. A
+  // Uniswap-style `reserveQuote = quoteHeld; reserveToken = tokenHeld;` sync
+  // passed — and then anyone can move the pool's price at will: send 10 ETH to
+  // receive(), call the permissionless skim(), and reserveQuote jumps while
+  // reserveToken does not. That re-opens, after graduation, the exact
+  // donation-sets-the-price vector seed() was rewritten to close.
   check(
-    !/reserveQuote \+=|reserveToken \+=/.test(skimBody),
-    "and it does NOT fold the surplus into the reserves, which would move the price"
+    !/\breserve(Quote|Token)\s*(=|\+=|-=)/.test(skimBody),
+    "and it does NOT write the reserves at all — any sync would move the price"
   );
   check(
     /claimable\[treasury\] \+= surplusQuote;/.test(skimBody) &&
