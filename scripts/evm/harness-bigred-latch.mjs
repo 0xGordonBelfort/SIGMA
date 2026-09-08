@@ -18,6 +18,7 @@
 // Usage: node scripts/evm/harness-bigred-latch.mjs
 
 import fs from "node:fs";
+import { stripComments } from "../lib/strip-comments.mjs";
 import path from "node:path";
 
 import { VM } from "@ethereumjs/vm";
@@ -74,6 +75,8 @@ const SEL = {
   removeLiquidity: sel("removeLiquidity(uint256,uint256,uint256)"),
   minAutoBpsC: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
   addLiquidity: sel("addLiquidity(uint256,uint256)"),
+  claim: sel("claim()"),
+  claimTokens: sel("claimTokens()"),
   reserveQuoteForSizeBound: sel("reserveQuoteForSizeBound()"),
   reserveQuotePrev: sel("reserveQuotePrevBlock()"),
 };
@@ -332,9 +335,47 @@ async function main() {
   const setDecoy = await call(CREATOR, vault, SEL.setPool + encAddr(decoy.toString()));
   check(
     revertName(setDecoy) === "WrongPool",
-    "setPool REFUSES it",
+    "setPool REFUSES it — on the SEEDED check",
     `got ${revertName(setDecoy) ?? "ACCEPTED IT"}`
   );
+
+  // ⚠️ AND THE TWO IDENTITY GUARDS, WHICH THE DECOY ABOVE CANNOT REACH.
+  // That decoy is built with the SAME launchpad and the SAME token as the real
+  // pool — deliberately, since it tests the `seeded()` rail — so
+  // `token() != token` and `launchpad() != curve` are both FALSE for it and
+  // neither can ever fire. Deleting both lines from SigmaBigRed left every
+  // check in this section green. Two more decoys, each wrong in exactly one
+  // way, so each guard is driven on its own.
+  {
+    const OTHER = Address.fromString("0x" + "cd".repeat(20));
+    const wrongToken = await deploy(
+      artifact("SigmaPool"),
+      encAddr(curve.toString()) +
+        encAddr(OTHER.toString()) +
+        encAddr(CREATOR.toString()) +
+        encAddr(TREASURY.toString())
+    );
+    const setWrongToken = await call(CREATOR, vault, SEL.setPool + encAddr(wrongToken.toString()));
+    check(
+      revertName(setWrongToken) === "WrongPool",
+      "a pool for ANOTHER TOKEN is refused — the token() guard fires on its own",
+      `got ${revertName(setWrongToken) ?? "ACCEPTED IT"}`
+    );
+
+    const wrongPad = await deploy(
+      artifact("SigmaPool"),
+      encAddr(OTHER.toString()) +
+        encAddr(token) +
+        encAddr(CREATOR.toString()) +
+        encAddr(TREASURY.toString())
+    );
+    const setWrongPad = await call(CREATOR, vault, SEL.setPool + encAddr(wrongPad.toString()));
+    check(
+      revertName(setWrongPad) === "WrongPool",
+      "and a pool from ANOTHER LAUNCHPAD is refused — the launchpad() guard fires on its own",
+      `got ${revertName(setWrongPad) ?? "ACCEPTED IT"}`
+    );
+  }
 
   // ── THE ACCOUNTING, read from chain after the seed ──
   check(
@@ -410,8 +451,25 @@ async function main() {
   );
   check(
     minBps === maxBps / 10n && minBps > 0n,
-    `the AUTO floor is derived from the clamp, not picked (${minBps} bps = clamp/10)`
+    `the AUTO floor equals clamp/10 at these values (${minBps} bps)`
   );
+  // ⚠️ TWO RUNTIME READS AGREEING IS NOT A DERIVATION. `MIN_AUTO_FIRE_BPS_OF_DEPTH
+  // = 5;` — a hand-picked literal that happens to equal 50/10 — satisfies the
+  // check above exactly as the derived form does, so "derived from the clamp,
+  // not picked" was asserted about nothing. The claim is about the SOURCE, so
+  // read the source.
+  {
+    const bigRedSrc = stripComments(
+      fs.readFileSync(path.join(ROOT, "contracts/evm/SigmaBigRed.sol"), "utf8"),
+      ".sol"
+    );
+    check(
+      /uint16 public constant MIN_AUTO_FIRE_BPS_OF_DEPTH = MAX_FIRE_BPS_OF_DEPTH \/ 10;/.test(
+        bigRedSrc
+      ),
+      "and it is DERIVED in the source — MAX_FIRE_BPS_OF_DEPTH / 10, not a literal that matches today"
+    );
+  }
   check(
     (await readUint(vault, SEL.marketCapQuote)) >= 1n,
     "the auto trigger's market-cap condition is met, so it is not what blocks below"
@@ -653,6 +711,51 @@ async function main() {
       "and a second skim finds nothing — the totals stop it re-crediting itself",
       `got ${revertName(twice) ?? "it double-credited"}`
     );
+
+    // ⚠️ CREDITED IS NOT WITHDRAWN. Every check above reads the LEDGER —
+    // claimable[treasury] and claimableToken[treasury] — and stops there. So
+    // deleting claim() and claimTokens() outright left this whole section
+    // green while the donated assets became permanently unreachable, which is
+    // the exact strand skim() exists to fix. Take the money OUT.
+    const ethOwed = await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()));
+    const tokOwed = await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()));
+    check(ethOwed > 0n && tokOwed > 0n, `the treasury is owed ${ethOwed} wei and ${tokOwed} tokens`);
+
+    const ethBefore = (await vm.stateManager.getAccount(TREASURY))?.balance ?? 0n;
+    const claimed = await call(TREASURY, pool, SEL.claim);
+    check(!claimed.execResult.exceptionError, "claim() succeeds for the treasury", revertName(claimed));
+    const ethAfter = (await vm.stateManager.getAccount(TREASURY))?.balance ?? 0n;
+    check(
+      ethAfter - ethBefore === ethOwed,
+      `and the ETH ACTUALLY MOVES — balance +${ethAfter - ethBefore} wei, exactly what was owed`
+    );
+
+    const tokBefore = await readUint(
+      Address.fromString(token),
+      SEL.balanceOf + encAddr(TREASURY.toString())
+    );
+    const claimedTok = await call(TREASURY, pool, SEL.claimTokens);
+    check(!claimedTok.execResult.exceptionError, "claimTokens() succeeds too", revertName(claimedTok));
+    const tokAfter = await readUint(
+      Address.fromString(token),
+      SEL.balanceOf + encAddr(TREASURY.toString())
+    );
+    check(
+      tokAfter - tokBefore === tokOwed,
+      `and the TOKENS actually move — +${tokAfter - tokBefore}, the side that had no exit at all`
+    );
+    // And the ledger is cleared, so a second claim cannot pay twice.
+    check(
+      (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === 0n &&
+        (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === 0n,
+      "with both ledgers cleared, so a second claim pays nothing"
+    );
+    const twiceClaim = await call(TREASURY, pool, SEL.claim);
+    check(
+      revertName(twiceClaim) === "NothingToClaim",
+      "and it refuses rather than sending zero",
+      `got ${revertName(twiceClaim) ?? "it sent again"}`
+    );
   }
 
   console.log("\n── 3c. Redeeming LP carries the floors the Rust has ──");
@@ -669,6 +772,19 @@ async function main() {
         revertName(impossible) === "SlippageExceeded",
         "an unreachable minQuoteOut REVERTS — remove_liquidity's min_sol_out, ported",
         `got ${revertName(impossible) ?? "it redeemed anyway"}`
+      );
+      // ⚠️ THE SECTION SAYS "floors", PLURAL, AND ONLY ONE WAS EVER DRIVEN.
+      // Deleting `|| tokensOut < minTokensOut` from the pool left every check
+      // here green — the Rust's min_token_out has no counterpart under test.
+      const impossibleTokens = await call(
+        CREATOR,
+        vault,
+        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(0) + encUint(2n ** 200n)
+      );
+      check(
+        revertName(impossibleTokens) === "SlippageExceeded",
+        "an unreachable minTokensOut REVERTS TOO — remove_liquidity's min_token_out, ported",
+        `got ${revertName(impossibleTokens) ?? "it redeemed anyway"}`
       );
       const ok_ = await call(
         CREATOR,

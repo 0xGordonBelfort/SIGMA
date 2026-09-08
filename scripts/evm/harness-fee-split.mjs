@@ -68,6 +68,28 @@ const SEL = {
 
 /** ABI-encode createLaunch(string,string,uint16,uint256) — two dynamic head
  *  slots followed by two static ones, so the dynamic offsets start at 4*32. */
+/** Selector -> custom-error name, so a check can assert WHICH guard fired.
+ *  "it reverted" is not the same claim as "it reverted for the reason this
+ *  section is about" — see the NotActive check below. */
+const ERR = {
+  [sel("NotActive()")]: "NotActive",
+  [sel("InsufficientCurveTokens()")]: "InsufficientCurveTokens",
+  [sel("UnknownMarket()")]: "UnknownMarket",
+  [sel("SlippageExceeded()")]: "SlippageExceeded",
+  [sel("TradeTooSmall()")]: "TradeTooSmall",
+  [sel("Paused()")]: "Paused",
+  [sel("AlreadyGraduated()")]: "AlreadyGraduated",
+  [sel("NotAuthorized()")]: "NotAuthorized",
+  [sel("TransferFailed()")]: "TransferFailed",
+  [sel("ZeroAmount()")]: "ZeroAmount",
+};
+
+const revertName = (r) => {
+  if (!r.execResult.exceptionError) return null;
+  const rv = bytesToHex(r.execResult.returnValue ?? new Uint8Array());
+  return ERR[rv.slice(0, 10)] ?? `unknown(${rv.slice(0, 10) || "no data"})`;
+};
+
 function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap) {
   const nameBytes = Buffer.from(name, "utf8");
   const symBytes = Buffer.from(symbol, "utf8");
@@ -362,17 +384,49 @@ async function main() {
   // matters is the same: once graduated, the curve is finalized and refuses
   // further trades.
   const afterGrad = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0), 10n ** 18n, 100);
+  // ⚠️ THE REASON, NOT MERELY "it reverted". The message names NotActive and the
+  // check tested only that SOMETHING threw — and by this point the curve is also
+  // out of tokens, so deleting the `graduated || finalized` guard from buy()
+  // still reverts, with InsufficientCurveTokens. The guard the sentence is about
+  // could be removed with this green.
   check(
-    !!afterGrad.execResult.exceptionError,
-    "a graduated market REFUSES further curve buys (NotActive)"
+    revertName(afterGrad) === "NotActive",
+    "a graduated market REFUSES further curve buys — NotActive, the graduation guard itself",
+    `got ${revertName(afterGrad) ?? "it succeeded"}`
   );
 
   const finalCurveBal = (await vm.stateManager.getAccount(curve))?.balance ?? 0n;
   const finalCreator = await readClaimable(DEPLOYER.toString());
   const finalTreasury = await readClaimable(TREASURY.toString());
+  // ⚠️ `>=` AGAINST A BALANCE THAT DWARFS THE CLAIMS IS NOT A SOLVENCY TEST.
+  // After graduation the curve still holds the whole LP reserve, so the
+  // inequality has enormous slack: crediting the ENTIRE RAISE to the treasury
+  // on top of the graduation fee kept it green. Compare the claims against what
+  // is actually claimable rather than against everything the contract holds.
+  // markets(token) returns the Market tuple; lpReservedQuote is word 9
+  // (token, creator, virtualQuote, virtualToken, realQuoteReserves,
+  //  realTokenReserves, lpReservedTokens, lpFeeReserve, protocolFeeReserve,
+  //  lpReservedQuote, …).
+  const marketWord = async (i) => {
+    const r = await call(DEPLOYER, curve, SEL.markets + encAddr(token), 0n, 100);
+    const hex = bytesToHex(r.execResult.returnValue).replace(/^0x/, "");
+    return BigInt(`0x${hex.slice(i * 64, (i + 1) * 64) || "0"}`);
+  };
+  const lpReserved = await marketWord(9);
   check(
     finalCurveBal >= finalCreator + finalTreasury,
     `after graduation the contract still covers every claim (${finalCurveBal} wei held)`
+  );
+  check(
+    finalCreator + finalTreasury + lpReserved <= finalCurveBal,
+    `and the claims PLUS the LP reserve fit inside it — no leg is double-counted ` +
+      `(${finalCreator} + ${finalTreasury} + ${lpReserved} <= ${finalCurveBal})`
+  );
+  // The raise itself must be in the LP reserve, not in anyone's claim balance.
+  check(
+    finalTreasury < lpReserved,
+    `and the treasury's claim is far under the reserve — the raise is NOT credited to it ` +
+      `(${finalTreasury} vs ${lpReserved})`
   );
   check(
     finalCreator > creatorOwed,
@@ -480,6 +534,29 @@ async function main() {
   check(
     !/(?:if|\?)[^;{]*reserveQuote[^;{]*[<>][^;{]*\d[\s\S]{0,120}?FEE_BPS/.test(evmPool),
     "and no fee is selected behind a reserve-size comparison either"
+  );
+  // ⚠️ AND THE COUNT ONLY SEES NAMES CONTAINING "fee". A second schedule keyed
+  // on DEPTH — `DEEP_SWAP_BPS` / `DEEP_DEPTH`, read as
+  // `(reserveQuote > DEEP_DEPTH ? DEEP_SWAP_BPS : SWAP_FEE_BPS)` — adds no
+  // fee-named declaration, so feeDecls stays at 4, and the ternary spans more
+  // than the 120 characters the line above allows. Two independent nets:
+  //   • every bps-valued constant is enumerated, whatever it is called;
+  //   • no bps identifier may be read behind ANY conditional.
+  const bpsDecls =
+    evmPool.match(/(?:uint\d+|int\d+)\s+(?:public|internal|private)\s+(?:constant\s+|immutable\s+)?\w*(?:BPS|Bps|bps)\w*/g) ??
+    [];
+  check(
+    bpsDecls.length === 5,
+    `every bps-valued constant is accounted for — ${bpsDecls.length} declaration(s)`,
+    `found: ${JSON.stringify(bpsDecls)}`
+  );
+  check(
+    !/\?[^;]*_BPS\s*:/.test(evmPool) && !/:\s*[A-Z_]*_BPS\b[^;]*;/.test(evmPool.replace(/uint\d+ (?:public|internal|private)[^;]*;/g, "")),
+    "and no *_BPS constant is ever selected by a ternary"
+  );
+  check(
+    !/if\s*\([^)]*\)[^;{]*\{?[^;]{0,200}?=\s*[A-Z_]*_BPS\s*;/.test(evmPool),
+    "nor assigned inside a conditional — the schedule cannot fork on anything"
   );
 
   // ── A CLAMPED BUY MUST NOT BE TAXED ON WHAT IT GETS BACK ──
