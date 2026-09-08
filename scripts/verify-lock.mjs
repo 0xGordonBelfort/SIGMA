@@ -198,6 +198,52 @@ const main = async () => {
     );
   }
 
+  console.log("\n── 7. EVERY entry point that compiles defers to it — BY SOURCE ──");
+  {
+    // ⚠️ THE DEFERRAL LIVED IN ONE OF TWO ENTRY POINTS. It was a private
+    // function inside attest.mjs, so `npm run compile:evm` — a documented
+    // command anyone can run — had none. Running it while the gate held the
+    // lock hit section 5's deliberately planted duplicate-name contract and
+    // printed "COMPILE REFUSED — two contracts are both named SigmaPool": the
+    // most alarming message the toolchain has, and entirely false.
+    //
+    // Proven by execution before this was written: with a live pid in the lock,
+    // `node scripts/evm/compile.mjs` exited 2 with ATTESTATION DEFERRED; with a
+    // dead owner's pid it exited 0 and compiled. This half is BY SOURCE because
+    // driving it here would mean writing the REAL lock path, which is the one
+    // thing a gate that must be safe to run concurrently cannot do.
+    const evmDir = path.join(ROOT, "scripts/evm");
+    const compilers = [];
+    for (const name of fs.readdirSync(evmDir)) {
+      if (!name.endsWith(".mjs")) continue;
+      const src = fs.readFileSync(path.join(evmDir, name), "utf8");
+      // A file that invokes solc, or shells out to the one that does.
+      // ⚠️ THE LOCK OWNER IS NOT A DEFERRER. verify-attestation.mjs spawns
+      // compile.mjs and so matches the pattern below, but it is the process
+      // that TAKES the lock — making it defer would make it defer to itself and
+      // the gate could never run. My first version of this check had no
+      // exemption and failed on correct source, naming the gate as a violation.
+      if (name === "verify-attestation.mjs") continue;
+      if (/require\("solc"\)|solc\.compile\(|compile\.mjs"\)/.test(src)) {
+        compilers.push([name, src]);
+      }
+    }
+    check(compilers.length >= 2, `found ${compilers.length} entry point(s) that compile`, compilers.map(([n]) => n).join(", "));
+    const missing = compilers.filter(
+      ([, src]) => !/refuseIfTreeIsUnderTest/.test(src)
+    );
+    check(
+      missing.length === 0,
+      "and every one of them defers while the attestation gate owns the tree",
+      missing.map(([n]) => n).join(", ")
+    );
+    // And the deferral is one shared module, not a copy per caller.
+    check(
+      fs.existsSync(path.join(evmDir, "tree-under-test.mjs")),
+      "the deferral is a shared module, not a private copy"
+    );
+  }
+
   fs.rmSync(TMP, { recursive: true, force: true });
 
   // The counts, stated by the gate itself. `grep -c FAIL` over this output

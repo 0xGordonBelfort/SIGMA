@@ -201,15 +201,36 @@ try {
     // leaving the imports and the footer — still exits 0 and still prints
     // "BY EXECUTION". The footer is the CLAIM; the OK lines are the evidence.
     const okLines = (before.stdout.match(/^ {2}OK {4}/gm) ?? []).length;
+    // ⚠️ THE BAR IS PER-HARNESS, DERIVED FROM WHAT THE HARNESS DECLARES.
+    // It was a single global `okLines >= 20` applied to harnesses containing 83
+    // and 67 `check()` calls, so either could silently lose roughly three
+    // quarters of its assertions and still be certified — and nothing anywhere
+    // recorded what the count HAD been, so no drop was ever detectable. Read the
+    // harness's own source and require most of them to have actually run. 80%
+    // leaves room for checks inside conditional branches without leaving room
+    // for a gutted section.
+    const declared = (fs.readFileSync(h.abs, "utf8").match(/\bcheck\(/g) ?? []).length;
+    const floor = Math.floor(declared * 0.8);
     check(
-      okLines >= 20,
-      `  and reports ${okLines} passing checks — a footer without checks is a claim, not a run`
+      declared >= 20,
+      `  ${h.rel} declares ${declared} checks in its source`
     );
-    // It must also have driven the VM, not merely read source. Both harnesses
-    // deploy at least one contract; a gutted body deploys none.
     check(
-      /deployed|Deploying|deploy/i.test(before.stdout) || okLines >= 40,
-      "  and shows evidence of a real run, not a bare footer"
+      okLines >= floor,
+      `  and ran ${okLines} of them — at least ${floor} (80% of ${declared}) must actually execute`
+    );
+    // It must also have driven the VM, not merely read source.
+    // ⚠️ THE OLD REGEX WAS ANSWERED BY THE FOOTER IT EXISTS TO REFUSE.
+    // `/deployed|Deploying|deploy/i` over the whole stdout matched
+    // harness-bigred-latch's own SUCCESS FOOTER, which prints
+    // "`require!(deployed)` in execute_big_red) are asserted BY SOURCE" — inside
+    // the sentence declaring that half is NOT executed. So the check the comment
+    // calls "evidence of a real run, not a bare footer" was satisfied by exactly
+    // a bare footer. Look only at CHECK lines, which a gutted body cannot print.
+    const deployEvidence = (before.stdout.match(/^ {2}OK {4}.*deploy/gim) ?? []).length;
+    check(
+      deployEvidence > 0,
+      `  and shows deployment evidence in its CHECK lines, not its footer (${deployEvidence})`
     );
   }
 
@@ -404,8 +425,20 @@ try {
   check(compiled.status !== 0, `the compile REFUSES a duplicate name (exit ${compiled.status})`);
   check(
     /COMPILE REFUSED — two contracts are both named "SigmaPool"/.test(compiled.stdout + compiled.stderr),
-    "and names both sources rather than picking a winner"
+    "the compile REFUSES a duplicate contract name rather than picking a winner"
   );
+  // ⚠️ AND IT MUST NAME BOTH SOURCES — WHICH THE CHECK ABOVE NEVER TESTED.
+  // The message said "and names both sources rather than picking a winner"
+  // while the regex matched only the headline. Delete the two lines of
+  // compile.mjs that print the colliding paths and the refusal degrades to
+  // "two contracts are both named SigmaPool. Rename one." with no indication of
+  // WHICH files collide — the entire remediation — and this stayed green.
+  // Section 4b's third probe already does it right, matching the actual path.
+  check(
+    /contracts\/evm\/SigmaPool\.sol/.test(compiled.stdout + compiled.stderr) &&
+      /contracts\/evm\/mocks\/SigmaPool\.sol/.test(compiled.stdout + compiled.stderr),
+    "and names BOTH colliding sources, which is the whole remediation",
+    (compiled.stdout + compiled.stderr).slice(0, 300));
   const h = runHarness(HARNESSES[1]);
   check(h.status !== 0, "and no harness can then run at all");
   check(

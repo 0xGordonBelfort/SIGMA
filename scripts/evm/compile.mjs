@@ -16,10 +16,18 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
+import { refuseIfTreeIsUnderTest } from "./tree-under-test.mjs";
+
 const require = createRequire(import.meta.url);
 const solc = require("solc");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+// ⚠️ DEFER IF THE ATTESTATION GATE OWNS THE TREE. Without this, running
+// `npm run compile:evm` while that gate is mid-run hits its deliberately
+// planted duplicate-name contract and reports "two contracts are both named
+// SigmaPool" — true of what it read, false about the repo.
+refuseIfTreeIsUnderTest();
 const SRC_DIR = path.join(ROOT, "contracts/evm");
 const OUT_DIR = path.join(ROOT, "build/evm");
 const QUIET = process.argv.includes("--quiet");
