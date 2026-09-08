@@ -455,6 +455,96 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   );
 }
 
+console.log("\n── 6e. No curve percentage is invented from a hash ──");
+{
+  // ⚠️ `seededBondingPct` is an FNV-1a hash of the mint mapped to 22-97%. It was
+  // written when these cards only rendered fixtures — its own docstring still
+  // says "our fake dataset sits past it" — and `bondingCurvePct` returned it
+  // for EVERY non-presale launch. The cards now take real serializeForCard
+  // rows, so a live token showed a confident filled bar and a percentage with
+  // no relation to its curve, which never moved because the mint never changes.
+  const card = strip(read("src/components/launchpad/CreatorTokenCard.tsx"));
+  check(
+    /export function bondingCurvePct\(launch: FakeSigmaLaunch\): number \| null \{/.test(card),
+    "bondingCurvePct can return NULL — an unmeasurable curve is not a number"
+  );
+  {
+    const body =
+      card.match(/export function bondingCurvePct[\s\S]*?\n\}/)?.[0] ?? "";
+    check(body.length > 0, "bondingCurvePct was found, to scope the check below");
+    check(
+      body.length > 0 && !/seededBondingPct\(/.test(body),
+      "and it never falls back to the seeded hash"
+    );
+    check(
+      body.length > 0 && /bondingProgressPct\(/.test(body),
+      "and measures against the launch's OWN chain's graduation point"
+    );
+  }
+  // Every renderer must handle the null rather than painting a bar at 0 and
+  // calling it progress.
+  for (const [f, needle] of [
+    ["src/components/launchpad/CreatorTokenCard.tsx", /bondingPct == null \? "—"/],
+    ["src/components/launchpad/SharedLaunchRightRail.tsx", /pct == null \? "—"/],
+    ["src/components/cuecards/adapters.ts", /bondIsReal: bondPctRaw != null/],
+    ["src/components/cuecards/CreatorTokenCueCard.tsx", /vm\.bondIsReal && <ArtBondRing/],
+  ]) {
+    check(needle.test(strip(read(f))), `${f.split("/").pop()}: withholds rather than invents`);
+  }
+}
+
+console.log("\n── 6d. A chain-aware read must actually RECEIVE the chain ──");
+{
+  // ⚠️ toFeeChain(undefined) RETURNS "solana". So a surface can be made
+  // chain-aware, pass review, and still measure every Robinhood market against
+  // Solana's threshold — if the Prisma projection feeding it never selected the
+  // column. That is what src/lib/cuecards/data.ts did: LaunchRow DECLARED
+  // `chain: string`, LAUNCH_SELECT did not select it, and the rows reached the
+  // mapper through an `as LaunchRow` cast, which asserts rather than checks. A
+  // wei raise was measured against 85 SOL on the cue-card grid with the
+  // chain-aware helper sitting right there.
+  //
+  // `include:` returns every scalar, so only an explicit `select:` can drop it.
+  const tsFiles2 = [];
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules") continue;
+        walk(rel);
+      } else if (/\.tsx?$/.test(entry.name)) tsFiles2.push(rel);
+    }
+  })("src");
+
+  const readers = tsFiles2.filter((f) => /toFeeChain\(\s*[a-z]\w*\.chain/.test(strip(read(f))));
+  check(
+    readers.length >= 3,
+    `${readers.length} file(s) resolve a chain from a row field`,
+    "too few — the rule below would be near-vacuous"
+  );
+  const blind = readers.filter((f) => {
+    const src = strip(read(f));
+    // A projection that names fields explicitly must name this one.
+    const hasExplicitSelect = /select:\s*\{[\s\S]{0,600}?\bmint:\s*true/.test(src);
+    return hasExplicitSelect && !/\bchain:\s*true\b/.test(src);
+  });
+  check(
+    blind.length === 0,
+    "and every explicit projection feeding one SELECTS the chain column",
+    blind.join(", ")
+  );
+  // The cast that hid it from tsc must not come back either.
+  const cue = strip(read("src/lib/cuecards/data.ts"));
+  check(
+    /\bchain: true,/.test(cue),
+    "cuecards/data.ts selects chain, so toFeeChain sees a real value"
+  );
+  check(
+    !/as LaunchRow/.test(cue),
+    "and no `as LaunchRow` cast asserts a field the query does not return"
+  );
+}
+
 console.log("\n── 6b. A chain with no tape reports UNKNOWN, never zero ──");
 {
   // Both by-mint tables are Solana's: TokenTrade comes from the Solana

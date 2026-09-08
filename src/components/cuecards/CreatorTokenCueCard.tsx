@@ -499,7 +499,11 @@ export function CreatorTokenCueCard({
             </span>
             {/* Bonding-curve progress ring + orbiting Sigma logo — shown only
                 while the token is on the curve; gone once it graduates to DEX. */}
-            {artOverlays && !vm.graduated && <ArtBondRing pct={vm.bondPct} />}
+            {/* Only when the figure is REAL — a ring at some angle is a claim
+                about how far along the curve is, and bondIsReal says whether we
+                have one. It used to render for every token, filled from a hash
+                of the mint. */}
+            {artOverlays && !vm.graduated && vm.bondIsReal && <ArtBondRing pct={vm.bondPct} />}
             {vm.creatorLive && (
               <span
                 className={cn(

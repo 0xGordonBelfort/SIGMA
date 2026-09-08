@@ -360,7 +360,7 @@ export function BondingCurveRow({ launch }: { launch: FakeSigmaLaunch }) {
         className="shrink-0 text-[10px] font-extrabold tabular-nums text-green-300 leading-none"
         style={{ textShadow: "0 0 5px rgba(74,222,128,0.55)" }}
       >
-        {pct >= 100 ? "100%" : `${Math.round(pct)}%`}
+        {pct == null ? "—" : pct >= 100 ? "100%" : `${Math.round(pct)}%`}
       </span>
     </div>
   );

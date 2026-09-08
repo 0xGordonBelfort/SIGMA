@@ -41,6 +41,7 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
   // the SAME deterministic terminalEntryFromLaunch derivation the board
   // uses (r16 convention), so a token's icons agree everywhere.
   const feat = terminalEntryFromLaunch(l).features;
+  const bondPctRaw = bondingCurvePct(l);
   return {
     kind: "token",
     mint: l.mint,
@@ -49,9 +50,13 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
     imageUrl: l.imageUrl ?? null,
     marketCapUsd: l.marketCapUsd > 0 ? l.marketCapUsd : null,
     change24hPct: l.change24h ?? 0,
-    // SAME value the page right rail shows for this token.
-    bondPct: Math.round(bondingCurvePct(l)),
-    bondIsReal: graduated,
+    // SAME value the page right rail shows for this token — and NULL when it
+    // cannot be measured. This rounded a hash of the mint address, and
+    // `bondIsReal` was set from `graduated` rather than from whether the number
+    // was real, so the ring rendered a confident fill for a figure nobody
+    // measured while the stat beside it said "—".
+    bondPct: bondPctRaw == null ? 0 : Math.round(bondPctRaw),
+    bondIsReal: bondPctRaw != null,
     graduated,
     // The Terminal feed's own live flag (fixture rows carry it; real
     // serializeForCard rows don't have a live signal client-side yet).

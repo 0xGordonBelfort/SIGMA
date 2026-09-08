@@ -65,6 +65,17 @@ type LaunchRow = {
 
 const LAUNCH_SELECT = {
   mint: true,
+  // ⚠️ SELECTED, OR EVERY ROW IS SOLANA. LaunchRow DECLARES `chain: string`
+  // and this projection did not select it, so Prisma returned rows without the
+  // column, `row.chain` was `undefined` at runtime, and `toFeeChain(undefined)`
+  // returned "solana" for every launch on this surface — including a Robinhood
+  // raise in WEI measured against 85 SOL. The chain-aware helper below was
+  // added and fed a value that could never arrive.
+  //
+  // tsc could not see it: the rows are handed to toTokenVM/toPresaleVM through
+  // an `as LaunchRow` cast, which asserts the field exists rather than checking.
+  // Those casts are gone too.
+  chain: true,
   name: true,
   ticker: true,
   imageUrl: true,
@@ -309,7 +320,7 @@ export async function getCreatorsGrid(): Promise<TokenCueCardVM[]> {
   ]);
   const liveCreatorIds = new Set(liveStreams.map((s) => s.creatorId));
   if (rows.length === 0) return demoCreatorCards();
-  return rows.map((r) => toTokenVM(r as LaunchRow, liveCreatorIds));
+  return rows.map((r) => toTokenVM(r, liveCreatorIds));
 }
 
 /** Pre-Sales page: active PUMP_MAX raises, biggest fill first. */
@@ -321,7 +332,7 @@ export async function getPresaleCards(): Promise<PresaleCueCardVM[]> {
     take: 100,
   });
   if (rows.length === 0) return demoPresaleCards();
-  return rows.map((r) => toPresaleVM(r as LaunchRow));
+  return rows.map((r) => toPresaleVM(r));
 }
 
 /** Prediction markets — real OPEN rows via the app's shared feed helper. */
