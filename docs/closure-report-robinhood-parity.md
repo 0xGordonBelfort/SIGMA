@@ -45,6 +45,14 @@ and 7 of 25 in `verify-curve-parity.mjs`.
 ### The fresh sweep (surfaces this session touched)
 Run after the fixes, precisely because fixes introduce bugs.
 
+> **⚠️ SUPERSEDED BY §7.** A second sweep — over every surface this session
+> touched, **including the gates it had just written** — has since run: 194 raw,
+> **90 confirmed**, 104 refuted, and all 90 fixed. The counts in this subsection
+> and the open queues in §3 are the state *before* it. §7.1 also records why the
+> first summary of that second sweep under-reported: 264 of its 600 agents died
+> on a usage limit, all of them refuters, and a finding nobody judged was filed
+> as "refuted".
+
 | | Count |
 |---|---|
 | Raw findings | 76 |
@@ -233,6 +241,14 @@ doc now carries the correction and the migration step. Gate
 
 ## 3. Still open — the work queue
 
+> **⚠️ THESE QUEUES ARE CLOSED. See §7.** Every item counted here — 33
+> fresh-sweep confirmed, 76 gate weaknesses, 11 critic findings — was worked in
+> the stretches after this section was written, and the second sweep's 90
+> confirmed findings were then fixed on top. What remains genuinely open is
+> listed in §7.7, and it is shorter than this. The section is kept because the
+> reasoning in it is still the right reasoning, and because deleting a record of
+> what was open is how a report becomes tidy instead of true.
+
 Ordered by what I would do first.
 
 ### 3.1 Fresh-sweep confirmed, unfixed (33)
@@ -376,3 +392,268 @@ Nothing in this branch has been deployed anywhere.
   repo. Only the EVM harnesses say "by execution", and they name what they did
   not run.
 - Nothing here has touched mainnet, devnet, or any deployed artifact.
+
+---
+
+## 7. The second stretch — the sweep that swept its own instruments
+
+Everything above was written before a second adversarial sweep ran over every
+surface the session had touched, **including the gates the session had just
+written**. This section is that stretch. It supersedes the counts in §1 and
+closes the queues in §3.
+
+### 7.1 The numbers, and the reason the first set was wrong
+
+| | Count |
+|---|---|
+| Raw findings | 194 |
+| **Confirmed** (survived a 3-refuter panel, majority) | **90** |
+| Refuted | 104 |
+
+**61 of the 90 are in the gates themselves.** Last round it was 9 of 41. That
+is not a regression in the gates; it is the sweep finally being pointed at them.
+
+⚠️ **THE FIRST REPORTED COUNT WAS WRONG, AND THE WAY IT WAS WRONG MATTERS.**
+The sweep's first run lost 264 of its 600 agents to a usage limit, and every one
+of them was a *refuter*. A dead refuter shrinks the vote array, the
+`kept >= 2` majority test fails, and the finding is filed as **refuted with no
+reason recorded**. So 88 findings — 17 of them high severity, almost all on the
+*source* surfaces rather than the gates — were reported as refuted without ever
+having been judged. Reading the summary alone, the source code looked clean.
+
+It was not clean. The 88 were re-run from the finder transcripts on a full
+panel: 264/264 agents, zero failures, **29 survived**. Those 29 include the
+render-lease throttle, the cashback rebate, the treasury under-report and the
+unbounded tranche carry below — every one of them a real defect that the first
+summary had already dismissed.
+
+The lesson is narrower than "check your tooling": *an aggregate that treats
+"absent" and "refuted" as the same value will report the absence as a verdict.*
+
+### 7.2 What was fixed — 90 of 90
+
+Fourteen commits, `32ed756e` … `dd853189` and after. Each finding was verified
+against source before being fixed, each fix was mutation-tested with the **real
+exit code** of the command, and each mutation was restored and the baseline
+re-run before the next.
+
+**The instruments were the worst-affected surface.**
+
+- **The attestation lock had none of its three stated properties** (`32ed756e`).
+  The comment said "exclusive create"; the code was `existsSync` then
+  `writeFileSync`. Restoring that shape and racing eight processes: **four of
+  them won the same lock.** The age test refused a lock only when the owner was
+  *both* young and alive, so a run past ten minutes — ordinary here, the gate
+  forces ~15 viaIR compiles — was robbed while still working. And a torn read
+  parsed as `Number("") === 0`, which read as "no owner" in the one state that
+  means another run is acquiring *right now*.
+  The lock moved to `scripts/lib/exclusive-lock.mjs` because inline it was not
+  testable; `scripts/verify-lock.mjs` now drives all of it BY EXECUTION.
+
+- **The crash-recovery ran 37 lines before the lock it depended on**, writing a
+  tracked file and deleting another run's backup. And `BACKUP`'s presence never
+  meant what its comment said: written before section 1 — the longest,
+  entirely read-only phase — a kill anywhere in there left one behind, and the
+  next run restored over whatever the developer had edited since.
+
+- **The OK-count evidence bar was a global 20** for harnesses declaring 83 and
+  67 checks. A harness could lose three quarters of its assertions and still be
+  certified "BY EXECUTION". Gutting one to 25 checks passes the old bar and
+  fails the new per-harness floor of 53.
+
+- **The "evidence of a real run, not a bare footer" check was answered by the
+  footer.** `/deploy/i` over stdout matched the success footer's own
+  "`require!(deployed)` … are asserted BY SOURCE" — inside the sentence saying
+  that half is *not* executed.
+
+- **The seed rule's one-wei check was vacuous for every possible input.**
+  `((t*30)//85*85)//30` lands in `[t-3, t]` for every non-negative integer —
+  200,000 random samples plus edge cases, zero outside — so both conjuncts held
+  for any target, `1n` included. Deleting the check changed nothing on any
+  input. Its message also claimed a one-wei bound while the predicate allowed
+  ten. It now pins the exact shortfall (1 wei at the locked target).
+
+- **Every parser in `verify-curve-parity` read RAW source.** `String.match`
+  returns the first hit, so a commented-out declaration answers the check.
+  Proven directly: with the live `CURVE_TOKENS` commented out, the raw read
+  still returns `793_100_000 * 1_000_000` and the stripped read returns `null`.
+  Fixed at the two bindings every parser derives from, not at N call sites.
+
+- **SQL block comments do not nest** (`fc6fdb5c`), so a commented-out migration
+  containing a commented-out line emitted its DDL as live code — GW-136 exactly,
+  reached through the other comment syntax. The branch also had **zero coverage
+  in its own gate**: it could be deleted outright with all 39 checks green.
+
+- **The janitor's test double narrowed every write it recorded**, applying only
+  `data.status`. So `graduatedAt` was asserted nowhere, and §4e had to fall back
+  to grepping the janitor's source for `liveAt`.
+
+- **A hand-typed list of "every place that does X" was hiding three of them**
+  (`dd853189`). `tradeChainGuard.ts`'s header said "five quick-buy entry points"
+  and listed five; `verify-indexer` §6c checked four by literal path. Deriving
+  the list from what the files *do* found **seven**.
+
+**And the source surfaces were not clean either** — these are the 29 the first
+summary had dismissed:
+
+- **The render lease was taken and never given back** (`792bbefa`), a regression
+  introduced by this session's own CF-10 fix and certified by a gate that proved
+  the lease was *taken* and never that it was *released*. Modelled against the
+  real predicate and the real cron schedule: **1090 minutes versus 10.**
+- **Cashback was promised on four surfaces and paid by none** (`55f3f1c1`).
+  `git grep -i cashback -- programs/ contracts/` returns nothing on either
+  chain. The popover showed **creator 0 bps, cashback 50 bps** — a rebate that
+  does not exist, with the leg the trader actually funds hidden from the list.
+- **The treasury published an under-report it had already measured**
+  (`7b05cf0e`). `poolsTruncated` was wired into `degraded`; `heldTruncated`, the
+  larger leg, was not.
+- **The anti-laundering carry renewed itself without bound** (`6e4169ad`), so
+  one dust add every 599 blocks pinned the Big Red depth bound at the graduation
+  seed permanently. Simulated: bound 4.20 ETH against a pool holding 104.20.
+  Driven in the harness: with the bug restored the bound stays at
+  4224401056136623083 across three adds and 1,770 blocks.
+- **A bonding bar painting 100% for an unmeasurable curve.** `width: ${pct}%`
+  with `pct === null` is the string `"null%"`, which React drops, leaving the
+  fill at `width: auto` — the full track. Users saw a filled green bar beside
+  the label `—`.
+- **A gate failing in the repo.** `scripts/referral-program-check.ts` asserted
+  the bonding referral was 15 bps against a shipped 10 and exited 1.
+
+### 7.3 Operational notes — every false green this session produced
+
+These are the ways a green result was produced by something other than the code
+being right. Each was hit here, not imagined.
+
+1. **A grep over empty output returns 0.** `verify-robinhood-nft` imports a
+   module beginning `import "server-only"`, so under bare `npx tsx` it threw
+   before any check ran and "FAILs: 0" was read **six times** off a gate that
+   was not running. Only the command's own exit code distinguishes them.
+2. **An exit code from a trailing command is not the command's.** `${PIPESTATUS[0]}`
+   is bash-only; in zsh it is empty, and `npm run x | tail` reports `tail`.
+   Every figure in this report is a directly captured `$?`.
+3. **A crash is not a catch.** Several mutations exited 1 with *fewer* checks
+   and **no FAIL line** — a gate that threw before asserting. Exit 1 alone is
+   not evidence a check fired; the check count and the FAIL line are.
+4. **A mutation that does not apply is not evidence either way.** Five landed
+   nowhere — a wrong anchor, a comment inside the span, a regex missing the real
+   site, a trailing comma that made a Python `replace` argument a tuple — and
+   each printed `exit=0 FAILs=0`, indistinguishable from "the gate missed it".
+5. **Concurrent runs corrupt each other.** Measured earlier at 12 of 28 harness
+   runs. Repeated this stretch in a new form: two `next build` processes on one
+   `.next` directory, launched by me. Both were killed and **neither counted**.
+   A third instance was caught by the new deferral firing on its own — a
+   `compile:evm` during a live `verify:attestation` exited 2 rather than
+   reporting the gate's deliberate breakage as a finding.
+6. **Restoring a file you were editing destroys your own work.** A `git checkout`
+   used to clean up a mutation reverted an uncommitted gate fix to HEAD; two
+   later mutations then ran against the unfixed gate and read as misses. Backups
+   now go to the scratchpad, and only the mutated *source* file is restored.
+7. **A gate going green is not the tree compiling.** Widening the janitor double
+   left `tsc` at exit 2 while every check reported OK.
+8. **A check can be answered by its own comment.** `/\bdisabled\b/` over a
+   toggle card was satisfied by the info string "The toggle stays here,
+   disabled…". Written into a gate whose entire subject is regexes that comments
+   can answer.
+
+### 7.4 Nine of my own checks failed on correct code
+
+Recorded because a gate that fails on correct source teaches the next author to
+delete it, which is worse than the hole it was covering.
+
+- A ban on `writeFileSync(LOCK` — section 6 borrows the lock deliberately.
+- "`initVirtualQuote` appears exactly twice" — it legitimately appears five
+  times. An invented number.
+- A "no bare numeric fee" regex that matched the launchpad's trailing `, 0)`, a
+  different parameter.
+- A file-wide ban on `0.45%` — a legitimate example in the formatter docs, and
+  quoted by the corrected paragraph itself.
+- A vocabulary slice ending 50 lines before the text it checked.
+- `[^>]*` as a JSX card bound — stopped at the `>` inside `size={18} />`.
+- A compile-deferral check that named the **lock owner** as a violation.
+- Adding the deferral to `compile.mjs` broke the gate's own harnesses — 17 FAILs
+  on a correct tree — because the exemption covered `process.ppid` and the lock
+  owner is a *grandparent*.
+- A `knownPool` regex defeated by `??`: `\?` bound the second `?`, so the
+  inverted preference it guards against passed.
+
+And twice I pinned numbers I had invented rather than read — the gate refused my
+made-up `nonplatform_evm` split (it is 5/45, not 0/50), and a widened fee net
+counted `BPS_DENOMINATOR` as a fee schedule.
+
+### 7.5 The standing-rule correction
+
+Recorded in §4.2 and re-confirmed here: the line *"Creator payout held until
+graduation"* was a stale draft artifact and has been deleted. The locked spec is
+**real-time creator payouts, on both chains**, and that is what both ship.
+`git grep -i "held until graduation"` returns only the **LP reserve** (correct),
+this report's own record of the correction, and unrelated features (prediction
+markets, diamonds). No fund-flow code was touched for it.
+
+### 7.6 Final verification — serial, one process at a time
+
+Every figure below is the command's own `$?`, captured directly. Nothing here is
+a grep over output, and nothing ran concurrently with anything else.
+
+| Command | Exit |
+|---|---|
+| `cargo check` · `sigma-launchpad` | **0** |
+| `cargo check` · `sigma-launchpad-bigred` | **0** |
+| `node scripts/evm/compile.mjs` | **0** |
+| `npx tsc --noEmit` | **0** |
+| `npm run verify:all` | **0** — 1341 checks, 0 FAIL |
+| `npm run build` | **0** |
+
+`verify:all` is now **17 gates**, up from 16: `verify:lock` was added and runs
+FIRST, because if the lock is broken the attestation gate behind it must not run
+unguarded.
+
+**Invariants re-confirmed at this tree:**
+
+- **The seed rule.** `GRADUATION_SOL_THRESHOLD = 85 * 1_000_000_000` in *both*
+  crates. `GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n`, native, with
+  `initVirtualQuote = target * 30 / 85` in bigint and the one-wei shortfall now
+  pinned to its exact value rather than a range that held for every input.
+  `verify-curve-parity` §6b refuses any USD derivation **by shape, not by
+  name**, and reads STRIPPED source — as, since this stretch, does every other
+  parser in that file.
+- `docs/dual-chain-curve.md` and `docs/market-layout-migration.md` are current;
+  `DEPLOY_DEVNET.md` reflects Option A (the sibling `["bigred_state", mint]`
+  PDA, both `Market` structs at 190 bytes, enforced by `verify-fork-parity`
+  §4e).
+- The stale *"Creator payout held until graduation"* line is gone. The only
+  matches remaining are the LP reserve (correct) and this report's own record of
+  the deletion.
+
+### 7.7 What is actually still open
+
+Short, and specific, because a closure report that claims nothing is open is the
+one claim this session has spent itself learning not to make.
+
+1. **The gates written in THIS stretch have not themselves been swept.**
+   `scripts/verify-lock.mjs` and `scripts/evm/tree-under-test.mjs` are new;
+   `verify-indexer` §6c, `verify-fee-invariants` §4c, `verify-janitor` §4d/§4e,
+   `verify-community-gate` §3b and `harness-bigred-latch` §3a3 are new sections.
+   Every previous sweep found its largest cluster in the instruments the
+   previous stretch had just written — 9 of 41, then **61 of 90**. There is no
+   reason to think this stretch is the exception, and the honest expectation is
+   that a third sweep finds a comparable cluster here.
+2. **`verify-render-worker.ts` is fixed BY SOURCE only.** It needs a live
+   database and is not wired into `verify:all`, so its
+   CLAIMED_ELSEWHERE-is-a-failure fix and its two non-vacuity assertions have
+   not been executed. Stated rather than implied.
+3. **The EVM side has never been deployed or exercised on a live chain.** Every
+   "BY EXECUTION" claim in this repo means `@ethereumjs/vm` in-process. The
+   Solana rails that the Big Red harness mirrors — `MIN_BIGRED_POT_LAMPORTS`,
+   the `require!(deployed)` in `execute_big_red` — are asserted BY SOURCE only;
+   there is no in-process SVM here, and the harness footer says so on every run.
+4. **A name-based net cannot deliver "under any name".** The pool's fee-schedule
+   check now covers FEE/BPS/RATE/CUT vocabulary of any type and mutability, but
+   a second schedule named nothing like a rate would still pass it. What catches
+   *that* is the leg-sum check, which pins the parts to the total.
+5. **CF-06's immutable half.** Two commit messages state 9 pre-fix failures
+   where the true figure is 8 — `grep -c FAIL` also counts the trailing
+   `N check(s) FAILED.` line. Commit messages cannot be edited. The fixable half
+   is done: the miscount is recorded here, and the counting method that produced
+   it is named in §7.3.
+6. **Declined, unchanged:** all deploys, live attestation, and on-chain treasury
+   confirmation via RPC.
