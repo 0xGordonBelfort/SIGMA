@@ -347,6 +347,14 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division");
   const routeFee =
     stripComments(evmCurveSrc).match(/function _routeFee\([\s\S]*?\n    \}/)?.[0] ?? "";
   ok(routeFee.length > 0, "_routeFee() was found in SigmaBondingCurve.sol");
+  // ⚠️ AND NOTHING MAY REASSIGN IT AFTERWARDS. The declaration alone was
+  // matched, so appending `treasuryCut = fee * TREASURY_FEE_BPS / TRADE_FEE_BPS;`
+  // — no parentheses, so the sibling negative check missed it too — left the
+  // remainder as dead code while the legs stopped summing.
+  ok(
+    !/treasuryCut\s*=(?!\s*fee - creatorCut - lpCut)/.test(routeFee.replace("uint256 treasuryCut = fee - creatorCut - lpCut;", "")),
+    "and treasuryCut is never reassigned after the remainder is taken"
+  );
   ok(
     /uint256 treasuryCut = fee - creatorCut - lpCut;/.test(routeFee),
     "the LAST leg is the REMAINDER, so integer division cannot strand a wei"
@@ -373,11 +381,24 @@ console.log("\n6. SNIPE TAX — 99% opening, halving per second, zero at the win
 // 9900 is the literal inside f. Changing SNIPE_TAX_OPENING_BPS could not fail
 // it.
 const SNIPE_OPENING = solBps(evmCurveSrc, "SNIPE_TAX_OPENING_BPS");
-const SNIPE_WINDOW = BigInt(
-  (evmCurveSrc.match(/uint(?:32|64) public constant SNIPE_TAX_WINDOW = (\d+)/) ?? [])[1] ?? "-1"
+// ⚠️ THE UNIT WAS OUTSIDE THE CAPTURE. `= (\d+)` reads the 3 from
+// `3 seconds` and from `3 minutes` alike — so widening the window to 3 minutes
+// left the gate asserting "the window is 3 seconds" while a buy at t=3s paid
+// 1237 bps instead of 0. Capture the unit and convert.
+const SNIPE_WINDOW_MATCH = evmCurveSrc.match(
+  /uint(?:32|64) public constant SNIPE_TAX_WINDOW = (\d+)\s*(seconds|minutes|hours|days)?;/
+);
+const SNIPE_UNIT_SECONDS = { seconds: 1n, minutes: 60n, hours: 3600n, days: 86400n };
+const SNIPE_WINDOW = SNIPE_WINDOW_MATCH
+  ? BigInt(SNIPE_WINDOW_MATCH[1]) * (SNIPE_UNIT_SECONDS[SNIPE_WINDOW_MATCH[2] ?? "seconds"] ?? 1n)
+  : -1n;
+ok(!!SNIPE_WINDOW_MATCH, "SNIPE_TAX_WINDOW was found with its time unit");
+ok(
+  (SNIPE_WINDOW_MATCH?.[2] ?? "seconds") === "seconds",
+  `and it is declared in SECONDS (got ${SNIPE_WINDOW_MATCH?.[2] ?? "no unit"})`
 );
 ok(SNIPE_OPENING === 9_900n, `the opening tax is 99% as documented (${SNIPE_OPENING} bps)`);
-ok(SNIPE_WINDOW === 3n, `and the window is 3 seconds (${SNIPE_WINDOW})`);
+ok(SNIPE_WINDOW === 3n, `and the window is 3 seconds (${SNIPE_WINDOW}s after unit conversion)`);
 const snipeTaxBps = (elapsed) =>
   elapsed >= SNIPE_WINDOW ? 0n : SNIPE_OPENING >> elapsed;
 check("t=0s -> 9900 bps", snipeTaxBps(0n), 9_900n);
@@ -425,20 +446,45 @@ console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood")
   // `graduationUsd / ethUsd`, which made an immutable on-chain constant depend
   // on a price typed at the command line and encoded "equal dollar raises
   // across chains" as the goal.
+  // ⚠️ TWO SPELLINGS IS NOT A BLOCKLIST. Any other name for the same idea —
+  // usdTarget, targetUsd, graduationDollars — passed. Ban the SHAPE: no USD
+  // quantity may participate in deriving the scale at all.
   ok(
-    !/graduationUsd|GRADUATION_USD/.test(deploySrc),
-    "and is NOT derived from a USD target"
+    !/graduationUsd|GRADUATION_USD|usdTarget|targetUsd|graduationDollars/i.test(deploySrc),
+    "and is NOT derived from a USD target, under any of its names"
   );
   ok(
-    /GRADUATION_TARGET_WEI \* CURVE_VIRTUAL_NUM\) \/ CURVE_GRADUATION_NUM/.test(deploySrc),
+    !/const\s+\w*[Ss]cale\w*\s*=\s*[^;]*[Uu]sd/.test(deploySrc),
+    "and no USD quantity appears in the scale's own derivation"
+  );
+  // ⚠️ AND THE DERIVATION MUST BE THE ONE THAT SHIPS. Matching the EXPRESSION
+  // anywhere let it be renamed to a dead binding while a second, USD-derived
+  // value was passed to the constructor. Bind the name the deploy actually uses.
+  ok(
+    /const initVirtualQuote =\s*\(GRADUATION_TARGET_WEI \* CURVE_VIRTUAL_NUM\) \/ CURVE_GRADUATION_NUM;/.test(
+      deploySrc
+    ),
     "the quote scale is derived from that native target as target * 30 / 85"
+  );
+  // ⚠️ AND THE 30/85 MUST BE 30 AND 85. GW-082: the check matched the
+  // IDENTIFIER names, so redefining CURVE_VIRTUAL_NUM to 60n moved graduation
+  // to 2.965 ETH with the gate green.
+  ok(
+    /const CURVE_VIRTUAL_NUM = 30n;/.test(deploySrc) &&
+      /const CURVE_GRADUATION_NUM = 85n;/.test(deploySrc),
+    "and the two constants in it are 30 and 85, not merely named that"
   );
 
   // Solana's stays a token-count invariant read from the Rust, never a dollar
   // figure and never derived from the EVM side.
-  const rustConsts = fs.readFileSync(
-    path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"),
-    "utf8"
+  // ⚠️ STRIPPED. This read the file RAW, and `String.match` returns the FIRST
+  // hit — so a commented-out `// legacy: pub const GRADUATION_SOL_THRESHOLD =
+  // 85 * 1_000_000_000;` above a live declaration of any other value satisfied
+  // the whole check. That is the SEED RULE, defended by a regex a comment can
+  // answer.
+  const rustConsts = stripComments(
+    fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs"), "utf8"),
+    "constants.rs"
   );
   const gradExpr = (rustConsts.match(/GRADUATION_SOL_THRESHOLD: u64 = ([^;]+);/) ?? [])[1] ?? "";
   ok(gradExpr.length > 0, "GRADUATION_SOL_THRESHOLD was found in constants.rs");
@@ -448,10 +494,38 @@ console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood")
     ? BigInt(Function(`"use strict";return (${gradExpr.replace(/_/g, "")})`)())
     : -1n;
   ok(gradSol === SOL.graduation, `Solana still graduates at 85 SOL (${gradSol} lamports)`);
+  // ⚠️ THIS COMPARED THE SCRIPT TO ITSELF. EVM_INIT_VIRTUAL_QUOTE is defined at
+  // the top of this file AS `(EVM_GRADUATION_TARGET_WEI * 30n) / 85n`, so
+  // multiplying it back by 85/30 is an identity — setting the target to 1n kept
+  // it green. Re-derive from the DEPLOY SCRIPT's own parsed target instead, so
+  // both operands come from the source under test.
+  const deployedScale = (target * 30n) / 85n;
   ok(
-    ((EVM_INIT_VIRTUAL_QUOTE * 85n) / 30n) <= EVM_GRADUATION_TARGET_WEI &&
-      ((EVM_INIT_VIRTUAL_QUOTE * 85n) / 30n) > EVM_GRADUATION_TARGET_WEI - 10n,
-    "and the derived EVM scale lands on the target (126e18 is not divisible by 85, so within a wei)"
+    (deployedScale * 85n) / 30n <= target && (deployedScale * 85n) / 30n > target - 10n,
+    `and the scale the deploy derives lands on ITS target (${deployedScale} wei, within a wei of ${target})`
+  );
+  ok(
+    deployedScale === EVM_INIT_VIRTUAL_QUOTE,
+    "and agrees with the figure the rest of this file reasons about"
+  );
+  // ⚠️ "STATED, NOT ROUNDED" MEANS THE OPERATOR SEES IT — not that a comment
+  // mentions it. My first version grepped the stripped source for the word
+  // "shortfall" and failed on correct code: the explanation is a comment, which
+  // stripComments removes, and a gate that requires prose is the
+  // anchored-on-a-comment defect this pass has been removing all session.
+  //
+  // The checkable property is that the deploy DERIVES the graduation the
+  // contract will actually compute, and PRINTS it beside the target, so the
+  // shortfall is visible before signing.
+  ok(
+    /const derivedGraduationWei =\s*\(initVirtualQuote \* CURVE_GRADUATION_NUM\) \/ CURVE_VIRTUAL_NUM;/.test(
+      deploySrc
+    ),
+    "the deploy re-derives the graduation the CONTRACT will compute"
+  );
+  ok(
+    /console\.log\([^)]*derivedGraduationWei[\s\S]{0,120}?GRADUATION_TARGET_WEI/.test(deploySrc),
+    "and prints it beside the target, so the one-wei shortfall is stated rather than rounded away"
   );
 }
 
