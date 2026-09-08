@@ -369,6 +369,35 @@ async function priceUncached(args: {
     return out;
   }
 
+  // ⚠️ A PARTIAL SWEEP IS NOT A PRICE. `rpcFailures` was consulted ONLY in the
+  // `!best` branch above, so when some tiers failed and at least one answered,
+  // the best-of-what-answered was returned as a confident `ok: true` AND written
+  // to the cache — where it then served every later read for the whole TTL.
+  //
+  // The tier that failed may have been the one that mattered: on hyperevm the
+  // deep WHYPE/USDC pool is fee-3000 and the fee-500 pool holds ~$1 of dust
+  // (sameChainSwap.ts:62-75 documents both). If the 3000 read times out and the
+  // 500 read answers, the dust pool's price becomes the quoted price. That is
+  // not a less precise number, it is a wrong one, and it sizes trades.
+  //
+  // The file already states the rule for the empty case — "Distinguishing these
+  // two is the whole point. 'We could not ask' must not be cached as
+  // 'worthless'." The partial case is the same distinction and never got it. A
+  // failed read goes to the short backoff, never the price cache.
+  if (rpcFailures > 0) {
+    const partial: PriceEstimate = {
+      ok: false,
+      reason: "RPC_FAILED",
+      detail:
+        `Priced ${found.length} of ${FEE_TIERS.length} fee tiers on ${CHAINS[chain].label} — ` +
+        `${rpcFailures} could not be read. The unread tiers may hold the deeper pool, so ` +
+        `this is a temporary read failure, not a valuation.`,
+    };
+    failureCache.set(key, { value: partial, at: Date.now() });
+    prune(failureCache, FAILURE_BACKOFF_MS);
+    return partial;
+  }
+
   tierCache.set(tierKey(chain, tokenIn, amountRaw), { fee: best.fee, at: Date.now() });
   prune(tierCache, TIER_TTL_MS);
   const value: PriceEstimate = {

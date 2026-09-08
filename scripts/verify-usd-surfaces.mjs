@@ -233,12 +233,26 @@ check(
       : undefined
   );
   // And `degraded` must be computed from BOTH legs, or it stops protecting them.
+  // Both legs, AND the unaccounted-pools count — poolsUnaccounted's own
+  // docstring says "NON-ZERO MEANS THE TOTAL IS AN UNDER-REPORT", and it was
+  // excluded, so a report that had already admitted it could not reach some
+  // pools published a total as if it were complete. Written as three separate
+  // conjunct checks so adding a fourth condition later does not fail the gate
+  // on a pure reformat.
   check(
-    /const degraded = legs\.some\(\(l\) => l\.unclaimedMicroUsd === null \|\| l\.heldMicroUsd === null\);/.test(
-      report
-    ),
-    "and `degraded` is true when EITHER leg is unknown"
+    /const degraded = legs\.some\(/.test(report),
+    "`degraded` is computed across the legs"
   );
+  for (const cond of [
+    "l.unclaimedMicroUsd === null",
+    "l.heldMicroUsd === null",
+    "l.poolsUnaccounted > 0",
+  ]) {
+    check(
+      report.slice(report.indexOf("const degraded = legs.some(")).slice(0, 300).includes(cond),
+      `  and it degrades on ${cond}`
+    );
+  }
 }
 // The LP-reserve rule moved the protocol leg out of claimable[] and into each
 // market's reserve. A reader that only sums claimable[] under-reports the

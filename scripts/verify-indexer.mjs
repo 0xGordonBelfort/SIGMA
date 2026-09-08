@@ -455,6 +455,64 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   );
 }
 
+console.log("\n── 6g. A stale decision must not overwrite a fresher one ──");
+{
+  // The janitor selects PENDING candidates at T0, then awaits
+  // getMultipleAccountsInfo for up to 100 accounts — a multi-hundred-ms round
+  // trip. Writing on `id` alone applies a decision made BEFORE that trip to a
+  // row another writer may have moved during it, and FAILED is unrecoverable:
+  // a launch the indexer had just marked LIVE could be destroyed on a stale
+  // read. The status in the WHERE makes it a compare-and-set.
+  // `[^}]*` stopped at the nested `}` of `{ in: toFail }` and captured only
+  // `id: { in: toFail` — so it could never see the status beside it. Match to
+  // the `data:` key instead, which is what actually ends the where clause.
+  const writes = [
+    ...janitor.matchAll(/tokenLaunch\.updateMany\(\{\s*where: \{([\s\S]*?)\},\s*data:/g),
+  ].map((m) => m[1]);
+  check(writes.length >= 2, `the janitor has ${writes.length} status updateMany call(s)`);
+  const unguarded = writes.filter((w) => !/status:\s*"PENDING"/.test(w));
+  check(
+    unguarded.length === 0,
+    "and every one is a compare-and-set on status: PENDING, not a blind write by id",
+    unguarded.map((w) => w.replace(/\s+/g, " ").trim()).join("  |  ")
+  );
+}
+
+console.log("\n── 6h. An admitted under-report is not a total ──");
+{
+  const rep = strip(read("src/lib/treasury/report.ts"));
+  // poolsUnaccounted's own docstring says "NON-ZERO MEANS THE TOTAL IS AN
+  // UNDER-REPORT" — and it was excluded from `degraded`, so a report that had
+  // ALREADY ADMITTED it could not reach some pools published a total as if it
+  // were complete.
+  check(
+    /l\.poolsUnaccounted > 0/.test(rep),
+    "poolsUnaccounted degrades the total, as its own docstring requires"
+  );
+  check(
+    /const degraded = legs\.some\([\s\S]{0,240}?unclaimedMicroUsd === null[\s\S]{0,120}?heldMicroUsd === null[\s\S]{0,120}?poolsUnaccounted > 0/.test(
+      rep
+    ),
+    "and all three degrading conditions sit in the one predicate"
+  );
+
+  // The price cache: a PARTIAL tier sweep is a read failure, not a price.
+  const pc = strip(read("src/lib/execution/priceEvmToken.ts"));
+  check(
+    /if \(rpcFailures > 0\) \{[\s\S]{0,400}?reason: "RPC_FAILED"/.test(pc),
+    "a partial fee-tier sweep REFUSES rather than quoting best-of-what-answered"
+  );
+  check(
+    /if \(rpcFailures > 0\) \{[\s\S]{0,700}?failureCache\.set/.test(pc),
+    "and goes to the short backoff, never the price cache"
+  );
+  // Ordering: the refusal must precede the success write, or it is unreachable.
+  check(
+    pc.indexOf("if (rpcFailures > 0) {") < pc.lastIndexOf("priceCache.set(key, { value, at: Date.now() })"),
+    "and precedes the confident write it exists to prevent"
+  );
+}
+
 console.log("\n── 6f. Graduation must not erase the raise ──");
 {
   // SigmaBondingCurve.graduate() moves the raise into lpReservedQuote and sets

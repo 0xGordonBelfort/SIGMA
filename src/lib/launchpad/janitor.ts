@@ -147,8 +147,16 @@ export async function flipStalePending(
   });
 
   if (toRevive.length > 0) {
+    // ⚠️ `status: "PENDING"` IN THE WHERE, NOT JUST THE ID.
+    // Candidates are selected at T0, then getMultipleAccountsInfo is awaited —
+    // a multi-hundred-ms round trip for up to 100 accounts. A write keyed on
+    // `id` alone applies a decision made BEFORE that trip to a row another
+    // writer may have moved during it. Adding the status makes the update a
+    // compare-and-set: it changes only rows still in the state the decision was
+    // made about, and silently no-ops on the rest, which is the correct
+    // outcome — the other writer had fresher information.
     await prisma.tokenLaunch.updateMany({
-      where: { id: { in: toRevive } },
+      where: { id: { in: toRevive }, status: "PENDING" },
       data: { status: "LIVE" },
     });
     console.warn(
@@ -156,8 +164,11 @@ export async function flipStalePending(
     );
   }
   if (toFail.length > 0) {
+    // Same compare-and-set, and it matters more on this side: FAILED is
+    // unrecoverable, so overwriting a status the indexer set to LIVE during the
+    // RPC round trip destroys a real launch on the strength of a stale read.
     await prisma.tokenLaunch.updateMany({
-      where: { id: { in: toFail } },
+      where: { id: { in: toFail }, status: "PENDING" },
       data: { status: "FAILED" },
     });
     console.log(

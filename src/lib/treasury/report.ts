@@ -411,7 +411,19 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   // Degraded if EITHER figure on any leg is missing. Held is not optional
   // colour: during bonding it IS the protocol's earnings, so a total that
   // silently omits it is the same understatement the reader had before.
-  const degraded = legs.some((l) => l.unclaimedMicroUsd === null || l.heldMicroUsd === null);
+  // ⚠️ poolsUnaccounted BELONGS HERE, and the field's own docstring says so:
+  // "NON-ZERO MEANS THE TOTAL IS AN UNDER-REPORT". It was excluded, so a report
+  // that had ALREADY ADMITTED it could not see some pools published a
+  // `totalMicroUsd` as if it were complete — a number the reader has no way to
+  // know is short, produced by code that knows exactly how short it is.
+  //
+  // Post-graduation house fees accrue in each SigmaPool's own
+  // claimable[treasury], not on the curve, so one unreachable pool is revenue
+  // missing from the total with nothing on the surface to say so.
+  const degraded = legs.some(
+    (l) =>
+      l.unclaimedMicroUsd === null || l.heldMicroUsd === null || l.poolsUnaccounted > 0
+  );
   const totalMicroUsd = degraded
     ? null
     : booked +
