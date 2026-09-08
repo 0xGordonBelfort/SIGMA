@@ -186,7 +186,8 @@ import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 // THE shared callouts reader — the same hook the trade view and every other
 // callout surface uses. See the panel's note on why this is not a local fetch.
 import { useTv2CalloutsFeed } from "@/components/launchpad/tradeViewV2/useTv2Tables";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
+import { toFeeChain } from "@/lib/launchpad/fees";
 
 export type ContentMode =
   | "video"
@@ -3664,6 +3665,26 @@ function TokenMetricsPanel({
 }) {
   const m = deriveTokenMetrics(token);
   const changePos = m.change24h >= 0;
+  // USD-first, at THIS token's OWN chain's rate. BondingBar used to multiply
+  // by useSolUsd() itself — correct only while every launch was on Solana, and
+  // FakeSigmaLaunch.chain can be "robinhood". `raisedSol`/`graduationSol` on a
+  // fixture are whole native coins of that chain, so the conversion is the
+  // rate; the naming is the fixture's, not a claim about the unit.
+  const metricsChain = toFeeChain(token.chain);
+  const { price: metricsNativeUsd } = useNativeUsd(metricsChain);
+  const curveRaised =
+    token.raisedSol == null
+      ? null
+      : { usd: metricsNativeUsd != null ? token.raisedSol * metricsNativeUsd : null };
+  const curveRemaining =
+    token.raisedSol == null || !(token.graduationSol > 0)
+      ? null
+      : {
+          usd:
+            metricsNativeUsd != null
+              ? Math.max(0, token.graduationSol - token.raisedSol) * metricsNativeUsd
+              : null,
+        };
   return (
     <div className="h-full overflow-y-auto pr-0.5 space-y-3">
       {/* Curve / ATH — the real BondingBar (TradeViewV2's), controlled by
@@ -3679,8 +3700,8 @@ function TokenMetricsPanel({
           seed={token.mint}
           mode={token.phase === "graduated" ? "ath" : "bonding"}
           progress={token.phase === "graduated" ? null : bondingPctOf(token)}
-          raisedSol={token.raisedSol}
-          graduationSol={token.graduationSol}
+          raised={curveRaised}
+          remaining={curveRemaining}
           athValue={
             token.athUsd != null && token.athUsd > 0
               ? fmtUsdCompact(token.athUsd)

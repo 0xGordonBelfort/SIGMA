@@ -11,6 +11,12 @@
 
 import { createContext, useContext } from "react";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
+import { toFeeChain, type FeeChain } from "@/lib/launchpad/fees";
+import {
+  bondingProgressPct,
+  GRADUATION_TARGET_RAW,
+  NATIVE_RAW_PER_UNIT,
+} from "@/lib/launchpad/bondingProgress";
 
 /** The creator behind a launch, resolved from TokenLaunch.creatorAddress. */
 export interface Tv2Creator {
@@ -35,12 +41,25 @@ export interface Tv2TokenData {
   /** Community.memberCount for this launch, or null when no community row
    *  exists yet (the card then hides the member count instead of showing 0). */
   communityMembers: number | null;
-  /** REAL SOL raised into the curve, from TokenLaunch.raisedLamports.
+  /** The REAL raise, in the RAW NATIVE UNITS OF THE LAUNCH'S OWN CHAIN —
+   *  lamports on Solana, wei on Robinhood — as a decimal string.
+   *
+   *  ⚠️ RAW, AND A STRING, BOTH DELIBERATELY. This was `raisedSol: number`,
+   *  filled by the page as `Number(row.raisedLamports) / 1e9`. That column is
+   *  named for the chain that existed when it was added; the EVM indexer writes
+   *  WEI into it (lib/evm/indexMarkets.ts). So a 4.2 ETH raise arrived here as
+   *  4,200,000,000 and was rendered, in dollars, as a figure a billion times
+   *  too large. Carrying the raw value with no unit baked into the NAME forces
+   *  every reader to pick a chain, and `launch.chain` is right there.
+   *
+   *  String rather than bigint because this crosses the RSC boundary from the
+   *  server page, and BigInt is not serializable in React props.
+   *
    *  serializeForCard only surfaces raisedSol for PUMP_MAX launches, but the
    *  column is populated for fair launches too — so we read it straight off the
    *  row rather than widening the shared serializer (which /dex, /launchpad and
    *  /api/launchpad/live all depend on). */
-  raisedSol: number | null;
+  raisedRaw: string | null;
 }
 
 const Tv2TokenContext = createContext<Tv2TokenData | null>(null);
@@ -110,6 +129,66 @@ export function tv2ShortAddr(addr: string, head = 4, tail = 5): string {
   return `${addr.slice(0, head)}…${addr.slice(-tail)}`;
 }
 
+/** Parse a raw-units decimal string. Returns null on anything that is not a
+ *  plain integer — a malformed value must read as "unknown" (the readout
+ *  hides) and never as 0, which would render a real raise as no raise. */
+function safeBigInt(raw: string): bigint | null {
+  if (!/^-?\d+$/.test(raw)) return null;
+  try {
+    return BigInt(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** Everything about a launch's bonding curve that depends on WHICH CHAIN it is
+ *  on, derived in exactly one place.
+ *
+ *  ⚠️ THIS EXISTS BECAUSE THERE WERE SIX COPIES. `useTv2Display` and five dock
+ *  components each carried their own `raised / l.graduationSol` and their own
+ *  `useSolUsd()` multiply. `graduationSol` is 0 off Solana (serializeForCard),
+ *  so on a Robinhood launch every one of them produced either a dead readout or
+ *  a wei figure priced at the SOL rate. Fixing five of six is the shape of
+ *  regression this repo keeps hitting, so there is now one function and the
+ *  callers hold no arithmetic at all.
+ *
+ *  `raisedNative` / `graduationNative` are in WHOLE NATIVE COINS of `feeChain`
+ *  and exist only to be multiplied by that chain's rate — never displayed. */
+export interface Tv2CurveFacts {
+  feeChain: FeeChain;
+  raisedNative: number | null;
+  graduationNative: number | null;
+  /** 0–100, or null when it cannot be measured. Null, never 0 — a launch whose
+   *  raise was never indexed is unknown, and rendering unknown as 0% is the
+   *  same confident-wrong-number the USD-first rule forbids everywhere else. */
+  bondingPct: number | null;
+}
+
+export function tv2CurveFacts(token: Tv2TokenData): Tv2CurveFacts {
+  const l = token.launch;
+  // The launch's OWN chain drives the graduation point and the unit. Both
+  // differ per chain and neither is derived from the other: Solana graduates at
+  // 85 SOL (Pump.fun's point), Robinhood at 4.2 ETH (Pons's). See
+  // lib/launchpad/bondingProgress.ts and docs/dual-chain-curve.md.
+  const feeChain = toFeeChain(l.chain);
+  const raisedRawBig = token.raisedRaw != null ? safeBigInt(token.raisedRaw) : null;
+  // bondingProgressPct is bigint-native and chain-keyed: it will not compare a
+  // wei raise against a lamport target, which the old `raised / graduationSol`
+  // did silently. `graduated` pins a bonded launch at 100 rather than letting a
+  // post-graduation reserve drift report < 100%.
+  const bondingPct = bondingProgressPct(feeChain, raisedRawBig, {
+    graduated: l.phase === "graduated",
+  });
+  const perCoin = Number(NATIVE_RAW_PER_UNIT[feeChain]);
+  return {
+    feeChain,
+    raisedNative: raisedRawBig != null ? Number(raisedRawBig) / perCoin : null,
+    graduationNative:
+      raisedRawBig != null ? Number(GRADUATION_TARGET_RAW[feeChain]) / perCoin : null,
+    bondingPct,
+  };
+}
+
 /* ── display adapter ──────────────────────────────────────────────────────────
    Maps the REAL launch + creator onto the field names the view's sub-components
    already read, so each one only needs `const TOKEN = useTv2Display()`.
@@ -119,8 +198,8 @@ export function tv2ShortAddr(addr: string, head = 4, tail = 5): string {
      • ath      — the indexer has no ATH aggregate. (TokenTradingView hashes one
                   up from the mint; we refuse to.)
      • hearts / diamonds — no per-launch aggregate is indexed.
-   `chain` is hardcoded "Solana" app-wide (no column), and the community fields
-   are derived from the launch the same way /c/[mint] does — the Community model
+   `chain` comes from the launch row (serializeForCard stamps it server side),
+   and the community fields are derived from the launch the same way /c/[mint] does — the Community model
    only stores {launchId, gateMint, minHoldRaw, memberCount}. */
 export interface Tv2Display {
   mint: string;
@@ -156,13 +235,19 @@ export interface Tv2Display {
   ath: string | null;
   athPct: number | null;
   // bonding curve
-  raisedSol: number | null;
-  /** Presale/curve target in SOL. ZERO off Solana — Robinhood graduates at
-   *  4.2 ETH and has no SOL expression, and 0 is this codebase's existing
-   *  "no target" sentinel (DecksDrawer already guards `graduationSol > 0`).
-   *  It is a TARGET, not a measurement: 0 means the chain has none here,
-   *  which is unambiguous, unlike a measured 0. */
-  graduationSol: number;
+  /** The launch's own chain, for anything that must pick a rate, a unit or an
+   *  explorer. Read from launch.chain, which serializeForCard stamps server
+   *  side — never assumed. */
+  feeChain: FeeChain;
+  /** The raise and the graduation target in WHOLE NATIVE COINS of `feeChain`
+   *  (SOL or ETH), null when the launch reports no raise.
+   *
+   *  ⚠️ NOT FOR DISPLAY. Every figure a user sees is USD; these exist so the
+   *  bonding footer can be converted at the right chain's rate, once, by the
+   *  one component that holds that rate. Naming them `raisedSol` is what let a
+   *  wei figure be multiplied by the SOL price. */
+  raisedNative: number | null;
+  graduationNative: number | null;
   bondingPct: number | null;
   phase: "presale" | "live" | "graduated";
   // community (derived from the launch — no dedicated store)
@@ -174,24 +259,18 @@ export interface Tv2Display {
 }
 
 export function useTv2Display(): Tv2Display {
-  const {
-    launch: l,
-    creator: c,
-    description,
-    communityMembers,
-    raisedSol: raisedSolActual,
-  } = useTv2TokenData();
+  const data = useTv2TokenData();
+  const { launch: l, creator: c, description, communityMembers } = data;
   const handle = c.handle ? c.handle : tv2ShortAddr(c.wallet);
-  const raised = raisedSolActual ?? l.raisedSol;
-  const bondingPct =
-    raised != null && l.graduationSol > 0
-      ? Math.max(0, Math.min(100, (raised / l.graduationSol) * 100))
-      : null;
+  const { feeChain, raisedNative, graduationNative, bondingPct } = tv2CurveFacts(data);
   return {
     mint: l.mint,
     name: l.name,
     ticker: l.ticker.startsWith("$") ? l.ticker : `$${l.ticker}`,
-    chain: "Solana",
+    // The launch's REAL chain, never a constant. This read `chain: "Solana"`
+    // while serializeForCard was already stamping the true value one field
+    // away, so every Robinhood token wore a Solana badge.
+    chain: feeChain === "robinhood" ? "Robinhood" : "Solana",
     imageUrl: l.imageUrl,
     bannerUrl: l.bannerUrl,
     tagline: l.tagline,
@@ -219,8 +298,9 @@ export function useTv2Display(): Tv2Display {
     // No ATH aggregate exists — hide, never fabricate.
     ath: null,
     athPct: null,
-    raisedSol: raised,
-    graduationSol: l.graduationSol,
+    feeChain,
+    raisedNative,
+    graduationNative,
     bondingPct,
     phase: l.phase,
     communityHandle: l.ticker.replace(/^\$/, "").toLowerCase(),

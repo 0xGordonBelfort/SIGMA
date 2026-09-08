@@ -47,7 +47,7 @@ import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
@@ -214,7 +214,7 @@ export const TV2_DEMO_TOKEN: Tv2TokenData = {
     following: 312,
   },
   communityMembers: 2418,
-  raisedSol: 42.6,
+  raisedRaw: "42600000000", // 42.6 SOL in lamports — the demo token is Solana
   description:
     "Wired profiled a German creator who uses digital calipers to measure bread thickness at multiple points per slice and logs every cut in a document he calls a 'breadsheet'. Yes, he prefers round sourdough specifically because it's harder.",
 };
@@ -870,6 +870,25 @@ function TokenHeader() {
 /** Market cap headline + green climb + ATH progress (top of the chart card). */
 function MarketCapBlock() {
   const TOKEN = useTv2Display();
+  // USD-first, and at THIS LAUNCH'S OWN chain's rate: SOL/USD on Solana,
+  // ETH/USD on Robinhood. BondingBar used to do this multiply itself against
+  // useSolUsd(), which priced a Robinhood market's wei raise in SOL.
+  const { price: nativeUsd } = useNativeUsd(TOKEN.feeChain);
+  // null when the launch reports no raise ("Curve progress unavailable");
+  // { usd: null } when the raise is known but the rate is withheld ("—").
+  const bondingRaised =
+    TOKEN.raisedNative == null
+      ? null
+      : { usd: nativeUsd != null ? TOKEN.raisedNative * nativeUsd : null };
+  const bondingRemaining =
+    TOKEN.raisedNative == null || TOKEN.graduationNative == null
+      ? null
+      : {
+          usd:
+            nativeUsd != null
+              ? Math.max(0, TOKEN.graduationNative - TOKEN.raisedNative) * nativeUsd
+              : null,
+        };
   return (
     // flex-wrap: the fixed 400px BondingBar drops to its own line when the
     // squeezed left column can't hold it beside the ~215px headline.
@@ -910,8 +929,8 @@ function MarketCapBlock() {
           seed={TOKEN.mint}
           mode={TOKEN.phase === "graduated" ? "ath" : "bonding"}
           athValue={TOKEN.ath ?? undefined}
-          raisedSol={TOKEN.raisedSol}
-          graduationSol={TOKEN.graduationSol}
+          raised={bondingRaised}
+          remaining={bondingRemaining}
           progress={TOKEN.bondingPct}
         />
       </div>

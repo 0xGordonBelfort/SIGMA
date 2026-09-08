@@ -94,6 +94,14 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
     },
     description: null,
     communityMembers: null,
-    raisedSol: l.raisedSol,
+    // Tv2TokenData carries the raise in RAW units of the launch's own chain
+    // (see tokenContext). LaunchCardData.raisedSol is whole SOL and is only
+    // ever populated for Solana PUMP_MAX rows (serializeForCard), so scaling by
+    // 1e9 here is chain-correct — and unreachable for a Robinhood row, where
+    // that field is null.
+    raisedRaw:
+      l.raisedSol != null && l.chain !== "robinhood"
+        ? BigInt(Math.round(l.raisedSol * 1e9)).toString()
+        : null,
   };
 }

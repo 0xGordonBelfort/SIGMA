@@ -139,7 +139,11 @@ export default async function TradeViewV2MintPage({
           following: 0,
         },
         communityMembers: null,
-        raisedSol: fixture.raisedSol ?? null,
+        // Fixtures are Solana rows; whole SOL -> lamports.
+        raisedRaw:
+          fixture.raisedSol != null
+            ? BigInt(Math.round(fixture.raisedSol * 1e9)).toString()
+            : null,
         description: null,
       };
       return <TradeViewV2Preview token={token} />;
@@ -182,8 +186,13 @@ export default async function TradeViewV2MintPage({
     launch,
     creator,
     communityMembers: community?.memberCount ?? null,
-    raisedSol:
-      row.raisedLamports != null ? Number(row.raisedLamports) / 1e9 : null,
+    // ⚠️ RAW, NOT DIVIDED. `raisedLamports` holds lamports on Solana and WEI on
+    // Robinhood (lib/evm/indexMarkets.ts writes the EVM raise into this same
+    // column). This read `Number(row.raisedLamports) / 1e9` unconditionally, so
+    // a 4.2 ETH raise reached the view as 4,200,000,000 and the bonding footer
+    // rendered it, in dollars, as a figure a billion times too large. The
+    // context divides by the LAUNCH'S OWN chain's scale — see tv2CurveFacts.
+    raisedRaw: row.raisedLamports != null ? row.raisedLamports.toString() : null,
     // `description` is on the row but not in serializeForCard's shape — it's the
     // About copy, and the only other source is /api/launchpad/metadata.
     description: row.description ?? null,

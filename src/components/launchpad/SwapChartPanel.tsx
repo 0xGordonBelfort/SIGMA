@@ -282,7 +282,8 @@ export function SwapChartPanel({
       },
       description: null,
       communityMembers: null,
-      raisedSol: null,
+      // Synthetic pair context — no curve, no raise.
+      raisedRaw: null,
     }),
     [pair, anchor, windowChangePct]
   );

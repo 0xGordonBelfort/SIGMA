@@ -12,7 +12,6 @@
 // (via the tv2:diamond-credit event the HeaderActionRow listens for).
 
 import { useEffect, useRef, useState } from "react";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { createPortal } from "react-dom";
 import {
   BondingCurveBar,
@@ -72,8 +71,8 @@ export function BondingBar({
   seed,
   mode = "bonding",
   athValue,
-  raisedSol,
-  graduationSol,
+  raised,
+  remaining,
   progress,
   fliers = true,
 }: {
@@ -84,11 +83,24 @@ export function BondingBar({
    *  Undefined when no ATH aggregate exists — the readout is then hidden
    *  rather than showing a fabricated high. */
   athValue?: string;
-  /** REAL SOL raised into the curve, and the graduation target. Null when the
-   *  launch kind doesn't report it (serializeForCard only fills raisedSol for
-   *  PUMP_MAX) — the footer then reads "—" instead of inventing a number. */
-  raisedSol?: number | null;
-  graduationSol?: number | null;
+  /** The raise and the distance left to graduation, ALREADY IN DOLLARS.
+   *
+   *  ⚠️ THIS BAR DOES NOT CONVERT, AND MUST NOT LEARN HOW. It took
+   *  `raisedSol`/`graduationSol` and multiplied by `useSolUsd()`, which is
+   *  correct exactly as long as every launch is on Solana. Robinhood's raise
+   *  lives in the same column in WEI, so a 4.2 ETH raise reached this component
+   *  as 4,200,000,000 "SOL" and rendered as "$840,000,000,000 in bonding
+   *  curve". The component could not have caught that: it never knew the chain.
+   *
+   *  So the conversion happens at the call site, which does know, and the three
+   *  states are distinguished explicitly rather than by which null it is:
+   *    • omitted / null  — this launch reports no raise. "Curve progress
+   *                        unavailable"; nothing is implied about the number.
+   *    • { usd: null }   — the raise is known, the RATE is not (oracle down).
+   *                        Withheld as "—", per the USD-first rule.
+   *    • { usd: n }      — stated. */
+  raised?: { usd: number | null } | null;
+  remaining?: { usd: number | null } | null;
   /** REAL curve progress 0..100. Passing it makes the bar controlled; omitting
    *  it keeps the seeded demo climb. */
   progress?: number | null;
@@ -97,9 +109,10 @@ export function BondingBar({
    *  header (the live room's metrics panel) pass false. */
   fliers?: boolean;
 }) {
-  // USD-first: curve figures are REAL on-chain SOL, stated in dollars at
-  // the live rate — withheld ("—") while the oracle is down.
-  const { price: solUsd } = useSolUsd();
+  // USD-first: the caller states these in dollars at ITS OWN chain's live rate
+  // and withholds them ("—") while that oracle is down. No rate hook here —
+  // this component cannot know which chain the launch is on, and a rate hook
+  // it could reach for would only ever be the wrong one half the time.
   const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
   const flyIdRef = useRef(0);
 
@@ -206,20 +219,18 @@ export function BondingBar({
         <span>
           {isAth
             ? "Bonded — trading on the DEX"
-            : raisedSol != null
+            : raised
               ? `${
-                  solUsd != null
-                    ? `$${Math.round(raisedSol * solUsd).toLocaleString()}`
+                  raised.usd != null
+                    ? `$${Math.round(raised.usd).toLocaleString()}`
                     : "—"
                 } in bonding curve`
               : "Curve progress unavailable"}
         </span>
-        {!isAth && raisedSol != null && graduationSol != null && (
+        {!isAth && raised && remaining && (
           <span>
-            {solUsd != null
-              ? `$${Math.round(
-                  Math.max(0, graduationSol - raisedSol) * solUsd
-                ).toLocaleString()}`
+            {remaining.usd != null
+              ? `$${Math.round(Math.max(0, remaining.usd)).toLocaleString()}`
               : "—"}{" "}
             to graduate
           </span>

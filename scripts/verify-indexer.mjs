@@ -258,26 +258,82 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   // ⚠️ NO SURFACE MAY DIVIDE THE RAW COLUMN BY 1e9 ON ITS OWN. That column holds
   // lamports on Solana and wei on Robinhood; a bare /1e9 is a wrong number by a
   // factor of a billion on one of them.
-  const SURFACES = [
-    "src/app/api/terminal/board/route.ts",
-    "src/app/api/launchpad/newest/route.ts",
-    "src/app/(app)/dashboard/page.tsx",
-    "src/lib/cuecards/data.ts",
-    "src/lib/launchpad/serialize.ts",
-  ];
-  for (const f of SURFACES) {
+  //
+  // ⚠️⚠️ THE SURFACE LIST IS DISCOVERED, NOT TYPED. It used to be five paths
+  // written out by hand — the five that were fixed when this check was added.
+  // A SIXTH, src/app/(app)/trade-view-v2/[mint]/page.tsx, was never in the list
+  // and still carried `Number(row.raisedLamports) / 1e9`, so a 4.2 ETH raise
+  // reached the trade view as 4,200,000,000 and its bonding footer rendered
+  // "$840,000,000,000 in bonding curve" at the SOL rate. The check was green
+  // the whole time: it was asked about five files and answered about five files.
+  //
+  // So the tree is walked. Any file under src/ that mentions the column is in
+  // scope automatically, which is the only version of this check that a NEW
+  // surface cannot be added behind.
+  // ── EXEMPTIONS, EACH CONDITIONAL ON THE PROPERTY THAT MAKES IT SAFE ──
+  // A bare list of names is exactly the enumeration that failed above, so an
+  // exemption is only honoured while the reason for it still holds in the file.
+  // If someone widens the Solana sweep to EVM rows, its exemption evaporates
+  // and this section fails — which is the behaviour a hand-written skip list
+  // cannot have.
+  const EXEMPT = {
+    // Owns both chains' scales — this is where the knowledge lives.
+    "src/lib/launchpad/bondingProgress.ts": (src) =>
+      /NATIVE_RAW_PER_UNIT/.test(src) && /robinhood: 1_000_000_000_000_000_000n/.test(src),
+    // Writes wei into the column; speaks EVM units by definition.
+    "src/lib/evm/indexMarkets.ts": (src) => /raisedLamports: realQuoteReserves/.test(src),
+    // Reads ONLY Solana rows — /api/launchpad/evm/cron/sync owns chain 4663 —
+    // so lamports is the fact here, not an assumption. The exemption holds
+    // only while that WHERE clause does.
+    "src/lib/launchpad/aggregateSweep.ts": (src) => /chain: "solana"/.test(src),
+  };
+  const tsFiles = [];
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules") continue;
+        walk(rel);
+      } else if (/\.tsx?$/.test(entry.name)) {
+        tsFiles.push(rel);
+      }
+    }
+  })("src");
+  // src/app/audit/ is the findings ARCHIVE: prose describing defects that were
+  // already fixed, including the stale 116 figure by name. Quoting a defect is
+  // not committing it, and a gate that cannot tell the difference would push
+  // the next author to delete the record rather than the bug.
+  const touchers = tsFiles
+    .filter((f) => !f.startsWith("src/app/audit/"))
+    .filter((f) => /raisedLamports/.test(read(f)));
+  check(
+    touchers.length >= 6,
+    `the walk finds the surfaces that touch the column (found ${touchers.length})`,
+    "a walk that finds nothing would pass every check below vacuously"
+  );
+  const dividers = [];
+  for (const f of touchers) {
     const src = strip(read(f));
-    check(
-      !/raisedLamports\)?\s*\/\s*(1e9|LAMPORTS_PER_SOL)/.test(src),
-      `${f}: does not divide the raw raise by 1e9 itself`
-    );
-    check(
-      /bondingProgressPct\(|raisedNativeWhole\(/.test(src) || !/raisedLamports/.test(src),
-      `${f}: reaches the raw column only through the shared chain-aware helpers`
-    );
+    const exemption = EXEMPT[f];
+    if (exemption) {
+      check(exemption(src), `${f}: its exemption from the scale rule still holds`);
+      continue;
+    }
+    // The divide and the column need not be adjacent — `const raw =
+    // row.raisedLamports` on one line and `Number(raw) / 1e9` twenty lines
+    // later is the same defect. So: does this file mention the column AND
+    // scale SOMETHING by a native unit, without going through the helpers?
+    const scales = /\/\s*(1e9|1_000_000_000|LAMPORTS_PER_SOL|1e18)/.test(src);
+    const viaHelper = /bondingProgressPct\(|raisedNativeWhole\(|tv2CurveFacts\(/.test(src);
+    if (scales && !viaHelper) dividers.push(f);
   }
+  check(
+    dividers.length === 0,
+    "no surface scales the raw raise by a native unit on its own",
+    dividers.join("\n        ")
+  );
   // And no surface may carry its own copy of a graduation constant.
-  for (const f of [...SURFACES, "src/lib/launchpad/demoLaunches.ts"]) {
+  for (const f of [...touchers, "src/lib/launchpad/demoLaunches.ts"]) {
     const src = strip(read(f));
     check(
       !/(FAIR_)?GRADUATION_SOL\s*=\s*\d/.test(src),
@@ -285,6 +341,23 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     );
     check(!/\b116\b/.test(src), `${f}: no trace of the stale 116 figure`);
   }
+
+  // ── The tv2 trade view specifically: it is the surface the enumeration
+  // missed, and the one where the wrong number was largest.
+  const tv2Ctx = strip(read("src/components/launchpad/tradeViewV2/tokenContext.tsx"));
+  check(
+    /export function tv2CurveFacts/.test(tv2Ctx),
+    "tv2 derives its curve facts once, chain-keyed"
+  );
+  check(
+    !/chain: "Solana",/.test(tv2Ctx),
+    "and stamps the launch's REAL chain rather than the literal \"Solana\""
+  );
+  const bar = strip(read("src/components/launchpad/tradeViewV2/BondingBar.tsx"));
+  check(
+    !/useSolUsd/.test(bar) && !/raisedSol/.test(bar),
+    "and the bonding bar holds no rate and no SOL-named amount — it is handed dollars"
+  );
   // The EVM indexer must actually WRITE the numerator, or the bar is 0 forever.
   check(
     /raisedLamports: realQuoteReserves,/.test(evmIndex),

@@ -412,7 +412,9 @@ import {
 import { getConnection as getSolanaConnection } from "@/lib/solanaConfig";
 import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
+import { tv2CurveFacts } from "@/components/launchpad/tradeViewV2/tokenContext";
+import type { FeeChain } from "@/lib/launchpad/fees";
 import {
   FastBuyCelebration,
   type FastBuyFill,
@@ -1225,11 +1227,11 @@ function DockTokenDiamondChip() {
  *  tile was. */
 function DockTokenCurveChip({ token }: { token: Tv2TokenData }) {
   const l = token.launch;
-  const curveRaised = token.raisedSol ?? l.raisedSol;
-  const curvePct =
-    l.phase === "live" && curveRaised != null && l.graduationSol > 0
-      ? Math.max(0, Math.min(100, (curveRaised / l.graduationSol) * 100))
-      : null;
+  // Chain-correct: tv2CurveFacts measures against the LAUNCH'S OWN graduation
+  // point (85 SOL / 4.2 ETH) in its own raw units. This divided by
+  // `l.graduationSol`, which serializeForCard sets to 0 off Solana — so the
+  // chip vanished on every Robinhood launch rather than showing its real fill.
+  const curvePct = l.phase === "live" ? tv2CurveFacts(token).bondingPct : null;
   if (curvePct == null) return null;
   const pctLabel = `${curvePct.toFixed(0)}%`;
   return (
@@ -1731,14 +1733,13 @@ function DockLaunchLinkTiles({
  *  blue tone) and Contract → Solscan, which is the one external link a
  *  pre-sale always has. */
 function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
-  // USD-first: the fill tooltip states dollars at the live rate.
-  const { price: fillSolUsd } = useSolUsd();
   const l = token.launch;
-  const raised = token.raisedSol ?? l.raisedSol;
-  const pct =
-    raised != null && l.graduationSol > 0
-      ? Math.max(0, Math.min(100, (raised / l.graduationSol) * 100))
-      : null;
+  // USD-first: the fill tooltip states dollars at the live rate FOR THIS
+  // LAUNCH'S CHAIN — SOL on Solana, ETH on Robinhood. It used useSolUsd()
+  // unconditionally against a wei figure.
+  const { feeChain, raisedNative, graduationNative, bondingPct: pct } =
+    tv2CurveFacts(token);
+  const { price: fillNativeUsd } = useNativeUsd(feeChain);
   return (
     <div
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5"
@@ -1757,9 +1758,9 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
           tone="blue"
           label="Pre-sale fill"
           desc={
-            fillSolUsd != null && raised != null
-              ? `$${Math.round(raised * fillSolUsd).toLocaleString()} of $${Math.round(
-                  l.graduationSol * fillSolUsd
+            fillNativeUsd != null && raisedNative != null && graduationNative != null
+              ? `$${Math.round(raisedNative * fillNativeUsd).toLocaleString()} of $${Math.round(
+                  graduationNative * fillNativeUsd
                 ).toLocaleString()} committed to this pre-sale.`
               : "Committed funds toward this pre-sale's fixed target."
           }
@@ -2503,14 +2504,20 @@ const PRESALE_RING_MAX = 168;
 const PRESALE_RING_PAD = 12;
 
 function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; bare?: boolean }) {
-  // USD-first: raise figures stated in dollars at the live rate ("—"
-  // while it's down); the SOL amounts stay untouched underneath.
-  const { price: raiseSolUsd } = useSolUsd();
   const l = token.launch;
-  const raised = token.raisedSol ?? l.raisedSol ?? 0;
-  const goal = l.graduationSol > 0 ? l.graduationSol : null;
-  const pct = goal ? Math.max(0, Math.min(100, (raised / goal) * 100)) : null;
-  const remaining = goal ? Math.max(0, goal - raised) : null;
+  // USD-first: raise figures stated in dollars at the live rate FOR THIS
+  // LAUNCH'S CHAIN ("—" while that oracle is down); the native amounts stay
+  // untouched underneath. This read the SOL rate for every chain.
+  const {
+    feeChain,
+    raisedNative,
+    graduationNative,
+    bondingPct: pct,
+  } = tv2CurveFacts(token);
+  const { price: raiseNativeUsd } = useNativeUsd(feeChain);
+  const raised = raisedNative ?? 0;
+  const goal = graduationNative;
+  const remaining = goal != null ? Math.max(0, goal - raised) : null;
 
   // The ring tracks the height the flex column actually hands the top
   // block. Observing the BLOCK (not the card) keeps the facts strip out of
@@ -2562,8 +2569,8 @@ function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; ba
             className="text-[26px] font-extrabold leading-none tabular-nums text-white"
             style={{ textShadow: "0 0 16px rgba(59,130,246,0.45)" }}
           >
-            {raiseSolUsd != null
-              ? `$${Math.round(raised * raiseSolUsd).toLocaleString()}`
+            {raiseNativeUsd != null
+              ? `$${Math.round(raised * raiseNativeUsd).toLocaleString()}`
               : "—"}
           </span>
           <span className="text-[11px] font-extrabold uppercase tracking-wider text-blue-300">
@@ -2580,8 +2587,8 @@ function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; ba
               Goal
             </span>
             <span className="text-[12px] font-extrabold tabular-nums text-ink-200">
-              {goal && raiseSolUsd != null
-                ? `$${Math.round(goal * raiseSolUsd).toLocaleString()}`
+              {goal && raiseNativeUsd != null
+                ? `$${Math.round(goal * raiseNativeUsd).toLocaleString()}`
                 : "—"}
             </span>
           </div>
@@ -2590,8 +2597,8 @@ function DockPresaleRaiseCard({ token, bare = false }: { token: Tv2TokenData; ba
               Still needed
             </span>
             <span className="text-[12px] font-extrabold tabular-nums text-blue-200">
-              {remaining != null && raiseSolUsd != null
-                ? `$${Math.round(remaining * raiseSolUsd).toLocaleString()}`
+              {remaining != null && raiseNativeUsd != null
+                ? `$${Math.round(remaining * raiseNativeUsd).toLocaleString()}`
                 : "—"}
             </span>
           </div>
@@ -4604,13 +4611,21 @@ export function DockFollowSubscribeButton({
 function DockAuditTab({
   launch: l,
   presale = false,
-  raisedSol = null,
+  raisedNative = null,
+  graduationNative = null,
+  feeChain,
 }: {
   launch: FakeSigmaLaunch;
   /** Pre-sale flavour: Holders → Backers, and the raise replaces the
    *  trade split rows (a pre-sale has contributions, not buys and sells). */
   presale?: boolean;
-  raisedSol?: number | null;
+  /** Raise + target in WHOLE NATIVE COINS of `feeChain`, from tv2CurveFacts.
+   *  Was `raisedSol`, which is a lie on Robinhood in both the unit and the
+   *  target it was measured against. */
+  raisedNative?: number | null;
+  graduationNative?: number | null;
+  /** The launch's own chain — picks the rate every figure below is stated at. */
+  feeChain: FeeChain;
 }) {
   // Pre-sale renders no tiles/split rows — skip both table reads (the
   // hooks no-op on an empty mint) instead of fetching and discarding.
@@ -4618,7 +4633,8 @@ function DockAuditTab({
     presale ? "" : l.mint
   );
   const dev = rows.find((r) => r.isDev);
-  const { price: auditSolUsd } = useSolUsd();
+  // This launch's OWN chain's rate — SOL on Solana, ETH on Robinhood.
+  const { price: auditSolUsd } = useNativeUsd(feeChain);
   const { stats, loading } = useTv2Trades(presale ? "" : l.mint, "24h", 1);
   const totalTrades = stats ? stats.buys + stats.sells : 0;
   const buysPct =
@@ -4713,8 +4729,8 @@ function DockAuditTab({
 
       {presale ? (
         (() => {
-          const raised = raisedSol ?? l.raisedSol ?? 0;
-          const goal = l.graduationSol > 0 ? l.graduationSol : null;
+          const raised = raisedNative ?? 0;
+          const goal = graduationNative;
           const pct = goal ? Math.max(0, Math.min(100, (raised / goal) * 100)) : null;
           return (
             <div className="relative flex h-full min-h-0 items-center gap-3">
@@ -5056,19 +5072,27 @@ export function DockHoldersBoard({
  *  SEEDED (deterministic per mint, monotonic, non-decreasing) and closes
  *  EXACTLY on the launch's real raisedSol — the same posture as the demo
  *  token charts (the path is presentation; the endpoint is the real
- *  figure). Y falls back to SOL when the SOL/USD oracle hasn't answered
- *  rather than guessing a rate. */
+ *  figure). Y is WITHHELD when the oracle hasn't answered rather than
+ *  guessing a rate.
+ *
+ *  ⚠️ THE RATE IS A PROP AND IT IS THE CALLER'S CHAIN'S RATE. It was named
+ *  `solUsd` and the caller read `useSolUsd()`, so a Robinhood raise (wei, in
+ *  the same column) was priced at the SOL rate. Nothing in here can tell — so
+ *  nothing in here decides. */
 function DockPresaleRaiseChart({
   launch: l,
-  raisedSol,
-  solUsd,
+  raisedNative,
+  nativeUsd,
 }: {
   launch: LaunchCardData;
-  raisedSol: number;
-  solUsd: number | null;
+  /** The raise in WHOLE NATIVE COINS of the launch's own chain. */
+  raisedNative: number;
+  /** That chain's coin/USD rate, or null while its oracle is down. */
+  nativeUsd: number | null;
 }) {
-  const usdMode = solUsd != null;
-  const toY = (sol: number) => (usdMode ? sol * (solUsd as number) : sol);
+  const raisedSol = raisedNative;
+  const usdMode = nativeUsd != null;
+  const toY = (native: number) => (usdMode ? native * (nativeUsd as number) : native);
   // USD-only flow: with no oracle the figures are WITHHELD, never SOL.
   const fmtY = (v: number) => (usdMode ? `$${auditCompact(v)}` : "—");
   const ageDays = Math.max(
@@ -5371,7 +5395,13 @@ function DockTokenSemiRedesign({
   // Pre-sale raise — the Audit tab's rows/wheel + the Backers figures.
   // (presalePct died with the band's raise bar, r48: the clock lives
   // there now and the wheel computes its own pct.)
-  const presaleRaised = token.raisedSol ?? l.raisedSol ?? 0;
+  // Chain-correct raise + target. `token.raisedSol` was the raw column divided
+  // by 1e9 regardless of chain; tv2CurveFacts divides by the launch's own.
+  const presaleFacts = tv2CurveFacts(token);
+  const presaleRaised = presaleFacts.raisedNative ?? 0;
+  // The raise chart is stated at THIS launch's chain's rate, not the app's
+  // ambient SOL rate.
+  const { price: presaleNativeUsd } = useNativeUsd(presaleFacts.feeChain);
   // Founder 2026-08-24: the band's pre-sale clock. REAL pre-sales carry
   // `presaleEndsAt` now — liveAt + 10 days, stamped by the indexer on
   // the LIVE transition (PUMP_MAX.PRESALE_DURATION_DAYS) — and the clock
@@ -6329,7 +6359,13 @@ function DockTokenSemiRedesign({
           }
         >
           {tab === "audit" ? (
-            <DockAuditTab launch={l} presale={presale} raisedSol={token.raisedSol} />
+            <DockAuditTab
+              launch={l}
+              presale={presale}
+              raisedNative={presaleFacts.raisedNative}
+              graduationNative={presaleFacts.graduationNative}
+              feeChain={presaleFacts.feeChain}
+            />
           ) : tab === "callouts" ? (
             <CalloutsList
               launch={l}
@@ -6607,8 +6643,8 @@ function DockTokenSemiRedesign({
             // Audit tab only. Drawers slide over it exactly as over a chart.
             <DockPresaleRaiseChart
               launch={l}
-              raisedSol={presaleRaised}
-              solUsd={solUsd}
+              raisedNative={presaleRaised}
+              nativeUsd={presaleNativeUsd}
             />
           ) : (
             <DockChartSurface
