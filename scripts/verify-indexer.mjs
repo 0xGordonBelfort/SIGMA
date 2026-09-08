@@ -81,6 +81,19 @@ check(
     /!isGraduated && virtualToken > 0n/.test(sweep),
   "aggregateSweep: the curve fallback is gated OFF once a market has graduated"
 );
+// ⚠️ AND NOTHING MAY BE APPENDED AFTER THE GATE. Both regexes above prove two
+// strings EXIST; neither ties the boolean to the expression that selects the
+// price. Appending one `?? reserveSpotPriceSol(virtualSol, virtualToken)` to
+// the end of the ternary — a plausible "graduated tokens show no price, restore
+// the fallback" revert — leaves both matching character-for-character while a
+// graduated market whose pool read fails is pinned to its graduation price
+// again. Pin the WHOLE expression.
+check(
+  /const priceSol =\s*ammPriceSol \?\?\s*\(!isGraduated && virtualToken > 0n\s*\? reserveSpotPriceSol\(virtualSol, virtualToken\)\s*: null\);/.test(
+    sweep
+  ),
+  "and the price expression ENDS at that null — no fallback appended after the gate"
+);
 // ⚠️ THE LABEL IS NOT THE SKIP. `/reason: "X"/` proves a string exists; the
 // `continue;` is what makes it a skip. Deleting the continue leaves the push in
 // place — the market is REPORTED as skipped and then priced anyway, which is

@@ -433,7 +433,33 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
 // on two of its three implementations is how the third one loses it.
 {
   const curveSrc = stripSol(read("contracts/evm/SigmaBondingCurve.sol"));
+  // ⚠️ A FILE-WIDE COUNT NEVER CHECKS WHERE THE STAMPS ARE, NOR THAT THEY RUN.
+  // Wrapping buy's stamp as `if (snipeTax > 0) { m.lastActivityAt = ...; }`
+  // keeps the literal count at 3 while the clock stops advancing for any buy
+  // more than a few seconds after launch — the market then ages into
+  // sweepability while trading normally. Scope to buy() and sell(), and require
+  // the stamp on the UNCONDITIONAL path of each.
   const stamps = (curveSrc.match(/m\.lastActivityAt = uint64\(block\.timestamp\);/g) ?? []).length;
+  for (const fn of ["buy", "sell"]) {
+    const body =
+      curveSrc.match(new RegExp(`function ${fn}\\([^)]*\\)[^{]*\\{[\\s\\S]*?\\n    \\}`))?.[0] ?? "";
+    check(body.length > 0, `evm: ${fn}() was found, to scope its stamp check`);
+    check(
+      /m\.lastActivityAt = uint64\(block\.timestamp\);/.test(body),
+      `evm: ${fn}() stamps the stall clock`
+    );
+    // Unconditional: the statement's own line must not sit inside an `if`
+    // opened after the function's own brace and still unclosed at that point.
+    const at = body.indexOf("m.lastActivityAt = uint64(block.timestamp);");
+    const before = at >= 0 ? body.slice(0, at) : "";
+    const opens = (before.match(/\{/g) ?? []).length;
+    const closes = (before.match(/\}/g) ?? []).length;
+    check(
+      at >= 0 && opens - closes === 1,
+      `evm: and does so UNCONDITIONALLY — not inside a branch that can be skipped`,
+      `nesting depth ${opens - closes} (1 = the function body itself)`
+    );
+  }
   check(
     stamps >= 3,
     `evm: the stall clock is reset on trades, not only at creation (${stamps} stamps)`
