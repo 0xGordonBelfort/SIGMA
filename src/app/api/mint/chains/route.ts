@@ -31,9 +31,19 @@ export async function GET() {
   return NextResponse.json(
     {
       chains,
-      // True when at least one chain can actually be deployed to. The modal
-      // uses this to decide whether to show the picker at all rather than
-      // offering a row of disabled buttons that explain nothing.
+      // True when at least one chain can actually be deployed to.
+      //
+      // ⚠️ NOTHING READS THIS. The comment here used to say "the modal uses
+      // this to decide whether to show the picker at all" — it does not, and
+      // never has: `anyDeployable` appears exactly once in the repo, on this
+      // line. CreateCollectionModal always renders the picker and explains each
+      // unavailable chain in the list beside it, which is the better behaviour
+      // and the one that ships.
+      //
+      // Kept, not deleted: it is part of a public JSON response, and removing a
+      // field is a breaking change to any client that does read it. Described
+      // honestly instead, so the next reader does not go looking for a consumer
+      // that was never written.
       anyDeployable: chains.some((c) => c.capabilities.deploy),
     },
     { headers: { "cache-control": "no-store" } }

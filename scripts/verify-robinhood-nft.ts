@@ -107,6 +107,13 @@ check(
   /import \{[^}]*adapterReadiness[^}]*\} from/.test(routeSrc),
   "and imports it, so the call is the real one"
 );
+// ⚠️ AND RETURNS WHAT IT READ. Calling adapterReadiness() and then serialising
+// a literal array is green under both checks above, and the picker would show
+// a fixed set of chains no matter what the adapters say.
+check(
+  /NextResponse\.json\(\s*\{\s*chains,/.test(routeSrc),
+  "and returns THAT value as `chains`, not a literal of its own"
+);
 const modalSrc = stripComments(read("src/components/collections/CreateCollectionModal.tsx"));
 check(modalSrc.includes("/api/mint/chains"), "CreateCollectionModal consumes that route");
 // ⚠️ TIED TO THE `disabled` BINDING, not merely present. The bare substring
@@ -120,9 +127,18 @@ check(
   /disabled=\{disabled\}/.test(modalSrc),
   "and that binding reaches the control's disabled prop, not just its styling"
 );
+// ⚠️ THE POSITIVE HALF. This was a bare negative — satisfied by a file with no
+// reason rendering at all, which is the outcome it exists to prevent. Deleting
+// the whole `{unavailable.length > 0 && …}` block left it green while every
+// greyed-out chain lost its explanation. The same "an EMPTY FILE passes" defect
+// §5 documents below; only one of the two was fixed at the time.
+check(
+  /\{unavailable\.map\(\(u\) =>/.test(modalSrc),
+  "the picker renders each unavailable chain's reason as text"
+);
 check(
   !modalSrc.includes('title={disabled ? reasonFor(c)'),
-  "the reason is rendered as text, not as a title on a disabled button (which never fires)"
+  "and not as a title on a disabled button (which never fires)"
 );
 
 console.log("\n── 4. Compressed NFTs are Solana-only, at every layer ──");
@@ -130,9 +146,15 @@ console.log("\n── 4. Compressed NFTs are Solana-only, at every layer ──"
 // ⚠️ AND THE GUARD ABOVE IT. The substring alone passed with the early return
 // widened to `if (chain !== "SOLANA") return;`, which makes the forcing line
 // unreachable for ROBINHOOD/ETHEREUM — the exact chains it exists for.
+// ⚠️ THROUGH THE DEPENDENCY ARRAY. The regex stopped at the setter, so
+// changing the deps to `[]` made the effect run once on mount — the forcing
+// never re-fires when the user picks a chain, and the check stayed green while
+// a Robinhood collection kept compressed=true.
 check(
-  /if \(chain === null\) return;\s*setCompressed\(chain === "SOLANA"\);/.test(modalSrc),
-  "modal FORCES the compressed STATE off-Solana, and only a NULL chain skips it"
+  /if \(chain === null\) return;\s*setCompressed\(chain === "SOLANA"\);\s*\}, \[chain\]\);/.test(
+    modalSrc
+  ),
+  "modal FORCES the compressed STATE off-Solana, re-running when the chain changes"
 );
 // API
 const apiSrc = stripComments(read("src/app/api/collections/route.ts"));
@@ -200,13 +222,26 @@ for (const f of [
   // one an ordinary chain branch is actually spelled with:
   // `function paletteFor(o: { chain: string }) { return o.chain === "sol" ? 0 : 1; }`
   // matched none of them.
+  // ⚠️ AND THE POSITIVE ANCHOR. Every check in this loop is a NEGATION, so a
+  // gutted or emptied file passes all of them — the strongest possible pass for
+  // the weakest possible file.
   check(
-    !/\bchain\b/i.test(src),
-    `${f} names no chain at all — the Robinhood path reuses it unchanged`,
-    (src.match(/.{0,60}\bchain\b.{0,60}/i) ?? [""])[0].trim()
+    /export (async )?function|export const/.test(src),
+    `${f} still exports something — a negation over an empty file proves nothing`
   );
+  // ⚠️ `\bchain\b` DOES NOT MATCH `chainId`: \b needs a non-word character and
+  // `I` is one. The alternation below used to carry `chainId` and lost it when
+  // the bare-word check was added, so the pair covered strictly LESS than
+  // before. `chainId` is how an ordinary EVM branch is actually spelled.
   check(
-    !/SOLANA|ROBINHOOD|ETHEREUM|solana|robinhood|ethereum|MintChain|SigmaChain|caip2|evmChainId|4663/.test(src),
+    !/chain/i.test(src),
+    `${f} names no chain at all — the Robinhood path reuses it unchanged`,
+    (src.match(/.{0,60}chain.{0,60}/i) ?? [""])[0].trim()
+  );
+  // Numeric separators too: `4_663` is the same literal as `4663` to the
+  // compiler and defeated the old alternation outright.
+  check(
+    !/SOLANA|ROBINHOOD|ETHEREUM|solana|robinhood|ethereum|MintChain|SigmaChain|caip2|4_?663/.test(src),
     `${f} names no specific chain, type or id either`
   );
 }
@@ -269,10 +304,23 @@ const evmRecord = stripComments(read("src/app/api/launchpad/evm/record/route.ts"
 //     that comma and saw a clean required field.
 // Read the WHOLE chain instead: from the field to the line's end, and refuse
 // any modifier that makes it not-required.
+//  3. AND A BLACKLIST CANNOT BE FINISHED. The list grew `.catch` after
+//     `.catch("")` was found, and still omitted `.or(...)` — so
+//     `z.string().url().max(600).or(z.literal(""))` read as required, and a
+//     POST with imageUrl:"" parsed and was written: a launch with no main
+//     graphic, the exact outcome this check exists to prevent. Every future
+//     zod combinator that widens a type would land the same way.
+//     Inverted to an ALLOWLIST: the chain must consist only of modifiers that
+//     cannot make a field optional. Anything else — known or not yet invented —
+//     fails closed.
 const required = (field: string, src: string) => {
   const line = new RegExp(`${field}: (z\\.[^\\n]*)`).exec(src)?.[1] ?? "";
   if (!/^z\.string\(\)\.url\(\)/.test(line)) return false;
-  return !/\.(optional|nullish|nullable|default|catch)\s*\(/.test(line);
+  // Strip the leading `z.string().url()`, then every remaining call must be one
+  // of the harmless narrowing modifiers.
+  const rest = line.replace(/^z\.string\(\)\.url\(\)/, "").replace(/,\s*$/, "");
+  const allowed = /^(\.(max|min|trim|length|regex|describe)\([^)]*\))*$/;
+  return allowed.test(rest);
 };
 check(
   required("imageUrl", evmRecord) && required("bannerUrl", evmRecord),
@@ -291,9 +339,19 @@ check(
   /CREATOR_NOT_YOUR_WALLET/.test(evmRecord) && /prisma\.wallet\.findFirst/.test(evmRecord),
   "and that the caller actually owns the creator address"
 );
+// ⚠️ ANCHORED, LIKE ITS SOLANA SIBLING BELOW. This was
+// `/community:\s*\{[\s\S]{0,400}?create:/` — the brace-crossing span that the
+// note under the Solana check calls out as the GW-126 defect. Only one of the
+// two siblings was hardened at the time. Wrapping the create in a false
+// conditional kept `create:` inside the 400-char span, so every Robinhood
+// launch could be written with no Community row while the gate said otherwise,
+// and /c/[mint] 404s. It also bound nothing about the gate identity, so gating
+// the room on the CREATOR's address instead of the token was equally green.
 check(
-  /community:\s*\{[\s\S]{0,400}?create:/.test(evmRecord),
-  "a Robinhood launch auto-creates its community/chat room at creation"
+  /community:\s*\{\s*create:\s*\{ gateMint: contractAddress, minHoldRaw: 0n \}/.test(
+    evmRecord
+  ),
+  "a Robinhood launch auto-creates its community/chat room, gated on the token"
 );
 // ⚠️ THE CREATE BRANCH SPECIFICALLY. `community: { … upsert:` also matches the
 // UPDATE branch further down the same call, so deleting the room creation from
@@ -312,10 +370,28 @@ check(
 // BOTH routes. Reading only the Solana one let the gate report the feature
 // present while the Robinhood path had no timer at all — a check that passes
 // for the wrong reason is worse than no check.
+// ⚠️ THE COLON THIS USED TO REQUIRE APPEARS NOWHERE NEAR EITHER WRITE.
+// The check was `/launchOpensAt:/ && /launchTimerHours/` under a comment
+// claiming "A WRITE, not a mention". Both writes are ES shorthand —
+// `launchOpensAt,` — so the only `launchOpensAt:` in the file are the `let`
+// declaration's TYPE ANNOTATION and the GET serializer. Deleting BOTH writes
+// left every Solana launch with launchTimerHours=6 opening immediately, and
+// the gate still printed OK. Bind the derivation and count the writes.
 check(
-  // A WRITE, not a mention — a bare identifier in code proves nothing either.
-  /launchOpensAt:/.test(metaSrc) && /launchTimerHours/.test(metaSrc),
-  "Solana: the 24-hour go-live timer is stored on the launch row"
+  /launchOpensAt = new Date\(Date\.now\(\) \+ h \* 3_600_000\)/.test(metaSrc),
+  "Solana: launchOpensAt is DERIVED from launchTimerHours, not pinned"
+);
+{
+  // metaSrc is stripped, so a commented-out write cannot pad this count.
+  const writes = (metaSrc.match(/^\s*launchOpensAt,$/gm) ?? []).length;
+  check(
+    writes === 2,
+    `and BOTH the create and the PENDING-retry branch write it (found ${writes})`
+  );
+}
+check(
+  /launchTimerHours\?: number;/.test(metaSrc),
+  "and the route accepts the field it derives from"
 );
 // ⚠️ TWO BARE IDENTIFIERS, AND THE ROBINHOOD HALF LACKED EVEN THE COLON ITS
 // SOLANA SIBLING REQUIRES. Replacing the whole derivation with
