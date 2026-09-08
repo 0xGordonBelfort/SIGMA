@@ -41,10 +41,23 @@ const cron = strip(read("src/app/api/launchpad/evm/cron/sync/route.ts"));
 console.log("\n── 1. One writer per column, partitioned by chain ──");
 // Two jobs run in the SAME indexer tick and both walk TokenLaunch. The sweep
 // got its partition and the janitor did not, which is the one-of-N shape.
-check(
-  /where: \{ status: \{ in: \["LIVE", "GRADUATED"\] \}, chain: "solana" \}/.test(sweep),
-  "aggregateSweep reads Solana rows only — it cannot null what the EVM indexer wrote"
-);
+// ⚠️ A WHOLE-FILE GREP FOR ONE WHERE-CLAUSE SPELLING. It is not bound to the
+// findMany whose rows are actually iterated, so a SECOND, unpartitioned read
+// feeding the same loop satisfied the section while reintroducing exactly the
+// cross-chain overlap it exists to prevent. Every findMany in the file must
+// carry the partition.
+{
+  const finds = [...sweep.matchAll(/prisma\.tokenLaunch\.findMany\(\{([\s\S]{0,400}?)\}\)/g)].map(
+    (m) => m[1]
+  );
+  check(finds.length > 0, `aggregateSweep has ${finds.length} tokenLaunch.findMany call(s)`);
+  const unpartitioned = finds.filter((f) => !/chain:\s*"solana"/.test(f));
+  check(
+    unpartitioned.length === 0,
+    "and EVERY one reads Solana rows only — it cannot null what the EVM indexer wrote",
+    unpartitioned.map((f) => f.replace(/\s+/g, " ").slice(0, 100)).join("  |  ")
+  );
+}
 check(
   /where: \{ status: \{ in: \["LIVE", "GRADUATED"\] \}, chain: "solana" \}/.test(janitor),
   "refreshHolderCounts does too — a 0x mint would throw into its silent catch"
@@ -146,10 +159,43 @@ check(
   /volumeUsd === null \? \{\} : \{ volume24hUsd:/.test(evmIndex),
   "an unmeasured volume is OMITTED from the update, leaving the last good figure"
 );
+// ⚠️ THE NEGATED CONJUNCT WAS UNSATISFIABLE. `!/volumeUsd = 0;\s*\/\/ *fallback/`
+// tests a STRIPPED source — stripComments deletes the `// fallback` before the
+// regex ever runs — so that half of the check was always true and purely
+// decorative. And the ternary above proves only that its TEXT exists, not that
+// volumeUsd can still be null when that line runs: any coercion inserted
+// between the catch and the update (`if (volumeUsd === null) volumeUsd = 0;`)
+// leaves both green while a refused getLogs writes a confident $0.
 check(
-  /volumeUsd = null;/.test(evmIndex) && !/volumeUsd = 0;\s*\/\/ *fallback/i.test(evmIndex),
-  "and the catch sets null, never 0 — a refused getLogs is not a quiet day"
+  /volumeUsd = null;/.test(evmIndex),
+  "the catch sets null — a refused getLogs is not a quiet day"
 );
+{
+  // Nothing between the declaration and the update may coerce the null away.
+  const declAt = evmIndex.indexOf("let volumeUsd: number | null = null;");
+  const updateAt = evmIndex.indexOf("volumeUsd === null ? {} : { volume24hUsd:");
+  check(
+    declAt >= 0 && updateAt > declAt,
+    "the volume variable and its update site were both located"
+  );
+  const between = declAt >= 0 && updateAt > declAt ? evmIndex.slice(declAt, updateAt) : "";
+  // `volumeUsd = 0;` IS legitimate at one site — a genuinely empty window — but
+  // only when guarded by the covered/no-trades branch, never as a null coercion.
+  const coercions = [...between.matchAll(/volumeUsd\s*=\s*0\b/g)].map((m) => {
+    const at = m.index ?? 0;
+    return between.slice(Math.max(0, at - 200), at);
+  });
+  check(
+    coercions.every((ctx) => !/volumeUsd === null|volumeUsd == null|!volumeUsd/.test(ctx)),
+    "and nothing coerces that null to 0 between the catch and the write",
+    `${coercions.length} assignment(s) of 0 checked`
+  );
+  check(
+    !/volume24hUsd:\s*\(volumeUsd \?\? 0\)/.test(evmIndex) &&
+      !/volume24hUsd:\s*\(?volumeUsd \|\| 0\)?/.test(evmIndex),
+    "and the write never defaults it either"
+  );
+}
 
 console.log("\n── 4. The 24h window is measured, and paged without double-counting ──");
 check(

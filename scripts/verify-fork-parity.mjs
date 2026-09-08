@@ -503,8 +503,13 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
     /ISigmaPoolFactory\(poolFactory\)\.create\(/.test(stalledBody),
     "evm: it DEPLOYS the pool rather than accepting an address"
   );
+  // ⚠️ A TAUTOLOGY. `stalledBody` is captured by a regex whose literal prefix IS
+  // `function migrateStalled(address token) external nonReentrant {`, so
+  // `.split("{")[0]` is always exactly that string — it cannot contain
+  // `address pool` for any content of any source file. Read the signature from
+  // the file instead, so a second parameter would actually be visible.
   check(
-    !/address pool[,)]/.test(stalledBody.split("{")[0]),
+    !/function migrateStalled\([^)]*\baddress pool\b/.test(curveSrc),
     "evm: it takes no pool argument at all — a fake can answer any getter, so there is nothing to substitute"
   );
   check(
@@ -667,9 +672,16 @@ console.log("\n── 4d. ONE fee-split formula, not two ──");
       `${name}: and the treasury leg subtracts ALL THREE others, so the legs cannot over-sum`
     );
     const stripped = stripRust(lib);
+    // ⚠️ TWO OF FOUR LEGS, TWO HARDCODED BASE SPELLINGS, and `fee_base` does not
+    // occur anywhere in the main program. So `fee_cut(<anything>,
+    // TREASURY_FEE_BPS)` or `..., REFERRAL_FEE_BPS)` — the historical bug with
+    // one token changed — sailed through. The rule is that a leg comes from
+    // split_trade_fee and from nowhere else: forbid fee_cut with ANY leg
+    // constant, whatever base it is handed.
     check(
-      !/fee_cut\(fee_base, (?:LP|CREATOR)_FEE_BPS\)|fee_cut\(sol_out_gross, (?:LP|CREATOR)_FEE_BPS\)/.test(stripped),
-      `${name}: no leg is carved from the notional behind the fee's back`
+      !/fee_cut\([^)]*,\s*(?:LP|CREATOR|REFERRAL|TREASURY)_FEE_BPS\s*\)/.test(stripped),
+      `${name}: no leg is carved from the notional behind the fee's back — any leg, any base`,
+      stripped.match(/fee_cut\([^)]*,\s*(?:LP|CREATOR|REFERRAL|TREASURY)_FEE_BPS\s*\)/)?.[0]
     );
   }
   // The CODE must carry no trace of the deleted clamp either. Comments may
@@ -686,8 +698,20 @@ console.log("\n── 4d. ONE fee-split formula, not two ──");
   // programs at every entry point, or the shared formula is being fed different
   // fees.
   for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
-    const pins = (stripRust(lib).match(/require!\([\s\S]{0,40}?trade_fee_bps == TRADE_FEE_BPS/g) ?? []).length;
-    check(pins >= 4, `${name}: trade_fee_bps is pinned to TRADE_FEE_BPS at ${pins} sites (init, update, buy, sell)`);
+    // ⚠️ A FILE-WIDE COUNT NAMED AFTER FOUR SPECIFIC FUNCTIONS. Nothing tied a
+    // pin to a call site, so deleting buy()'s pin and duplicating
+    // initialize_config's kept the count at 4 and the check green — while the
+    // hot path ran unpinned. Check each function's own body.
+    const stripped2 = stripRust(lib);
+    const pins = (stripped2.match(/require!\([\s\S]{0,40}?trade_fee_bps == TRADE_FEE_BPS/g) ?? []).length;
+    check(pins >= 4, `${name}: trade_fee_bps is pinned to TRADE_FEE_BPS at ${pins} sites`);
+    for (const fn of ["initialize_config", "update_config", "buy", "sell"]) {
+      const body = fnBody(stripped2, fn);
+      check(
+        !!body && /require!\([\s\S]{0,40}?trade_fee_bps == TRADE_FEE_BPS/.test(body),
+        `${name}: and ${fn}() carries the pin in its OWN body`
+      );
+    }
   }
 }
 
