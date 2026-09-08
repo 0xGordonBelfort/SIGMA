@@ -52,7 +52,15 @@ function accountStructFields(src, name) {
   if (!body) return null;
   // `pub?` — a PRIVATE field inserted mid-struct shifts every byte after it and
   // was invisible to this check, which only looked for `pub`.
-  return [...body.matchAll(/^\s*(?:pub\s+)?([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
+  //
+  // ⚠️ THE TYPE IS PART OF THE LAYOUT. This captured only the NAME and threw
+  // the type away, so `pub raised_lamports: u64` -> `u32` — or `bump: u8` ->
+  // `u16` — passed all six section-1 checks while shifting every byte after it.
+  // The whole point of the section is that a shared decoder reads the same
+  // offsets, and offsets are made of SIZES, not names. `name: type` now.
+  return [...body.matchAll(/^\s*(?:pub\s+)?([a-z_0-9]+)\s*:\s*([^,\n]+?)\s*,/gm)].map(
+    (m) => `${m[1]}: ${m[2].trim()}`
+  );
 }
 
 /** Field names of an Accounts context, in declaration order — the ORDINALS. */
@@ -61,6 +69,30 @@ function contextFields(src, name) {
   const body = src.match(re)?.[1];
   if (!body) return null;
   return [...body.matchAll(/^\s*pub\s+([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
+}
+
+/** Field name, its Anchor attribute, AND its type — the parts that decide what
+ *  an account may be, not merely what it is called.
+ *
+ *  ⚠️ contextFields() ABOVE DISCARDS THE CONSTRAINTS, and the sections that
+ *  compare the fork to the main program used it. Every `address =`,
+ *  `has_one =`, `seeds =`, `mut`, `init`, and Signer-vs-UncheckedAccount
+ *  difference was therefore invisible: the fork could drop the pinned
+ *  `address = market.creator` on its fee recipient and the only gate that
+ *  compares the two programs still printed "identical". */
+function contextFieldsFull(src, name) {
+  const re = new RegExp(`pub struct ${name}<'info>\\s*\\{([\\s\\S]*?)\\n\\}`, "m");
+  const body = src.match(re)?.[1];
+  if (!body) return null;
+  const out = [];
+  // Each entry is any #[account(...)] attributes immediately above the field,
+  // flattened, plus `name: Type`.
+  const fieldRe = /((?:^\s*#\[[\s\S]*?\]\s*$\n?)*)^\s*pub\s+([a-z_0-9]+)\s*:\s*([^,\n]+?)\s*,/gm;
+  for (const m of body.matchAll(fieldRe)) {
+    const attrs = (m[1] ?? "").replace(/\s+/g, " ").trim();
+    out.push(`${attrs} ${m[2]}: ${m[3].trim()}`.trim());
+  }
+  return out;
 }
 
 const mainState = read(`${MAIN}/state.rs`);
@@ -151,9 +183,45 @@ for (const ctx of ["Buy", "Sell"]) {
     `${ctx}: every shared account keeps its relative order`,
     `main: ${JSON.stringify(a)}\n        fork: ${JSON.stringify(bFiltered)}`
   );
+  // ⚠️ THE PIN, NOT THE NAME. This tested only that a field called `creator`
+  // exists in both — and contextFields() discards every Anchor constraint, so
+  // deleting `address = market.creator` (the pin the check is NAMED after) left
+  // it green. Without that pin the fee recipient is any account the caller
+  // passes: the creator's entire fee stream, redirected by the trader.
+  {
+    const pin = /#\[account\(mut, address = market\.creator\)\]\s*pub creator:/;
+    const mainCtx = contextFieldsFull(mainLib, ctx) ?? [];
+    const forkCtx = contextFieldsFull(forkLib, ctx) ?? [];
+    const pinned = (fields) =>
+      fields.some((f) => /\bcreator:/.test(f) && /address = market\.creator/.test(f));
+    void pin;
+    check(
+      pinned(mainCtx) && pinned(forkCtx),
+      `${ctx}: both PIN the creator account to market.creator, not merely name it`,
+      `main: ${mainCtx.find((f) => /\bcreator:/.test(f)) ?? "(absent)"}\n        fork: ${
+        forkCtx.find((f) => /\bcreator:/.test(f)) ?? "(absent)"
+      }`
+    );
+    // And every SHARED account must match on its constraints too, not just its
+    // name and position — `mut`, `has_one`, `seeds`, Signer vs UncheckedAccount.
+    const forkByName = new Map(
+      forkCtx.map((f) => [f.match(/\b([a-z_0-9]+):/)?.[1] ?? f, f])
+    );
+    const drift = mainCtx.filter((f) => {
+      const name = f.match(/\b([a-z_0-9]+):/)?.[1];
+      return name && forkByName.has(name) && forkByName.get(name) !== f;
+    });
+    check(
+      drift.length === 0,
+      `${ctx}: and every shared account matches on CONSTRAINTS and TYPE, not just name`,
+      drift
+        .map((f) => `main: ${f}\n        fork: ${forkByName.get(f.match(/\b([a-z_0-9]+):/)[1])}`)
+        .join("\n        ")
+    );
+  }
   check(
     a.includes("creator") && b.includes("creator"),
-    `${ctx}: both carry the pinned creator fee recipient`
+    `${ctx}: both carry a creator account at all`
   );
   // The ORDINAL, which this section's own comment says is what matters and
   // which it did not previously check. bigRedVaultKeys() splices the slot at a
@@ -178,21 +246,65 @@ for (const ctx of ["Buy", "Sell"]) {
 }
 
 console.log("\n── 3. Fee constants must match (same id, so same fee) ──");
+// ⚠️ THREE PROBLEMS, ALL OF WHICH LET A DIVERGENCE THROUGH.
+//  1. The name list was HAND-WRITTEN and omitted BPS_DENOMINATOR — the divisor
+//     every checked bps value is relative to. Halving it in one program doubles
+//     every fee there while all six checks stay green. GRADUATION_FEE_BPS was
+//     missing too.
+//  2. `constOf` hardcoded `u16`, so BPS_DENOMINATOR (a u64) could not have been
+//     compared even if it had been listed.
+//  3. Sections 1-3 read these files RAW while every later section strips them.
+//     `String.match` returns the FIRST hit, so a commented-out declaration above
+//     the live one is what constOf reports — the exact hazard the sibling check
+//     later in this file documents and avoids.
+//
+// So: strip first, accept any integer type, and DERIVE the name list from the
+// files instead of typing it.
+const mainConstsStripped = stripComments(mainConsts, "constants.rs");
+const forkConstsStripped = stripComments(forkConsts, "constants.rs");
 const constOf = (src, name) => {
-  const m = src.match(new RegExp(`pub const ${name}:\\s*u16\\s*=\\s*(\\d+)`));
-  return m ? Number(m[1]) : null;
+  const m = src.match(new RegExp(`pub const ${name}:\\s*u\\d+\\s*=\\s*([\\d_]+)`));
+  return m ? Number(m[1].replace(/_/g, "")) : null;
 };
-for (const name of [
-  "TRADE_FEE_BPS",
-  "CREATOR_FEE_BPS",
-  "REFERRAL_FEE_BPS",
-  "LP_FEE_BPS",
-  "TREASURY_FEE_BPS",
-  "MAX_FEE_BPS",
-]) {
-  const a = constOf(mainConsts, name);
-  const b = constOf(forkConsts, name);
-  check(a !== null && a === b, `${name}: main ${a} == fork ${b}`);
+{
+  const namesIn = (src) =>
+    [...src.matchAll(/pub const ([A-Z0-9_]+):\s*u\d+\s*=/g)].map((m) => m[1]);
+  const mainNames = namesIn(mainConstsStripped);
+  const shared = mainNames.filter((n) => constOf(forkConstsStripped, n) !== null);
+  check(
+    shared.length >= 8,
+    `${shared.length} integer constants are declared in BOTH programs`,
+    "too few to be the fee set — the comparison below would be near-vacuous"
+  );
+  // Every constant the two programs SHARE must agree. A hand-written list can
+  // omit the one that matters; this cannot.
+  const diverged = shared.filter(
+    (n) => constOf(mainConstsStripped, n) !== constOf(forkConstsStripped, n)
+  );
+  check(
+    diverged.length === 0,
+    "and every one of them holds the same value in both",
+    diverged
+      .map(
+        (n) => `${n}: main ${constOf(mainConstsStripped, n)} != fork ${constOf(forkConstsStripped, n)}`
+      )
+      .join("\n        ")
+  );
+  // The fee set specifically, named so a rename cannot quietly drop one from
+  // the shared set above.
+  for (const name of [
+    "TRADE_FEE_BPS",
+    "CREATOR_FEE_BPS",
+    "REFERRAL_FEE_BPS",
+    "LP_FEE_BPS",
+    "TREASURY_FEE_BPS",
+    "MAX_FEE_BPS",
+    "BPS_DENOMINATOR",
+  ]) {
+    const a = constOf(mainConstsStripped, name);
+    const b = constOf(forkConstsStripped, name);
+    check(a !== null && a === b, `${name}: main ${a} == fork ${b}`);
+  }
 }
 
 console.log("\n── 4. The LP reserve must have an exit that is NOT graduation ──");
@@ -243,17 +355,45 @@ for (const [name, libRaw, constsRaw] of [
   // appears somewhere" was satisfied by a doc comment, "pub caller: Signer"
   // by any other context, and "address = config.platform_treasury" by
   // Buy/Sell/Graduate — none of which say anything about the sweep.
+  // ⚠️ A BARE IDENTIFIER TEST. Flipping the comparator so a FRESH market is
+  // sweepable keeps the identifier in the body and the check passed. Pin the
+  // comparison: elapsed time must be AT LEAST the stall period.
   check(
-    !!sweep && /STALL_PERIOD_SECONDS/.test(sweep) && /STALL_PERIOD_SECONDS/.test(consts),
-    `${name}: the sweep ITSELF is gated on STALL_PERIOD_SECONDS`
+    !!sweep &&
+      /now\.saturating_sub\(last_activity_at\) >= STALL_PERIOD_SECONDS/.test(sweep) &&
+      /STALL_PERIOD_SECONDS/.test(consts),
+    `${name}: the sweep ITSELF requires elapsed >= STALL_PERIOD_SECONDS`
   );
-  check(
-    !!sweepCtx && /pub caller: Signer<'info>/.test(sweepCtx) && !/has_one = authority/.test(sweepCtx),
-    `${name}: the sweep's OWN context takes a plain Signer and is not authority-gated`
-  );
+  // ⚠️ `!has_one = authority` IS NOT HOW A SIGNER GETS PINNED HERE. A one-line
+  // `#[account(address = config.authority)]` above `pub caller` makes the sweep
+  // authority-only and leaves the forbidden string absent — the exit stops
+  // being permissionless while the check still says it is. Forbid ANY address
+  // or has_one constraint on the caller itself.
+  {
+    const callerDecl =
+      sweepCtx?.match(/((?:^\s*#\[[\s\S]*?\]\s*$\n?)*)^\s*pub caller:.*$/m)?.[0] ?? "";
+    check(
+      !!sweepCtx && /pub caller: Signer<'info>/.test(sweepCtx),
+      `${name}: the sweep's OWN context takes a plain Signer`
+    );
+    check(
+      callerDecl.length > 0 && !/address\s*=|has_one\s*=|constraint\s*=/.test(callerDecl),
+      `${name}: and the caller carries NO pin, so the exit stays permissionless`,
+      callerDecl.replace(/\s+/g, " ").trim()
+    );
+  }
   check(
     !!sweepCtx && /address = config\.platform_treasury/.test(sweepCtx),
-    `${name}: the sweep's OWN destination is pinned to the treasury`
+    `${name}: the sweep's OWN destination account is pinned to the treasury`
+  );
+  // ⚠️ AND THE TRANSFER MUST TARGET IT. The check above asserts only that the
+  // Accounts struct DECLARES a pinned treasury; it never looks at where the
+  // lamports go. Redirecting them to the anonymous caller —
+  // `debit_market(..., &ctx.accounts.caller, amount)` — left it green, and the
+  // sweep is permissionless, so anyone could take the reserve.
+  check(
+    !!sweep && /debit_market\(&ctx\.accounts\.market, &ctx\.accounts\.treasury, amount\)/.test(sweep),
+    `${name}: and the transfer actually TARGETS that treasury account`
   );
   check(
     /m\.last_activity_at = Clock::get\(\)\?\.unix_timestamp/.test(lib),
@@ -293,6 +433,24 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
     stamps >= 3,
     `evm: the stall clock is reset on trades, not only at creation (${stamps} stamps)`
   );
+  // ⚠️ THE EVM BLOCK NEVER SAID WHERE THE MONEY GOES. It asserts three rails —
+  // the last-activity gate, no createdAt, a zero clock failing closed — and not
+  // the one property its Rust counterpart does name. `claimable[treasury]` ->
+  // `claimable[msg.sender]` passed every check in the block, and
+  // sweepStalledReserve is permissionless.
+  {
+    const evmSweepBody =
+      curveSrc.match(/function sweepStalledReserve\([\s\S]*?\n    \}/)?.[0] ?? "";
+    check(evmSweepBody.length > 0, "evm: sweepStalledReserve was found, to scope its checks");
+    check(
+      /claimable\[treasury\] \+= amount;/.test(evmSweepBody),
+      "evm: and the swept reserve is credited to the TREASURY, not the caller"
+    );
+    check(
+      !/claimable\[msg\.sender\]/.test(evmSweepBody),
+      "evm: and never to msg.sender — the sweep is permissionless"
+    );
+  }
   // SCOPED to sweepStalledReserve's own body. A file-wide grep for
   // `lastActivityAt` is satisfied by the three stamps above and proves nothing
   // about what the sweep actually compares.
@@ -321,10 +479,21 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
   const stalledBody =
     curveSrc.match(/function migrateStalled\(address token\) external nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
   check(stalledBody.length > 0, "evm: migrateStalled() exists — the raise has a second exit");
-  check(
-    !/onlyAuthority/.test(stalledBody),
-    "evm: and it is PERMISSIONLESS, so the exit does not depend on one key surviving"
-  );
+  // ⚠️ A MODIFIER NAME IS ONE SPELLING. An inline `if (msg.sender != authority)
+  // revert ...` gates the function identically and leaves `onlyAuthority`
+  // absent. The exit exists so the raise does not depend on one key surviving;
+  // reading msg.sender at all defeats that.
+  {
+    const stalledSig = curveSrc.match(/function migrateStalled\([^{]*\{/)?.[0] ?? "";
+    check(
+      !/only[A-Z]\w*/.test(stalledSig),
+      "evm: migrateStalled carries no access modifier"
+    );
+    check(
+      !/msg\.sender/.test(stalledBody),
+      "evm: and never reads msg.sender — PERMISSIONLESS in any spelling"
+    );
+  }
   check(
     /ISigmaPoolFactory\(poolFactory\)\.create\(/.test(stalledBody),
     "evm: it DEPLOYS the pool rather than accepting an address"
@@ -356,15 +525,36 @@ for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
       /pool = address\(new SigmaPool\(launchpad, token, creator, treasury\)\);/.test(factorySrc),
       "evm: the factory CONSTRUCTS the pool, so the destination is a contract by construction"
     );
-    check(
-      !/function (?!create)[a-z]/.test(factorySrc.replace(/\/\/[^\n]*/g, "")),
-      "evm: and the factory has no other function — it cannot seed, move funds, or be an authority"
-    );
+    // ⚠️ THE NEGATIVE LOOKAHEAD ONLY REJECTED A LOWERCASE NAME THAT IS NOT
+    // `create...`. `function Seed(`, `function _move(`, a `receive()`, a
+    // `fallback()`, a modifier, or `function createAndDrain(` all passed — five
+    // of six added-function mutations. Enumerate what IS there instead.
+    {
+      const fns = [...stripSol(factorySrc).matchAll(/function\s+([A-Za-z_][\w]*)\s*\(/g)].map(
+        (m) => m[1]
+      );
+      check(
+        fns.length === 1 && fns[0] === "create",
+        `evm: the factory declares exactly ONE function, create (found: ${fns.join(", ") || "none"})`
+      );
+      check(
+        !/\breceive\s*\(\s*\)\s*external|\bfallback\s*\(\s*\)\s*external/.test(stripSol(factorySrc)),
+        "evm: and no receive/fallback — it cannot take custody of anything"
+      );
+      check(
+        !/\bmodifier\s+\w+|\bowner\b|\bauthority\b/.test(stripSol(factorySrc)),
+        "evm: and holds no owner or authority — it cannot be a privileged party"
+      );
+    }
   }
 }
 
-const stallMain = mainConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
-const stallFork = forkConsts.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
+// Stripped, not raw: `String.match` returns the FIRST hit, so a stale value
+// left in a comment above the live declaration satisfied the equality while the
+// two compiled constants diverged — the precise hazard the sibling check in
+// this file documents and avoids.
+const stallMain = mainConstsStripped.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
+const stallFork = forkConstsStripped.match(/STALL_PERIOD_SECONDS: i64 = ([^;]+);/)?.[1];
 check(
   !!stallMain && stallMain === stallFork,
   `both programs use the same stall period (${stallMain})`
@@ -380,9 +570,22 @@ console.log("\n── 4b. Error CODES must line up, not just error names ──"
   // the main IDL as canonical for that id, so an error map from one used
   // against the other mislabels every revert from 6002 up — reporting a failed
   // slippage check as "Market has already graduated".
+  // ⚠️ THE PATTERN WAS BLIND TO MOST WAYS A VARIANT CAN BE WRITTEN. `[A-Z][A-Za-z]*`
+  // with a trailing comma misses a digit (`Error2`), an underscore, a payload
+  // (`Foo(u64)`), a struct variant, and one declared without a trailing comma —
+  // so an INSERTED variant of any of those shapes was invisible, and Anchor
+  // derives 6000 + index, which is the exact off-by-N renumbering this section
+  // exists to catch. It also skipped `#[msg(...)]` attribute lines correctly
+  // only by accident.
   const variants = (src) => {
     const body = src.split("pub enum LaunchpadError {")[1] ?? "";
-    return [...body.matchAll(/^ {4}([A-Z][A-Za-z]*),\s*$/gm)].map((m) => m[1]);
+    // Everything up to the closing brace of the enum.
+    const inner = body.split(/\n\}/)[0] ?? "";
+    return [...inner.matchAll(/^ {4}([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\)|\{[^}]*\})?\s*,?\s*$/gm)]
+      .map((m) => m[1])
+      // Attribute lines start with `#`, so they never match; this drops any
+      // stray keyword that could.
+      .filter((n) => !["pub", "enum", "impl"].includes(n));
   };
   const mainV = variants(read("programs/sigma-launchpad/src/errors.rs"));
   const forkV = variants(read("programs/sigma-launchpad-bigred/src/errors.rs"));
@@ -417,9 +620,31 @@ console.log("\n── 4d. ONE fee-split formula, not two ──");
       /fn split_trade_fee\(fee: u64\) -> Result<FeeLegs>/.test(lib),
       `${name}: derives its legs from split_trade_fee(fee)`
     );
+    // ⚠️ A SIGNATURE IS NOT A CALL. The check above tests only that the
+    // function is DECLARED, so the whole split could be re-inlined at the buy
+    // and sell call sites — different arithmetic, different legs — with the
+    // gate still printing OK. Both trade paths must actually call it.
+    {
+      const calls = (stripRust(lib).match(/split_trade_fee\(/g) ?? []).length;
+      check(
+        calls >= 3,
+        `${name}: and buy() and sell() CALL it (${calls} occurrences: 1 definition + 2 sites)`,
+        "a declared-but-uncalled splitter is the split being done somewhere else"
+      );
+    }
+    // ⚠️ ALL THREE SUBTRACTIONS, NOT THE FIRST. This matched only
+    // `let treasury = fee .checked_sub(creator)` — so deleting the referral and
+    // lp subtractions from BOTH programs left the gate fully green while the
+    // four legs OVER-SUM the fee by referral+lp on every single trade. The
+    // remainder is only a remainder if everything else is taken out of it.
     check(
-      /let treasury = fee\s*\n?\s*\.checked_sub\(creator\)/.test(lib),
-      `${name}: and the LAST leg is the remainder, so the legs cannot fail to sum`
+      /let treasury = fee\s*\.checked_sub\(creator\)\s*\.and_then\(\|v\| v\.checked_sub\(referral\)\)\s*\.and_then\(\|v\| v\.checked_sub\(lp\)\)/.test(
+        stripRust(lib).replace(/\s+/g, " ").replace(/ \./g, " .")
+      ) ||
+        /let treasury = fee[\s\S]{0,200}?checked_sub\(creator\)[\s\S]{0,120}?checked_sub\(referral\)[\s\S]{0,120}?checked_sub\(lp\)/.test(
+          stripRust(lib)
+        ),
+      `${name}: and the treasury leg subtracts ALL THREE others, so the legs cannot over-sum`
     );
     const stripped = stripRust(lib);
     check(
