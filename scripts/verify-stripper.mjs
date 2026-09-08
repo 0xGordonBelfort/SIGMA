@@ -177,10 +177,60 @@ t(
   "gone",
   ".sql"
 );
+// ⚠️ THE IDENTIFIER MUST CONTAIN THE THING THE BRANCH EXISTS FOR.
+// This case used "Collection" — no `--` inside it — so it passed with the
+// entire double-quote branch DELETED, which made the commit's claim that §4b
+// "covers all six cases" untrue of this one. An identifier containing `--` is
+// the only input that can tell the branch from its absence.
 t(
-  'and a "quoted identifier" survives intact',
-  'ALTER TABLE "Collection" ADD CONSTRAINT k CHECK (1); -- gone',
-  '"Collection"',
+  'and a "quoted identifier" survives intact, even holding a --',
+  'ALTER TABLE "we--ird" ADD CONSTRAINT k CHECK (1); -- gone',
+  '"we--ird" ADD CONSTRAINT k',
+  "gone",
+  ".sql"
+);
+
+// ⚠️ THE BLOCK-COMMENT BRANCH HAD ZERO COVERAGE IN THIS FILE.
+// §4b tested only `--`, so scripts/lib/strip-comments.mjs's `/* … */` branch
+// could be deleted outright with all 39 checks green — while a migration
+// commented out the other way became invisible to the gate reading it.
+t(
+  "a /* block */ comment is removed from SQL",
+  "ALTER TABLE t ADD CONSTRAINT c CHECK (x);\n/* gone */\n",
+  "ADD CONSTRAINT",
+  "gone",
+  ".sql"
+);
+t(
+  "and a block-commented statement leaves nothing behind",
+  '/* ALTER TABLE "Collection" ADD CONSTRAINT gone CHECK (x); */\nSELECT 1;',
+  "SELECT 1",
+  "ADD CONSTRAINT",
+  ".sql"
+);
+// ⚠️ AND THEY NEST — POSTGRES SAYS SO. Closing at the FIRST `*/` emitted the
+// DDL below the inner comment as LIVE CODE, which is GW-136 exactly, reached
+// through the other syntax. Verified by execution before the fix: this input
+// returned the ALTER TABLE intact.
+t(
+  "and NESTED block comments do not re-open the code below them",
+  '/* off\n/* why */\nALTER TABLE "Collection" ADD CONSTRAINT gone CHECK (x);\n*/\nSELECT 1;',
+  "SELECT 1",
+  "ADD CONSTRAINT",
+  ".sql"
+);
+t(
+  "and the stray closing */ does not survive either",
+  '/* off\n/* why */\nDROP TABLE t;\n*/\nSELECT 1;',
+  "SELECT 1",
+  "*/",
+  ".sql"
+);
+// A `/*` inside a string is DATA, the same rule the `--` case already pins.
+t(
+  "a /* inside a string literal is DATA, not a comment",
+  "INSERT INTO t VALUES ('a/*b'); -- gone",
+  "a/*b",
   "gone",
   ".sql"
 );
@@ -192,12 +242,25 @@ t(
   "i-- > 0",
   "gone"
 );
+// ⚠️ THIS CASE CONTAINED NO `--` AT ALL. It was named "a Rust range with a
+// negative bound", tested `a - -b` (two tokens, a space between them), and so
+// exercised nothing about `--`-as-decrement in a non-SQL language — the very
+// property the section header above it claims. It also named the wrong
+// language for the syntax. Both a Rust decrement-shaped expression and a
+// Solidity `i--` now carry an ADJACENT `--`, which is the input that binds it.
 t(
-  "and a Rust range with a negative bound is untouched",
+  "a Rust `- -b` is untouched, and the // comment beside it still goes",
   "let x = a - -b; // gone\nlet KEEP = 1;",
   "a - -b",
   "gone",
   ".rs"
+);
+t(
+  "and a Solidity decrement is NOT a comment",
+  "for (uint256 i = n; i > 0; i--) { KEEP(); } // gone",
+  "i--) { KEEP(); }",
+  "gone",
+  ".sol"
 );
 
 console.log("\n── 5. Nothing that looks like a comment survives in the real sources ──");

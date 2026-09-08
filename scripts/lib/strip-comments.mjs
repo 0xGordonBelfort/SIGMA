@@ -136,9 +136,40 @@ export function stripComments(src, path = "") {
         continue;
       }
       if (c === "/" && src[i + 1] === "*") {
-        i += 2;
-        while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i += 1;
-        i += 2;
+        // ⚠️ POSTGRESQL BLOCK COMMENTS NEST. This closed at the FIRST `*/`, so
+        //
+        //   /* off
+        //   /* why */
+        //   ALTER TABLE "Collection" ADD CONSTRAINT c CHECK (x);
+        //   */
+        //
+        // stripped only as far as the inner `*/` and emitted the ALTER TABLE —
+        // and the trailing `*/` — as LIVE CODE. Verified by execution before
+        // the fix: stripComments(that, ".sql") returned the DDL intact.
+        //
+        // That is exactly GW-136, the defect this whole SQL branch was added to
+        // close (a commented-out migration that the gate reading it still
+        // matched), reachable through the other comment syntax. Postgres is
+        // explicit that block comments nest, so a commented-out block
+        // containing any commented-out line is ordinary, not exotic.
+        //
+        // Count depth. An unterminated comment consumes to EOF, which is what
+        // Postgres does with it too.
+        let depth = 0;
+        while (i < n) {
+          if (src[i] === "/" && src[i + 1] === "*") {
+            depth += 1;
+            i += 2;
+            continue;
+          }
+          if (src[i] === "*" && src[i + 1] === "/") {
+            depth -= 1;
+            i += 2;
+            if (depth === 0) break;
+            continue;
+          }
+          i += 1;
+        }
         continue;
       }
       out += c;
