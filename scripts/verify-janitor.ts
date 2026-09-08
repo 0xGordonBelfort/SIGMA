@@ -343,6 +343,28 @@ async function main() {
         `  and ${d} is DERIVED from the mint, not a hardcoded address`
       );
     }
+    // ⚠️ AND THE ORDER, WHICH PRESENCE DOES NOT GIVE YOU.
+    // Everything above greps for lines. countHolders is never called by this
+    // gate, so the deletions could be hoisted ABOVE the loop that fills the set
+    // — deleting from an empty Set, then adding the PDAs right back — and every
+    // regex here still matches while holderCount is inflated again. The set is
+    // built by `owners.add(...)` and pruned by `owners.delete(...)`; the prune
+    // has to come after the fill, and the return after both.
+    const fn = janitorSrc.slice(janitorSrc.indexOf("async function countHolders"));
+    const iAdd = fn.indexOf("owners.add(");
+    const iDel = fn.indexOf("owners.delete(");
+    const iRet = fn.indexOf("return owners.size;");
+    check(iAdd >= 0 && iDel >= 0 && iRet >= 0, "the fill, the prune and the return were all located");
+    check(
+      iAdd < iDel,
+      "the PDA prune runs AFTER the set is filled — hoisting it deletes from nothing",
+      `add@${iAdd} delete@${iDel}`
+    );
+    check(
+      iDel < iRet,
+      "and before the count is returned",
+      `delete@${iDel} return@${iRet}`
+    );
   }
 
   console.log("\n── 4b. The SELECTION itself — which rows ever reach the chain read ──");

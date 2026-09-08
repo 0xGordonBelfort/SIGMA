@@ -105,6 +105,49 @@ async function main() {
     );
   }
 
+  console.log("\n── 3b. THE ALLOW DECISION ITSELF ──");
+  {
+    // ⚠️ NOTHING IN THIS FILE EVER OBSERVED A SUCCESSFUL READ.
+    // Every checkCommunityGate call above reaches an ERROR path by
+    // construction — a Solana wallet against an EVM mint, and the reverse — so
+    // the gate's actual decision, `total >= requiredRaw`, was never evaluated
+    // by any check. §4's heading ("A zero threshold still requires a holding")
+    // asserts enforcement this file could not test.
+    //
+    // PROVED BY EXECUTION before this section existed: replacing BOTH
+    // comparisons in gate.ts with `allowed: true` — a token gate that admits
+    // everyone, on both chains — left this gate at exit 0 with 0 failures.
+    //
+    // The comparison needs no network, so it is now a named export and is
+    // driven directly, at and either side of the boundary.
+    const { clearsThreshold } = await import("../src/lib/communities/gate");
+    for (const [total, required, want, why] of [
+      [0n, 1n, false, "no holding, minimum 1"],
+      [1n, 1n, true, "exactly the threshold clears it"],
+      [2n, 1n, true, "above"],
+      [999n, 1000n, false, "one short of a large threshold"],
+      [1000n, 1000n, true, "exactly a large threshold"],
+      [0n, 0n, true, "zero required is cleared by zero — normalisation to 1 is the CALLER's job, above"],
+    ] as const) {
+      check(
+        clearsThreshold(total, required) === want,
+        `${total} vs ${required} -> ${want}  (${why})`,
+        `got ${clearsThreshold(total, required)}`
+      );
+    }
+    // And both branches must route through it, or the decision has two
+    // definitions and only one of them is tested.
+    const gateSrc = stripComments(
+      fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/lib/communities/gate.ts"), "utf8")
+    );
+    const routed = (gateSrc.match(/allowed: clearsThreshold\(total, requiredRaw\)/g) ?? []).length;
+    check(routed === 2, `both chain branches decide through it (${routed}/2)`);
+    check(
+      !/allowed: total >= requiredRaw/.test(gateSrc),
+      "and neither inlines the comparison any more"
+    );
+  }
+
   console.log("\n── 4. A zero threshold still requires a holding ──");
   {
     // A token-gate with no holding requirement is not a gate. The EVM branch must
@@ -121,11 +164,21 @@ async function main() {
 
   console.log("\n── checkCommunityAccessForUser is EXERCISED, not just read ──");
   {
-    // ⚠️ EVERY SECTION ABOVE CALLS checkCommunityGate. The function all three
-    // enforcement points actually call — /c/[mint]/page.tsx:114,
-    // /api/communities/[mint]/join:40, /api/rooms/[roomKey]/messages:214 — is
-    // checkCommunityAccessForUser, and it had ZERO execution coverage. Its
-    // wallet-source branch could be deleted with the gate fully green.
+    // ⚠️ THIS BLOCK OVERSTATED ITS OWN CASE, TWICE — corrected rather than
+    // deleted, because the section it introduces is still worth having.
+    //   • "EVERY SECTION ABOVE CALLS checkCommunityGate" is no longer true:
+    //     §3b drives `clearsThreshold` directly, because the gate's actual
+    //     ALLOW decision was reachable no other way (every checkCommunityGate
+    //     call above lands on an error path by construction).
+    //   • "Its wallet-source branch could be deleted with the gate fully
+    //     green" is false of this file as written — the FIRST assertion in this
+    //     section fails when src/lib/communities/gate.ts's EVM wallet lookup is
+    //     removed. The sentence described the state before the section existed
+    //     and was never updated when it landed.
+    // What remains true, and is the reason for the section: the three
+    // enforcement points — /c/[mint]/page.tsx, /api/communities/[mint]/join,
+    // /api/rooms/[roomKey]/messages — all call checkCommunityAccessForUser,
+    // not checkCommunityGate, so the function they use needs its own coverage.
     //
     // The module imports the prisma singleton, so replacing its methods on that
     // object is enough to observe every query the function issues. No database

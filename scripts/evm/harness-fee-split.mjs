@@ -25,6 +25,7 @@ import { VM } from "@ethereumjs/vm";
 import { Chain, Common, Hardfork } from "@ethereumjs/common";
 import { Account, Address, bytesToHex, hexToBytes } from "@ethereumjs/util";
 import { keccak256 } from "ethereum-cryptography/keccak.js";
+import { stripComments } from "../lib/strip-comments.mjs";
 import { utf8ToBytes } from "ethereum-cryptography/utils.js";
 
 // The attestation root lives in one place — see scripts/evm/attest.mjs. It
@@ -524,9 +525,15 @@ async function main() {
   // Robinhood has NO cliff. Asserting its absence matters as much as asserting
   // the Solana one's presence — a cliff quoted on a chain whose pool charges one
   // flat rate is a number the contract will not honour.
-  const evmPool = fs
-    .readFileSync(path.join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8")
-    .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  // ⚠️ THE SHARED STRIPPER. This carried its own one-line comment pass —
+  // `.replace(/(^|[^:])\/\/[^\n]*/g, "$1")` — which handles no block comments
+  // at all, so a `/* … */` around a second fee schedule hid it from every net
+  // below. Same inline copy scripts/lib/strip-comments.mjs exists to replace,
+  // and the same one already removed from verify-curve-parity.
+  const evmPool = stripComments(
+    fs.readFileSync(path.join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8"),
+    ".sol"
+  );
   // Read the pool's ACTUAL fee constants. Grepping for three words proved only
   // that nobody used the word "cliff" — a second tier under any other name
   // would have passed.
@@ -536,18 +543,32 @@ async function main() {
     pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("HOUSE_FEE_BPS") === pc("SWAP_FEE_BPS"),
     "and its legs sum to that total"
   );
-  // ⚠️ "UNDER ANY NAME" IS A MUCH STRONGER CLAIM THAN A COUNT OF ONE SPELLING.
-  // This counted `uint16 public constant \w*FEE_BPS` and required 4. A second
-  // tier declared as `uint256 public constant LARGE_SWAP_FEE`, or as a mutable
-  // `uint16 public largeSwapFeeBps`, keeps the count at 4 — and tiering on
-  // reserveQuote rather than a market cap evades the companion check too.
+  // ⚠️ "UNDER ANY NAME" IS A CLAIM A NAME-BASED NET CANNOT KEEP.
+  // This counted `uint16 public constant \w*FEE_BPS` and required 4, then was
+  // widened to any type and mutability — but still only to identifiers
+  // containing FEE/Fee/fee, while the comment above it claimed it enumerated
+  // "every bps-valued constant … whatever it is called". A depth-keyed second
+  // schedule spelled `uint16 public constant DEEP_POOL_RATE = 30;` contains no
+  // "fee" and passed every net here.
   //
-  // So: every fee-ish declaration of ANY type and mutability, and every name
-  // that suggests a second schedule.
-  const feeDecls = evmPool.match(/(?:uint\d+|int\d+)\s+public\s+(?:constant\s+|immutable\s+)?\w*(?:FEE|Fee|fee)\w*/g) ?? [];
+  // Widened to the vocabulary a rate is actually written in, and the claim is
+  // narrowed to what a net over NAMES can honestly deliver: any declaration
+  // whose name reads like a rate, of any type and mutability. A constant named
+  // nothing like a rate is not covered here — the sum check above, which pins
+  // the legs to the total, is what catches a schedule that actually charges.
+  const feeDecls = (
+    evmPool.match(
+      /(?:uint\d+|int\d+)\s+public\s+(?:constant\s+|immutable\s+)?\w*(?:FEE|Fee|fee|BPS|Bps|bps|RATE|Rate|rate|CUT|Cut|cut)\w*/g
+    ) ?? []
+  ).filter((d) => !/DENOMINATOR|Denominator|denominator/.test(d));
+  // ⚠️ THE DENOMINATOR IS THE SCALE, NOT A RATE. Widening the name vocabulary
+  // to catch `…_BPS` immediately caught BPS_DENOMINATOR — 10,000, the divisor
+  // every leg is measured against — and reported five schedules where there is
+  // one. A net widened without being told what it is looking FOR fails on
+  // correct code, which is how a gate teaches the next author to delete it.
   check(
     feeDecls.length === 4,
-    `there is exactly ONE fee schedule in the pool — ${feeDecls.length} fee declaration(s) of any type or mutability`,
+    `there is exactly ONE fee schedule in the pool — ${feeDecls.length} rate-named declaration(s) of any type or mutability`,
     `found: ${JSON.stringify(feeDecls)}`
   );
   check(

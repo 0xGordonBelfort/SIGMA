@@ -5,6 +5,25 @@ import { prisma } from "@/lib/prisma";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 
 /** Minimal ERC-20 balance read for an EVM-chain community gate. */
+/**
+ * The gate's ONE decision: does this holding clear the threshold?
+ *
+ * ⚠️ EXTRACTED BECAUSE NOTHING COULD TEST IT. Both branches inlined
+ * `allowed: total >= requiredRaw`, and every call in
+ * scripts/verify-community-gate.ts reaches an ERROR path by construction (a
+ * Solana wallet against an EVM mint, and the reverse), so the gate never
+ * observed a successful chain read. Proven by execution: replacing BOTH
+ * comparisons with `allowed: true` — a token gate that admits everyone, on
+ * both chains — left that gate at exit 0 with 0 failures.
+ *
+ * The comparison needs no network. Naming it makes the decision reachable by a
+ * test without mocking a chain, and gives both branches one definition rather
+ * than two that can drift.
+ */
+export function clearsThreshold(total: bigint, requiredRaw: bigint): boolean {
+  return total >= requiredRaw;
+}
+
 const ERC20_BALANCE_ABI = [
   {
     type: "function",
@@ -105,7 +124,7 @@ async function checkEvmCommunityGate(
       args: [wallet as `0x${string}`],
     });
     return {
-      allowed: total >= requiredRaw,
+      allowed: clearsThreshold(total, requiredRaw),
       balanceRaw: total.toString(),
       requiredRaw: requiredRaw.toString(),
       chain: "robinhood",
@@ -172,7 +191,7 @@ export async function checkCommunityGate(opts: {
       }
     }
     return {
-      allowed: total >= requiredRaw,
+      allowed: clearsThreshold(total, requiredRaw),
       balanceRaw: total.toString(),
       requiredRaw: requiredRaw.toString(),
       chain: "solana",

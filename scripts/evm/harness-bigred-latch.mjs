@@ -922,9 +922,34 @@ async function main() {
       await readBool(vault, SEL.canAutoFire) === false,
       "the latch is spent, so canAutoFire() is false for that reason and not the floor"
     );
+    // ⚠️ THIS USED TO RE-ASSERT `floorNow <= capNow` — BYTE FOR BYTE THE SAME
+    // JavaScript comparison made thirteen lines above, with nothing executed in
+    // between. The section is titled "The floor tracks the clamp at ANY depth"
+    // and its comment says the property is "worth EXECUTING rather than
+    // reasoning about"; what it did was compute two numbers in this script and
+    // compare them twice. No firing ran at the drained depth at all.
+    //
+    // Fire for real. The AUTO latch is spent, so this is the creator's manual
+    // path — which is sized through the SAME _sizeFiring clamp (fire() calls it
+    // once, above the auto/manual split), so it measures the property the
+    // section names.
+    await setBalance(vault, capNow * 4n);
+    const firedBefore = await readUint(vault, SEL.totalFired);
+    const atDepth = await call(CREATOR, vault, SEL.fire + encUint(0) + encUint(0));
     check(
-      floorNow <= capNow,
-      "and a vault funded to exactly the clamp clears the floor — both guards hold at once"
+      !atDepth.execResult.exceptionError,
+      "a firing at the DRAINED depth goes through",
+      revertName(atDepth)
+    );
+    const spentAtDepth = (await readUint(vault, SEL.totalFired)) - firedBefore;
+    check(
+      spentAtDepth > 0n,
+      `and actually spends something (${spentAtDepth} wei) — a clamp to nothing would prove nothing`
+    );
+    check(
+      spentAtDepth <= capNow,
+      `and is clamped by the DRAINED depth, not the old one (${spentAtDepth} <= ${capNow})`,
+      `vault held ${capNow * 4n}, cap at this depth ${capNow}`
     );
   }
 

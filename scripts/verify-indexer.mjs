@@ -335,6 +335,15 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
     /truncated: rows\.length >= HELD_SCAN_LIMIT,/.test(rep),
     "and it is set from the scan's own bound, not hardcoded"
   );
+  // ⚠️ AND IT MUST REACH THE LEG. The flag being DECLARED and being SET says
+  // nothing about the value travelling from the scan to the object the caller
+  // reads. `poolsTruncated: pools.truncated` is the one line that carries it,
+  // and no gate in the repo named it — the one-of-N counting built for the
+  // held leg's twin was never applied here.
+  check(
+    /poolsTruncated: pools\.truncated,/.test(rep),
+    "and the scan's flag is carried onto the leg the caller reads"
+  );
   check(
     /l\.poolsTruncated/.test(rep.slice(rep.indexOf("const degraded = legs.some("), rep.indexOf("const degraded = legs.some(") + 400)),
     "and it DEGRADES the total — a bounded scan is not a complete one"
@@ -346,9 +355,32 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
   // same ABI had it right.
   const curveStruct =
     strip(read("contracts/evm/SigmaBondingCurve.sol")).match(/struct Market \{[\s\S]*?\n    \}/)?.[0] ?? "";
-  const onChainOrder = [...curveStruct.matchAll(/^\s*(?:address|uint\d+|bool)\s+(\w+);/gm)].map(
-    (m) => m[1]
+  // ⚠️ THE PARSER RECOGNISED THREE TYPES AND SILENTLY DROPPED THE REST.
+  // `address|uint\d+|bool` covers every field the struct happens to hold TODAY,
+  // which is exactly why the gap is invisible: a field of any other Solidity
+  // type (bytes32, int256, an enum, a nested struct) would vanish from BOTH
+  // sides of the comparison, so a field added to the contract and omitted from
+  // the ABI would pass the alignment check while the real positional decode
+  // shifted underneath it. Match any declaration, then prove the parse is
+  // complete by counting the struct's own lines.
+  const onChainOrder = [...curveStruct.matchAll(/^\s{8}([A-Za-z_][\w.\[\]]*)\s+(\w+);/gm)].map(
+    (m) => m[2]
   );
+  {
+    // Every non-blank, non-comment, non-brace line inside the struct should
+    // have produced exactly one field. If it did not, the parser is dropping
+    // something and the comparison below is over a subset.
+    const declLines = curveStruct
+      .split("\n")
+      .slice(1, -1)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("//") && !l.startsWith("/*") && !l.startsWith("*") && l !== "}");
+    check(
+      onChainOrder.length === declLines.length,
+      `the struct parser reads EVERY field (${onChainOrder.length} parsed of ${declLines.length} declaration lines)`,
+      declLines.filter((l) => !onChainOrder.some((n) => l.includes(` ${n};`))).join(" | ")
+    );
+  }
   const abiBlock = rep.match(/outputs: \[([\s\S]*?)\],\s*\}/)?.[1] ?? "";
   const abiOrder = [...abiBlock.matchAll(/name: "(\w+)"/g)].map((m) => m[1]);
   check(onChainOrder.length > 10, `the Market struct declares ${onChainOrder.length} fields`);
@@ -391,6 +423,22 @@ console.log("\n── 5e. Cashback is refused where no program pays it ──");
     form.indexOf("if (cashback) {") < form.indexOf("if (isRobinhood) {"),
     "and does so BEFORE the chain branch, so Solana is refused too"
   );
+  // ⚠️ AND IT MUST BE ON THE SUBMIT PATH. The two checks above prove a refusal
+  // exists SOMEWHERE in a 2,700-line file and that its first occurrence
+  // textually precedes the first `if (isRobinhood) {`. Neither names the
+  // function it has to run in. A refusal sitting in a helper nothing calls
+  // satisfies both, and the flag is written by the API either way — which is
+  // why the server-side gate exists (see verify:fees §4c). Bind it to
+  // handleSubmit's body.
+  {
+    const subStart = form.search(/(async )?function handleSubmit|const handleSubmit/);
+    const body = subStart < 0 ? "" : form.slice(subStart, subStart + 6000);
+    check(subStart >= 0, "the submit handler was located");
+    check(
+      /if \(cashback\) \{/.test(body),
+      "and the cashback refusal is INSIDE it, not merely somewhere in the file"
+    );
+  }
   check(
     !/unsupported\.push\("Cashback"\)/.test(robinhoodBranch),
     "with no chain-specific copy left behind"
@@ -436,7 +484,21 @@ console.log("\n── 5c. The permissionless migrate path is discoverable ──
     "and its tuple index is DERIVED from that ABI, not typed — a hand-written index is how a positional reader drifts"
   );
   check(
-    /const knownPool =/.test(evmIndex) && /onChainPool[\s\S]{0,200}?row\.poolAddress/.test(evmIndex),
+    // ⚠️ WHICH SIDE OF THE `??`. This was `/const knownPool =/` plus an
+    // adjacency test for the two names, satisfied identically when the
+    // preference is INVERTED — the row winning over the chain, which is the
+    // defect the check exists to prevent. Pin the ternary's shape: the chain
+    // value is the condition and the consequent, the row is the fallback.
+    // ⚠️ AND THE SPAN MUST NOT CROSS A `?`. My first version used
+    // `[\s\S]{0,200}?` between the condition and the ternary, so
+    // `? row.poolAddress ?? onChainPool` MATCHED IT: the `\?` bound the SECOND
+    // `?` of the `??`, leaving " onChainPool :" to satisfy the rest. The
+    // inverted preference — the row winning over the chain, exactly the defect
+    // this guards against — passed. `[^?]*` cannot reach past the ternary's
+    // own `?`.
+    /const knownPool =\s*onChainPool &&[^?]*\?\s*onChainPool\s*:\s*row\.poolAddress/.test(
+      evmIndex
+    ),
     "the indexer prefers the chain and falls back to the row"
   );
   check(
@@ -568,9 +630,27 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   // already fixed, including the stale 116 figure by name. Quoting a defect is
   // not committing it, and a gate that cannot tell the difference would push
   // the next author to delete the record rather than the bug.
+  // ⚠️ ONE VOCABULARY FOR BOTH HALVES OF THE SCAN.
+  // The walk selected files by `/raisedLamports/` alone while the per-divide
+  // test below accepted SEVEN spellings. So a file that handles the raw raise
+  // under any of the other six — `raisedRaw`, `raisedNative`, a bare `lamports`,
+  // `wei`, `rawRaise`, `realQuoteReserves` — was never opened at all, and the
+  // careful per-divide judgement never ran on it. The narrower half decided the
+  // scope; the wider half only decided what to say about files already in it.
+  // ⚠️ AND IT NAMES THE RAISE, NOT ANY NATIVE BALANCE. The per-divide list used
+  // to include a bare `lamports` and a bare `wei`. That was invisible while the
+  // walk only opened files matching `raisedLamports`; widening the walk exposed
+  // it immediately, flagging five correct files that convert a WALLET BALANCE
+  // for display (`lamports / LAMPORTS_PER_SOL` in privy/balances, the bounty
+  // modal, the diamonds provider…). This section's own comment says the rule is
+  // "no surface scales the RAW RAISE", and a wallet balance is not the raise.
+  // Both halves now use the same raise-specific vocabulary — which is the point
+  // of hoisting it, and would have been wrong to hoist without narrowing.
+  const NATIVE_SUBJECT =
+    /raisedLamports|raisedRaw|raisedNative|raisedWei|rawRaise|realQuoteReserves|real_sol_reserves/;
   const touchers = tsFiles
     .filter((f) => !f.startsWith("src/app/audit/"))
-    .filter((f) => /raisedLamports/.test(read(f)));
+    .filter((f) => NATIVE_SUBJECT.test(read(f)));
   check(
     touchers.length >= 6,
     `the walk finds the surfaces that touch the column (found ${touchers.length})`,
@@ -595,9 +675,20 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     // else in it — and those are exactly the files most likely to also divide,
     // since they are the ones handling raises. A bare `/1e9` added beside a
     // helper call passed. Each divide is now judged in its own neighbourhood.
-    const WINDOW = 240;
+    //
+    // ⚠️ AND THE COMMENT ABOVE USED TO SAY "twenty lines". The code counts
+    // CHARACTERS, not lines: 240 of them is four to six lines of ordinary TSX,
+    // not twenty. Stating a reach the scan does not have invites exactly the
+    // separated divide it claims to cover.
+    const WINDOW = 240; // characters either side, ~4-6 lines of TSX
     const HELPERS = /bondingProgressPct\(|raisedNativeWhole\(|tv2CurveFacts\(|NATIVE_RAW_PER_UNIT/;
-    for (const m of src.matchAll(/\/\s*(1e9|1_000_000_000|LAMPORTS_PER_SOL|1e18)/g)) {
+    // ⚠️ AND THE PLAINEST SPELLING WAS MISSING. The alternation matched `1e9`,
+    // `1_000_000_000`, `LAMPORTS_PER_SOL` and `1e18` — but not `1000000000` or
+    // `1000000000000000000`, a decimal literal with no separators, which is the
+    // most ordinary way anyone writes this and the one a hurried edit produces.
+    for (const m of src.matchAll(
+      /\/\s*(1e9|1_000_000_000|1000000000|LAMPORTS_PER_SOL|1e18|1_000_000_000_000_000_000|1000000000000000000)\b/g
+    )) {
       const at = m.index ?? 0;
       const near = src.slice(Math.max(0, at - WINDOW), at + WINDOW);
       // And the divide must actually be scaling a RAW NATIVE amount. `1e9` is
@@ -605,9 +696,27 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
       // what this rule is about — the tightened scan found exactly that in
       // tokenContext and it is correct code. The rule is "no surface scales the
       // RAW RAISE", so the hit has to involve the raise.
-      const NATIVE_SUBJECT = /raisedLamports|raisedRaw|raisedNative|lamports|[Ww]ei\b|rawRaise|realQuoteReserves/;
       if (!NATIVE_SUBJECT.test(near)) continue;
-      if (!HELPERS.test(near)) {
+      // ⚠️ THE ESCAPE IS THE DIVIDE'S OWN STATEMENT, NOT ITS NEIGHBOURHOOD.
+      // `HELPERS.test(near)` exempted any divide within 240 characters of a
+      // mere MENTION of a helper name — including one in a comment, an import
+      // line, or an unrelated call four lines up. That is the same
+      // blanket-exemption defect the note above says it fixed, shrunk from
+      // file-wide to paragraph-wide rather than removed. A divide is exempt
+      // only if the expression it belongs to actually goes through a helper.
+      const stmtStart = Math.max(
+        src.lastIndexOf(";", at),
+        src.lastIndexOf("\n", at),
+        src.lastIndexOf("{", at)
+      );
+      const stmtEnd = (() => {
+        const semi = src.indexOf(";", at);
+        const nl = src.indexOf("\n", at);
+        const ends = [semi, nl].filter((x) => x >= 0);
+        return ends.length ? Math.min(...ends) : src.length;
+      })();
+      const statement = src.slice(stmtStart + 1, stmtEnd);
+      if (!HELPERS.test(statement)) {
         dividers.push(`${f} :: ${near.slice(Math.max(0, WINDOW - 60), WINDOW + 40).replace(/\s+/g, " ").trim()}`);
       }
     }
@@ -621,10 +730,25 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
   for (const f of [...touchers, "src/lib/launchpad/demoLaunches.ts"]) {
     const src = strip(read(f));
     check(
-      !/(FAIR_)?GRADUATION_SOL\s*=\s*\d/.test(src),
+      // ⚠️ ANCHORED. `(FAIR_)?GRADUATION_SOL` also matched
+      // `PRESALE_GRADUATION_SOL = 1000` in LaunchCreateInline — a PRESALE
+      // target, not a private copy of the 85 SOL bonding bar this rule is
+      // about. `_` is a word character, so `\b` before GRADUATION excludes any
+      // prefixed name. Another check that was correct only because the walk
+      // never opened the file.
+      !/\b(FAIR_)?GRADUATION_SOL\s*=\s*\d/.test(src),
       `${f}: declares no private graduation constant`
     );
-    check(!/\b116\b/.test(src), `${f}: no trace of the stale 116 figure`);
+    // ⚠️ IN A SOL CONTEXT, NOT ANY OCCURRENCE OF THE DIGITS. `\b116\b` matched
+    // `bytes.readBigUInt64LE(116)` in marketDecode — a BYTE OFFSET into the
+    // Market account, which has nothing to do with the stale 116 SOL
+    // graduation figure. Third check in this loop that held only because the
+    // walk was narrow; a gate that fails on a struct offset teaches the next
+    // author to move the offset.
+    check(
+      !/\b116\b\s*(SOL|sol\b)|(?:GRADUATION|graduation)\w*\s*=\s*116\b/.test(src),
+      `${f}: no trace of the stale 116 SOL figure`
+    );
   }
 
   // ── The tv2 trade view specifically: it is the surface the enumeration
