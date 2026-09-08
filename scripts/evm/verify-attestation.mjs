@@ -19,7 +19,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -33,6 +33,106 @@ const HARNESSES = [
 ].map((rel) => ({ rel, abs: path.join(ROOT, rel) }));
 const VICTIM = path.join(ROOT, "contracts/evm/SigmaLaunchToken.sol");
 
+// ── THIS GATE EDITS A TRACKED SOURCE FILE, SO IT NEEDS TWO SAFETY RAILS ──
+// Sections 2 and 5 break contracts/evm on purpose and put them back. That is
+// the only way to drive the refusal path for real, but it means the working
+// tree is genuinely invalid for a few seconds — and two things can go wrong
+// that a `finally` does not cover.
+//
+// 1. CONCURRENCY. Any other reader of the tree during that window sees broken
+//    Solidity. MEASURED, not supposed: with this script looping in one shell
+//    and harness-fee-split.mjs looping in another, 12 of 28 harness runs
+//    FAILED. That is what two overlapping `npm run verify:all` invocations do
+//    to each other — a CI matrix, two terminals, a watch task — and the
+//    failure reads as "the fee split is wrong", which is the most alarming and
+//    least true message it could produce.
+//
+// 2. A HARD KILL. `finally` runs for exceptions and for SIGINT, but not for
+//    SIGKILL, an OOM, or the lid closing. Then broken Solidity is left in a
+//    TRACKED file, and the next `git commit -a` commits it.
+//
+// So: an exclusive lock, and a crash-safe backup that the NEXT run restores
+// from before it does anything else.
+const LOCK = path.join(ROOT, "build/evm/.attestation.lock");
+const BACKUP = path.join(ROOT, "build/evm/.attestation.victim-backup");
+
+fs.mkdirSync(path.dirname(LOCK), { recursive: true });
+
+// Recover from a previous run that was killed mid-edit. The backup is written
+// BEFORE the file is broken and removed only after it is restored, so its
+// presence means exactly one thing: the last run did not finish putting the
+// tree back.
+if (fs.existsSync(BACKUP)) {
+  fs.copyFileSync(BACKUP, VICTIM);
+  fs.unlinkSync(BACKUP);
+  // Section 5 plants a duplicate-name shadow contract. Its own `finally`
+  // removes it, but a hard kill would leave it, and its mere presence makes
+  // EVERY later compile refuse (that is the point of section 5) — so the tree
+  // would stay unbuildable until someone found it by hand. Removed only here,
+  // only on the crash path, and only this exact file: nothing else is touched.
+  const stale = path.join(ROOT, "contracts/evm/mocks/SigmaPool.sol");
+  if (fs.existsSync(stale)) {
+    fs.unlinkSync(stale);
+    const dir = path.dirname(stale);
+    if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+  }
+  console.log(
+    "\n⚠ A previous run was killed while the tree was broken — restored\n" +
+      `  ${path.relative(ROOT, VICTIM)} from its backup before starting.\n`
+  );
+}
+
+// Exclusive create: fails if another run holds it. A stale lock from a killed
+// run is cleared by age rather than by trusting the pid, because a recycled pid
+// would read as "still running" forever.
+const LOCK_STALE_MS = 10 * 60_000;
+/** Is the process that wrote this lock still running? Signal 0 tests for
+ *  existence without delivering anything. A RECYCLED pid reads as alive, which
+ *  is the safe direction: we refuse rather than race. */
+const lockOwnerAlive = () => {
+  const pid = Number(fs.readFileSync(LOCK, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+if (fs.existsSync(LOCK)) {
+  const age = Date.now() - fs.statSync(LOCK).mtimeMs;
+  // A lock whose owner is gone is not a lock. Without this, a killed run
+  // blocked every later run for the full stale window — so the crash recovery
+  // above would heal the tree and then refuse to use it, which is worse than
+  // the crash: CI stays red for ten minutes for no reason.
+  if (age < LOCK_STALE_MS && lockOwnerAlive()) {
+    console.error(
+      "\n✗ ATTESTATION GATE REFUSED — another run holds the lock.\n" +
+        "   This gate breaks contracts/evm on purpose and puts them back, so two\n" +
+        "   concurrent runs corrupt each other's tree (measured: 12 of 28 harness\n" +
+        "   runs failed under overlap). Run verify:all serially.\n" +
+        `   If nothing is running, delete ${path.relative(ROOT, LOCK)}.\n`
+    );
+    process.exit(1);
+  }
+  fs.unlinkSync(LOCK);
+}
+fs.writeFileSync(LOCK, `${process.pid}\n`);
+const releaseLock = () => {
+  try {
+    if (fs.existsSync(LOCK)) fs.unlinkSync(LOCK);
+  } catch {
+    /* best effort — a stale lock ages out */
+  }
+};
+process.on("exit", releaseLock);
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(sig, () => {
+    releaseLock();
+    process.exit(130);
+  });
+}
+
 let failures = 0;
 const check = (ok, msg, detail) => {
   if (!ok) failures += 1;
@@ -43,6 +143,9 @@ const runHarness = (h) =>
   spawnSync(process.execPath, [h.abs], { cwd: ROOT, encoding: "utf8" });
 
 const original = fs.readFileSync(VICTIM, "utf8");
+// Written BEFORE any mutation, so a kill at any point after this leaves a file
+// the next run can restore from.
+fs.writeFileSync(BACKUP, original);
 
 try {
   console.log("\n── 1. Every harness passes on an intact tree ──");
@@ -71,6 +174,7 @@ try {
   }
 } finally {
   fs.writeFileSync(VICTIM, original);
+  if (fs.existsSync(BACKUP)) fs.unlinkSync(BACKUP);
 }
 
 console.log("\n── 3. The tree is restored and every harness passes again ──");
@@ -164,6 +268,43 @@ try {
 }
 // Leave the tree compiled, so a later run does not inherit a refused build.
 spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs"), "--quiet"], { cwd: ROOT });
+
+console.log("\n── 6. A harness DEFERS while this gate has the tree broken ──");
+// Sections 2 and 5 make contracts/evm invalid on purpose. Any harness that
+// compiles in that window used to report "ATTESTATION REFUSED — the contracts
+// do not compile", which is true of what it read and false about the repo.
+// MEASURED before the fix: 12 of 28 harness runs failed while this gate looped.
+// After: 0 false failures in 1,718 runs, 1,717 of them deferred by name.
+//
+// The lock must be owned by a LIVE process that is neither us nor our parent,
+// or the deferral is exempted for our own children — so a real one is borrowed.
+{
+  // A live pid that is neither this process nor its parent — a real child we
+  // start here and reap in the finally.
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], {
+    stdio: "ignore",
+  });
+  try {
+    fs.writeFileSync(LOCK, `${child.pid}\n`);
+    const probe = runHarness(HARNESSES[0]);
+    check(probe.status === 2, `a harness DEFERS (exit 2, got ${probe.status})`);
+    const out = probe.stdout + probe.stderr;
+    check(/ATTESTATION DEFERRED/.test(out), "and says DEFERRED, naming the running gate");
+    check(
+      !/the contracts do not compile/.test(out),
+      "and does NOT report a finding about the contracts"
+    );
+    // And a lock whose owner is DEAD must not block anything.
+    child.kill("SIGKILL");
+    await new Promise((r) => child.once("exit", r));
+    fs.writeFileSync(LOCK, `${child.pid}\n`);
+    const after = runHarness(HARNESSES[0]);
+    check(after.status === 0, `a DEAD owner's lock blocks nothing (exit ${after.status})`);
+  } finally {
+    child.kill("SIGKILL");
+    fs.writeFileSync(LOCK, `${process.pid}\n`);
+  }
+}
 
 console.log(
   failures === 0

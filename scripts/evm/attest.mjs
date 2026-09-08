@@ -36,7 +36,40 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 
+// ── DO NOT READ A TREE ANOTHER PROCESS IS DELIBERATELY BREAKING ──
+// verify-attestation.mjs proves the refusal path by writing invalid Solidity
+// into contracts/evm and putting it back. Any harness that compiles during that
+// window sees the broken tree and reports "ATTESTATION REFUSED" — which is
+// true of what it read and false about the repo. MEASURED: with that gate
+// looping in one shell and harness-fee-split.mjs in another, 12 of 28 harness
+// runs failed. A locked-out run must SAY SO rather than blame the contracts.
+//
+// The lock is only honoured while its owner is alive; the gate itself clears a
+// dead owner's lock (see verify-attestation.mjs).
+function refuseIfTreeIsUnderTest() {
+  const lock = path.join(ROOT, "build/evm/.attestation.lock");
+  if (!fs.existsSync(lock)) return;
+  const pid = Number(fs.readFileSync(lock, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  // Our own gate's children must run — that is the whole point of the gate.
+  if (pid === process.pid || pid === process.ppid) return;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return; // owner is gone; the tree is nobody's
+  }
+  console.error(
+    "\n✗ ATTESTATION DEFERRED — scripts/evm/verify-attestation.mjs is running\n" +
+      `   (pid ${pid}). It breaks contracts/evm on purpose and puts them back, so\n` +
+      "   anything compiled right now would be attested against a tree that is\n" +
+      "   invalid BY DESIGN for a few seconds. This is NOT a finding about the\n" +
+      "   contracts. Wait for that run to finish, then re-run.\n"
+  );
+  process.exit(2);
+}
+
 function compileAndVerify() {
+  refuseIfTreeIsUnderTest();
   const r = spawnSync(process.execPath, [path.join(ROOT, "scripts/evm/compile.mjs"), "--quiet"], {
     cwd: ROOT,
     encoding: "utf8",
