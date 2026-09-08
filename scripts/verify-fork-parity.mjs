@@ -427,6 +427,16 @@ console.log("\n── 4d. ONE fee-split formula, not two ──");
       `${name}: no leg is carved from the notional behind the fee's back`
     );
   }
+  // The CODE must carry no trace of the deleted clamp either. Comments may
+  // describe it historically — two do, both saying plainly that it is gone —
+  // but a `.min(fee)` in stripped source means it came back.
+  for (const [name, lib] of [["main", mainLib], ["fork", forkLib]]) {
+    check(
+      !/\.min\(fee\)|\.min\(fee_after_lp\)/.test(stripRust(lib)),
+      `${name}: no .min(fee) clamp on a fee leg — split_trade_fee makes it unnecessary`
+    );
+  }
+
   // The pin is what makes the two bases equivalent at all; it must hold in both
   // programs at every entry point, or the shared formula is being fed different
   // fees.

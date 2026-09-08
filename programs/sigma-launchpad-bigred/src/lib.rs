@@ -115,9 +115,12 @@ pub mod sigma_launchpad_bigred {
             LaunchpadError::FeeTooHigh
         );
         require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
-        // Big Red redirects the CREATOR_FEE_BPS slice of the trade fee; if the
-        // total fee were below that, the .min(fee) clamp would route 100% to the
-        // creator vault and starve the treasury. Require 0 (no fee) or >= slice.
+        // Big Red redirects the creator's leg of the trade fee. Kept as belt and
+        // braces: split_trade_fee makes every leg PROPORTIONAL to `fee`, so a
+        // low total can no longer starve the treasury the way the old
+        // fee_base-derived slice could — and trade_fee_bps is pinned to
+        // TRADE_FEE_BPS one line above regardless. Require 0 (no fee) or at
+        // least the creator slice.
         require!(
             trade_fee_bps == 0 || trade_fee_bps >= CREATOR_FEE_BPS,
             LaunchpadError::FeeBelowCreatorSlice
@@ -417,22 +420,21 @@ pub mod sigma_launchpad_bigred {
             to_market,
         )?;
         if fee > 0 {
-            // Big Red V2: when enabled, the creator slice (CREATOR_FEE_BPS of the
-            // SAME base as `fee`) is redirected from the treasury into the
-            // launch's ["bigred", mint] vault. `.min(fee)` keeps it a true
-            // remainder so creator_slice + treasury_cut == fee for ANY
-            // trade_fee_bps (never underflows, never double-pays). Disabled =>
-            // creator_slice = 0 => byte-identical to the original (all → treasury).
+            // Big Red V2: when enabled, the creator's OWN leg is redirected into
+            // the launch's ["bigred", mint] vault instead of their wallet. It
+            // never comes out of the treasury's share — a redirect, not an
+            // extra fee. Disabled => the creator is paid directly, exactly as
+            // in the main program.
             //
-            // ⚠️ `fee_base`, NOT `sol_in` — and the difference is the whole
-            // point of the sentence above. The overcharge fix re-bases `fee`
-            // onto the CLAMPED amount on a curve-exhausting buy, so a slice
-            // still taken from sol_in is a slice of a LARGER base than the fee
-            // it is carved out of. `.min(fee)` then silently swallows the
-            // overflow and hands the creator the ENTIRE fee, leaving the
-            // platform treasury with zero on exactly the graduating trade
-            // where the fee is largest. "The SAME base as `fee`" has to stay
-            // literally true, so it is now the same variable.
+            // ⚠️ THIS COMMENT DESCRIBED CODE THAT NO LONGER EXISTS.
+            // It explained a `.min(fee)` clamp and a slice carved from
+            // `fee_base`, and warned at length that the base had to stay
+            // literally the same variable as the fee. Both were deleted when the
+            // fork adopted the main program's split_trade_fee: every leg is now
+            // derived from `fee` itself, so there is no second base to drift and
+            // no clamp to swallow an overflow. The hazard is unrepresentable
+            // rather than guarded, which is the better outcome — but a comment
+            // still describing the guard sends the next reader looking for it.
             if creator_slice > 0 {
                 // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
                 // creator's own leg goes into the ["bigred", mint] vault to fund
