@@ -54,8 +54,14 @@ function goodMarket() {
 /** A market that has ALREADY GRADUATED on chain.
  *  marketDecode indexes the RAW account (`const bytes = toBuffer(data)`, then
  *  `bytes.subarray(8, 40)` for the mint), so 161/162 already include the
- *  8-byte discriminator — no offset of my own. Adding one put the flags in the
- *  whitelist root and the fixture decoded as active, which the gate caught. */
+ *  8-byte discriminator — no offset of my own.
+ *
+ *  ⚠️ THE DOCSTRING NAMED THE WRONG FIELD. It said adding the offset "put the
+ *  flags in the whitelist root": 161+8 and 162+8 are 169 and 170, which land in
+ *  `lpReservedSol` (bytes 164..172), not `whitelistRoot` (129..161). The
+ *  whitelist-root case is the one where you would SURVIVE the mistake — those
+ *  bytes are not read by the status check — so naming it made the error sound
+ *  harmless when in fact it corrupts a lamport figure the decode does read. */
 function graduatedMarket() {
   const b = Buffer.alloc(8 + 190);
   Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
@@ -75,6 +81,13 @@ interface FakeRow {
   status: string;
   chain: string;
   updatedAt: Date;
+  // ⚠️ THE TIMESTAMPS THE JANITOR ACTUALLY WRITES. The double used to apply only
+  // `data.status`, so a row could never gain these and the type never needed
+  // them — which is precisely why `graduatedAt` was asserted nowhere and §4e
+  // fell back to grepping source for `liveAt`. Now that the double applies the
+  // whole `data` object, the fixture row has to model what Prisma would hold.
+  liveAt?: Date;
+  graduatedAt?: Date;
 }
 
 /**
@@ -123,7 +136,12 @@ function matchesWhere(row: FakeRow, where: Record<string, unknown>): boolean {
 }
 
 function fakePrisma(rows: FakeRow[]) {
-  const writes: { ids: string[]; status: string; matched: string[] }[] = [];
+  const writes: {
+    ids: string[];
+    status: string;
+    data: Record<string, unknown>;
+    matched: string[];
+  }[] = [];
   const selected: string[][] = [];
   const table = rows.map((r) => ({ ...r }));
   return {
@@ -138,19 +156,29 @@ function fakePrisma(rows: FakeRow[]) {
           selected.push(out.map((r) => r.id));
           return out;
         },
+        // ⚠️ THE DOUBLE RECORDED ONLY `status` AND DROPPED EVERY OTHER FIELD.
+        // It was typed `data: { status: string }` and applied exactly that one
+        // key, so a write of `{ status, graduatedAt }` had the timestamp
+        // silently discarded — by the TEST DOUBLE, not by the janitor. The
+        // consequence is that `graduatedAt` was asserted nowhere in this file,
+        // and §4e had to fall back to a source-text regex for `liveAt` instead
+        // of observing the write it had just driven. A double that quietly
+        // narrows what the code under test wrote is not modelling Prisma; it is
+        // hiding half the write.
         updateMany: async ({
           where,
           data,
         }: {
           where: Record<string, unknown>;
-          data: { status: string };
+          data: Record<string, unknown>;
         }) => {
           const hit = table.filter((r) => matchesWhere(r, where ?? {}));
-          for (const r of hit) r.status = data.status;
+          for (const r of hit) Object.assign(r, data);
           const w = where as { id?: { in: string[] } };
           writes.push({
             ids: w.id?.in ?? [],
-            status: data.status,
+            status: data.status as string,
+            data: { ...data },
             matched: hit.map((r) => r.id),
           });
           return { count: hit.length };
@@ -247,6 +275,18 @@ async function main() {
       !p2.writes.some((w) => w.status === "LIVE" && w.matched.includes("grad")),
       "with no LIVE write for it at all"
     );
+    // ⚠️ AND THE TIMESTAMP, WHICH NOTHING IN THIS FILE USED TO SEE. The double
+    // recorded only `status` and dropped every other key, so `graduatedAt` was
+    // asserted NOWHERE — it could be removed from the janitor's write with this
+    // section fully green. Now the double records the whole `data` object, so
+    // the write can be observed rather than grepped.
+    const gradWrite = p2.writes.find((w) => w.status === "GRADUATED");
+    check(!!gradWrite, "a GRADUATED write was issued");
+    check(
+      gradWrite?.data.graduatedAt instanceof Date,
+      "and it stamps graduatedAt in the same statement",
+      JSON.stringify(gradWrite?.data ?? null)
+    );
   }
 
   console.log("\n── 4e. A promotion stamps liveAt ──");
@@ -255,13 +295,29 @@ async function main() {
     // the janitor wrote status alone — so a row healed here stayed permanently
     // without one, and every "how long has this been trading" read has nothing
     // to work from.
-    const janitorSrc = stripComments(
-      fs.readFileSync(path.join(ROOT, "src/lib/launchpad/janitor.ts"), "utf8"),
-      "janitor.ts"
+    // ⚠️ OBSERVED, NOT GREPPED. This was a regex over janitor.ts's source —
+    // the fallback the narrow double forced, because the double discarded every
+    // key but `status` and there was no way to see the timestamp it wrote. A
+    // source regex also pins the exact spelling: reordering the object or
+    // hoisting `new Date()` into a variable failed it on correct code. Now the
+    // section drives a real promotion and reads what the janitor actually wrote.
+    const liveRows: FakeRow[] = [stale("promote", MINTS[0])];
+    const p3 = fakePrisma(liveRows);
+    // goodMarket() is the plain on-chain market: it decodes, and is neither
+    // graduated nor finalized — the state a PENDING row should be healed to LIVE from.
+    const liveConn = { getMultipleAccountsInfo: async () => [goodMarket()] } as never;
+    await flipStalePending(p3.client, liveConn);
+    const liveWrite = p3.writes.find((w) => w.status === "LIVE");
+    check(!!liveWrite, "a LIVE write was issued for a market that is on chain");
+    check(
+      liveWrite?.data.liveAt instanceof Date,
+      "and it stamps liveAt in the same statement as the status",
+      JSON.stringify(liveWrite?.data ?? null)
     );
     check(
-      /data: \{ status: "LIVE", liveAt: new Date\(\) \}/.test(janitorSrc),
-      "the promotion writes liveAt in the same statement as the status"
+      p3.table[0].status === "LIVE" && p3.table[0].liveAt instanceof Date,
+      "and the row ends LIVE with the timestamp actually set",
+      `status ${p3.table[0].status}, liveAt ${String(p3.table[0].liveAt)}`
     );
   }
 
@@ -305,7 +361,14 @@ async function main() {
     ];
     const p = fakePrisma(rows);
     const conn = { getMultipleAccountsInfo: async () => [goodMarket()] } as never;
-    await flipStalePending(p.client, conn);
+    // ⚠️ THE RETURN VALUE WAS DISCARDED. flipStalePending reports how many rows
+    // it FAILED, and this section is precisely the case where the intended
+    // count and the applied count can differ: exactly one row is a candidate
+    // and it decodes fine, so nothing should be reaped. Throwing the number
+    // away meant a janitor that reported intended flips rather than applied
+    // ones was invisible here.
+    const failedHere = await flipStalePending(p.client, conn);
+    check(failedHere === 0, "and reports zero — nothing was actually flipped", `got ${failedHere}`);
     const picked = p.selected[0] ?? [];
     check(picked.length === 1 && picked[0] === "keep", `exactly the stale Solana PENDING row is selected`, JSON.stringify(picked));
     check(!picked.includes("live"), "a LIVE row is not a candidate");
@@ -348,6 +411,30 @@ async function main() {
   }
 
   console.log("\n── 5. The window cannot be misconfigured into reaping early ──");
+  // ⚠️ AND THE CONSUMER, NOT ONLY THE EXPORTED FUNCTION. Every case below calls
+  // `resolveStalePendingMs` directly. The janitor's single consumer is a
+  // module-level `const STALE_PENDING_MS = resolveStalePendingMs(process.env
+  // .STALE_PENDING_MS)`, and nothing bound it — replace that line with
+  // `Number(process.env.STALE_PENDING_MS ?? …)` and every case here still
+  // passes while the floor, the NaN guard and the empty-string guard are all
+  // gone from the code that actually runs. The table below proves the function;
+  // this proves the janitor uses it.
+  {
+    const janitorSrc = stripComments(
+      fs.readFileSync(path.join(ROOT, "src/lib/launchpad/janitor.ts"), "utf8"),
+      "janitor.ts"
+    );
+    check(
+      /const STALE_PENDING_MS = resolveStalePendingMs\(process\.env\.STALE_PENDING_MS\);/.test(
+        janitorSrc
+      ),
+      "the janitor derives its window THROUGH resolveStalePendingMs, not from the raw env"
+    );
+    check(
+      !/Number\(process\.env\.STALE_PENDING_MS/.test(janitorSrc),
+      "and never parses that variable itself"
+    );
+  }
   for (const [raw, want, why] of [
     [undefined, STALE_PENDING_DEFAULT_MS, "unset"],
     ["", STALE_PENDING_DEFAULT_MS, 'dotenv turns a bare `STALE_PENDING_MS=` into "" — Number("") is 0'],
