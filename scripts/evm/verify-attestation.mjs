@@ -316,6 +316,23 @@ console.log("\n── 4b. An artifact IN the manifest, swapped after the compile
     fs.writeFileSync(REAL, before);
   }
 
+  // The CREATION bytecode is a separate field and was never covered at all: the
+  // hash guard read only `deployedBytecode` (runtime), while a deploy script
+  // sends `bytecode` (creation). A swapped constructor — and any immutable it
+  // plants — passed every check.
+  try {
+    const probe = swapProbe('a.bytecode=a.bytecode.slice(0,-2)+"ff";');
+    const out = probe.stdout + probe.stderr;
+    check(probe.status !== 0, "a swapped CONSTRUCTOR is refused too");
+    check(
+      /CREATION bytecode is not this run's/.test(out),
+      "and says so specifically — the deployed code still matched",
+      out.slice(0, 200)
+    );
+  } finally {
+    fs.writeFileSync(REAL, before);
+  }
+
   // The sourceName lock is a separate branch and was never driven either.
   try {
     const probe = swapProbe('a.sourceName="contracts/evm/SomewhereElse.sol";');

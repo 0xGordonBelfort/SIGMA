@@ -5,12 +5,27 @@ use anchor_lang::prelude::*;
 ///
 /// Anchor derives each code as `6000 + variant index`, which the main program's
 /// own errors.rs spells out ("inserting mid-enum would silently renumber every
-/// variant below it"). This fork inserted `FeeBelowCreatorSlice` and
-/// `BelowRentExempt` at indices 2 and 3 and shifted all seventeen shared
-/// variants below them by two:
+/// variant below it").
 ///
-///     6002  Unauthorized   (main)   vs  FeeBelowCreatorSlice  (fork)
-///     6009  SlippageExceeded (main) vs  AlreadyGraduated      (fork)
+/// ⚠️ PAST TENSE — THIS BLOCK DESCRIBED A DEFECT THAT IS ALREADY FIXED.
+/// This fork ONCE inserted `FeeBelowCreatorSlice` and `BelowRentExempt` at
+/// indices 2 and 3, shifting all seventeen shared variants below them by two.
+/// That drift is FIXED and verify-fork-parity asserts it on every run — but
+/// this block kept stating it in the PRESENT tense, with a worked example that
+/// no longer decodes. This file is what an operator reads while mapping a live
+/// error code during an incident, and it would have sent them to the wrong
+/// variant.
+///
+/// What it looked like WHEN IT WAS BROKEN, kept because the shape is the hazard
+/// and the next inserted variant reproduces it exactly:
+///
+///     6002  Unauthorized     (main)  vs  FeeBelowCreatorSlice  (fork)
+///     6009  SlippageExceeded (main)  vs  AlreadyGraduated      (fork)
+///
+/// What it is TODAY — read out of both enums, not asserted:
+///
+///     6002  Unauthorized     (main)  ==  Unauthorized     (fork)
+///     6009  SlippageExceeded (main)  ==  SlippageExceeded (fork)
 ///
 /// constants.rs says this fork is meant to be DEPLOYED AT THE ORIGINAL
 /// LAUNCHPAD'S PROGRAM ID, and src/lib/solana/marketDecode.ts already treats

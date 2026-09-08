@@ -585,6 +585,35 @@ console.log("\n── 7. Fee resolution is CHAIN-AWARE at every call site ──
       );
     }
   }
+  // ⚠️ AND THE ARTIFACT MUST BE ATTESTED. All three deploy scripts read
+  // build/evm/*.json with a bare existsSync + JSON.parse and never touched the
+  // attestation root — so the ONE path that puts bytecode on a chain
+  // permanently had the WEAKEST guarantee in the repo. A harness refuses a
+  // stale, swapped or source-drifted artifact; the deploy, which cannot be
+  // undone, accepted any file on disk.
+  for (const f of [
+    "scripts/evm/deploy-launchpad.ts",
+    "scripts/evm/deploy-pool.ts",
+    "scripts/evm/deploy-nft-collection.ts",
+  ]) {
+    const src = stripComments(read(f));
+    check(
+      /attestedArtifact\(/.test(src),
+      `${f}: loads its artifact THROUGH the attestation root`
+    );
+    check(
+      !/JSON\.parse\(fs\.readFileSync\(artifactPath/.test(src),
+      `  and no longer reads it straight off disk`
+    );
+  }
+  {
+    const wrapper = stripComments(read("scripts/evm/attestedArtifact.ts"));
+    check(
+      /import\("\.\/attest\.mjs"\)/.test(wrapper),
+      "and the wrapper really imports attest.mjs — the same root the harnesses use"
+    );
+  }
+
   // The pool factory has to be visible before signing: a zero re-opens the fund
   // trap migrateStalled exists to close, and an operator cannot check what the
   // script does not print.

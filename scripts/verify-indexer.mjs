@@ -577,11 +577,31 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     }
     // The divide and the column need not be adjacent — `const raw =
     // row.raisedLamports` on one line and `Number(raw) / 1e9` twenty lines
-    // later is the same defect. So: does this file mention the column AND
-    // scale SOMETHING by a native unit, without going through the helpers?
-    const scales = /\/\s*(1e9|1_000_000_000|LAMPORTS_PER_SOL|1e18)/.test(src);
-    const viaHelper = /bondingProgressPct\(|raisedNativeWhole\(|tv2CurveFacts\(/.test(src);
-    if (scales && !viaHelper) dividers.push(f);
+    // later is the same defect. So: does this file scale SOMETHING by a native
+    // unit, without going through the helpers?
+    //
+    // ⚠️ THE ESCAPE IS PER DIVIDE, NOT PER FILE. `viaHelper` was one whole-file
+    // boolean, so ANY file that called bondingProgressPct/raisedNativeWhole/
+    // tv2CurveFacts anywhere became blanket-exempt from the rule EVERYWHERE
+    // else in it — and those are exactly the files most likely to also divide,
+    // since they are the ones handling raises. A bare `/1e9` added beside a
+    // helper call passed. Each divide is now judged in its own neighbourhood.
+    const WINDOW = 240;
+    const HELPERS = /bondingProgressPct\(|raisedNativeWhole\(|tv2CurveFacts\(|NATIVE_RAW_PER_UNIT/;
+    for (const m of src.matchAll(/\/\s*(1e9|1_000_000_000|LAMPORTS_PER_SOL|1e18)/g)) {
+      const at = m.index ?? 0;
+      const near = src.slice(Math.max(0, at - WINDOW), at + WINDOW);
+      // And the divide must actually be scaling a RAW NATIVE amount. `1e9` is
+      // also "one billion" in a compact USD formatter (`$1.23B`), which is not
+      // what this rule is about — the tightened scan found exactly that in
+      // tokenContext and it is correct code. The rule is "no surface scales the
+      // RAW RAISE", so the hit has to involve the raise.
+      const NATIVE_SUBJECT = /raisedLamports|raisedRaw|raisedNative|lamports|[Ww]ei\b|rawRaise|realQuoteReserves/;
+      if (!NATIVE_SUBJECT.test(near)) continue;
+      if (!HELPERS.test(near)) {
+        dividers.push(`${f} :: ${near.slice(Math.max(0, WINDOW - 60), WINDOW + 40).replace(/\s+/g, " ").trim()}`);
+      }
+    }
   }
   check(
     dividers.length === 0,
@@ -1001,9 +1021,22 @@ console.log("\n── 4c. No post-graduation EVM fee is unaccounted ──");
 
 console.log("\n── 5. A cron that failed completely does not report success ──");
 check(
-  /const totalFailure = result\.scanned > 0 && result\.updated === 0;/.test(cron) &&
-    /status: totalFailure \? 500 : 200/.test(cron),
-  "the sync route returns 500 when it scanned markets and updated none"
+  /const totalFailure = result\.scanned > 0 && result\.updated === 0;/.test(cron),
+  "the sync route computes total failure as scanned-but-updated-nothing"
+);
+// ⚠️ AND A MISCONFIGURATION IS ITS OWN STATUS. With no launchpad address,
+// indexEvmMarkets returns scanned: 0 and one LAUNCHPAD_NOT_CONFIGURED skip — so
+// `scanned > 0` is false and the route answered 200 OK. An environment where the
+// indexer cannot run AT ALL reported healthy on all 72 daily invocations, which
+// is the same silence the totalFailure check exists to break. 503 says "nothing
+// here to run"; 500 says "the run failed"; they need different fixes.
+check(
+  /misconfigured \? 503 : totalFailure \? 500 : 200/.test(cron),
+  "and answers 503 for a misconfiguration, 500 for a failed run, 200 otherwise"
+);
+check(
+  /LAUNCHPAD_NOT_CONFIGURED/.test(cron),
+  "with the misconfiguration read from the indexer's own skip reason"
 );
 check(
   !/skipped\.length/.test(cron),

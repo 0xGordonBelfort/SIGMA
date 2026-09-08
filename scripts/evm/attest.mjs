@@ -115,6 +115,18 @@ export const artifact = (n) => {
     console.error(`\n✗ ATTESTATION REFUSED — ${n}.json is not the artifact this run built.\n`);
     process.exit(1);
   }
+  // ⚠️ AND THE CREATION BYTECODE. The check above covers only the RUNTIME code,
+  // so an artifact whose CONSTRUCTOR was swapped passed — and a deploy script
+  // sends `bytecode` (creation), not `deployedBytecode`. The one field the
+  // deploy actually transmits was the one field nothing verified: constructor
+  // logic, and any immutable it plants, were unattested.
+  if (entry.creationBytecodeSha256 && entry.creationBytecodeSha256 !== sha(art.bytecode)) {
+    console.error(
+      `\n✗ ATTESTATION REFUSED — ${n}.json's CREATION bytecode is not this run's ` +
+        `(the constructor differs, even though the deployed code matches).\n`
+    );
+    process.exit(1);
+  }
   // The SOURCE must match too. The hash alone proves the bytecode is this run's;
   // it does not prove it came from the file the harness thinks it did, and
   // artifacts are keyed by contract NAME. compile.mjs now refuses a name

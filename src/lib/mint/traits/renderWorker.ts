@@ -65,6 +65,11 @@ const RENDER_CONCURRENCY = 8;
  */
 const ACTIVE_STATUSES = ["QUEUED", "RUNNING", "FAILED"] as const;
 
+/** How long a worker's claim on a RUNNING job is honoured before another may
+ *  take it. Long enough that a slow page cannot be stolen mid-render, short
+ *  enough that a killed worker's job is recoverable without an operator. */
+const RENDER_LEASE_MS = 10 * 60_000;
+
 export type PageResult = {
   jobId: string;
   collectionId: string;
@@ -151,10 +156,31 @@ export async function renderPage(jobId: string): Promise<PageResult> {
     return { jobId, collectionId: job.collectionId, rendered: 0, failed: 0, status: job.status, done: true };
   }
 
-  // Claim it. Guarded on the status not having moved so two concurrent workers
-  // cannot both take the same job.
+  // Claim it, EXCLUSIVELY.
+  //
+  // ⚠️ THE COMMENT SAID "two concurrent workers cannot both take the same job"
+  // AND THE PREDICATE ALLOWED EXACTLY THAT. ACTIVE_STATUSES includes RUNNING,
+  // so a second worker matched a job the first was already rendering: both
+  // wrote the same items, both counted them, and the later `rendered` total
+  // overwrote the earlier. The mutual exclusion the comment names was never
+  // implemented.
+  //
+  // Claiming only QUEUED/FAILED would fix that and lose something real: a
+  // worker killed mid-job leaves its row at RUNNING forever, with no path back.
+  // So RUNNING is claimable only once its LEASE has expired, which fixes the
+  // race and recovers the crash in one predicate.
+  const leaseCutoff = new Date(Date.now() - RENDER_LEASE_MS);
   const claimed = await prisma.renderJob.updateMany({
-    where: { id: jobId, status: { in: [...ACTIVE_STATUSES] } },
+    where: {
+      id: jobId,
+      OR: [
+        { status: { in: ["QUEUED", "FAILED"] } },
+        { status: "RUNNING", startedAt: { lt: leaseCutoff } },
+        // A RUNNING row that somehow has no startedAt cannot be aged out by
+        // time, and leaving it unclaimable forever is the same dead end.
+        { status: "RUNNING", startedAt: null },
+      ],
+    },
     data: { status: "RUNNING", startedAt: new Date() },
   });
   if (claimed.count === 0) {

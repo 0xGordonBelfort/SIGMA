@@ -44,9 +44,19 @@ console.log("\n── 1. A reference-sized quote does not decide a treasury-size
     tierKey("ethereum", WETH, E) === tierKey("ethereum", WETH, 9n * E),
     "while 1 ETH and 9 ETH share one — the memo stays useful within a decade"
   );
+  // ⚠️ SELF-NEUTRALISING. The `.toLowerCase()` on the LEFT operand did the
+  // normalisation the CHECK was supposed to be testing tierKey for — so
+  // deleting tierKey's own `.toLowerCase()` left both sides equal and the check
+  // green, while a checksummed and a lowercase address memoised to different
+  // tiers and every mixed-case caller got a cache miss.
   check(
-    tierKey("ethereum", WETH, E).toLowerCase() === tierKey("ethereum", WETH.toLowerCase(), E),
-    "and the token address is case-normalised, as before"
+    tierKey("ethereum", WETH, E) === tierKey("ethereum", WETH.toLowerCase(), E),
+    "and the token address is case-normalised BY tierKey, not by the test"
+  );
+  check(
+    tierKey("ethereum", WETH.toUpperCase().replace("0X", "0x"), E) ===
+      tierKey("ethereum", WETH.toLowerCase(), E),
+    "  including an all-caps spelling of the same address"
   );
   check(
     tierKey("base", WETH, E) !== tierKey("ethereum", WETH, E),

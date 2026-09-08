@@ -357,6 +357,15 @@ contract SigmaPool {
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
 
         uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
+        // ⚠️ REJECT A ZERO-OUTPUT SELL. The buy side has this
+        // (`if (out == 0) revert ZeroAmount();`) and the sell side did not, so a
+        // sell whose gross floors to 0 SUCCEEDED: the trader's tokens were
+        // absorbed into reserveToken and they received nothing, with
+        // minQuoteOut = 0 the default. Guarding `gross` rather than the
+        // post-fee `out` mirrors programs/sigma-dex/src/lib.rs:398
+        // (`require!(out_gross > 0, DexError::ZeroOutput)`) and also rejects a
+        // trade whose entire output is eaten by the fee.
+        if (gross == 0) revert ZeroAmount();
         uint256 fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
         out = gross - fee;
         if (out < minQuoteOut) revert SlippageExceeded();

@@ -37,8 +37,20 @@ export async function GET(req: Request) {
   // design (see indexMarkets.ts), and paging a known gap must not read as an
   // outage — an alert that fires every run is one nobody looks at.
   const totalFailure = result.scanned > 0 && result.updated === 0;
+  // ⚠️ A MISCONFIGURATION IS NOT A RUNTIME FAILURE, AND IT IS NOT A SUCCESS.
+  // With no launchpad address configured, indexEvmMarkets returns
+  // `scanned: 0` and one LAUNCHPAD_NOT_CONFIGURED skip — so `scanned > 0` is
+  // false and the route answered 200 OK. An environment where the indexer
+  // cannot run at all reported healthy on all 72 daily invocations, which is
+  // the same silence the totalFailure check was added to break.
+  //
+  // 503, distinct from the 500: one says "the run failed", the other says
+  // "there is nothing here to run", and they need different fixes.
+  const misconfigured = result.skipped.some(
+    (s) => s.reason === "LAUNCHPAD_NOT_CONFIGURED"
+  );
   return NextResponse.json(result, {
-    status: totalFailure ? 500 : 200,
+    status: misconfigured ? 503 : totalFailure ? 500 : 200,
     headers: { "cache-control": "no-store" },
   });
 }

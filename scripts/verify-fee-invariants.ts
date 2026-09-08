@@ -365,6 +365,26 @@ function main() {
     );
   }
 
+  // ── 3c. The e2e initialises the config at the PROGRAM's fee ──
+  // It used a literal 100 while constants.rs declares 130, and buy()/sell() now
+  // `require!(trade_fee_bps == TRADE_FEE_BPS)` — so the end-to-end harness
+  // could not complete a single trade on a fresh cluster. A literal in a script
+  // is still a literal; this is what stops the two drifting again.
+  {
+    const e2e = stripComments(readFileSync(join(ROOT, "scripts/launchpad-e2e.ts"), "utf8"));
+    const declared = e2e.match(/const TRADE_FEE_BPS = (\d+);/)?.[1];
+    const onChain = rustConst(LAUNCHPAD_RS, "TRADE_FEE_BPS");
+    check(!!declared, "the e2e names a trade fee");
+    check(
+      Number(declared) === onChain,
+      `and it MATCHES the program (${declared} == ${onChain})`
+    );
+    check(
+      /initializeConfig\(payer\.publicKey, payer\.publicKey, TRADE_FEE_BPS, 0\)/.test(e2e),
+      "and initializeConfig is passed it, not a literal"
+    );
+  }
+
   // ── 4b. bonding_evm must be reachable ONLY for a Robinhood input ──
   // The chain-aware seam is only worth having if it cannot leak. A Solana
   // bonding trade priced at the EVM split would pay the creator 0.70% out of a

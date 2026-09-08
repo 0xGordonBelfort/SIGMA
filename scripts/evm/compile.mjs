@@ -164,6 +164,13 @@ for (const [file, contracts] of Object.entries(output.contracts ?? {})) {
     fs.writeFileSync(path.join(OUT_DIR, `${name}.json`), `${JSON.stringify(artifact, null, 2)}\n`);
     manifest.artifacts[name] = {
       bytecodeSha256: sha(artifact.deployedBytecode),
+      // ⚠️ THE CREATION BYTECODE TOO. The load-time guard hashed only
+      // `deployedBytecode` — the RUNTIME code — so an artifact whose
+      // CONSTRUCTOR had been swapped passed every check. A deploy script reads
+      // `bytecode` (creation), not `deployedBytecode`, so the one field the
+      // deploy actually sends was the one field nothing covered: constructor
+      // logic, and any immutable it plants, were unattested.
+      creationBytecodeSha256: sha(artifact.bytecode),
       // Recorded so a later reader can see WHICH source produced this artifact,
       // and so attest.mjs can refuse one whose source has moved.
       sourceName: file,

@@ -726,6 +726,55 @@ check(
   );
 }
 
+console.log("\n── C4b. Neither side of the pool accepts a zero-output trade ──");
+{
+  const poolSrc5 = strip(read("contracts/evm/SigmaPool.sol"));
+  // The BUY side had `if (out == 0) revert ZeroAmount();` and the SELL side did
+  // not — so a sell whose gross floored to 0 SUCCEEDED: the trader's tokens
+  // were absorbed into reserveToken and they received nothing, with
+  // minQuoteOut = 0 the default. programs/sigma-dex guards `out_gross > 0`.
+  const sellBody =
+    poolSrc5.match(/function swapTokenForQuote\([\s\S]*?\n    \}/)?.[0] ?? "";
+  const buyBody =
+    poolSrc5.match(/function swapQuoteForToken\([\s\S]*?\n    \}/)?.[0] ?? "";
+  check(sellBody.length > 0 && buyBody.length > 0, "both swap functions were found");
+  check(
+    /if \(out == 0\) revert ZeroAmount\(\);/.test(buyBody),
+    "the BUY side rejects a zero-output trade"
+  );
+  check(
+    /if \(gross == 0\) revert ZeroAmount\(\);/.test(sellBody),
+    "and so does the SELL side — on the GROSS, mirroring sigma-dex's out_gross > 0"
+  );
+  check(
+    sellBody.indexOf("if (gross == 0)") < sellBody.indexOf("uint256 fee ="),
+    "  before the fee is taken, so a trade eaten entirely by the fee is refused too"
+  );
+}
+
+console.log("\n── C4c. A render job can be claimed by ONE worker ──");
+{
+  const worker = strip(read("src/lib/mint/traits/renderWorker.ts"));
+  // The comment said "two concurrent workers cannot both take the same job" and
+  // the predicate matched RUNNING, so a second worker claimed a job the first
+  // was rendering: both wrote the same items and the later total overwrote the
+  // earlier.
+  check(
+    !/where: \{ id: jobId, status: \{ in: \[\.\.\.ACTIVE_STATUSES\] \} \},\s*data: \{ status: "RUNNING"/.test(
+      worker
+    ),
+    "the claim does not match a RUNNING job unconditionally"
+  );
+  check(
+    /status: "RUNNING", startedAt: \{ lt: leaseCutoff \}/.test(worker),
+    "and RUNNING is claimable only once its LEASE has expired"
+  );
+  check(
+    /const RENDER_LEASE_MS = /.test(worker),
+    "with the lease window named, so a crashed worker's job is still recoverable"
+  );
+}
+
 console.log("\n── C5. The seed cannot be set by a donor ──");
 check(
   /function seed\(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient_\)/.test(pool),

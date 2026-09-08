@@ -21,6 +21,7 @@
  */
 
 import { createPublicClient, createWalletClient, http, formatEther } from "viem";
+import { attestedArtifact } from "./attestedArtifact";
 import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import path from "node:path";
@@ -72,9 +73,11 @@ async function main() {
     die("NEXT_PUBLIC_PLATFORM_TREASURY_EVM must be a 0x address.");
   }
 
-  const artifactPath = path.join(__dirname, "../../build/evm/SigmaPool.json");
-  if (!fs.existsSync(artifactPath)) die("build/evm/SigmaPool.json missing — run `npm run compile:evm` first.");
-  const artifact = JSON.parse(fs.readFileSync(artifactPath, "utf8"));
+  // ATTESTED, not merely present on disk. See scripts/evm/attestedArtifact.ts:
+  // a deploy is irreversible and had the weakest artifact guarantee in the
+  // repo — a bare existsSync, while every harness refuses a stale or swapped
+  // one. This compiles from source and refuses on any drift.
+  const artifact = await attestedArtifact("SigmaPool");
 
   console.log("\n── Sigma pool · EVM deploy + migrate ────────────────────────");
   console.log(`  chain              ${robinhoodChain.name} (${robinhoodChain.id})`);

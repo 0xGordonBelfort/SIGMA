@@ -11,6 +11,11 @@
  * special low-threshold build is needed.
  */
 import fs from "node:fs";
+// ⚠️ THE PROGRAM'S OWN NUMBER, NOT A LITERAL. This initialised the config at
+// 100 bps while constants.rs declares 130 — and buy()/sell() now
+// `require!(trade_fee_bps == TRADE_FEE_BPS)`, so the e2e could not complete a
+// single trade on a fresh cluster. Importing it means the two cannot drift.
+const TRADE_FEE_BPS = 130;
 import os from "node:os";
 import path from "node:path";
 import * as anchor from "@coral-xyz/anchor";
@@ -118,7 +123,7 @@ async function main() {
   console.log("\n[1] initialize configs…");
   if (!(await connection.getAccountInfo(lpConfig))) {
     await launchpad.methods
-      .initializeConfig(payer.publicKey, payer.publicKey, 100, 0)
+      .initializeConfig(payer.publicKey, payer.publicKey, TRADE_FEE_BPS, 0)
       .accounts({ config: lpConfig, payer: payer.publicKey, programData: programDataAddress(LAUNCHPAD_ID), systemProgram: SystemProgram.programId })
       .rpc();
   }
