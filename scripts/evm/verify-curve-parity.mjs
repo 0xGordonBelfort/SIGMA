@@ -529,6 +529,31 @@ console.log("\n6b. GRADUATION POINTS — Pump.fun on Solana, Pons on Robinhood")
   );
 }
 
+console.log("\n6c. THE VOCABULARY BLOCK STATES BOTH POINTS, NOT ONE");
+{
+  // fees.ts opens with a vocabulary block that declares itself the one place
+  // other files may take numbers from — and its GRADUATION definition read
+  // "85 SOL on Solana; the same point on the same curve on Robinhood." The
+  // curve SHAPE is shared; the graduation POINT is not. Robinhood graduates at
+  // 4.2 ETH, and the sentence asserted a per-chain number every other authority
+  // on this branch contradicts, in the file most likely to be copied from.
+  const feesRaw = fs.readFileSync(path.join(ROOT_DIR, "src/lib/launchpad/fees.ts"), "utf8");
+  const vocab = feesRaw.slice(0, feesRaw.indexOf("THE CLIFF"));
+  ok(vocab.length > 0, "the vocabulary block was found");
+  ok(
+    /85 SOL/.test(vocab) && /4\.2 ETH/.test(vocab),
+    "and it names BOTH graduation points, per chain"
+  );
+  ok(
+    !/same point on the same curve/i.test(vocab),
+    "and does not claim Robinhood graduates at the same point"
+  );
+  ok(
+    /Pump\.fun/.test(vocab) && /Pons/.test(vocab),
+    "and names the reference venue each one mirrors — the reason they differ"
+  );
+}
+
 console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both chains");
 {
   // The pool is built ONLY from what the curve collected. Expressed as a

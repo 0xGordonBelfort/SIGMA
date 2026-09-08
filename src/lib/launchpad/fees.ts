@@ -10,8 +10,15 @@
 // ║  VOCABULARY — TWO EVENTS, TWO NAMES. NEVER INTERCHANGE THEM.           ║
 // ║                                                                          ║
 // ║   GRADUATION  the bonding curve hands off to the DEX pool. It happens   ║
-// ║               once, at a fixed amount of curve principal (85 SOL on     ║
-// ║               Solana; the same point on the same curve on Robinhood).   ║
+// ║               once, at a fixed amount of curve principal — PER CHAIN:   ║
+// ║               85 SOL on Solana (Pump.fun's point), 4.2 ETH on           ║
+// ║               Robinhood (Pons's point). The curve SHAPE is shared; the  ║
+// ║               graduation POINT is not, and neither is derived from the  ║
+// ║               other or from a dollar figure. "The same point on the     ║
+// ║               same curve" was wrong here and this file declares itself  ║
+// ║               the one place other files may take numbers from.          ║
+// ║               See src/lib/launchpad/bondingProgress.ts and              ║
+// ║               docs/dual-chain-curve.md.                                 ║
 // ║               It is the moment the held LP leg becomes liquidity and    ║
 // ║               the held protocol leg becomes revenue.                    ║
 // ║                                                                          ║

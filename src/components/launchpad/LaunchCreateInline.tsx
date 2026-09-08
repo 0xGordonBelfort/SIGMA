@@ -648,6 +648,26 @@ export function LaunchCreateInline({
     // meant a deployment without the Solana env — or a user with only an EVM
     // wallet — could never create a Robinhood token, and the error message
     // named Solana env vars that had nothing to do with what they picked.
+    // ⚠️ CASHBACK IS REFUSED ON BOTH CHAINS, BECAUSE NO PROGRAM IMPLEMENTS IT.
+    // The refusal used to sit inside the Robinhood branch below, so a SOLANA
+    // launch with cashback on went through — and computeTradeFeesForTier then
+    // zeroes the creator leg and renders that share as "cashback to traders"
+    // (fees.ts:633-636) while `split_trade_fee` pays market.creator their full
+    // 0.50% on every trade. A repo-wide grep of programs/ for "cashback"
+    // returns nothing: no Solana program has ever paid one.
+    //
+    // So the screen promised traders a rebate nobody sends, and told the
+    // creator they had given up a fee they were still being paid. Fail closed
+    // until a program implements it — an unhonoured promise about money is
+    // worse than a missing feature.
+    if (cashback) {
+      setError(
+        "Cashback isn't available yet — no launchpad program pays it on either chain. " +
+          "Turn it off to continue."
+      );
+      return;
+    }
+
     if (isRobinhood) {
       // Refuse rather than drop. submitRobinhood() carries only the fields the
       // EVM contract has; a presale, Big Red, Cashback or a Tokenized Agent
@@ -669,7 +689,6 @@ export function LaunchCreateInline({
         setError("Big Red buyback split must be between 1% and 100%.");
         return;
       }
-      if (cashback) unsupported.push("Cashback");
       if (agentEnabled) unsupported.push("Tokenized Agent");
       if (degen) unsupported.push("Degen Mode");
       if (unsupported.length > 0) {

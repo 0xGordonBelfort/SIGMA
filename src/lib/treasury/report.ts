@@ -53,6 +53,9 @@ export type TreasuryLeg = {
    * a pool this reader cannot reach is revenue the dashboard cannot see.
    */
   poolsUnaccounted: number;
+  /** True when the pool scan hit HELD_SCAN_LIMIT, so fees past the bound are
+   *  missing from this leg — the same signal the held leg already carries. */
+  poolsTruncated: boolean;
   /**
    * The protocol leg still HELD in live markets, in micro-USD.
    *
@@ -105,11 +108,18 @@ const MARKETS_ABI = [
       { name: "lpFeeReserve", type: "uint256" },
       { name: "protocolFeeReserve", type: "uint256" },
       { name: "lpReservedQuote", type: "uint256" },
-      { name: "lastActivityAt", type: "uint64" },
+      // ⚠️ THIS SLOT IS `createdAt` ON CHAIN, NOT lastActivityAt.
+      // SigmaBondingCurve's Market declares createdAt here and lastActivityAt
+      // AFTER migrated; both sibling copies of this ABI have it right. The
+      // decode is positional, so a mislabelled name is latent rather than
+      // broken today — until someone reads the field by the name it is given.
+      { name: "createdAt", type: "uint64" },
       { name: "bigRed", type: "address" },
       { name: "graduated", type: "bool" },
       { name: "finalized", type: "bool" },
       { name: "migrated", type: "bool" },
+      { name: "lastActivityAt", type: "uint64" },
+      { name: "pool", type: "address" },
     ],
   },
 ] as const;
@@ -144,7 +154,7 @@ const CLAIMABLE_ABI = [
  */
 async function evmPoolFeesWei(
   treasury: `0x${string}`
-): Promise<{ wei: bigint | null; scanned: number; unaccounted: number }> {
+): Promise<{ wei: bigint | null; scanned: number; unaccounted: number; truncated: boolean }> {
   try {
     const rows = await prisma.tokenLaunch.findMany({
       where: { chain: "robinhood", status: "GRADUATED" },
@@ -152,7 +162,7 @@ async function evmPoolFeesWei(
       orderBy: { createdAt: "desc" },
       take: HELD_SCAN_LIMIT,
     });
-    if (rows.length === 0) return { wei: 0n, scanned: 0, unaccounted: 0 };
+    if (rows.length === 0) return { wei: 0n, scanned: 0, unaccounted: 0, truncated: false };
     const { createPublicClient, http } = await import("viem");
     const client = createPublicClient({ chain: robinhoodChain, transport: http() });
     let total = 0n;
@@ -175,9 +185,18 @@ async function evmPoolFeesWei(
         unaccounted += 1;
       }
     }
-    return { wei: total, scanned, unaccounted };
+    // ⚠️ THE BOUND, REPORTED. The held leg beside this one already returns
+    // `truncated` when it hits HELD_SCAN_LIMIT; this scan was bounded the same
+    // way and said nothing, so pool fees past the 100th graduated market
+    // vanished from the total with no signal at all.
+    return {
+      wei: total,
+      scanned,
+      unaccounted,
+      truncated: rows.length >= HELD_SCAN_LIMIT,
+    };
   } catch {
-    return { wei: null, scanned: 0, unaccounted: 0 };
+    return { wei: null, scanned: 0, unaccounted: 0, truncated: false };
   }
 }
 
@@ -335,6 +354,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldTruncated: held.truncated,
       poolsScanned: pools.scanned,
       poolsUnaccounted: pools.unaccounted,
+      poolsTruncated: pools.truncated,
       // A pool we could not reach is revenue this figure cannot see, so it has
       // to carry a reason like any other partial read.
       ...(unclaimed && unclaimed.ok && heldUsd && heldUsd.ok && pools.unaccounted === 0
@@ -355,6 +375,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldTruncated: false,
       poolsScanned: 0,
       poolsUnaccounted: 0,
+      poolsTruncated: false,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY_EVM is not set.",
     });
   }
@@ -373,6 +394,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldTruncated: false,
       poolsScanned: 0,
       poolsUnaccounted: 0,
+      poolsTruncated: false,
       reason: "NEXT_PUBLIC_PLATFORM_TREASURY is not set.",
     });
   } else {
@@ -392,6 +414,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldTruncated: held.truncated,
       poolsScanned: 0,
       poolsUnaccounted: 0,
+      poolsTruncated: false,
         ...(priced.ok && heldUsd && heldUsd.ok ? {} : { reason: "SOL/USD rate unavailable." }),
       });
     } catch (e) {
@@ -403,6 +426,7 @@ export async function treasuryReport(): Promise<TreasuryReport> {
       heldTruncated: false,
       poolsScanned: 0,
       poolsUnaccounted: 0,
+      poolsTruncated: false,
         reason: `Could not read the treasury balance: ${(e as Error).message}`,
       });
     }
@@ -422,7 +446,10 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   // missing from the total with nothing on the surface to say so.
   const degraded = legs.some(
     (l) =>
-      l.unclaimedMicroUsd === null || l.heldMicroUsd === null || l.poolsUnaccounted > 0
+      l.unclaimedMicroUsd === null ||
+      l.heldMicroUsd === null ||
+      l.poolsUnaccounted > 0 ||
+      l.poolsTruncated
   );
   const totalMicroUsd = degraded
     ? null

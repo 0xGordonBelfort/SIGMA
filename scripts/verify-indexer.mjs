@@ -324,6 +324,70 @@ console.log("\n── 4b. Reads that feed a money figure fail closed and do not 
   }
 }
 
+console.log("\n── 5d. Every bound the treasury report has is REPORTED ──");
+{
+  const rep = strip(read("src/lib/treasury/report.ts"));
+  // The held leg already returned `truncated` when it hit HELD_SCAN_LIMIT; the
+  // POOL scan was bounded the same way and said nothing, so fees past the 100th
+  // graduated market vanished from the total with no signal at all.
+  check(/poolsTruncated: boolean;/.test(rep), "the pool leg carries a truncation flag");
+  check(
+    /truncated: rows\.length >= HELD_SCAN_LIMIT,/.test(rep),
+    "and it is set from the scan's own bound, not hardcoded"
+  );
+  check(
+    /l\.poolsTruncated/.test(rep.slice(rep.indexOf("const degraded = legs.some("), rep.indexOf("const degraded = legs.some(") + 400)),
+    "and it DEGRADES the total — a bounded scan is not a complete one"
+  );
+  // ⚠️ AND THE ABI'S FIELD NAMES MUST MATCH THE CONTRACT. This decode is
+  // positional, so a mislabelled slot is latent rather than broken — until
+  // somebody reads the field by the name it was given. `lastActivityAt` sat
+  // where the contract declares `createdAt`, and both sibling copies of the
+  // same ABI had it right.
+  const curveStruct =
+    strip(read("contracts/evm/SigmaBondingCurve.sol")).match(/struct Market \{[\s\S]*?\n    \}/)?.[0] ?? "";
+  const onChainOrder = [...curveStruct.matchAll(/^\s*(?:address|uint\d+|bool)\s+(\w+);/gm)].map(
+    (m) => m[1]
+  );
+  const abiBlock = rep.match(/outputs: \[([\s\S]*?)\],\s*\}/)?.[1] ?? "";
+  const abiOrder = [...abiBlock.matchAll(/name: "(\w+)"/g)].map((m) => m[1]);
+  check(onChainOrder.length > 10, `the Market struct declares ${onChainOrder.length} fields`);
+  check(
+    abiOrder.length === onChainOrder.length,
+    `and the report's ABI declares the same count (${abiOrder.length} vs ${onChainOrder.length})`,
+    `abi: ${abiOrder.join(",")}`
+  );
+  const mismatch = onChainOrder.filter((n, i) => abiOrder[i] !== n);
+  check(
+    mismatch.length === 0,
+    "and every field is at the same INDEX with the same NAME",
+    mismatch.map((n, i) => `${n} vs ${abiOrder[i] ?? "(missing)"}`).join(", ")
+  );
+}
+
+console.log("\n── 5e. Cashback is refused where no program pays it ──");
+{
+  // computeTradeFeesForTier zeroes the creator leg and renders that share as
+  // "cashback to traders" — while split_trade_fee pays market.creator their
+  // full 0.50% on every trade. A repo-wide grep of programs/ for "cashback"
+  // returns nothing: no program has ever paid one. The refusal used to sit
+  // inside the Robinhood branch, so a SOLANA launch with it on went through.
+  const form = strip(read("src/components/launchpad/LaunchCreateInline.tsx"));
+  const robinhoodBranch = form.slice(form.indexOf("if (isRobinhood) {"));
+  check(
+    /if \(cashback\) \{[\s\S]{0,300}?setError\([\s\S]{0,200}?return;/.test(form),
+    "the create flow REFUSES cashback outright"
+  );
+  check(
+    form.indexOf("if (cashback) {") < form.indexOf("if (isRobinhood) {"),
+    "and does so BEFORE the chain branch, so Solana is refused too"
+  );
+  check(
+    !/unsupported\.push\("Cashback"\)/.test(robinhoodBranch),
+    "with no chain-specific copy left behind"
+  );
+}
+
 console.log("\n── 5c. The permissionless migrate path is discoverable ──");
 {
   // ⚠️ THE FALLBACK DEPLOYED A POOL NOBODY COULD FIND. migrateStalled() creates

@@ -299,8 +299,12 @@ check(
     "and the only hardcoded falses are the paths that scanned nothing"
   );
 }
+// Newline-tolerant: the predicate grew a third and fourth condition and prettier
+// wrapped it, which a single-line regex read as the property disappearing. The
+// per-condition checks above are the real guarantee; this one only asserts the
+// two legs sit in the SAME predicate.
 check(
-  /l\.unclaimedMicroUsd === null \|\| l\.heldMicroUsd === null/.test(report),
+  /l\.unclaimedMicroUsd === null\s*\|\|\s*[\s\S]{0,80}?l\.heldMicroUsd === null/.test(report),
   "a missing held figure degrades the total too, rather than silently omitting it"
 );
 
